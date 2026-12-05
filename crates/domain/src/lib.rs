@@ -5,6 +5,7 @@
 
 mod activity;
 mod agent;
+mod agent_client;
 mod chat;
 mod clone;
 mod cron;
@@ -52,6 +53,10 @@ pub use agent::{
     API_KEY_ACCOUNT_ID, AgentAccount, AgentAccountIdentity, AgentAccountRecord, AgentInstall,
     AgentStatus, CredentialKind, LoginStatus, UnattributedReason,
 };
+pub use agent_client::{
+    AGENT_CLIENT_IDLE_EXPIRY_MS, AGENT_CLIENT_NAME_MAX, AgentClient, AgentClientKind,
+    AgentClientParseError, AgentTier,
+};
 pub use chat::{
     AgentSession, AgentSessionEnd, CHAT_GROUP_NAME_MAX, CHILD_REQUEST_EVENT, Chat, ChatAccess,
     ChatAgentEvent, ChatAttention, ChatChild, ChatEvent, ChatGroup, ChatListItem, ChatParseError,
@@ -70,8 +75,8 @@ pub use device::Device;
 pub use forge::{ForgeKind, ForgeKindParseError, forge_kind_for_host};
 pub use id_query::{ID_FRAGMENT_MIN, IdQuery, IdRange, fragment_range};
 pub use ids::{
-    AgentAccountId, ArtifactId, ChatGroupId, ChatId, ChatTurnId, CheckoutId, DeviceId,
-    IdParseError, JobId, McpInstanceId, MessageId, NoteId, PlanId, ProjectActionId,
+    AgentAccountId, AgentClientId, ArtifactId, ChatGroupId, ChatId, ChatTurnId, CheckoutId,
+    DeviceId, IdParseError, JobId, McpInstanceId, MessageId, NoteId, PlanId, ProjectActionId,
     ProjectFolderId, ProjectId, RepositoryId, RunId, ScheduleId, ScheduleRunId, SessionId, TaskId,
 };
 pub use issue::{

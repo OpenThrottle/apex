@@ -301,6 +301,8 @@ async fn a_fatal_startup_error_exits_non_zero() -> anyhow::Result<()> {
     let db = dir.path().join("db-is-a-dir");
     std::fs::create_dir(&db)?;
     let out = Command::new(env!("CARGO_BIN_EXE_otd"))
+            // Never the real 7421: a test daemon serves no OAuth sign-in.
+            .env("OTD_SIGN_IN", "off")
         .arg("--db")
         .arg(&db)
         .args(["--model-dir"])

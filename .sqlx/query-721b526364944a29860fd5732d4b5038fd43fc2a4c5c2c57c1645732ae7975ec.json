@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE agent_clients SET token_hash = ?2, issued_at = ?3, last_used_at = NULL\n             WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "721b526364944a29860fd5732d4b5038fd43fc2a4c5c2c57c1645732ae7975ec"
+}

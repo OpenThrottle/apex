@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::clone::destination_problem;
 use crate::folders::{commit_all, git_init, initial_branch, register_folder, require_identity};
-use crate::{Caller, PublishRequest, Service};
+use crate::{PublishRequest, Service};
 
 /// The message of the first commit.
 const FIRST_COMMIT: &str = "Initial commit";
@@ -94,7 +94,7 @@ impl Service {
         destination: Option<String>,
         remote: Option<NewProjectRemote>,
     ) -> RpcResult<CreatedRepository> {
-        if remote.is_some() && matches!(self.caller, Caller::Agent) {
+        if remote.is_some() && self.caller.is_agent() {
             return invalid(
                 "an agent cannot publish a new project: publishing creates a repository on a \
                  forge under the user's account, which only the user may ask for. Create the \

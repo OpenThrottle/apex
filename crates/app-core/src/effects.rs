@@ -17,6 +17,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use ot_client::domain::TurnEdit;
 
 use crate::add_repository;
+use crate::agent_clients_settings;
 use crate::agents;
 use crate::app::{ConnectionEvent, Event};
 use crate::avatars::{self, AvatarCache, AvatarImage};
@@ -502,6 +503,76 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::TextGen(event)));
+        }
+        Effect::LoadAgentClients { delay, generation } => {
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            let event = match client.agent_clients().await {
+                Ok(clients) => {
+                    // An older daemon without the call has sign-in off, as far as the page goes.
+                    let issuer = client.agent_client_issuer().await.ok().flatten();
+                    agent_clients_settings::Event::Loaded {
+                        generation,
+                        clients,
+                        issuer,
+                    }
+                }
+                Err(failure) => {
+                    out.failed(&failure);
+                    agent_clients_settings::Event::LoadFailed(failure)
+                }
+            };
+            out.send(Event::Settings(settings::Event::AgentClients(event)));
+        }
+        Effect::IssueAgentClient { client: new } => {
+            let event = match client.issue_agent_client(new).await {
+                Ok(issued) => agent_clients_settings::Event::Created(issued),
+                Err(failure) => {
+                    out.failed(&failure);
+                    agent_clients_settings::Event::ChangeFailed { id: None, failure }
+                }
+            };
+            out.send(Event::Settings(settings::Event::AgentClients(event)));
+        }
+        Effect::SetAgentClientTier { id, tier } => {
+            let event = match client.set_agent_client_tier(id, tier).await {
+                Ok(changed) => agent_clients_settings::Event::TierSet(changed),
+                Err(failure) => {
+                    out.failed(&failure);
+                    agent_clients_settings::Event::ChangeFailed {
+                        id: Some(id),
+                        failure,
+                    }
+                }
+            };
+            out.send(Event::Settings(settings::Event::AgentClients(event)));
+        }
+        Effect::RenewAgentClient { id } => {
+            let event = match client.renew_agent_client(id).await {
+                Ok(issued) => agent_clients_settings::Event::Renewed(issued),
+                Err(failure) => {
+                    out.failed(&failure);
+                    agent_clients_settings::Event::ChangeFailed {
+                        id: Some(id),
+                        failure,
+                    }
+                }
+            };
+            out.send(Event::Settings(settings::Event::AgentClients(event)));
+        }
+        Effect::RevokeAgentClient { id } => {
+            let event = match client.revoke_agent_client(id).await {
+                Ok(()) => agent_clients_settings::Event::Revoked(id),
+                Err(failure) => {
+                    out.failed(&failure);
+                    agent_clients_settings::Event::ChangeFailed {
+                        id: Some(id),
+                        failure,
+                    }
+                }
+            };
+            out.send(Event::Settings(settings::Event::AgentClients(event)));
         }
         Effect::LoadLocalModels => {
             let event = match client.local_models().await {

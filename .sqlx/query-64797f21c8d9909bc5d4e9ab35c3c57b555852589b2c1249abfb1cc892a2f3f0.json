@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE agent_clients SET tier = ?2 WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "64797f21c8d9909bc5d4e9ab35c3c57b555852589b2c1249abfb1cc892a2f3f0"
+}

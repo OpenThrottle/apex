@@ -78,7 +78,7 @@ mod actions_wiring;
 mod dock;
 mod issues_wiring;
 mod schedules;
-mod toasts;
+pub(crate) mod toasts;
 mod watch;
 use toasts::{copy_text_effects, sample_toasts};
 
@@ -400,6 +400,10 @@ pub enum Intent {
     /// On settings → Agents: something in the local models section (plan 22da6d99).
     LocalModels {
         input: crate::local_models_settings::LocalModelsInput,
+    },
+    /// On settings → Connected agents: something on the page (plan 01a23a7f).
+    AgentClients {
+        input: crate::agent_clients_settings::AgentClientsInput,
     },
     /// On settings, or a repository's screen: something in the MCP servers section (OT plan c95247a4):
     /// the catalog, the connect form, a server's manage panel, a switch or a repository override.
@@ -3093,6 +3097,9 @@ impl App {
             ),
             Intent::TextGen { input } => self.settings.update(settings::Event::TextGen(
                 crate::textgen_settings::Event::Input(input),
+            )),
+            Intent::AgentClients { input } => self.settings.update(settings::Event::AgentClients(
+                crate::agent_clients_settings::Event::Input(input),
             )),
             Intent::LocalModels { input } => self.settings.update(settings::Event::LocalModels(
                 crate::local_models_settings::Event::Input(input),

@@ -1,4 +1,5 @@
-//! ot-mcp: the MCP server over stdio, talking to otd through the client crate (ADR-03).
+//! ot-mcp: the MCP server over stdio (or, with `--http`, Streamable HTTP on loopback), talking to
+//! otd through the client crate (ADR-03).
 //!
 //! It serves v1 `openthrottle-mcp`'s core-loop tools (plans, tasks, plan runs, work sessions, plan
 //! output and messages, notes, search, chats, the work ledger) with the same names and argument shapes, so
@@ -6,6 +7,7 @@
 //! JSON-RPC API: this binary never opens the database.
 
 mod feed;
+mod http;
 mod server;
 mod state;
 mod support;
@@ -29,6 +31,16 @@ struct Args {
     /// Opt-in toolsets to turn on: a comma-separated list, or `all`. Known: `scheduling`.
     #[arg(long, env = "OPENTHROTTLE_MCP_TOOLSETS", default_value = "")]
     toolsets: toolsets::Toolsets,
+    /// The outside-agent client's token, which otd limits to that client's access tier. `ot mcp
+    /// install` writes it into the agent's MCP config. Without one, ot-mcp has the whole agent
+    /// surface, as installs from before tiers do.
+    #[arg(long, env = ot_client::AGENT_TOKEN_ENV, hide_env_values = true)]
+    token: Option<String>,
+    /// Serve MCP over Streamable HTTP on this loopback address (e.g. `127.0.0.1:7422`) instead of
+    /// stdio. Clients sign in through otd's OAuth server and present the token it issues; `--token`
+    /// is not used.
+    #[arg(long, env = "OT_MCP_HTTP")]
+    http: Option<std::net::SocketAddr>,
 }
 
 #[tokio::main]
@@ -47,7 +59,11 @@ async fn main() -> anyhow::Result<()> {
         None => PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?)
             .join(".openthrottle/apex/otd.sock"),
     };
-    let shared = state::Shared::new(socket);
+    if let Some(bind) = args.http {
+        return http::serve(socket, args.toolsets, bind).await;
+    }
+    let token = args.token.filter(|token| !token.trim().is_empty());
+    let shared = state::Shared::new(socket, token);
     let running = server::Server::new(shared, args.toolsets)
         .serve(rmcp::transport::stdio())
         .await

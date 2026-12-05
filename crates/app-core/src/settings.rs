@@ -15,7 +15,7 @@
 //!
 //! Settings is split into pages (OT plan a276701b), [`SettingsPage`]: General (connection, search,
 //! offline cache and dictation), Appearance (see [`crate::appearance`]), Agents, Worktrees, Source control, Issues, MCP
-//! Servers and Devices (phone access and
+//! Servers, Connected agents (see [`crate::agent_clients_settings`]) and Devices (phone access and
 //! pairing). The page is part of the route; this screen keeps the one on show so that opening or
 //! refreshing a page loads only what that page shows, and so the pairing poll runs only while
 //! Devices is showing. The Worktrees (OT plan 4ae66d2c) and MCP servers sections are sub-models of
@@ -27,6 +27,7 @@ use std::time::Duration;
 use ot_client::domain::{AgentStatus, Device, DeviceId, RepositoryId, SearchMode};
 use ot_client::{PairingInvite, PathInfo, PhoneAccess, PhoneAccessUpdate, WakeSetting};
 
+use crate::agent_clients_settings::{self, AgentClientsSettings, AgentClientsSettingsView};
 use crate::agents::{self, AgentPathNoteView, AgentRowView};
 use crate::common::{OFFLINE_REASON, Tone};
 use crate::dictation_model::DictationModelView;
@@ -59,13 +60,16 @@ pub enum SettingsPage {
     Issues,
     /// The MCP servers agent runs can use.
     Mcp,
+    /// The outside agents that use OpenThrottle through `ot-mcp`, and setting one up (plan
+    /// 01a23a7f).
+    ConnectedAgents,
     /// Phone access, pairing and the paired devices.
     Devices,
 }
 
 impl SettingsPage {
     /// Every page, in the order they are listed.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::General,
         Self::Appearance,
         Self::Agents,
@@ -73,6 +77,7 @@ impl SettingsPage {
         Self::SourceControl,
         Self::Issues,
         Self::Mcp,
+        Self::ConnectedAgents,
         Self::Devices,
     ];
 
@@ -87,6 +92,7 @@ impl SettingsPage {
             Self::SourceControl => "Source control",
             Self::Issues => "Issues",
             Self::Mcp => "MCP Servers",
+            Self::ConnectedAgents => "Connected agents",
             Self::Devices => "Devices",
         }
     }
@@ -209,6 +215,8 @@ pub enum Event {
     TextGen(textgen_settings::Event),
     /// Something in the Agents page's local models section (plan 22da6d99).
     LocalModels(local_models_settings::Event),
+    /// Something on the Connected agents page (plan 01a23a7f).
+    AgentClients(agent_clients_settings::Event),
     /// Something in the Source control section.
     SourceControl(source_control::Event),
     /// Something in the Issues section.
@@ -412,6 +420,8 @@ pub struct SettingsView {
     pub textgen: TextGenSettingsView,
     /// The local models endpoint the `local` agent runs on (Agents page).
     pub local_models: LocalModelsSettingsView,
+    /// The outside agents connected through `ot-mcp` (Connected agents page).
+    pub agent_clients: AgentClientsSettingsView,
     /// Whether "Pair a phone" works now.
     pub can_pair: bool,
     pub pair_disabled_reason: Option<String>,
@@ -502,6 +512,7 @@ pub struct SettingsScreen {
     mcp: McpSettings,
     textgen: TextGenSettings,
     local_models: LocalModelsSettings,
+    agent_clients: AgentClientsSettings,
     /// The devices there were when the code was made: a new one means the code was used.
     baseline: BTreeSet<DeviceId>,
     busy: bool,
@@ -559,6 +570,7 @@ impl SettingsScreen {
             mcp: McpSettings::new(),
             textgen: TextGenSettings::new(),
             local_models: LocalModelsSettings::new(),
+            agent_clients: AgentClientsSettings::new(),
             baseline: BTreeSet::new(),
             busy: false,
             poll_generation: 0,
@@ -626,6 +638,7 @@ impl SettingsScreen {
         self.mcp.set_read_only(reason.clone());
         self.source_control.set_read_only(reason.clone());
         self.issues.set_read_only(reason.clone());
+        self.agent_clients.set_read_only(reason.clone());
         self.pairing_unavailable = reason;
     }
 
@@ -643,6 +656,7 @@ impl SettingsScreen {
     }
 
     pub(crate) fn set_worktrees_clock(&mut self, clock: crate::common::Clock) {
+        self.agent_clients.set_clock(clock.clone());
         self.worktrees.set_clock(clock);
     }
 
@@ -693,6 +707,7 @@ impl SettingsScreen {
         self.scheduled_worktrees.set_online(online);
         self.textgen.set_online(online);
         self.local_models.set_online(online);
+        self.agent_clients.set_online(online);
         self.mcp.set_online(online);
         self.online = online;
         if !online {
@@ -717,6 +732,11 @@ impl SettingsScreen {
                     // Off Devices nothing watches for a new device, so a running poll stops.
                     self.poll_generation += 1;
                 }
+                if page != SettingsPage::ConnectedAgents {
+                    // Likewise a connection test.
+                    self.agent_clients
+                        .update(agent_clients_settings::Event::Left);
+                }
                 self.page = page;
                 self.showing = true;
                 self.load_page()
@@ -724,6 +744,8 @@ impl SettingsScreen {
             Event::Left => {
                 self.showing = false;
                 self.poll_generation += 1;
+                self.agent_clients
+                    .update(agent_clients_settings::Event::Left);
                 Vec::new()
             }
             Event::Refresh => self.load_page(),
@@ -941,6 +963,7 @@ impl SettingsScreen {
             Event::ScheduledWorktrees(event) => self.scheduled_worktrees.update(event),
             Event::TextGen(event) => self.textgen.update(event),
             Event::LocalModels(event) => self.local_models.update(event),
+            Event::AgentClients(event) => self.agent_clients.update(event),
             Event::Mcp(event) => self.mcp.update(event),
             Event::AgentsLoaded(agents) => {
                 self.agents = Some(agents);
@@ -1057,6 +1080,9 @@ impl SettingsScreen {
                 .issues
                 .update(issue_settings::Event::Input(IssueSettingsInput::Open)),
             SettingsPage::Mcp => self.mcp.update(mcp_settings::Event::Opened),
+            SettingsPage::ConnectedAgents => self
+                .agent_clients
+                .update(agent_clients_settings::Event::Opened),
             SettingsPage::Devices => {
                 // A code still on show from an earlier visit is watched again.
                 let generation = if self.pairing.is_some() {
@@ -1317,6 +1343,7 @@ impl SettingsScreen {
                 .textgen
                 .view(self.agents.as_deref().unwrap_or_default()),
             local_models: self.local_models.view(),
+            agent_clients: self.agent_clients.view(),
             can_pair: self.can_pair() && !self.busy,
             pair_disabled_reason: self
                 .pairing_unavailable
@@ -1409,6 +1436,13 @@ mod tests {
         assert_eq!(
             open(&mut screen, SettingsPage::Mcp),
             [Effect::LoadMcpServers]
+        );
+        assert_eq!(
+            open(&mut screen, SettingsPage::ConnectedAgents),
+            [Effect::LoadAgentClients {
+                delay: Duration::ZERO,
+                generation: 0
+            }]
         );
         assert_eq!(
             open(&mut screen, SettingsPage::Devices),
@@ -1581,6 +1615,7 @@ mod tests {
                 "Source control",
                 "Issues",
                 "MCP Servers",
+                "Connected agents",
                 "Devices"
             ]
         );

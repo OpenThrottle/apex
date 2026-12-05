@@ -1256,6 +1256,7 @@ mod tests {
             state,
             cli: Some("/bin/x".to_owned()),
             command: command.map(str::to_owned),
+            agent_client_id: None,
             error: None,
         }
     }

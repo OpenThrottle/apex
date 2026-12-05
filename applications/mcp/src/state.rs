@@ -47,6 +47,9 @@ pub(crate) struct Subject {
 /// Shared by every tool call.
 pub(crate) struct Shared {
     socket: PathBuf,
+    /// The outside-agent client's token presented to otd, which limits this server to that
+    /// client's tier (OT plan 01a23a7f); `None` is a legacy install with the whole agent surface.
+    token: Option<String>,
     client: Mutex<Option<Arc<Client>>>,
     session: StdMutex<SessionState>,
     heartbeats: StdMutex<HashMap<RunId, JoinHandle<()>>>,
@@ -62,9 +65,10 @@ impl fmt::Debug for Shared {
 }
 
 impl Shared {
-    pub(crate) fn new(socket: PathBuf) -> Arc<Self> {
+    pub(crate) fn new(socket: PathBuf, token: Option<String>) -> Arc<Self> {
         Arc::new(Self {
             socket,
+            token,
             client: Mutex::new(None),
             session: StdMutex::new(SessionState::default()),
             heartbeats: StdMutex::new(HashMap::new()),
@@ -84,20 +88,38 @@ impl Shared {
     /// A connection to `otd`, made on first use and again after a lost one, so the server starts
     /// (and lists its tools) even when the daemon is not up yet.
     pub(crate) async fn client(&self) -> Result<Arc<Client>, ToolError> {
+        self.connection().await.map_err(|err| {
+            if err.is_unauthorized() {
+                ToolError::new(
+                    "otd refused this agent's token: it was revoked, or lapsed after 30 days \
+                     unused. Renew it in OpenThrottle's Connected agents, or run `ot mcp install` \
+                     again.",
+                )
+            } else {
+                ToolError::new(format!(
+                    "could not reach otd at {}: {err}. Start the daemon (`otd`), or point ot-mcp \
+                     at its socket with --socket or OTD_SOCKET.",
+                    self.socket.display()
+                ))
+            }
+        })
+    }
+
+    /// Make sure there is a live connection to otd, reconnecting after a lost one: the HTTP
+    /// transport's check that otd still accepts this server's token.
+    pub(crate) async fn connect(&self) -> Result<(), ot_client::ConnectError> {
+        self.connection().await.map(|_| ())
+    }
+
+    async fn connection(&self) -> Result<Arc<Client>, ot_client::ConnectError> {
         let mut slot = self.client.lock().await;
         if let Some(client) = slot.as_ref()
             && client.is_connected()
         {
             return Ok(Arc::clone(client));
         }
-        let client = ot_client::connect_unix_as_agent(&self.socket).await.map_err(|err| {
-            ToolError::new(format!(
-                "could not reach otd at {}: {err}. Start the daemon (`otd`), or point ot-mcp at its \
-                 socket with --socket or OTD_SOCKET.",
-                self.socket.display()
-            ))
-        })?;
-        let client = Arc::new(client);
+        let client =
+            Arc::new(ot_client::connect_unix_as_agent(&self.socket, self.token.as_deref()).await?);
         *slot = Some(Arc::clone(&client));
         Ok(client)
     }

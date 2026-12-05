@@ -30,7 +30,7 @@
 //!   download in Settings › Dictation (screenshots; see `SpeechDictationEngine.swift`).
 //! - `OT_APP_SETTINGS_SECTION=mcp` opens Settings on its MCP Servers page (screenshots;
 //!   the demo has the built-in server, GitHub, Postgres and Linear); `general`, `appearance`,
-//!   `agents`, `worktrees`, `source-control` and `devices` open the other pages, and
+//!   `agents`, `worktrees`, `source-control`, `connected-agents` and `devices` open the other pages, and
 //!   `local-models` the Agents page scrolled to Local models.
 //! - `OT_APP_OPEN_REPOSITORY=<id>` opens a repository's screen, and `OT_APP_MCP_IMPORT=1` also
 //!   opens its "Import from .mcp.json" list (screenshots; the demo's apex repository is
@@ -228,6 +228,7 @@ fn start_intents() -> Vec<Intent> {
             "agents" => Some(ot_ui::SettingsPage::Agents),
             "worktrees" => Some(ot_ui::SettingsPage::Worktrees),
             "source-control" => Some(ot_ui::SettingsPage::SourceControl),
+            "connected-agents" => Some(ot_ui::SettingsPage::ConnectedAgents),
             "devices" => Some(ot_ui::SettingsPage::Devices),
             _ => None,
         };
@@ -239,7 +240,7 @@ fn start_intents() -> Vec<Intent> {
                 intents.push(Intent::OpenSettingsPage { page });
             }
             (other, None) => eprintln!(
-                "ot-app: unknown OT_APP_SETTINGS_SECTION {other:?}; try general, appearance, agents, local-models, worktrees, source-control, mcp or devices"
+                "ot-app: unknown OT_APP_SETTINGS_SECTION {other:?}; try general, appearance, agents, local-models, worktrees, source-control, mcp, connected-agents or devices"
             ),
         }
     }

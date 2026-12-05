@@ -7,6 +7,7 @@
 
 mod activity;
 mod agent_accounts;
+mod agent_clients;
 mod agent_sessions;
 mod chat_groups;
 mod chat_hub;
@@ -29,6 +30,7 @@ mod ledger;
 mod mcp;
 mod messages;
 mod notes;
+mod oauth_clients;
 mod output;
 mod plans;
 mod project_actions;
@@ -55,6 +57,7 @@ use ot_api::TaskStatusChanged;
 use sqlx::SqlitePool;
 use tokio::sync::{Notify, broadcast};
 
+pub use agent_clients::NewAgentClient;
 pub use chat_hub::{
     BufferedText, ChatJoin, ChatStreamItem, KIND_AGENT_SESSION_STARTED, KIND_TEXT, KIND_TURN_ADDED,
     KIND_TURN_REMOVED, KIND_TURN_UPDATED,
@@ -67,6 +70,7 @@ pub use db::open_pool;
 pub use error::{ProjectActionRefusal, Refusal, ScheduleGuard, StoreError};
 pub use events::{EVENT_RETENTION_DAYS, FeedFilter, FeedRead};
 pub use mcp::{McpEnablements, McpImportRecord, McpImportRow, McpLookup, McpRowPatch, NewMcpRow};
+pub use oauth_clients::OauthClient;
 pub use ot_api::domain;
 pub use ot_api::{
     Change, CleanupAction, CleanupPolicy, EntityChanged, ProjectSummary, RunTarget,

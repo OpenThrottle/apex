@@ -18,6 +18,8 @@ async fn a_second_daemon_on_the_same_folder_refuses_to_start() -> anyhow::Result
 
     // A different socket, so only the lock can be what stops it.
     let second = Command::new(env!("CARGO_BIN_EXE_otd"))
+            // Never the real 7421: a test daemon serves no OAuth sign-in.
+            .env("OTD_SIGN_IN", "off")
         .arg("--db")
         .arg(dir.path().join("otd.db"))
         .arg("--socket")

@@ -443,7 +443,7 @@ async fn an_agent_cannot_publish() -> anyhow::Result<()> {
         .client
         .repository_add_folder(path_str(&project), None)
         .await?;
-    let agent = ot_client::connect_unix_as_agent(&f.daemon.socket).await?;
+    let agent = ot_client::connect_unix_as_agent(&f.daemon.socket, None).await?;
     let refused = publish(&agent, added.repository.id).await;
     // Not registered for an agent at all: method not found.
     assert!(is_code(&refused, -32601), "{refused:?}");

@@ -1,5 +1,5 @@
 //! Settings, one page at a time (app-core's `SettingsPage`): General (connection, search, offline
-//! cache, scheduled runs' wake and notifications, dictation), Agents, Worktrees, Source control, MCP Servers and Devices (phone access and paired devices).
+//! cache, scheduled runs' wake and notifications, dictation), Agents, Worktrees, Source control, MCP Servers, Connected agents and Devices (phone access and paired devices).
 //! A wide window lists the pages under Settings in the sidebar; a narrow one shows them as a
 //! segmented control at the top of the screen.
 
@@ -12,6 +12,7 @@ use ot_app_core::{
     WorktreeField, WorktreeGroup, WorktreeInput, WorktreeSettingsView,
 };
 
+use crate::agent_clients::AgentClientsPage;
 use crate::appearance::{AppearancePrefs, update};
 use crate::common::{
     ActionButton, Banner, Field, Pill, Progress, Segmented, copy, date_time, open_url, send,
@@ -70,6 +71,7 @@ pub fn SettingsScreen(view: SettingsView) -> Element {
                 SettingsPage::SourceControl => rsx! { SourceControlSection { view: view.source_control } },
                 SettingsPage::Issues => rsx! { crate::issue_settings::IssueSettingsSection { view: view.issues } },
                 SettingsPage::Mcp => rsx! { McpSection { view: view.mcp } },
+                SettingsPage::ConnectedAgents => rsx! { AgentClientsPage { view: view.agent_clients } },
                 SettingsPage::Devices => rsx! {
                     if let Some(phone) = view.phone_access.clone() {
                         PhoneAccessSection { view: phone }

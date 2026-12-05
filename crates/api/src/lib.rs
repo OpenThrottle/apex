@@ -4,6 +4,7 @@
 //! jsonrpsee client, so `ot-client` gets the typed methods for free (ADR-14).
 
 mod actions;
+mod agent_client;
 mod chat;
 mod chat_changes;
 mod chat_rewind;
@@ -30,20 +31,21 @@ mod textgen;
 mod usage;
 mod wake;
 
+pub use agent_client::{AGENT_TOKEN_ENV, IssuedAgentClient, NewAgentClient};
 use jsonrpsee::core::SubscriptionResult;
 use jsonrpsee::proc_macros::rpc;
 use jsonrpsee::types::ErrorObjectOwned;
 pub use ot_domain as domain;
 use ot_domain::{
-    Activity, AddedFolder, AgentStatus, ArtifactKind, Chat, ChatAccess, ChatChild, ChatGroup,
-    ChatGroupId, ChatId, ChatIssueLink, ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId,
-    CloneEvent, CloneStart, CloneStatus, CreatedRepository, Device, DeviceId, DiscoveryReport,
-    DriverCapabilities, ForgeKind, Issue, IssueComment, IssueFilter, IssueSummary,
-    IssueTrackerKind, IssueTransition, JiraProject, JobId, LastActivity, LinearTeam, McpField,
-    McpScope, MessageKind, MessageStatus, NewCheckout, NewIssue, NewNote, NewPlan, NewProject,
-    NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask, Note, NoteId,
-    NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch,
-    PlanRun, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder,
+    Activity, AddedFolder, AgentClient, AgentClientId, AgentStatus, AgentTier, ArtifactKind, Chat,
+    ChatAccess, ChatChild, ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem, ChatTurn,
+    ChatTurnId, Checkout, CheckoutId, CloneEvent, CloneStart, CloneStatus, CreatedRepository,
+    Device, DeviceId, DiscoveryReport, DriverCapabilities, ForgeKind, Issue, IssueComment,
+    IssueFilter, IssueSummary, IssueTrackerKind, IssueTransition, JiraProject, JobId, LastActivity,
+    LinearTeam, McpField, McpScope, MessageKind, MessageStatus, NewCheckout, NewIssue, NewNote,
+    NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask,
+    Note, NoteId, NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft, PlanId, PlanMessage,
+    PlanPatch, PlanRun, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder,
     ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
     RemoteRepository, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedSetting,
     RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun,
@@ -232,6 +234,45 @@ pub trait OtApi {
     /// phone may revoke only itself; a local client may revoke any.
     #[method(name = "device.revoke", param_kind = map)]
     async fn device_revoke(&self, id: DeviceId) -> RpcResult<()>;
+
+    /// Outside agents connected to otd (Claude Code, Codex, OAuth clients), oldest first, with
+    /// their tier, last use and expiry. Local clients only.
+    #[method(name = "agentClient.list")]
+    async fn agent_client_list(&self) -> RpcResult<Vec<AgentClient>>;
+
+    /// Connect an outside agent: records it with `tier` and returns its token, shown this once.
+    /// Local clients only.
+    #[method(name = "agentClient.issue", param_kind = map)]
+    async fn agent_client_issue(&self, client: NewAgentClient) -> RpcResult<IssuedAgentClient>;
+
+    /// Change a client's tier. Its open connections are closed, so it reconnects with the new
+    /// one. Local clients only.
+    #[method(name = "agentClient.setTier", param_kind = map)]
+    async fn agent_client_set_tier(
+        &self,
+        id: AgentClientId,
+        tier: AgentTier,
+    ) -> RpcResult<AgentClient>;
+
+    /// Issue a client a new token, restarting its 30-day clock. The old token stops working and
+    /// its open connections are closed. Local clients only.
+    #[method(name = "agentClient.renew", param_kind = map)]
+    async fn agent_client_renew(&self, id: AgentClientId) -> RpcResult<IssuedAgentClient>;
+
+    /// Revoke a client: its token stops working at once and its open connections are closed.
+    /// Local clients only.
+    #[method(name = "agentClient.revoke", param_kind = map)]
+    async fn agent_client_revoke(&self, id: AgentClientId) -> RpcResult<()>;
+
+    /// The outside-agent client this connection authenticated as, if it presented a token:
+    /// what `ot-mcp` reports as its tier. `None` for every other caller.
+    #[method(name = "agentClient.current")]
+    async fn agent_client_current(&self) -> RpcResult<Option<AgentClient>>;
+
+    /// The issuer URL of otd's loopback OAuth sign-in server (`http://127.0.0.1:<port>`), which
+    /// `ot-mcp --http` names in its protected-resource metadata; `None` when it is off.
+    #[method(name = "agentClient.issuer")]
+    async fn agent_client_issuer(&self) -> RpcResult<Option<String>>;
 
     /// Ask the daemon to shut down gracefully: it answers, then stops listening, lets the job
     /// worker finish the job in hand and exits 0. `ot daemon stop` uses it.

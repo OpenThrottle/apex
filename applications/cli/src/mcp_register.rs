@@ -1,6 +1,11 @@
 //! `ot mcp install|uninstall|status|repair`: register `ot-mcp` with Claude Code and Codex as the
 //! user-scope server `openthrottle-apex` (plan 9120e913, D10 and D11).
 //!
+//! Each registration carries its own outside-agent token in `OT_MCP_TOKEN` (OT plan 01a23a7f):
+//! `install` asks otd to issue one at the chosen tier, `repair` keeps the one there, and
+//! `uninstall` revokes it. A registration from before tiers has none and so has the whole agent
+//! surface; `install` replaces it with a scoped one.
+//!
 //! The registration is always the canonical bundle path of `ot-mcp` (the sibling of the
 //! canonicalized `ot`), never a symlink to it, so it survives the link being removed.
 //!
@@ -19,8 +24,11 @@ use anyhow::Context;
 use clap::{Args as ClapArgs, Subcommand, ValueEnum};
 use serde::Serialize;
 
+use ot_client::domain::{AgentClientId, AgentClientKind, AgentTier};
+use ot_client::{AGENT_TOKEN_ENV, NewAgentClient, OtApiClient as _};
+
 use crate::cli_tools::{effective_path, in_bundle};
-use crate::daemon::Where;
+use crate::daemon::{Where, call_timeout, connect};
 
 /// The server name in both clients.
 pub(crate) const SERVER: &str = "openthrottle-apex";
@@ -40,14 +48,20 @@ pub(crate) struct Common {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Action {
-    /// Register `ot-mcp` (the app's own copy) as `openthrottle-apex`, at user scope. Does nothing,
-    /// successfully, when it is already registered; replaces an entry that has another command.
+    /// Register `ot-mcp` (the app's own copy) as `openthrottle-apex`, at user scope, with its own
+    /// token. Does nothing, successfully, when it is already registered and its token works;
+    /// renews a token that lapsed, and replaces an entry that has another command.
     Install {
         #[command(flatten)]
         common: Common,
         /// Register an `ot-mcp` that is not inside an OpenThrottle.app bundle.
         #[arg(long)]
         force: bool,
+        /// What the agent may do: `read-only` (read plans, tasks, chats and notes), `launch` (also
+        /// create and update them, and start or message chats) or `full` (also delete, and
+        /// schedules). Change it later in the app's Connected agents. otd must be running.
+        #[arg(long, value_enum, default_value_t = Tier::Launch)]
+        tier: Tier,
     },
     /// Remove the `openthrottle-apex` registration when it is ours: the bundle's `ot-mcp`, current
     /// or stale. A customised entry is left alone.
@@ -70,6 +84,24 @@ pub(crate) enum Action {
         #[command(flatten)]
         common: Common,
     },
+}
+
+/// `--tier`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Tier {
+    ReadOnly,
+    Launch,
+    Full,
+}
+
+impl From<Tier> for AgentTier {
+    fn from(tier: Tier) -> Self {
+        match tier {
+            Tier::ReadOnly => Self::ReadOnly,
+            Tier::Launch => Self::Launch,
+            Tier::Full => Self::Full,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ValueEnum)]
@@ -97,14 +129,27 @@ impl Client {
         }
     }
 
-    fn add_args(self, ot_mcp: &Path) -> Vec<String> {
+    /// The name the client's agent client is given in otd, and its kind.
+    fn agent(self) -> (&'static str, AgentClientKind) {
+        match self {
+            Self::Claude => ("Claude Code", AgentClientKind::ClaudeCode),
+            Self::Codex => ("Codex", AgentClientKind::Codex),
+        }
+    }
+
+    fn add_args(self, ot_mcp: &Path, token: Option<&str>) -> Vec<String> {
         let command = ot_mcp.display().to_string();
+        let env: Vec<String> = token
+            .map(|token| vec!["--env".to_owned(), format!("{AGENT_TOKEN_ENV}={token}")])
+            .unwrap_or_default();
         let mut args: Vec<String> = match self {
-            Self::Claude => ["mcp", "add", "--scope", "user", SERVER]
-                .map(str::to_owned)
-                .into(),
+            Self::Claude => ["mcp", "add", "--scope", "user"].map(str::to_owned).into(),
             Self::Codex => ["mcp", "add", SERVER].map(str::to_owned).into(),
         };
+        args.extend(env);
+        if self == Self::Claude {
+            args.push(SERVER.to_owned());
+        }
         args.extend(["--".to_owned(), command]);
         args
     }
@@ -159,7 +204,63 @@ impl State {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Registration {
     Absent,
-    Present { command: String, has_extras: bool },
+    Present {
+        command: String,
+        /// Arguments, or environment other than [`AGENT_TOKEN_ENV`]: a hand-made entry.
+        has_extras: bool,
+        /// The outside-agent token in [`AGENT_TOKEN_ENV`], if it carries one.
+        token: Option<String>,
+    },
+}
+
+/// The agent client a token names: the part before its `.` (ADR-10's `<id>.<secret>`).
+fn token_client(token: &str) -> Option<AgentClientId> {
+    token.split_once('.').and_then(|(id, _)| id.parse().ok())
+}
+
+/// No tokens: for removing everything (`ot uninstall`), where otd and its data go too, so there is
+/// nothing to revoke.
+#[derive(Debug)]
+pub(crate) struct NoTokens;
+
+impl Tokens for NoTokens {
+    fn issue(&mut self, _client: Client) -> anyhow::Result<String> {
+        anyhow::bail!("no token can be issued here")
+    }
+
+    fn revoke(&mut self, _token: &str) {}
+
+    fn renew(&mut self, _id: AgentClientId) -> anyhow::Result<String> {
+        anyhow::bail!("no token can be renewed here")
+    }
+}
+
+/// Who issues and revokes the tokens registrations carry: otd, or a fake in tests.
+pub(crate) trait Tokens {
+    /// A new token for `client`'s registration.
+    fn issue(&mut self, client: Client) -> anyhow::Result<String>;
+    /// Revoke the agent client `token` belongs to. Best effort: one already gone is fine.
+    fn revoke(&mut self, token: &str);
+    /// Whether a registered `token` still signs in. Best effort: when otd cannot tell, it is
+    /// taken as working, so install never churns a registration it is unsure about.
+    fn check(&mut self, token: &str) -> TokenCheck {
+        let _ = token;
+        TokenCheck::Valid
+    }
+    /// A new token for the agent client `id`, which keeps its tier; the old token stops working.
+    fn renew(&mut self, id: AgentClientId) -> anyhow::Result<String>;
+}
+
+/// What a registered token is worth now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TokenCheck {
+    /// It signs in.
+    Valid,
+    /// Its agent client is still connected, but the token no longer signs in: it lapsed after 30
+    /// days unused, or was renewed in the app. Renewing keeps its tier.
+    Lapsed(AgentClientId),
+    /// Its agent client was revoked.
+    Revoked,
 }
 
 /// Where the client CLIs are looked up.
@@ -266,10 +367,21 @@ fn run_checked(program: &Path, args: &[String], path: &str) -> anyhow::Result<()
     if out.ok {
         return Ok(());
     }
+    // The token never reaches an error message.
+    let shown: Vec<&str> = args
+        .iter()
+        .map(|arg| {
+            if arg.starts_with(&format!("{AGENT_TOKEN_ENV}=")) {
+                "OT_MCP_TOKEN=<redacted>"
+            } else {
+                arg.as_str()
+            }
+        })
+        .collect();
     anyhow::bail!(
         "`{} {}` failed: {}",
         program.display(),
-        args.join(" "),
+        shown.join(" "),
         out.text.trim()
     )
 }
@@ -310,14 +422,19 @@ pub(crate) fn parse_claude(text: &str) -> Registration {
     let mut scope_user = false;
     let mut command = None;
     let mut has_extras = false;
+    let mut token = None;
     let mut in_env = false;
+    let token_prefix = format!("{AGENT_TOKEN_ENV}=");
     for line in text.lines() {
         let trimmed = line.trim();
         if in_env {
             if trimmed.is_empty() {
                 in_env = false;
             } else if line.starts_with(char::is_whitespace) {
-                has_extras = true;
+                match trimmed.strip_prefix(&token_prefix) {
+                    Some(value) => token = Some(value.to_owned()),
+                    None => has_extras = true,
+                }
                 continue;
             } else {
                 in_env = false;
@@ -330,7 +447,13 @@ pub(crate) fn parse_claude(text: &str) -> Registration {
         } else if let Some(rest) = trimmed.strip_prefix("Args:") {
             has_extras |= !rest.trim().is_empty();
         } else if let Some(rest) = trimmed.strip_prefix("Environment:") {
-            has_extras |= !rest.trim().is_empty();
+            match rest.trim() {
+                "" => {}
+                inline => match inline.strip_prefix(&token_prefix) {
+                    Some(value) => token = Some(value.to_owned()),
+                    None => has_extras = true,
+                },
+            }
             in_env = true;
         }
     }
@@ -340,6 +463,7 @@ pub(crate) fn parse_claude(text: &str) -> Registration {
     Registration::Present {
         command: command.unwrap_or_default(),
         has_extras,
+        token,
     }
 }
 
@@ -359,9 +483,16 @@ pub(crate) fn parse_codex(text: &str) -> anyhow::Result<Registration> {
         Some(serde_json::Value::Object(o)) => !o.is_empty(),
         _ => false,
     };
+    let env = transport.get("env").and_then(serde_json::Value::as_object);
+    let token = env
+        .and_then(|env| env.get(AGENT_TOKEN_ENV))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    let other_env = env.is_some_and(|env| env.keys().any(|key| key != AGENT_TOKEN_ENV));
     Ok(Registration::Present {
         command,
-        has_extras: nonempty("args") || nonempty("env") || nonempty("env_vars"),
+        has_extras: nonempty("args") || other_env || nonempty("env_vars"),
+        token,
     })
 }
 
@@ -373,6 +504,7 @@ pub(crate) fn classify(registration: &Registration, expected: &Path) -> State {
         Registration::Present {
             command,
             has_extras: false,
+            ..
         } if command.ends_with(BUNDLE_SUFFIX) => State::Stale,
         Registration::Present { .. } => State::Customised,
     }
@@ -384,6 +516,8 @@ pub(crate) fn classify(registration: &Registration, expected: &Path) -> State {
 pub(crate) enum Outcome {
     Registered,
     Replaced,
+    /// A lapsed token was renewed and registered again.
+    Renewed,
     Unchanged,
     Removed,
     /// Customised: not ours to touch.
@@ -419,12 +553,13 @@ fn register(
     program: &Path,
     expected: &Path,
     replace: bool,
+    token: Option<&str>,
 ) -> anyhow::Result<Outcome> {
     let path = lookup.env_path();
     if replace {
         run_checked(program, &client.remove_args(), path)?;
     }
-    run_checked(program, &client.add_args(expected), path)?;
+    run_checked(program, &client.add_args(expected, token), path)?;
     Ok(if replace {
         Outcome::Replaced
     } else {
@@ -432,20 +567,88 @@ fn register(
     })
 }
 
-pub(crate) fn install(lookup: &Lookup, expected: &Path, only: Option<Client>) -> Results {
+/// The token a registration carries.
+fn token_of(registration: &Registration) -> Option<&str> {
+    match registration {
+        Registration::Present { token, .. } => token.as_deref(),
+        Registration::Absent => None,
+    }
+}
+
+/// Register `ot-mcp` with a fresh token from `tokens`. The token is revoked again if the client
+/// refuses the registration; the one it replaces is revoked once it is replaced.
+fn register_scoped(
+    lookup: &Lookup,
+    client: Client,
+    program: &Path,
+    expected: &Path,
+    replaced: Option<&str>,
+    tokens: &mut dyn Tokens,
+) -> anyhow::Result<Outcome> {
+    let token = tokens.issue(client)?;
+    let replace = replaced.is_some();
+    match register(lookup, client, program, expected, replace, Some(&token)) {
+        Ok(outcome) => {
+            if let Some(old) = replaced.filter(|old| !old.is_empty()) {
+                tokens.revoke(old);
+            }
+            Ok(outcome)
+        }
+        Err(err) => {
+            tokens.revoke(&token);
+            Err(err)
+        }
+    }
+}
+
+/// Register a scoped `ot-mcp` wherever it is missing, stale, someone else's, or from before tiers
+/// (no token). A current registration whose token still signs in is left as it is (its tier is
+/// changed in the app); a lapsed token is renewed, and one whose client was revoked is replaced.
+pub(crate) fn install(
+    lookup: &Lookup,
+    expected: &Path,
+    only: Option<Client>,
+    tokens: &mut dyn Tokens,
+) -> Results {
     clients(only)
         .into_iter()
         .map(|client| {
             let outcome = (|| {
-                let Some((program, _, state)) = current(lookup, client, expected)? else {
+                let Some((program, registration, state)) = current(lookup, client, expected)?
+                else {
                     return Ok(Outcome::Skipped);
                 };
+                let old = token_of(&registration);
+                let check = match (state, old) {
+                    (State::Connected, Some(token)) => tokens.check(token),
+                    _ => TokenCheck::Valid,
+                };
                 match state {
-                    State::Connected => Ok(Outcome::Unchanged),
-                    State::NotConnected => register(lookup, client, &program, expected, false),
-                    State::Stale | State::Customised => {
-                        register(lookup, client, &program, expected, true)
+                    State::Connected if old.is_some() => match check {
+                        TokenCheck::Valid => Ok(Outcome::Unchanged),
+                        TokenCheck::Lapsed(id) => {
+                            let token = tokens.renew(id)?;
+                            register(lookup, client, &program, expected, true, Some(&token))?;
+                            Ok(Outcome::Renewed)
+                        }
+                        // Nothing to revoke: it is gone already.
+                        TokenCheck::Revoked => {
+                            register_scoped(lookup, client, &program, expected, Some(""), tokens)
+                        }
+                    },
+                    State::NotConnected => {
+                        register_scoped(lookup, client, &program, expected, None, tokens)
                     }
+                    // Replaced: a legacy entry passes "" so the removal happens but nothing is
+                    // revoked.
+                    State::Connected | State::Stale | State::Customised => register_scoped(
+                        lookup,
+                        client,
+                        &program,
+                        expected,
+                        Some(old.unwrap_or("")),
+                        tokens,
+                    ),
                     State::ClientMissing => Ok(Outcome::Skipped),
                 }
             })();
@@ -454,17 +657,27 @@ pub(crate) fn install(lookup: &Lookup, expected: &Path, only: Option<Client>) ->
         .collect()
 }
 
-pub(crate) fn uninstall(lookup: &Lookup, expected: &Path, only: Option<Client>) -> Results {
+/// Remove our registrations, revoking each one's token.
+pub(crate) fn uninstall(
+    lookup: &Lookup,
+    expected: &Path,
+    only: Option<Client>,
+    tokens: &mut dyn Tokens,
+) -> Results {
     clients(only)
         .into_iter()
         .map(|client| {
             let outcome = (|| {
-                let Some((program, _, state)) = current(lookup, client, expected)? else {
+                let Some((program, registration, state)) = current(lookup, client, expected)?
+                else {
                     return Ok(Outcome::Skipped);
                 };
                 match state {
                     State::Connected | State::Stale => {
                         run_checked(&program, &client.remove_args(), lookup.env_path())?;
+                        if let Some(token) = token_of(&registration) {
+                            tokens.revoke(token);
+                        }
                         Ok(Outcome::Removed)
                     }
                     State::Customised => Ok(Outcome::LeftAlone),
@@ -476,17 +689,20 @@ pub(crate) fn uninstall(lookup: &Lookup, expected: &Path, only: Option<Client>) 
         .collect()
 }
 
-/// Re-register only a stale entry. `Unchanged` covers every case where nothing was done.
+/// Re-register only a stale entry, keeping its token. `Unchanged` covers every case where nothing
+/// was done. Needs no otd.
 pub(crate) fn repair(lookup: &Lookup, expected: &Path, only: Option<Client>) -> Results {
     clients(only)
         .into_iter()
         .map(|client| {
             let outcome = (|| {
-                let Some((program, _, state)) = current(lookup, client, expected)? else {
+                let Some((program, registration, state)) = current(lookup, client, expected)?
+                else {
                     return Ok(Outcome::Skipped);
                 };
                 if state == State::Stale {
-                    register(lookup, client, &program, expected, true)
+                    let token = token_of(&registration);
+                    register(lookup, client, &program, expected, true, token)
                 } else {
                     Ok(Outcome::Unchanged)
                 }
@@ -519,6 +735,9 @@ pub(crate) struct ClientStatus {
     pub(crate) cli: Option<String>,
     /// The registered command, when there is a registration.
     pub(crate) command: Option<String>,
+    /// The otd agent client whose token the registration carries (its tier and last use are in
+    /// `agentClient.list`); `None` for a registration from before tiers, which has full access.
+    pub(crate) agent_client_id: Option<String>,
     /// Why the registration could not be read; the state is then `not_connected`.
     pub(crate) error: Option<String>,
 }
@@ -528,17 +747,20 @@ pub(crate) fn status(lookup: &Lookup, expected: &Path, only: Option<Client>) -> 
         .into_iter()
         .map(|client| {
             let cli = lookup.locate(client);
-            let (state, command, error) = match &cli {
-                None => (State::ClientMissing, None, None),
+            let (state, command, agent, error) = match &cli {
+                None => (State::ClientMissing, None, None, None),
                 Some(program) => match read_registration(client, program, lookup.env_path()) {
                     Ok(registration) => {
                         let command = match &registration {
                             Registration::Present { command, .. } => Some(command.clone()),
                             Registration::Absent => None,
                         };
-                        (classify(&registration, expected), command, None)
+                        let agent = token_of(&registration)
+                            .and_then(token_client)
+                            .map(|id| id.to_string());
+                        (classify(&registration, expected), command, agent, None)
                     }
-                    Err(err) => (State::NotConnected, None, Some(format!("{err:#}"))),
+                    Err(err) => (State::NotConnected, None, None, Some(format!("{err:#}"))),
                 },
             };
             ClientStatus {
@@ -546,6 +768,7 @@ pub(crate) fn status(lookup: &Lookup, expected: &Path, only: Option<Client>) -> 
                 state,
                 cli: cli.map(|p| p.display().to_string()),
                 command,
+                agent_client_id: agent,
                 error,
             }
         })
@@ -567,6 +790,7 @@ fn report(verb: &str, results: &Results, quiet_unchanged: bool) -> (String, bool
         let line = match outcome {
             Ok(Outcome::Registered) => format!("{name}: registered {SERVER}"),
             Ok(Outcome::Replaced) => format!("{name}: re-registered {SERVER}"),
+            Ok(Outcome::Renewed) => format!("{name}: renewed its lapsed token"),
             Ok(Outcome::Unchanged) if quiet_unchanged => continue,
             Ok(Outcome::Unchanged) => format!("{name}: {SERVER} already registered"),
             Ok(Outcome::Removed) => format!("{name}: removed {SERVER}"),
@@ -596,12 +820,143 @@ fn report_status(status: &McpStatus) -> String {
         if let Some(command) = &c.command {
             let _ = write!(out, " ({command})");
         }
+        if c.command.is_some() && c.agent_client_id.is_none() {
+            out.push_str(" [no token: full access; run `ot mcp install` to scope it]");
+        }
         if let Some(error) = &c.error {
             let _ = write!(out, " [{error}]");
         }
         out.push('\n');
     }
     out
+}
+
+/// Tokens from the running otd.
+struct Otd<'a> {
+    runtime: &'a tokio::runtime::Runtime,
+    socket: PathBuf,
+    tier: AgentTier,
+    client: Option<ot_client::Client>,
+}
+
+impl<'a> Otd<'a> {
+    fn new(
+        runtime: &'a tokio::runtime::Runtime,
+        at: &Where,
+        tier: AgentTier,
+    ) -> anyhow::Result<Self> {
+        Ok(Self {
+            runtime,
+            socket: at.socket()?,
+            tier,
+            client: None,
+        })
+    }
+
+    fn client(&mut self) -> anyhow::Result<&ot_client::Client> {
+        if self.client.is_none() {
+            let client = self
+                .runtime
+                .block_on(connect(&self.socket))
+                .context("otd issues each agent its token: start it (`ot daemon start`)")?;
+            self.client = Some(client);
+        }
+        self.client.as_ref().context("no connection")
+    }
+}
+
+impl Otd<'_> {
+    /// Sign in as `token` and ask who it is: `true` when it works.
+    fn signs_in(&self, token: &str) -> anyhow::Result<bool> {
+        self.runtime.block_on(async {
+            let connected = tokio::time::timeout(
+                call_timeout(),
+                ot_client::connect_unix_as_agent(&self.socket, Some(token)),
+            )
+            .await
+            .context("timed out connecting")?;
+            // otd answers a refused token by refusing the connection itself.
+            let Ok(agent) = connected else {
+                return Ok(false);
+            };
+            let current = tokio::time::timeout(call_timeout(), agent.agent_client_current())
+                .await
+                .context("timed out")?;
+            Ok(matches!(current, Ok(Some(_))))
+        })
+    }
+}
+
+impl Tokens for Otd<'_> {
+    fn check(&mut self, token: &str) -> TokenCheck {
+        let Some(id) = token_client(token) else {
+            return TokenCheck::Revoked;
+        };
+        match self.signs_in(token) {
+            Ok(true) | Err(_) => TokenCheck::Valid,
+            Ok(false) => {
+                let runtime = self.runtime;
+                let Ok(otd) = self.client() else {
+                    return TokenCheck::Valid;
+                };
+                let listed = runtime.block_on(async {
+                    tokio::time::timeout(call_timeout(), otd.agent_client_list()).await
+                });
+                match listed {
+                    Ok(Ok(clients)) if clients.iter().any(|c| c.id == id) => TokenCheck::Lapsed(id),
+                    Ok(Ok(_)) => TokenCheck::Revoked,
+                    _ => TokenCheck::Valid,
+                }
+            }
+        }
+    }
+
+    fn renew(&mut self, id: AgentClientId) -> anyhow::Result<String> {
+        let runtime = self.runtime;
+        let otd = self.client()?;
+        let renewed = runtime.block_on(async {
+            tokio::time::timeout(call_timeout(), otd.agent_client_renew(id)).await
+        });
+        Ok(renewed
+            .context("timed out asking otd to renew a token")?
+            .context("otd could not renew the token")?
+            .token)
+    }
+
+    fn issue(&mut self, client: Client) -> anyhow::Result<String> {
+        let (name, kind) = client.agent();
+        let tier = self.tier;
+        let runtime = self.runtime;
+        let otd = self.client()?;
+        let issued = runtime.block_on(async {
+            tokio::time::timeout(
+                call_timeout(),
+                otd.agent_client_issue(NewAgentClient {
+                    name: name.to_owned(),
+                    kind,
+                    tier,
+                }),
+            )
+            .await
+        });
+        Ok(issued
+            .context("timed out asking otd for a token")?
+            .context("otd could not issue a token")?
+            .token)
+    }
+
+    fn revoke(&mut self, token: &str) {
+        let Some(id) = token_client(token) else {
+            return;
+        };
+        let runtime = self.runtime;
+        let Ok(otd) = self.client() else {
+            return;
+        };
+        let _ = runtime.block_on(async {
+            tokio::time::timeout(call_timeout(), otd.agent_client_revoke(id)).await
+        });
+    }
 }
 
 pub(crate) fn run(action: Action, at: &Where) -> anyhow::Result<()> {
@@ -637,7 +992,11 @@ pub(crate) fn run(action: Action, at: &Where) -> anyhow::Result<()> {
             }
             return Ok(());
         }
-        Action::Install { common, force } => {
+        Action::Install {
+            common,
+            force,
+            tier,
+        } => {
             if !expected.is_file() {
                 anyhow::bail!("{} does not exist", expected.display());
             }
@@ -647,17 +1006,21 @@ pub(crate) fn run(action: Action, at: &Where) -> anyhow::Result<()> {
                     expected.parent().unwrap_or(&expected).display()
                 );
             }
+            let mut tokens = Otd::new(&runtime, at, tier.into())?;
             report(
                 "install",
-                &install(&lookup, &expected, common.client),
+                &install(&lookup, &expected, common.client, &mut tokens),
                 false,
             )
         }
-        Action::Uninstall { common } => report(
-            "remove",
-            &uninstall(&lookup, &expected, common.client),
-            false,
-        ),
+        Action::Uninstall { common } => {
+            let mut tokens = Otd::new(&runtime, at, AgentTier::ReadOnly)?;
+            report(
+                "remove",
+                &uninstall(&lookup, &expected, common.client, &mut tokens),
+                false,
+            )
+        }
         Action::Repair { common } => {
             // Outside a bundle there is no current bundle path to repair towards.
             if !in_bundle(&expected) {
@@ -715,8 +1078,21 @@ mod tests {
         fn seed(&self, client: &str, command: &str) {
             std::fs::write(self.state(client), command).expect("seed");
         }
+        fn seed_with_token(&self, client: &str, command: &str, token: &str) {
+            std::fs::write(self.state(client), format!("{command}\n{token}")).expect("seed");
+        }
+        /// The registered command (the state file's first line).
         fn registered(&self, client: &str) -> Option<String> {
-            std::fs::read_to_string(self.state(client)).ok()
+            std::fs::read_to_string(self.state(client))
+                .ok()
+                .map(|text| text.lines().next().unwrap_or_default().to_owned())
+        }
+        /// The registered token (its second line), if any.
+        fn token(&self, client: &str) -> Option<String> {
+            std::fs::read_to_string(self.state(client))
+                .ok()
+                .and_then(|text| text.lines().nth(1).map(str::to_owned))
+                .filter(|token| !token.is_empty())
         }
 
         /// A fake `claude` that keeps its one registration in a file and prints what the real
@@ -728,10 +1104,15 @@ mod tests {
                 &format!(
                     r#"echo "$@ PATH=$PATH" >> '{log}'
 case "$2" in
-  add) printf '%s' "$7" > '{state}' ;;
+  add) cmd=""; tok=""; prev=""
+    for a in "$@"; do [ "$prev" = "--env" ] && tok="${{a#OT_MCP_TOKEN=}}"; prev="$a"; cmd="$a"; done
+    printf '%s\n%s' "$cmd" "$tok" > '{state}' ;;
   remove) rm -f '{state}' ;;
   get) [ -f '{state}' ] || {{ echo "No MCP server named \"$3\" found"; exit 1; }}
-    printf '%s:\n  Scope: User config (available in all your projects)\n  Status: ok Connected\n  Type: stdio\n  Command: %s\n  Args:\n  Environment:\n\nTo remove this server, run: claude mcp remove\n' "$3" "$(cat '{state}')" ;;
+    tok="$(sed -n 2p '{state}')"
+    printf '%s:\n  Scope: User config (available in all your projects)\n  Status: ok Connected\n  Type: stdio\n  Command: %s\n  Args:\n  Environment:\n' "$3" "$(sed -n 1p '{state}')"
+    [ -n "$tok" ] && printf '    OT_MCP_TOKEN=%s\n' "$tok"
+    printf '\nTo remove this server, run: claude mcp remove\n' ;;
 esac
 "#,
                     log = log.display(),
@@ -747,10 +1128,14 @@ esac
                 &format!(
                     r#"echo "$@ PATH=$PATH" >> '{log}'
 case "$2" in
-  add) printf '%s' "$5" > '{state}' ;;
+  add) cmd=""; tok=""; prev=""
+    for a in "$@"; do [ "$prev" = "--env" ] && tok="${{a#OT_MCP_TOKEN=}}"; prev="$a"; cmd="$a"; done
+    printf '%s\n%s' "$cmd" "$tok" > '{state}' ;;
   remove) rm -f '{state}' ;;
   get) [ -f '{state}' ] || {{ echo "Error: No MCP server named '$3' found."; exit 1; }}
-    printf '{{"name":"%s","enabled":true,"transport":{{"type":"stdio","command":"%s","args":[],"env":null}}}}\n' "$3" "$(cat '{state}')" ;;
+    tok="$(sed -n 2p '{state}')"; env=null
+    [ -n "$tok" ] && env="{{\"OT_MCP_TOKEN\":\"$tok\"}}"
+    printf '{{"name":"%s","enabled":true,"transport":{{"type":"stdio","command":"%s","args":[],"env":%s}}}}\n' "$3" "$(sed -n 1p '{state}')" "$env" ;;
 esac
 "#,
                     log = log.display(),
@@ -769,6 +1154,47 @@ esac
         }
     }
 
+    /// Hands out `t<n>` tokens shaped like otd's and remembers what it revoked.
+    #[derive(Default)]
+    struct FakeTokens {
+        issued: Vec<(Client, String)>,
+        revoked: Vec<String>,
+        /// Tokens that no longer sign in although their client is connected.
+        lapsed: Vec<String>,
+        /// Tokens whose client was revoked.
+        gone: Vec<String>,
+        renewed: Vec<(AgentClientId, String)>,
+    }
+
+    impl Tokens for FakeTokens {
+        fn issue(&mut self, client: Client) -> anyhow::Result<String> {
+            let id = AgentClientId::new_v7();
+            let token = format!("{id}.{:064x}", self.issued.len());
+            self.issued.push((client, token.clone()));
+            Ok(token)
+        }
+
+        fn revoke(&mut self, token: &str) {
+            self.revoked.push(token.to_owned());
+        }
+
+        fn check(&mut self, token: &str) -> TokenCheck {
+            if self.gone.iter().any(|t| t == token) {
+                TokenCheck::Revoked
+            } else if self.lapsed.iter().any(|t| t == token) {
+                token_client(token).map_or(TokenCheck::Revoked, TokenCheck::Lapsed)
+            } else {
+                TokenCheck::Valid
+            }
+        }
+
+        fn renew(&mut self, id: AgentClientId) -> anyhow::Result<String> {
+            let token = format!("{id}.{}", "f".repeat(64));
+            self.renewed.push((id, token.clone()));
+            Ok(token)
+        }
+    }
+
     fn outcomes(results: &Results) -> Vec<(Client, Outcome)> {
         results
             .iter()
@@ -781,10 +1207,11 @@ esac
     #[test]
     fn fresh_install_registers_the_canonical_path_in_both_clients() {
         let f = fixture();
+        let mut tokens = FakeTokens::default();
         f.fake_claude();
         f.fake_codex();
         let effective = format!("{}:/usr/bin:/bin", f.bin.display());
-        let results = install(&f.lookup(&effective), &f.expected, None);
+        let results = install(&f.lookup(&effective), &f.expected, None, &mut tokens);
         assert_eq!(
             outcomes(&results),
             [
@@ -796,27 +1223,43 @@ esac
         assert_eq!(f.registered("claude").as_deref(), Some(expected.as_str()));
         assert_eq!(f.registered("codex").as_deref(), Some(expected.as_str()));
         // A typed argv, and the clients run with the daemon's PATH.
+        let (claude_token, codex_token) = (&tokens.issued[0].1, &tokens.issued[1].1);
         assert!(
             f.log("claude").contains(&format!(
-                "mcp add --scope user openthrottle-apex -- {expected} PATH={effective}"
+                "mcp add --scope user --env OT_MCP_TOKEN={claude_token} openthrottle-apex -- \
+                 {expected} PATH={effective}"
             )),
             "{}",
             f.log("claude")
         );
-        assert!(
-            f.log("codex")
-                .contains(&format!("mcp add openthrottle-apex -- {expected}"))
+        assert!(f.log("codex").contains(&format!(
+            "mcp add openthrottle-apex --env OT_MCP_TOKEN={codex_token} -- {expected}"
+        )));
+        // Each client got its own token, and it is what the registration holds.
+        assert_eq!(f.token("claude").as_ref(), Some(claude_token));
+        assert_eq!(f.token("codex").as_ref(), Some(codex_token));
+        assert_eq!(
+            tokens.issued.iter().map(|(c, _)| *c).collect::<Vec<_>>(),
+            [Client::Claude, Client::Codex]
         );
     }
 
     #[test]
     fn a_matching_repeat_changes_nothing() {
         let f = fixture();
+        let mut tokens = FakeTokens::default();
         f.fake_claude();
-        f.seed("claude", &f.expected.display().to_string());
+        let token = format!("{}.{}", AgentClientId::new_v7(), "a".repeat(64));
+        f.seed_with_token("claude", &f.expected.display().to_string(), &token);
         let effective = format!("{}:/usr/bin:/bin", f.bin.display());
-        let results = install(&f.lookup(&effective), &f.expected, Some(Client::Claude));
+        let results = install(
+            &f.lookup(&effective),
+            &f.expected,
+            Some(Client::Claude),
+            &mut tokens,
+        );
         assert_eq!(outcomes(&results), [(Client::Claude, Outcome::Unchanged)]);
+        assert!(tokens.issued.is_empty());
         assert!(!f.log("claude").contains("add"), "{}", f.log("claude"));
         assert!(!f.log("claude").contains("remove"));
     }
@@ -824,10 +1267,16 @@ esac
     #[test]
     fn a_stale_path_is_removed_and_added_again() {
         let f = fixture();
+        let mut tokens = FakeTokens::default();
         f.fake_codex();
         f.seed("codex", OLD);
         let effective = format!("{}:/usr/bin:/bin", f.bin.display());
-        let results = install(&f.lookup(&effective), &f.expected, Some(Client::Codex));
+        let results = install(
+            &f.lookup(&effective),
+            &f.expected,
+            Some(Client::Codex),
+            &mut tokens,
+        );
         assert_eq!(outcomes(&results), [(Client::Codex, Outcome::Replaced)]);
         assert_eq!(
             f.registered("codex").as_deref(),
@@ -840,6 +1289,7 @@ esac
     #[test]
     fn install_replaces_a_customised_entry_but_repair_and_uninstall_leave_it() {
         let f = fixture();
+        let mut tokens = FakeTokens::default();
         f.fake_claude();
         f.seed("claude", "/opt/my/own-mcp");
         let effective = format!("{}:/usr/bin:/bin", f.bin.display());
@@ -847,11 +1297,11 @@ esac
 
         let results = repair(&lookup, &f.expected, Some(Client::Claude));
         assert_eq!(outcomes(&results), [(Client::Claude, Outcome::Unchanged)]);
-        let results = uninstall(&lookup, &f.expected, Some(Client::Claude));
+        let results = uninstall(&lookup, &f.expected, Some(Client::Claude), &mut tokens);
         assert_eq!(outcomes(&results), [(Client::Claude, Outcome::LeftAlone)]);
         assert_eq!(f.registered("claude").as_deref(), Some("/opt/my/own-mcp"));
 
-        let results = install(&lookup, &f.expected, Some(Client::Claude));
+        let results = install(&lookup, &f.expected, Some(Client::Claude), &mut tokens);
         assert_eq!(outcomes(&results), [(Client::Claude, Outcome::Replaced)]);
     }
 
@@ -887,10 +1337,11 @@ esac
     #[test]
     fn a_missing_client_is_skipped_not_an_error() {
         let f = fixture();
+        let mut tokens = FakeTokens::default();
         f.fake_claude();
         let effective = format!("{}:/usr/bin:/bin", f.bin.display());
         let lookup = f.lookup(&effective);
-        let results = install(&lookup, &f.expected, None);
+        let results = install(&lookup, &f.expected, None, &mut tokens);
         assert_eq!(
             outcomes(&results),
             [
@@ -909,12 +1360,13 @@ esac
     #[test]
     fn uninstall_removes_a_current_or_stale_entry() {
         let f = fixture();
+        let mut tokens = FakeTokens::default();
         f.fake_claude();
         f.fake_codex();
         f.seed("claude", &f.expected.display().to_string());
         f.seed("codex", OLD);
         let effective = format!("{}:/usr/bin:/bin", f.bin.display());
-        let results = uninstall(&f.lookup(&effective), &f.expected, None);
+        let results = uninstall(&f.lookup(&effective), &f.expected, None, &mut tokens);
         assert_eq!(
             outcomes(&results),
             [
@@ -924,7 +1376,7 @@ esac
         );
         assert_eq!(f.registered("claude"), None);
         assert_eq!(f.registered("codex"), None);
-        let results = uninstall(&f.lookup(&effective), &f.expected, None);
+        let results = uninstall(&f.lookup(&effective), &f.expected, None, &mut tokens);
         assert_eq!(
             outcomes(&results),
             [
@@ -996,13 +1448,155 @@ esac
     }
 
     #[test]
+    fn install_scopes_a_registration_from_before_tiers() {
+        let f = fixture();
+        let mut tokens = FakeTokens::default();
+        f.fake_claude();
+        // Current path, but no token: full access, so install replaces it.
+        f.seed("claude", &f.expected.display().to_string());
+        let effective = format!("{}:/usr/bin:/bin", f.bin.display());
+        let lookup = f.lookup(&effective);
+        let s = status(&lookup, &f.expected, Some(Client::Claude));
+        assert_eq!(s.clients[0].agent_client_id, None);
+        assert!(
+            report_status(&s).contains("no token"),
+            "{}",
+            report_status(&s)
+        );
+
+        let results = install(&lookup, &f.expected, Some(Client::Claude), &mut tokens);
+        assert_eq!(outcomes(&results), [(Client::Claude, Outcome::Replaced)]);
+        let token = f.token("claude").expect("a token");
+        assert_eq!(tokens.issued[0].1, token);
+        // Nothing to revoke: the old entry had no token.
+        assert!(tokens.revoked.is_empty());
+        let s = status(&lookup, &f.expected, Some(Client::Claude));
+        assert_eq!(s.clients[0].state, State::Connected);
+        assert_eq!(
+            s.clients[0].agent_client_id.as_deref(),
+            token.split('.').next()
+        );
+    }
+
+    #[test]
+    fn repair_keeps_the_token_and_uninstall_revokes_it() {
+        let f = fixture();
+        let mut tokens = FakeTokens::default();
+        f.fake_codex();
+        let token = format!("{}.{}", AgentClientId::new_v7(), "b".repeat(64));
+        f.seed_with_token("codex", OLD, &token);
+        let effective = format!("{}:/usr/bin:/bin", f.bin.display());
+        let lookup = f.lookup(&effective);
+
+        // A token is ours to manage, so the entry still reads as stale, not customised.
+        let results = repair(&lookup, &f.expected, Some(Client::Codex));
+        assert_eq!(outcomes(&results), [(Client::Codex, Outcome::Replaced)]);
+        assert_eq!(f.token("codex").as_deref(), Some(token.as_str()));
+        assert_eq!(
+            f.registered("codex").as_deref(),
+            Some(f.expected.display().to_string().as_str())
+        );
+
+        let results = uninstall(&lookup, &f.expected, Some(Client::Codex), &mut tokens);
+        assert_eq!(outcomes(&results), [(Client::Codex, Outcome::Removed)]);
+        assert_eq!(tokens.revoked, [token]);
+    }
+
+    #[test]
+    fn replacing_a_stale_scoped_entry_revokes_the_old_token() {
+        let f = fixture();
+        let mut tokens = FakeTokens::default();
+        f.fake_claude();
+        let old = format!("{}.{}", AgentClientId::new_v7(), "c".repeat(64));
+        f.seed_with_token("claude", OLD, &old);
+        let effective = format!("{}:/usr/bin:/bin", f.bin.display());
+        let results = install(
+            &f.lookup(&effective),
+            &f.expected,
+            Some(Client::Claude),
+            &mut tokens,
+        );
+        assert_eq!(outcomes(&results), [(Client::Claude, Outcome::Replaced)]);
+        assert_eq!(tokens.revoked, [old]);
+        assert_eq!(f.token("claude"), Some(tokens.issued[0].1.clone()));
+    }
+
+    #[test]
+    fn install_renews_a_lapsed_token_and_replaces_a_revoked_one() {
+        let f = fixture();
+        f.fake_claude();
+        let id = AgentClientId::new_v7();
+        let old = format!("{id}.{}", "d".repeat(64));
+        f.seed_with_token("claude", &f.expected.display().to_string(), &old);
+        let effective = format!("{}:/usr/bin:/bin", f.bin.display());
+        let lookup = f.lookup(&effective);
+
+        // Lapsed: the same client gets a new token, so its tier stays.
+        let mut tokens = FakeTokens {
+            lapsed: vec![old.clone()],
+            ..FakeTokens::default()
+        };
+        let results = install(&lookup, &f.expected, Some(Client::Claude), &mut tokens);
+        assert_eq!(outcomes(&results), [(Client::Claude, Outcome::Renewed)]);
+        assert_eq!(tokens.renewed.len(), 1);
+        assert_eq!(tokens.renewed[0].0, id);
+        assert_eq!(f.token("claude"), Some(tokens.renewed[0].1.clone()));
+        assert!(tokens.issued.is_empty() && tokens.revoked.is_empty());
+
+        // Revoked in the app: a new client, and nothing to revoke.
+        let current = f.token("claude").expect("a token");
+        let mut tokens = FakeTokens {
+            gone: vec![current],
+            ..FakeTokens::default()
+        };
+        let results = install(&lookup, &f.expected, Some(Client::Claude), &mut tokens);
+        assert_eq!(outcomes(&results), [(Client::Claude, Outcome::Replaced)]);
+        assert_eq!(f.token("claude"), Some(tokens.issued[0].1.clone()));
+        assert!(tokens.revoked.is_empty());
+    }
+
+    #[test]
+    fn a_refused_registration_revokes_its_token_and_never_shows_it() {
+        let f = fixture();
+        let mut tokens = FakeTokens::default();
+        // A claude that reads fine but refuses every add.
+        script(
+            &f.bin.join("claude"),
+            r#"case "$2" in get) echo "No MCP server named x found"; exit 1 ;; add) echo nope; exit 1 ;; esac"#,
+        );
+        let effective = format!("{}:/usr/bin:/bin", f.bin.display());
+        let results = install(
+            &f.lookup(&effective),
+            &f.expected,
+            Some(Client::Claude),
+            &mut tokens,
+        );
+        let err = results[0].1.as_ref().expect_err("refused");
+        let issued = &tokens.issued[0].1;
+        assert_eq!(tokens.revoked, std::slice::from_ref(issued));
+        let message = format!("{err:#}");
+        assert!(!message.contains(issued), "{message}");
+        assert!(message.contains("<redacted>"), "{message}");
+    }
+
+    #[test]
     fn parses_the_real_claude_and_codex_output() {
         let claude = "openthrottle-apex:\n  Scope: User config (available in all your projects)\n  Status: ✔ Connected\n  Type: stdio\n  Command: /Users/m/.cargo/bin/ot-mcp\n  Args:\n  Environment:\n\nTo remove this server, run: claude mcp remove openthrottle-apex -s user\n";
         assert_eq!(
             parse_claude(claude),
             Registration::Present {
                 command: "/Users/m/.cargo/bin/ot-mcp".into(),
-                has_extras: false
+                has_extras: false,
+                token: None,
+            }
+        );
+        let scoped = claude.replace("Environment:\n", "Environment:\n    OT_MCP_TOKEN=abc.def\n");
+        assert_eq!(
+            parse_claude(&scoped),
+            Registration::Present {
+                command: "/Users/m/.cargo/bin/ot-mcp".into(),
+                has_extras: false,
+                token: Some("abc.def".into()),
             }
         );
         let with_env = claude.replace("Environment:\n", "Environment:\n    OTD_SOCKET=/x\n");
@@ -1022,7 +1616,17 @@ esac
                 .expect("json"),
             Registration::Present {
                 command: "/a/ot-mcp".into(),
-                has_extras: true
+                has_extras: true,
+                token: None,
+            }
+        );
+        assert_eq!(
+            parse_codex(r#"{"name":"x","transport":{"type":"stdio","command":"/a/ot-mcp","args":[],"env":{"OT_MCP_TOKEN":"t.s"}}}"#)
+                .expect("json"),
+            Registration::Present {
+                command: "/a/ot-mcp".into(),
+                has_extras: false,
+                token: Some("t.s".into()),
             }
         );
     }

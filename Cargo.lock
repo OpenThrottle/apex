@@ -4679,12 +4679,20 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "ot-client",
+ "reqwest",
  "rmcp",
+ "rustls",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
+ "tower",
  "tracing",
  "tracing-subscriber",
 ]
@@ -4750,9 +4758,13 @@ name = "ot-service"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
+ "form_urlencoded",
  "getrandom 0.3.4",
  "http",
+ "http-body-util",
  "hyper",
+ "hyper-util",
  "jsonrpsee",
  "nix 0.31.4",
  "ot-agents",
@@ -4784,6 +4796,7 @@ dependencies = [
  "tokio-util",
  "tower",
  "tracing",
+ "url",
 ]
 
 [[package]]
@@ -4883,6 +4896,8 @@ dependencies = [
  "ot-client",
  "ot-domain",
  "ot-service",
+ "reqwest",
+ "rustls",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
@@ -5855,7 +5870,13 @@ version = "3.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc4fa9a7558c480e1817c0f02e9a73782001ac1f47fb9d26cc073915963282ea"
 dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "bytes",
  "futures",
+ "http",
+ "http-body",
+ "http-body-util",
  "indexmap",
  "jiff",
  "libc",
@@ -5863,14 +5884,17 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "process-wrap",
+ "rand 0.10.4",
  "schemars",
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "sse-stream",
  "thiserror 2.0.21",
  "tokio",
  "tokio-stream",
  "tokio-util",
+ "tower-service",
  "tracing",
  "unicode-general-category",
  "unicode-normalization",
@@ -6727,6 +6751,19 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "url",
+]
+
+[[package]]
+name = "sse-stream"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c25ac7aff0abd1dbc474536e40416e1102c7dd9bfba0b9861c6d357f835dcfb4"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http-body",
+ "http-body-util",
+ "pin-project-lite",
 ]
 
 [[package]]

@@ -127,6 +127,8 @@ struct State {
     textgen: ot_client::TextGenState,
     /// The local models endpoint, as the daemon would report it (no server is asked here).
     local_models: ot_client::LocalEndpointState,
+    /// The outside agents connected to the demo daemon (no `ot-mcp` ever signs in here).
+    agent_clients: Vec<ot_client::domain::AgentClient>,
     /// The PATH the daemon reports, with the `extra_path` the demo lets the user edit.
     path: ot_client::PathInfo,
     pairing_codes: u32,
@@ -403,6 +405,7 @@ impl MemoryDaemon {
                     wake_refusal: None,
                     textgen: demo_textgen(),
                     local_models: demo_local_models(),
+                    agent_clients: demo_agent_clients(),
                     path: ot_client::PathInfo {
                         effective: "/usr/bin:/bin".to_owned(),
                         ..ot_client::PathInfo::default()
@@ -1962,6 +1965,82 @@ impl AppClient for MemoryDaemon {
         })
     }
 
+    async fn agent_clients(&self) -> Fallible<Vec<ot_client::domain::AgentClient>> {
+        self.reach()?;
+        Ok(self.state().agent_clients.clone())
+    }
+
+    async fn agent_client_issuer(&self) -> Fallible<Option<String>> {
+        self.reach()?;
+        Ok(Some("http://127.0.0.1:7421".to_owned()))
+    }
+
+    async fn issue_agent_client(
+        &self,
+        client: ot_client::NewAgentClient,
+    ) -> Fallible<ot_client::IssuedAgentClient> {
+        self.reach()?;
+        let now = UnixMillis::now();
+        let made = ot_client::domain::AgentClient {
+            id: ot_client::domain::AgentClientId::new_v7(),
+            name: client.name,
+            kind: client.kind,
+            tier: client.tier,
+            created_at: now,
+            issued_at: now,
+            last_used_at: None,
+            expires_at: ot_client::domain::AgentClient::expiry(now, None),
+        };
+        self.state().agent_clients.push(made.clone());
+        Ok(ot_client::IssuedAgentClient {
+            token: demo_agent_token(made.id),
+            client: made,
+        })
+    }
+
+    async fn set_agent_client_tier(
+        &self,
+        id: ot_client::domain::AgentClientId,
+        tier: ot_client::domain::AgentTier,
+    ) -> Fallible<ot_client::domain::AgentClient> {
+        self.reach()?;
+        let mut state = self.state();
+        let client = state
+            .agent_clients
+            .iter_mut()
+            .find(|c| c.id == id)
+            .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, "agent client not found"))?;
+        client.tier = tier;
+        Ok(client.clone())
+    }
+
+    async fn renew_agent_client(
+        &self,
+        id: ot_client::domain::AgentClientId,
+    ) -> Fallible<ot_client::IssuedAgentClient> {
+        self.reach()?;
+        let mut state = self.state();
+        let client = state
+            .agent_clients
+            .iter_mut()
+            .find(|c| c.id == id)
+            .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, "agent client not found"))?;
+        let now = UnixMillis::now();
+        client.issued_at = now;
+        client.last_used_at = None;
+        client.expires_at = ot_client::domain::AgentClient::expiry(now, None);
+        Ok(ot_client::IssuedAgentClient {
+            token: demo_agent_token(id),
+            client: client.clone(),
+        })
+    }
+
+    async fn revoke_agent_client(&self, id: ot_client::domain::AgentClientId) -> Fallible<()> {
+        self.reach()?;
+        self.state().agent_clients.retain(|c| c.id != id);
+        Ok(())
+    }
+
     async fn local_models(&self) -> Fallible<ot_client::LocalEndpointState> {
         self.reach()?;
         Ok(self.state().local_models.clone())
@@ -3497,6 +3576,56 @@ fn demo_has_no_agent() -> ClientFailure {
 
 /// The models the demo's local endpoint serves: the composer lists them under Local models.
 pub(crate) const DEMO_LOCAL_MODELS: [&str; 3] = ["qwen3-coder", "llama3.2", "gemma3"];
+
+/// The demo daemon's connected agents: Claude Code in use, Codex read-only and never used, and an
+/// HTTP client whose token lapsed.
+fn demo_agent_clients() -> Vec<ot_client::domain::AgentClient> {
+    use ot_client::domain::{AgentClient, AgentClientId, AgentClientKind, AgentTier};
+    const DAY: i64 = 86_400_000;
+    let now = UnixMillis::now().0;
+    let client = |name: &str, kind, tier, issued: i64, used: Option<i64>| {
+        let issued_at = UnixMillis(now - issued);
+        let last_used_at = used.map(|ago| UnixMillis(now - ago));
+        AgentClient {
+            id: AgentClientId::new_v7(),
+            name: name.to_owned(),
+            kind,
+            tier,
+            created_at: issued_at,
+            issued_at,
+            last_used_at,
+            expires_at: AgentClient::expiry(issued_at, last_used_at),
+        }
+    };
+    vec![
+        client(
+            "Claude Code",
+            AgentClientKind::ClaudeCode,
+            AgentTier::Launch,
+            12 * DAY,
+            Some(2 * 3_600_000),
+        ),
+        client(
+            "Codex",
+            AgentClientKind::Codex,
+            AgentTier::ReadOnly,
+            3 * DAY,
+            None,
+        ),
+        client(
+            "Cursor",
+            AgentClientKind::Http,
+            AgentTier::Full,
+            50 * DAY,
+            Some(41 * DAY),
+        ),
+    ]
+}
+
+/// A token shaped like otd's, for the demo daemon.
+fn demo_agent_token(id: ot_client::domain::AgentClientId) -> String {
+    format!("{id}.{}", Uuid::now_v7().simple())
+}
 
 /// The demo daemon's local endpoint: Ollama on its own URL, with no key.
 fn demo_local_models() -> ot_client::LocalEndpointState {

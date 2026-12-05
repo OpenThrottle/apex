@@ -124,6 +124,10 @@ id_type!(
     DeviceId
 );
 id_type!(
+    /// An outside-agent client's id: a row of `agent_clients` (OT plan 01a23a7f).
+    AgentClientId
+);
+id_type!(
     /// An agent account's id: a row of `agent_accounts`.
     AgentAccountId
 );

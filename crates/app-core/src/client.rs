@@ -14,12 +14,12 @@ use ot_client::domain::{
     SettingsScope, WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
 };
 use ot_client::domain::{
-    AgentStatus, AvatarMime, Chat, ChatChild, ChatGroup, ChatGroupId, ChatId, ChatIssueLink,
-    ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId, Device, DeviceId, DriverCapabilities,
-    NewProject, NewSchedule, OutputChunk, PermissionChoice, Plan, PlanId, PlanPatch, PlanRun,
-    ProjectId, ProjectPatch, QuestionAnswers, Repository, RepositoryId, RepositoryPatch, RunId,
-    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchResults, Task, TaskId, TurnEdit,
-    UsageRange, WorkStatus,
+    AgentClient, AgentClientId, AgentStatus, AgentTier, AvatarMime, Chat, ChatChild, ChatGroup,
+    ChatGroupId, ChatId, ChatIssueLink, ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId,
+    Device, DeviceId, DriverCapabilities, NewProject, NewSchedule, OutputChunk, PermissionChoice,
+    Plan, PlanId, PlanPatch, PlanRun, ProjectId, ProjectPatch, QuestionAnswers, Repository,
+    RepositoryId, RepositoryPatch, RunId, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec,
+    SearchResults, Task, TaskId, TurnEdit, UsageRange, WorkStatus,
 };
 use ot_client::{
     AgentSessionChange, Base64Bytes, ChangesBase, ChatAppResource, ChatChanges, ChatSent,
@@ -401,6 +401,28 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         config: ot_client::LocalEndpointConfig,
     ) -> impl Future<Output = Fallible<ot_client::LocalModelsTest>> + Send;
+    /// `agentClient.list`: the outside agents connected to otd (OT plan 01a23a7f).
+    fn agent_clients(&self) -> impl Future<Output = Fallible<Vec<AgentClient>>> + Send;
+    /// `agentClient.issuer`: where browser sign-in is served; `None` when it is off.
+    fn agent_client_issuer(&self) -> impl Future<Output = Fallible<Option<String>>> + Send;
+    /// `agentClient.issue`: make a token for a new agent.
+    fn issue_agent_client(
+        &self,
+        client: ot_client::NewAgentClient,
+    ) -> impl Future<Output = Fallible<ot_client::IssuedAgentClient>> + Send;
+    /// `agentClient.setTier`.
+    fn set_agent_client_tier(
+        &self,
+        id: AgentClientId,
+        tier: AgentTier,
+    ) -> impl Future<Output = Fallible<AgentClient>> + Send;
+    /// `agentClient.renew`: a new token; the old one stops working.
+    fn renew_agent_client(
+        &self,
+        id: AgentClientId,
+    ) -> impl Future<Output = Fallible<ot_client::IssuedAgentClient>> + Send;
+    /// `agentClient.revoke`.
+    fn revoke_agent_client(&self, id: AgentClientId) -> impl Future<Output = Fallible<()>> + Send;
     /// The "wake this Mac for scheduled runs" setting and the wake registered for it.
     fn wake_setting(&self) -> impl Future<Output = Fallible<WakeSetting>> + Send;
     /// Turn the wake on or off. Only a local client may.
@@ -1452,6 +1474,50 @@ impl AppClient for ot_client::Client {
         config: ot_client::LocalEndpointConfig,
     ) -> Fallible<ot_client::LocalModelsTest> {
         OtApiClient::local_models_test(self, Some(config))
+            .await
+            .map_err(failure)
+    }
+
+    async fn agent_clients(&self) -> Fallible<Vec<AgentClient>> {
+        OtApiClient::agent_client_list(self).await.map_err(failure)
+    }
+
+    async fn agent_client_issuer(&self) -> Fallible<Option<String>> {
+        OtApiClient::agent_client_issuer(self)
+            .await
+            .map_err(failure)
+    }
+
+    async fn issue_agent_client(
+        &self,
+        client: ot_client::NewAgentClient,
+    ) -> Fallible<ot_client::IssuedAgentClient> {
+        OtApiClient::agent_client_issue(self, client)
+            .await
+            .map_err(failure)
+    }
+
+    async fn set_agent_client_tier(
+        &self,
+        id: AgentClientId,
+        tier: AgentTier,
+    ) -> Fallible<AgentClient> {
+        OtApiClient::agent_client_set_tier(self, id, tier)
+            .await
+            .map_err(failure)
+    }
+
+    async fn renew_agent_client(
+        &self,
+        id: AgentClientId,
+    ) -> Fallible<ot_client::IssuedAgentClient> {
+        OtApiClient::agent_client_renew(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn revoke_agent_client(&self, id: AgentClientId) -> Fallible<()> {
+        OtApiClient::agent_client_revoke(self, id)
             .await
             .map_err(failure)
     }

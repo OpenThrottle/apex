@@ -342,6 +342,8 @@ async fn pairing_is_off_without_tcp() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let socket = dir.path().join("otd.sock");
     let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_otd"))
+            // Never the real 7421: a test daemon serves no OAuth sign-in.
+            .env("OTD_SIGN_IN", "off")
         .arg("--db")
         .arg(dir.path().join("otd.db"))
         .arg("--socket")
