@@ -24,6 +24,7 @@ extension SettingsPage {
         switch self {
         case .general: "gearshape"
         case .appearance: "paintpalette"
+        case .terminal: "terminal"
         case .agents: "cpu"
         case .worktrees: "arrow.triangle.branch"
         case .sourceControl: "arrow.triangle.pull"
@@ -118,6 +119,7 @@ private struct SettingsPageForm: View {
         case .devices: form { devices }
         case .connectedAgents: form { ConnectedAgentsSettingsPage(view: view.agentClients, send: send) }
         case .appearance: cardPage { AppearanceSettingsPage() }
+        case .terminal: cardPage { TerminalSettingsPage(view: view.terminal, send: send) }
         case .worktrees:
             cardPage {
                 WorktreesSettingsSection(view: view.worktrees, send: send)

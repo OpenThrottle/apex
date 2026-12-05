@@ -1746,6 +1746,15 @@ impl AppClient for MemoryDaemon {
         self.source_control_status_now(repository_id, refresh)
     }
 
+    async fn get_setting(
+        &self,
+        scope: SettingsScope,
+        key: ot_client::domain::SettingKey,
+    ) -> Fallible<ot_client::SettingEntry> {
+        self.reach()?;
+        self.get_setting_now(scope, key)
+    }
+
     async fn set_setting(
         &self,
         scope: SettingsScope,

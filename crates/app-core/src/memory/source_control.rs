@@ -266,6 +266,17 @@ impl MemoryDaemon {
         }
     }
 
+    /// `settings.get` as the demo daemon answers it.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for an unknown repository.
+    pub fn get_setting_now(&self, scope: SettingsScope, key: SettingKey) -> Fallible<SettingEntry> {
+        let state = self.state();
+        check_scope(&state, scope)?;
+        Ok(Self::entry(&state, scope, key))
+    }
+
     /// `settings.set` as the demo daemon answers it, with the real validation.
     ///
     /// # Errors

@@ -936,6 +936,13 @@ pub enum Effect {
     DismissTerminal {
         terminal_id: TerminalId,
     },
+    /// Read `terminal.shell` and `terminal.shellArgs` (global) for Settings › Terminal.
+    LoadTerminalSettings,
+    /// Override (`Some`) or clear (`None`) one of them, globally.
+    WriteTerminalSetting {
+        key: SettingKey,
+        value: Option<serde_json::Value>,
+    },
     // ----- project folders, per-repository changes, rewind (OT plan a2a61f62) -----
     /// A project's folders (`project.listFolders`) and the checkouts, which say what is missing.
     /// Reports `project_folders::Event::Loaded`.

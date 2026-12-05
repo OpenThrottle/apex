@@ -39,6 +39,7 @@ use crate::mcp_settings::{self, McpSettings, McpSettingsView};
 use crate::notifications::{NotifyPrefs, NotifyScope};
 use crate::scheduled_worktrees::{self, ScheduledWorktrees, ScheduledWorktreesView};
 use crate::source_control::{self, SourceControl, SourceControlInput, SourceControlView};
+use crate::terminal_settings::{self, TerminalSettings, TerminalSettingsView};
 use crate::textgen_settings::{self, TextGenSettings, TextGenSettingsView};
 use crate::worktree_settings::{self, WorktreeSettingsView, WorktreesSettings};
 
@@ -50,6 +51,8 @@ pub enum SettingsPage {
     General,
     /// The colour scheme, palette, accent, fonts and text size.
     Appearance,
+    /// The shell the integrated terminal runs, and its font, size and theme.
+    Terminal,
     /// The agent CLIs: versions, login and the billed account.
     Agents,
     /// Where worktrees go, how their branches are named and when they are cleaned up.
@@ -69,9 +72,10 @@ pub enum SettingsPage {
 
 impl SettingsPage {
     /// Every page, in the order they are listed.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::General,
         Self::Appearance,
+        Self::Terminal,
         Self::Agents,
         Self::Worktrees,
         Self::SourceControl,
@@ -87,6 +91,7 @@ impl SettingsPage {
         match self {
             Self::General => "General",
             Self::Appearance => "Appearance",
+            Self::Terminal => "Terminal",
             Self::Agents => "Agents",
             Self::Worktrees => "Worktrees",
             Self::SourceControl => "Source control",
@@ -221,6 +226,8 @@ pub enum Event {
     SourceControl(source_control::Event),
     /// Something in the Issues section.
     Issues(issue_settings::Event),
+    /// Something in the Terminal page's shell rows.
+    Terminal(terminal_settings::Event),
     /// The agent CLIs arrived.
     AgentsLoaded(Vec<AgentStatus>),
     /// `path.get` arrived with the agents: why they may be missing.
@@ -440,6 +447,9 @@ pub struct SettingsView {
     pub source_control: SourceControlView,
     /// Which tracker issues come from, and the Linear and Jira logins and bindings.
     pub issues: IssueSettingsView,
+    /// The shell terminals run and its arguments (Terminal page). The page's font, size and theme
+    /// rows come from the device's prefs: [`crate::AppearancePrefs::terminal_page`].
+    pub terminal: TerminalSettingsView,
     /// The worktrees scheduled runs left behind: size, run, dirty or unpushed, and removing them.
     pub scheduled_worktrees: ScheduledWorktreesView,
     /// The MCP servers agent runs can use: what is on, where, and how to add and manage them.
@@ -508,6 +518,7 @@ pub struct SettingsScreen {
     worktrees: WorktreesSettings,
     source_control: SourceControl,
     issues: IssueSettings,
+    terminal: TerminalSettings,
     scheduled_worktrees: ScheduledWorktrees,
     mcp: McpSettings,
     textgen: TextGenSettings,
@@ -566,6 +577,7 @@ impl SettingsScreen {
             worktrees: WorktreesSettings::new(),
             source_control: SourceControl::new(),
             issues: IssueSettings::new(),
+            terminal: TerminalSettings::new(),
             scheduled_worktrees: ScheduledWorktrees::new(),
             mcp: McpSettings::new(),
             textgen: TextGenSettings::new(),
@@ -639,6 +651,7 @@ impl SettingsScreen {
         self.source_control.set_read_only(reason.clone());
         self.issues.set_read_only(reason.clone());
         self.agent_clients.set_read_only(reason.clone());
+        self.terminal.set_read_only(reason.clone());
         self.pairing_unavailable = reason;
     }
 
@@ -704,6 +717,7 @@ impl SettingsScreen {
         self.worktrees.set_online(online);
         self.source_control.set_online(online);
         self.issues.set_online(online);
+        self.terminal.set_online(online);
         self.scheduled_worktrees.set_online(online);
         self.textgen.set_online(online);
         self.local_models.set_online(online);
@@ -960,6 +974,7 @@ impl SettingsScreen {
             Event::Worktrees(event) => self.worktrees.update(event),
             Event::SourceControl(event) => self.source_control.update(event),
             Event::Issues(event) => self.issues.update(event),
+            Event::Terminal(event) => self.terminal.update(event),
             Event::ScheduledWorktrees(event) => self.scheduled_worktrees.update(event),
             Event::TextGen(event) => self.textgen.update(event),
             Event::LocalModels(event) => self.local_models.update(event),
@@ -1055,6 +1070,8 @@ impl SettingsScreen {
             }
             // Held on the device: nothing to load.
             SettingsPage::Appearance => Vec::new(),
+            // The font, size and theme are held on the device; the shell is the daemon's.
+            SettingsPage::Terminal => self.terminal.update(terminal_settings::Event::Opened),
             SettingsPage::Agents => {
                 let mut effects = vec![Effect::LoadAgents];
                 effects.extend(self.textgen.update(textgen_settings::Event::Opened));
@@ -1363,6 +1380,7 @@ impl SettingsScreen {
             worktrees: self.worktrees.view(),
             source_control: self.source_control.view(),
             issues: self.issues.view(),
+            terminal: self.terminal.view(),
             scheduled_worktrees: self.scheduled_worktrees.view(),
             mcp: self.mcp.view(),
             dictation: dictation_settings::view(
@@ -1597,6 +1615,16 @@ mod tests {
     }
 
     #[test]
+    fn the_terminal_page_reads_the_shell_settings_when_it_opens() {
+        let mut screen = online();
+        let effects = screen.update(Event::Opened {
+            page: SettingsPage::Terminal,
+        });
+        assert_eq!(effects, [Effect::LoadTerminalSettings]);
+        assert_eq!(view(&screen).terminal.shell.label, "Shell");
+    }
+
+    #[test]
     fn the_view_lists_every_page_with_the_one_on_show_selected() {
         let fresh = SettingsScreen::new("/tmp/otd.sock".to_owned(), None);
         assert_eq!(view(&fresh).page, SettingsPage::General);
@@ -1610,6 +1638,7 @@ mod tests {
             [
                 "General",
                 "Appearance",
+                "Terminal",
                 "Agents",
                 "Worktrees",
                 "Source control",

@@ -42,6 +42,10 @@ pub enum SettingType {
     Location,
     /// `null` for "the repository's forge", or one of [`IssueTrackerKind`]'s string forms.
     OptionalIssueTracker,
+    /// `null` for "the default", or the absolute path of an existing executable file.
+    OptionalExecutable,
+    /// `null` for "the default", or an array of non-empty strings.
+    OptionalArguments,
 }
 
 /// A key a setting can be stored under. Unknown keys are errors.
@@ -67,7 +71,16 @@ pub enum SettingKey {
     IssuesJiraSite,
     /// The Jira project (its key, `OPS`) a repository's issues are filed under.
     IssuesJiraProject,
+    /// The shell a terminal runs (global only): `null` is the login shell.
+    TerminalShell,
+    /// The arguments the terminal's shell starts with (global only): `null` is
+    /// [`DEFAULT_SHELL_ARGS`].
+    TerminalShellArgs,
 }
+
+/// The arguments an interactive terminal shell starts with when `terminal.shellArgs` is unset:
+/// a login shell, interactive.
+pub const DEFAULT_SHELL_ARGS: [&str; 2] = ["-l", "-i"];
 
 /// Why a key or a value was refused.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -84,7 +97,7 @@ pub enum SettingError {
 
 impl SettingKey {
     /// Every key, in a stable order.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 17] = [
         Self::ForgeGithubEnabled,
         Self::ForgeGitlabEnabled,
         Self::ForgeBitbucketEnabled,
@@ -100,6 +113,8 @@ impl SettingKey {
         Self::IssuesLinearTeam,
         Self::IssuesJiraSite,
         Self::IssuesJiraProject,
+        Self::TerminalShell,
+        Self::TerminalShellArgs,
     ];
 
     /// The stored and wire name.
@@ -121,6 +136,8 @@ impl SettingKey {
             Self::IssuesLinearTeam => "issues.linear.team",
             Self::IssuesJiraSite => "issues.jira.site",
             Self::IssuesJiraProject => "issues.jira.project",
+            Self::TerminalShell => "terminal.shell",
+            Self::TerminalShellArgs => "terminal.shellArgs",
         }
     }
 
@@ -151,6 +168,8 @@ impl SettingKey {
             | Self::IssuesJiraProject => SettingType::OptionalString,
             Self::RepositoriesLocation => SettingType::Location,
             Self::IssuesTracker => SettingType::OptionalIssueTracker,
+            Self::TerminalShell => SettingType::OptionalExecutable,
+            Self::TerminalShellArgs => SettingType::OptionalArguments,
         }
     }
 
@@ -163,7 +182,10 @@ impl SettingKey {
     /// Whether the key may only be set globally: no repository overrides it.
     #[must_use]
     pub const fn global_only(self) -> bool {
-        matches!(self, Self::RepositoriesLocation)
+        matches!(
+            self,
+            Self::RepositoriesLocation | Self::TerminalShell | Self::TerminalShellArgs
+        )
     }
 
     /// The built-in default, used when no scope sets the key.
@@ -174,7 +196,9 @@ impl SettingKey {
             SettingType::String => Value::String("origin".to_owned()),
             SettingType::OptionalString
             | SettingType::OptionalForgeKind
-            | SettingType::OptionalIssueTracker => Value::Null,
+            | SettingType::OptionalIssueTracker
+            | SettingType::OptionalExecutable
+            | SettingType::OptionalArguments => Value::Null,
             SettingType::HostMappings => Value::Object(serde_json::Map::new()),
             SettingType::Location => Value::String(DEFAULT_REPOSITORIES_ROOT.to_owned()),
         }
@@ -227,6 +251,31 @@ impl SettingKey {
                     Ok(Value::String(kind.as_str().to_owned()))
                 }
             },
+            SettingType::OptionalExecutable => match value {
+                Value::Null => Ok(Value::Null),
+                other => {
+                    let path = text(other)?;
+                    check_executable(std::path::Path::new(&path)).map_err(&bad)?;
+                    Ok(Value::String(path))
+                }
+            },
+            SettingType::OptionalArguments => match value {
+                Value::Null => Ok(Value::Null),
+                Value::Array(items) => {
+                    let mut out = Vec::with_capacity(items.len());
+                    for item in items {
+                        let arg = item
+                            .as_str()
+                            .ok_or_else(|| bad("must be an array of strings"))?;
+                        if arg.is_empty() {
+                            return Err(bad("must not contain an empty argument"));
+                        }
+                        out.push(Value::String(arg.to_owned()));
+                    }
+                    Ok(Value::Array(out))
+                }
+                _ => Err(bad("must be an array of strings")),
+            },
             SettingType::Location => {
                 let text = text(value)?;
                 check_location(&text)
@@ -277,6 +326,40 @@ impl<'de> Deserialize<'de> for SettingKey {
         let name = String::deserialize(deserializer)?;
         Self::parse(&name).map_err(serde::de::Error::custom)
     }
+}
+
+/// Why `path` cannot be a shell: it must be absolute and name an existing executable file.
+fn check_executable(path: &std::path::Path) -> Result<(), &'static str> {
+    if !path.is_absolute() {
+        return Err("must be an absolute path");
+    }
+    let meta = std::fs::metadata(path).map_err(|_| "must name an existing file")?;
+    if !meta.is_file() {
+        return Err("must name a file, not a folder");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return Err("must name an executable file");
+        }
+    }
+    Ok(())
+}
+
+/// The typed form of a `terminal.shellArgs` value: its strings, or [`DEFAULT_SHELL_ARGS`] when it
+/// is `null` (or, which a validated value never is, not an array of strings).
+#[must_use]
+pub fn shell_args(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .and_then(|items| {
+            items
+                .iter()
+                .map(|item| item.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+        })
+        .unwrap_or_else(|| DEFAULT_SHELL_ARGS.map(str::to_owned).to_vec())
 }
 
 /// The typed form of a `forge.hostMappings` value (host to kind). Entries that do not parse are
@@ -435,6 +518,39 @@ mod tests {
             SettingKey::IssuesLinearTeam.validate(&json!(" ENG "))?,
             json!("ENG")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn the_terminal_shell_is_global_only_and_an_executable() -> Result<(), SettingError> {
+        let key = SettingKey::TerminalShell;
+        assert_eq!(key.default_value(), Value::Null);
+        assert_eq!(key.validate(&json!(" /bin/sh "))?, json!("/bin/sh"));
+        assert!(key.validate(&json!("sh")).is_err());
+        assert!(key.validate(&json!("/bin")).is_err());
+        assert!(key.validate(&json!("/no/such/shell")).is_err());
+        assert!(key.validate(&json!("/etc/hosts")).is_err());
+        assert!(key.validate(&json!("")).is_err());
+        assert_eq!(
+            key.validate_for(&json!("/bin/sh"), false),
+            Err(SettingError::GlobalOnly("terminal.shell"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_terminal_shell_args_are_non_empty_strings() -> Result<(), SettingError> {
+        let key = SettingKey::TerminalShellArgs;
+        assert_eq!(key.default_value(), Value::Null);
+        assert_eq!(key.validate(&json!(["-i"]))?, json!(["-i"]));
+        assert_eq!(key.validate(&json!([]))?, json!([]));
+        assert!(key.validate(&json!(["-l", ""])).is_err());
+        assert!(key.validate(&json!("-l -i")).is_err());
+        assert!(key.validate(&json!([1])).is_err());
+        assert!(key.validate_for(&json!(["-i"]), false).is_err());
+        assert_eq!(shell_args(&Value::Null), ["-l", "-i"]);
+        assert_eq!(shell_args(&json!(["--norc"])), ["--norc"]);
+        assert!(shell_args(&json!([])).is_empty());
         Ok(())
     }
 

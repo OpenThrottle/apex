@@ -453,6 +453,12 @@ pub trait AppClient: Send + Sync + 'static {
         repository_id: Option<RepositoryId>,
         refresh: bool,
     ) -> impl Future<Output = Fallible<SourceControlStatus>> + Send;
+    /// One setting as a scope stores it (`settings.get`): its own value, or the default.
+    fn get_setting(
+        &self,
+        scope: SettingsScope,
+        key: SettingKey,
+    ) -> impl Future<Output = Fallible<SettingEntry>> + Send;
     /// Override one setting at a scope (`settings.set`). Only a local client may.
     fn set_setting(
         &self,
@@ -1561,6 +1567,12 @@ impl AppClient for ot_client::Client {
         refresh: bool,
     ) -> Fallible<SourceControlStatus> {
         OtApiClient::source_control_status(self, repository_id, Some(refresh))
+            .await
+            .map_err(failure)
+    }
+
+    async fn get_setting(&self, scope: SettingsScope, key: SettingKey) -> Fallible<SettingEntry> {
+        OtApiClient::settings_get(self, scope, key)
             .await
             .map_err(failure)
     }

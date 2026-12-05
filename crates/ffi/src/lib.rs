@@ -72,6 +72,8 @@ use ot_app_core::{
 use ot_app_core::{
     AppearancePageView, AppearancePrefs, AppearanceScheme, AppearanceView, DockView, FontChoice,
     FontChoiceView, FontDesign, FontRowView, PaletteSwatchView, SchemeChoiceView, StepDirection,
+    TerminalAppearancePageView, TerminalAppearanceView, TerminalFont, TerminalSettingsInput,
+    TerminalSettingsView, TerminalShellRowView, TerminalThemeSwatchView,
 };
 use ot_app_core::{
     ChangeGroupView, ChangedFileView, ChangesBaseChoice, ChangesBaseOptionView, ChangesInput,
@@ -1054,6 +1056,9 @@ pub enum Intent {
     },
     ScheduledWorktrees {
         input: ScheduledWorktreeInput,
+    },
+    TerminalSettings {
+        input: TerminalSettingsInput,
     },
     TextGen {
         input: TextGenInput,
@@ -3502,6 +3507,7 @@ pub struct NotificationsView {
 pub enum SettingsPage {
     General,
     Appearance,
+    Terminal,
     Agents,
     Worktrees,
     SourceControl,
@@ -3559,6 +3565,7 @@ pub struct SettingsView {
     pub worktrees: WorktreeSettingsView,
     pub source_control: SourceControlView,
     pub issues: IssueSettingsView,
+    pub terminal: TerminalSettingsView,
     pub scheduled_worktrees: ScheduledWorktreesView,
     pub mcp: McpSettingsView,
     pub dictation: DictationSettingsView,
@@ -4168,6 +4175,45 @@ pub struct WorktreeAdvancedView {
     pub group: WorktreeGroup,
     pub title: String,
     pub expanded: bool,
+}
+
+/// Settings › Terminal's shell rows: see `ot_app_core::TerminalSettingsInput`.
+#[uniffi::remote(Enum)]
+pub enum TerminalSettingsInput {
+    Refresh,
+    SetShell { text: String },
+    SaveShell,
+    UseLoginShell,
+    SetArgs { text: String },
+    SaveArgs,
+    UseDefaultArgs,
+}
+
+#[uniffi::remote(Record)]
+pub struct TerminalShellRowView {
+    pub label: String,
+    pub help: String,
+    pub current: String,
+    pub draft: String,
+    pub placeholder: String,
+    pub can_save: bool,
+    pub can_reset: bool,
+    pub reset_label: String,
+    pub error: Option<String>,
+    pub busy: bool,
+}
+
+/// Settings › Terminal's shell rows: see `ot_app_core::TerminalSettingsView`.
+#[uniffi::remote(Record)]
+pub struct TerminalSettingsView {
+    pub title: String,
+    pub explanation: String,
+    pub shell: TerminalShellRowView,
+    pub args: TerminalShellRowView,
+    pub loaded: bool,
+    pub load_error: Option<String>,
+    pub can_change: bool,
+    pub change_disabled_reason: Option<String>,
 }
 
 #[uniffi::remote(Enum)]
@@ -5396,6 +5442,30 @@ pub struct AppearancePrefs {
     pub accent: Option<String>,
     pub ui_font: FontChoice,
     pub mono_font: FontChoice,
+    pub terminal_font: TerminalFont,
+    pub terminal_font_size: u16,
+    pub terminal_theme: String,
+}
+
+/// The terminal's font family: see `ot_app_core::TerminalFont`.
+#[uniffi::remote(Enum)]
+pub enum TerminalFont {
+    SameAsAppMono,
+    SystemMono,
+    Custom { name: String },
+}
+
+/// The terminal's appearance for one colour scheme: see `ot_app_core::TerminalAppearanceView`.
+#[uniffi::remote(Record)]
+pub struct TerminalAppearanceView {
+    pub font_stack: String,
+    pub font_family: Option<String>,
+    pub font_size: u16,
+    pub foreground: String,
+    pub background: String,
+    pub cursor: String,
+    pub selection: String,
+    pub ansi: Vec<String>,
 }
 
 /// The appearance resolved to what the UI applies: see `ot_app_core::AppearanceView`.
@@ -5539,6 +5609,77 @@ pub fn font_choice_from_stored(stored: String) -> FontChoice {
 #[uniffi::export]
 pub fn font_choice_custom(name: String) -> FontChoice {
     FontChoice::custom(&name)
+}
+
+/// One theme in Settings › Terminal's theme row: see `ot_app_core::TerminalThemeSwatchView`.
+#[uniffi::remote(Record)]
+pub struct TerminalThemeSwatchView {
+    pub id: String,
+    pub label: String,
+    pub selected: bool,
+    pub light: Vec<String>,
+    pub dark: Vec<String>,
+}
+
+/// Settings › Terminal's font, size and theme rows: see `ot_app_core::TerminalAppearancePageView`.
+#[uniffi::remote(Record)]
+pub struct TerminalAppearancePageView {
+    pub title: String,
+    pub font: FontRowView,
+    pub size_label: String,
+    pub size_help: String,
+    pub font_size: u16,
+    pub can_increase_size: bool,
+    pub can_decrease_size: bool,
+    pub size_is_default: bool,
+    pub default_font_size: u16,
+    pub theme_label: String,
+    pub theme_help: String,
+    pub themes: Vec<TerminalThemeSwatchView>,
+}
+
+/// Settings › Terminal's font, size and theme rows for these prefs.
+#[uniffi::export]
+pub fn appearance_terminal_page(prefs: AppearancePrefs) -> TerminalAppearancePageView {
+    prefs.terminal_page()
+}
+
+/// The terminal's font, size and colours for the scheme showing (`dark`).
+#[uniffi::export]
+pub fn appearance_terminal_view(prefs: AppearancePrefs, dark: bool) -> TerminalAppearanceView {
+    prefs.terminal_view(dark)
+}
+
+#[uniffi::export]
+pub fn appearance_with_terminal_font(
+    prefs: AppearancePrefs,
+    font: TerminalFont,
+) -> AppearancePrefs {
+    prefs.with_terminal_font(font)
+}
+
+/// Points, clamped to the allowed range.
+#[uniffi::export]
+pub fn appearance_with_terminal_font_size(prefs: AppearancePrefs, points: i64) -> AppearancePrefs {
+    prefs.with_terminal_font_size(points)
+}
+
+/// A built-in theme's id or `follow-app`; anything unknown follows the app.
+#[uniffi::export]
+pub fn appearance_with_terminal_theme(prefs: AppearancePrefs, theme: String) -> AppearancePrefs {
+    prefs.with_terminal_theme(&theme)
+}
+
+/// The terminal font for a row's option id (`app-mono`, `system-mono`) or a typed family name.
+#[uniffi::export]
+pub fn terminal_font_from_stored(stored: String) -> TerminalFont {
+    TerminalFont::from_stored(&stored)
+}
+
+/// A custom terminal family from typed text; empty text is the app's code font.
+#[uniffi::export]
+pub fn terminal_font_custom(name: String) -> TerminalFont {
+    TerminalFont::custom(&name)
 }
 
 /// See `ot_app_core::mark_first_frame`.

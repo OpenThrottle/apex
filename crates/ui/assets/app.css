@@ -868,8 +868,8 @@ details > summary::-webkit-details-marker { display: none; }
 .ap-preview-pills { display: flex; align-items: center; gap: var(--ot-space-sm); }
 .ap-preview-pill { padding: var(--ot-space-xxs) var(--ot-space-sm); border-radius: var(--ot-radius-sm); background: var(--ot-color-tone-active); color: var(--ot-color-on-accent); font-size: var(--ot-font-size-caption); font-weight: 600; }
 .ap-preview-pill.ok { background: var(--ot-color-tone-success); }
-.ws-row[data-row="ap-palette"] { flex-direction: column; align-items: stretch; }
-.ws-row[data-row="ap-palette"] .ws-row-control { display: block; }
+.ws-row[data-row="ap-palette"], .ws-row[data-row="tm-theme"] { flex-direction: column; align-items: stretch; }
+.ws-row[data-row="ap-palette"] .ws-row-control, .ws-row[data-row="tm-theme"] .ws-row-control { display: block; }
 .ap-swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(calc(120px * var(--ot-text-scale)), 1fr)); gap: var(--ot-space-md); }
 .ap-swatch { display: flex; flex-direction: column; align-items: stretch; gap: var(--ot-space-xs); padding: var(--ot-space-sm); border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-md); background: var(--ot-color-surface); color: var(--ot-color-text); text-align: left; }
 .ap-swatch:hover { background: var(--ot-color-surface-raised); }
@@ -890,6 +890,8 @@ details > summary::-webkit-details-marker { display: none; }
 .ap-color:focus-visible { outline: 2px solid var(--ot-color-tone-active); outline-offset: 1px; }
 .ap-stack { display: flex; flex-direction: column; align-items: flex-end; gap: var(--ot-space-xs); max-width: 100%; }
 .ap-percent { min-width: calc(48px * var(--ot-text-scale)); text-align: center; font-variant-numeric: tabular-nums; }
+/* Settings › Terminal: the note under the shell rows, aligned with their text. */
+.tm-note { padding: var(--ot-space-md) var(--ot-space-lg); border-top: 1px solid var(--ot-color-border); }
 /* Plan chat dock (plan 43854e09): the composer under a plan or task, growing up into the chat */
 .detail-column { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; container-type: size; }
 .dock { flex: none; display: flex; flex-direction: column; background: var(--ot-color-surface); border-top: 1px solid var(--ot-color-border); }

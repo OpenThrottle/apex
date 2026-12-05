@@ -393,6 +393,10 @@ pub enum Intent {
     ScheduledWorktrees {
         input: crate::scheduled_worktrees::ScheduledWorktreeInput,
     },
+    /// On settings → Terminal: something in the shell rows (plan 01a2445b).
+    TerminalSettings {
+        input: crate::terminal_settings::TerminalSettingsInput,
+    },
     /// On settings → Agents: something in the background text section (plan 01a23a7f).
     TextGen {
         input: crate::textgen_settings::TextGenInput,
@@ -3095,6 +3099,9 @@ impl App {
             Intent::ScheduledWorktrees { input } => self.settings.update(
                 settings::Event::ScheduledWorktrees(scheduled_worktrees::Event::Input(input)),
             ),
+            Intent::TerminalSettings { input } => self.settings.update(settings::Event::Terminal(
+                crate::terminal_settings::Event::Input(input),
+            )),
             Intent::TextGen { input } => self.settings.update(settings::Event::TextGen(
                 crate::textgen_settings::Event::Input(input),
             )),

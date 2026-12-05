@@ -7,9 +7,10 @@ use dioxus::prelude::*;
 use ot_app_core::{
     AgentRowView, AppearanceScheme, DictationModelStatus, DictationSettingsView, ExtraPathView,
     FontChoice, FontRowView, Intent, LocalModelsInput, LocalModelsSettingsView, NotificationsView,
-    PaletteSwatchView, ScheduledWorktreeInput, ScheduledWorktreesView, SettingsPage, SettingsView,
-    TextGenChoiceView, TextGenInput, TextGenSettingsView, Tone, WakeView, WorktreeCommandsView,
-    WorktreeField, WorktreeGroup, WorktreeInput, WorktreeSettingsView,
+    ScheduledWorktreeInput, ScheduledWorktreesView, SettingsPage, SettingsView, TerminalFont,
+    TerminalSettingsInput, TerminalSettingsView, TerminalShellRowView, TextGenChoiceView,
+    TextGenInput, TextGenSettingsView, Tone, WakeView, WorktreeCommandsView, WorktreeField,
+    WorktreeGroup, WorktreeInput, WorktreeSettingsView,
 };
 
 use crate::agent_clients::AgentClientsPage;
@@ -42,6 +43,10 @@ fn local_models(input: LocalModelsInput) {
     send(Intent::LocalModels { input });
 }
 
+fn terminal_settings(input: TerminalSettingsInput) {
+    send(Intent::TerminalSettings { input });
+}
+
 #[component]
 pub fn SettingsScreen(view: SettingsView) -> Element {
     // Another screen can send the user to one section (the composer's mic to Dictation): scroll
@@ -63,6 +68,7 @@ pub fn SettingsScreen(view: SettingsView) -> Element {
             match view.page {
                 SettingsPage::General => rsx! { GeneralPage { view } },
                 SettingsPage::Appearance => rsx! { AppearancePage {} },
+                SettingsPage::Terminal => rsx! { TerminalPage { view: view.terminal } },
                 SettingsPage::Agents => rsx! { AgentsPage { view } },
                 SettingsPage::Worktrees => rsx! {
                     WorktreesSection { view: view.worktrees }
@@ -1233,9 +1239,13 @@ fn AppearancePage() -> Element {
                     description: page.palette_help.clone(),
                     div { class: "ap-swatches", role: "group", aria_labelledby: "ap-palette-title",
                         for swatch in page.palettes.iter() {
-                            PaletteSwatch {
+                            Swatch {
                                 key: "{swatch.id}",
-                                swatch: swatch.clone(),
+                                id: swatch.id.clone(),
+                                label: swatch.label.clone(),
+                                selected: swatch.selected,
+                                light: swatch.light.clone(),
+                                dark: swatch.dark.clone(),
                                 onchoose: move |id: String| update(appearance, |p| p.with_palette(&id)),
                             }
                         }
@@ -1264,12 +1274,12 @@ fn AppearancePage() -> Element {
                 FontRow {
                     id: "ap-ui-font",
                     row: page.ui_font.clone(),
-                    onchoose: move |font: FontChoice| update(appearance, |p| p.with_ui_font(font)),
+                    onchoose: move |pick: FontPick| update(appearance, |p| p.with_ui_font(pick.font_choice())),
                 }
                 FontRow {
                     id: "ap-mono-font",
                     row: page.mono_font.clone(),
-                    onchoose: move |font: FontChoice| update(appearance, |p| p.with_mono_font(font)),
+                    onchoose: move |pick: FontPick| update(appearance, |p| p.with_mono_font(pick.font_choice())),
                 }
                 PlainRow {
                     id: "ap-text-size",
@@ -1302,6 +1312,174 @@ fn AppearancePage() -> Element {
     }
 }
 
+/// Settings › Terminal: the shell rows (the daemon's settings) over the terminal's font, size and
+/// theme (this device's appearance prefs).
+#[component]
+fn TerminalPage(view: TerminalSettingsView) -> Element {
+    let Some(appearance) = try_use_context::<Signal<AppearancePrefs>>() else {
+        return rsx! {};
+    };
+    let page = appearance().terminal_page();
+    let default_size = i64::from(page.default_font_size);
+    let size = i64::from(page.font_size);
+    rsx! {
+        div { class: "ws-page",
+            SettingsSection { title: view.title.clone(),
+                if let Some(error) = &view.load_error {
+                    Banner { text: error.clone(), tone: Tone::Danger }
+                }
+                ShellRow {
+                    id: "tm-shell",
+                    row: view.shell.clone(),
+                    enabled: view.can_change,
+                    disabled_reason: view.change_disabled_reason.clone(),
+                    oninput: move |text| terminal_settings(TerminalSettingsInput::SetShell { text }),
+                    onsave: move |()| terminal_settings(TerminalSettingsInput::SaveShell),
+                    onreset: move |()| terminal_settings(TerminalSettingsInput::UseLoginShell),
+                }
+                ShellRow {
+                    id: "tm-args",
+                    row: view.args.clone(),
+                    enabled: view.can_change,
+                    disabled_reason: view.change_disabled_reason.clone(),
+                    oninput: move |text| terminal_settings(TerminalSettingsInput::SetArgs { text }),
+                    onsave: move |()| terminal_settings(TerminalSettingsInput::SaveArgs),
+                    onreset: move |()| terminal_settings(TerminalSettingsInput::UseDefaultArgs),
+                }
+                div { class: "ws-row-desc tm-note", "{view.explanation}" }
+            }
+            SettingsSection { title: page.title.clone(),
+                FontRow {
+                    id: "tm-font",
+                    row: page.font.clone(),
+                    onchoose: move |pick: FontPick| update(appearance, |p| p.with_terminal_font(pick.terminal_font())),
+                }
+                PlainRow {
+                    id: "tm-size",
+                    label: page.size_label.clone(),
+                    description: page.size_help.clone(),
+                    reset_label: (!page.size_is_default).then(|| "Reset".to_owned()),
+                    onreset: move |()| update(appearance, |p| p.with_terminal_font_size(default_size)),
+                    div { class: "ws-inline", role: "group", aria_labelledby: "tm-size-title",
+                        button {
+                            r#type: "button",
+                            class: "btn",
+                            aria_label: "Smaller terminal text",
+                            disabled: !page.can_decrease_size,
+                            onclick: move |_| update(appearance, |p| p.with_terminal_font_size(size - 1)),
+                            "\u{2212}"
+                        }
+                        span { class: "ap-percent", "{page.font_size} pt" }
+                        button {
+                            r#type: "button",
+                            class: "btn",
+                            aria_label: "Larger terminal text",
+                            disabled: !page.can_increase_size,
+                            onclick: move |_| update(appearance, |p| p.with_terminal_font_size(size + 1)),
+                            "+"
+                        }
+                    }
+                }
+                PlainRow {
+                    id: "tm-theme",
+                    label: page.theme_label.clone(),
+                    description: page.theme_help.clone(),
+                    div { class: "ap-swatches", role: "group", aria_labelledby: "tm-theme-title",
+                        for theme in page.themes.iter() {
+                            Swatch {
+                                key: "{theme.id}",
+                                id: theme.id.clone(),
+                                label: theme.label.clone(),
+                                selected: theme.selected,
+                                light: theme.light.clone(),
+                                dark: theme.dark.clone(),
+                                onchoose: move |id: String| update(appearance, |p| p.with_terminal_theme(&id)),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A shell setting: a text box edited as a draft, "Save", and a reset to the default, with the
+/// daemon's refusal under it.
+#[component]
+fn ShellRow(
+    id: String,
+    row: TerminalShellRowView,
+    enabled: bool,
+    disabled_reason: Option<String>,
+    oninput: EventHandler<String>,
+    onsave: EventHandler<()>,
+    onreset: EventHandler<()>,
+) -> Element {
+    let title_id = format!("{id}-title");
+    let desc_id = format!("{id}-desc");
+    let error_id = format!("{id}-error");
+    let described = if row.error.is_some() {
+        format!("{desc_id} {error_id}")
+    } else {
+        desc_id.clone()
+    };
+    let can_save = row.can_save;
+    let tooltip = disabled_reason.unwrap_or_default();
+    rsx! {
+        div { class: if enabled { "ws-row" } else { "ws-row disabled" }, "data-row": "{id}",
+            div { class: "ws-row-text",
+                div { id: "{title_id}", class: "ws-row-title", "{row.label}" }
+                div { id: "{desc_id}", class: "ws-row-desc", "{row.help}" }
+                div { class: "ws-row-meta",
+                    span { class: "ws-source", "{row.current}" }
+                    if row.can_reset {
+                        button {
+                            r#type: "button",
+                            class: "ws-reset",
+                            aria_describedby: "{title_id}",
+                            onclick: move |_| onreset.call(()),
+                            "{row.reset_label}"
+                        }
+                    }
+                }
+                if let Some(error) = &row.error {
+                    div { id: "{error_id}", class: "ws-error", role: "alert", "{error}" }
+                }
+            }
+            div { class: "ws-row-control",
+                div { class: "ws-inline",
+                    input {
+                        r#type: "text",
+                        class: "field ws-input mono",
+                        value: "{row.draft}",
+                        placeholder: "{row.placeholder}",
+                        spellcheck: false,
+                        autocomplete: "off",
+                        title: "{tooltip}",
+                        aria_labelledby: "{title_id}",
+                        aria_describedby: "{described}",
+                        aria_invalid: row.error.is_some(),
+                        disabled: !enabled || row.busy,
+                        oninput: move |event| oninput.call(event.value()),
+                        onkeydown: move |event| {
+                            if event.key() == Key::Enter && can_save {
+                                onsave.call(());
+                            }
+                        },
+                    }
+                    button {
+                        r#type: "button",
+                        class: "btn",
+                        disabled: !row.can_save,
+                        onclick: move |_| onsave.call(()),
+                        if row.busy { "Saving…" } else { "Save" }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// A few lines drawn in the live tokens, so a change shows here as it is made.
 #[component]
 fn AppearancePreview() -> Element {
@@ -1318,16 +1496,23 @@ fn AppearancePreview() -> Element {
     }
 }
 
-/// One palette as a button: its name under a strip of its colours, light and dark (the stylesheet
-/// shows the half that matches the scheme in force).
+/// One palette or terminal theme as a button: its name under a strip of its colours, light and dark
+/// (the stylesheet shows the half that matches the scheme in force). The first colour is the
+/// strip's background, the rest its dots.
 #[component]
-fn PaletteSwatch(swatch: PaletteSwatchView, onchoose: EventHandler<String>) -> Element {
-    let id = swatch.id.clone();
+fn Swatch(
+    id: String,
+    label: String,
+    selected: bool,
+    light: Vec<String>,
+    dark: Vec<String>,
+    onchoose: EventHandler<String>,
+) -> Element {
     let chips = |colors: &[String], class: &'static str| {
-        let frame = match colors {
-            [surface, _, text, ..] => format!("background: {surface}; color: {text};"),
-            _ => String::new(),
-        };
+        let frame = colors
+            .first()
+            .map(|background| format!("background: {background};"))
+            .unwrap_or_default();
         let dots: Vec<String> = colors.iter().skip(1).cloned().collect();
         rsx! {
             span { class: "ap-chips {class}", style: "{frame}", aria_hidden: "true",
@@ -1340,12 +1525,35 @@ fn PaletteSwatch(swatch: PaletteSwatchView, onchoose: EventHandler<String>) -> E
     rsx! {
         button {
             r#type: "button",
-            class: if swatch.selected { "ap-swatch selected" } else { "ap-swatch" },
-            aria_pressed: "{swatch.selected}",
+            class: if selected { "ap-swatch selected" } else { "ap-swatch" },
+            aria_pressed: "{selected}",
             onclick: move |_| onchoose.call(id.clone()),
-            {chips(&swatch.light, "light")}
-            {chips(&swatch.dark, "dark")}
-            span { class: "ap-swatch-label", "{swatch.label}" }
+            {chips(&light, "light")}
+            {chips(&dark, "dark")}
+            span { class: "ap-swatch-label", "{label}" }
+        }
+    }
+}
+
+/// What a font row picked: a preset by its stored id, or a typed custom family.
+#[derive(Clone, Debug, PartialEq)]
+enum FontPick {
+    Preset(String),
+    Custom(String),
+}
+
+impl FontPick {
+    fn font_choice(self) -> FontChoice {
+        match self {
+            Self::Preset(id) => FontChoice::from_stored(&id),
+            Self::Custom(name) => FontChoice::custom(&name),
+        }
+    }
+
+    fn terminal_font(self) -> TerminalFont {
+        match self {
+            Self::Preset(id) => TerminalFont::from_stored(&id),
+            Self::Custom(name) => TerminalFont::custom(&name),
         }
     }
 }
@@ -1353,7 +1561,7 @@ fn PaletteSwatch(swatch: PaletteSwatchView, onchoose: EventHandler<String>) -> E
 /// A font row: a select of the presets and Custom, and, once Custom is chosen, a box for the
 /// family name that commits on blur or Enter.
 #[component]
-fn FontRow(id: String, row: FontRowView, onchoose: EventHandler<FontChoice>) -> Element {
+fn FontRow(id: String, row: FontRowView, onchoose: EventHandler<FontPick>) -> Element {
     // Custom with no name yet is still "System" in the prefs; keep the box open until a preset
     // is picked.
     let mut custom_open = use_signal(|| false);
@@ -1373,7 +1581,7 @@ fn FontRow(id: String, row: FontRowView, onchoose: EventHandler<FontChoice>) -> 
     use_effect(use_reactive!(|name| draft.set(name)));
     let commit = move || {
         let text = draft.peek().clone();
-        onchoose.call(FontChoice::custom(&text));
+        onchoose.call(FontPick::Custom(text));
     };
     let title_id = format!("{id}-title");
     let desc_id = format!("{id}-desc");
@@ -1393,7 +1601,7 @@ fn FontRow(id: String, row: FontRowView, onchoose: EventHandler<FontChoice>) -> 
                                 custom_open.set(true);
                             } else {
                                 custom_open.set(false);
-                                onchoose.call(FontChoice::from_stored(&value));
+                                onchoose.call(FontPick::Preset(value));
                             }
                         },
                         for choice in row.choices.iter() {

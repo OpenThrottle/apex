@@ -133,6 +133,9 @@ pub mod source;
 pub mod source_control;
 pub mod task;
 pub mod terminal;
+pub mod terminal_appearance;
+pub mod terminal_settings;
+pub mod terminal_themes;
 #[cfg(test)]
 mod testing;
 pub mod text_scale;
@@ -294,6 +297,13 @@ pub use source_control::{
 };
 pub use task::{StepDirection, TaskDetailView};
 pub use terminal::{TerminalBytes, TerminalPanelView, TerminalTabView, TerminalView};
+pub use terminal_appearance::{
+    TERMINAL_FONT_SIZE_MAX, TERMINAL_FONT_SIZE_MIN, TERMINAL_THEME_FOLLOW_APP,
+    TerminalAppearanceView, TerminalFont, TerminalThemeSwatchView,
+};
+pub use terminal_settings::{
+    TerminalAppearancePageView, TerminalSettingsInput, TerminalSettingsView, TerminalShellRowView,
+};
 pub use text_scale::{TEXT_SCALE_STEPS, TextScale};
 pub use textgen_settings::{
     TextGenChoiceView, TextGenInput, TextGenRowView, TextGenSettingsView, TextGenTestView,

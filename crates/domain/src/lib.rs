@@ -145,8 +145,8 @@ pub use schedule::{
 pub use search::{SearchHit, SearchMode, SearchResults, SearchSource, SearchSourceParseError};
 pub use session::WorkSession;
 pub use settings::{
-    FORGE_KINDS, ResolvedSetting, SettingError, SettingKey, SettingType, host_mappings,
-    resolve_setting,
+    DEFAULT_SHELL_ARGS, FORGE_KINDS, ResolvedSetting, SettingError, SettingKey, SettingType,
+    host_mappings, resolve_setting, shell_args,
 };
 pub use status::{StatusParseError, WorkStatus};
 pub use task::{NewTask, Requirement, Task, TaskDraft, TaskPatch, requirement_text};

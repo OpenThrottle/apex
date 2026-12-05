@@ -685,12 +685,14 @@ impl SourceControl {
             SettingKey::SourceControlRemote => status.remote.source,
             SettingKey::SourceControlDraft => status.draft.source,
             SettingKey::SourceControlBaseBranch => status.base_branch.source,
-            // Not source-control settings: Settings > Worktrees and Settings > Issues own them.
+            // Not source-control settings: Settings > Worktrees, Issues and Terminal own them.
             SettingKey::RepositoriesLocation
             | SettingKey::IssuesTracker
             | SettingKey::IssuesLinearTeam
             | SettingKey::IssuesJiraSite
-            | SettingKey::IssuesJiraProject => return None,
+            | SettingKey::IssuesJiraProject
+            | SettingKey::TerminalShell
+            | SettingKey::TerminalShellArgs => return None,
         })
     }
 

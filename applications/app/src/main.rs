@@ -28,6 +28,7 @@
 //!   while the speech model is missing; `install` also presses Download (screenshots).
 //! - `OT_DICTATION_FAKE_MODEL=missing|fail|stuck` pretends the speech model is missing, to show its
 //!   download in Settings › Dictation (screenshots; see `SpeechDictationEngine.swift`).
+//! - `OT_APP_TERMINAL=new` opens a shell terminal in the terminal panel (screenshots).
 //! - `OT_APP_SETTINGS_SECTION=mcp` opens Settings on its MCP Servers page (screenshots;
 //!   the demo has the built-in server, GitHub, Postgres and Linear); `general`, `appearance`,
 //!   `agents`, `worktrees`, `source-control`, `connected-agents` and `devices` open the other pages, and
@@ -225,6 +226,7 @@ fn start_intents() -> Vec<Intent> {
         let page = match section.as_str() {
             "general" => Some(ot_ui::SettingsPage::General),
             "appearance" => Some(ot_ui::SettingsPage::Appearance),
+            "terminal" => Some(ot_ui::SettingsPage::Terminal),
             "agents" => Some(ot_ui::SettingsPage::Agents),
             "worktrees" => Some(ot_ui::SettingsPage::Worktrees),
             "source-control" => Some(ot_ui::SettingsPage::SourceControl),
@@ -240,9 +242,12 @@ fn start_intents() -> Vec<Intent> {
                 intents.push(Intent::OpenSettingsPage { page });
             }
             (other, None) => eprintln!(
-                "ot-app: unknown OT_APP_SETTINGS_SECTION {other:?}; try general, appearance, agents, local-models, worktrees, source-control, mcp, connected-agents or devices"
+                "ot-app: unknown OT_APP_SETTINGS_SECTION {other:?}; try general, appearance, terminal, agents, local-models, worktrees, source-control, mcp, connected-agents or devices"
             ),
         }
+    }
+    if var("OT_APP_TERMINAL").as_deref() == Some("new") {
+        intents.push(Intent::NewTerminal);
     }
     if let Some(repository_id) = var("OT_APP_OPEN_REPOSITORY") {
         intents.push(Intent::OpenRepository {
