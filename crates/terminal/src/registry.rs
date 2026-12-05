@@ -140,6 +140,25 @@ impl TerminalRegistry {
         Ok(())
     }
 
+    /// Stops every running terminal at once and waits for them all, for the daemon's shutdown.
+    /// Each stop is bounded by the terminal's grace period, so this is too. The terminals stay
+    /// listed.
+    pub async fn stop_all(&self) {
+        let running: Vec<Terminal> = self
+            .lock()
+            .iter()
+            .filter(|t| t.is_running())
+            .cloned()
+            .collect();
+        let mut stopping = tokio::task::JoinSet::new();
+        for terminal in running {
+            stopping.spawn(async move {
+                terminal.stop().await;
+            });
+        }
+        while stopping.join_next().await.is_some() {}
+    }
+
     /// Every terminal in start order, running and finished.
     #[must_use]
     pub fn list(&self) -> Vec<TerminalInfo> {

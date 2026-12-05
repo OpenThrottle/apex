@@ -252,6 +252,20 @@ async fn request_stop_returns_before_a_trapped_term_ends_and_kills_after_the_gra
 }
 
 #[tokio::test]
+async fn stop_all_stops_every_running_terminal_and_keeps_them_listed() {
+    let reg = registry();
+    let command = reg.start("a", spec("sleep 100")).expect("start");
+    let interactive = reg.start("b", shell()).expect("start");
+    let done = reg.start("c", spec("true")).expect("start");
+    done.wait_exit().await;
+
+    reg.stop_all().await;
+    assert!(!command.is_running());
+    assert!(!interactive.is_running());
+    assert_eq!(reg.list().len(), 3);
+}
+
+#[tokio::test]
 async fn at_most_twenty_finished_are_kept_oldest_first() {
     let reg = registry();
     let mut ids = Vec::new();

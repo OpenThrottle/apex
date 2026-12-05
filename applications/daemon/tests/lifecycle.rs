@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use anyhow::{Context, ensure};
 use common::{Daemon, Timing};
-use ot_client::OtApiClient;
+use ot_client::{Base64Bytes, OtApiClient, TerminalStatus};
 use serde_json::Value;
 
 const TIMING: Timing = Timing {
@@ -298,6 +298,50 @@ async fn sigterm_stops_it_cleanly_for_launchd() -> anyhow::Result<()> {
     let status = exit_status(&mut daemon).await?;
     assert!(status.success(), "SIGTERM exits 0, not by signal: {status}");
     assert!(!daemon.socket.exists());
+    Ok(())
+}
+
+/// An open shell must not hold the daemon up: its PTY reader blocks for as long as the shell lives.
+#[tokio::test]
+async fn sigterm_stops_it_and_its_open_shell() -> anyhow::Result<()> {
+    let (dir, home) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    let mut daemon =
+        Daemon::start_with_env(dir.path(), TIMING, &[], &[("HOME", home.path())]).await?;
+    let client = daemon.unix().await?;
+    let shell = client.terminals_open(None).await?;
+    assert_eq!(shell.status, TerminalStatus::Running);
+    // The shell says who it is, so the test can see it go.
+    let pid_file = home.path().join("shell.pid");
+    let line = format!("echo $$ > '{}'\n", pid_file.display());
+    client
+        .terminals_input(shell.id, Base64Bytes(line.into_bytes()))
+        .await?;
+    let shell_pid = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            match std::fs::read_to_string(&pid_file) {
+                Ok(text) if text.ends_with('\n') => break text.trim().to_owned(),
+                _ => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        }
+    })
+    .await
+    .context("the shell never wrote its pid")?;
+
+    let pid = daemon.child.id().context("no pid")?;
+    let sent = Command::new("kill")
+        .args(["-TERM", &pid.to_string()])
+        .status()?;
+    ensure!(sent.success(), "kill failed");
+    let status = tokio::time::timeout(Duration::from_secs(15), daemon.child.wait())
+        .await
+        .context("otd did not exit within 15 s of SIGTERM while a shell was open")??;
+    assert!(status.success(), "SIGTERM exits 0, not by signal: {status}");
+    assert!(!daemon.socket.exists());
+    let alive = Command::new("kill")
+        .args(["-0", &shell_pid])
+        .stderr(std::process::Stdio::null())
+        .status()?;
+    assert!(!alive.success(), "the shell is stopped with the daemon");
     Ok(())
 }
 

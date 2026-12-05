@@ -358,12 +358,19 @@ fn main() -> anyhow::Result<()> {
         ),
     }
 
-    tokio::runtime::Builder::new_multi_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-        .context("building the tokio runtime")?
-        .block_on(run(args, db, log_dir, path, started))
+        .context("building the tokio runtime")?;
+    let result = runtime.block_on(run(args, db, log_dir, path, started));
+    // Dropping the runtime waits for every blocking task, and a PTY reader blocks for as long as
+    // anything holds its terminal open (a job that left the shell's process group, say).
+    runtime.shutdown_timeout(RUNTIME_SHUTDOWN);
+    result
 }
+
+/// How long the runtime waits for blocking tasks once the daemon has stopped.
+const RUNTIME_SHUTDOWN: Duration = Duration::from_secs(2);
 
 /// Whole milliseconds since `since`, for the log.
 fn millis(since: Instant) -> u64 {
@@ -458,6 +465,7 @@ async fn run(
                 .with_context(|| format!("--sign-in {bind:?} is not an address or `off`"))?,
         ),
     };
+    let terminals = service.clone();
     let serving = ot_service::serve(
         service,
         Listeners {
@@ -507,6 +515,8 @@ async fn run(
     }
     let _ = serving.handle.stop();
     let _ = shutdown_tx.send(true);
+    // Open terminals go with the daemon: nothing could reach them afterwards.
+    terminals.stop_terminals().await;
     worker.await.context("job worker panicked")?;
     let _ = std::fs::remove_file(&socket);
     Ok(())
