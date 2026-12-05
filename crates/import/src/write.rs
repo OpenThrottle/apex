@@ -20,6 +20,7 @@ use ot_store::domain::{
 use sqlx::SqliteConnection;
 
 use crate::chat;
+use crate::primaries::{self, Checkouts, Unusable};
 use crate::rows::{self, Shipped};
 use crate::schedule;
 use crate::summary::{Summary, TableSummary};
@@ -52,6 +53,16 @@ struct Known {
 /// Import `snapshot` into `store`. Phase one (everything but the search index) is one
 /// transaction; phase two writes the stored vectors into the search index.
 pub async fn import(store: &Store, snapshot: &Snapshot) -> anyhow::Result<Summary> {
+    import_with(store, snapshot, Checkouts::Verify).await
+}
+
+/// [`import`], with `mode` choosing whether primary checkouts are looked at on disk.
+pub async fn import_with(
+    store: &Store,
+    snapshot: &Snapshot,
+    mode: Checkouts,
+) -> anyhow::Result<Summary> {
+    let unusable = primaries::unusable(snapshot, mode).await?;
     let mut known = Known::default();
     let mut summary = Summary::default();
     let mut tx = store
@@ -68,7 +79,7 @@ pub async fn import(store: &Store, snapshot: &Snapshot) -> anyhow::Result<Summar
         .push(repositories(&mut tx, snapshot, &mut known).await?);
     summary
         .tables
-        .push(checkouts(&mut tx, snapshot, &mut known).await?);
+        .push(checkouts(&mut tx, snapshot, &unusable, &mut known).await?);
     summary
         .tables
         .push(projects(&mut tx, snapshot, &mut known).await?);
@@ -178,9 +189,16 @@ fn index_repository(known: &mut Known, repo: &v1::Repository, v2_id: &str) {
     }
 }
 
+/// `repository_checkouts`: live v1 checkouts, upserted by v1 id.
+///
+/// A repository has at most one primary (migration 0046's unique index), so a primary is imported
+/// as one only when its folder is a git work tree with the repository's `origin` (`unusable`) and
+/// the repository has no other primary yet. One that fails the check is skipped; a valid one that
+/// comes second (or finds a primary v2 already has) becomes a worktree, with a warning.
 async fn checkouts(
     conn: &mut SqliteConnection,
     snapshot: &Snapshot,
+    unusable: &Unusable,
     known: &mut Known,
 ) -> anyhow::Result<TableSummary> {
     let mut table = TableSummary::new("repository_checkouts", snapshot.checkouts.len());
@@ -200,6 +218,28 @@ async fn checkouts(
         if !checkout.path.starts_with('/') || checkout.path.len() < 2 {
             table.skip("path is not absolute");
             continue;
+        }
+        let mut kind = checkout.kind.as_str();
+        if kind == "primary" {
+            if let Some(why) = unusable.reason(&checkout.id) {
+                table.skip(format!("primary checkout {} {why}", checkout.path));
+                continue;
+            }
+            let other: Option<String> = sqlx::query_scalar(
+                "SELECT path FROM repository_checkouts
+                 WHERE repository_id = ?1 AND kind = 'primary' AND id != ?2",
+            )
+            .bind(repository)
+            .bind(&checkout.id)
+            .fetch_optional(&mut *conn)
+            .await?;
+            if let Some(other) = other {
+                kind = "worktree";
+                table.warnings.push(format!(
+                    "{} is imported as a worktree: the repository's primary checkout is already {other}",
+                    checkout.path
+                ));
+            }
         }
         let existing: Option<String> =
             sqlx::query_scalar("SELECT id FROM repository_checkouts WHERE path = ?1")
@@ -223,7 +263,7 @@ async fn checkouts(
         )
         .bind(&checkout.id)
         .bind(repository)
-        .bind(&checkout.kind)
+        .bind(kind)
         .bind(&checkout.path)
         .bind(&checkout.display_name)
         .bind(i64::from(checkout.foreign_skill_injection))

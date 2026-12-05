@@ -10,7 +10,9 @@ use std::sync::Arc;
 use ot_agents::secrets::SecretStore;
 use ot_loop::ForgeRegistry;
 use ot_store::Store;
-use ot_store::domain::{IssueTrackerKind, Repository, SettingKey, clone_url_host};
+use ot_store::domain::{
+    IssueTrackerKind, Repository, SettingKey, clone_url_host, remote_project_path,
+};
 
 use crate::forge::{AzureTracker, ForgejoTracker, GhTracker, GlabTracker};
 use crate::jira::JiraTracker;
@@ -130,16 +132,34 @@ impl TrackerRegistry {
         })
     }
 
-    /// The adapter for `repository`'s issues. A forge's CLI runs in `checkout` (the repository's
-    /// primary checkout), where it reads the repository from the remote.
+    /// Whether `kind`'s adapter for `repository` has to run in a checkout. GitHub and GitLab name
+    /// the repository from its remote (`--repo`, the project path), so they need none; Azure and
+    /// Forgejo read the checkout, and so does a GitHub or GitLab repository with no usable remote.
+    /// Linear and Jira never do.
+    #[must_use]
+    pub fn needs_checkout(kind: IssueTrackerKind, repository: &Repository) -> bool {
+        let has_project = repository
+            .remote_url
+            .as_deref()
+            .and_then(remote_project_path)
+            .is_some();
+        match kind {
+            IssueTrackerKind::GitHub | IssueTrackerKind::GitLab => !has_project,
+            IssueTrackerKind::AzureDevOps | IssueTrackerKind::Forgejo => true,
+            IssueTrackerKind::Linear | IssueTrackerKind::Jira => false,
+        }
+    }
+
+    /// The adapter for `repository`'s issues. `checkout` (the repository's primary checkout) is
+    /// where a forge's CLI runs; see [`Self::needs_checkout`] for who needs one.
     ///
     /// # Errors
     /// As [`Self::kind_of`], or a binding that is missing (no Linear team, no remote for a
-    /// forge that needs one).
+    /// forge that needs one, no checkout for a CLI that reads one).
     pub async fn resolve(
         &self,
         repository: &Repository,
-        checkout: &Path,
+        checkout: Option<&Path>,
     ) -> Result<Arc<dyn IssueTracker>, IssueError> {
         if let Some(fake) = &self.fake {
             return Ok(Arc::clone(fake) as Arc<dyn IssueTracker>);
@@ -155,10 +175,35 @@ impl TrackerRegistry {
                 kind.display_name()
             ))
         };
-        let dir = checkout.to_path_buf();
+        let project = remote.and_then(remote_project_path);
+        let no_checkout = || {
+            IssueError::Unavailable(format!(
+                "{} has no checkout on this Mac, and {} needs one to find the repository",
+                repository.name,
+                kind.display_name()
+            ))
+        };
+        // Where a CLI that names its repository runs: anywhere will do.
+        let dir = match checkout {
+            Some(checkout) => checkout.to_path_buf(),
+            None if Self::needs_checkout(kind, repository) => return Err(no_checkout()),
+            None => std::env::temp_dir(),
+        };
         Ok(match kind {
-            IssueTrackerKind::GitHub => Arc::new(GhTracker::new(dir, host.as_deref())),
-            IssueTrackerKind::GitLab => Arc::new(GlabTracker::new(dir, host.as_deref())),
+            IssueTrackerKind::GitHub => {
+                let tracker = GhTracker::new(dir, host.as_deref());
+                Arc::new(match project.as_deref() {
+                    Some(project) => tracker.with_repo(project),
+                    None => tracker,
+                })
+            }
+            IssueTrackerKind::GitLab => {
+                let tracker = GlabTracker::new(dir, host.as_deref());
+                Arc::new(match project.as_deref() {
+                    Some(project) => tracker.with_project(project),
+                    None => tracker,
+                })
+            }
             IssueTrackerKind::AzureDevOps => Arc::new(
                 AzureTracker::for_remote(dir, remote.ok_or_else(no_remote)?)
                     .ok_or_else(no_remote)?,
@@ -315,8 +360,37 @@ mod tests {
         ] {
             let repo = fx.repo(Some(remote)).await?;
             assert_eq!(registry.kind_of(&repo).await?, want, "{remote}");
-            let tracker = registry.resolve(&repo, Path::new("/tmp")).await?;
+            let tracker = registry.resolve(&repo, Some(Path::new("/tmp"))).await?;
             assert_eq!(tracker.kind(), want);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn github_and_gitlab_need_no_checkout_but_azure_and_forgejo_do() -> anyhow::Result<()> {
+        let fx = Fixture::new().await?;
+        let registry = fx.registry();
+        for (remote, needs) in [
+            ("git@github.com:acme/app.git", false),
+            ("https://gitlab.com/acme/sub/app.git", false),
+            ("https://codeberg.org/acme/app.git", true),
+            ("https://dev.azure.com/acme/proj/_git/app", true),
+        ] {
+            let repo = fx.repo(Some(remote)).await?;
+            let kind = registry.kind_of(&repo).await?;
+            assert_eq!(
+                TrackerRegistry::needs_checkout(kind, &repo),
+                needs,
+                "{remote}"
+            );
+            let resolved = registry.resolve(&repo, None).await;
+            assert_eq!(resolved.is_err(), needs, "{remote}");
+            if needs {
+                assert!(matches!(
+                    resolved,
+                    Err(IssueError::Unavailable(why)) if why.contains("no checkout")
+                ));
+            }
         }
         Ok(())
     }
@@ -347,12 +421,12 @@ mod tests {
             .await?;
         assert_eq!(registry.kind_of(&repo).await?, IssueTrackerKind::Linear);
         assert!(matches!(
-            registry.resolve(&repo, Path::new("/tmp")).await,
+            registry.resolve(&repo, Some(Path::new("/tmp"))).await,
             Err(IssueError::Unavailable(why)) if why.contains("Linear team")
         ));
         fx.set(&repo, SettingKey::IssuesLinearTeam, json!("ENG"))
             .await?;
-        let tracker = registry.resolve(&repo, Path::new("/tmp")).await?;
+        let tracker = registry.resolve(&repo, Some(Path::new("/tmp"))).await?;
         assert_eq!(tracker.kind(), IssueTrackerKind::Linear);
         Ok(())
     }
@@ -371,12 +445,12 @@ mod tests {
         )
         .await?;
         assert!(matches!(
-            registry.resolve(&repo, Path::new("/tmp")).await,
+            registry.resolve(&repo, Some(Path::new("/tmp"))).await,
             Err(IssueError::Unavailable(why)) if why.contains("Jira site and project")
         ));
         fx.set(&repo, SettingKey::IssuesJiraProject, json!("OPS"))
             .await?;
-        let tracker = registry.resolve(&repo, Path::new("/tmp")).await?;
+        let tracker = registry.resolve(&repo, Some(Path::new("/tmp"))).await?;
         assert_eq!(tracker.kind(), IssueTrackerKind::Jira);
         Ok(())
     }
@@ -390,7 +464,10 @@ mod tests {
         let registry = TrackerRegistry::fake(fx.store.clone(), secrets, forges, Arc::clone(&fake));
         let repo = fx.repo(None).await?;
         assert_eq!(
-            registry.resolve(&repo, Path::new("/tmp")).await?.kind(),
+            registry
+                .resolve(&repo, Some(Path::new("/tmp")))
+                .await?
+                .kind(),
             IssueTrackerKind::GitHub
         );
         assert!(registry.fake_tracker().is_some());

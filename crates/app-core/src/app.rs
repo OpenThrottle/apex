@@ -47,6 +47,7 @@ use crate::issues::{self, IssuesInput, IssuesScreen, IssuesView};
 use crate::mcp_settings::{self, McpInput};
 use crate::notifications::NotifyPrefs;
 use crate::plans::{self, PlanFilter, PlansScreen, PlansView};
+use crate::problem::ScreenProblem;
 use crate::project_editor::{self, ProjectEditorScreen, ProjectEditorView};
 use crate::projects::{self, ProjectDetailScreen, ProjectDetailView, ProjectsView};
 use crate::publish::{self, PublishInput};
@@ -1261,6 +1262,9 @@ pub struct AppView {
     /// `Intent::HistoryForward` does something.
     pub can_go_forward: bool,
     pub connection: ConnectionView,
+    /// The screen on show failed its last refresh; `None` while all is well, loading included.
+    /// Both apps draw it as one banner (see [`crate::ScreenProblem`]).
+    pub problem: Option<ScreenProblem>,
     /// The ⌘K palette, drawn over `screen` while it is open; `None` while it is closed.
     pub commander: Option<CommanderView>,
     /// The pages of Settings, to list as sub-items under the Settings tab in the sidebar, with
@@ -2199,6 +2203,31 @@ impl App {
         effects
     }
 
+    /// Delete a chat, from its row menu or `Intent::DeleteChat`: the row leaves the list at once,
+    /// the dock forgets it, and when it is the thread on show, the panel switches to a new thread.
+    /// The route is untouched, so Back never returns to the deleted thread: the conversation is
+    /// not part of the history.
+    fn delete_chat(&mut self, chat_id: ChatId) -> Vec<Effect> {
+        let mut effects = self
+            .chat_list
+            .update(chat_list::Event::DeleteTapped { chat_id });
+        if !effects.contains(&Effect::DeleteChat { chat_id }) {
+            return effects;
+        }
+        if let Some(dock) = &mut self.dock {
+            dock.forget(chat_id);
+        }
+        if self.selected_chat() == Some(chat_id) {
+            self.parked_chat = None;
+            let plan = self.conversation_plan;
+            effects.extend(self.show_conversation_in(None, plan, None));
+            self.cache.conversations.retain(|s| s.chat.id != chat_id);
+            self.composer_focus += 1;
+            self.composer_focus_epoch = self.conversation_epoch;
+        }
+        effects
+    }
+
     fn open_chat(&mut self, chat_id: Option<String>, push: bool) -> Vec<Effect> {
         let chat_id = match chat_id.map(|id| id.parse::<ChatId>()).transpose() {
             Ok(chat_id) => chat_id,
@@ -2998,22 +3027,13 @@ impl App {
                 Err(_) => Vec::new(),
             },
             Intent::DeleteChat { chat_id } => match chat_id.parse() {
-                Ok(chat_id) => {
-                    let effects = self
-                        .chat_list
-                        .update(chat_list::Event::DeleteTapped { chat_id });
-                    if effects.contains(&Effect::DeleteChat { chat_id })
-                        && let Some(dock) = &mut self.dock
-                    {
-                        dock.forget(chat_id);
-                    }
-                    effects
-                }
+                Ok(chat_id) => self.delete_chat(chat_id),
                 Err(_) => Vec::new(),
             },
             Intent::UndoDeleteChat => self.chat_list.update(chat_list::Event::UndoTapped),
             Intent::ToggleArchivedChats => self.chat_list.update(chat_list::Event::ArchivedToggled),
             Intent::ChatRowAction { chat_id, action } => match chat_id.parse() {
+                Ok(chat_id) if action == chat_list::RowAction::Delete => self.delete_chat(chat_id),
                 Ok(chat_id) => self
                     .chat_list
                     .update(chat_list::Event::ActionTapped { chat_id, action }),
@@ -3916,6 +3936,7 @@ impl App {
                 .view(&self.commands_for(&screen, &connection))
         });
         let tab = self.stack.first().map_or(Tab::Plans, Route::tab);
+        let problem = self.screen_problem();
         let (toasts, toast_overflow) = self.toast_views();
         AppView {
             toasts,
@@ -3939,11 +3960,20 @@ impl App {
             can_go_history_back: self.history.can_go_back(),
             can_go_forward: self.history.can_go_forward(),
             connection,
+            problem,
             commander,
             sidebar_hidden: self.sidebar_hidden,
             window_title: self.window_title(),
             terminal_panel: self.terminal_panel_view(),
             action_chords: self.action_chords(),
+        }
+    }
+
+    /// [`AppView::problem`]: what the screen on top failed to refresh, with the reason.
+    fn screen_problem(&self) -> Option<ScreenProblem> {
+        match self.stack.last() {
+            Some(Route::Plans) | None => self.plans.error().map(ScreenProblem::refresh_failed),
+            _ => None,
         }
     }
 
@@ -4261,6 +4291,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+    use crate::common::Tone;
     use crate::testing::{plan, run, task};
 
     fn app() -> App {
@@ -4299,6 +4330,71 @@ mod tests {
         let mut effects = app.update(Event::Intent(intent));
         effects.retain(|e| !matches!(e, Effect::SaveCommanderPrefs { .. }));
         effects
+    }
+
+    #[test]
+    fn plans_loading_has_no_problem_and_a_failed_refresh_is_a_warning_with_a_retry() {
+        let mut app = app();
+        let generation = |effects: &[Effect]| {
+            effects
+                .iter()
+                .find_map(|e| match e {
+                    Effect::LoadPlans { generation, .. } => Some(*generation),
+                    _ => None,
+                })
+                .expect("a plans load")
+        };
+        // The first load is in flight: loading, and no banner, no staleness.
+        let effects = app.update(Event::Intent(Intent::Refresh));
+        let loading = generation(&effects);
+        let view = app.view();
+        assert!(view.problem.is_none() && view.connection.banner.is_none());
+        match &view.screen {
+            ScreenView::Plans { view } => assert!(view.loading && !view.stale),
+            _ => panic!("expected the plans list"),
+        }
+
+        // The refresh fails: one warning with the reason and a Retry.
+        app.update(Event::Plans(plans::Event::LoadFailed {
+            generation: loading,
+            more: false,
+            failure: ClientFailure::new(FailureKind::Other, "boom"),
+        }));
+        let problem = app.view().problem.expect("a problem");
+        assert_eq!(problem.text, "Couldn't refresh. boom");
+        assert_eq!(problem.tone, Tone::Warning);
+        assert!(problem.can_retry);
+
+        // Retry is a refresh: it asks again, and the next success clears the problem.
+        let effects = app.update(Event::Intent(Intent::Refresh));
+        let retry = generation(&effects);
+        app.update(Event::Plans(plans::Event::Loaded {
+            generation: retry,
+            more: false,
+            page: ot_client::PlanPage {
+                page: ot_client::Page {
+                    items: Vec::new(),
+                    next: None,
+                },
+                counts: Vec::new(),
+            },
+        }));
+        assert!(app.view().problem.is_none());
+    }
+
+    #[test]
+    fn plans_offline_is_the_connection_banner_not_a_problem() {
+        let mut app = app();
+        app.update(Event::Connection(ConnectionEvent::Lost {
+            reason: "gone".to_owned(),
+        }));
+        let view = app.view();
+        assert!(view.problem.is_none(), "the connection banner speaks");
+        assert!(view.connection.banner.is_some());
+        match &view.screen {
+            ScreenView::Plans { view } => assert!(view.stale && !view.loading),
+            _ => panic!("expected the plans list"),
+        }
     }
 
     #[test]
@@ -4521,6 +4617,48 @@ mod tests {
             })
             .expect("the schedule list is followed");
         (app, chats, schedules)
+    }
+
+    #[test]
+    fn a_checkout_problem_in_issues_opens_the_repository_not_settings() {
+        let mut app = app();
+        let apex = repository("apex", false);
+        app.update(Event::Catalog(catalog::Event::Loaded {
+            projects: Vec::new(),
+            repositories: vec![apex.clone()],
+        }));
+        let effects = intent(&mut app, Intent::OpenTab { tab: Tab::Issues });
+        let token = effects.iter().find_map(|e| match e {
+            Effect::LoadIssues { token, .. } => Some(*token),
+            _ => None,
+        });
+        app.update(Event::Issues(issues::Event::Listed {
+            token: token.expect("the list is read"),
+            repository_id: apex.id,
+            result: Err(crate::client::ClientFailure::conflict(
+                ot_client::Conflict::CheckoutUnusable {
+                    repository_id: apex.id,
+                    repository_name: "apex".to_owned(),
+                    path: Some("/dev/openthrottle".to_owned()),
+                    problem: ot_client::CheckoutProblem::NotGit,
+                },
+            )),
+        }));
+        let ScreenView::Issues { view } = app.view().screen else {
+            panic!("issues");
+        };
+        let banner = view.unavailable.expect("a banner");
+        assert_eq!(banner.action_label, "Open repository");
+        // The button sends what the view says, and it opens the repository.
+        intent(
+            &mut app,
+            Intent::Issues {
+                input: banner.action,
+            },
+        );
+        assert_eq!(screen_name(&app), "repository");
+        intent(&mut app, Intent::Back);
+        assert_eq!(screen_name(&app), "issues");
     }
 
     #[test]
@@ -5582,6 +5720,125 @@ mod tests {
             [],
             "the first chat's answer does not touch the second's screen"
         );
+    }
+
+    /// The Chats tab with two listed chats, the first of them open.
+    fn chats_with_open_thread() -> (App, ot_client::domain::Chat, ot_client::domain::Chat) {
+        let mut app = app();
+        let effects = intent(&mut app, Intent::OpenTab { tab: Tab::Chats });
+        let Some(Effect::LoadChats { generation, .. }) = effects
+            .iter()
+            .find(|e| matches!(e, Effect::LoadChats { .. }))
+            .cloned()
+        else {
+            panic!("expected the chats to load, got {effects:?}");
+        };
+        let open = crate::chat_list::tests::chat("Open", 2, false);
+        let other = crate::chat_list::tests::chat("Other", 1, false);
+        let row = |chat: &ot_client::domain::Chat| ot_client::domain::ChatListItem {
+            chat: chat.clone(),
+            running: false,
+            attention: ot_client::domain::ChatAttention::Idle,
+        };
+        app.update(Event::ChatList(chat_list::Event::Loaded {
+            generation,
+            more: false,
+            page: ot_client::Page {
+                items: vec![row(&open), row(&other)],
+                next: None,
+            },
+        }));
+        intent(
+            &mut app,
+            Intent::SelectChat {
+                chat_id: Some(open.id.to_string()),
+            },
+        );
+        assert_eq!(app.selected_chat(), Some(open.id));
+        (app, open, other)
+    }
+
+    fn delete_by(app: &mut App, chat_id: ChatId, menu: bool) -> Vec<Effect> {
+        let chat_id = chat_id.to_string();
+        intent(
+            app,
+            if menu {
+                Intent::ChatRowAction {
+                    chat_id,
+                    action: chat_list::RowAction::Delete,
+                }
+            } else {
+                Intent::DeleteChat { chat_id }
+            },
+        )
+    }
+
+    #[test]
+    fn deleting_another_thread_removes_its_row_by_either_path_and_keeps_the_open_one() {
+        for menu in [true, false] {
+            let (mut app, open, other) = chats_with_open_thread();
+            let effects = delete_by(&mut app, other.id, menu);
+            assert!(effects.contains(&Effect::DeleteChat { chat_id: other.id }));
+            assert!(app.chat_list.chat(other.id).is_none(), "menu: {menu}");
+            assert!(app.chat_list.chat(open.id).is_some());
+            assert_eq!(app.selected_chat(), Some(open.id));
+        }
+    }
+
+    #[test]
+    fn deleting_the_open_thread_removes_its_row_and_opens_a_new_thread_by_either_path() {
+        for menu in [true, false] {
+            let (mut app, open, other) = chats_with_open_thread();
+            let before = app.stack.clone();
+            let effects = delete_by(&mut app, open.id, menu);
+            assert!(effects.contains(&Effect::DeleteChat { chat_id: open.id }));
+            assert!(app.chat_list.chat(open.id).is_none(), "menu: {menu}");
+            assert!(app.chat_list.chat(other.id).is_some());
+            assert!(app.conversation.is_some(), "a new thread is showing");
+            assert_eq!(app.selected_chat(), None, "menu: {menu}");
+            assert_eq!(app.stack, before);
+            assert!(
+                app.cache.conversations.iter().all(|s| s.chat.id != open.id),
+                "the deleted thread is not cached for a later open"
+            );
+            // Back never lands on the deleted thread: history holds routes, and the panel
+            // shows the new thread whatever it returns to.
+            app.update(Event::Intent(Intent::HistoryBack));
+            assert_eq!(app.selected_chat(), None);
+        }
+    }
+
+    #[test]
+    fn undoing_a_deleted_open_thread_restores_the_row_without_reopening_it() {
+        let (mut app, open, _other) = chats_with_open_thread();
+        delete_by(&mut app, open.id, true);
+        let mut deleted = open.clone();
+        deleted.deleted_at = Some(ot_client::domain::UnixMillis(1));
+        app.update(Event::ChatList(chat_list::Event::Deleted { chat: deleted }));
+        let effects = intent(&mut app, Intent::UndoDeleteChat);
+        assert!(effects.contains(&Effect::RestoreChat { chat_id: open.id }));
+        app.update(Event::ChatList(chat_list::Event::Restored {
+            chat: open.clone(),
+        }));
+        assert!(app.chat_list.chat(open.id).is_some());
+        assert_eq!(
+            app.selected_chat(),
+            None,
+            "the panel stays on the new thread"
+        );
+    }
+
+    #[test]
+    fn a_failed_delete_of_the_open_thread_puts_the_row_back() {
+        let (mut app, open, _other) = chats_with_open_thread();
+        delete_by(&mut app, open.id, true);
+        assert!(app.chat_list.chat(open.id).is_none());
+        app.update(Event::ChatList(chat_list::Event::DeleteFailed {
+            chat_id: open.id,
+            message: Some("daemon said no".to_owned()),
+        }));
+        assert!(app.chat_list.chat(open.id).is_some());
+        assert_eq!(app.view().toasts.len(), 1, "the error is shown");
     }
 
     #[test]
@@ -6775,6 +7032,55 @@ mod tests {
         intent(&mut app, Intent::HistoryBack);
         assert_eq!(screen_name(&app), "plans");
         assert!(!app.view().can_go_history_back);
+    }
+
+    #[test]
+    fn reselecting_plans_from_a_detail_task_or_run_pops_to_the_list_in_one_step() {
+        let plan_id = "00000000-0000-7000-8000-000000000002";
+        let task_id = "00000000-0000-7000-8000-00000000006c";
+        let opens = [
+            (
+                Intent::OpenPlan {
+                    plan_id: plan_id.into(),
+                },
+                "detail",
+            ),
+            (
+                Intent::OpenTask {
+                    plan_id: plan_id.into(),
+                    task_id: task_id.into(),
+                },
+                "task",
+            ),
+            (
+                Intent::OpenRun {
+                    plan_id: plan_id.into(),
+                    run_id: None,
+                },
+                "run",
+            ),
+        ];
+        for (open, screen) in opens {
+            let mut app = app();
+            intent(&mut app, open);
+            assert_eq!(screen_name(&app), screen);
+            assert_eq!(app.view().tab, Tab::Plans, "{screen} sits under Plans");
+            let back = app.history.back.len();
+
+            open_tab(&mut app, Tab::Plans);
+            assert_eq!(screen_name(&app), "plans", "from the {screen}");
+            assert_eq!(app.history.back.len(), back + 1, "one step for the pop");
+
+            open_tab(&mut app, Tab::Plans);
+            assert_eq!(
+                app.history.back.len(),
+                back + 1,
+                "re-clicking Plans on the list adds nothing"
+            );
+
+            intent(&mut app, Intent::HistoryBack);
+            assert_eq!(screen_name(&app), screen, "back returns to the {screen}");
+        }
     }
 
     #[test]

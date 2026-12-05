@@ -46,7 +46,14 @@ fn avatar_src(badge: &ProjectBadge) -> Option<String> {
 /// the stored one.
 #[component]
 pub fn Badge(badge: ProjectBadge, size: Option<BadgeSize>, preview: Option<String>) -> Element {
-    let class = size.unwrap_or_default().class();
+    let size = size.unwrap_or_default();
+    let class = size.class();
+    // A small badge has room for two characters; a third would be clipped.
+    let initials: String = if size == BadgeSize::Small {
+        badge.abbreviation.chars().take(2).collect()
+    } else {
+        badge.abbreviation.clone()
+    };
     let src = preview.or_else(|| avatar_src(&badge));
     // The colours are the project's own data, not the app's styling.
     let style = format!(
@@ -58,7 +65,7 @@ pub fn Badge(badge: ProjectBadge, size: Option<BadgeSize>, preview: Option<Strin
             if let Some(src) = src {
                 img { class: "badge-img", src: "{src}", alt: "" }
             } else {
-                "{badge.abbreviation}"
+                "{initials}"
             }
         }
     }

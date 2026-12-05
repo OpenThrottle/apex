@@ -374,9 +374,10 @@ impl PlanDetailScreen {
         self.loading
     }
 
-    /// From the offline cache, or the daemon is unreachable.
+    /// The daemon is unreachable, so what shows is saved data. A load in flight is not this:
+    /// that is [`Self::is_loading`].
     pub(crate) const fn is_stale(&self) -> bool {
-        self.from_cache || !self.online
+        !self.online
     }
 
     /// The daemon said the plan does not exist.
@@ -1065,7 +1066,7 @@ impl PlanDetailScreen {
             can_cancel_run: cancel_disabled_reason.is_none(),
             cancel_disabled_reason,
             loading: self.loading,
-            stale: self.from_cache || !self.online,
+            stale: !self.online,
             banner_tone: if banner.is_some() {
                 Tone::Danger
             } else {

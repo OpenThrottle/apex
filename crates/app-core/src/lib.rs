@@ -110,6 +110,7 @@ pub mod notifications;
 pub mod pairing;
 pub mod plans;
 mod probe;
+pub mod problem;
 pub mod project_editor;
 pub mod projects;
 pub mod publish;
@@ -233,6 +234,7 @@ pub use ot_markdown as markdown;
 pub use pairing::{Credentials, PairScreen, PairView};
 pub use plans::{FilterChipView, PlanFilter, PlanRowView, PlansSnapshot, PlansView};
 pub use probe::mark_first_frame;
+pub use problem::ScreenProblem;
 pub use project_editor::{AvatarState, ProjectEditorView, SwatchView};
 pub use projects::{
     ProjectDetailView, ProjectRepositoryRowView, ProjectRowView, ProjectsView, RepositoryChoiceView,

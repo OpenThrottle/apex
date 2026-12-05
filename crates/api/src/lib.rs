@@ -60,7 +60,7 @@ pub use chat::{
     chat_turns_limit,
 };
 pub use cleanup::{CleanupAction, CleanupPolicy, WorktreeCleanupEntry, WorktreeCleanupEvent};
-pub use error::{ApiError, Conflict, FieldError, ScheduleField, codes};
+pub use error::{ApiError, CheckoutProblem, Conflict, FieldError, ScheduleField, codes};
 pub use event::{
     Change, EntityChanged, FEED_PAGE_DEFAULT, FEED_PAGE_MAX, FeedEvent, FeedItem, FeedKind,
     FeedPage, InputKind, TaskStatusChanged, feed_page_limit,

@@ -39,6 +39,9 @@ pub mod codes {
     pub const PUBLISH_INCOMPLETE: i32 = -32023;
     /// A rule of project actions refused the request: `data` is a [`Conflict`] naming it.
     pub const ACTION_REFUSED: i32 = -32024;
+    /// A repository's checkout cannot be used (missing, not a git repository, or another
+    /// repository's): `data` is a [`Conflict::CheckoutUnusable`].
+    pub const CHECKOUT_UNUSABLE: i32 = -32025;
     pub const INVALID: i32 = -32602;
     pub const INTERNAL: i32 = -32603;
 }
@@ -134,6 +137,17 @@ pub enum Conflict {
         /// The URL `origin` points at, once it is added.
         remote_url: Option<String>,
     },
+    /// The repository's primary checkout cannot be used for what was asked (an issue tracker's
+    /// CLI runs in it, a publish pushes from it): `problem` says why and `path` is the folder.
+    #[error("{}", checkout_message(repository_name, path.as_deref(), problem))]
+    #[serde(rename_all = "camelCase")]
+    CheckoutUnusable {
+        repository_id: RepositoryId,
+        repository_name: String,
+        /// The checkout's folder; `None` when the repository has no primary checkout at all.
+        path: Option<String>,
+        problem: CheckoutProblem,
+    },
     /// The repository holds as many actions as it may.
     #[error("a repository may have at most {max} actions; delete one first")]
     ActionCapReached { max: u32 },
@@ -143,6 +157,40 @@ pub enum Conflict {
     /// Another action of the repository already uses this shortcut.
     #[error("the shortcut {shortcut} is already used by the action {action:?}")]
     ActionShortcutTaken { shortcut: String, action: String },
+}
+
+/// Why a primary checkout cannot be used.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum CheckoutProblem {
+    /// The repository has no primary checkout registered.
+    NoPrimary,
+    /// The folder is gone, or is not a folder.
+    Missing,
+    /// The folder is not a git work tree.
+    NotGit,
+    /// The folder's `origin` is another repository than the one it is registered to.
+    #[serde(rename_all = "camelCase")]
+    OriginMismatch {
+        /// The checkout's own `origin`.
+        origin: String,
+        /// The repository's remote.
+        remote: String,
+    },
+}
+
+/// A sentence naming the repository and the folder, for logs and for clients that do not switch on
+/// the variant.
+fn checkout_message(name: &str, path: Option<&str>, problem: &CheckoutProblem) -> String {
+    let at = path.map_or_else(String::new, |path| format!(" at {path}"));
+    match problem {
+        CheckoutProblem::NoPrimary => format!("{name} has no primary checkout"),
+        CheckoutProblem::Missing => format!("the checkout for {name}{at} is missing"),
+        CheckoutProblem::NotGit => format!("the checkout for {name}{at} is not a git repository"),
+        CheckoutProblem::OriginMismatch { origin, remote } => {
+            format!("the checkout for {name}{at} has origin {origin}, not {remote}")
+        }
+    }
 }
 
 /// "remote created at <url>, origin added, push failed: <reason>".
@@ -187,6 +235,7 @@ impl Conflict {
             Self::ChildrenRunning { .. } => codes::CHILDREN_RUNNING,
             Self::NotARepository { .. } => codes::NOT_A_REPOSITORY,
             Self::PublishIncomplete { .. } => codes::PUBLISH_INCOMPLETE,
+            Self::CheckoutUnusable { .. } => codes::CHECKOUT_UNUSABLE,
             Self::ActionCapReached { .. }
             | Self::ActionNameTaken { .. }
             | Self::ActionShortcutTaken { .. } => codes::ACTION_REFUSED,

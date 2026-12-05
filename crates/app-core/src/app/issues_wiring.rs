@@ -70,6 +70,13 @@ impl App {
                 self.settings.show_issue_scope(scope);
                 self.open_settings_page(SettingsPage::Issues)
             }
+            IssuesInput::OpenRepository => {
+                let Some(repository_id) = self.issues.repository_id() else {
+                    return Vec::new();
+                };
+                self.stack.push(Route::Repository(repository_id));
+                self.enter()
+            }
             IssuesInput::LinkToChat { chat_id } => self.link_issue_to_chat(&chat_id),
             IssuesInput::LinkToNewChat => self.link_issue_to_new_chat(),
             input => self.issues.update(issues::Event::Input(input)),

@@ -80,7 +80,7 @@ pub(crate) fn list_view(catalog: &Catalog, online: bool) -> ProjectsView {
         can_create: online,
         create_disabled_reason: (!online).then(|| OFFLINE_REASON.to_owned()),
         empty_message,
-        stale: catalog.is_stale(),
+        stale: !online,
         banner_tone: if catalog.error().is_some() {
             Tone::Danger
         } else {
@@ -406,7 +406,7 @@ impl ProjectDetailScreen {
             delete_disabled_reason: block,
             working: self.writing.is_some(),
             loading: self.loading,
-            stale: catalog.is_stale() || !self.online,
+            stale: !self.online,
             banner_tone: if self.error.is_some() || not_found {
                 Tone::Danger
             } else {

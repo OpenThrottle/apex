@@ -1472,7 +1472,7 @@ async fn a_plan_names_its_project_and_repository_and_moves_to_another_project() 
     let picker = detail(&view)
         .and_then(|d| d.project_edit.as_ref())
         .ok_or_else(|| anyhow::anyhow!("picker"))?;
-    assert_eq!(picker.projects.len(), 2);
+    assert_eq!(picker.projects.len(), 6, "the demo seeds six projects");
     assert!(!picker.can_save, "nothing changed yet");
     let platform = picker
         .projects

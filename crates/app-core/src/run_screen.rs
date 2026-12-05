@@ -594,7 +594,7 @@ impl RunScreen {
             can_cancel: cancel_disabled_reason.is_none(),
             cancel_disabled_reason,
             is_live: self.online,
-            stale: self.from_cache || !self.online,
+            stale: !self.online,
             loading: self.loading,
         }
     }

@@ -37,17 +37,7 @@ struct RepositoriesScreen: View {
                             ForEach(Array(view.rows.enumerated()), id: \.element.id) { index, row in
                                 if index > 0 { Divider().overlay(Tokens.Colors.border) }
                                 Button { send(.openRepository(repositoryId: row.id)) } label: {
-                                    NavRow(
-                                        title: row.name,
-                                        subtitles: [row.remoteUrl, row.projectsLabel].compactMap { $0 },
-                                        tag: row.archived ? "Archived" : nil
-                                    ) {
-                                        HStack(spacing: -scale(.xs)) {
-                                            ForEach(Array(row.projects.enumerated()), id: \.offset) { _, badge in
-                                                ProjectBadgeView(badge: badge, size: .small)
-                                            }
-                                        }
-                                    }
+                                    RepositoryRow(row: row)
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -77,6 +67,67 @@ struct RepositoriesScreen: View {
         )) {
             if let add = view.add { AddRepositorySheet(view: add, send: send) }
         }
+    }
+}
+
+/// One repository in the list: a fixed-width glyph (so every title lines up), the name over one
+/// muted meta line, then the capped stack of its projects' badges before the chevron.
+private struct RepositoryRow: View {
+    let row: RepositoryRowView
+    @Environment(\.otTextScale) private var textScale
+    @ScaledMetric(relativeTo: .body) private var glyphSlot: CGFloat = 20
+    private let scale = OTScale()
+
+    var body: some View {
+        OTHStack(spacing: .md) {
+            Image(systemName: "folder")
+                .otFont(.body)
+                .foregroundStyle(Tokens.Colors.textMuted)
+                .frame(width: (glyphSlot * textScale).rounded())
+            OTVStack(alignment: .leading, spacing: .xxs) {
+                OTHStack(spacing: .sm) {
+                    Text(row.name).otFont(.body, weight: .semibold).foregroundStyle(Tokens.Colors.text)
+                        .lineLimit(1)
+                    if row.archived { SoftPill(text: "Archived", tone: .neutral) }
+                }
+                Text(row.meta).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted).lineLimit(1)
+            }
+            OTSpacer(minLength: .sm)
+            if !row.visibleProjects.isEmpty {
+                HStack(spacing: -scale(.xxs)) {
+                    ForEach(Array(row.visibleProjects.enumerated()), id: \.offset) { _, badge in
+                        ProjectBadgeView(badge: badge, size: .small).ringed()
+                    }
+                    if row.moreProjects > 0 {
+                        Text("+\(row.moreProjects)")
+                            .otFont(.caption, weight: .semibold)
+                            .foregroundStyle(Tokens.Colors.textMuted)
+                            .lineLimit(1)
+                            .otPadding(.horizontal, .xs)
+                            .frame(minHeight: (20 * textScale).rounded())
+                            .background(Tokens.Colors.border, in: RoundedRectangle(cornerRadius: Tokens.Radius.sm))
+                            .ringed()
+                    }
+                }
+                .fixedSize()
+                .help(row.projectNames.joined(separator: "\n"))
+            }
+            Image(systemName: "chevron.right")
+                .otFont(.caption, weight: .semibold)
+                .foregroundStyle(Tokens.Colors.textMuted)
+        }
+        .otPadding(.vertical, .sm)
+        .otPadding(.horizontal, .md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+}
+
+private extension View {
+    /// A ring in the card's surface colour, so overlapping badges stay apart.
+    func ringed() -> some View {
+        otPadding(.xxs)
+            .background(Tokens.Colors.surfaceRaised, in: RoundedRectangle(cornerRadius: Tokens.Radius.sm))
     }
 }
 

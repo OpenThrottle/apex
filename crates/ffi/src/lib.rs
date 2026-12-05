@@ -52,21 +52,21 @@ use ot_app_core::{
     ScheduleAccessChoiceView, ScheduleDestinationChoiceView, ScheduleDetailView,
     ScheduleEditorView, ScheduleKind, ScheduleKindChoiceView, ScheduleRowView, ScheduleRunRowView,
     ScheduleWorkspaceChoiceView, ScheduledView, ScheduledWorktreeGroupView, ScheduledWorktreeInput,
-    ScheduledWorktreeRowView, ScheduledWorktreesView, ScreenView, SearchGroupView, SearchHitView,
-    SearchView, SessionActionView, SessionCommand, SessionDividerKind, SessionDividerView,
-    SessionView, SettingsPage, SettingsPageEntry, SettingsReveal, SettingsView, SlashCommandView,
-    SourceKind, SwatchView, Tab, TabEntry, TargetChoiceView, TargetGroupView, TaskDetailRowView,
-    TaskDetailView, TaskRowView, TerminalBytes, TerminalPanelView, TerminalTabView, TerminalView,
-    TextGenChoiceView, TextGenInput, TextGenRowView, TextGenSettingsView, TextGenTestView,
-    TextScale, ToastActionView, ToastTone, ToastView, TokenRow, Tone, ToolCallView, ToolCategory,
-    TurnItemView, TurnView, UndoView, UsageBreakdown, UsageBreakdownChoiceView,
-    UsageBreakdownRowView, UsageMetric, UsageMetricChoiceView, UsageProviderRowView,
-    UsageRangeChoiceView, UsageScreenView, UsageTileView, UsageView, WakeView, WeekdayChipView,
-    WidthClass, WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView,
-    WorktreeCleanNowView, WorktreeCleanupLogRowView, WorktreeCleanupLogView, WorktreeField,
-    WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,
-    WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView,
-    WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
+    ScheduledWorktreeRowView, ScheduledWorktreesView, ScreenProblem, ScreenView, SearchGroupView,
+    SearchHitView, SearchView, SessionActionView, SessionCommand, SessionDividerKind,
+    SessionDividerView, SessionView, SettingsPage, SettingsPageEntry, SettingsReveal, SettingsView,
+    SlashCommandView, SourceKind, SwatchView, Tab, TabEntry, TargetChoiceView, TargetGroupView,
+    TaskDetailRowView, TaskDetailView, TaskRowView, TerminalBytes, TerminalPanelView,
+    TerminalTabView, TerminalView, TextGenChoiceView, TextGenInput, TextGenRowView,
+    TextGenSettingsView, TextGenTestView, TextScale, ToastActionView, ToastTone, ToastView,
+    TokenRow, Tone, ToolCallView, ToolCategory, TurnItemView, TurnView, UndoView, UsageBreakdown,
+    UsageBreakdownChoiceView, UsageBreakdownRowView, UsageMetric, UsageMetricChoiceView,
+    UsageProviderRowView, UsageRangeChoiceView, UsageScreenView, UsageTileView, UsageView,
+    WakeView, WeekdayChipView, WidthClass, WorktreeAdvancedView, WorktreeChoiceOptionView,
+    WorktreeChoiceView, WorktreeCleanNowView, WorktreeCleanupLogRowView, WorktreeCleanupLogView,
+    WorktreeField, WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView, WorktreeInput,
+    WorktreePreviewRowView, WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView,
+    WorktreeSettingsView, WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
 };
 use ot_app_core::{
     AppearancePageView, AppearancePrefs, AppearanceScheme, AppearanceView, DockView, FontChoice,
@@ -2197,8 +2197,6 @@ pub struct PlansView {
     pub loading_more: bool,
     pub stale: bool,
     pub empty_message: Option<String>,
-    pub banner: Option<String>,
-    pub banner_tone: Tone,
 }
 
 #[uniffi::remote(Record)]
@@ -2411,8 +2409,10 @@ pub struct RepositoryRowView {
     pub remote_url: Option<String>,
     pub default_branch: Option<String>,
     pub archived: bool,
-    pub projects: Vec<ProjectBadge>,
-    pub projects_label: String,
+    pub meta: String,
+    pub visible_projects: Vec<ProjectBadge>,
+    pub more_projects: u32,
+    pub project_names: Vec<String>,
 }
 
 #[uniffi::remote(Record)]
@@ -3316,6 +3316,7 @@ pub enum IssuesInput {
     SubmitNewIssue,
     CancelNewIssue,
     OpenSettings,
+    OpenRepository,
     LinkToChat { chat_id: String },
     LinkToNewChat,
 }
@@ -3441,6 +3442,7 @@ pub struct NewIssueSheetView {
 pub struct IssuesUnavailableView {
     pub message: String,
     pub action_label: String,
+    pub action: IssuesInput,
 }
 
 #[uniffi::remote(Record)]
@@ -4115,6 +4117,13 @@ pub struct ConnectionBanner {
 }
 
 #[uniffi::remote(Record)]
+pub struct ScreenProblem {
+    pub text: String,
+    pub tone: Tone,
+    pub can_retry: bool,
+}
+
+#[uniffi::remote(Record)]
 pub struct ConnectionView {
     pub status: ConnectionStatus,
     pub online: bool,
@@ -4184,6 +4193,7 @@ pub struct AppView {
     pub can_go_history_back: bool,
     pub can_go_forward: bool,
     pub connection: ConnectionView,
+    pub problem: Option<ScreenProblem>,
     pub commander: Option<CommanderView>,
     pub settings_pages: Vec<SettingsPageEntry>,
     pub sidebar_hidden: bool,

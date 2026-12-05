@@ -59,7 +59,7 @@ pub use chat::{
 };
 pub use clone::{
     CloneEvent, CloneStart, CloneState, CloneStatus, clone_owner_and_name, clone_url_host,
-    https_fallback_url, is_ssh_url, normalize_clone_url,
+    https_fallback_url, is_ssh_url, normalize_clone_url, remote_project_path,
 };
 pub use cron::{CronError, CronFields};
 pub use data_dir::{DATA_DIR_RELATIVE, data_dir};

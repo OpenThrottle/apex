@@ -1,4 +1,4 @@
-// The banner over a screen that shows saved data (OT plan 1859ca43). app-core decides the words,
+// The banner over a screen (OT plan 1859ca43). app-core decides the words,
 // the tone, the spinner and the buttons (`ConnectionView.banner`): a daemon that is starting gets a
 // quiet line with a spinner, one that is down a warning with a way out. This draws them, the same
 // over every screen, and does what the buttons say.
@@ -6,8 +6,8 @@
 import SwiftUI
 
 struct ConnectionBannerView: View {
-    /// The screen under it shows data that has not been refreshed.
-    let stale: Bool
+    /// The screen under it failed its last refresh (app-core's words); loading is never this.
+    let problem: ScreenProblem?
     let connection: ConnectionView
     let send: (Intent) -> Void
     #if os(macOS)
@@ -17,9 +17,29 @@ struct ConnectionBannerView: View {
     var body: some View {
         if let banner = connection.banner {
             row(banner)
-        } else if stale, connection.online {
-            Banner(text: "Showing saved data. It has not been refreshed yet.", tone: .warning)
+        } else if let problem {
+            problemRow(problem)
         }
+    }
+
+    private func problemRow(_ problem: ScreenProblem) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Tokens.Radius.sm)
+        return OTHStack(spacing: .sm) {
+            Text(problem.text)
+                .otFont(.body)
+                .foregroundStyle(.white)
+            OTSpacer(minLength: .sm)
+            if problem.canRetry {
+                Button("Retry") { send(.refresh) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .tint(.white)
+            }
+        }
+        .otPadding(.vertical, .sm)
+        .otPadding(.horizontal, .md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(problem.tone.color, in: shape)
     }
 
     private func row(_ banner: ConnectionBanner) -> some View {

@@ -917,7 +917,7 @@ impl SourceControl {
             scope_repository_id: self.repository_id().map(|id| id.to_string()),
             scope_enabled: self.online,
             loaded,
-            stale: !self.online || self.loading || !loaded,
+            stale: !self.online,
             can_change,
             disabled_reason: if !self.online {
                 Some(OFFLINE_REASON.to_owned())

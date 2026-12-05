@@ -1,7 +1,7 @@
 //! Views over app-core, in Dioxus (the ADR-08 candidate).
 //!
 //! [`App`] starts the app model once, keeps the latest `AppView` in a signal and renders it:
-//! [`shell`] draws the chrome (tabs, header, connection pill, stale banner) and one module per
+//! [`shell`] draws the chrome (tabs, header, connection pill, connection and problem banner) and one module per
 //! screen draws its view struct. Nothing here decides anything: buttons follow the view's `can_*`
 //! flags, show the `*_disabled_reason`, and send `Intent`s. Colours and sizes come from the
 //! generated `tokens.css`.

@@ -111,33 +111,6 @@ extension View {
     }
 }
 
-extension ScreenView {
-    /// Whether the screen shows cached data: the daemon is unreachable, or the first load has not
-    /// finished (or failed).
-    var stale: Bool {
-        switch self {
-        case let .plans(view): view.stale
-        case let .planDetail(view): view.stale
-        case let .taskDetail(view): view.stale
-        case let .run(view): view.stale
-        case let .projects(view): view.stale
-        case let .projectDetail(view): view.stale
-        case let .projectEditor(view): view.stale
-        case let .repositories(view): view.stale
-        case let .repositoryDetail(view): view.stale
-        case let .issues(view): view.stale
-        case let .search(view): view.stale
-        case let .usage(view): view.stale
-        case .settings: false
-        case let .chatList(view, _): view.stale
-        case let .chat(_, list): list.stale
-        case let .scheduled(view): view.stale
-        case let .scheduleDetail(view, _): view.stale
-        case let .scheduleEditor(view, _, _): view.stale
-        }
-    }
-}
-
 func formatDate(ms: Int64) -> String {
     Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
         .formatted(date: .abbreviated, time: .shortened)

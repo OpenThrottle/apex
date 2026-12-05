@@ -51,10 +51,45 @@ pub struct RepositoryRowView {
     pub remote_url: Option<String>,
     pub default_branch: Option<String>,
     pub archived: bool,
-    /// The badges of the projects it is in.
-    pub projects: Vec<ProjectBadge>,
-    /// e.g. "2 projects"; empty when it is in none.
-    pub projects_label: String,
+    /// The one muted line under the name: "github.com · main · 10 projects". The host is "Local" when
+    /// there is no remote, and the project count is left out when it is in none.
+    pub meta: String,
+    /// The badges of the first [`VISIBLE_PROJECT_BADGES`] projects it is in, drawn as an overlapping
+    /// stack before the chevron.
+    pub visible_projects: Vec<ProjectBadge>,
+    /// How many more projects it is in than `visible_projects` shows: the "+N" chip, 0 for none.
+    pub more_projects: u32,
+    /// The name of every project it is in, for the tooltip on the stack.
+    pub project_names: Vec<String>,
+}
+
+/// How many project badges a row draws before a "+N" chip stands for the rest.
+pub const VISIBLE_PROJECT_BADGES: usize = 3;
+
+/// "github.com" from `https://github.com/o/n`, `git@github.com:o/n.git` or `ssh://git@host/o/n`.
+fn host_of(remote_url: &str) -> Option<&str> {
+    let rest = remote_url.split_once("://").map_or(remote_url, |(_, r)| r);
+    let authority = rest.split(['/', ':']).next()?;
+    let host = authority.rsplit('@').next()?;
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    (!host.is_empty()).then_some(host)
+}
+
+/// "host · default branch · N projects", leaving out what is unknown.
+fn meta_of(repository: &Repository, projects: usize) -> String {
+    let mut parts = vec![
+        repository
+            .remote_url
+            .as_deref()
+            .and_then(host_of)
+            .unwrap_or("Local")
+            .to_owned(),
+    ];
+    parts.extend(repository.default_branch.clone());
+    if projects > 0 {
+        parts.push(count_of(projects as u32, "project", "projects"));
+    }
+    parts.join(" · ")
 }
 
 /// The repositories list, ready to draw. Open one with `Intent::OpenRepository`.
@@ -112,23 +147,21 @@ impl RepositoriesScreen {
             .iter()
             .filter(|r| self.show_archived || r.archived_at.is_none())
             .map(|r| {
-                let projects: Vec<ProjectBadge> = catalog
-                    .projects_of(r.id)
-                    .into_iter()
-                    .map(badge_of)
-                    .collect();
+                let projects = catalog.projects_of(r.id);
                 RepositoryRowView {
                     id: r.id.to_string(),
                     name: r.name.clone(),
                     remote_url: r.remote_url.clone(),
                     default_branch: r.default_branch.clone(),
                     archived: r.archived_at.is_some(),
-                    projects_label: if projects.is_empty() {
-                        String::new()
-                    } else {
-                        count_of(projects.len() as u32, "project", "projects")
-                    },
-                    projects,
+                    meta: meta_of(r, projects.len()),
+                    visible_projects: projects
+                        .iter()
+                        .take(VISIBLE_PROJECT_BADGES)
+                        .map(|p| badge_of(p))
+                        .collect(),
+                    more_projects: projects.len().saturating_sub(VISIBLE_PROJECT_BADGES) as u32,
+                    project_names: projects.iter().map(|p| p.name.clone()).collect(),
                 }
             })
             .collect();
@@ -151,7 +184,7 @@ impl RepositoriesScreen {
             add_actions: add_actions(online),
             empty_actions,
             add: None,
-            stale: catalog.is_stale(),
+            stale: !online,
             banner_tone: if catalog.error().is_some() {
                 Tone::Danger
             } else {
@@ -515,7 +548,7 @@ impl RepositoryDetailScreen {
             delete_disabled_reason: delete,
             working: self.writing.is_some(),
             loading: self.loading,
-            stale: catalog.is_stale() || !self.online,
+            stale: !self.online,
             banner_tone: if self.error.is_some() || not_found {
                 Tone::Danger
             } else {
@@ -535,7 +568,7 @@ impl RepositoryDetailScreen {
 
 #[cfg(test)]
 mod tests {
-    use ot_client::domain::{CheckoutId, UnixMillis};
+    use ot_client::domain::{CheckoutId, UnixMillis, project_palette};
 
     use super::*;
 
@@ -574,6 +607,82 @@ mod tests {
             repositories,
         });
         catalog
+    }
+
+    fn catalog_with_projects(repository: Repository, projects: usize) -> Catalog {
+        let summaries = (0..projects)
+            .map(|n| {
+                let id = ot_client::domain::ProjectId::new_v7();
+                ot_client::ProjectSummary {
+                    project: ot_client::domain::Project {
+                        id,
+                        name: format!("Project {n}"),
+                        description: None,
+                        abbreviation: None,
+                        color: project_palette()[0].clone(),
+                        avatar_version: None,
+                        created_at: UnixMillis(1),
+                        updated_at: UnixMillis(1),
+                    },
+                    repository_ids: vec![repository.id],
+                    plan_count: 0,
+                }
+            })
+            .collect();
+        let mut catalog = Catalog::default();
+        catalog.update(crate::catalog::Event::Loaded {
+            projects: summaries,
+            repositories: vec![repository],
+        });
+        catalog
+    }
+
+    fn row_with(projects: usize) -> RepositoryRowView {
+        let catalog = catalog_with_projects(repo("apex"), projects);
+        let mut view = RepositoriesScreen::new().view(&catalog, true);
+        view.rows.remove(0)
+    }
+
+    #[test]
+    fn a_row_caps_its_badges_at_three_and_counts_the_rest() {
+        for (projects, visible, more, meta) in [
+            (0, 0, 0, "github.com · main"),
+            (1, 1, 0, "github.com · main · 1 project"),
+            (3, 3, 0, "github.com · main · 3 projects"),
+            (4, 3, 1, "github.com · main · 4 projects"),
+            (10, 3, 7, "github.com · main · 10 projects"),
+        ] {
+            let row = row_with(projects);
+            assert_eq!(row.visible_projects.len(), visible, "{projects} projects");
+            assert_eq!(row.more_projects, more, "{projects} projects");
+            assert_eq!(row.project_names.len(), projects, "{projects} projects");
+            assert_eq!(row.meta, meta, "{projects} projects");
+        }
+        assert_eq!(
+            row_with(4).project_names.last().map(String::as_str),
+            Some("Project 3")
+        );
+    }
+
+    #[test]
+    fn the_meta_line_names_the_host_whatever_the_remote_looks_like() {
+        for (remote, host) in [
+            (Some("https://github.com/o/n"), "github.com"),
+            (Some("git@github.com:o/n.git"), "github.com"),
+            (
+                Some("ssh://git@git.example.com:2222/o/n"),
+                "git.example.com",
+            ),
+            (Some("https://www.gitlab.com/o/n"), "gitlab.com"),
+            (None, "Local"),
+        ] {
+            let mut r = repo("n");
+            r.remote_url = remote.map(str::to_owned);
+            assert_eq!(meta_of(&r, 0), format!("{host} · main"), "{remote:?}");
+        }
+        let mut r = repo("n");
+        r.default_branch = None;
+        assert_eq!(meta_of(&r, 2), "github.com · 2 projects");
     }
 
     #[test]

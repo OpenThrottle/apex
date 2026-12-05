@@ -1,4 +1,6 @@
-//! GitHub issues through the `gh` CLI. `gh` reads the repository from the checkout's remote.
+//! GitHub issues through the `gh` CLI. Every call names its repository with `--repo owner/name`, so
+//! none depends on the directory it runs in; only a repository with no remote falls back to `gh`
+//! reading the checkout's remote.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -23,15 +25,18 @@ const SUMMARY_FIELDS: &str = "number,title,state,assignees,labels,url,updatedAt"
 const ISSUE_FIELDS: &str =
     "number,title,state,assignees,labels,url,updatedAt,body,author,createdAt,comments";
 
-/// One repository's GitHub issues, through the `gh` CLI run in its checkout.
+/// One repository's GitHub issues, through the `gh` CLI.
 #[derive(Clone, Debug)]
 pub struct GhTracker {
     /// The `gh` program.
     pub gh: OsString,
     /// The `PATH` `gh` runs with; `None` keeps the daemon's. For tests.
     pub path: Option<OsString>,
-    /// The checkout; `gh` finds the repository from its remote.
+    /// Where `gh` runs. With [`Self::repo`] set it does not matter; without, `gh` finds the
+    /// repository from this checkout's remote.
     pub dir: PathBuf,
+    /// The repository as `owner/name`, passed as `--repo` on every call.
+    pub repo: Option<String>,
     /// The GitHub Enterprise host, `None` for github.com. Passed to `gh` as `GH_HOST`.
     pub host: Option<String>,
 }
@@ -45,8 +50,18 @@ impl GhTracker {
             gh: "gh".into(),
             path: None,
             dir,
+            repo: None,
             host: host.map(str::to_owned),
         }
+    }
+
+    /// Name the repository (`owner/name`) so no call depends on the directory. A blank name is
+    /// the same as none.
+    #[must_use]
+    pub fn with_repo(mut self, repo: &str) -> Self {
+        let repo = repo.trim();
+        self.repo = (!repo.is_empty()).then(|| repo.to_owned());
+        self
     }
 
     /// The `GH_HOST` to pass, if the host is not github.com.
@@ -65,11 +80,15 @@ impl GhTracker {
     ) -> Result<String, IssueError> {
         let host = self.gh_host();
         let env: Vec<(&str, &str)> = host.map(|host| ("GH_HOST", host)).into_iter().collect();
+        let mut full: Vec<&str> = args.to_vec();
+        if let Some(repo) = self.repo.as_deref() {
+            full.extend(["--repo", repo]);
+        }
         let call = Call {
             program: &self.gh,
             path: self.path.as_ref(),
             dir: &self.dir,
-            args,
+            args: &full,
             env: &env,
             stdin,
         };
@@ -513,6 +532,7 @@ mod tests {
             gh: program.into_os_string(),
             path: None,
             dir: bin.path().to_path_buf(),
+            repo: None,
             host: None,
         }
     }
@@ -529,6 +549,47 @@ mod tests {
                  *) echo ok;;\nesac"
             ),
         )
+    }
+
+    #[tokio::test]
+    async fn every_call_names_the_repository_so_no_checkout_is_read() -> TestResult {
+        let bin = Bin::new()?;
+        let mut gh = tracker(&bin, stub_gh(&bin, VIEW)?).with_repo(" o/r ");
+        // A folder that is not a git repository: nothing may depend on it.
+        gh.dir = bin.path().join("not-a-checkout");
+        std::fs::create_dir(&gh.dir)?;
+        let cancel = CancellationToken::new();
+        gh.list(&IssueFilter::default(), &cancel).await?;
+        gh.get("7", &cancel).await?;
+        gh.comment("7", "hi", &cancel).await?;
+        gh.transition("7", "close", &cancel).await?;
+        gh.create(
+            &NewIssue {
+                title: "T".to_owned(),
+                ..NewIssue::default()
+            },
+            &cancel,
+        )
+        .await?;
+        let calls = bin.calls("gh");
+        assert!(calls.len() >= 5);
+        for call in &calls {
+            let at = call.iter().position(|arg| arg == "--repo");
+            let at = at.ok_or_else(|| format!("no --repo in {call:?}"))?;
+            assert_eq!(call.get(at + 1).map(String::as_str), Some("o/r"));
+            assert_eq!(at + 2, call.len(), "--repo comes last: {call:?}");
+        }
+        assert_eq!(calls[0][..3], ["issue", "list", "--json"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn without_a_repository_name_gh_is_left_to_read_the_checkout() -> TestResult {
+        let bin = Bin::new()?;
+        let gh = tracker(&bin, stub_gh(&bin, VIEW)?).with_repo("  ");
+        gh.get("7", &CancellationToken::new()).await?;
+        assert!(bin.calls("gh")[0].iter().all(|arg| arg != "--repo"));
+        Ok(())
     }
 
     #[tokio::test]

@@ -144,6 +144,31 @@ pub(crate) fn count_of(n: u32, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
+/// Why a repository's checkout cannot be used, in plain words naming the repository and the
+/// folder ("The checkout for OpenThrottle/monorepo at /Users/me/dev isn't a git repository").
+fn checkout_sentence(
+    repository: &str,
+    path: Option<&str>,
+    problem: &ot_client::CheckoutProblem,
+) -> String {
+    use ot_client::CheckoutProblem;
+    let at = path.map_or_else(String::new, |path| format!(" at {path}"));
+    match problem {
+        CheckoutProblem::NoPrimary => format!(
+            "{repository} has no checkout on this Mac. Add a folder to the repository to use it."
+        ),
+        CheckoutProblem::Missing => {
+            format!("The checkout for {repository}{at} is missing from this Mac.")
+        }
+        CheckoutProblem::NotGit => {
+            format!("The checkout for {repository}{at} isn't a git repository.")
+        }
+        CheckoutProblem::OriginMismatch { origin, remote } => {
+            format!("The checkout for {repository}{at} points at {origin}, not {remote}.")
+        }
+    }
+}
+
 /// A conflict (ADR-25) as a short, plain sentence for a screen's banner.
 #[must_use]
 pub fn conflict_message(conflict: &ot_client::Conflict) -> String {
@@ -207,6 +232,12 @@ pub fn conflict_message(conflict: &ot_client::Conflict) -> String {
         Conflict::ChildrenRunning { running, .. } => {
             format!("{running} agents this chat delegated are still running. Stop them first.")
         }
+        Conflict::CheckoutUnusable {
+            repository_name,
+            path,
+            problem,
+            ..
+        } => checkout_sentence(repository_name, path.as_deref(), problem),
         // The sentence names every step that finished and the one that failed.
         Conflict::PublishIncomplete { .. } => conflict.to_string(),
         // The sentence says which rule and what to change.

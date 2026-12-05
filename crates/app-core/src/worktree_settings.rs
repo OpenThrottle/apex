@@ -1358,7 +1358,7 @@ impl WorktreesSettings {
             },
             scope_enabled: self.online,
             loaded,
-            stale: !self.online || self.loading || !loaded,
+            stale: !self.online,
             can_change,
             disabled_reason: if !self.online {
                 Some(OFFLINE_REASON.to_owned())

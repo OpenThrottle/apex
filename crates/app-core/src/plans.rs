@@ -181,12 +181,10 @@ pub struct PlansView {
     pub can_load_more: bool,
     /// The next page is on its way.
     pub loading_more: bool,
-    /// The data is from the offline cache or the daemon is unreachable.
+    /// The daemon is unreachable, so the rows are saved data. A load in flight is `loading`.
     pub stale: bool,
     /// Why there is nothing to show, when there is nothing.
     pub empty_message: Option<String>,
-    pub banner: Option<String>,
-    pub banner_tone: Tone,
 }
 
 /// What the offline cache keeps of the list: its first page, the counts and the filter they are
@@ -423,6 +421,11 @@ impl PlansScreen {
         PlanFilter::All.count(&self.counts)
     }
 
+    /// The last load's failure, until one succeeds.
+    pub(crate) fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
     /// The list without a catalog: no project badges.
     #[must_use]
     pub fn view(&self) -> PlansView {
@@ -477,14 +480,8 @@ impl PlansScreen {
             has_more,
             can_load_more: has_more && self.online && !self.loading && !self.loading_more,
             loading_more: self.loading_more,
-            stale: self.from_cache || !self.online,
+            stale: !self.online,
             empty_message,
-            banner_tone: if self.error.is_some() {
-                Tone::Danger
-            } else {
-                Tone::Neutral
-            },
-            banner: self.error.clone(),
         }
     }
 }
@@ -747,7 +744,7 @@ mod tests {
             more: true,
             failure: ClientFailure::new(crate::client::FailureKind::Other, "late"),
         });
-        assert_eq!(screen.view().banner, None);
+        assert_eq!(screen.error(), None);
         screen.update(Event::Loaded {
             generation: second,
             more: false,
@@ -819,7 +816,10 @@ mod tests {
             rows: cached,
         });
         let view = screen.view();
-        assert!(view.stale, "cached data is stale even online");
+        assert!(
+            !view.stale && !view.loading,
+            "cached rows online are not a problem: the first load refreshes them"
+        );
         assert_eq!(
             (view.rows.len(), view.total, view.filter),
             (1, 1, PlanFilter::Pending)
@@ -850,14 +850,27 @@ mod tests {
             more: false,
             failure: ClientFailure::unreachable("gone"),
         });
-        assert_eq!(screen.view().banner, None);
+        assert_eq!(screen.error(), None);
         assert!(!screen.view().loading);
         screen.update(Event::LoadFailed {
             generation,
             more: false,
             failure: ClientFailure::new(crate::client::FailureKind::Other, "boom"),
         });
-        assert_eq!(screen.view().banner.as_deref(), Some("boom"));
+        assert_eq!(screen.error(), Some("boom"));
+    }
+
+    #[test]
+    fn loading_is_not_stale() {
+        let mut screen = PlansScreen::new();
+        screen.set_online(true);
+        let _ = screen.update(Event::Opened);
+        let view = screen.view();
+        assert!(
+            view.loading && !view.stale,
+            "a load in flight is only loading"
+        );
+        assert_eq!(screen.error(), None);
     }
 
     #[test]

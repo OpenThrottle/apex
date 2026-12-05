@@ -3,13 +3,18 @@
 //! is ignored unless asked for (`cargo nextest run -p ot-import --run-ignored all`).
 
 use ot_import::v1::{self, Snapshot};
-use ot_import::{Summary, import};
+use ot_import::{Checkouts, Summary, import_with};
 use ot_search::{DIMS, Index};
 use ot_store::Store;
 use ot_store::domain::{SearchSource, project_color_for};
 use sqlx::Row;
 
 type Result = anyhow::Result<()>;
+
+/// The importer on a snapshot whose checkout paths are not on this disk.
+async fn import(store: &Store, snapshot: &Snapshot) -> anyhow::Result<Summary> {
+    import_with(store, snapshot, Checkouts::Trust).await
+}
 
 fn id(n: u32) -> String {
     format!("00000000-0000-4000-8000-{n:012}")
@@ -1146,6 +1151,194 @@ async fn a_remote_v2_already_registered_keeps_its_row_and_v1_follows_it() -> Res
     );
     assert_accounted(&summary);
     Ok(())
+}
+
+fn checkout(n: u32, kind: &str, path: &std::path::Path, created_at: i64) -> v1::Checkout {
+    v1::Checkout {
+        id: id(n),
+        repository_id: id(900),
+        kind: kind.to_owned(),
+        path: path.to_string_lossy().into_owned(),
+        display_name: format!("checkout {n}"),
+        foreign_skill_injection: false,
+        created_at,
+        updated_at: created_at,
+        deleted: false,
+    }
+}
+
+/// A git work tree whose `origin` is `origin`.
+fn git_repo(path: &std::path::Path, origin: Option<&str>) -> Result {
+    std::fs::create_dir_all(path)?;
+    let run = |args: &[&str]| -> Result {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(path)
+            .args(args)
+            .output()?;
+        anyhow::ensure!(out.status.success(), "git {args:?}: {out:?}");
+        Ok(())
+    };
+    run(&["init", "-q"])?;
+    if let Some(origin) = origin {
+        run(&["remote", "add", "origin", origin])?;
+    }
+    Ok(())
+}
+
+async fn checkouts_of(store: &Store) -> anyhow::Result<Vec<(String, String)>> {
+    let rows = sqlx::query("SELECT path, kind FROM repository_checkouts ORDER BY path")
+        .fetch_all(store.pool())
+        .await?;
+    rows.iter()
+        .map(|row| Ok((row.try_get("path")?, row.try_get("kind")?)))
+        .collect()
+}
+
+/// v1 let OpenThrottle/monorepo register its parent folder as a second primary: it is not a git
+/// repository, so only the real clone is imported as the primary.
+#[tokio::test]
+async fn a_primary_that_is_not_a_git_work_tree_is_skipped_and_the_real_one_kept() -> Result {
+    let (dir, store) = open().await?;
+    let parent = dir.path().join("openthrottle");
+    let clone = parent.join("monorepo");
+    git_repo(&clone, Some("git@github.com:Acme/Widgets.git"))?;
+    let mut snapshot = snapshot();
+    snapshot.checkouts = vec![
+        checkout(910, "primary", &parent, 1),
+        checkout(911, "primary", &clone, 2),
+    ];
+    let summary = import_with(&store, &snapshot, Checkouts::Verify).await?;
+    assert_eq!(
+        checkouts_of(&store).await?,
+        [(clone.to_string_lossy().into_owned(), "primary".to_owned())]
+    );
+    let table = summary
+        .table("repository_checkouts")
+        .ok_or_else(|| anyhow::anyhow!("no table"))?;
+    assert_eq!(table.imported, 1);
+    let reasons: Vec<&String> = table.skipped.keys().collect();
+    assert_eq!(reasons.len(), 1, "{table:?}");
+    assert!(
+        reasons[0].contains(&*parent.to_string_lossy())
+            && reasons[0].contains("not a git repository"),
+        "{reasons:?}"
+    );
+    assert_accounted(&summary);
+    // Running again changes nothing.
+    import_with(&store, &snapshot, Checkouts::Verify).await?;
+    assert_eq!(checkouts_of(&store).await?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_primary_with_another_repositorys_origin_or_a_missing_folder_is_skipped() -> Result {
+    let (dir, store) = open().await?;
+    let other = dir.path().join("other");
+    git_repo(&other, Some("https://github.com/Acme/Else.git"))?;
+    let matching = dir.path().join("matching");
+    git_repo(&matching, Some("https://github.com/acme/widgets.git"))?;
+    let mut snapshot = snapshot();
+    snapshot.checkouts = vec![
+        checkout(910, "primary", &other, 1),
+        checkout(911, "primary", &dir.path().join("gone"), 2),
+        checkout(912, "primary", &matching, 3),
+    ];
+    let summary = import_with(&store, &snapshot, Checkouts::Verify).await?;
+    assert_eq!(
+        checkouts_of(&store).await?,
+        [(
+            matching.to_string_lossy().into_owned(),
+            "primary".to_owned()
+        )]
+    );
+    let table = summary
+        .table("repository_checkouts")
+        .ok_or_else(|| anyhow::anyhow!("no table"))?;
+    assert_eq!(table.skipped_total(), 2, "{table:?}");
+    assert!(table.skipped.keys().any(|why| why.contains("has origin")));
+    assert!(table.skipped.keys().any(|why| why.contains("not a folder")));
+    assert_accounted(&summary);
+    Ok(())
+}
+
+/// Two valid primaries for one repository import as one primary and one worktree, and a primary v2
+/// already has keeps its place.
+#[tokio::test]
+async fn two_valid_primaries_import_as_one_primary_and_a_worktree() -> Result {
+    let (dir, store) = open().await?;
+    let (first, second) = (dir.path().join("first"), dir.path().join("second"));
+    git_repo(&first, Some("https://github.com/acme/widgets"))?;
+    git_repo(&second, Some("https://github.com/acme/widgets"))?;
+    let mut snapshot = snapshot();
+    snapshot.checkouts = vec![
+        checkout(910, "primary", &first, 1),
+        checkout(911, "primary", &second, 2),
+    ];
+    let summary = import_with(&store, &snapshot, Checkouts::Verify).await?;
+    assert_eq!(
+        checkouts_of(&store).await?,
+        [
+            (first.to_string_lossy().into_owned(), "primary".to_owned()),
+            (second.to_string_lossy().into_owned(), "worktree".to_owned()),
+        ]
+    );
+    let table = summary
+        .table("repository_checkouts")
+        .ok_or_else(|| anyhow::anyhow!("no table"))?;
+    assert_eq!(table.imported, 2);
+    assert_eq!(table.warnings.len(), 1, "{table:?}");
+    assert!(table.warnings[0].contains("worktree"));
+    assert_accounted(&summary);
+    // Again: the same answer, and still one primary.
+    import_with(&store, &snapshot, Checkouts::Verify).await?;
+    let primaries: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM repository_checkouts WHERE kind = 'primary'")
+            .fetch_one(store.pool())
+            .await?;
+    assert_eq!(primaries, 1);
+
+    // A primary already in v2 (made by hand) is kept; v1's valid primary comes in as a worktree.
+    let (_dir, store) = open().await?;
+    let third = _dir.path().join("third");
+    git_repo(&third, Some("https://github.com/acme/widgets"))?;
+    let mut only = snapshot.clone();
+    only.checkouts = vec![checkout(913, "primary", &third, 3)];
+    import_with(
+        &store,
+        &snapshot_with_v2_primary(&store, &third).await?,
+        Checkouts::Trust,
+    )
+    .await?;
+    import_with(&store, &only, Checkouts::Verify).await?;
+    let kinds: Vec<(String, String)> = checkouts_of(&store).await?;
+    assert_eq!(
+        kinds.iter().filter(|(_, kind)| kind == "primary").count(),
+        1
+    );
+    Ok(())
+}
+
+/// Registers a v2 primary for the repository v1 will also import, and returns an empty snapshot
+/// (nothing to write) so the call above is a no-op import.
+async fn snapshot_with_v2_primary(
+    store: &Store,
+    _path: &std::path::Path,
+) -> anyhow::Result<Snapshot> {
+    let mut snapshot = snapshot();
+    snapshot.checkouts = Vec::new();
+    // The repository is imported by the first run; its by-hand primary follows.
+    import_with(store, &snapshot, Checkouts::Trust).await?;
+    sqlx::query(
+        "INSERT INTO repository_checkouts (id, repository_id, kind, path, display_name, \
+         foreign_skill_injection_enabled, created_at, updated_at) \
+         VALUES (?2, ?1, 'primary', '/v2/primary', 'v2', 0, 1, 1)",
+    )
+    .bind(id(900))
+    .bind(id(999))
+    .execute(store.pool())
+    .await?;
+    Ok(snapshot)
 }
 
 /// Counts the real v1 database and the importer's result for it. Needs v1's Postgres.

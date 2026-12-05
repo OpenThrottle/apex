@@ -22,7 +22,8 @@ Libraries. Keep each crate small and single-purpose: compile times are the agent
   registry and serves `files.search` from it inside `spawn_blocking`.
 - `import`: the re-runnable v1 Postgres to SQLite importer behind `ot import v1` (ADR-18): upserts by v1
   id, v1 wins for imported rows, v2-created rows are never touched; copies v1's embeddings into the
-  search index. Retired at cutover.
+  search index. A primary checkout that is not a git work tree with the repository's origin is skipped, and a
+  second valid primary for one repository becomes a worktree (one primary per repository). Retired at cutover.
 - `agents`: typed agent CLI drivers (ADR-20), specified by `fixtures/replays/`: `claude`, `codex`,
   `antigravity` (`agy`), `cursor` (`cursor-agent`), `opencode` and `copilot`, registered in `Drivers::standard()`
   and picked by id; each CLI is found on `PATH` or by `OT_CLAUDE_BIN` / `OT_CODEX_BIN` / `OT_AGY_BIN` /

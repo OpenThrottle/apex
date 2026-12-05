@@ -1,5 +1,6 @@
 //! GitLab issues through the `glab` CLI, over its REST API (`glab api`), so the JSON is the API's
-//! and not a CLI's table. `:fullpath` is `glab`'s placeholder for the checkout's project path.
+//! and not a CLI's table. `:fullpath` is `glab`'s placeholder for the checkout's project path; a tracker that knows its
+//! project path sends that instead, so the call does not depend on the directory.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -32,6 +33,9 @@ pub struct GlabTracker {
     /// A self-hosted GitLab's host (`git.example.com`); `None` for gitlab.com. Passed to `glab`
     /// as `GITLAB_HOST`.
     pub host: Option<String>,
+    /// The project's full path (`group/sub/name`). Sent in place of `:fullpath`; `None` leaves
+    /// `glab` to read it from the checkout.
+    pub project: Option<String>,
 }
 
 impl GlabTracker {
@@ -47,7 +51,17 @@ impl GlabTracker {
                 .map(str::trim)
                 .filter(|host| !host.is_empty() && !host.eq_ignore_ascii_case(DEFAULT_HOST))
                 .map(str::to_owned),
+            project: None,
         }
+    }
+
+    /// Name the project by its full path so no call depends on the directory. A blank path is
+    /// the same as none.
+    #[must_use]
+    pub fn with_project(mut self, project: &str) -> Self {
+        let project = project.trim().trim_matches('/');
+        self.project = (!project.is_empty()).then(|| project.to_owned());
+        self
     }
 
     /// Run `glab` with `args`, `stdin` piped when given; its stdout.
@@ -62,6 +76,18 @@ impl GlabTracker {
             .as_deref()
             .filter(|host| !host.eq_ignore_ascii_case(DEFAULT_HOST))
             .map(|host| format!("https://{host}"));
+        let encoded = self
+            .project
+            .as_deref()
+            .map(|project| project.replace('/', "%2F"));
+        let args: Vec<String> = args
+            .iter()
+            .map(|arg| match &encoded {
+                Some(project) => arg.replace(":fullpath", project),
+                None => (*arg).to_owned(),
+            })
+            .collect();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let env: Vec<(&str, &str)> = url
             .as_deref()
             .map(|url| ("GITLAB_HOST", url))
@@ -72,7 +98,7 @@ impl GlabTracker {
                 program: &self.glab,
                 path: self.path.as_ref(),
                 dir: &self.dir,
-                args,
+                args: &args,
                 env: &env,
                 stdin,
             },
@@ -464,6 +490,19 @@ mod tests {
         let mut tracker = GlabTracker::new(bin.path().to_path_buf(), None);
         tracker.glab = bin.stub("glab", script)?.into_os_string();
         Ok(tracker)
+    }
+
+    #[tokio::test]
+    async fn a_named_project_replaces_the_checkouts_fullpath() -> TestResult {
+        let bin = Bin::new()?;
+        let glab = tracker(&bin, "echo '[]'")?.with_project("group/sub/app");
+        glab.list(&IssueFilter::default(), &CancellationToken::new())
+            .await?;
+        let calls = bin.calls("glab");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0][3].starts_with("projects/group%2Fsub%2Fapp/issues?"));
+        assert!(calls[0].iter().all(|arg| !arg.contains(":fullpath")));
+        Ok(())
     }
 
     #[test]

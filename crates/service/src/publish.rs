@@ -15,13 +15,24 @@ use ot_api::domain::{
     Checkout, CheckoutKind, ForgeKind, NewRemoteRepository, PublishStep, PublishedRepository,
     Repository, RepositoryId, https_fallback_url, normalize_remote_url,
 };
-use ot_api::{ApiError, Conflict, RpcResult};
+use ot_api::{ApiError, CheckoutProblem, Conflict, RpcResult};
 use ot_git::{Git, PushError};
 use tokio_util::sync::CancellationToken;
 
 use crate::Service;
 use crate::clone::{credential_helper, first_line_or, redact, ssh_reason};
 use crate::rpc::store_error;
+
+/// [`CheckoutProblem::OriginMismatch`] when both remotes are known and name different
+/// repositories once normalized; an unknown side, or text that is not a remote, is no mismatch.
+fn remote_mismatch(remote: Option<&str>, origin: Option<&str>) -> Option<CheckoutProblem> {
+    let (remote, origin) = (remote?, origin?);
+    let (wanted, found) = (normalize_remote_url(remote)?, normalize_remote_url(origin)?);
+    (!wanted.eq_ignore_ascii_case(&found)).then(|| CheckoutProblem::OriginMismatch {
+        origin: origin.to_owned(),
+        remote: remote.to_owned(),
+    })
+}
 
 /// What a caller asks `repository.publish` for. See [`Service::publish_repository`].
 #[derive(Clone, Debug)]
@@ -197,26 +208,64 @@ impl Service {
         })
     }
 
-    /// The repository's primary checkout, which must exist on disk.
+    /// The repository's primary checkout, which must be a git work tree on disk and, when both it
+    /// and the repository know their remote, point at the same one. A checkout that is not
+    /// usable is [`Conflict::CheckoutUnusable`], naming the repository and the folder, so a
+    /// client can say so and open the repository.
     pub(crate) async fn primary_checkout(&self, repository: &Repository) -> RpcResult<Checkout> {
         let checkouts = self
             .store
             .list_checkouts(Some(repository.id))
             .await
             .map_err(store_error)?;
+        let unusable = |path: Option<String>, problem| {
+            ApiError::Conflict(Conflict::CheckoutUnusable {
+                repository_id: repository.id,
+                repository_name: repository.name.clone(),
+                path,
+                problem,
+            })
+        };
         let Some(primary) = checkouts
             .into_iter()
             .find(|checkout| checkout.kind == CheckoutKind::Primary)
         else {
-            return invalid(format!("{} has no primary checkout", repository.name));
+            return Err(unusable(None, CheckoutProblem::NoPrimary).into());
         };
-        if !Path::new(&primary.path).is_dir() {
-            return invalid(format!(
-                "the primary checkout of {} is missing: {}",
-                repository.name, primary.path
-            ));
+        let path = Path::new(&primary.path);
+        let problem = if !path.is_dir() {
+            Some(CheckoutProblem::Missing)
+        } else {
+            self.checkout_problem(repository, path).await?
+        };
+        match problem {
+            Some(problem) => Err(unusable(Some(primary.path), problem).into()),
+            None => Ok(primary),
         }
-        Ok(primary)
+    }
+
+    /// Why the folder `path` cannot be `repository`'s checkout: it is not a git work tree, or
+    /// its `origin` is another repository's. `None` when it is fine.
+    async fn checkout_problem(
+        &self,
+        repository: &Repository,
+        path: &Path,
+    ) -> RpcResult<Option<CheckoutProblem>> {
+        let git = Git::new("git");
+        let cancel = CancellationToken::new();
+        let inside = ot_git::toplevel(&git, path, &cancel)
+            .await
+            .map_err(|err| ApiError::Internal(err.to_string()))?;
+        if inside.is_none() {
+            return Ok(Some(CheckoutProblem::NotGit));
+        }
+        let origin = ot_git::origin_url(&git, path, &cancel)
+            .await
+            .map_err(|err| ApiError::Internal(err.to_string()))?;
+        Ok(remote_mismatch(
+            repository.remote_url.as_deref(),
+            origin.as_deref(),
+        ))
     }
 
     /// Step 1: ask the forge to create the remote. A refusal here is the forge's own `INVALID`:

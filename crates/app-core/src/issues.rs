@@ -14,16 +14,19 @@
 //! **Answers.** Every call carries a token, so an answer for an older filter, repository or
 //! issue is dropped (the effect architecture's cancellation). A tracker that cannot be read
 //! answers `INVALID` with what to do ("Linear is not connected: …"): that is shown as the
-//! [`IssuesView::unavailable`] banner, with an action that opens Settings > Issues.
+//! [`IssuesView::unavailable`] banner, with an action that opens Settings > Issues. A repository
+//! whose checkout cannot be used answers `Conflict::CheckoutUnusable`: the same banner, in plain
+//! words naming the repository and the folder, with an action that opens the repository instead,
+//! since settings cannot fix it.
 //!
 //! **Writes.** Nothing is applied optimistically: a transition, a comment or a new issue shows
 //! once the tracker has answered with it, and then updates both the detail and the list row.
 
-use ot_client::IssueList;
 use ot_client::domain::{
     Chat, ChatId, Issue, IssueComment, IssueFilter, IssueStateCategory, IssueStateFilter,
     IssueSummary, IssueTrackerKind, IssueTransition, NewIssue, RepositoryId, SettingsScope,
 };
+use ot_client::{CheckoutProblem, Conflict, IssueList};
 use ot_markdown::Document;
 
 use crate::catalog::Catalog;
@@ -110,6 +113,9 @@ pub enum IssuesInput {
     CancelNewIssue,
     /// The unavailable banner's action: Settings > Issues, scoped to the shown repository.
     OpenSettings,
+    /// The unavailable banner's action when the checkout is the problem: open the shown
+    /// repository's screen, where its checkouts are.
+    OpenRepository,
     /// The open issue's "Link to chat" menu: link it to one of
     /// [`IssueDetailView::link_chat_choices`] (its `chat_id`).
     LinkToChat {
@@ -348,11 +354,13 @@ pub struct NewIssueSheetView {
 /// The tracker cannot be read: a banner with the daemon's reason and a way to fix it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IssuesUnavailableView {
-    /// The daemon's reason, as it said it ("Linear is not connected: add an API key in Issues
-    /// settings").
+    /// The daemon's reason ("Linear is not connected: add an API key in Issues settings"), or,
+    /// for a checkout that cannot be used, a sentence naming the repository and the folder.
     pub message: String,
-    /// "Open Issues settings": sends `Issues { input: OpenSettings }`.
+    /// "Open Issues settings" or "Open repository".
     pub action_label: String,
+    /// What the button sends as `Issues { input }`: `OpenSettings` or `OpenRepository`.
+    pub action: IssuesInput,
 }
 
 /// The Issues screen, ready to draw.
@@ -394,7 +402,7 @@ pub struct IssuesView {
     pub unavailable: Option<IssuesUnavailableView>,
     /// What went wrong that is not the tracker's binding.
     pub error: Option<String>,
-    /// Offline or loading: what is shown may be out of date.
+    /// The daemon is unreachable: what is shown is saved data. Loading is `loading`, never this.
     pub stale: bool,
     pub refresh_label: String,
     pub can_refresh: bool,
@@ -406,6 +414,63 @@ pub struct IssuesView {
     pub new_issue: Option<NewIssueSheetView>,
     /// The open issue, while its screen is on top.
     pub detail: Option<IssueDetailView>,
+}
+
+/// Why the list cannot be read, and so what fixes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Unavailable {
+    message: String,
+    cause: UnavailableCause,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum UnavailableCause {
+    /// The tracker is not bound or not signed in: Issues settings fix it.
+    Tracker,
+    /// The repository's checkout cannot be used: its own screen is where to look. Carries why
+    /// "New issue" is off.
+    Checkout { disabled_reason: &'static str },
+}
+
+impl Unavailable {
+    fn of(failure: ClientFailure) -> Self {
+        if let Some(Conflict::CheckoutUnusable { problem, .. }) = failure.conflict.as_deref() {
+            let disabled_reason = match problem {
+                CheckoutProblem::NoPrimary => "Add a checkout for this repository first",
+                CheckoutProblem::Missing => "The repository's checkout folder is missing",
+                CheckoutProblem::NotGit => "The repository's checkout is not a git repository",
+                CheckoutProblem::OriginMismatch { .. } => {
+                    "The repository's checkout belongs to another repository"
+                }
+            };
+            return Self {
+                message: failure.message,
+                cause: UnavailableCause::Checkout { disabled_reason },
+            };
+        }
+        // `INVALID` arrives as "invalid input: <why>"; the why is the sentence for people.
+        let message = failure
+            .message
+            .strip_prefix("invalid input: ")
+            .map_or(failure.message.as_str(), str::trim)
+            .to_owned();
+        Self {
+            message,
+            cause: UnavailableCause::Tracker,
+        }
+    }
+
+    fn view(&self) -> IssuesUnavailableView {
+        let (action_label, action) = match self.cause {
+            UnavailableCause::Tracker => ("Open Issues settings", IssuesInput::OpenSettings),
+            UnavailableCause::Checkout { .. } => ("Open repository", IssuesInput::OpenRepository),
+        };
+        IssuesUnavailableView {
+            message: self.message.clone(),
+            action_label: action_label.to_owned(),
+            action,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -471,7 +536,7 @@ pub struct IssuesScreen {
     list: Option<IssueList>,
     /// The repository and filter `list` (or `unavailable`) answers.
     listed_for: Option<(RepositoryId, IssueFilter)>,
-    unavailable: Option<String>,
+    unavailable: Option<Unavailable>,
     error: Option<String>,
     detail: Option<Detail>,
     new_issue: Option<NewIssueForm>,
@@ -801,7 +866,18 @@ impl IssuesScreen {
                         FailureKind::Invalid => {
                             self.list = None;
                             self.listed_for = Some((repository_id, self.filter()));
-                            self.unavailable = Some(failure.message);
+                            self.unavailable = Some(Unavailable::of(failure));
+                            self.error = None;
+                        }
+                        FailureKind::Conflict
+                            if matches!(
+                                failure.conflict.as_deref(),
+                                Some(Conflict::CheckoutUnusable { .. })
+                            ) =>
+                        {
+                            self.list = None;
+                            self.listed_for = Some((repository_id, self.filter()));
+                            self.unavailable = Some(Unavailable::of(failure));
                             self.error = None;
                         }
                         FailureKind::NotFound => {
@@ -1059,6 +1135,7 @@ impl IssuesScreen {
             // Settings.
             IssuesInput::OpenIssue { .. }
             | IssuesInput::OpenSettings
+            | IssuesInput::OpenRepository
             | IssuesInput::LinkToChat { .. }
             | IssuesInput::LinkToNewChat => Vec::new(),
             IssuesInput::SetCommentDraft { text } => {
@@ -1178,8 +1255,11 @@ impl IssuesScreen {
         let Some(id) = self.repository else {
             return Err("Choose a repository first");
         };
-        if self.unavailable.is_some() {
-            return Err("Connect the issue tracker first");
+        if let Some(unavailable) = &self.unavailable {
+            return Err(match unavailable.cause {
+                UnavailableCause::Tracker => "Connect the issue tracker first",
+                UnavailableCause::Checkout { disabled_reason } => disabled_reason,
+            });
         }
         if self.list.is_none() {
             return Err("Waiting for the issue tracker");
@@ -1492,15 +1572,9 @@ impl IssuesScreen {
             loading: self.loading,
             loaded,
             empty_message,
-            unavailable: self
-                .unavailable
-                .as_ref()
-                .map(|message| IssuesUnavailableView {
-                    message: message.clone(),
-                    action_label: "Open Issues settings".to_owned(),
-                }),
+            unavailable: self.unavailable.as_ref().map(Unavailable::view),
             error: self.error.clone(),
-            stale: !self.online || self.loading,
+            stale: !self.online,
             refresh_label: "Refresh".to_owned(),
             can_refresh: self.online && self.repository.is_some() && !self.loading,
             new_issue_label: "New issue".to_owned(),
@@ -1685,6 +1759,29 @@ mod tests {
     }
 
     #[test]
+    fn a_load_in_flight_is_loading_not_stale_and_offline_is_stale_not_loading() {
+        let mut rig = Rig::new();
+        // Ask for another filter and do not answer: the list is loading, and nothing is wrong.
+        let effects = rig.screen.update(Event::Input(IssuesInput::SetState {
+            state: IssueStateFilter::Closed,
+        }));
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::LoadIssues { .. }))
+        );
+        let view = rig.screen.view();
+        assert!(view.loading, "the spinner shows");
+        assert!(!view.stale, "a load in flight is no warning");
+        assert!(view.error.is_none());
+
+        // The daemon going away is what makes it stale; the rows stay.
+        rig.screen.set_online(false);
+        let view = rig.screen.view();
+        assert!(view.stale && !view.rows.is_empty());
+    }
+
+    #[test]
     fn filter_changes_refetch_with_the_new_filter() {
         let mut rig = Rig::new();
         rig.asked.clear();
@@ -1796,6 +1893,100 @@ mod tests {
         let banner = rig.screen.view().unavailable.expect("a banner");
         assert!(banner.message.starts_with("Repository site has no remote"));
         Ok(())
+    }
+
+    /// The list for the shown repository, answered with `failure`.
+    fn list_fails(rig: &mut Rig, failure: ClientFailure) {
+        let effects = rig.screen.update(Event::Input(IssuesInput::Refresh));
+        let Some(Effect::LoadIssues {
+            token,
+            repository_id,
+            ..
+        }) = effects.into_iter().next()
+        else {
+            panic!("a refresh reads the list");
+        };
+        rig.screen.update(Event::Listed {
+            token,
+            repository_id,
+            result: Err(failure),
+        });
+    }
+
+    #[test]
+    fn a_checkout_that_is_not_a_git_repository_says_so_and_opens_the_repository() {
+        let mut rig = Rig::new();
+        let conflict = Conflict::CheckoutUnusable {
+            repository_id: rig.apex,
+            repository_name: "OpenThrottle/monorepo".to_owned(),
+            path: Some("/Users/matt/Development/openthrottle".to_owned()),
+            problem: CheckoutProblem::NotGit,
+        };
+        list_fails(&mut rig, ClientFailure::conflict(conflict));
+        let view = rig.screen.view();
+        let banner = view.unavailable.expect("a banner");
+        assert_eq!(
+            banner.message,
+            "The checkout for OpenThrottle/monorepo at /Users/matt/Development/openthrottle \
+             isn't a git repository."
+        );
+        assert_eq!(banner.action_label, "Open repository");
+        assert_eq!(banner.action, IssuesInput::OpenRepository);
+        assert!(view.error.is_none() && view.rows.is_empty());
+        assert!(!view.can_create);
+        assert_eq!(
+            view.create_disabled_reason.as_deref(),
+            Some("The repository's checkout is not a git repository")
+        );
+    }
+
+    #[test]
+    fn a_tracker_refusal_loses_its_invalid_input_prefix_and_keeps_the_settings_action() {
+        let mut rig = Rig::new();
+        list_fails(
+            &mut rig,
+            ClientFailure::new(
+                FailureKind::Invalid,
+                "invalid input: Linear is not connected: add an API key in Issues settings",
+            ),
+        );
+        let banner = rig.screen.view().unavailable.expect("a banner");
+        assert_eq!(
+            banner.message,
+            "Linear is not connected: add an API key in Issues settings"
+        );
+        assert_eq!(banner.action, IssuesInput::OpenSettings);
+        assert_eq!(banner.action_label, "Open Issues settings");
+    }
+
+    #[test]
+    fn each_checkout_problem_reads_as_a_sentence_naming_the_repository() {
+        let say = |path: Option<&str>, problem| {
+            crate::common::conflict_message(&Conflict::CheckoutUnusable {
+                repository_id: RepositoryId::new_v7(),
+                repository_name: "acme/app".to_owned(),
+                path: path.map(str::to_owned),
+                problem,
+            })
+        };
+        assert_eq!(
+            say(None, CheckoutProblem::NoPrimary),
+            "acme/app has no checkout on this Mac. Add a folder to the repository to use it."
+        );
+        assert_eq!(
+            say(Some("/x"), CheckoutProblem::Missing),
+            "The checkout for acme/app at /x is missing from this Mac."
+        );
+        assert_eq!(
+            say(
+                Some("/x"),
+                CheckoutProblem::OriginMismatch {
+                    origin: "git@github.com:a/b.git".to_owned(),
+                    remote: "https://github.com/c/d".to_owned()
+                }
+            ),
+            "The checkout for acme/app at /x points at git@github.com:a/b.git, not https://github.com/c/d."
+        );
     }
 
     #[test]
