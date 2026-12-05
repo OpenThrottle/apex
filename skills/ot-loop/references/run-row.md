@@ -21,7 +21,8 @@ timer and polls the cancel marker itself; only an agent turn has to do it by han
 Then, once the worktree exists, `register_plan_run_worktree_checkout({ planRunId, filesystemPath })`
 with the path create printed, so `checkout_id` resolves. That makes "open in editor" work for this
 run and lets the worktree read as busy while you are in it. It soft-fails harmlessly if the path is
-not a linked worktree. A no-files run has no worktree and skips this call.
+not a linked worktree. A no-files run has no worktree and skips this call, and so does a run that
+Setup's disk-space check stopped: it is registered and settled `FAILED` before any worktree exists.
 
 ## Cancel poll
 
