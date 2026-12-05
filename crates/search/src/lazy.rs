@@ -65,8 +65,43 @@ pub struct ModelStatus {
     pub idle: Duration,
 }
 
-/// What the model needs, relative to its folder.
-const FILES: [&str; 2] = ["onnx/model_quantized.onnx", "tokenizer.json"];
+/// One file of the model: where it lives relative to the model's folder, and what it must be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PinnedFile {
+    /// Relative to the model's folder, and to the source's base URL.
+    pub path: &'static str,
+    /// Exact size in bytes.
+    pub size: u64,
+    /// Lower-case hex SHA-256 of the contents.
+    pub sha256: &'static str,
+}
+
+/// The Hugging Face repository the model comes from.
+pub const MODEL_REPO: &str = "nomic-ai/nomic-embed-text-v1.5";
+
+/// The pinned revision of [`MODEL_REPO`] the checksums below belong to.
+pub const MODEL_REVISION: &str = "e9b6763023c676ca8431644204f50c2b100d9aab";
+
+/// What the model needs, relative to its folder, with the size and checksum each file must have.
+/// The single list: presence checks and `model.fetch` both read it.
+pub const FILES: [PinnedFile; 2] = [
+    PinnedFile {
+        path: "onnx/model_quantized.onnx",
+        size: 137_296_292,
+        sha256: "b4342336debaea79de872370664b0aaeb67dea4605513d00ee236ea871a81f27",
+    },
+    PinnedFile {
+        path: "tokenizer.json",
+        size: 711_396,
+        sha256: "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
+    },
+];
+
+/// The default base URL files are requested under: `<base>/<path>`.
+#[must_use]
+pub fn default_model_url() -> String {
+    format!("https://huggingface.co/{MODEL_REPO}/resolve/{MODEL_REVISION}")
+}
 
 #[derive(Debug)]
 struct State {
@@ -146,7 +181,7 @@ impl LazyEmbedder {
         let sizes: Option<Vec<u64>> = FILES
             .iter()
             .map(|file| {
-                std::fs::metadata(self.shared.dir.join(file))
+                std::fs::metadata(self.shared.dir.join(file.path))
                     .ok()
                     .filter(std::fs::Metadata::is_file)
                     .map(|meta| meta.len())
@@ -165,7 +200,7 @@ impl LazyEmbedder {
     pub fn check(&self) -> Result<(), Unavailable> {
         if FILES
             .iter()
-            .all(|file| self.shared.dir.join(file).is_file())
+            .all(|file| self.shared.dir.join(file.path).is_file())
         {
             Ok(())
         } else {

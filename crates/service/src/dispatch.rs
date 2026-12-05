@@ -1,6 +1,7 @@
 //! The worker's handler: routes each claimed job to the handler for its kind.
 
 use crate::clone::{CloneRunner, REPOSITORY_CLONE};
+use crate::model_fetch::{MODEL_FETCH, ModelFetchRunner};
 use ot_chat::{CHAT_TURN_JOB, ChatRunner};
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_loop::{
@@ -20,6 +21,7 @@ pub(crate) struct Dispatch {
     pub(crate) search: Search,
     pub(crate) usage: UsageScanner,
     pub(crate) clones: CloneRunner,
+    pub(crate) model_fetches: ModelFetchRunner,
 }
 
 impl Handler for Dispatch {
@@ -32,6 +34,7 @@ impl Handler for Dispatch {
             SEARCH_INDEX => self.search.handle(job, cancel).await,
             USAGE_SCAN => self.usage.handle(job, cancel).await,
             REPOSITORY_CLONE => self.clones.handle(job, cancel).await,
+            MODEL_FETCH => self.model_fetches.handle(job, cancel).await,
             other => Err(HandlerError::fatal(format!("unknown job kind {other:?}"))),
         }
     }

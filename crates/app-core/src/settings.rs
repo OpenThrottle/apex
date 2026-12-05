@@ -9,9 +9,9 @@
 //! Pairing is a flow of this screen: "Pair a phone" asks the daemon for a one-time code
 //! (`pairing.begin`) and shows it as a QR code and as text; while it is showing, the screen keeps
 //! reloading the device list, and the code gives way to a confirmation as soon as a new device
-//! appears. Paired devices are listed with a revoke button. Only what the daemon exposes is shown:
-//! it has no model-cache status call, so the only hint of the embedding model is how the last
-//! search was answered.
+//! appears. Paired devices are listed with a revoke button. The embedding model's state and download come from the app
+//! (`model.status`, see [`crate::model_fetch`]) and fill `SettingsView::model`; `search_mode` is still
+//! how the last search was answered.
 //!
 //! Settings is split into pages (OT plan a276701b), [`SettingsPage`]: General (connection, search,
 //! offline cache and dictation), Appearance (see [`crate::appearance`]), Agents, Worktrees, Source control, Issues, MCP
@@ -36,6 +36,7 @@ use crate::effect::Effect;
 use crate::issue_settings::{self, IssueSettings, IssueSettingsInput, IssueSettingsView};
 use crate::local_models_settings::{self, LocalModelsSettings, LocalModelsSettingsView};
 use crate::mcp_settings::{self, McpSettings, McpSettingsView};
+use crate::model_fetch::{ModelDownloadView, ModelFetch};
 use crate::notifications::{NotifyPrefs, NotifyScope};
 use crate::scheduled_worktrees::{self, ScheduledWorktrees, ScheduledWorktreesView};
 use crate::source_control::{self, SourceControl, SourceControlInput, SourceControlView};
@@ -388,7 +389,7 @@ pub struct SettingsView {
     /// The last ping's round trip, when it succeeded.
     pub latency_ms: Option<u64>,
     /// How the last search was answered: "Hybrid (semantic and keyword)" or "Keyword only". None
-    /// until a search has run: the daemon has no model-cache status call.
+    /// until a search has run; `model` says whether the model is installed.
     pub search_mode: Option<String>,
     /// Why search was keyword-only, when it was.
     pub search_note: Option<String>,
@@ -457,6 +458,9 @@ pub struct SettingsView {
     /// Dictation: the speech model, its download, and how dictation has been used (see
     /// [`crate::dictation_settings`]).
     pub dictation: DictationSettingsView,
+    /// The embedding model that hybrid search needs: installed or not, and its download. The
+    /// app fills it in (see [`crate::model_fetch`]); the screen model leaves it unknown.
+    pub model: ModelDownloadView,
     /// A section to scroll to, when another screen sent the user to it.
     pub reveal: Option<SettingsReveal>,
     /// Settings › Composer: the live Markdown editor is on (the app fills it from the composer's
@@ -1388,6 +1392,7 @@ impl SettingsScreen {
                 self.dictation_model.clone(),
                 self.dictation_usage.clone(),
             ),
+            model: ModelFetch::new().view(self.online),
             reveal: self.reveal.clone(),
             live_markdown: true,
             live_markdown_label: "Live Markdown".to_owned(),

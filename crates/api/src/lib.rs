@@ -17,6 +17,7 @@ mod id;
 mod issues;
 mod local_models;
 mod mcp;
+mod model;
 mod page;
 mod pairing;
 mod path;
@@ -92,6 +93,10 @@ pub use mcp::{
     McpCatalogEntry, McpImportCandidateState, McpImportFileState, McpImportPick, McpImportScan,
     McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
     McpRepositoryOverride, McpResolved, McpSecretSaved, NewMcpInstance,
+};
+pub use model::{
+    ModelFetchEvent, ModelFetchOutcome, ModelFetchProgress, ModelFetchStart, ModelFetchState,
+    ModelStatus,
 };
 pub use page::{
     CLEANUP_LOG_DEFAULT, CLEANUP_LOG_MAX, Cursor, PLAN_PAGE_DEFAULT, PLAN_PAGE_MAX, Page, PlanPage,
@@ -225,6 +230,33 @@ pub trait OtApi {
         &self,
         config: Option<LocalEndpointConfig>,
     ) -> RpcResult<LocalModelsTest>;
+
+    /// The embedding model: whether its files are on disk, its size, the pinned revision and
+    /// source, and the fetch's progress when one is running.
+    #[method(name = "model.status")]
+    async fn model_status(&self) -> RpcResult<ModelStatus>;
+
+    /// Download the embedding model (never done on its own). The daemon runs it as a job, so it
+    /// goes on when the caller goes away; a call while one runs joins it. Both files are
+    /// checked against their compiled-in SHA-256 and moved into place together, and search picks
+    /// the model up without a restart. Local clients only.
+    #[method(name = "model.fetch")]
+    async fn model_fetch(&self) -> RpcResult<ModelFetchStart>;
+
+    /// Stop a running fetch. Nothing is installed; what was downloaded is kept for the next
+    /// fetch to resume. Answers the model's status. Local clients only.
+    #[method(name = "model.fetchCancel")]
+    async fn model_fetch_cancel(&self) -> RpcResult<ModelStatus>;
+
+    /// Follow the fetch. The first item is always a `snapshot`; then `progress` and one last
+    /// `finished`, `failed` or `cancelled`, after which the stream ends. With no fetch running
+    /// the snapshot is all there is.
+    #[subscription(
+        name = "model.subscribeFetch" => "model.fetchEvent",
+        unsubscribe = "model.unsubscribeFetch",
+        item = ModelFetchEvent
+    )]
+    async fn model_subscribe_fetch(&self) -> SubscriptionResult;
 
     /// Paired devices, oldest first. A phone sees only itself.
     #[method(name = "device.list")]

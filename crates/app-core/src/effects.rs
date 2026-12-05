@@ -32,6 +32,7 @@ use crate::effect::Effect;
 use crate::forge_picker::{ForgeEvent, ForgeFlow};
 use crate::local_models_settings;
 use crate::mcp_settings as mcp;
+use crate::model_fetch;
 use crate::plans;
 use crate::project_editor::{self, AvatarChange, ProjectSave};
 use crate::projects::{self, ProjectWrite};
@@ -474,6 +475,27 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(Event::Settings(event));
         }
+        Effect::LoadModelStatus => {
+            // A failed read leaves what the screen knows; the connection says why.
+            match client.model_status().await {
+                Ok(status) => out.send(Event::Model(model_fetch::Event::StatusLoaded(status))),
+                Err(failure) => out.failed(&failure),
+            }
+        }
+        Effect::StartModelFetch => {
+            let event = match client.model_fetch().await {
+                Ok(start) => model_fetch::Event::Started(start),
+                Err(failure) => {
+                    out.failed(&failure);
+                    model_fetch::Event::StartFailed(failure.display())
+                }
+            };
+            out.send(Event::Model(event));
+        }
+        Effect::CancelModelFetch => match client.model_fetch_cancel().await {
+            Ok(status) => out.send(Event::Model(model_fetch::Event::StatusLoaded(status))),
+            Err(failure) => out.failed(&failure),
+        },
         Effect::LoadTextGen => {
             let event = match client.textgen().await {
                 Ok(state) => textgen_settings::Event::Loaded(state),
@@ -1992,6 +2014,7 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::RepositoryDebounce { .. }
         | Effect::SubscribeClone { .. }
         | Effect::UnsubscribeClone
+        | Effect::SubscribeModelFetch
         | Effect::ReloadPlans
         | Effect::Toast(_)
         | Effect::ToastTimer { .. }

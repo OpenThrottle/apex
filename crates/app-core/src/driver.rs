@@ -34,6 +34,7 @@ use crate::dictation_usage::{self, DictationRecord};
 use crate::effect::Effect;
 use crate::effects::{self, Out};
 use crate::memory::MemoryDaemon;
+use crate::model_fetch;
 use crate::notifications::{self, LogNotifier, Notification, Notifier};
 use crate::scheduled;
 use crate::search;
@@ -313,6 +314,8 @@ struct Shared<K: Connector> {
     terminal_output_stream: Mutex<Option<AbortHandle>>,
     /// The clone job being followed.
     clone_stream: Mutex<Option<AbortHandle>>,
+    /// The embedding model download being followed.
+    model_stream: Mutex<Option<AbortHandle>>,
     reconnecting: AtomicBool,
     /// The daemon is starting: the connection is tried every `STARTING_RETRY`, not backed off.
     /// `retry_now` ends the wait in hand when that begins.
@@ -343,6 +346,7 @@ impl<K: Connector> Shared<K> {
             &self.terminal_list_stream,
             &self.terminal_output_stream,
             &self.clone_stream,
+            &self.model_stream,
         ] {
             if let Some(handle) = lock(slot).take() {
                 handle.abort();
@@ -495,6 +499,33 @@ impl<K: Connector> Shared<K> {
                     }
                 });
                 if let Some(old) = lock(&self.clone_stream).replace(handle.abort_handle()) {
+                    old.abort();
+                }
+            }
+            Effect::SubscribeModelFetch => {
+                let Some(client) = self.client() else { return };
+                let out = self.out.clone();
+                let handle = tokio::spawn(async move {
+                    match client.subscribe_model_fetch().await {
+                        Err(failure) => {
+                            if failure.is_unreachable() {
+                                out.send(Event::Connection(ConnectionEvent::Lost {
+                                    reason: failure.message.clone(),
+                                }));
+                            }
+                            out.send(Event::Model(model_fetch::Event::StreamFailed(
+                                failure.display(),
+                            )));
+                        }
+                        Ok(mut events) => {
+                            while let Some(event) = events.recv().await {
+                                out.send(Event::Model(model_fetch::Event::Stream(event)));
+                            }
+                            out.send(Event::Model(model_fetch::Event::StreamEnded));
+                        }
+                    }
+                });
+                if let Some(old) = lock(&self.model_stream).replace(handle.abort_handle()) {
                     old.abort();
                 }
             }
@@ -937,6 +968,7 @@ async fn run<K: Connector>(
         terminal_list_stream: Mutex::new(None),
         terminal_output_stream: Mutex::new(None),
         clone_stream: Mutex::new(None),
+        model_stream: Mutex::new(None),
         reconnecting: AtomicBool::new(false),
         retry_fast: AtomicBool::new(false),
         retry_now: Notify::new(),

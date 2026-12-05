@@ -46,6 +46,7 @@ use crate::effect::Effect;
 use crate::issue_settings::IssueSettingsInput;
 use crate::issues::{self, IssuesInput, IssuesScreen, IssuesView};
 use crate::mcp_settings::{self, McpInput};
+use crate::model_fetch::{self, ModelFetch};
 use crate::notifications::NotifyPrefs;
 use crate::plans::{self, PlanFilter, PlansScreen, PlansView};
 use crate::problem::ScreenProblem;
@@ -328,6 +329,11 @@ pub enum Intent {
     },
     /// On settings: read the agent CLIs again (the daemon may answer from a one-minute cache).
     RefreshAgents,
+    /// Download the embedding model that hybrid search needs, or retry a failed download. Settings
+    /// and the keyword-only notices send it; see [`crate::model_fetch`].
+    DownloadModel,
+    /// Stop the model download. Partial files are kept: the next download resumes.
+    CancelModelDownload,
     /// On the plan detail or the run screen: start a run of the plan. From the detail it also
     /// opens the new run.
     StartRun,
@@ -1003,6 +1009,8 @@ pub enum Event {
     DictationRecorded(DictationRecord),
     /// The ⌘K palette's timers and lookups.
     Commander(commander::Event),
+    /// The embedding model's status and download (see [`crate::model_fetch`]).
+    Model(model_fetch::Event),
     /// A `chat.send` finished: the composer's (`token` from 1) or a Retry's ([`RETRY_TOKEN`]).
     ChatSendFinished {
         token: u64,
@@ -1366,6 +1374,8 @@ pub struct App {
     dictation_usage: DictationUsage,
     /// The dictation engine's speech model; the composer reads it to know whether it can start.
     dictation_model: DictationModel,
+    /// The embedding model: whether it is installed, and its download.
+    model: ModelFetch,
     /// Projects and repositories: names, badges and pickers read them from here.
     catalog: Catalog,
     repositories: RepositoriesScreen,
@@ -1564,6 +1574,7 @@ impl App {
             settings,
             dictation_usage,
             dictation_model,
+            model: ModelFetch::new(),
             catalog,
             repositories: RepositoriesScreen::new(),
             repository: None,
@@ -1788,6 +1799,15 @@ impl App {
                     self.share_dictation_model();
                 }
                 Vec::new()
+            }
+            Event::Model(event) => {
+                let mut effects = self.model.update(event);
+                if self.model.take_installed() {
+                    // The model arrived: search again, so a keyword-only notice does not outlive it.
+                    effects.extend(self.search.update(search::Event::Refresh));
+                    effects.extend(self.commander_event(commander::Event::Refresh));
+                }
+                effects
             }
             Event::DictationRecorded(record) => {
                 self.dictation_usage.add(&record);
@@ -2138,6 +2158,7 @@ impl App {
             effects.extend(self.usage.update(usage::Event::Refresh));
         }
         effects.extend(self.commander_event(commander::Event::Refresh));
+        effects.extend(self.model.reload());
         if matches!(self.stack.last(), Some(Route::Settings(_))) {
             effects.extend(self.settings.update(settings::Event::Refresh));
         }
@@ -3467,6 +3488,8 @@ impl App {
             Intent::StopDictation => self.composer.update(composer::Event::DictationStop),
             Intent::CancelDictation => self.composer.update(composer::Event::DictationCancel),
             Intent::ToggleDictation => self.composer.update(composer::Event::DictationToggle),
+            Intent::DownloadModel => self.model.download(),
+            Intent::CancelModelDownload => self.model.cancel(),
             Intent::CheckDictationModel => self.dictation_model.check(),
             Intent::InstallDictationModel => {
                 let effects = self.dictation_model.install();
@@ -4110,14 +4133,24 @@ impl App {
         .filter(|n| *n > 0)
     }
 
+    /// The embedding model's download, for a keyword-only notice: only while `notice` is showing
+    /// and the model is missing, downloading or failed.
+    fn model_offer(&self, notice: bool) -> Option<model_fetch::ModelDownloadView> {
+        let view = self.model.view(self.online());
+        (notice && view.offer).then_some(view)
+    }
+
     /// The app as a UI should draw it.
     #[must_use]
     pub fn view(&self) -> AppView {
         let connection = self.connection_view();
         let (screen, title) = self.screen_view(&connection);
         let commander = self.commander.is_open().then(|| {
-            self.commander
-                .view(&self.commands_for(&screen, &connection))
+            let mut view = self
+                .commander
+                .view(&self.commands_for(&screen, &connection));
+            view.model_download = self.model_offer(view.search_mode_note.is_some());
+            view
         });
         let tab = self.stack.first().map_or(Tab::Plans, Route::tab);
         let problem = self.screen_problem();
@@ -4274,7 +4307,11 @@ impl App {
             }
             Route::Search => (
                 ScreenView::Search {
-                    view: self.search.view(),
+                    view: {
+                        let mut view = self.search.view();
+                        view.model_download = self.model_offer(view.lexical_notice.is_some());
+                        view
+                    },
                 },
                 "Search".to_owned(),
             ),
@@ -4291,6 +4328,7 @@ impl App {
                     connection.detail.as_deref(),
                 ));
                 view.live_markdown = self.composer.live_markdown();
+                view.model = self.model.view(self.online());
                 (ScreenView::Settings { view }, "Settings".to_owned())
             }
             Route::Chats => (

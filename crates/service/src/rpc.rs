@@ -33,17 +33,17 @@ use ot_api::{
     IssueCredentialUpdate, IssueList, IssuedAgentClient, IssuesStatus, LocalEndpointConfig,
     LocalEndpointState, LocalEndpointUpdate, LocalModelsTest, McpCatalogEntry, McpImportPick,
     McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
-    McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo, NewAgentClient, NewMcpInstance,
-    NewWorktree, OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PathInfo,
-    PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
-    PrunedBranch, ResolvedItem, RpcResult, RunTarget, ScheduleListChanged, ScheduleListItem,
-    SchedulePreview, ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, SessionActivity,
-    SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry,
-    SourceControlStatus, TerminalId, TerminalSummary, TextGenConfig, TextGenState, TextGenTest,
-    TextGenUpdate, TurnSettings, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate,
-    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState,
-    chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit, id_resolve_limit,
-    item_resolve_ids, plan_page_limit, schedule_runs_limit,
+    McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo, ModelFetchEvent, ModelFetchStart,
+    ModelStatus, NewAgentClient, NewMcpInstance, NewWorktree, OtApiServer, Page, PairedDevice,
+    PairedDevices, PairingInvite, PathInfo, PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanPage,
+    ProjectAvatar, ProjectSummary, PrunedBranch, ResolvedItem, RpcResult, RunTarget,
+    ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
+    ScheduledWorktreeSize, SessionActivity, SessionContext, SessionCost, SessionSettings,
+    SessionTarget, SessionToolCall, SettingEntry, SourceControlStatus, TerminalId, TerminalSummary,
+    TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid,
+    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
+    WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit,
+    id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
@@ -1601,6 +1601,55 @@ impl OtApiServer for Service {
         self.clones
             .cancel(job_id)
             .ok_or_else(|| ApiError::NotFound(format!("clone {job_id}")).into())
+    }
+
+    async fn model_status(&self) -> RpcResult<ModelStatus> {
+        Ok(self.model_status_now())
+    }
+
+    async fn model_fetch(&self) -> RpcResult<ModelFetchStart> {
+        self.local_only("download the embedding model")?;
+        self.model_fetch_start().await
+    }
+
+    async fn model_fetch_cancel(&self) -> RpcResult<ModelStatus> {
+        self.local_only("stop the model download")?;
+        Ok(self.model_fetch_stop())
+    }
+
+    async fn model_subscribe_fetch(&self, pending: PendingSubscriptionSink) -> SubscriptionResult {
+        let (state, progress, error, receiver) = self.model_fetches.subscribe();
+        let sink = pending.accept().await?;
+        let status = self.model_status_with(state, progress, error);
+        sink.send(serde_json::value::to_raw_value(
+            &ModelFetchEvent::Snapshot { status },
+        )?)
+        .await?;
+        let Some(mut receiver) = receiver else {
+            return Ok(());
+        };
+        loop {
+            tokio::select! {
+                event = receiver.recv() => match event {
+                    Ok(event) => {
+                        let last = matches!(
+                            event,
+                            ModelFetchEvent::Finished
+                                | ModelFetchEvent::Failed { .. }
+                                | ModelFetchEvent::Cancelled
+                        );
+                        sink.send(serde_json::value::to_raw_value(&event)?).await?;
+                        if last {
+                            return Ok(());
+                        }
+                    }
+                    // A missed event cannot be replayed: end the stream; the client reads the
+                    // status and joins again.
+                    Err(RecvError::Lagged(_) | RecvError::Closed) => return Ok(()),
+                },
+                () = sink.closed() => return Ok(()),
+            }
+        }
     }
 
     async fn repository_subscribe_clone(

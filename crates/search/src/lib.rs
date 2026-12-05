@@ -31,5 +31,8 @@ mod text;
 pub use chunk::{CHUNK_CHARS, CHUNK_OVERLAP, chunk};
 pub use embed::{DIMS, EmbedError, Embedder, cosine, default_model_dir, use_threads};
 pub use index::{Chunk, Entity, Hit, Index, IndexError, Indexed, TEXT_VERSION};
-pub use lazy::{Encode, LazyEmbedder, ModelStatus, Unavailable};
+pub use lazy::{
+    Encode, FILES as MODEL_FILES, LazyEmbedder, MODEL_REPO, MODEL_REVISION, ModelStatus,
+    PinnedFile, Unavailable, default_model_url,
+};
 pub use text::plain_text;

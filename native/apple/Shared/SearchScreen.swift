@@ -26,6 +26,9 @@ struct SearchScreen: View {
                         .otFont(.caption)
                         .foregroundStyle(Tokens.Colors.textMuted)
                 }
+                if let model = view.modelDownload {
+                    ModelDownloadNotice(view: model, send: send)
+                }
                 if view.searching {
                     ProgressView().frame(maxWidth: .infinity).otPadding(.lg)
                 }

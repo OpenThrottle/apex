@@ -240,6 +240,15 @@ pub enum Effect {
     SetPhoneAccess {
         update: PhoneAccessUpdate,
     },
+    /// Read the embedding model's state (`model.status`).
+    LoadModelStatus,
+    /// Download the embedding model (`model.fetch`), then follow it.
+    StartModelFetch,
+    /// Stop the model download (`model.fetchCancel`).
+    CancelModelFetch,
+    /// Follow the model download's events (`model.subscribeFetch`), replacing any earlier follow.
+    /// The driver's own: it reports each `ModelFetchEvent`, then `StreamEnded`.
+    SubscribeModelFetch,
     /// Read the background text generation setting (plan 01a23a7f).
     LoadTextGen,
     /// Save the text generation choice and/or a provider's key.

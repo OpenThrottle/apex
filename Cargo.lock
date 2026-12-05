@@ -4778,6 +4778,7 @@ dependencies = [
  "ot-oauth",
  "ot-power",
  "ot-schedule",
+ "ot-search",
  "ot-store",
  "ot-terminal",
  "ot-textgen",

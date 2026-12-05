@@ -19,6 +19,7 @@ use crate::common::{
     ActionButton, Banner, Field, Pill, Progress, Segmented, copy, date_time, open_url, send,
 };
 use crate::mcp::McpSection;
+use crate::model_download::ModelDownloadRow;
 use crate::pairing::DevicesSection;
 use crate::phone::PhoneAccessSection;
 use crate::settings_rows::{
@@ -117,6 +118,10 @@ fn PagePicker(view: SettingsView) -> Element {
 /// General: the connection, search, the offline cache and dictation.
 #[component]
 fn GeneralPage(view: SettingsView) -> Element {
+    let mode = view
+        .search_mode
+        .clone()
+        .unwrap_or_else(|| "Unknown".to_owned());
     rsx! {
         SettingsSection { title: "Connection".to_owned(), padded: true,
             div { class: "title-row",
@@ -132,13 +137,19 @@ fn GeneralPage(view: SettingsView) -> Element {
                 Field { label: "Daemon", value: view.socket_path.clone() }
             }
         }
-        SettingsSection { title: "Search".to_owned(), padded: true,
-            div { class: "fields",
-                Field { label: "Mode", value: view.search_mode.clone().unwrap_or_else(|| "Unknown".to_owned()) }
+        SettingsSection { title: "Search".to_owned(),
+            div { class: "ws-row",
+                div { class: "ws-row-text",
+                    div { class: "ws-row-title", "Mode" }
+                    if let Some(note) = &view.search_note {
+                        div { class: "ws-row-desc", "{note}" }
+                    }
+                }
+                div { class: "ws-row-control",
+                    span { class: "muted", "{mode}" }
+                }
             }
-            if let Some(note) = &view.search_note {
-                div { class: "subtitle", "{note}" }
-            }
+            ModelDownloadRow { view: view.model.clone() }
         }
         SettingsSection { title: "Offline cache".to_owned(), padded: true,
             div { class: "fields",

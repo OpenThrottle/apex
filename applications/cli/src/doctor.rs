@@ -55,12 +55,13 @@ const MODEL_NAME: &str = "nomic-embed-text-v1.5";
 const MODEL_SOURCE: &str = "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5";
 
 /// The missing-model warning: what is missing, what it costs, and how to supply it. Nothing in
-/// apex downloads the model yet, so the fix is by hand.
+/// otd downloads it itself (`ot model fetch`); copying the files in by hand is the fallback.
 fn model_missing(dir: &str) -> String {
     format!(
-        "the embedding model ({MODEL_NAME}) is not in {dir}, so search is full-text only; put \
-         onnx/model_quantized.onnx and tokenizer.json from {MODEL_SOURCE} in that folder (keeping \
-         the onnx/ subfolder), or point OTD_MODEL_DIR at a folder that has them, then restart otd"
+        "the embedding model ({MODEL_NAME}) is not in {dir}, so search is full-text only; run \
+         `ot model fetch` to download it, or put onnx/model_quantized.onnx and tokenizer.json from \
+         {MODEL_SOURCE} in that folder (keeping the onnx/ subfolder), or point OTD_MODEL_DIR at a \
+         folder that has them, then restart otd"
     )
 }
 
@@ -1001,7 +1002,7 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_model_names_its_files_where_to_get_them_and_the_override() {
+    fn a_missing_model_names_the_fetch_command_first_then_the_manual_route() {
         let mut daemon = info(PathSource::LoginShell, true, true);
         daemon.model.present = false;
         daemon.model.dir = "/models/nomic".to_owned();
@@ -1011,6 +1012,7 @@ mod tests {
             "nomic-embed-text-v1.5",
             "/models/nomic",
             "full-text only",
+            "ot model fetch",
             "onnx/model_quantized.onnx",
             "tokenizer.json",
             "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5",
@@ -1019,6 +1021,10 @@ mod tests {
         ] {
             assert!(warning.contains(part), "{part:?} missing from {warning}");
         }
+        assert!(
+            warning.find("ot model fetch") < warning.find("onnx/model_quantized.onnx"),
+            "{warning}"
+        );
         assert!(found.problems.is_empty(), "{:?}", found.problems);
 
         daemon.model.present = true;
