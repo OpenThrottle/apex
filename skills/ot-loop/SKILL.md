@@ -12,8 +12,8 @@ arguments:
   planId: string
 metadata:
   author: openthrottle
-  last-reviewed: '2026-11-27'
-  version: '1.5.0'
+  last-reviewed: '2026-12-05'
+  version: '1.6.0'
 ---
 
 `$planId` is the only argument. If it is not an OpenThrottle plan or task id, stop and say so.
@@ -28,6 +28,7 @@ A session started from a kickoff brief (`/ot-loop <planUuid>` on line 1 — [`ot
 1. **Load the plan and tasks** — `get_plan(planId)` + `get_tasks_by_plan_id(planId)` (or `get_remaining_tasks_for_plan`). Canonical order is `sortOrder ASC, createdAt ASC`. If tasks are out of sequence, fix with `reorder_plan_tasks` (never delete-and-recreate).
 2. **Decide whether the plan ships code.** If no task will change a tracked file (an audit, a review, OT-only work), this is a **no-files run**: skip the worktree (step 3), validation beyond what a task asks for, and everything in [§ Finishing](#finishing) after step 1 except settling, which takes no `headSha` / `prNumber`. Everything else below still applies.
 3. **Work in an isolated worktree on a feature branch**, never on the base checkout. Creating, healing and removing worktrees is the `ot-worktree` skill's job — use it for every worktree interaction in this loop, never a bare `git worktree` command (a bare add skips the repo's provisioner; a bare remove skips the teardown hook and the safety checks). Name it for the plan (e.g. `feat/openthrottle-drivers`); rename the generated branch with `git branch -m` for a different prefix. The new branch forks from the remote's default branch as last fetched (`ot-worktree` § What the new branch forks from): create does not fetch, so `git fetch` first if the default branch has moved. Use the path create prints.
+   - **Check free disk space first**, before create: `bash scripts/check-disk-space.sh` (from this skill's folder; it needs `OPENTHROTTLE_LOOP_MIN_FREE_GB` GB free, default 30, `0` to skip). On exit 1 a fresh worktree build would fill the disk mid-task, so stop before any task starts: no worktree, no plan `IN_PROGRESS`, no task started. Post the script's lines with `append_plan_output(planId, …)`, `register_plan_run` and at once `settle_plan_run(planRunId, 'FAILED')` (the run row has no summary, so the numbers live in the plan output), then end with the same numbers. The plan keeps its status. Never work around it by building in the base checkout or lowering the threshold yourself: the human frees space or changes the variable.
 4. **Set the plan `IN_PROGRESS`** via `update_plan(planId, { status: 'IN_PROGRESS' })` if it isn't already.
 5. **Open a run row** — `register_plan_run({ planId, model, branch })`, then, once the worktree exists, `register_plan_run_worktree_checkout({ planRunId, filesystemPath })`. Carry the returned run id: every exit settles it. Read [`references/run-row.md`](./references/run-row.md) before registering — which model to declare, what not to pass, and why it is best-effort.
 
