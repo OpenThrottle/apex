@@ -16,6 +16,7 @@ use clap::{Args as ClapArgs, Subcommand};
 use ot_client::domain::{
     AddedFolder, CloneEvent, CloneStart, CloneState, CloneStatus, ForgeKind, NewProjectRemote,
     OwnerKind, PublishStep, PublishedRepository, RemoteOwner, RemoteRepository, Repository,
+    ResolvedSetting, SettingKey, SettingSource,
 };
 use ot_client::{Client, ClientError, Conflict, OtApiClient};
 
@@ -99,7 +100,9 @@ pub(crate) struct CloneArgs {
     /// The host of a self-hosted forge, with `owner/name`.
     #[arg(long, value_name = "HOST")]
     host: Option<String>,
-    /// Where to clone to. Default: `<repositories folder>/<owner>/<name>`.
+    /// Where to clone to. Default: `<repositories folder>/<owner>/<name>`, while `ot repo new`
+    /// puts a project flat at `<repositories folder>/<name>`. The repositories folder is the
+    /// `repositories.location` setting, `~/.openthrottle/repositories` unless you change it.
     #[arg(long, value_name = "PATH")]
     dest: Option<PathBuf>,
     /// The repository and checkout as one JSON object, with no progress output.
@@ -113,7 +116,9 @@ pub(crate) struct NewArgs {
     at: Where,
     /// The project's name; also its folder name under the repositories folder.
     name: String,
-    /// Where to make the folder. Default: `<repositories folder>/<name>`.
+    /// Where to make the folder. Default: `<repositories folder>/<name>`, flat, while `ot repo
+    /// clone` nests a clone as `<repositories folder>/<owner>/<name>`. The repositories folder is
+    /// the `repositories.location` setting, `~/.openthrottle/repositories` unless you change it.
     #[arg(long, value_name = "PATH")]
     dest: Option<PathBuf>,
     /// Also publish it to this forge (github, gitlab, bitbucket, forgejo or azureDevOps).
@@ -518,6 +523,35 @@ fn destination_of(dest: Option<&Path>) -> anyhow::Result<Option<String>> {
     Ok(Some(absolute.to_string_lossy().into_owned()))
 }
 
+/// The repositories folder a default destination comes from, where that value came from, and how
+/// to change it. A plain line for a person; `--json` never prints it.
+fn repositories_folder_line(resolved: &ResolvedSetting) -> String {
+    let folder = resolved.value.as_str().unwrap_or("(unreadable)");
+    let whence = match resolved.source {
+        SettingSource::Default => "the default",
+        SettingSource::Global | SettingSource::Repository => "from your settings",
+    };
+    format!(
+        "Repositories folder: {folder} ({whence}; change it with `ot settings set {} <dir>`)",
+        SettingKey::RepositoriesLocation.as_str()
+    )
+}
+
+/// Say which repositories folder a default destination lands in, before anything is made. Only
+/// for a person (not `--json`) and only when `--dest` did not choose the place. Best-effort: a
+/// daemon that cannot answer leaves the clone or create to report the path itself.
+async fn announce_repositories_folder(client: &Client, quiet: bool) -> Option<String> {
+    if quiet {
+        return None;
+    }
+    let resolved = client
+        .settings_resolve(SettingKey::RepositoriesLocation, None)
+        .await
+        .ok()?;
+    eprintln!("{}", repositories_folder_line(&resolved));
+    resolved.value.as_str().map(str::to_owned)
+}
+
 async fn clone(args: &CloneArgs) -> anyhow::Result<()> {
     let socket = args.at.socket()?;
     let destination = destination_of(args.dest.as_deref())?;
@@ -526,6 +560,7 @@ async fn clone(args: &CloneArgs) -> anyhow::Result<()> {
             bail!("--forge and --host go with an owner/name; a URL says where it is");
         }
         let client = connect(&socket).await?;
+        announce_repositories_folder(&client, args.json || destination.is_some()).await;
         client
             .repository_clone(
                 Some(args.source.clone()),
@@ -541,6 +576,7 @@ async fn clone(args: &CloneArgs) -> anyhow::Result<()> {
     } else {
         let (owner, name) = split_pick(&args.source)?;
         let client = connect(&socket).await?;
+        announce_repositories_folder(&client, args.json || destination.is_some()).await;
         client
             .repository_clone(
                 None,
@@ -562,7 +598,15 @@ async fn clone(args: &CloneArgs) -> anyhow::Result<()> {
             }
             result
         }
-        CloneStart::Started { job_id, .. } => follow_clone(&client, job_id, !args.json).await?,
+        CloneStart::Started {
+            job_id,
+            destination,
+        } => {
+            if !args.json {
+                eprintln!("Cloning into {destination}");
+            }
+            follow_clone(&client, job_id, !args.json).await?
+        }
     };
     if args.json {
         println!("{}", serde_json::to_string_pretty(&added)?);
@@ -707,6 +751,15 @@ async fn new(args: &NewArgs) -> anyhow::Result<()> {
         private: Some(!args.public),
     });
     let client = connect(&socket).await?;
+    if let Some(folder) =
+        announce_repositories_folder(&client, args.json || destination.is_some()).await
+    {
+        eprintln!(
+            "Creating {}/{}",
+            folder.trim_end_matches('/'),
+            args.name.trim()
+        );
+    }
     let created = client
         .repository_create(args.name.clone(), destination, remote)
         .await;
@@ -839,6 +892,29 @@ fn print_published(published: &PublishedRepository) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_repositories_folder_line_says_where_it_came_from_and_how_to_change_it() {
+        let default = ResolvedSetting {
+            key: SettingKey::RepositoriesLocation,
+            value: serde_json::json!("~/.openthrottle/repositories"),
+            source: SettingSource::Default,
+        };
+        assert_eq!(
+            repositories_folder_line(&default),
+            "Repositories folder: ~/.openthrottle/repositories (the default; change it with \
+             `ot settings set repositories.location <dir>`)"
+        );
+        let set = ResolvedSetting {
+            value: serde_json::json!("~/code"),
+            source: SettingSource::Global,
+            ..default
+        };
+        assert!(
+            repositories_folder_line(&set)
+                .starts_with("Repositories folder: ~/code (from your settings;")
+        );
+    }
 
     fn owner(id: &str, display: &str, kind: OwnerKind) -> RemoteOwner {
         RemoteOwner {

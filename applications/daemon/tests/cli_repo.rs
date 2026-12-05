@@ -233,6 +233,14 @@ async fn clone_follows_the_job_into_the_default_folder_and_then_reports_already(
         "{text}"
     );
     ensure!(text.contains("acme/widgets"), "{text}");
+    // Before anything is made, a person is told which repositories folder it goes to and why.
+    let said = err(&cloned);
+    ensure!(said.contains("Repositories folder: "), "{said}");
+    ensure!(
+        said.contains("ot settings set repositories.location <dir>"),
+        "{said}"
+    );
+    ensure!(said.contains("Cloning into "), "{said}");
 
     let again = f.ot(f.dir.path(), &["clone", &url]).await?;
     ensure!(again.status.success(), "{}", err(&again));
@@ -264,6 +272,11 @@ async fn clone_to_a_destination_prints_json() -> anyhow::Result<()> {
         "{parsed}"
     );
     ensure!(dest.join("a").exists());
+    ensure!(
+        !err(&cloned).contains("Repositories folder"),
+        "--dest and --json say nothing about the default: {}",
+        err(&cloned)
+    );
     Ok(())
 }
 
@@ -288,6 +301,12 @@ async fn new_makes_a_local_project_and_refuses_remote_options_without_remote() -
     ensure!(folder.join("README.md").exists());
     ensure!(out(&made).contains("sketch"), "{}", out(&made));
     ensure!(out(&made).contains("no remote"), "{}", out(&made));
+    let said = err(&made);
+    ensure!(said.contains("Repositories folder: "), "{said}");
+    ensure!(
+        said.contains("Creating ") && said.contains("/sketch"),
+        "{said}"
+    );
 
     let refused = f.ot(f.dir.path(), &["new", "other", "--public"]).await?;
     ensure!(!refused.status.success());

@@ -185,14 +185,21 @@ fn cli_findings(found: &mut Findings, cli: &CliStatus) {
     }
 }
 
-/// `not connected` is a warning (D12), `stale` a problem; not in a bundle nothing is judged.
+/// `not connected` is a warning (D12), `stale` a problem; not in a bundle nothing is judged (the
+/// MCP lines say why). A first run, where no installed client is registered at all, gets one
+/// summary warning instead of one per client.
 fn mcp_findings(found: &mut Findings, mcp: &McpStatus) {
     if !mcp.in_bundle {
         return;
     }
+    let first_run = mcp_register::is_first_run(mcp);
+    if first_run {
+        found.warnings.push(mcp_register::FIRST_RUN_HINT.to_owned());
+    }
     for client in &mcp.clients {
         let name = client.client.name();
         match client.state {
+            State::NotConnected if first_run => {}
             State::NotConnected => found.warnings.push(format!(
                 "{name} is not connected to openthrottle-apex; run `ot mcp install --client {name}`"
             )),
@@ -266,18 +273,27 @@ fn link_lines(cli: &CliStatus) -> Vec<String> {
         .collect()
 }
 
-/// One line per client whose CLI is installed.
+/// One line per client whose CLI is installed. Outside a bundle, where nothing is judged, a line
+/// saying why, and the first-run next step since no warning will carry it.
 fn mcp_lines(mcp: &McpStatus) -> Vec<String> {
     let note = if mcp.in_bundle {
         ""
     } else {
         " (not running from an app bundle)"
     };
-    mcp.clients
+    let mut lines: Vec<String> = mcp
+        .clients
         .iter()
         .filter(|client| client.state != State::ClientMissing)
         .map(|client| mcp_line(client, note))
-        .collect()
+        .collect();
+    if !mcp.in_bundle && !lines.is_empty() {
+        lines.push(mcp_register::NOT_JUDGED.to_owned());
+        if mcp_register::is_first_run(mcp) {
+            lines.push(format!("next: {}", mcp_register::FIRST_RUN_HINT));
+        }
+    }
+    lines
 }
 
 fn mcp_line(client: &ClientStatus, note: &str) -> String {
@@ -1326,10 +1342,72 @@ mod tests {
         let found = mcp_found(&status);
         assert!(found.warnings.is_empty() && found.problems.is_empty());
         let lines = mcp_lines(&status);
-        assert_eq!(lines.len(), 2);
+        assert_eq!(lines.len(), 3, "{lines:?}");
         assert!(
             lines[0].starts_with("claude  not connected")
                 && lines[0].contains("not running from an app bundle")
+        );
+        assert!(
+            lines[2].starts_with("registrations are not judged"),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_first_run_gets_one_install_hint_instead_of_one_per_client() {
+        let first = mcp(
+            true,
+            vec![
+                client(Client::Claude, State::NotConnected, None),
+                client(Client::Codex, State::NotConnected, None),
+            ],
+        );
+        let found = mcp_found(&first);
+        assert_eq!(
+            found.warnings,
+            vec!["no agent can reach OpenThrottle yet: run `ot mcp install`".to_owned()]
+        );
+        assert!(found.problems.is_empty());
+
+        // One client already connected: not a first run, so the per-client warning stays.
+        let later = mcp(
+            true,
+            vec![
+                client(Client::Claude, State::Connected, Some("/x/ot-mcp")),
+                client(Client::Codex, State::NotConnected, None),
+            ],
+        );
+        let found = mcp_found(&later);
+        assert_eq!(found.warnings.len(), 1, "{:?}", found.warnings);
+        assert!(found.warnings[0].contains("ot mcp install --client codex"));
+
+        // No client CLI installed at all: there is nothing to install into.
+        let none = mcp(
+            true,
+            vec![
+                client(Client::Claude, State::ClientMissing, None),
+                client(Client::Codex, State::ClientMissing, None),
+            ],
+        );
+        assert!(mcp_found(&none).warnings.is_empty());
+    }
+
+    #[test]
+    fn a_first_run_outside_a_bundle_still_names_the_next_step() {
+        let status = mcp(
+            false,
+            vec![
+                client(Client::Claude, State::NotConnected, None),
+                client(Client::Codex, State::ClientMissing, None),
+            ],
+        );
+        let found = mcp_found(&status);
+        assert!(found.warnings.is_empty() && found.problems.is_empty());
+        let lines = mcp_lines(&status);
+        assert_eq!(
+            lines.last().map(String::as_str),
+            Some("next: no agent can reach OpenThrottle yet: run `ot mcp install`"),
+            "{lines:?}"
         );
     }
 
