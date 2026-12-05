@@ -1,20 +1,21 @@
 //! Project action terminals headless (plan 69db36ec): the driver over the in-memory daemon,
 //! through the bottom panel (tabs, focus, show and hide), one terminal's output buffer (snapshot,
 //! data, lag, the cap), input, resize, stop, restart, dismiss and the exit status. Shell terminals
-//! (plan 74423800): New terminal, where it opens, tab stepping, closing the focused tab, and a
-//! clean exit closing its tab.
+//! (plan 74423800): New terminal, where it opens, tab stepping, closing the focused tab, and an
+//! ended shell closing its tab. Stop reads "Stopping…" until the exit arrives (plan a80e5bd0).
 
 mod common;
 
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use common::Frames;
 use ot_app_core::domain::{CheckoutId, RepositoryId};
 use ot_app_core::driver::{self, Controller, Demo, Options, ViewSink};
 use ot_app_core::memory::MemoryDaemon;
 use ot_app_core::terminal::{BUFFER_CAP, TerminalView};
-use ot_app_core::{AppConfig, AppView, Intent, StepDirection, Tab};
+use ot_app_core::{AppConfig, AppView, Intent, StepDirection, Tab, Tone};
 use ot_client::{TerminalExit, TerminalId};
 use uuid::Uuid;
 
@@ -61,6 +62,28 @@ fn terminal(view: &AppView) -> Option<&TerminalView> {
 fn drawn(controller: &Controller, view: &TerminalView) -> Option<(bool, Vec<u8>)> {
     let read = controller.terminal_bytes(&view.terminal_id, 0, 0)?;
     Some((read.reset, read.bytes))
+}
+
+/// Wait until the buffer of `terminal_id` reaches offset `end` in `epoch`, polling the way a widget
+/// pulls (terminal output alone renders no view, so there is no frame to wait on).
+async fn buffer_reaches(
+    controller: &Controller,
+    terminal_id: &str,
+    epoch: u64,
+    end: u64,
+) -> anyhow::Result<()> {
+    let started = std::time::Instant::now();
+    loop {
+        let read = controller.terminal_bytes(terminal_id, epoch, u64::MAX);
+        if read.is_some_and(|r| r.epoch == epoch && r.end == end) {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            started.elapsed() < Duration::from_secs(5),
+            "timed out waiting for offset {end}"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }
 
 /// Run `name` through its intent and wait for its terminal to be focused and followed.
@@ -142,23 +165,28 @@ async fn data_appends_and_a_fresh_snapshot_replaces_the_buffer() -> anyhow::Resu
 
     daemon.terminal_print(&terminal_id, b"line one\r\n");
     daemon.terminal_print(&terminal_id, b"line two\r\n");
-    let view = frames
-        .until("the data", |v| {
-            terminal(v).is_some_and(|t| t.end_offset == first_end + 20)
-        })
-        .await?;
-    let now = terminal(&view).ok_or_else(|| anyhow::anyhow!("terminal"))?;
+    buffer_reaches(&controller, &shown.terminal_id, shown.epoch, first_end + 20).await?;
     // The same epoch: a UI that drew up to `first_end` asks for the rest only.
-    assert_eq!(now.epoch, shown.epoch);
     let read = controller
-        .terminal_bytes(&now.terminal_id, shown.epoch, first_end)
+        .terminal_bytes(&shown.terminal_id, shown.epoch, first_end)
         .ok_or_else(|| anyhow::anyhow!("read"))?;
     assert!(!read.reset);
     assert_eq!(read.bytes, b"line one\r\nline two\r\n");
-    assert_eq!(read.end, now.end_offset);
+    assert_eq!(read.end, first_end + 20);
 
-    // The client fell behind: the daemon sends the scrollback again, which replaces the buffer.
+    // The daemon sends the scrollback again (the tab attached again, or the client fell behind):
+    // it is the bytes held, so nothing is added and a widget has nothing to start over for.
     daemon.terminal_resnapshot(&terminal_id);
+    daemon.terminal_print(&terminal_id, b"line three\r\n");
+    buffer_reaches(&controller, &shown.terminal_id, shown.epoch, first_end + 32).await?;
+    let read = controller
+        .terminal_bytes(&shown.terminal_id, shown.epoch, first_end + 20)
+        .ok_or_else(|| anyhow::anyhow!("read"))?;
+    assert!(!read.reset, "the same epoch");
+    assert_eq!(read.bytes, b"line three\r\n", "only the new bytes, once");
+
+    // A snapshot that does not line up (the client missed a stretch) replaces the buffer.
+    daemon.terminal_snapshot_at(&terminal_id, 1000, b"fresh\r\n");
     let view = frames
         .until("the new epoch", |v| {
             terminal(v).is_some_and(|t| t.epoch == shown.epoch + 1)
@@ -166,11 +194,11 @@ async fn data_appends_and_a_fresh_snapshot_replaces_the_buffer() -> anyhow::Resu
         .await?;
     let now = terminal(&view).ok_or_else(|| anyhow::anyhow!("terminal"))?;
     let read = controller
-        .terminal_bytes(&now.terminal_id, shown.epoch, first_end + 20)
+        .terminal_bytes(&now.terminal_id, shown.epoch, first_end + 32)
         .ok_or_else(|| anyhow::anyhow!("read"))?;
     assert!(read.reset, "a reader of the old epoch starts over");
-    assert_eq!(read.bytes, b"$ run\r\nline one\r\nline two\r\n");
-    assert_eq!(now.end_offset, 27);
+    assert_eq!(read.bytes, b"fresh\r\n");
+    assert_eq!((now.start_offset, now.end_offset), (1000, 1007));
     Ok(())
 }
 
@@ -187,22 +215,15 @@ async fn the_client_buffer_is_capped_and_trims_the_front() -> anyhow::Result<()>
         daemon.terminal_print(&terminal_id, &chunk);
     }
     let total = base + 9 * 1024 * 1024;
-    let view = frames
-        .until("all of it", |v| {
-            terminal(v).is_some_and(|t| t.end_offset == total)
-        })
-        .await?;
-    let shown = terminal(&view).ok_or_else(|| anyhow::anyhow!("terminal"))?;
-    assert_eq!(shown.end_offset - shown.start_offset, BUFFER_CAP as u64);
-    assert_eq!(shown.start_offset, total - BUFFER_CAP as u64);
+    buffer_reaches(&controller, &shown.terminal_id, shown.epoch, total).await?;
     // A reader that is behind the trimmed part is told to start over from what is left.
     let read = controller
         .terminal_bytes(&shown.terminal_id, shown.epoch, 0)
         .ok_or_else(|| anyhow::anyhow!("read"))?;
     assert!(read.reset);
     assert_eq!(
-        (read.from, read.bytes.len()),
-        (shown.start_offset, BUFFER_CAP)
+        (read.from, read.end, read.bytes.len()),
+        (total - BUFFER_CAP as u64, total, BUFFER_CAP)
     );
     Ok(())
 }
@@ -493,6 +514,58 @@ async fn new_terminal_opens_a_shell_in_the_home_folder_and_always_a_new_one() ->
 }
 
 #[tokio::test]
+async fn an_idle_shell_is_open_and_only_a_busy_terminal_pulses_and_counts() -> anyhow::Result<()> {
+    let daemon = quick();
+    let (controller, frames) = start(&daemon);
+    let view = new_terminal(&controller, &frames, 0).await?;
+    let shell = TerminalId(view.terminal_panel.tabs[0].terminal_id.clone());
+
+    // An idle shell: steady dot, "Open", and not in the toolbar count.
+    let panel = &view.terminal_panel;
+    let tab = &panel.tabs[0];
+    assert!(tab.running && !tab.busy);
+    assert_eq!(
+        (tab.status_label.as_str(), tab.tone),
+        ("Open", Tone::Neutral)
+    );
+    let shown = terminal(&view).ok_or_else(|| anyhow::anyhow!("terminal"))?;
+    assert!(shown.running && !shown.busy && shown.can_input && shown.can_stop);
+    assert_eq!(
+        (shown.status_label.as_str(), shown.tone),
+        ("Open", Tone::Neutral)
+    );
+    assert_eq!(panel.running_count, 0);
+
+    // A foreground job: it pulses, reads "Running" and counts.
+    daemon.terminal_busy(&shell, true);
+    let view = frames
+        .until("busy", |v| v.terminal_panel.running_count == 1)
+        .await?;
+    let tab = &view.terminal_panel.tabs[0];
+    assert!(tab.busy);
+    assert_eq!(
+        (tab.status_label.as_str(), tab.tone),
+        ("Running", Tone::Active)
+    );
+    assert!(terminal(&view).is_some_and(|t| t.busy));
+
+    // A project action is busy from the start, beside the idle shell.
+    daemon.terminal_busy(&shell, false);
+    let view = run(&daemon, &controller, &frames, "Tests", "cargo nextest run").await?;
+    assert_eq!(view.terminal_panel.tabs.len(), 2);
+    assert_eq!(view.terminal_panel.running_count, 1);
+    let tab = &view.terminal_panel.tabs[1];
+    assert!(tab.busy && tab.status_label == "Running");
+
+    // Back to idle, then an exit: neither counts.
+    daemon.terminal_exit(&TerminalId(tab.terminal_id.clone()), TerminalExit::Code(0));
+    frames
+        .until("none busy", |v| v.terminal_panel.running_count == 0)
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn new_terminal_opens_in_the_main_checkout_of_the_repository_on_screen() -> anyhow::Result<()>
 {
     let daemon = quick();
@@ -581,42 +654,496 @@ async fn tab_stepping_wraps_and_close_focused_closes_the_focused_tab() -> anyhow
 }
 
 #[tokio::test]
-async fn a_clean_exit_closes_the_tab_and_a_failed_one_stays() -> anyhow::Result<()> {
+async fn an_ended_shell_closes_its_tab_whether_it_exited_cleanly_or_failed() -> anyhow::Result<()> {
     let daemon = quick();
     let (controller, frames) = start(&daemon);
     new_terminal(&controller, &frames, 0).await?;
-    let view = new_terminal(&controller, &frames, 1).await?;
-    let first = TerminalId(view.terminal_panel.tabs[0].terminal_id.clone());
-    let second = TerminalId(view.terminal_panel.tabs[1].terminal_id.clone());
+    new_terminal(&controller, &frames, 1).await?;
+    let view = new_terminal(&controller, &frames, 2).await?;
+    let ids: Vec<TerminalId> = view
+        .terminal_panel
+        .tabs
+        .iter()
+        .map(|t| TerminalId(t.terminal_id.clone()))
+        .collect();
+    assert_eq!(terminal(&view).map(|t| t.is_shell), Some(true));
 
-    daemon.shell_exit(&second, TerminalExit::Code(0));
+    // ⌃D or `exit`: the focused last tab closes and the one before it takes the focus.
+    daemon.shell_exit(&ids[2], TerminalExit::Code(0));
+    let view = frames
+        .until("two tabs", |v| v.terminal_panel.tabs.len() == 2)
+        .await?;
+    assert_eq!(
+        view.terminal_panel.focused.as_deref(),
+        Some(ids[1].0.as_str())
+    );
+
+    // A failed shell closes too, and the daemon is told to forget it.
+    daemon.shell_exit(&ids[1], TerminalExit::Code(1));
     let view = frames
         .until("one tab", |v| v.terminal_panel.tabs.len() == 1)
         .await?;
     assert_eq!(
         view.terminal_panel.focused.as_deref(),
-        Some(first.0.as_str())
+        Some(ids[0].0.as_str())
     );
-
-    daemon.shell_exit(&first, TerminalExit::Code(1));
-    let view = frames
-        .until("failed", |v| {
-            terminal(v).is_some_and(|t| !t.running && t.exit_code == Some(1))
-        })
+    frames
+        .until("forgotten", |_| daemon.terminals_now().len() == 1)
         .await?;
-    assert_eq!(view.terminal_panel.tabs.len(), 1);
-    assert_eq!(view.terminal_panel.tabs[0].status_label, "Failed (1)");
 
-    // Restart opens a fresh shell in the same folder.
-    controller.intent(Intent::RestartTerminal {
-        terminal_id: first.0.clone(),
+    // The last one leaves the empty state.
+    daemon.shell_exit(&ids[0], TerminalExit::Signal("Hangup".to_owned()));
+    let view = frames
+        .until("none", |v| v.terminal_panel.tabs.is_empty())
+        .await?;
+    assert_eq!(view.terminal_panel.focused, None);
+    assert!(terminal(&view).is_none());
+    assert!(daemon.terminals_now().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn stopping_reads_stopping_with_input_off_until_the_exit_arrives() -> anyhow::Result<()> {
+    let daemon = quick();
+    daemon.set_stop_delay(Duration::from_millis(400));
+    let (controller, frames) = start(&daemon);
+    let view = run(&daemon, &controller, &frames, "Server", "serve").await?;
+    let id = terminal(&view)
+        .map(|t| t.terminal_id.clone())
+        .ok_or_else(|| anyhow::anyhow!("terminal"))?;
+    assert!(terminal(&view).is_some_and(|t| t.can_stop && !t.stopping && !t.is_shell));
+
+    controller.intent(Intent::StopTerminal {
+        terminal_id: id.clone(),
     });
     let view = frames
-        .until("restarted", |v| {
-            terminal(v).is_some_and(|t| t.running && t.terminal_id != first.0)
+        .until("stopping", |v| terminal(v).is_some_and(|t| t.stopping))
+        .await?;
+    let stopping = terminal(&view).ok_or_else(|| anyhow::anyhow!("terminal"))?;
+    assert!(stopping.running, "the process has not ended");
+    assert_eq!(stopping.status_label, "Stopping…");
+    assert_eq!(view.terminal_panel.tabs[0].status_label, "Stopping…");
+    assert!(!stopping.can_stop && !stopping.can_input);
+    assert_eq!(stopping.stop_disabled_reason.as_deref(), Some("Stopping…"));
+    assert_eq!(stopping.input_disabled_reason.as_deref(), Some("Stopping…"));
+
+    // Input and a second stop are dropped while it is stopping.
+    controller.intent(Intent::TerminalInput {
+        terminal_id: id.clone(),
+        data: b"q\r".to_vec(),
+    });
+    controller.intent(Intent::StopTerminal { terminal_id: id });
+    let view = frames
+        .until("ended", |v| terminal(v).is_some_and(|t| !t.running))
+        .await?;
+    assert!(daemon.terminal_inputs().is_empty());
+    let ended = terminal(&view).ok_or_else(|| anyhow::anyhow!("terminal"))?;
+    assert!(!ended.stopping);
+    assert_eq!(ended.status_label, "Stopped");
+    assert_eq!(
+        ended.exit_label.as_deref(),
+        Some("Ended by signal Terminated")
+    );
+    assert!(ended.can_restart);
+    // A project action keeps its tab.
+    assert_eq!(view.terminal_panel.tabs.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn stopping_a_shell_closes_its_tab_once_it_ends() -> anyhow::Result<()> {
+    let daemon = quick();
+    daemon.set_stop_delay(Duration::from_millis(300));
+    let (controller, frames) = start(&daemon);
+    let view = new_terminal(&controller, &frames, 0).await?;
+    let id = view.terminal_panel.tabs[0].terminal_id.clone();
+
+    controller.intent(Intent::StopTerminal { terminal_id: id });
+    frames
+        .until("stopping", |v| terminal(v).is_some_and(|t| t.stopping))
+        .await?;
+    let view = frames
+        .until("closed", |v| v.terminal_panel.tabs.is_empty())
+        .await?;
+    assert!(terminal(&view).is_none());
+    assert!(daemon.terminals_now().is_empty());
+    Ok(())
+}
+
+/// A sink that draws like a terminal widget (plan a80e5bd0): it pulls the focused terminal's new
+/// bytes when told they are ready, and on a render when `on_render` says so, both through the one
+/// `(epoch, end)` cursor.
+struct Widget {
+    frames: Arc<Frames>,
+    controller: OnceLock<Controller>,
+    on_render: bool,
+    drawn: Mutex<Drawn>,
+    renders: AtomicUsize,
+    ready: Mutex<Vec<Instant>>,
+}
+
+#[derive(Default)]
+struct Drawn {
+    epoch: u64,
+    end: u64,
+    /// What the widget shows now: cleared on a reset, appended to otherwise.
+    shown: Vec<u8>,
+    resets: usize,
+}
+
+impl Widget {
+    fn new(on_render: bool) -> Arc<Self> {
+        Arc::new(Self {
+            frames: Frames::new(),
+            controller: OnceLock::new(),
+            on_render,
+            drawn: Mutex::new(Drawn::default()),
+            renders: AtomicUsize::new(0),
+            ready: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn pull(&self, terminal_id: &str) {
+        let Some(controller) = self.controller.get() else {
+            return;
+        };
+        let Ok(mut drawn) = self.drawn.lock() else {
+            return;
+        };
+        let Some(read) = controller.terminal_bytes(terminal_id, drawn.epoch, drawn.end) else {
+            return;
+        };
+        if read.reset {
+            drawn.shown.clear();
+            drawn.resets += 1;
+        }
+        drawn.shown.extend_from_slice(&read.bytes);
+        (drawn.epoch, drawn.end) = (read.epoch, read.end);
+    }
+
+    fn shown(&self) -> Vec<u8> {
+        self.drawn
+            .lock()
+            .map(|d| d.shown.clone())
+            .unwrap_or_default()
+    }
+
+    fn resets(&self) -> usize {
+        self.drawn.lock().map(|d| d.resets).unwrap_or_default()
+    }
+
+    fn renders(&self) -> usize {
+        self.renders.load(Ordering::SeqCst)
+    }
+
+    fn ready(&self) -> Vec<Instant> {
+        self.ready.lock().map(|r| r.clone()).unwrap_or_default()
+    }
+
+    /// Wait until the widget shows exactly `want`.
+    async fn shows(&self, want: &[u8]) -> anyhow::Result<()> {
+        let started = Instant::now();
+        while self.shown() != want {
+            anyhow::ensure!(
+                started.elapsed() < Duration::from_secs(5),
+                "the widget shows {} bytes, not the {} expected",
+                self.shown().len(),
+                want.len()
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        Ok(())
+    }
+}
+
+impl ViewSink for Widget {
+    fn render(&self, view: AppView) {
+        self.renders.fetch_add(1, Ordering::SeqCst);
+        let id = terminal(&view).map(|t| t.terminal_id.clone());
+        self.frames.render(view);
+        if let (true, Some(id)) = (self.on_render, id) {
+            self.pull(&id);
+        }
+    }
+
+    fn terminal_bytes_ready(&self, terminal_id: &str) {
+        if let Ok(mut ready) = self.ready.lock() {
+            ready.push(Instant::now());
+        }
+        self.pull(terminal_id);
+    }
+}
+
+fn start_widget(daemon: &MemoryDaemon, widget: &Arc<Widget>) -> Controller {
+    let config = AppConfig {
+        socket_label: "memory".to_owned(),
+        ..AppConfig::default()
+    };
+    let options = Options {
+        cache_dir: None,
+        reconnect_delay: Duration::from_millis(10),
+        persist_interval: Duration::from_millis(20),
+        ..Options::default()
+    };
+    let sink: Arc<dyn ViewSink> = widget.clone();
+    let controller = driver::spawn_with(daemon.clone(), config, options, sink, None);
+    let _ = widget.controller.set(controller.clone());
+    controller
+}
+
+#[tokio::test]
+async fn output_alone_tells_the_widget_and_renders_no_view() -> anyhow::Result<()> {
+    let daemon = quick();
+    let widget = Widget::new(false);
+    let controller = start_widget(&daemon, &widget);
+    let view = run(&daemon, &controller, &widget.frames, "Tests", "run").await?;
+    let id = daemon.terminals_now()[0].id.clone();
+    // The snapshot is a change the view shows; wait for it, and for the app to go quiet.
+    widget.shows(b"$ run\r\n").await?;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let (renders, ready) = (widget.renders(), widget.ready().len());
+
+    daemon.terminal_print(&id, b"hello\r\n");
+    widget.shows(b"$ run\r\nhello\r\n").await?;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(widget.ready().len(), ready + 1, "one notification");
+    assert_eq!(widget.renders(), renders, "and no render");
+    // The last view still says where the buffer stood at the snapshot, which is no matter: the
+    // widget pulls from its own cursor.
+    let shown = terminal(&view).ok_or_else(|| anyhow::anyhow!("terminal"))?;
+    assert_eq!(shown.end_offset, 7);
+
+    // What the view does show still renders: busy, an exit.
+    daemon.terminal_busy(&id, true);
+    frames_until_busy(&widget, true).await?;
+    daemon.terminal_exit(&id, TerminalExit::Code(0));
+    widget
+        .frames
+        .until("the exit", |v| terminal(v).is_some_and(|t| !t.running))
+        .await?;
+    assert!(widget.renders() > renders);
+    Ok(())
+}
+
+#[tokio::test]
+async fn typing_and_resizing_render_no_view_and_keystrokes_arrive_in_order() -> anyhow::Result<()> {
+    let daemon = quick();
+    let widget = Widget::new(false);
+    let controller = start_widget(&daemon, &widget);
+    run(&daemon, &controller, &widget.frames, "Tests", "run").await?;
+    let id = daemon.terminals_now()[0].id.clone();
+    widget.shows(b"$ run\r\n").await?;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let renders = widget.renders();
+
+    let typed: Vec<u8> = (0..200_u8).map(|n| b'a' + n % 26).collect();
+    for byte in &typed {
+        controller.intent(Intent::TerminalInput {
+            terminal_id: id.to_string(),
+            data: vec![*byte],
+        });
+    }
+    controller.intent(Intent::ResizeTerminal {
+        terminal_id: id.to_string(),
+        rows: 40,
+        cols: 120,
+    });
+    let started = Instant::now();
+    let arrived = loop {
+        let arrived: Vec<u8> = daemon
+            .terminal_inputs()
+            .into_iter()
+            .flat_map(|(_, data)| data)
+            .collect();
+        if arrived.len() >= typed.len() {
+            break arrived;
+        }
+        anyhow::ensure!(started.elapsed() < Duration::from_secs(5), "the keystrokes");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    assert_eq!(arrived, typed, "every keystroke, in the order typed");
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(widget.renders(), renders, "and no render");
+    Ok(())
+}
+
+async fn frames_until_busy(widget: &Widget, busy: bool) -> anyhow::Result<()> {
+    widget
+        .frames
+        .until("busy", |v| terminal(v).is_some_and(|t| t.busy == busy))
+        .await
+        .map(|_| ())
+}
+
+#[tokio::test]
+async fn a_burst_is_one_notification_a_frame_and_its_tail_is_never_dropped() -> anyhow::Result<()> {
+    let daemon = quick();
+    let widget = Widget::new(false);
+    let controller = start_widget(&daemon, &widget);
+    run(&daemon, &controller, &widget.frames, "Noisy", "cat").await?;
+    let id = daemon.terminals_now()[0].id.clone();
+    widget.shows(b"$ cat\r\n").await?;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let before = widget.ready().len();
+
+    // A `cat` of a big file: many chunks inside a few frames, then silence.
+    let mut want = b"$ cat\r\n".to_vec();
+    for n in 0..300_u32 {
+        let chunk = format!("line {n:04}\r\n").repeat(40).into_bytes();
+        daemon.terminal_print(&id, &chunk);
+        want.extend_from_slice(&chunk);
+        if n % 50 == 49 {
+            // Keep the burst going for a few frames.
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    widget.shows(&want).await?;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let burst: Vec<Instant> = widget.ready().split_off(before);
+    assert!(
+        burst.len() < 30,
+        "{} notifications for 300 chunks",
+        burst.len()
+    );
+    // Never two inside one frame (a little slack for the clock the sink reads).
+    for pair in burst.windows(2) {
+        assert!(
+            pair[1] - pair[0] >= Duration::from_millis(12),
+            "two notifications {:?} apart",
+            pair[1] - pair[0]
+        );
+    }
+    // Nothing lost, nothing twice: the widget shows exactly the bytes, pulled only on ready.
+    assert_eq!(widget.shown(), want);
+    Ok(())
+}
+
+#[tokio::test]
+async fn pulls_after_notifications_and_renders_return_every_byte_once_across_a_reset()
+-> anyhow::Result<()> {
+    let daemon = quick();
+    // Pulls on a render as well, as a real widget does, through the same cursor.
+    let widget = Widget::new(true);
+    let controller = start_widget(&daemon, &widget);
+    let view = run(&daemon, &controller, &widget.frames, "Tests", "run").await?;
+    let id = daemon.terminals_now()[0].id.clone();
+    let terminal_id = view
+        .terminal_panel
+        .focused
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("focused"))?;
+    let mut want = b"$ run\r\n".to_vec();
+    for n in 0..20 {
+        let chunk = format!("out {n}\r\n").into_bytes();
+        daemon.terminal_print(&id, &chunk);
+        want.extend_from_slice(&chunk);
+        tokio::time::sleep(Duration::from_millis(7)).await;
+    }
+    widget.shows(&want).await?;
+    assert_eq!(widget.resets(), 1, "the first draw starts from nothing");
+
+    // The snapshot comes again: it is what the widget has, so nothing is drawn twice.
+    daemon.terminal_resnapshot(&id);
+    for n in 0..20 {
+        let chunk = format!("after {n}\r\n").into_bytes();
+        daemon.terminal_print(&id, &chunk);
+        want.extend_from_slice(&chunk);
+        tokio::time::sleep(Duration::from_millis(7)).await;
+    }
+    widget.shows(&want).await?;
+    assert_eq!(widget.resets(), 1, "kept bytes are not fed again");
+
+    // One that does not line up replaces the buffer: a new epoch, drawn from the start.
+    let end = u64::try_from(want.len())?;
+    daemon.terminal_snapshot_at(&id, end + 50, b"elsewhere\r\n");
+    want = b"elsewhere\r\n".to_vec();
+    widget.shows(&want).await?;
+    assert_eq!(widget.resets(), 2, "one reset for the new epoch");
+
+    // A widget mounted now (a tab switch, the panel reopened) gets everything from the start.
+    let late = controller
+        .terminal_bytes(&terminal_id, 0, 0)
+        .ok_or_else(|| anyhow::anyhow!("read"))?;
+    assert!(late.reset);
+    assert_eq!(late.bytes, want);
+    // And one that is current is given nothing again.
+    let current = controller
+        .terminal_bytes(&terminal_id, late.epoch, late.end)
+        .ok_or_else(|| anyhow::anyhow!("read"))?;
+    assert!(!current.reset && current.bytes.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn switching_back_to_a_tab_keeps_what_its_widget_drew() -> anyhow::Result<()> {
+    let daemon = quick();
+    let (controller, frames) = start(&daemon);
+    let view = run(&daemon, &controller, &frames, "First", "one").await?;
+    let first = terminal(&view)
+        .ok_or_else(|| anyhow::anyhow!("terminal"))?
+        .clone();
+    let id = daemon.terminals_now()[0].id.clone();
+    daemon.terminal_print(&id, b"kept\r\n");
+    buffer_reaches(
+        &controller,
+        &first.terminal_id,
+        first.epoch,
+        first.end_offset + 6,
+    )
+    .await?;
+    run(&daemon, &controller, &frames, "Second", "two").await?;
+    // Output the first tab missed while nobody followed it.
+    daemon.terminal_print(&id, b"missed\r\n");
+
+    controller.intent(Intent::FocusTerminal {
+        terminal_id: first.terminal_id.clone(),
+    });
+    let view = frames
+        .until("the first tab again", |v| {
+            terminal(v).is_some_and(|t| t.title == "First" && !t.loading)
         })
         .await?;
-    assert_eq!(view.terminal_panel.tabs.len(), 1);
-    assert_eq!(terminal(&view).map(|t| t.title.as_str()), Some("zsh · ~"));
+    let again = terminal(&view).ok_or_else(|| anyhow::anyhow!("terminal"))?;
+    assert_eq!(
+        again.epoch, first.epoch,
+        "the snapshot lined up: no new epoch"
+    );
+    assert_eq!(again.end_offset, first.end_offset + 6 + 8);
+    // A widget that drew the first tab's bytes before the switch is given only the missed ones.
+    let read = controller
+        .terminal_bytes(&first.terminal_id, first.epoch, first.end_offset + 6)
+        .ok_or_else(|| anyhow::anyhow!("read"))?;
+    assert!(!read.reset);
+    assert_eq!(read.bytes, b"missed\r\n");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_widget_mounted_late_is_given_the_newest_lines_from_a_line_start() -> anyhow::Result<()> {
+    let daemon = quick();
+    let (controller, frames) = start(&daemon);
+    let view = run(&daemon, &controller, &frames, "Noisy", "yes").await?;
+    let shown = terminal(&view).ok_or_else(|| anyhow::anyhow!("terminal"))?;
+    let id = daemon.terminals_now()[0].id.clone();
+    let output: Vec<u8> = (0..6_000)
+        .flat_map(|n| format!("line {n}\r\n").into_bytes())
+        .collect();
+    daemon.terminal_print(&id, &output);
+    let total = shown.end_offset + output.len() as u64;
+    buffer_reaches(&controller, &shown.terminal_id, shown.epoch, total).await?;
+    let late = controller
+        .terminal_bytes(&shown.terminal_id, 0, 0)
+        .ok_or_else(|| anyhow::anyhow!("read"))?;
+    assert!(late.reset);
+    assert_eq!(late.end, total);
+    assert_eq!(late.from, total - late.bytes.len() as u64);
+    let text = String::from_utf8(late.bytes)?;
+    assert!(text.starts_with("line 1000\r\n"), "{:?}", &text[..16]);
+    assert_eq!(text.matches('\n').count(), 5_000);
+    // The one that is current is given nothing again, and one that fell off the front starts over.
+    let current = controller
+        .terminal_bytes(&shown.terminal_id, late.epoch, late.end)
+        .ok_or_else(|| anyhow::anyhow!("read"))?;
+    assert!(!current.reset && current.bytes.is_empty());
     Ok(())
 }

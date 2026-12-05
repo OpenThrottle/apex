@@ -217,13 +217,38 @@ async fn find_running_and_replace() {
 }
 
 #[tokio::test]
-async fn dismiss_stops_a_running_terminal_and_forgets_it() {
+async fn dismiss_forgets_a_running_terminal_at_once_and_stops_it_in_the_background() {
     let reg = registry();
     let t = reg.start("k", spec("sleep 100")).expect("start");
-    reg.dismiss(t.id()).await.expect("dismiss");
-    assert!(!t.is_running());
+    reg.dismiss(t.id()).expect("dismiss");
     assert!(reg.list().is_empty());
-    assert!(reg.dismiss(t.id()).await.is_err());
+    assert!(reg.dismiss(t.id()).is_err());
+    let status = t.wait_exit().await;
+    assert!(matches!(status, ExitStatus::Signal(_)), "{status:?}");
+}
+
+#[tokio::test]
+async fn request_stop_returns_before_a_trapped_term_ends_and_kills_after_the_grace() {
+    let reg = registry();
+    let t = reg
+        .start(
+            "k",
+            spec("trap '' TERM; echo ready; while :; do sleep 1; done"),
+        )
+        .expect("start");
+    let mut attach = t.attach();
+    while !String::from_utf8_lossy(&attach.snapshot).contains("ready") {
+        if let Ok(chunk) = attach.live.recv().await {
+            attach.snapshot.extend_from_slice(&chunk);
+        }
+    }
+    let started = std::time::Instant::now();
+    t.request_stop();
+    assert!(started.elapsed() < Duration::from_millis(250));
+    assert!(t.is_running(), "SIGTERM is trapped");
+    let status = t.wait_exit().await;
+    assert!(matches!(status, ExitStatus::Signal(_)), "{status:?}");
+    assert!(started.elapsed() >= Duration::from_millis(400));
 }
 
 #[tokio::test]
@@ -252,7 +277,7 @@ async fn running_terminals_do_not_count_toward_the_finished_cap() {
     let list = reg.list();
     assert_eq!(list.len(), 2);
     assert!(list.iter().any(|i| i.id == *running.id()));
-    reg.dismiss(running.id()).await.expect("dismiss");
+    reg.dismiss(running.id()).expect("dismiss");
 }
 
 #[tokio::test]
@@ -319,4 +344,48 @@ fn a_command_spec_is_not_interactive() {
         TerminalSpec::interactive("/").launch,
         ot_terminal::Launch::Shell
     );
+}
+
+/// Polls `is_busy` until it is `want`, or panics after `within`.
+async fn busy_becomes(t: &ot_terminal::Terminal, want: bool, within: Duration) {
+    let wait = async {
+        while t.is_busy() != want {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(within, wait)
+        .await
+        .unwrap_or_else(|_| panic!("is_busy never became {want}"));
+}
+
+#[tokio::test]
+async fn a_shell_is_busy_only_while_a_foreground_job_runs() {
+    let reg = registry();
+    let t = reg.start("shell:1", shell()).expect("start");
+    let mut attach = t.attach();
+    let mut seen = String::from_utf8_lossy(&attach.snapshot).into_owned();
+
+    // Idle at the prompt: the shell itself holds the PTY.
+    t.write(b"echo ready-$((1+1))\n".to_vec())
+        .await
+        .expect("write");
+    read_until(&mut attach, &mut seen, "ready-2").await;
+    busy_becomes(&t, false, Duration::from_secs(5)).await;
+
+    t.write(b"sleep 2\n".to_vec()).await.expect("write");
+    busy_becomes(&t, true, Duration::from_secs(5)).await;
+    // The job ends and the shell takes the PTY back.
+    busy_becomes(&t, false, Duration::from_secs(5)).await;
+
+    t.stop().await;
+    assert!(!t.is_busy(), "an exited terminal is not busy");
+}
+
+#[tokio::test]
+async fn a_command_terminal_is_busy_while_it_runs() {
+    let reg = registry();
+    let t = reg.start("k", spec("sleep 1")).expect("start");
+    assert!(t.is_busy());
+    t.wait_exit().await;
+    assert!(!t.is_busy());
 }

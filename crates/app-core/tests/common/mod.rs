@@ -9,12 +9,22 @@ use ot_app_core::driver::ViewSink;
 use ot_app_core::{AppView, ScreenView};
 
 #[derive(Default)]
-pub(crate) struct Frames(Mutex<Vec<AppView>>);
+pub(crate) struct Frames {
+    views: Mutex<Vec<AppView>>,
+    /// Every `terminal_bytes_ready` the driver raised, with when.
+    ready: Mutex<Vec<(Instant, String)>>,
+}
 
 impl ViewSink for Frames {
     fn render(&self, view: AppView) {
-        if let Ok(mut frames) = self.0.lock() {
+        if let Ok(mut frames) = self.views.lock() {
             frames.push(view);
+        }
+    }
+
+    fn terminal_bytes_ready(&self, terminal_id: &str) {
+        if let Ok(mut ready) = self.ready.lock() {
+            ready.push((Instant::now(), terminal_id.to_owned()));
         }
     }
 }
@@ -25,11 +35,16 @@ impl Frames {
     }
 
     pub(crate) fn last(&self) -> Option<AppView> {
-        self.0.lock().ok().and_then(|f| f.last().cloned())
+        self.views.lock().ok().and_then(|f| f.last().cloned())
     }
 
     pub(crate) fn count(&self) -> usize {
-        self.0.lock().map(|f| f.len()).unwrap_or_default()
+        self.views.lock().map(|f| f.len()).unwrap_or_default()
+    }
+
+    /// The `terminal_bytes_ready` calls so far, oldest first.
+    pub(crate) fn ready(&self) -> Vec<(Instant, String)> {
+        self.ready.lock().map(|r| r.clone()).unwrap_or_default()
     }
 
     /// Wait until the newest frame satisfies `ready`, up to five seconds.

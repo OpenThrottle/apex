@@ -2330,7 +2330,7 @@ pub trait OtApi {
     #[method(name = "terminals.dismiss", param_kind = map)]
     async fn terminals_dismiss(&self, terminal_id: TerminalId) -> RpcResult<()>;
 
-    /// Follow the terminal list: a [`TerminalEvent`] when one starts, ends or is dismissed.
+    /// Follow the terminal list: a [`TerminalEvent`] when one starts, ends, is dismissed or flips busy.
     /// Starts from now: list first, then subscribe.
     #[subscription(
         name = "terminals.subscribe" => "terminals.event",

@@ -76,6 +76,8 @@ final class AppModel: ObservableObject {
                 platform: platform
             )
         }
+        // A terminal's output reaches its widget without a view: app-core says when to pull.
+        handle?.setTerminalBytesListener(listener: TerminalBytesNotifier(model: self))
         // Chat day sections follow the local clock: tell app-core the offset now and when it moves.
         sendUtcOffset()
         timeZoneObserver = NotificationCenter.default.addObserver(
@@ -234,6 +236,10 @@ final class AppModel: ObservableObject {
     }
 
     func send(_ intent: Intent) {
+        if TerminalTiming.on {
+            if case .newTerminal = intent { TerminalTiming.log("open.asked") }
+            if case .focusTerminal = intent { TerminalTiming.log("switch.asked") }
+        }
         handle?.send(intent: intent)
     }
 
@@ -246,6 +252,27 @@ final class AppModel: ObservableObject {
     /// widget pulls its bytes here rather than carrying them in the view.
     func terminalBytes(terminalId: String, epoch: UInt64, from: UInt64) -> TerminalBytes? {
         handle?.terminalBytes(terminalId: terminalId, epoch: epoch, from: from)
+    }
+
+    /// The terminal widgets listening for their buffer to grow, by terminal id: one closure per id,
+    /// owned by the coordinator that registered it. Main actor only.
+    private var terminalBytesObservers: [String: (owner: ObjectIdentifier, pull: @MainActor () -> Void)] = [:]
+
+    /// Call `pull` (on the main actor) whenever terminal `terminalId`'s buffer grows, until `owner`
+    /// stops observing. `pull` must not keep `owner` alive.
+    func observeTerminalBytes(_ terminalId: String, owner: AnyObject, _ pull: @escaping @MainActor () -> Void) {
+        terminalBytesObservers[terminalId] = (ObjectIdentifier(owner), pull)
+    }
+
+    /// A newer widget for the same terminal may have taken the slot: only the owner's own is removed.
+    func stopObservingTerminalBytes(_ terminalId: String, owner: AnyObject) {
+        if terminalBytesObservers[terminalId]?.owner == ObjectIdentifier(owner) {
+            terminalBytesObservers[terminalId] = nil
+        }
+    }
+
+    fileprivate func terminalBytesReady(_ terminalId: String) {
+        terminalBytesObservers[terminalId]?.pull()
     }
 
     /// A project's cached picture, from the app's avatar cache (it shows offline too).
@@ -521,6 +548,7 @@ private final class Listener: AppViewListener, @unchecked Sendable {
     }
 
     func render(view: AppView) {
+        TerminalTiming.log("view.pushed")
         lock.lock()
         pending = view
         let schedule = !scheduled
@@ -538,6 +566,37 @@ private final class Listener: AppViewListener, @unchecked Sendable {
         pending = nil
         scheduled = false
         lock.unlock()
+        TerminalTiming.log("view.drained")
         if let view { model?.receive(view) }
+        TerminalTiming.log("view.published")
+    }
+}
+
+/// Told by app-core, on a Rust thread, that a terminal's buffer grew (plan a80e5bd0). It hops to the
+/// main actor and lets the terminal's widget pull there, without a SwiftUI update in between. It holds
+/// the model weakly, and the model's handle holds it: no cycle, and nothing runs after the model is gone.
+private final class TerminalBytesNotifier: TerminalBytesListener, @unchecked Sendable {
+    private weak var model: AppModel?
+
+    init(model: AppModel) {
+        self.model = model
+    }
+
+    func bytesReady(terminalId: String) {
+        TerminalTiming.log("ready.heard")
+        Task { @MainActor [weak self] in self?.model?.terminalBytesReady(terminalId) }
+    }
+}
+
+/// Plan a80e5bd0: with `OT_TERMINAL_TIMING=1` the app writes `OTT swift <hop> <t_us> <bytes>` lines to
+/// stderr (`t_us` is microseconds since the Unix epoch) at each hop of a terminal open and echo, for
+/// the median and p95 in the runbook. Off, each call is one cached `Bool`.
+enum TerminalTiming {
+    static let on = ProcessInfo.processInfo.environment["OT_TERMINAL_TIMING"].map { $0 != "0" } ?? false
+
+    static func log(_ hop: String, _ bytes: Int = 0) {
+        guard on else { return }
+        let t = UInt64((Date().timeIntervalSince1970 * 1_000_000).rounded())
+        fputs("OTT swift \(hop) \(t) \(bytes)\n", stderr)
     }
 }

@@ -310,7 +310,10 @@ pub use source_control::{
     VcsRowView,
 };
 pub use task::{StepDirection, TaskDetailView};
-pub use terminal::{TerminalBytes, TerminalPanelView, TerminalTabView, TerminalView};
+pub use terminal::{
+    ChordAction, ChordKey, TerminalBytes, TerminalChord, TerminalPanelView, TerminalTabView,
+    TerminalView,
+};
 pub use terminal_appearance::{
     TERMINAL_FONT_SIZE_MAX, TERMINAL_FONT_SIZE_MIN, TERMINAL_THEME_FOLLOW_APP,
     TerminalAppearanceView, TerminalFont, TerminalThemeSwatchView,

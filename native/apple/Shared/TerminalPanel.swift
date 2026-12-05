@@ -4,7 +4,7 @@
 // buffer stands (`epoch`, `endOffset`); the widget pulls the bytes it has not drawn with
 // `AppHandle.terminalBytes` and feeds them in, and sends keystrokes (`terminalInput`) and its grid
 // size (`resizeTerminal`) back. Only the focused terminal has a widget: a tab switch draws the new
-// one from the start of its buffer.
+// one from the newest lines of its buffer.
 
 #if os(macOS)
 import AppKit
@@ -34,6 +34,9 @@ struct TerminalPanel: View {
             if let banner = panel.banner { Banner(text: banner, tone: .danger) }
             if let terminal = panel.terminal {
                 TerminalBody(terminal: terminal, model: model)
+                if !terminal.running, let exit = terminal.exitLabel {
+                    TerminalEndedBar(terminal: terminal, exit: exit, send: model.send)
+                }
                 TerminalStatusLine(terminal: terminal)
             } else {
                 OTVStack(spacing: .md) {
@@ -72,10 +75,16 @@ struct TerminalPanel: View {
             .disabled(!panel.canNewTerminal)
             .help(panel.newTerminalDisabledReason ?? "\(panel.newTerminalLabel) (\(panel.newTerminalShortcut))")
             .accessibilityLabel(panel.newTerminalLabel)
-            if let terminal = panel.terminal {
-                Button("Stop") { model.send(.stopTerminal(terminalId: terminal.terminalId)) }
+            // While it runs. A shell has no Stop (closing its tab stops it), and an ended action's
+            // Restart is in the bar under its output (plan a80e5bd0).
+            if let terminal = panel.terminal, terminal.running {
+                if !terminal.isShell {
+                    Button(terminal.stopping ? "Stopping…" : "Stop") {
+                        model.send(.stopTerminal(terminalId: terminal.terminalId))
+                    }
                     .disabled(!terminal.canStop)
                     .help(terminal.stopDisabledReason ?? "Stop the command")
+                }
                 Button("Restart") { model.send(.restartTerminal(terminalId: terminal.terminalId)) }
                     .disabled(!terminal.canRestart)
                     .help(terminal.restartDisabledReason ?? "Run the command again")
@@ -125,7 +134,7 @@ private struct TerminalTabButton: View {
         OTHStack(spacing: .xs) {
             Button { send(.focusTerminal(terminalId: tab.terminalId)) } label: {
                 OTHStack(spacing: .sm) {
-                    StatusDot(tone: tab.tone, active: tab.running)
+                    StatusDot(tone: tab.tone, active: tab.busy)
                     Text(tab.title).lineLimit(1)
                 }
                 .contentShape(Rectangle())
@@ -156,15 +165,40 @@ private struct TerminalTabButton: View {
     }
 }
 
-/// The line under the widget: how the command stands, how it ended, and the command itself.
+/// The bar under an ended project action's output: how it ended, with Restart and Close (plan
+/// a80e5bd0). A shell never shows it: its tab closes when it ends.
+private struct TerminalEndedBar: View {
+    let terminal: TerminalView
+    let exit: String
+    let send: (Intent) -> Void
+
+    var body: some View {
+        OTHStack(spacing: .sm) {
+            Text(exit).fontWeight(.semibold).foregroundStyle(Tokens.Colors.text)
+            OTSpacer(minLength: .sm)
+            Button("Restart") { send(.restartTerminal(terminalId: terminal.terminalId)) }
+                .disabled(!terminal.canRestart)
+                .help(terminal.restartDisabledReason ?? "Run the command again")
+            Button("Close") { send(.dismissTerminal(terminalId: terminal.terminalId)) }
+                .disabled(terminal.stale)
+        }
+        .controlSize(.small)
+        .otFont(.caption)
+        .otPadding(.vertical, .xs)
+        .otPadding(.horizontal, .md)
+        .background(Tokens.Colors.surfaceRaised)
+        .overlay(alignment: .top) { Divider() }
+    }
+}
+
+/// The line under the widget: how the command stands and the command itself.
 private struct TerminalStatusLine: View {
     let terminal: TerminalView
 
     var body: some View {
         OTHStack(spacing: .sm) {
-            StatusDot(tone: terminal.tone, active: terminal.running)
+            StatusDot(tone: terminal.tone, active: terminal.busy)
             Text(terminal.statusLabel).fontWeight(.semibold).foregroundStyle(Tokens.Colors.text)
-            if let exit = terminal.exitLabel { Text(exit) }
             if terminal.stale { Text("Out of date: OpenThrottle is not connected") }
             OTSpacer(minLength: .sm)
             Text(terminal.command)
@@ -221,7 +255,9 @@ final class OTTerminalView: SwiftTerm.TerminalView, OTTerminalResponder {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        watchChords()
         if focusWhenInWindow, let window {
+            TerminalTiming.log("widget.in_window")
             focusWhenInWindow = false
             window.makeFirstResponder(self)
         }
@@ -232,6 +268,54 @@ final class OTTerminalView: SwiftTerm.TerminalView, OTTerminalResponder {
     override func mouseDown(with event: NSEvent) {
         if window?.firstResponder !== self { window?.makeFirstResponder(self) }
         super.mouseDown(with: event)
+    }
+
+    // The line-editing chords come from app-core's one table (`terminalChord`), the one the Dioxus
+    // terminal reads: ⌘← ⌘→ ⌘⌫ ⌥⌫ send readline bytes through the coordinator's `send`, ⌥← ⌥→ move
+    // by word, ⌘↑ ⌘↓ scroll. SwiftTerm's `keyDown` and `performKeyEquivalent` are not open to
+    // override, so a local key monitor sees the keys first, while this view has the keyboard. Every
+    // other chord goes on as before, so ⌘C, ⌘V, ⌘K, ⌘W and ⌘J stay with the app.
+    private var chordMonitor: Any?
+
+    private func watchChords() {
+        if let chordMonitor { NSEvent.removeMonitor(chordMonitor) }
+        chordMonitor = nil
+        guard window != nil else { return }
+        chordMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self, self.window?.firstResponder === self, self.runChord(event) else {
+                    return event
+                }
+                return nil
+            }
+        }
+    }
+
+    deinit {
+        if let chordMonitor { NSEvent.removeMonitor(chordMonitor) }
+    }
+
+    /// Whether `event` is a chord in the table, which it then performs.
+    private func runChord(_ event: NSEvent) -> Bool {
+        let held = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        guard held == .command || held == .option else { return false }
+        let key: ChordKey
+        switch event.keyCode {
+        case 123: key = .left
+        case 124: key = .right
+        case 125: key = .down
+        case 126: key = .up
+        case 51: key = .backspace
+        default: return false
+        }
+        guard let action = terminalChord(key: key, meta: held == .command, alt: held == .option)
+        else { return false }
+        switch action {
+        case .send(let bytes): terminalDelegate?.send(source: self, data: [UInt8](bytes)[...])
+        case .scrollToTop: scrollTo(row: 0)
+        case .scrollToBottom: scrollTo(row: Int.max)
+        }
+        return true
     }
 }
 
@@ -246,28 +330,44 @@ private struct TerminalWidget: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(terminalId: view.terminalId, model: model) }
 
     func makeNSView(context: Context) -> OTTerminalView {
+        TerminalTiming.log("widget.make")
         let widget = OTTerminalView(frame: .zero)
         widget.terminalDelegate = context.coordinator
         context.coordinator.widget = widget
-        // Option stays Option, so the keyboard layout composes its characters; SwiftTerm still
-        // sends ⌥← and ⌥→ as word movement (ESC b, ESC f), as the Dioxus terminal does.
+        context.coordinator.startPulling()
+        // Option stays Option, so the keyboard layout composes its characters; ⌥← and ⌥→ are in
+        // app-core's chord table (`OTTerminalView.runChord`) as in the Dioxus terminal.
         widget.optionAsMetaKey = false
         // Metal where the Mac has it; SwiftTerm keeps drawing with CoreGraphics when it throws.
+        TerminalTiming.log("widget.metal_begin")
         try? widget.setUseMetal(true)
+        TerminalTiming.log("widget.metal_done")
         theme(widget, context.coordinator)
+        TerminalTiming.log("widget.made")
         return widget
     }
 
     func updateNSView(_ widget: OTTerminalView, context: Context) {
+        TerminalTiming.log("update.begin")
         theme(widget, context.coordinator)
+        TerminalTiming.log("update.themed")
         context.coordinator.update(view)
     }
 
+    static func dismantleNSView(_ widget: OTTerminalView, coordinator: Coordinator) {
+        coordinator.stopPulling()
+    }
+
     /// Applies app-core's resolved look (Settings › Terminal: font, size and theme, or the app's own
-    /// tokens under "Follow app"), and only when it changed, since this runs on every redraw.
+    /// tokens under "Follow app"), and only when it changed, since this runs on every redraw. The
+    /// prefs and the scheme are compared first: resolving the look is a call into Rust.
     @MainActor
     private func theme(_ widget: OTTerminalView, _ coordinator: Coordinator) {
-        let look = appearanceTerminalView(prefs: store.prefs, dark: colorScheme == .dark)
+        let dark = colorScheme == .dark
+        let prefs = store.prefs
+        if let applied = coordinator.appliedFor, applied.prefs == prefs, applied.dark == dark { return }
+        coordinator.appliedFor = (prefs, dark)
+        let look = appearanceTerminalView(prefs: prefs, dark: dark)
         guard look != coordinator.look else { return }
         coordinator.look = look
         let size = CGFloat(look.fontSize)
@@ -309,8 +409,14 @@ private struct TerminalWidget: NSViewRepresentable {
         weak var widget: OTTerminalView?
         /// The look last applied, so a redraw that changes nothing leaves the widget alone.
         var look: TerminalAppearanceView?
+        /// The prefs and scheme `look` was resolved for.
+        var appliedFor: (prefs: AppearancePrefs, dark: Bool)?
         private var drawn: (epoch: UInt64, end: UInt64) = (0, 0)
         private var canInput = true
+        /// The caret is hidden by us (`ESC [ ? 25 l`, written locally): the terminal takes no input.
+        private var caretHidden = false
+        /// Bytes were fed and the next frame SwiftTerm hands the delegate (`rangeChanged`) is their paint.
+        private var awaitingPaint = false
         /// The bytes sent to the widget per call, so a full 8 MiB buffer is not one long stall.
         private static let chunk = 256 * 1024
 
@@ -319,15 +425,51 @@ private struct TerminalWidget: NSViewRepresentable {
             self.model = model
         }
 
-        /// Draws what the view says is new: from the start after a new epoch, else from the last
-        /// offset drawn.
+        /// Listens for the app saying this terminal's buffer grew (plan a80e5bd0): output alone
+        /// renders no view, so the bytes are pulled from here, on the main actor.
+        func startPulling() {
+            model.observeTerminalBytes(terminalId, owner: self) { [weak self] in self?.pull() }
+        }
+
+        /// The widget is going away: nothing is pulled for it after this.
+        func stopPulling() {
+            model.stopObservingTerminalBytes(terminalId, owner: self)
+        }
+
+        /// The buffer grew without a view: draw what is new.
+        private func pull() {
+            guard let widget else { return }
+            TerminalTiming.log("ready.pulled")
+            settleCaret(widget, fed: draw(widget))
+        }
+
+        /// Draws what the view says is new: the newest lines of the buffer after a new epoch (or on
+        /// the first draw of a freshly mounted widget), else from the last offset drawn.
         func update(_ view: TerminalView) {
             canInput = view.canInput
-            guard let widget,
-                  let bytes = model.terminalBytes(
-                      terminalId: terminalId, epoch: drawn.epoch, from: drawn.end)
-            else { return }
-            if bytes.epoch == drawn.epoch && bytes.end == drawn.end && !bytes.reset { return }
+            guard let widget else { return }
+            settleCaret(widget, fed: draw(widget))
+        }
+
+        private func settleCaret(_ widget: OTTerminalView, fed: Bool) {
+            // An ended or stopping terminal shows no caret (plan a80e5bd0). New bytes or a reset
+            // can show it again, so it is hidden once more after them.
+            if !canInput {
+                if !caretHidden || fed { widget.feed(text: "\u{1b}[?25l") }
+                caretHidden = true
+            } else if caretHidden {
+                widget.feed(text: "\u{1b}[?25h")
+                caretHidden = false
+            }
+        }
+
+        /// Feeds the bytes not drawn yet; whether there were any.
+        private func draw(_ widget: OTTerminalView) -> Bool {
+            guard let bytes = model.terminalBytes(
+                terminalId: terminalId, epoch: drawn.epoch, from: drawn.end)
+            else { return false }
+            if bytes.epoch == drawn.epoch && bytes.end == drawn.end && !bytes.reset { return false }
+            TerminalTiming.log("bytes.read", bytes.bytes.count)
             if bytes.reset { widget.resetToInitialState() }
             let data = [UInt8](bytes.bytes)
             var start = 0
@@ -337,6 +479,9 @@ private struct TerminalWidget: NSViewRepresentable {
                 start = end
             }
             drawn = (bytes.epoch, bytes.end)
+            TerminalTiming.log("fed", data.count)
+            awaitingPaint = TerminalTiming.on
+            return true
         }
 
         func sizeChanged(source: SwiftTerm.TerminalView, newCols: Int, newRows: Int) {
@@ -347,18 +492,25 @@ private struct TerminalWidget: NSViewRepresentable {
 
         func send(source: SwiftTerm.TerminalView, data: ArraySlice<UInt8>) {
             guard canInput else { return }
+            TerminalTiming.log("keydown", data.count)
             model.send(.terminalInput(terminalId: terminalId, data: Data(data)))
+            TerminalTiming.log("input.sent", data.count)
         }
 
         func setTerminalTitle(source: SwiftTerm.TerminalView, title: String) {}
         func hostCurrentDirectoryUpdate(source: SwiftTerm.TerminalView, directory: String?) {}
         func scrolled(source: SwiftTerm.TerminalView, position: Double) {}
-        func rangeChanged(source: SwiftTerm.TerminalView, startY: Int, endY: Int) {}
+        func rangeChanged(source: SwiftTerm.TerminalView, startY: Int, endY: Int) {
+            if awaitingPaint {
+                awaitingPaint = false
+                TerminalTiming.log("painted")
+            }
+        }
         func requestOpenLink(source: SwiftTerm.TerminalView, request: TerminalLinkRequest) {}
     }
 }
 
-/// The toolbar button that shows or hides the panel, with the number of terminals still running.
+/// The toolbar button that shows or hides the panel, with the number of terminals with something running.
 struct TerminalToggle: View {
     let panel: TerminalPanelView
     let toggle: () -> Void

@@ -82,22 +82,34 @@ pub struct TerminalSummary {
     pub cwd: String,
     pub started_at: UnixMillis,
     pub status: TerminalStatus,
+    /// Something is running (plan a80e5bd0): a project action while it runs, a shell only while a
+    /// foreground job other than the shell holds it. The UIs pulse a dot for it; an idle shell is
+    /// "Open". Always false once it exited.
+    #[serde(default)]
+    pub busy: bool,
 }
 
 /// One item of `terminals.subscribeOutput`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum TerminalOutput {
-    /// The scrollback so far. Always the first item; it replaces anything the client already
-    /// holds, and arrives again if the client fell behind.
-    Snapshot { data: Base64Bytes },
+    /// The scrollback so far. Always the first item, and it arrives again if the client fell
+    /// behind. `start` is the offset of `data[0]` in everything the terminal has printed (plan
+    /// a80e5bd0): a client that holds the bytes before `start + data.len()` adds only the rest and
+    /// otherwise replaces what it holds. A daemon that says nothing leaves it `None`: replace.
+    Snapshot {
+        data: Base64Bytes,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<u64>,
+    },
     /// Raw bytes after the snapshot, in order.
     Data { data: Base64Bytes },
     /// The process ended. The last item; the stream closes after it.
     Exited { exit: TerminalExit },
 }
 
-/// One item of `terminals.subscribe`: a terminal started, ended or was dismissed. Starts from now:
+/// One item of `terminals.subscribe`: a terminal started, ended, was dismissed or flipped between
+/// busy and idle. Starts from now:
 /// `terminals.list` first, then subscribe.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -108,4 +120,6 @@ pub enum TerminalEvent {
     Exited { id: TerminalId, exit: TerminalExit },
     /// It was stopped and removed, a new run replaced it, or its shell exited with status 0.
     Dismissed { id: TerminalId },
+    /// A running terminal became busy or idle (plan a80e5bd0); sent only when it flips.
+    Busy { id: TerminalId, busy: bool },
 }

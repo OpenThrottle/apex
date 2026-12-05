@@ -6,6 +6,11 @@ use ot_app_core::{Control, Intent, Tone};
 
 /// Sends an intent to the app model.
 pub(crate) fn send(intent: Intent) {
+    match &intent {
+        Intent::NewTerminal => crate::terminal::timing_log("open.asked", 0),
+        Intent::FocusTerminal { .. } => crate::terminal::timing_log("switch.asked", 0),
+        _ => {}
+    }
     let controller: Controller = consume_context();
     controller.intent(intent);
 }

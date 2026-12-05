@@ -77,7 +77,9 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
             out.send(terminal_event(terminal::Event::Ran(outcome)));
         }
         Effect::OpenTerminal { checkout_id } => {
+            tracing::debug!(target: "ot_timing", hop = "effect.open.sent");
             let outcome = settle(out, client.terminals_open(checkout_id).await);
+            tracing::debug!(target: "ot_timing", hop = "effect.open.answered");
             out.send(terminal_event(terminal::Event::Opened(outcome)));
         }
         Effect::LoadTerminals => {
@@ -91,7 +93,10 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
             out.send(terminal_event(event));
         }
         Effect::TerminalInput { terminal_id, data } => {
-            if let Err(failure) = settle(out, client.terminals_input(terminal_id, data).await) {
+            tracing::debug!(target: "ot_timing", hop = "effect.input.sent");
+            let outcome = settle(out, client.terminals_input(terminal_id, data).await);
+            tracing::debug!(target: "ot_timing", hop = "effect.input.answered");
+            if let Err(failure) = outcome {
                 out.send(terminal_event(terminal::Event::WriteFailed(failure)));
             }
         }
@@ -107,8 +112,11 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
             }
         }
         Effect::StopTerminal { terminal_id } => {
-            let outcome = settle(out, client.terminals_stop(terminal_id).await);
-            out.send(terminal_event(terminal::Event::Stopped(outcome)));
+            let outcome = settle(out, client.terminals_stop(terminal_id.clone()).await);
+            out.send(terminal_event(terminal::Event::Stopped {
+                id: terminal_id,
+                outcome,
+            }));
         }
         Effect::RestartTerminal { terminal_id } => {
             let outcome = settle(out, client.terminals_restart(terminal_id.clone()).await);

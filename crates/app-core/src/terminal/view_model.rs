@@ -3,12 +3,15 @@
 //!
 //! The model follows a terminal's output while it is *attached* (one terminal at a time, the one
 //! in focus): the daemon's first item, a snapshot, replaces the buffer, `data` appends, and
-//! `exited` records how the process ended. A snapshot after the first (the client fell behind)
-//! replaces the buffer again, which the view reports as a new `epoch`.
+//! `exited` records how the process ended. A snapshot after the first (attached again, or the client
+//! fell behind) adds only the bytes the buffer lacks when it lines up with what is held, and
+//! otherwise replaces the buffer, which the view reports as a new `epoch`.
 
 use std::sync::{Arc, PoisonError};
 
-use ot_client::{TerminalExit, TerminalId, TerminalOutput, TerminalStatus, TerminalSummary};
+use ot_client::{
+    TerminalExit, TerminalId, TerminalKind, TerminalOutput, TerminalStatus, TerminalSummary,
+};
 
 use super::buffer::{SharedBuffer, TerminalBuffers};
 use crate::client::ClientFailure;
@@ -36,11 +39,13 @@ pub fn exit_label(exit: &TerminalExit) -> String {
     }
 }
 
-/// A terminal's short status word and tone: "Running", "Done", "Failed (2)" or "Stopped".
+/// A terminal's short status word and tone: "Running", "Open" (a shell with nothing running in
+/// it, `busy` false), "Done", "Failed (2)" or "Stopped".
 #[must_use]
-pub fn status_text(status: &TerminalStatus) -> (String, Tone) {
+pub fn status_text(status: &TerminalStatus, busy: bool) -> (String, Tone) {
     match status {
-        TerminalStatus::Running => ("Running".to_owned(), Tone::Active),
+        TerminalStatus::Running if busy => ("Running".to_owned(), Tone::Active),
+        TerminalStatus::Running => ("Open".to_owned(), Tone::Neutral),
         TerminalStatus::Exited { exit } if exit.success() => ("Done".to_owned(), Tone::Success),
         TerminalStatus::Exited {
             exit: TerminalExit::Code(code),
@@ -50,6 +55,9 @@ pub fn status_text(status: &TerminalStatus) -> (String, Tone) {
         } => ("Stopped".to_owned(), Tone::Warning),
     }
 }
+
+/// The status word of a terminal that was told to stop and has not ended yet (plan a80e5bd0).
+pub const STOPPING_LABEL: &str = "Stopping…";
 
 /// One terminal, ready to draw (the panel's focused tab).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,7 +71,14 @@ pub struct TerminalView {
     pub command: String,
     pub cwd: String,
     pub running: bool,
-    /// "Running", "Done", "Failed (2)" or "Stopped".
+    /// Something is running in it (plan a80e5bd0): a project action, or a shell with a foreground
+    /// job. The dot pulses for it; an idle shell is `running` but not `busy`.
+    pub busy: bool,
+    /// A shell: it has no Stop button (closing its tab stops it) and its tab closes when it ends.
+    pub is_shell: bool,
+    /// Stop was asked and the exit has not arrived: input and Stop are off (plan a80e5bd0).
+    pub stopping: bool,
+    /// "Running", "Open", "Stopping…", "Done", "Failed (2)" or "Stopped".
     pub status_label: String,
     pub tone: Tone,
     /// "Exited with code 2"; none while it runs.
@@ -102,6 +117,8 @@ pub struct TerminalViewModel {
     size: Option<(u16, u16)>,
     error: Option<String>,
     online: bool,
+    /// Stop was clicked and the exit has not arrived (plan a80e5bd0).
+    stopping: bool,
 }
 
 impl TerminalViewModel {
@@ -115,6 +132,7 @@ impl TerminalViewModel {
             size: None,
             error: None,
             online: false,
+            stopping: false,
         }
     }
 
@@ -131,6 +149,39 @@ impl TerminalViewModel {
     #[must_use]
     pub fn is_running(&self) -> bool {
         self.summary.status == TerminalStatus::Running
+    }
+
+    /// A shell rather than a project action's command.
+    #[must_use]
+    pub fn is_shell(&self) -> bool {
+        self.summary.kind == TerminalKind::Shell
+    }
+
+    /// Stop was asked and the process has not ended yet.
+    #[must_use]
+    pub const fn is_stopping(&self) -> bool {
+        self.stopping
+    }
+
+    /// The status word and tone as drawn: "Stopping…" while a stop is pending.
+    #[must_use]
+    pub fn status(&self) -> (String, Tone) {
+        if self.stopping && self.is_running() {
+            (STOPPING_LABEL.to_owned(), Tone::Warning)
+        } else {
+            status_text(&self.summary.status, self.summary.busy)
+        }
+    }
+
+    /// Running with something in it (see [`TerminalView::busy`]).
+    #[must_use]
+    pub fn is_busy(&self) -> bool {
+        self.is_running() && self.summary.busy
+    }
+
+    /// The daemon says it became busy or idle (a `busy` event).
+    pub(crate) const fn set_busy(&mut self, busy: bool) {
+        self.summary.busy = busy;
     }
 
     #[must_use]
@@ -150,12 +201,22 @@ impl TerminalViewModel {
 
     /// The daemon's newest word on this terminal (a list entry or an event).
     pub(crate) fn set_summary(&mut self, summary: TerminalSummary) {
+        if summary.status != TerminalStatus::Running {
+            self.stopping = false;
+        }
         self.summary = summary;
+    }
+
+    /// Stop was refused: the terminal runs on, so input and Stop come back.
+    pub(crate) const fn stop_failed(&mut self) {
+        self.stopping = false;
     }
 
     /// It ended (an `exited` event, or the output stream's last item).
     pub(crate) fn set_exit(&mut self, exit: TerminalExit) {
         self.summary.status = TerminalStatus::Exited { exit };
+        self.summary.busy = false;
+        self.stopping = false;
     }
 
     /// Follow the output as attach number `generation`.
@@ -181,8 +242,8 @@ impl TerminalViewModel {
             return false;
         }
         match item {
-            TerminalOutput::Snapshot { data } => {
-                self.lock().replace(&data.0);
+            TerminalOutput::Snapshot { data, start } => {
+                self.lock().snapshot(start, &data.0);
                 self.attach = Attach::Attached;
                 self.error = None;
             }
@@ -208,7 +269,7 @@ impl TerminalViewModel {
     }
 
     pub(crate) fn input(&self, data: Vec<u8>) -> Vec<Effect> {
-        if data.is_empty() || !self.is_running() || !self.online {
+        if data.is_empty() || !self.is_running() || self.stopping || !self.online {
             return Vec::new();
         }
         vec![Effect::TerminalInput {
@@ -238,10 +299,12 @@ impl TerminalViewModel {
         self.size = None;
     }
 
-    pub(crate) fn stop(&self) -> Vec<Effect> {
-        if !self.is_running() || !self.online {
+    /// Mark the terminal stopping at once, before the daemon answers (plan a80e5bd0).
+    pub(crate) fn stop(&mut self) -> Vec<Effect> {
+        if !self.is_running() || self.stopping || !self.online {
             return Vec::new();
         }
+        self.stopping = true;
         vec![Effect::StopTerminal {
             terminal_id: self.summary.id.clone(),
         }]
@@ -265,10 +328,21 @@ impl TerminalViewModel {
         self.buffer.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Why input or Stop is off: the process ended, a stop is pending, or the daemon is away.
+    fn off_reason(&self, running: bool, offline: Option<String>) -> Option<String> {
+        if !running {
+            Some("The process has ended".to_owned())
+        } else if self.stopping {
+            Some(STOPPING_LABEL.to_owned())
+        } else {
+            offline
+        }
+    }
+
     /// The model as drawn. `title` and `subtitle` name the action and the checkout.
     #[must_use]
     pub fn view(&self, title: &str, subtitle: Option<&str>) -> TerminalView {
-        let (status_label, tone) = status_text(&self.summary.status);
+        let (status_label, tone) = self.status();
         let exit = match &self.summary.status {
             TerminalStatus::Running => None,
             TerminalStatus::Exited { exit } => Some(exit),
@@ -286,6 +360,9 @@ impl TerminalViewModel {
             command: self.summary.command.clone(),
             cwd: self.summary.cwd.clone(),
             running,
+            busy: self.is_busy(),
+            is_shell: self.is_shell(),
+            stopping: self.stopping && running,
             status_label,
             tone,
             exit_label: exit.map(exit_label),
@@ -298,21 +375,45 @@ impl TerminalViewModel {
             epoch,
             start_offset,
             end_offset,
-            can_input: running && self.online,
-            input_disabled_reason: if running {
-                offline.clone()
-            } else {
-                Some("The process has ended".to_owned())
-            },
-            can_stop: running && self.online,
-            stop_disabled_reason: if running {
-                offline.clone()
-            } else {
-                Some("The process has ended".to_owned())
-            },
+            can_input: running && !self.stopping && self.online,
+            input_disabled_reason: self.off_reason(running, offline.clone()),
+            can_stop: running && !self.stopping && self.online,
+            stop_disabled_reason: self.off_reason(running, offline.clone()),
             can_restart: self.online,
             restart_disabled_reason: offline,
             stale: !self.online,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_running_terminal_is_open_until_something_runs_in_it() {
+        assert_eq!(
+            status_text(&TerminalStatus::Running, true),
+            ("Running".to_owned(), Tone::Active)
+        );
+        assert_eq!(
+            status_text(&TerminalStatus::Running, false),
+            ("Open".to_owned(), Tone::Neutral)
+        );
+    }
+
+    #[test]
+    fn an_exited_terminal_ignores_busy() {
+        let done = TerminalStatus::Exited {
+            exit: TerminalExit::Code(0),
+        };
+        assert_eq!(status_text(&done, true), ("Done".to_owned(), Tone::Success));
+        let failed = TerminalStatus::Exited {
+            exit: TerminalExit::Code(2),
+        };
+        assert_eq!(
+            status_text(&failed, false),
+            ("Failed (2)".to_owned(), Tone::Danger)
+        );
     }
 }

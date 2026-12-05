@@ -25,6 +25,8 @@ pub struct Scrollback {
     limits: Limits,
     bytes: VecDeque<u8>,
     newlines: usize,
+    /// Bytes trimmed off the front so far: the offset in the terminal's whole output of `bytes[0]`.
+    dropped: u64,
 }
 
 impl Scrollback {
@@ -35,6 +37,7 @@ impl Scrollback {
             limits,
             bytes: VecDeque::new(),
             newlines: 0,
+            dropped: 0,
         }
     }
 
@@ -50,6 +53,7 @@ impl Scrollback {
             let excess = self.bytes.len() - self.limits.max_bytes;
             let dropped = self.bytes.drain(..excess).filter(|b| *b == b'\n').count();
             self.newlines -= dropped;
+            self.dropped += excess as u64;
         }
         while self.newlines > self.limits.max_lines {
             let Some(end) = self.bytes.iter().position(|b| *b == b'\n') else {
@@ -57,6 +61,7 @@ impl Scrollback {
             };
             self.bytes.drain(..=end);
             self.newlines -= 1;
+            self.dropped += end as u64 + 1;
         }
     }
 
@@ -64,6 +69,13 @@ impl Scrollback {
     #[must_use]
     pub fn snapshot(&self) -> Vec<u8> {
         self.bytes.iter().copied().collect()
+    }
+
+    /// The offset, in everything the terminal has printed, of the first byte [`Self::snapshot`]
+    /// returns; the offset after its last byte is this plus its length (plan a80e5bd0).
+    #[must_use]
+    pub const fn start(&self) -> u64 {
+        self.dropped
     }
 
     /// Bytes kept.
@@ -138,5 +150,21 @@ mod tests {
         s.push(b"a\nb\nc\nd\ne\n");
         // 6 bytes kept = "c\nd\ne\n"... but 3 newlines exceed 2 lines, so "d\ne\n" remains.
         assert_eq!(s.snapshot(), b"d\ne\n");
+    }
+
+    #[test]
+    fn counts_the_bytes_trimmed_off_the_front() {
+        let mut s = Scrollback::new(Limits {
+            max_lines: 2,
+            max_bytes: 8,
+        });
+        s.push(b"a\nb\n");
+        assert_eq!(s.start(), 0);
+        // The line cap drops "a\nb\n".
+        s.push(b"c\nd\n");
+        assert_eq!((s.start(), s.snapshot()), (4, b"c\nd\n".to_vec()));
+        // The byte cap drops the first 6 of 14.
+        s.push(b"0123456789");
+        assert_eq!(s.start() + s.len() as u64, 18, "start + length is the end");
     }
 }

@@ -34,6 +34,9 @@ pub struct TerminalInfo {
     pub started_at: SystemTime,
     /// Running or exited.
     pub state: TerminalState,
+    /// Something is running: a command terminal while it runs, a shell while a foreground job
+    /// holds it ([`Terminal::is_busy`]).
+    pub busy: bool,
 }
 
 impl From<&Terminal> for TerminalInfo {
@@ -46,6 +49,7 @@ impl From<&Terminal> for TerminalInfo {
             cwd: t.cwd().to_path_buf(),
             started_at: t.started_at(),
             state: t.state(),
+            busy: t.is_busy(),
         }
     }
 }
@@ -117,11 +121,13 @@ impl TerminalRegistry {
         self.lock().iter().find(|t| t.id() == id).cloned()
     }
 
-    /// Stops the terminal if it is running and removes it.
+    /// Removes the terminal at once, then stops it if it is running (plan a80e5bd0): the signal
+    /// goes out before this returns and the SIGKILL escalation runs in a background task. Must run
+    /// inside a tokio runtime.
     ///
     /// # Errors
     /// [`TerminalError::NotFound`] for an unknown id.
-    pub async fn dismiss(&self, id: &TerminalId) -> Result<(), TerminalError> {
+    pub fn dismiss(&self, id: &TerminalId) -> Result<(), TerminalError> {
         let terminal = {
             let mut all = self.lock();
             let at = all
@@ -130,7 +136,7 @@ impl TerminalRegistry {
                 .ok_or_else(|| TerminalError::NotFound(id.clone()))?;
             all.remove(at)
         };
-        terminal.stop().await;
+        terminal.request_stop();
         Ok(())
     }
 

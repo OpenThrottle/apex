@@ -71,10 +71,11 @@ use ot_app_core::{
     WorktreeSettingsView, WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
 };
 use ot_app_core::{
-    AppearancePageView, AppearancePrefs, AppearanceScheme, AppearanceView, DockView, FontChoice,
-    FontChoiceView, FontDesign, FontRowView, PaletteSwatchView, SchemeChoiceView, StepDirection,
-    TerminalAppearancePageView, TerminalAppearanceView, TerminalFont, TerminalSettingsInput,
-    TerminalSettingsView, TerminalShellRowView, TerminalThemeSwatchView,
+    AppearancePageView, AppearancePrefs, AppearanceScheme, AppearanceView, ChordAction, ChordKey,
+    DockView, FontChoice, FontChoiceView, FontDesign, FontRowView, PaletteSwatchView,
+    SchemeChoiceView, StepDirection, TerminalAppearancePageView, TerminalAppearanceView,
+    TerminalFont, TerminalSettingsInput, TerminalSettingsView, TerminalShellRowView,
+    TerminalThemeSwatchView,
 };
 use ot_app_core::{
     AssignYourselfView, ChipColorView, DuplicatePromptView, HideReasonChoiceView, IssueAction,
@@ -2503,6 +2504,7 @@ pub struct TerminalTabView {
     pub title: String,
     pub subtitle: Option<String>,
     pub running: bool,
+    pub busy: bool,
     pub status_label: String,
     pub tone: Tone,
     pub focused: bool,
@@ -2517,6 +2519,9 @@ pub struct TerminalView {
     pub command: String,
     pub cwd: String,
     pub running: bool,
+    pub busy: bool,
+    pub is_shell: bool,
+    pub stopping: bool,
     pub status_label: String,
     pub tone: Tone,
     pub exit_label: Option<String>,
@@ -5437,11 +5442,55 @@ pub trait AppViewListener: Send + Sync {
     fn render(&self, view: AppView);
 }
 
-struct ListenerSink(Arc<dyn AppViewListener>);
+/// Implemented in Swift: told, on a Rust thread, when the focused terminal's buffer grew (plan
+/// a80e5bd0). Terminal output alone does not render a view: hop to the main actor and pull with
+/// `AppHandle.terminalBytes` from the `(epoch, end)` the widget last drew, as a render would have
+/// it do. At most one call a frame per terminal while output streams, the first after a quiet
+/// spell at once. Set with `AppHandle.setTerminalBytesListener`; return quickly.
+#[uniffi::export(with_foreign)]
+pub trait TerminalBytesListener: Send + Sync {
+    fn bytes_ready(&self, terminal_id: String);
+}
+
+/// Where the driver's terminal notifications go: set after the handle exists, and cleared with nil.
+#[derive(Default)]
+struct TerminalListenerSlot(Mutex<Option<Arc<dyn TerminalBytesListener>>>);
+
+impl TerminalListenerSlot {
+    fn get(&self) -> Option<Arc<dyn TerminalBytesListener>> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set(&self, listener: Option<Arc<dyn TerminalBytesListener>>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = listener;
+    }
+}
+
+// Not derived: a Swift listener is not `Debug`.
+impl std::fmt::Debug for TerminalListenerSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TerminalListenerSlot")
+    }
+}
+
+struct ListenerSink {
+    views: Arc<dyn AppViewListener>,
+    terminal: Arc<TerminalListenerSlot>,
+}
 
 impl ViewSink for ListenerSink {
     fn render(&self, view: AppView) {
-        self.0.render(view);
+        self.views.render(view);
+    }
+
+    fn terminal_bytes_ready(&self, terminal_id: &str) {
+        // Not called with the lock held: the listener is Swift code.
+        if let Some(listener) = self.terminal.get() {
+            listener.bytes_ready(terminal_id.to_owned());
+        }
     }
 }
 
@@ -5460,6 +5509,7 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 #[derive(Debug, uniffi::Object)]
 pub struct AppHandle {
     controller: Controller,
+    terminal_listener: Arc<TerminalListenerSlot>,
 }
 
 impl AppHandle {
@@ -5482,8 +5532,16 @@ impl AppHandle {
                 .map(|platform| Arc::new(PlatformAdapter(platform)) as Arc<dyn CorePlatform>),
             ..Options::default()
         };
-        let controller = driver::spawn(source, options, Arc::new(ListenerSink(listener)));
-        Arc::new(Self { controller })
+        let terminal_listener = Arc::new(TerminalListenerSlot::default());
+        let sink = ListenerSink {
+            views: listener,
+            terminal: Arc::clone(&terminal_listener),
+        };
+        let controller = driver::spawn(source, options, Arc::new(sink));
+        Arc::new(Self {
+            controller,
+            terminal_listener,
+        })
     }
 }
 
@@ -5605,6 +5663,12 @@ impl AppHandle {
     /// is drawn. The cache lives beside the offline cache, so an iPhone shows it offline.
     pub fn avatar(&self, project_id: String, version: u32) -> Option<AvatarImage> {
         self.controller.avatar(&project_id, version)
+    }
+
+    /// Be told when the focused terminal's buffer grew, so its widget pulls `terminalBytes` at
+    /// once instead of waiting for a view. Replaces the one set before; nil stops the calls.
+    pub fn set_terminal_bytes_listener(&self, listener: Option<Arc<dyn TerminalBytesListener>>) {
+        self.terminal_listener.set(listener);
     }
 
     /// A terminal's bytes after offset `from`, for a view that last drew `epoch`
@@ -6042,6 +6106,31 @@ pub fn terminal_font_from_stored(stored: String) -> TerminalFont {
 #[uniffi::export]
 pub fn terminal_font_custom(name: String) -> TerminalFont {
     TerminalFont::custom(&name)
+}
+
+/// A key a terminal line-editing chord is made on: see `ot_app_core::ChordKey`.
+#[uniffi::remote(Enum)]
+pub enum ChordKey {
+    Left,
+    Right,
+    Up,
+    Down,
+    Backspace,
+}
+
+/// What a terminal line-editing chord does: see `ot_app_core::ChordAction`.
+#[uniffi::remote(Enum)]
+pub enum ChordAction {
+    Send { bytes: Vec<u8> },
+    ScrollToTop,
+    ScrollToBottom,
+}
+
+/// What the chord of `key` with exactly ⌘ (`meta`) and ⌥ (`alt`) held does in a terminal, from
+/// app-core's one table (`ot_app_core::terminal::terminal_chords`); nil when the app keeps it.
+#[uniffi::export]
+pub fn terminal_chord(key: ChordKey, meta: bool, alt: bool) -> Option<ChordAction> {
+    ot_app_core::terminal::terminal_chord(key, meta, alt)
 }
 
 /// See `ot_app_core::mark_first_frame`.

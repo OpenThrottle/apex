@@ -734,6 +734,12 @@ public protocol AppHandleProtocol: AnyObject, Sendable {
     func send(intent: Intent) 
     
     /**
+     * Be told when the focused terminal's buffer grew, so its widget pulls `terminalBytes` at
+     * once instead of waiting for a view. Replaces the one set before; nil stops the calls.
+     */
+    func setTerminalBytesListener(listener: TerminalBytesListener?) 
+    
+    /**
      * A terminal's bytes after offset `from`, for a view that last drew `epoch`
      * (`TerminalView.epoch`, `.endOffset`): feed them to the terminal widget and ask again from
      * `end`. When `reset` is set, clear the widget first. Nil for a terminal the app does not
@@ -902,6 +908,19 @@ open func send(intent: Intent)  {try! rustCall() {
     uniffi_ot_ffi_fn_method_apphandle_send(
             self.uniffiCloneHandle(),
         FfiConverterTypeIntent_lower(intent),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Be told when the focused terminal's buffer grew, so its widget pulls `terminalBytes` at
+     * once instead of waiting for a view. Replaces the one set before; nil stops the calls.
+     */
+open func setTerminalBytesListener(listener: TerminalBytesListener?)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_method_apphandle_set_terminal_bytes_listener(
+            self.uniffiCloneHandle(),
+        FfiConverterOptionTypeTerminalBytesListener.lower(listener),uniffiCallStatus
     )
 }
 }
@@ -2630,6 +2649,220 @@ public func FfiConverterTypePlatform_lift(_ handle: UInt64) throws -> Platform {
 #endif
 @Sendable public func FfiConverterTypePlatform_lower(_ value: Platform) -> UInt64 {
     return FfiConverterTypePlatform.lower(value)
+}
+
+
+
+
+
+
+/**
+ * Implemented in Swift: told, on a Rust thread, when the focused terminal's buffer grew (plan
+ * a80e5bd0). Terminal output alone does not render a view: hop to the main actor and pull with
+ * `AppHandle.terminalBytes` from the `(epoch, end)` the widget last drew, as a render would have
+ * it do. At most one call a frame per terminal while output streams, the first after a quiet
+ * spell at once. Set with `AppHandle.setTerminalBytesListener`; return quickly.
+ */
+public protocol TerminalBytesListener: AnyObject, Sendable {
+    
+    func bytesReady(terminalId: String) 
+    
+}
+/**
+ * Implemented in Swift: told, on a Rust thread, when the focused terminal's buffer grew (plan
+ * a80e5bd0). Terminal output alone does not render a view: hop to the main actor and pull with
+ * `AppHandle.terminalBytes` from the `(epoch, end)` the widget last drew, as a render would have
+ * it do. At most one call a frame per terminal while output streams, the first after a quiet
+ * spell at once. Set with `AppHandle.setTerminalBytesListener`; return quickly.
+ */
+open class TerminalBytesListenerImpl: TerminalBytesListener, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_ot_ffi_fn_clone_terminalbyteslistener(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_ot_ffi_fn_free_terminalbyteslistener(handle, $0) }
+    }
+
+    
+
+    
+open func bytesReady(terminalId: String)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_method_terminalbyteslistener_bytes_ready(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(terminalId),uniffiCallStatus
+    )
+}
+}
+    
+
+    
+}
+
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceTerminalBytesListener {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceTerminalBytesListener = UniffiVTableCallbackInterfaceTerminalBytesListener(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterTypeTerminalBytesListener.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface TerminalBytesListener: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterTypeTerminalBytesListener.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface TerminalBytesListener: handle missing in uniffiClone")
+            }
+        },
+        bytesReady: { (
+            uniffiHandle: UInt64,
+            terminalId: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            nonisolated(unsafe) let terminalId = terminalId
+
+            let makeCall: @Sendable () throws -> () = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeTerminalBytesListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.bytesReady(
+                     terminalId: try FfiConverterString.lift(terminalId)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceTerminalBytesListener> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceTerminalBytesListener>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitTerminalBytesListener() {
+    uniffi_ot_ffi_fn_init_callback_vtable_terminalbyteslistener(UniffiCallbackInterfaceTerminalBytesListener.vtablePtr)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTerminalBytesListener: FfiConverter {
+    fileprivate static let handleMap = UniffiHandleMap<TerminalBytesListener>()
+
+    typealias FfiType = UInt64
+    typealias SwiftType = TerminalBytesListener
+
+    public static func lift(_ handle: UInt64) throws -> TerminalBytesListener {
+        if ((handle & 1) == 0) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return TerminalBytesListenerImpl(unsafeFromHandle: handle)
+        } else {
+            // Swift-generated handle, get the object from the handle map
+            return try handleMap.remove(handle: handle)
+        }
+    }
+
+    public static func lower(_ value: TerminalBytesListener) -> UInt64 {
+         if let rustImpl = value as? TerminalBytesListenerImpl {
+             // Rust-implemented object.  Clone the handle and return it
+            return rustImpl.uniffiCloneHandle()
+         } else {
+            // Swift object, generate a new vtable handle and return that.
+            return handleMap.insert(obj: value)
+         }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TerminalBytesListener {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: TerminalBytesListener, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTerminalBytesListener_lift(_ handle: UInt64) throws -> TerminalBytesListener {
+    return try FfiConverterTypeTerminalBytesListener.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTerminalBytesListener_lower(_ value: TerminalBytesListener) -> UInt64 {
+    return FfiConverterTypeTerminalBytesListener.lower(value)
 }
 
 
@@ -23080,6 +23313,7 @@ public struct TerminalTabView: Equatable, Hashable {
     public var title: String
     public var subtitle: String?
     public var running: Bool
+    public var busy: Bool
     public var statusLabel: String
     public var tone: Tone
     public var focused: Bool
@@ -23087,11 +23321,12 @@ public struct TerminalTabView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(terminalId: String, title: String, subtitle: String?, running: Bool, statusLabel: String, tone: Tone, focused: Bool, canDismiss: Bool) {
+    public init(terminalId: String, title: String, subtitle: String?, running: Bool, busy: Bool, statusLabel: String, tone: Tone, focused: Bool, canDismiss: Bool) {
         self.terminalId = terminalId
         self.title = title
         self.subtitle = subtitle
         self.running = running
+        self.busy = busy
         self.statusLabel = statusLabel
         self.tone = tone
         self.focused = focused
@@ -23118,6 +23353,7 @@ public struct FfiConverterTypeTerminalTabView: FfiConverterRustBuffer {
                 title: FfiConverterString.read(from: &buf), 
                 subtitle: FfiConverterOptionString.read(from: &buf), 
                 running: FfiConverterBool.read(from: &buf), 
+                busy: FfiConverterBool.read(from: &buf), 
                 statusLabel: FfiConverterString.read(from: &buf), 
                 tone: FfiConverterTypeTone.read(from: &buf), 
                 focused: FfiConverterBool.read(from: &buf), 
@@ -23130,6 +23366,7 @@ public struct FfiConverterTypeTerminalTabView: FfiConverterRustBuffer {
         FfiConverterString.write(value.title, into: &buf)
         FfiConverterOptionString.write(value.subtitle, into: &buf)
         FfiConverterBool.write(value.running, into: &buf)
+        FfiConverterBool.write(value.busy, into: &buf)
         FfiConverterString.write(value.statusLabel, into: &buf)
         FfiConverterTypeTone.write(value.tone, into: &buf)
         FfiConverterBool.write(value.focused, into: &buf)
@@ -23229,6 +23466,9 @@ public struct TerminalView: Equatable, Hashable {
     public var command: String
     public var cwd: String
     public var running: Bool
+    public var busy: Bool
+    public var isShell: Bool
+    public var stopping: Bool
     public var statusLabel: String
     public var tone: Tone
     public var exitLabel: String?
@@ -23248,13 +23488,16 @@ public struct TerminalView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(terminalId: String, title: String, subtitle: String?, command: String, cwd: String, running: Bool, statusLabel: String, tone: Tone, exitLabel: String?, exitCode: Int32?, loading: Bool, error: String?, epoch: UInt64, startOffset: UInt64, endOffset: UInt64, canInput: Bool, inputDisabledReason: String?, canStop: Bool, stopDisabledReason: String?, canRestart: Bool, restartDisabledReason: String?, stale: Bool) {
+    public init(terminalId: String, title: String, subtitle: String?, command: String, cwd: String, running: Bool, busy: Bool, isShell: Bool, stopping: Bool, statusLabel: String, tone: Tone, exitLabel: String?, exitCode: Int32?, loading: Bool, error: String?, epoch: UInt64, startOffset: UInt64, endOffset: UInt64, canInput: Bool, inputDisabledReason: String?, canStop: Bool, stopDisabledReason: String?, canRestart: Bool, restartDisabledReason: String?, stale: Bool) {
         self.terminalId = terminalId
         self.title = title
         self.subtitle = subtitle
         self.command = command
         self.cwd = cwd
         self.running = running
+        self.busy = busy
+        self.isShell = isShell
+        self.stopping = stopping
         self.statusLabel = statusLabel
         self.tone = tone
         self.exitLabel = exitLabel
@@ -23295,6 +23538,9 @@ public struct FfiConverterTypeTerminalView: FfiConverterRustBuffer {
                 command: FfiConverterString.read(from: &buf), 
                 cwd: FfiConverterString.read(from: &buf), 
                 running: FfiConverterBool.read(from: &buf), 
+                busy: FfiConverterBool.read(from: &buf), 
+                isShell: FfiConverterBool.read(from: &buf), 
+                stopping: FfiConverterBool.read(from: &buf), 
                 statusLabel: FfiConverterString.read(from: &buf), 
                 tone: FfiConverterTypeTone.read(from: &buf), 
                 exitLabel: FfiConverterOptionString.read(from: &buf), 
@@ -23321,6 +23567,9 @@ public struct FfiConverterTypeTerminalView: FfiConverterRustBuffer {
         FfiConverterString.write(value.command, into: &buf)
         FfiConverterString.write(value.cwd, into: &buf)
         FfiConverterBool.write(value.running, into: &buf)
+        FfiConverterBool.write(value.busy, into: &buf)
+        FfiConverterBool.write(value.isShell, into: &buf)
+        FfiConverterBool.write(value.stopping, into: &buf)
         FfiConverterString.write(value.statusLabel, into: &buf)
         FfiConverterTypeTone.write(value.tone, into: &buf)
         FfiConverterOptionString.write(value.exitLabel, into: &buf)
@@ -28739,6 +28988,175 @@ public func FfiConverterTypeChatSectionKind_lift(_ buf: RustBuffer) throws -> Ch
 #endif
 @Sendable public func FfiConverterTypeChatSectionKind_lower(_ value: ChatSectionKind) -> RustBuffer {
     return FfiConverterTypeChatSectionKind.lower(value)
+}
+
+
+
+/**
+ * What a terminal line-editing chord does: see `ot_app_core::ChordAction`.
+ */
+
+public enum ChordAction: Equatable, Hashable {
+    
+    case send(bytes: Data
+    )
+    case scrollToTop
+    case scrollToBottom
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension ChordAction: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeChordAction: FfiConverterRustBuffer {
+    typealias SwiftType = ChordAction
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ChordAction {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .send(bytes: try FfiConverterData.read(from: &buf)
+        )
+        
+        case 2: return .scrollToTop
+        
+        case 3: return .scrollToBottom
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ChordAction, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .send(bytes):
+            writeInt(&buf, Int32(1))
+            FfiConverterData.write(bytes, into: &buf)
+            
+        
+        case .scrollToTop:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .scrollToBottom:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeChordAction_lift(_ buf: RustBuffer) throws -> ChordAction {
+    return try FfiConverterTypeChordAction.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeChordAction_lower(_ value: ChordAction) -> RustBuffer {
+    return FfiConverterTypeChordAction.lower(value)
+}
+
+
+
+/**
+ * A key a terminal line-editing chord is made on: see `ot_app_core::ChordKey`.
+ */
+
+public enum ChordKey: Equatable, Hashable {
+    
+    case left
+    case right
+    case up
+    case down
+    case backspace
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension ChordKey: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeChordKey: FfiConverterRustBuffer {
+    typealias SwiftType = ChordKey
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ChordKey {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .left
+        
+        case 2: return .right
+        
+        case 3: return .up
+        
+        case 4: return .down
+        
+        case 5: return .backspace
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ChordKey, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .left:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .right:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .up:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .down:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .backspace:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeChordKey_lift(_ buf: RustBuffer) throws -> ChordKey {
+    return try FfiConverterTypeChordKey.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeChordKey_lower(_ value: ChordKey) -> RustBuffer {
+    return FfiConverterTypeChordKey.lower(value)
 }
 
 
@@ -39081,6 +39499,30 @@ fileprivate struct FfiConverterOptionTypePlatform: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeTerminalBytesListener: FfiConverterRustBuffer {
+    typealias SwiftType = TerminalBytesListener?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeTerminalBytesListener.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeTerminalBytesListener.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeActionFormView: FfiConverterRustBuffer {
     typealias SwiftType = ActionFormView?
 
@@ -41065,6 +41507,30 @@ fileprivate struct FfiConverterOptionTypeAddRepositoryView: FfiConverterRustBuff
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeAddRepositoryView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeChordAction: FfiConverterRustBuffer {
+    typealias SwiftType = ChordAction?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeChordAction.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeChordAction.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -45410,6 +45876,20 @@ public func skillNameProblem(name: String) -> String?  {
 })
 }
 /**
+ * What the chord of `key` with exactly ⌘ (`meta`) and ⌥ (`alt`) held does in a terminal, from
+ * app-core's one table (`ot_app_core::terminal::terminal_chords`); nil when the app keeps it.
+ */
+public func terminalChord(key: ChordKey, meta: Bool, alt: Bool) -> ChordAction?  {
+    return try!  FfiConverterOptionTypeChordAction.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_func_terminal_chord(
+        FfiConverterTypeChordKey_lower(key),
+        FfiConverterBool.lower(meta),
+        FfiConverterBool.lower(alt),uniffiCallStatus
+    )
+})
+}
+/**
  * A custom terminal family from typed text; empty text is the app's code font.
  */
 public func terminalFontCustom(name: String) -> TerminalFont  {
@@ -45619,6 +46099,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_ot_ffi_checksum_func_skill_name_problem() != 4471) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_ot_ffi_checksum_func_terminal_chord() != 57202) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_ot_ffi_checksum_func_terminal_font_custom() != 30112) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -45653,6 +46136,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ot_ffi_checksum_method_apphandle_send() != 38378) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_method_apphandle_set_terminal_bytes_listener() != 15063) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ot_ffi_checksum_method_apphandle_terminal_bytes() != 61686) {
@@ -45724,6 +46210,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_ot_ffi_checksum_method_platform_open_url() != 64701) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_ot_ffi_checksum_method_terminalbyteslistener_bytes_ready() != 6186) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_ot_ffi_checksum_constructor_apphandle_daemon() != 38109) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -45741,6 +46230,7 @@ private let initializationResult: InitializationResult = {
     uniffiCallbackInitDictationEngine()
     uniffiCallbackInitNotifier()
     uniffiCallbackInitPlatform()
+    uniffiCallbackInitTerminalBytesListener()
     return InitializationResult.ok
 }()
 

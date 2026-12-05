@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::SubscriptionResult;
@@ -34,6 +35,11 @@ use crate::rpc::store_error;
 
 /// Terminal events a slow subscriber may miss before it lags.
 const EVENT_CAPACITY: usize = 64;
+/// How often a running terminal's busy state is read when nothing was typed or printed.
+const BUSY_TICK: Duration = Duration::from_millis(500);
+/// How long after input or output the busy state is read, so a burst is read once and the shell
+/// has forked the job it was asked to run.
+const BUSY_DEBOUNCE: Duration = Duration::from_millis(100);
 
 /// What a terminal is, fixed when it starts.
 #[derive(Clone, Debug)]
@@ -179,6 +185,37 @@ fn summary_of(info: &TerminalInfo, meta: Option<Meta>) -> TerminalSummary {
             .and_then(|since| i64::try_from(since.as_millis()).ok())
             .map_or_else(ot_api::domain::UnixMillis::now, ot_api::domain::UnixMillis),
         status: status_of(info.state.clone()),
+        busy: info.busy,
+    }
+}
+
+/// Sends a [`TerminalEvent::Busy`] each time `terminal` flips between busy and idle, until it
+/// exits. It reads the state on a slow tick and, shortly after input or output (debounced), so a
+/// typed command shows at once without a read per byte.
+async fn watch_busy(
+    terminal: Terminal,
+    mut busy: bool,
+    id: TerminalId,
+    events: broadcast::Sender<TerminalEvent>,
+) {
+    let mut tick = tokio::time::interval(BUSY_TICK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = tick.tick() => {}
+            () = terminal.activity() => tokio::time::sleep(BUSY_DEBOUNCE).await,
+        }
+        if !terminal.is_running() {
+            return;
+        }
+        let now = terminal.is_busy();
+        if now != busy {
+            busy = now;
+            let _ = events.send(TerminalEvent::Busy {
+                id: id.clone(),
+                busy,
+            });
+        }
     }
 }
 
@@ -376,7 +413,8 @@ impl Service {
     }
 
     /// Records what a new terminal is, says it started, and follows it to its exit. A shell that
-    /// exits with status 0 is then dismissed (decision 6 of plan 74423800).
+    /// exits with status 0 is then dismissed (decision 6 of plan 74423800); one that fails stays
+    /// until the app, which closes every ended shell tab, dismisses it (plan a80e5bd0).
     fn announce(&self, terminal: Terminal, meta: Meta) -> TerminalSummary {
         let dismiss_on_success = meta.kind == TerminalKind::Shell;
         self.terminals
@@ -388,6 +426,12 @@ impl Service {
         });
         let terminals = self.terminals.clone();
         let id = summary.id.clone();
+        tokio::spawn(watch_busy(
+            terminal.clone(),
+            summary.busy,
+            id.clone(),
+            terminals.events.clone(),
+        ));
         tokio::spawn(async move {
             let exit = exit_of(terminal.wait_exit().await);
             let success = exit.success();
@@ -396,10 +440,7 @@ impl Service {
                 exit,
             });
             // Restarted or dismissed in the meantime: someone else removed it already.
-            if dismiss_on_success
-                && success
-                && terminals.registry.dismiss(terminal.id()).await.is_ok()
-            {
+            if dismiss_on_success && success && terminals.registry.dismiss(terminal.id()).is_ok() {
                 terminals.meta().remove(terminal.id().as_str());
                 let _ = terminals.events.send(TerminalEvent::Dismissed { id });
             }
@@ -411,6 +452,8 @@ impl Service {
         &self,
         checkout_id: Option<CheckoutId>,
     ) -> RpcResult<TerminalSummary> {
+        // Plan a80e5bd0: the `ot_timing` debug events mark each hop of an open and of an echo.
+        tracing::debug!(target: "ot_timing", hop = "rpc.open.received");
         self.local_only("open a terminal")?;
         let cwd = match checkout_id {
             Some(id) => {
@@ -451,17 +494,16 @@ impl Service {
             ))
             .into());
         }
-        let stored_shell = self
-            .store
-            .get_setting(SettingsScope::Global, SettingKey::TerminalShell)
-            .await
-            .map_err(store_error)?;
-        let stored_args = self
-            .store
-            .get_setting(SettingsScope::Global, SettingKey::TerminalShellArgs)
-            .await
-            .map_err(store_error)?;
+        // The two settings are read together: each is a round trip to the store (plan a80e5bd0).
+        let (stored_shell, stored_args) = tokio::try_join!(
+            self.store
+                .get_setting(SettingsScope::Global, SettingKey::TerminalShell),
+            self.store
+                .get_setting(SettingsScope::Global, SettingKey::TerminalShellArgs),
+        )
+        .map_err(store_error)?;
         let (shell, args) = configured_shell(stored_shell.as_ref(), stored_args.as_ref());
+        tracing::debug!(target: "ot_timing", hop = "rpc.open.settings_read");
         let mut spec = TerminalSpec::interactive(&cwd);
         spec.env = shell_env(shell.as_deref());
         spec.shell = shell;
@@ -472,6 +514,7 @@ impl Service {
             .registry
             .start(&shell_key(), spec)
             .map_err(terminal_error)?;
+        tracing::debug!(target: "ot_timing", hop = "rpc.open.spawned");
         let meta = Meta {
             kind: TerminalKind::Shell,
             title,
@@ -504,7 +547,7 @@ impl Service {
                 .and_then(|m| m.checkout_id);
             terminal.stop().await;
             // Shell keys are unique, so nothing replaces the old one: remove it here.
-            if self.terminals.registry.dismiss(terminal.id()).await.is_ok() {
+            if self.terminals.registry.dismiss(terminal.id()).is_ok() {
                 self.terminals.meta().remove(terminal.id().as_str());
                 self.emit_terminal_event(TerminalEvent::Dismissed {
                     id: terminal_id.clone(),
@@ -538,11 +581,15 @@ impl Service {
         terminal_id: TerminalId,
         data: Base64Bytes,
     ) -> RpcResult<()> {
+        tracing::debug!(target: "ot_timing", hop = "rpc.input.received", bytes = data.0.len());
         self.local_only("type into a terminal")?;
-        self.terminal(&terminal_id)?
+        let written = self
+            .terminal(&terminal_id)?
             .write(data.0)
             .await
-            .map_err(terminal_error)
+            .map_err(terminal_error);
+        tracing::debug!(target: "ot_timing", hop = "rpc.input.written");
+        written
     }
 
     pub(crate) fn terminals_resize_impl(
@@ -557,22 +604,25 @@ impl Service {
             .map_err(terminal_error)
     }
 
-    pub(crate) async fn terminals_stop_impl(
+    /// Signals the terminal and answers at once (plan a80e5bd0): the summary still reads running,
+    /// and the exit arrives later as the usual `exited` event, after the SIGKILL escalation if the
+    /// process ignores the signal.
+    pub(crate) fn terminals_stop_impl(
         &self,
         terminal_id: TerminalId,
     ) -> RpcResult<TerminalSummary> {
         self.local_only("stop a terminal")?;
         let terminal = self.terminal(&terminal_id)?;
-        terminal.stop().await;
+        terminal.request_stop();
         Ok(self.terminals.summarize(&terminal))
     }
 
-    pub(crate) async fn terminals_dismiss_impl(&self, terminal_id: TerminalId) -> RpcResult<()> {
+    /// Removes the terminal at once; the registry stops its process in the background.
+    pub(crate) fn terminals_dismiss_impl(&self, terminal_id: TerminalId) -> RpcResult<()> {
         self.local_only("dismiss a terminal")?;
         self.terminals
             .registry
             .dismiss(&ot_terminal::TerminalId::from(terminal_id.0.clone()))
-            .await
             .map_err(terminal_error)?;
         self.terminals.meta().remove(&terminal_id.0);
         self.emit_terminal_event(TerminalEvent::Dismissed { id: terminal_id });
@@ -594,23 +644,30 @@ impl Service {
         let sink = pending.accept().await?;
         let send = |item: TerminalOutput| serde_json::value::to_raw_value(&item);
         let mut attach = terminal.attach();
+        let snapshot = std::mem::take(&mut attach.snapshot);
+        tracing::debug!(target: "ot_timing", hop = "rpc.output.attached", bytes = snapshot.len());
         sink.send(send(TerminalOutput::Snapshot {
-            data: Base64Bytes(std::mem::take(&mut attach.snapshot)),
+            data: Base64Bytes(snapshot),
+            start: Some(attach.start),
         })?)
         .await?;
+        tracing::debug!(target: "ot_timing", hop = "rpc.output.snapshot_sent");
         loop {
             tokio::select! {
                 () = sink.closed() => return Ok(()),
                 chunk = attach.live.recv() => match chunk {
                     Ok(bytes) => {
+                        tracing::debug!(target: "ot_timing", hop = "rpc.output.broadcast_recv", bytes = bytes.len());
                         sink.send(send(TerminalOutput::Data { data: Base64Bytes(bytes.to_vec()) })?)
                             .await?;
+                        tracing::debug!(target: "ot_timing", hop = "rpc.output.sent");
                     }
                     Err(RecvError::Lagged(missed)) => {
                         tracing::debug!(missed, "terminal subscriber lagged; sending a snapshot");
                         attach = terminal.attach();
                         sink.send(send(TerminalOutput::Snapshot {
                             data: Base64Bytes(std::mem::take(&mut attach.snapshot)),
+                            start: Some(attach.start),
                         })?)
                         .await?;
                     }
