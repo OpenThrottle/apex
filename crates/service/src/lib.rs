@@ -14,6 +14,8 @@ mod folders;
 mod forge;
 mod host_fs;
 mod issues;
+mod local_discovery;
+mod local_models;
 mod mcp;
 mod mcp_import;
 mod oauth;
@@ -59,6 +61,7 @@ use crate::scheduler::SchedulerState;
 
 pub use clone::REPOSITORY_CLONE;
 pub use folders::{add_folder, register_folder};
+pub use local_models::KEY_REF as LOCAL_MODELS_KEY_REF;
 pub use ot_agents::mcp::BuiltinMcp;
 use ot_agents::mcp::McpContext;
 pub use ot_agents::secrets::{MemorySecretStore, SecretStore};
@@ -324,6 +327,10 @@ pub struct Service {
     power_state: Arc<PowerState>,
     /// Background text generation: the saved choice and the service the runners share.
     textgen_settings: Arc<textgen::TextGenSettings>,
+    /// Local models: the saved OpenAI-compatible endpoint the `local` driver uses.
+    local_models: Arc<local_models::LocalModelSettings>,
+    /// The models the local endpoint serves, as last asked.
+    local_discovery: Arc<local_discovery::ModelDiscovery>,
     /// Told the id of each device as it is revoked, so its open connections can close.
     revoked: broadcast::Sender<DeviceId>,
     /// Notified after every schedule write, so the scheduler (which sleeps until the next fire)
@@ -450,6 +457,10 @@ impl Service {
                 path.with_file_name(textgen::FILE),
                 textgen_default,
             )),
+            local_models: Arc::new(local_models::LocalModelSettings::load(
+                path.with_file_name(local_models::FILE),
+            )),
+            local_discovery: Arc::default(),
             revoked: broadcast::channel(64).0,
             schedule_changed: Arc::new(Notify::new()),
             scheduler: Arc::new(Mutex::new(SchedulerState::default())),
@@ -694,6 +705,9 @@ impl Service {
         // until then every generation keeps today's text.
         let service = self.clone();
         tokio::spawn(async move { service.apply_textgen().await });
+        // The local endpoint may be slow or down: its models come on in the background too.
+        let service = self.clone();
+        tokio::spawn(async move { service.refresh_local_models(false).await });
         let forges = Arc::clone(&self.forges);
         // Shutdown stops a usage scan between files, so quitting never waits out a long first one.
         let usage_stop = CancellationToken::new();
@@ -712,7 +726,11 @@ impl Service {
                 runner_config,
                 self.drivers.clone(),
                 forges,
-            ),
+            )
+            .with_driver_check(Arc::new(local_models::LocalAwareCheck {
+                service: self.clone(),
+                registry: ot_loop::RegistryCheck(self.drivers.clone()),
+            })),
             chats: ChatRunner::new(
                 self.store.clone(),
                 self.drivers.clone(),

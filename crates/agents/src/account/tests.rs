@@ -418,3 +418,48 @@ async fn the_real_logins_are_read() {
         );
     }
 }
+
+/// A driver whose `unavailable` reason changes while its status is cached.
+#[derive(Debug, Default)]
+struct Blocked(std::sync::Mutex<Option<String>>);
+
+impl AgentDriver for Blocked {
+    fn id(&self) -> &'static str {
+        "blocked"
+    }
+
+    fn capabilities(&self) -> ot_api::domain::DriverCapabilities {
+        crate::claude::ClaudeDriver::default().capabilities()
+    }
+
+    fn unavailable(&self) -> Option<String> {
+        self.0.lock().ok().and_then(|reason| reason.clone())
+    }
+
+    fn command(&self, _: &crate::RunRequest) -> Result<crate::CommandSpec, String> {
+        Err("never run".to_owned())
+    }
+
+    fn decoder(&self) -> Box<dyn crate::Decoder> {
+        crate::claude::ClaudeDriver::default().decoder()
+    }
+}
+
+#[tokio::test]
+async fn why_a_driver_is_unavailable_is_read_fresh_from_a_cached_status() {
+    let cache = StatusCache::default();
+    let driver = Blocked::default();
+    let first = cache.status(&SystemHost, &driver, None).await;
+    assert_eq!(first.unavailable, None);
+    assert_eq!(first.blocker(), None);
+    if let Ok(mut reason) = driver.0.lock() {
+        *reason = Some("nothing is listening".to_owned());
+    }
+    let second = cache.status(&SystemHost, &driver, None).await;
+    assert_eq!(second.unavailable.as_deref(), Some("nothing is listening"));
+    assert!(
+        second
+            .blocker()
+            .is_some_and(|fix| fix.ends_with("is unavailable: nothing is listening"))
+    );
+}

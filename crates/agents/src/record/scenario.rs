@@ -188,7 +188,7 @@ pub fn scenarios() -> Vec<Scenario> {
             )
         },
         Scenario {
-            drivers: &["claude"],
+            drivers: &["claude", "local"],
             expect_absent: &["marker.txt"],
             ..Scenario::new(
                 "command-denied",

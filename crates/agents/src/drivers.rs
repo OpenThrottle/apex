@@ -14,6 +14,7 @@ use crate::claude::ClaudeDriver;
 use crate::codex::CodexDriver;
 use crate::copilot::CopilotDriver;
 use crate::cursor::CursorDriver;
+use crate::local::{self, LocalDriver, LocalModels};
 use crate::opencode::OpencodeDriver;
 
 /// One registered driver and, once found, where its CLI is.
@@ -34,6 +35,8 @@ pub struct Drivers {
     drivers: BTreeMap<String, Arc<Entry>>,
     /// `agents.list` results, reused for about a minute.
     statuses: Arc<StatusCache>,
+    /// The endpoint and models of the `local` driver, for whoever keeps them current.
+    local: LocalModels,
 }
 
 impl fmt::Debug for Drivers {
@@ -43,12 +46,15 @@ impl fmt::Debug for Drivers {
 }
 
 impl Drivers {
-    /// The real drivers: `claude`, `codex`, `antigravity`, `cursor`, `opencode` and `copilot`
-    /// (each CLI on PATH, or `OT_CLAUDE_BIN` / `OT_CODEX_BIN` / `OT_AGY_BIN` / `OT_CURSOR_BIN` /
-    /// `OT_OPENCODE_BIN` / `OT_COPILOT_BIN`).
+    /// The real drivers: `claude`, `codex`, `antigravity`, `cursor`, `opencode`, `copilot` and
+    /// `local` (each CLI on PATH, or `OT_CLAUDE_BIN` / `OT_CODEX_BIN` / `OT_AGY_BIN` /
+    /// `OT_CURSOR_BIN` / `OT_OPENCODE_BIN` / `OT_COPILOT_BIN`; `local` runs OpenCode's).
     #[must_use]
     pub fn standard() -> Self {
-        Self::default()
+        let drivers = Self::default();
+        let local = Arc::new(LocalDriver::new(drivers.local.clone()));
+        drivers
+            .with(local::ID, local)
             .with("claude", Arc::new(ClaudeDriver::default()))
             .with("codex", Arc::new(CodexDriver::default()))
             .with("antigravity", Arc::new(AntigravityDriver::default()))
@@ -68,6 +74,13 @@ impl Drivers {
             }),
         );
         self
+    }
+
+    /// The `local` driver's endpoint and models: set them and its next run and capabilities
+    /// follow. Has no effect on a registry without that driver.
+    #[must_use]
+    pub fn local(&self) -> &LocalModels {
+        &self.local
     }
 
     /// What each driver declares (ADR-24), by driver id: `chat.capabilities`.

@@ -229,12 +229,8 @@ impl Service {
             if config.mode == TextGenMode::Api {
                 provider_of(&config).map_err(ApiError::Invalid)?;
             }
-            if let Some(url) = trimmed(config.base_url.as_ref())
-                && !(url.starts_with("https://") || url.starts_with("http://"))
-            {
-                return Err(ApiError::Invalid(
-                    "the base URL must start with https:// or http://".to_owned(),
-                ));
+            if let Some(url) = trimmed(config.base_url.as_ref()) {
+                ot_api::normalize_base_url(url).map_err(ApiError::Invalid)?;
             }
             save_json(&self.textgen_settings.file, &config)
                 .map_err(|err| ApiError::Internal(format!("cannot save the setting: {err}")))?;

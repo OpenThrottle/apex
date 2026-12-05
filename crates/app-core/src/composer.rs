@@ -2890,6 +2890,55 @@ mod tests {
     }
 
     #[test]
+    fn the_local_driver_lists_its_models_and_an_unreachable_endpoint_says_why() {
+        let mut screen = three_drivers(ChatPrefs::default());
+        let mut local = other_caps("local", "Local models", "qwen3-coder");
+        local.models.push(ModelOption {
+            id: "llama3.2".to_owned(),
+            name: "llama3.2".to_owned(),
+            is_default: false,
+            context_window: None,
+        });
+        screen.update(Event::SetupLoaded {
+            capabilities: vec![caps(), local],
+            checkouts: vec![checkout("main", CheckoutKind::Primary)],
+            repositories: Vec::new(),
+        });
+        let mut status = crate::agents::tests::status("local", true, LoginStatus::Unknown);
+        status.name = "Local models".to_owned();
+        screen.update(Event::AgentsLoaded(vec![
+            crate::agents::tests::status("claude", true, LoginStatus::Authenticated),
+            status.clone(),
+        ]));
+        let v = screen.view(false);
+        assert_eq!(v.drivers[1].name, "Local models");
+        assert!(v.drivers[1].can_select, "listed like any other driver");
+        screen.update(Event::DriverSelected("local".to_owned()));
+        let v = screen.view(false);
+        assert_eq!(v.driver_id, "local");
+        assert_eq!(
+            v.models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["qwen3-coder", "llama3.2"]
+        );
+
+        // The endpoint stops answering: the driver stays listed, disabled with the reason.
+        status.unavailable = Some("nothing is listening at http://localhost:11434/v1".to_owned());
+        screen.update(Event::AgentsLoaded(vec![
+            crate::agents::tests::status("claude", true, LoginStatus::Authenticated),
+            status,
+        ]));
+        screen.update(Event::DraftChanged("hi".to_owned()));
+        let v = screen.view(false);
+        assert!(!v.drivers[1].can_select);
+        assert_eq!(
+            v.drivers[1].disabled_reason.as_deref(),
+            Some("Local models is unavailable: nothing is listening at http://localhost:11434/v1")
+        );
+        assert!(!v.can_send);
+        assert_eq!(v.driver_warning, v.drivers[1].disabled_reason);
+    }
+
+    #[test]
     fn the_remembered_driver_starts_the_next_new_chat_and_a_blocked_one_cannot_send() {
         let mut prefs = ChatPrefs::default();
         prefs.set_last_driver("codex");

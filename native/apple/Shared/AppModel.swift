@@ -96,6 +96,8 @@ final class AppModel: ObservableObject {
             ]
             if section == "mcp" {
                 send(.openMcpSettings)
+            } else if section == "local-models" {
+                send(.openLocalModelsSettings)
             } else if let page = pages[section] {
                 send(.openTab(tab: .settings))
                 send(.openSettingsPage(page: page))
@@ -209,7 +211,7 @@ final class AppModel: ObservableObject {
     }
 
     // Screenshot driver: `OT_APP_SCRIPT=plan,run` opens the first plan (`plan:<id tail>` a given one), then its first run;
-    // `OT_APP_SCRIPT=query:rust` searches; `OT_APP_SCRIPT=chat:Fix` selects the chat titled "Fix…" (`open:Fix` opens it full screen, as a phone does; `opennew` a new chat's); `send:hello` types and sends a message; `sched` opens the first schedule, `schedit` its editor, `schednew` a new one, `kind:once|interval|cron|atTime` switches the editor's kind; `cmdk:text` opens the ⌘K palette with `text` (`cmdk:#`: a plan id's tail). `task:3` opens the open plan's third task, `dock` expands its chat dock and `docksend:hello` sends from the dock. Each step fires once, when its screen is showing; `provider:codex` filters the Usage tab to one provider; `filter:Completed` picks the Plans filter chip whose label starts so; `newchat` opens a new chat's composer, `mic` presses its microphone; `install` presses Settings › Dictation's Download; `sidebar` hides the sidebar (⌘B).
+    // `OT_APP_SCRIPT=query:rust` searches; `OT_APP_SCRIPT=chat:Fix` selects the chat titled "Fix…" (`open:Fix` opens it full screen, as a phone does; `opennew` a new chat's); `send:hello` types and sends a message; `sched` opens the first schedule, `schedit` its editor, `schednew` a new one, `kind:once|interval|cron|atTime` switches the editor's kind; `cmdk:text` opens the ⌘K palette with `text` (`cmdk:#`: a plan id's tail). `task:3` opens the open plan's third task, `dock` expands its chat dock and `docksend:hello` sends from the dock. Each step fires once, when its screen is showing; `provider:codex` filters the Usage tab to one provider; `filter:Completed` picks the Plans filter chip whose label starts so; `newchat` opens a new chat's composer, `driver:local` picks its agent, `mic` presses its microphone; `install` presses Settings › Dictation's Download; `sidebar` hides the sidebar (⌘B).
     private var script: [String] = (ProcessInfo.processInfo.environment["OT_APP_SCRIPT"] ?? "")
         .split(separator: ",").map(String.init)
 
@@ -320,6 +322,9 @@ final class AppModel: ObservableObject {
         case ("newchat", .chatList):
             script.removeFirst()
             send(.selectChat(chatId: nil))
+        case (_, .chatList(_, .some)) where step.hasPrefix("driver:"):
+            script.removeFirst()
+            send(.setChatDriver(driver: String(step.dropFirst(7))))
         case ("mic", .chatList(_, .some)):
             script.removeFirst()
             send(.toggleDictation)

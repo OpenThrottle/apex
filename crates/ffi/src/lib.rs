@@ -40,8 +40,9 @@ use ot_app_core::{
     EnvironmentRow, ExtraPathView, FileMentionKind, FileMentionView, FilterChipView,
     FolderBrowserView, FolderEntryView, ForgeTabView, GroupTargetKind, GroupTargetView,
     HighlightRange, InFlightView, InitialiseView, Intent, IntervalUnitChoiceView, LastRunView,
-    MentionKey, MisfireChoiceView, NewGroupView, NewProjectView, OpenLinkView, OwnerChoiceView,
-    PairView, PairingView, PermissionOutcome, PhoneAccessView, PlanDetailView, PlanFilter,
+    LocalChoiceView, LocalModelsInput, LocalModelsSettingsView, LocalModelsTestView, MentionKey,
+    MisfireChoiceView, NewGroupView, NewProjectView, OpenLinkView, OwnerChoiceView, PairView,
+    PairingView, PermissionOutcome, PhoneAccessView, PlanDetailView, PlanFilter,
     PlanProjectEditView, PlanRowView, PlansView, PreviewFireView, ProjectBadge, ProjectChoiceView,
     ProjectDetailView, ProjectEditorView, ProjectRefView, ProjectRepositoryRowView, ProjectRowView,
     ProjectsView, PublishIncompleteView, PublishInput, PublishView, QuestionOptionView,
@@ -639,6 +640,9 @@ pub enum Intent {
     TextGen {
         input: TextGenInput,
     },
+    LocalModels {
+        input: LocalModelsInput,
+    },
     Mcp {
         input: McpInput,
     },
@@ -829,6 +833,7 @@ pub enum Intent {
     CheckDictationModel,
     InstallDictationModel,
     OpenDictationSettings,
+    OpenLocalModelsSettings,
     OpenMcpSettings,
     OpenSettingsPage {
         page: SettingsPage,
@@ -3097,6 +3102,7 @@ pub struct SettingsView {
     pub agents_path_note: Option<AgentPathNoteView>,
     pub extra_path: Option<ExtraPathView>,
     pub textgen: TextGenSettingsView,
+    pub local_models: LocalModelsSettingsView,
     pub can_pair: bool,
     pub pair_disabled_reason: Option<String>,
     pub pair_needs_phone_access: bool,
@@ -3784,6 +3790,67 @@ pub struct TextGenSettingsView {
     pub recent_title: String,
     pub recent: Vec<TextGenRowView>,
     pub recent_empty: String,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum LocalModelsInput {
+    Refresh,
+    SetKind { kind: String },
+    SetBaseUrl { text: String },
+    EditUrl,
+    ResetUrl,
+    SetKey { text: String },
+    Save,
+    Revert,
+    SaveKey,
+    ClearKey,
+    Test,
+}
+
+#[uniffi::remote(Record)]
+pub struct LocalChoiceView {
+    pub id: String,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct LocalModelsTestView {
+    pub ok: bool,
+    pub text: String,
+    pub models: Option<String>,
+    pub detail: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct LocalModelsSettingsView {
+    pub anchor: String,
+    pub title: String,
+    pub explanation: String,
+    pub loaded: bool,
+    pub kinds: Vec<LocalChoiceView>,
+    pub show_endpoint: bool,
+    pub base_url: String,
+    pub base_url_placeholder: String,
+    pub base_url_editable: bool,
+    pub can_override_url: bool,
+    pub can_reset_url: bool,
+    pub url_error: Option<String>,
+    pub key: String,
+    pub key_status: String,
+    pub can_save_key: bool,
+    pub can_clear_key: bool,
+    pub status: String,
+    pub tone: Tone,
+    pub dirty: bool,
+    pub can_save: bool,
+    pub can_test: bool,
+    pub disabled_reason: Option<String>,
+    pub busy: bool,
+    pub testing: bool,
+    pub progress: Option<String>,
+    pub test: Option<LocalModelsTestView>,
     pub error: Option<String>,
 }
 

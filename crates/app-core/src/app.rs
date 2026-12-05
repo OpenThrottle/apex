@@ -392,6 +392,10 @@ pub enum Intent {
     TextGen {
         input: crate::textgen_settings::TextGenInput,
     },
+    /// On settings → Agents: something in the local models section (plan 22da6d99).
+    LocalModels {
+        input: crate::local_models_settings::LocalModelsInput,
+    },
     /// On settings, or a repository's screen: something in the MCP servers section (OT plan c95247a4):
     /// the catalog, the connect form, a server's manage panel, a switch or a repository override.
     Mcp {
@@ -658,6 +662,9 @@ pub enum Intent {
     /// Open Settings at its Dictation section, on the General page: where the speech model is
     /// downloaded.
     OpenDictationSettings,
+    /// Open Settings at its Local models section, on the Agents page: where the `local` agent's
+    /// endpoint is chosen.
+    OpenLocalModelsSettings,
     /// Open Settings on its MCP Servers page.
     OpenMcpSettings,
     /// Show one page of Settings. It replaces the page on show rather than stacking on it, so
@@ -2964,6 +2971,9 @@ impl App {
             Intent::TextGen { input } => self.settings.update(settings::Event::TextGen(
                 crate::textgen_settings::Event::Input(input),
             )),
+            Intent::LocalModels { input } => self.settings.update(settings::Event::LocalModels(
+                crate::local_models_settings::Event::Input(input),
+            )),
             Intent::Mcp { input } => self
                 .settings
                 .update(settings::Event::Mcp(mcp_settings::Event::Input(input))),
@@ -3263,6 +3273,11 @@ impl App {
                 self.open_dictation_settings()
             }
             Intent::OpenDictationSettings => self.open_dictation_settings(),
+            Intent::OpenLocalModelsSettings => {
+                let effects = self.open_settings_page(SettingsPage::Agents);
+                self.settings.reveal(crate::local_models_settings::ANCHOR);
+                effects
+            }
             Intent::OpenMcpSettings => self.open_settings_page(SettingsPage::Mcp),
             Intent::OpenSettingsPage { page } => self.open_settings_page(page),
             Intent::StartDictation => self.composer.update(composer::Event::DictationStart),
@@ -6350,6 +6365,22 @@ mod tests {
         let effects = intent(&mut app, Intent::Refresh);
         assert!(effects.contains(&Effect::LoadAgents), "{effects:?}");
         assert!(!effects.contains(&Effect::LoadMcpServers), "{effects:?}");
+    }
+
+    #[test]
+    fn the_local_models_deep_link_opens_agents_scrolled_to_the_section() {
+        let mut app = app();
+        intent(&mut app, Intent::OpenLocalModelsSettings);
+        let view = settings_view(&app);
+        assert_eq!(view.page, SettingsPage::Agents);
+        assert_eq!(
+            view.reveal.as_ref().map(|r| r.anchor.as_str()),
+            Some(crate::local_models_settings::ANCHOR)
+        );
+        assert_eq!(
+            view.local_models.anchor,
+            crate::local_models_settings::ANCHOR
+        );
     }
 
     #[test]

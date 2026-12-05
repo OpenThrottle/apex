@@ -235,6 +235,7 @@ private struct SettingsPageForm: View {
             SettingsFormSection(extra.title) { ExtraPathSection(extra: extra, send: send) }
         }
         TextGenSettingsSection(view: view.textgen, send: send)
+        LocalModelsSettingsSection(view: view.localModels, send: send)
     }
 
     /// Phone access (the Mac only: a phone cannot change it), pairing and the paired devices.

@@ -441,6 +441,13 @@ pub trait AgentDriver: Send + Sync {
         crate::AccountSource::Unsupported
     }
 
+    /// Why a run cannot start now although the CLI is installed, for people; `None` (the
+    /// default) when nothing is known to be in the way. Read fresh for every status: it is never
+    /// cached with the rest of one.
+    fn unavailable(&self) -> Option<String> {
+        None
+    }
+
     /// How the CLI is driven where CLIs differ; Claude's by default.
     fn traits(&self) -> DriverTraits {
         DriverTraits::default()

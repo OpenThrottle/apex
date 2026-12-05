@@ -102,6 +102,7 @@ pub mod file_icon;
 pub mod forge_picker;
 pub mod issue_settings;
 pub mod issues;
+pub mod local_models_settings;
 pub mod mcp_import;
 pub mod mcp_settings;
 pub mod memory;
@@ -210,6 +211,9 @@ pub use issues::{
     IssueAssigneeChoiceView, IssueAssigneeMode, IssueCommentView, IssueDetailView, IssueRowView,
     IssueStateChoiceView, IssueTransitionView, IssuesInput, IssuesUnavailableView, IssuesView,
     LINK_CHAT_CHOICES_MAX, LinkChatChoiceView, LinkedChat, NewIssueSheetView,
+};
+pub use local_models_settings::{
+    LocalChoiceView, LocalModelsInput, LocalModelsSettingsView, LocalModelsTestView,
 };
 pub use mcp_import::{
     McpImportEvent, McpImportInput, McpImportRenameView, McpImportRowView, McpImportView,

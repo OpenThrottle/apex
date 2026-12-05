@@ -31,6 +31,7 @@ ot-terminal.workspace = true
 ot-textgen.workspace = true
 ot-usage.workspace = true
 rcgen.workspace = true
+reqwest.workspace = true
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true

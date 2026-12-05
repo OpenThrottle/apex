@@ -9,7 +9,7 @@
 //! | --- | --- |
 //! | `step_start` | the start of one model call |
 //! | `text` | `id` and the part's whole `text` (a snapshot, not a delta) |
-//! | `tool_use` | `tool`, `callID` and `state` (`status`: `pending`, `running`, `completed`, `error`; `input`, `output`, `error`) |
+//! | `tool_use` | `tool`, `callID` (OpenCode 2: `id`) and `state` (`status`: `pending`, `running`, `completed`, `error`; `input`, `output`, `error`) |
 //! | `step_finish` | `reason` (`tool-calls` or `stop`), the call's `tokens` and `cost` |
 //! | `error` | (no part) `error.name` and `error.data.message` |
 
@@ -96,9 +96,24 @@ pub struct TextPart {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ToolPart {
     pub tool: String,
-    #[serde(rename = "callID")]
-    pub call_id: String,
+    /// The call's id in OpenCode 1 (`callID`); OpenCode 2 has none and names the call in `id`.
+    #[serde(rename = "callID", default, skip_serializing_if = "Option::is_none")]
+    pub call_id: Option<String>,
+    /// The part's id in OpenCode 1 (`prt_…`), the call's id in OpenCode 2 (`call_…`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub state: ToolState,
+}
+
+impl ToolPart {
+    /// What names this call across its states: `callID`, else `id`.
+    #[must_use]
+    pub fn call(&self) -> String {
+        self.call_id
+            .clone()
+            .or_else(|| self.id.clone())
+            .unwrap_or_default()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

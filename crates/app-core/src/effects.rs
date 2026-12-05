@@ -28,6 +28,7 @@ use crate::conversation;
 use crate::detail;
 use crate::effect::Effect;
 use crate::forge_picker::{ForgeEvent, ForgeFlow};
+use crate::local_models_settings;
 use crate::mcp_settings as mcp;
 use crate::plans;
 use crate::project_editor::{self, AvatarChange, ProjectSave};
@@ -500,6 +501,36 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::TextGen(event)));
+        }
+        Effect::LoadLocalModels => {
+            let event = match client.local_models().await {
+                Ok(state) => local_models_settings::Event::Loaded(state),
+                Err(failure) => {
+                    out.failed(&failure);
+                    local_models_settings::Event::LoadFailed(failure)
+                }
+            };
+            out.send(Event::Settings(settings::Event::LocalModels(event)));
+        }
+        Effect::SaveLocalModels { update } => {
+            let event = match client.set_local_models(update).await {
+                Ok(state) => local_models_settings::Event::Saved(state),
+                Err(failure) => {
+                    out.failed(&failure);
+                    local_models_settings::Event::SaveFailed(failure)
+                }
+            };
+            out.send(Event::Settings(settings::Event::LocalModels(event)));
+        }
+        Effect::TestLocalModels { config } => {
+            let event = match client.test_local_models(config).await {
+                Ok(test) => local_models_settings::Event::Tested(test),
+                Err(failure) => {
+                    out.failed(&failure);
+                    local_models_settings::Event::TestFailed(failure)
+                }
+            };
+            out.send(Event::Settings(settings::Event::LocalModels(event)));
         }
         Effect::LoadWake => {
             let event = match client.wake_setting().await {

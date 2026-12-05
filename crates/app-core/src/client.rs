@@ -387,6 +387,18 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         config: ot_client::TextGenConfig,
     ) -> impl Future<Output = Fallible<ot_client::TextGenTest>> + Send;
+    /// `localModels.get`: the local models endpoint and its presets (plan 22da6d99).
+    fn local_models(&self) -> impl Future<Output = Fallible<ot_client::LocalEndpointState>> + Send;
+    /// `localModels.set`: save the endpoint and/or its key.
+    fn set_local_models(
+        &self,
+        update: ot_client::LocalEndpointUpdate,
+    ) -> impl Future<Output = Fallible<ot_client::LocalEndpointState>> + Send;
+    /// `localModels.test`: the models an endpoint serves, asked with `config` unsaved.
+    fn test_local_models(
+        &self,
+        config: ot_client::LocalEndpointConfig,
+    ) -> impl Future<Output = Fallible<ot_client::LocalModelsTest>> + Send;
     /// The "wake this Mac for scheduled runs" setting and the wake registered for it.
     fn wake_setting(&self) -> impl Future<Output = Fallible<WakeSetting>> + Send;
     /// Turn the wake on or off. Only a local client may.
@@ -1300,6 +1312,28 @@ impl AppClient for ot_client::Client {
         config: ot_client::TextGenConfig,
     ) -> Fallible<ot_client::TextGenTest> {
         OtApiClient::textgen_test(self, Some(config))
+            .await
+            .map_err(failure)
+    }
+
+    async fn local_models(&self) -> Fallible<ot_client::LocalEndpointState> {
+        OtApiClient::local_models_get(self).await.map_err(failure)
+    }
+
+    async fn set_local_models(
+        &self,
+        update: ot_client::LocalEndpointUpdate,
+    ) -> Fallible<ot_client::LocalEndpointState> {
+        OtApiClient::local_models_set(self, update)
+            .await
+            .map_err(failure)
+    }
+
+    async fn test_local_models(
+        &self,
+        config: ot_client::LocalEndpointConfig,
+    ) -> Fallible<ot_client::LocalModelsTest> {
+        OtApiClient::local_models_test(self, Some(config))
             .await
             .map_err(failure)
     }

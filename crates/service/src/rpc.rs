@@ -28,7 +28,8 @@ use ot_api::{
     ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, ChildStarted, Conflict,
     Cursor, DaemonInfo, DelegateTarget, DirectoryListing, FeedKind, FeedPage, FileSearchParams,
     FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, IssueCredentialStatus,
-    IssueCredentialUpdate, IssueList, IssuesStatus, McpCatalogEntry, McpImportPick, McpImportScan,
+    IssueCredentialUpdate, IssueList, IssuesStatus, LocalEndpointConfig, LocalEndpointState,
+    LocalEndpointUpdate, LocalModelsTest, McpCatalogEntry, McpImportPick, McpImportScan,
     McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted, McpResolved,
     McpSecretSaved, ModelCacheInfo, NewMcpInstance, NewWorktree, OtApiServer, Page, PairedDevice,
     PairedDevices, PairingInvite, PathInfo, PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanPage,
@@ -309,6 +310,9 @@ const NEW_CHAT_TITLE: &str = "New thread";
 
 /// The composer settings of one turn, as checked against a driver's capabilities.
 struct ChatSettings {
+    /// The chat's last model, when the driver no longer offers it and the turn runs on
+    /// [`Self::model`] instead.
+    replaced_model: Option<String>,
     model: Option<String>,
     effort: Option<String>,
     access: ChatAccess,
@@ -348,6 +352,20 @@ fn default_model(caps: &DriverCapabilities) -> Option<String> {
 }
 
 impl Service {
+    /// `agents.list`: every driver's status, probed while the local endpoint is asked for its
+    /// models (now when `refresh`), so a slow endpoint holds no other driver up.
+    async fn agent_statuses(&self, refresh: bool) -> Vec<AgentStatus> {
+        let (mut statuses, ()) =
+            tokio::join!(self.drivers.statuses(), self.refresh_local_models(refresh));
+        // The probe may have read the reason before the endpoint answered.
+        for status in &mut statuses {
+            if status.id == ot_agents::local::ID {
+                status.unavailable = self.drivers.local().unavailable();
+            }
+        }
+        statuses
+    }
+
     fn driver_caps(&self, driver: &str) -> RpcResult<DriverCapabilities> {
         self.drivers
             .capabilities()
@@ -421,6 +439,24 @@ impl Service {
             }
         }
         Ok(())
+    }
+
+    /// Store a warning in `turn`'s chat events: something the user should know that the agent
+    /// will not say. Not being able to store it never fails the send.
+    async fn chat_warning(&self, turn: &ChatTurn, message: String) {
+        let event = ChatAgentEvent::Warning { message };
+        let stored = match serde_json::to_value(&event) {
+            Ok(payload) => self
+                .store
+                .append_chat_event(turn.chat_id, Some(turn.id), event.kind(), &payload)
+                .await
+                .map(|_| ())
+                .map_err(|err| err.to_string()),
+            Err(err) => Err(err.to_string()),
+        };
+        if let Err(err) = stored {
+            tracing::warn!(%err, chat = %turn.chat_id, "could not store a warning");
+        }
     }
 
     /// Refused `CHILDREN_RUNNING` while a chat below `chat` has a turn in flight (plan 01a2344c).
@@ -531,11 +567,24 @@ impl Service {
         given: TurnSettings,
         fallback: Option<&Chat>,
     ) -> RpcResult<ChatSettings> {
+        // A model the chat used may be gone from a driver whose models are discovered (a local
+        // model that was removed). Unless the caller names one, the turn runs on the default
+        // instead and says so, rather than being refused.
+        let carried = fallback.and_then(|chat| chat.model.clone());
+        let gone = given.model.is_none()
+            && caps.id == ot_agents::local::ID
+            && !caps.models.is_empty()
+            && carried
+                .as_ref()
+                .is_some_and(|model| !caps.models.iter().any(|option| &option.id == model));
+        let (carried, replaced_model) = if gone {
+            (None, carried)
+        } else {
+            (carried, None)
+        };
         let settings = ChatSettings {
-            model: given
-                .model
-                .or_else(|| fallback.and_then(|chat| chat.model.clone()))
-                .or_else(|| default_model(caps)),
+            replaced_model,
+            model: given.model.or(carried).or_else(|| default_model(caps)),
             effort: given
                 .effort
                 .or_else(|| fallback.and_then(|chat| chat.effort.clone()))
@@ -924,6 +973,26 @@ impl OtApiServer for Service {
     async fn textgen_draft_issue(&self, summary: String, report: String) -> RpcResult<TextGenTest> {
         self.local_only("draft an issue")?;
         Ok(self.textgen_draft_issue(&summary, &report).await)
+    }
+
+    async fn local_models_get(&self) -> RpcResult<LocalEndpointState> {
+        if matches!(self.caller, Caller::Anonymous) {
+            return Err(ApiError::Forbidden("not authenticated".to_owned()).into());
+        }
+        Ok(self.local_models_state())
+    }
+
+    async fn local_models_set(&self, update: LocalEndpointUpdate) -> RpcResult<LocalEndpointState> {
+        self.local_only("change the local models endpoint")?;
+        Ok(self.local_models_update(update)?)
+    }
+
+    async fn local_models_test(
+        &self,
+        config: Option<LocalEndpointConfig>,
+    ) -> RpcResult<LocalModelsTest> {
+        self.local_only("test the local models endpoint")?;
+        Ok(self.local_models_try(config).await)
     }
 
     async fn pairing_begin(&self) -> RpcResult<PairingInvite> {
@@ -1800,11 +1869,12 @@ impl OtApiServer for Service {
     }
 
     async fn chat_capabilities(&self) -> RpcResult<Vec<DriverCapabilities>> {
+        self.refresh_local_models_briefly().await;
         Ok(self.drivers.capabilities())
     }
 
     async fn agents_list(&self) -> RpcResult<Vec<AgentStatus>> {
-        Ok(self.drivers.statuses().await)
+        Ok(self.agent_statuses(false).await)
     }
 
     async fn agents_refresh(&self) -> RpcResult<Vec<AgentStatus>> {
@@ -1813,7 +1883,7 @@ impl OtApiServer for Service {
         let _ = tokio::task::spawn_blocking(move || path.reresolve(crate::path_env::SHELL_TIMEOUT))
             .await;
         self.drivers.forget();
-        Ok(self.drivers.statuses().await)
+        Ok(self.agent_statuses(true).await)
     }
 
     async fn chat_list(
@@ -2156,6 +2226,10 @@ impl OtApiServer for Service {
             || driver.unwrap_or_else(|| DEFAULT_CHAT_DRIVER.to_owned()),
             |chat| chat.driver.clone(),
         );
+        if driver == ot_agents::local::ID {
+            // The models are the endpoint's: check the turn against what it serves now.
+            self.refresh_local_models(false).await;
+        }
         let caps = match &existing {
             Some(chat) => self.chat_driver_caps(chat)?,
             None => self.driver_caps(&driver)?,
@@ -2201,6 +2275,16 @@ impl OtApiServer for Service {
                 .map_err(store_error)?
             }
         };
+        let replaced = settings
+            .replaced_model
+            .take()
+            .zip(settings.model.clone())
+            .map(|(gone, instead)| {
+                format!(
+                    "{} no longer lists the model {gone}, so this turn runs on {instead}.",
+                    caps.name
+                )
+            });
         let new_turn = NewChatTurn {
             chat_id: chat.id,
             prompt,
@@ -2229,6 +2313,9 @@ impl OtApiServer for Service {
                 return Err(store_error(err));
             }
         };
+        if let Some(message) = replaced {
+            self.chat_warning(&turn, message).await;
+        }
         // The first prompt names a chat that is still called by its default title.
         let chat = if turn.seq == 1 {
             self.store
@@ -2536,6 +2623,7 @@ impl OtApiServer for Service {
         let caps = self.chat_driver_caps(&chat)?;
         // Check the turn as it will be, so a partial edit cannot leave it invalid.
         let merged = ChatSettings {
+            replaced_model: None,
             model: edit.model.clone().unwrap_or_else(|| turn.model.clone()),
             effort: edit.effort.clone().unwrap_or_else(|| turn.effort.clone()),
             access: edit.access.unwrap_or(turn.access),

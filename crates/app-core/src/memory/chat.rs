@@ -910,6 +910,11 @@ impl MemoryDaemon {
                     ("gemini-3-flash", "Gemini 3 Flash"),
                 ],
             ),
+            other_capabilities(
+                "local",
+                "Local models",
+                &super::DEMO_LOCAL_MODELS.map(|id| (id, id)),
+            ),
         ]
     }
 
@@ -938,6 +943,7 @@ impl MemoryDaemon {
                 account: identity("claude", "max"),
                 override_env: Some("OT_CLAUDE_BIN".to_owned()),
                 install: None,
+                unavailable: None,
             },
             AgentStatus {
                 id: "codex".to_owned(),
@@ -949,6 +955,7 @@ impl MemoryDaemon {
                 account: identity("codex", "plus"),
                 override_env: Some("OT_CODEX_BIN".to_owned()),
                 install: None,
+                unavailable: None,
             },
             AgentStatus {
                 id: "antigravity".to_owned(),
@@ -963,8 +970,31 @@ impl MemoryDaemon {
                     url: "https://antigravity.google/".to_owned(),
                     commands: vec!["curl -fsSL https://antigravity.google/cli | bash".to_owned()],
                 }),
+                unavailable: None,
+            },
+            AgentStatus {
+                id: "local".to_owned(),
+                name: "Local models".to_owned(),
+                installed: true,
+                path: None,
+                version: None,
+                login: LoginStatus::Unknown,
+                account: AgentAccount::unattributed(UnattributedReason::Unsupported),
+                override_env: None,
+                install: None,
+                unavailable: self.local_models_unavailable(),
             },
         ]
+    }
+
+    /// Why the demo's `local` driver cannot run: no endpoint is picked in settings.
+    fn local_models_unavailable(&self) -> Option<String> {
+        let state = self.state();
+        match (&state.local_models.base_url, &state.local_models.error) {
+            (_, Some(error)) => Some(error.clone()),
+            (Some(_), None) => None,
+            (None, None) => Some("no endpoint is set up: pick one in Settings".to_owned()),
+        }
     }
 
     pub(super) fn checkouts_now(&self) -> Vec<Checkout> {

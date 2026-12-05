@@ -30,12 +30,15 @@
 //!   download in Settings › Dictation (screenshots; see `SpeechDictationEngine.swift`).
 //! - `OT_APP_SETTINGS_SECTION=mcp` opens Settings on its MCP Servers page (screenshots;
 //!   the demo has the built-in server, GitHub, Postgres and Linear); `general`, `appearance`,
-//!   `agents`, `worktrees`, `source-control` and `devices` open the other pages.
+//!   `agents`, `worktrees`, `source-control` and `devices` open the other pages, and
+//!   `local-models` the Agents page scrolled to Local models.
 //! - `OT_APP_OPEN_REPOSITORY=<id>` opens a repository's screen, and `OT_APP_MCP_IMPORT=1` also
 //!   opens its "Import from .mcp.json" list (screenshots; the demo's apex repository is
 //!   `00000000-0000-7000-8000-000000001389`).
 //! - `OT_APP_ACTIONS_FORM=new` opens the actions editor's form on that repository, `OT_APP_RUN_ACTION=<id>`
 //!   runs an action (a terminal opens), and `OT_APP_PALETTE=<query>` opens the palette on it (screenshots).
+//! - `OT_APP_CHAT_DRIVER=<driver id>` picks the agent in that chat's composer, such as `local`
+//!   (screenshots).
 //! - `OT_APP_DRAWER=1` also opens the session details beside the chat `OT_APP_OPEN_CHAT` opened.
 //! - `OT_APP_REPOSITORY_FLOW`, `OT_APP_STEP_DELAY_MS` and `OT_DEMO_ONBOARDING` stage the Repositories
 //!   screen's Add and Publish sheets (screenshots; see `repository_flow`).
@@ -161,6 +164,9 @@ fn start_intents() -> Vec<Intent> {
             chat_id: (chat != "new").then_some(chat),
         });
     }
+    if let Some(driver) = var("OT_APP_CHAT_DRIVER") {
+        intents.push(Intent::SetChatDriver { driver });
+    }
     if var("OT_APP_DRAWER").is_some() {
         intents.push(Intent::ToggleChatDrawer);
     }
@@ -197,12 +203,13 @@ fn start_intents() -> Vec<Intent> {
         };
         match (section.as_str(), page) {
             ("mcp", _) => intents.push(Intent::OpenMcpSettings),
+            ("local-models", _) => intents.push(Intent::OpenLocalModelsSettings),
             (_, Some(page)) => {
                 intents.push(Intent::OpenTab { tab: Tab::Settings });
                 intents.push(Intent::OpenSettingsPage { page });
             }
             (other, None) => eprintln!(
-                "ot-app: unknown OT_APP_SETTINGS_SECTION {other:?}; try general, appearance, agents, worktrees, source-control, mcp or devices"
+                "ot-app: unknown OT_APP_SETTINGS_SECTION {other:?}; try general, appearance, agents, local-models, worktrees, source-control, mcp or devices"
             ),
         }
     }
