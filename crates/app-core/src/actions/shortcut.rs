@@ -55,7 +55,7 @@ mod tests {
         let hint = |text: &str| text.parse::<ActionShortcut>().map(|s| shortcut_hint(&s));
         assert_eq!(hint("cmd+alt+r")?, "⌥⌘R");
         assert_eq!(hint("shift+cmd+ctrl+alt+f5")?, "⌃⌥⇧⌘F5");
-        assert_eq!(hint("cmd+shift+bracketleft")?, "⇧⌘[");
+        assert_eq!(hint("cmd+alt+bracketleft")?, "⌥⌘[");
         assert_eq!(hint("cmd+alt+space")?, "⌥⌘Space");
         Ok(())
     }

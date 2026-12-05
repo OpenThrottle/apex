@@ -3027,6 +3027,14 @@ impl AppClient for MemoryDaemon {
         self.action_run_now(action_id, checkout_id)
     }
 
+    async fn terminals_open(
+        &self,
+        checkout_id: Option<CheckoutId>,
+    ) -> Fallible<ot_client::TerminalSummary> {
+        self.reach()?;
+        self.terminal_open_now(checkout_id)
+    }
+
     async fn terminals_list(&self) -> Fallible<Vec<ot_client::TerminalSummary>> {
         self.reach()?;
         Ok(self.terminals_now())

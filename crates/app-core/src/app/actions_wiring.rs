@@ -143,6 +143,9 @@ impl App {
                 .map_or_else(|_| Vec::new(), |id| self.run_action(id)),
             Intent::RunActionShortcut { chord } => self.run_shortcut(&chord),
             Intent::ToggleTerminalPanel => self.terminals.toggle(),
+            Intent::NewTerminal => self.new_terminal(),
+            Intent::StepTerminal { direction } => self.terminals.step(direction),
+            Intent::CloseFocusedTerminal => self.terminals.close_focused(),
             Intent::FocusTerminal { terminal_id: id } => self.terminals.focus(&terminal_id(id)),
             Intent::TerminalInput {
                 terminal_id: id,
@@ -193,6 +196,15 @@ impl App {
             }],
             None => self.terminals.refuse(NO_CHECKOUT_REASON.to_owned()),
         }
+    }
+
+    /// Open a shell where "current" points (decision 4 of plan 74423800): the thread's worktree,
+    /// else the main checkout of the repository on screen, else the home folder.
+    fn new_terminal(&mut self) -> Vec<Effect> {
+        let checkout_id = self
+            .actions_repository()
+            .and_then(|repository_id| self.repository_checkout(repository_id));
+        self.terminals.open_shell(checkout_id)
     }
 
     /// A chord from the UI: run the current repository's action that has it, if any.
@@ -257,10 +269,11 @@ impl App {
 
     /// The bottom panel, its tabs named after the actions and checkouts.
     pub(super) fn terminal_panel_view(&self) -> TerminalPanelView {
-        let title = |t: &TerminalSummary| {
-            t.action_id
-                .and_then(|id| self.actions.action(id))
-                .map_or_else(|| first_line(&t.command), |a| a.name.clone())
+        let title = |t: &TerminalSummary| match t.action_id.and_then(|id| self.actions.action(id)) {
+            // The action's name as it is now, renamed or not.
+            Some(action) => action.name.clone(),
+            None if !t.title.is_empty() => t.title.clone(),
+            None => first_line(&t.command),
         };
         let subtitle = |t: &TerminalSummary| {
             t.checkout_id

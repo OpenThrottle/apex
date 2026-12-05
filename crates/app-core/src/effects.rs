@@ -1874,6 +1874,7 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::LoadActionCheckouts
         | Effect::WriteProjectAction { .. }
         | Effect::RunProjectAction { .. }
+        | Effect::OpenTerminal { .. }
         | Effect::LoadTerminals
         | Effect::TerminalInput { .. }
         | Effect::ResizeTerminal { .. }

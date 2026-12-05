@@ -127,6 +127,9 @@ pub const RESERVED_SHORTCUTS: &[&str] = &[
     "cmd+0",
     "cmd+bracketleft",
     "cmd+bracketright",
+    // The terminal panel's previous and next tab (plan 74423800).
+    "cmd+shift+bracketleft",
+    "cmd+shift+bracketright",
     "cmd+left",
     "cmd+right",
     "cmd+shift+m",
@@ -345,7 +348,7 @@ mod tests {
             ("cmd+alt+r", "cmd+alt+r"),
             ("Option+Command+R", "cmd+alt+r"),
             ("shift+cmd+ctrl+alt+f5", "cmd+ctrl+alt+shift+f5"),
-            ("cmd+shift+bracketleft", "cmd+shift+bracketleft"),
+            ("cmd+ctrl+shift+bracketleft", "cmd+ctrl+shift+bracketleft"),
             ("cmd+ctrl+1", "cmd+ctrl+1"),
         ] {
             let shortcut: ActionShortcut = input.parse()?;
@@ -402,6 +405,8 @@ mod tests {
             "cmd+k",
             "cmd+shift+m",
             "cmd+alt+h",
+            "cmd+shift+bracketleft",
+            "cmd+shift+bracketright",
         ] {
             assert!(
                 matches!(
@@ -422,6 +427,25 @@ mod tests {
             });
             assert_eq!(&shortcut.to_string(), reserved);
         }
+    }
+
+    #[test]
+    fn a_tab_switching_chord_is_refused_but_one_saved_before_still_reads()
+    -> Result<(), ShortcutError> {
+        assert_eq!(
+            "cmd+shift+bracketright".parse::<ActionShortcut>(),
+            Err(ShortcutError::Reserved("cmd+shift+bracketright".to_owned()))
+        );
+        assert_eq!(
+            ShortcutError::Reserved("cmd+shift+bracketright".to_owned()).to_string(),
+            "cmd+shift+bracketright is reserved by the app or the system"
+        );
+        // An action saved with it before the chord was reserved keeps it until it is edited.
+        assert_eq!(
+            ActionShortcut::from_stored("cmd+shift+bracketright")?.to_string(),
+            "cmd+shift+bracketright"
+        );
+        Ok(())
     }
 
     #[test]

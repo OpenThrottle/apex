@@ -1,7 +1,8 @@
-//! Project actions' terminals (plan 69db36ec): the wire types of `actions.run` and `terminals.*`.
+//! Project actions' terminals (plan 69db36ec) and shell terminals (plan 74423800): the wire types
+//! of `actions.run` and `terminals.*`.
 //!
-//! A terminal is a command under a pseudo-terminal that the daemon owns, so it survives a client
-//! closing. Bytes (output and input) travel as base64 strings ([`Base64Bytes`]).
+//! A terminal is a command, or an interactive login shell, under a pseudo-terminal that the daemon
+//! owns, so it survives a client closing. Bytes (output and input) travel as base64 strings ([`Base64Bytes`]).
 
 use ot_domain::{CheckoutId, ProjectActionId, UnixMillis};
 use serde::{Deserialize, Serialize};
@@ -45,18 +46,39 @@ pub enum TerminalStatus {
     Exited { exit: TerminalExit },
 }
 
+/// What a terminal runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TerminalKind {
+    /// A project action's command (`actions.run`).
+    #[default]
+    Action,
+    /// The user's interactive login shell (`terminals.open`).
+    Shell,
+}
+
+/// The most shell terminals that may run at once; `terminals.open` refuses one more.
+pub const MAX_RUNNING_SHELLS: usize = 10;
+
 /// A terminal as listed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalSummary {
     pub id: TerminalId,
-    /// The action it runs. Null when its key does not name one (it never is, today).
+    /// What it runs.
+    #[serde(default)]
+    pub kind: TerminalKind,
+    /// The tab's title, fixed when it started: the action's name, or `<shell> · <folder>` for a
+    /// shell (`zsh · apex`).
+    #[serde(default)]
+    pub title: String,
+    /// The action it runs; null for a shell.
     pub action_id: Option<ProjectActionId>,
-    /// The checkout it runs in.
+    /// The checkout it runs in; null for a shell opened in the home folder.
     pub checkout_id: Option<CheckoutId>,
-    /// The command line as it ran (the action's command when it started).
+    /// The command line as it ran (the action's command when it started), or the shell's path.
     pub command: String,
-    /// The working directory (the checkout's path).
+    /// The working directory (the checkout's path, or the home folder).
     pub cwd: String,
     pub started_at: UnixMillis,
     pub status: TerminalStatus,
@@ -80,10 +102,10 @@ pub enum TerminalOutput {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum TerminalEvent {
-    /// A terminal started (a run, or a restart).
+    /// A terminal started (a run, an open, or a restart).
     Started { terminal: TerminalSummary },
     /// Its process ended; it stays listed until dismissed or replaced.
     Exited { id: TerminalId, exit: TerminalExit },
-    /// It was stopped and removed, or a new run replaced it.
+    /// It was stopped and removed, a new run replaced it, or its shell exited with status 0.
     Dismissed { id: TerminalId },
 }

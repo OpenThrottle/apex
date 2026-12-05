@@ -1,19 +1,24 @@
 //! Project actions and their terminals (plan 69db36ec): CRUD over the store, and `actions.run`,
-//! `terminals.*` over one [`TerminalRegistry`] per daemon.
+//! `terminals.*` over one [`TerminalRegistry`] per daemon. Shell terminals (plan 74423800):
+//! `terminals.open` starts the user's login shell, at most [`MAX_RUNNING_SHELLS`] at once.
 //!
-//! A terminal's registry key is `"{action_id}:{checkout_id}"`, so an action runs once at a time in
-//! a checkout. Starts, exits and dismissals go out on `terminals.subscribe`; changes to the saved
-//! actions are durable `projectActionsChanged` events recorded by the store.
+//! An action terminal's registry key is `"{action_id}:{checkout_id}"`, so an action runs once at a
+//! time in a checkout; a shell's is `"shell:{n}"`, so every open is a new one. What a terminal is
+//! (kind, title, checkout) is kept beside the registry by terminal id. Starts, exits and dismissals
+//! go out on `terminals.subscribe`; changes to the saved actions are durable
+//! `projectActionsChanged` events recorded by the store.
 
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::SubscriptionResult;
 use ot_api::domain::{Checkout, CheckoutId, ProjectAction, ProjectActionId};
 use ot_api::{
-    ApiError, Base64Bytes, RpcResult, TerminalEvent, TerminalExit, TerminalId, TerminalOutput,
-    TerminalStatus, TerminalSummary,
+    ApiError, Base64Bytes, MAX_RUNNING_SHELLS, RpcResult, TerminalEvent, TerminalExit, TerminalId,
+    TerminalKind, TerminalOutput, TerminalStatus, TerminalSummary,
 };
 use ot_terminal::{
     ExitStatus, Terminal, TerminalError, TerminalInfo, TerminalRegistry, TerminalSpec,
@@ -28,10 +33,21 @@ use crate::rpc::store_error;
 /// Terminal events a slow subscriber may miss before it lags.
 const EVENT_CAPACITY: usize = 64;
 
+/// What a terminal is, fixed when it starts.
+#[derive(Clone, Debug)]
+struct Meta {
+    kind: TerminalKind,
+    title: String,
+    action_id: Option<ProjectActionId>,
+    checkout_id: Option<CheckoutId>,
+}
+
 /// The daemon's terminals and the events about them.
 #[derive(Clone, Debug)]
 pub(crate) struct Terminals {
     registry: TerminalRegistry,
+    /// By terminal id; pruned with the registry's list.
+    meta: Arc<Mutex<HashMap<String, Meta>>>,
     events: broadcast::Sender<TerminalEvent>,
 }
 
@@ -39,13 +55,66 @@ impl Default for Terminals {
     fn default() -> Self {
         Self {
             registry: TerminalRegistry::default(),
+            meta: Arc::default(),
             events: broadcast::channel(EVENT_CAPACITY).0,
         }
     }
 }
 
+impl Terminals {
+    fn meta(&self) -> MutexGuard<'_, HashMap<String, Meta>> {
+        self.meta.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn summary(&self, info: &TerminalInfo) -> TerminalSummary {
+        let meta = self.meta().get(info.id.as_str()).cloned();
+        summary_of(info, meta)
+    }
+
+    fn summarize(&self, terminal: &Terminal) -> TerminalSummary {
+        self.summary(&TerminalInfo::from(terminal))
+    }
+}
+
 fn key_of(action: ProjectActionId, checkout: CheckoutId) -> String {
     format!("{action}:{checkout}")
+}
+
+/// A key no other terminal has, so every open starts a new shell.
+fn shell_key() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!("shell:{}", NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
+/// A shell's tab title: the shell's name and the folder's (`zsh · apex`), `~` for the home folder.
+fn shell_title(shell: &Path, cwd: &Path, home: Option<&Path>) -> String {
+    let name = shell
+        .file_name()
+        .map_or_else(|| "shell".into(), |n| n.to_string_lossy());
+    let folder = if home == Some(cwd) {
+        "~".into()
+    } else {
+        cwd.file_name()
+            .map_or_else(|| cwd.to_string_lossy(), |n| n.to_string_lossy())
+    };
+    format!("{name} · {folder}")
+}
+
+/// The user's login shell: the account record, then `$SHELL`, then the crate's own fallback.
+fn user_shell() -> Option<PathBuf> {
+    crate::path_env::passwd_shell().or_else(|| {
+        std::env::var_os("SHELL")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    })
+}
+
+/// The user's home folder: `HOME`, else the account record.
+fn home_folder() -> Option<PathBuf> {
+    crate::path_env::home().or_else(|| {
+        let user = nix::unistd::User::from_uid(nix::unistd::Uid::current()).ok()??;
+        Some(user.dir)
+    })
 }
 
 fn exit_of(status: ExitStatus) -> TerminalExit {
@@ -64,12 +133,27 @@ fn status_of(state: TerminalState) -> TerminalStatus {
     }
 }
 
-fn summary_of(info: &TerminalInfo) -> TerminalSummary {
-    let (action, checkout) = info.key.split_once(':').unzip();
+fn summary_of(info: &TerminalInfo, meta: Option<Meta>) -> TerminalSummary {
+    let meta = meta.unwrap_or_else(|| {
+        // Only a terminal started before its meta was recorded lands here; read the key.
+        let (action, checkout) = info.key.split_once(':').unzip();
+        Meta {
+            kind: if info.interactive {
+                TerminalKind::Shell
+            } else {
+                TerminalKind::Action
+            },
+            title: info.command.clone(),
+            action_id: action.and_then(|id| id.parse().ok()),
+            checkout_id: checkout.and_then(|id| id.parse().ok()),
+        }
+    });
     TerminalSummary {
         id: TerminalId(info.id.to_string()),
-        action_id: action.and_then(|id| id.parse().ok()),
-        checkout_id: checkout.and_then(|id| id.parse().ok()),
+        kind: meta.kind,
+        title: meta.title,
+        action_id: meta.action_id,
+        checkout_id: meta.checkout_id,
         command: info.command.clone(),
         cwd: info.cwd.to_string_lossy().into_owned(),
         started_at: info
@@ -80,10 +164,6 @@ fn summary_of(info: &TerminalInfo) -> TerminalSummary {
             .map_or_else(ot_api::domain::UnixMillis::now, ot_api::domain::UnixMillis),
         status: status_of(info.state.clone()),
     }
-}
-
-fn summarize(terminal: &Terminal) -> TerminalSummary {
-    summary_of(&TerminalInfo::from(terminal))
 }
 
 fn terminal_error(err: TerminalError) -> jsonrpsee::types::ErrorObjectOwned {
@@ -107,6 +187,19 @@ fn terminal_env() -> BTreeMap<String, String> {
         .collect();
     env.entry("TERM".to_owned())
         .or_insert_with(|| "xterm-256color".to_owned());
+    env
+}
+
+/// A shell's environment: [`terminal_env`], with the terminal's own name and abilities and the
+/// shell it runs as `SHELL`.
+fn shell_env(shell: Option<&Path>) -> BTreeMap<String, String> {
+    let mut env = terminal_env();
+    env.insert("TERM".to_owned(), "xterm-256color".to_owned());
+    env.insert("COLORTERM".to_owned(), "truecolor".to_owned());
+    env.insert("TERM_PROGRAM".to_owned(), "OpenThrottle".to_owned());
+    if let Some(shell) = shell {
+        env.insert("SHELL".to_owned(), shell.to_string_lossy().into_owned());
+    }
     env
 }
 
@@ -223,7 +316,7 @@ impl Service {
         let key = key_of(action.id, checkout.id);
         let registry = &self.terminals.registry;
         if let Some(running) = registry.find_running(&key) {
-            return Ok(summarize(&running));
+            return Ok(self.terminals.summarize(&running));
         }
         if !Path::new(&checkout.path).is_dir() {
             return Err(ApiError::Invalid(format!(
@@ -246,36 +339,128 @@ impl Service {
             Err(TerminalError::AlreadyRunning(id)) => {
                 return registry
                     .get(&id)
-                    .map(|running| summarize(&running))
+                    .map(|running| self.terminals.summarize(&running))
                     .ok_or_else(|| ApiError::NotFound(format!("terminal {id}")).into());
             }
             Err(other) => return Err(terminal_error(other)),
         };
         if let Some(old) = replaced {
+            self.terminals.meta().remove(old.as_str());
             self.emit_terminal_event(TerminalEvent::Dismissed {
                 id: TerminalId(old.to_string()),
             });
         }
-        let summary = summarize(&terminal);
+        let meta = Meta {
+            kind: TerminalKind::Action,
+            title: action.name.clone(),
+            action_id: Some(action.id),
+            checkout_id: Some(checkout.id),
+        };
+        Ok(self.announce(terminal, meta))
+    }
+
+    /// Records what a new terminal is, says it started, and follows it to its exit. A shell that
+    /// exits with status 0 is then dismissed (decision 6 of plan 74423800).
+    fn announce(&self, terminal: Terminal, meta: Meta) -> TerminalSummary {
+        let dismiss_on_success = meta.kind == TerminalKind::Shell;
+        self.terminals
+            .meta()
+            .insert(terminal.id().to_string(), meta);
+        let summary = self.terminals.summarize(&terminal);
         self.emit_terminal_event(TerminalEvent::Started {
             terminal: summary.clone(),
         });
-        let events = self.terminals.events.clone();
+        let terminals = self.terminals.clone();
         let id = summary.id.clone();
         tokio::spawn(async move {
             let exit = exit_of(terminal.wait_exit().await);
-            let _ = events.send(TerminalEvent::Exited { id, exit });
+            let success = exit.success();
+            let _ = terminals.events.send(TerminalEvent::Exited {
+                id: id.clone(),
+                exit,
+            });
+            // Restarted or dismissed in the meantime: someone else removed it already.
+            if dismiss_on_success
+                && success
+                && terminals.registry.dismiss(terminal.id()).await.is_ok()
+            {
+                terminals.meta().remove(terminal.id().as_str());
+                let _ = terminals.events.send(TerminalEvent::Dismissed { id });
+            }
         });
-        Ok(summary)
+        summary
     }
 
-    pub(crate) fn terminals_list_impl(&self) -> Vec<TerminalSummary> {
-        self.terminals
+    pub(crate) async fn terminals_open_impl(
+        &self,
+        checkout_id: Option<CheckoutId>,
+    ) -> RpcResult<TerminalSummary> {
+        self.local_only("open a terminal")?;
+        let cwd = match checkout_id {
+            Some(id) => {
+                let checkout = self
+                    .store
+                    .get_checkout(id)
+                    .await
+                    .map_err(store_error)?
+                    .ok_or_else(|| ApiError::NotFound("checkout".to_owned()))?;
+                PathBuf::from(checkout.path)
+            }
+            None => home_folder().ok_or_else(|| {
+                ApiError::Invalid("there is no home folder to open a terminal in".to_owned())
+            })?,
+        };
+        self.open_shell(cwd, checkout_id)
+    }
+
+    /// Starts a login shell in `cwd`, unless [`MAX_RUNNING_SHELLS`] already run.
+    fn open_shell(
+        &self,
+        cwd: PathBuf,
+        checkout_id: Option<CheckoutId>,
+    ) -> RpcResult<TerminalSummary> {
+        if !cwd.is_dir() {
+            return Err(ApiError::Invalid(format!("the folder {} is gone", cwd.display())).into());
+        }
+        let running = self
+            .terminals
             .registry
             .list()
             .iter()
-            .map(summary_of)
-            .collect()
+            .filter(|t| t.interactive && t.state == TerminalState::Running)
+            .count();
+        if running >= MAX_RUNNING_SHELLS {
+            return Err(ApiError::Invalid(format!(
+                "{MAX_RUNNING_SHELLS} terminals are already running; close one to open another"
+            ))
+            .into());
+        }
+        let shell = user_shell();
+        let mut spec = TerminalSpec::interactive(&cwd);
+        spec.env = shell_env(shell.as_deref());
+        spec.shell = shell;
+        let title = shell_title(&spec.resolve_shell(), &cwd, home_folder().as_deref());
+        let terminal = self
+            .terminals
+            .registry
+            .start(&shell_key(), spec)
+            .map_err(terminal_error)?;
+        let meta = Meta {
+            kind: TerminalKind::Shell,
+            title,
+            action_id: None,
+            checkout_id,
+        };
+        Ok(self.announce(terminal, meta))
+    }
+
+    pub(crate) fn terminals_list_impl(&self) -> Vec<TerminalSummary> {
+        let listed = self.terminals.registry.list();
+        // Forget what the registry pruned.
+        self.terminals
+            .meta()
+            .retain(|id, _| listed.iter().any(|t| t.id.as_str() == id));
+        listed.iter().map(|t| self.terminals.summary(t)).collect()
     }
 
     pub(crate) async fn terminals_restart_impl(
@@ -284,6 +469,22 @@ impl Service {
     ) -> RpcResult<TerminalSummary> {
         self.local_only("restart a terminal")?;
         let terminal = self.terminal(&terminal_id)?;
+        if terminal.is_interactive() {
+            let checkout_id = self
+                .terminals
+                .meta()
+                .get(terminal.id().as_str())
+                .and_then(|m| m.checkout_id);
+            terminal.stop().await;
+            // Shell keys are unique, so nothing replaces the old one: remove it here.
+            if self.terminals.registry.dismiss(terminal.id()).await.is_ok() {
+                self.terminals.meta().remove(terminal.id().as_str());
+                self.emit_terminal_event(TerminalEvent::Dismissed {
+                    id: terminal_id.clone(),
+                });
+            }
+            return self.open_shell(terminal.cwd().to_path_buf(), checkout_id);
+        }
         let (action, checkout) = terminal
             .key()
             .split_once(':')
@@ -334,7 +535,7 @@ impl Service {
         self.local_only("stop a terminal")?;
         let terminal = self.terminal(&terminal_id)?;
         terminal.stop().await;
-        Ok(summarize(&terminal))
+        Ok(self.terminals.summarize(&terminal))
     }
 
     pub(crate) async fn terminals_dismiss_impl(&self, terminal_id: TerminalId) -> RpcResult<()> {
@@ -344,6 +545,7 @@ impl Service {
             .dismiss(&ot_terminal::TerminalId::from(terminal_id.0.clone()))
             .await
             .map_err(terminal_error)?;
+        self.terminals.meta().remove(&terminal_id.0);
         self.emit_terminal_event(TerminalEvent::Dismissed { id: terminal_id });
         Ok(())
     }
@@ -410,5 +612,48 @@ impl Service {
                 },
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shell_title_names_the_shell_and_the_folder() {
+        let home = Path::new("/Users/me");
+        assert_eq!(
+            shell_title(
+                Path::new("/bin/zsh"),
+                Path::new("/Users/me/dev/apex"),
+                Some(home)
+            ),
+            "zsh · apex"
+        );
+        assert_eq!(
+            shell_title(Path::new("/opt/homebrew/bin/fish"), home, Some(home)),
+            "fish · ~"
+        );
+        assert_eq!(
+            shell_title(Path::new("/bin/bash"), Path::new("/"), None),
+            "bash · /"
+        );
+    }
+
+    #[test]
+    fn a_shell_says_what_terminal_it_is_in() {
+        let env = shell_env(Some(Path::new("/bin/zsh")));
+        assert_eq!(env.get("TERM").map(String::as_str), Some("xterm-256color"));
+        assert_eq!(env.get("COLORTERM").map(String::as_str), Some("truecolor"));
+        assert_eq!(
+            env.get("TERM_PROGRAM").map(String::as_str),
+            Some("OpenThrottle")
+        );
+        assert_eq!(env.get("SHELL").map(String::as_str), Some("/bin/zsh"));
+    }
+
+    #[test]
+    fn every_shell_key_is_new() {
+        assert_ne!(shell_key(), shell_key());
     }
 }

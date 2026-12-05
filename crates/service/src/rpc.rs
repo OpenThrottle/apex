@@ -3797,6 +3797,10 @@ impl OtApiServer for Service {
         self.actions_run_impl(action_id, checkout_id).await
     }
 
+    async fn terminals_open(&self, checkout_id: Option<CheckoutId>) -> RpcResult<TerminalSummary> {
+        self.terminals_open_impl(checkout_id).await
+    }
+
     async fn terminals_list(&self) -> RpcResult<Vec<TerminalSummary>> {
         Ok(self.terminals_list_impl())
     }

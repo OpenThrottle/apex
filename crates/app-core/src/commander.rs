@@ -658,6 +658,8 @@ pub(crate) enum Action {
     ToggleSessionDetails,
     ToggleSidebar,
     PairPhone,
+    /// Open the login shell in a new terminal (plan 74423800).
+    NewTerminal,
 }
 
 const fn tab_slug(tab: Tab) -> &'static str {
@@ -741,6 +743,7 @@ impl Action {
             Self::ToggleSessionDetails,
             Self::ToggleSidebar,
             Self::PairPhone,
+            Self::NewTerminal,
         ]);
         all
     }
@@ -762,6 +765,7 @@ impl Action {
             Self::ToggleSessionDetails => "toggle-session-details".to_owned(),
             Self::ToggleSidebar => "toggle-sidebar".to_owned(),
             Self::PairPhone => "pair-phone".to_owned(),
+            Self::NewTerminal => "new-terminal".to_owned(),
         }
     }
 
@@ -941,6 +945,25 @@ pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
         Ok(()),
     );
     add(
+        Action::NewTerminal,
+        crate::terminal::NEW_TERMINAL_LABEL.to_owned(),
+        &[
+            "terminal",
+            "shell",
+            "console",
+            "zsh",
+            "bash",
+            "command line",
+            "tty",
+        ],
+        Section::View,
+        if ctx.online {
+            Ok(())
+        } else {
+            Err(OFFLINE_REASON.to_owned())
+        },
+    );
+    add(
         Action::PairPhone,
         "Pair a phone".to_owned(),
         &["phone", "iphone", "device", "mobile", "pairing"],
@@ -1031,6 +1054,7 @@ pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
             Some(Action::Forward) => Some("⌘→".to_owned()),
             Some(Action::ToggleSidebar) => Control::HideSidebar.shortcut(true),
             Some(Action::ToggleSessionDetails) => Control::HideSessionDetails.shortcut(true),
+            Some(Action::NewTerminal) => Some(crate::terminal::new_terminal_shortcut(true)),
             // ⌘N starts a thread on the Threads tab only; elsewhere the row has no shortcut.
             Some(Action::NewChat)
                 if matches!(
@@ -1081,6 +1105,7 @@ pub(crate) fn intents(action: Action, screen: &ScreenView, on_plans_list: bool) 
         Action::NewChat => vec![Intent::OpenChat { chat_id: None }],
         Action::ToggleSessionDetails => vec![Intent::ToggleChatDrawer],
         Action::ToggleSidebar => vec![Intent::ToggleSidebar],
+        Action::NewTerminal => vec![Intent::NewTerminal],
         Action::PairPhone => vec![
             Intent::OpenSettingsPage {
                 page: SettingsPage::Devices,
@@ -1143,6 +1168,25 @@ mod tests {
         .filter(|c| matches!(c.id.0.as_str(), "back" | "forward"))
         .map(|c| (c.title, c.shortcut.map(|s| s.0)))
         .collect()
+    }
+
+    #[test]
+    fn new_terminal_is_listed_with_its_shortcut_and_opens_a_shell() {
+        let rows = commands(true);
+        let row = rows
+            .iter()
+            .find(|c| c.id.0 == "new-terminal")
+            .expect("listed");
+        assert_eq!(row.title, "New terminal");
+        assert_eq!(row.shortcut.as_ref().map(|s| s.0.as_str()), Some("⌃⇧`"));
+        assert!(row.enabled.is_ok());
+        assert_eq!(
+            intents(Action::NewTerminal, &plans_screen(), true),
+            [Intent::NewTerminal]
+        );
+        let offline = commands(false);
+        let row = offline.iter().find(|c| c.id.0 == "new-terminal");
+        assert!(row.is_some_and(|c| c.enabled.is_err()));
     }
 
     #[test]

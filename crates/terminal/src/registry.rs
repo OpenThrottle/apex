@@ -24,8 +24,10 @@ pub struct TerminalInfo {
     pub id: TerminalId,
     /// The caller's key.
     pub key: String,
-    /// The command line.
+    /// The command line, or the shell's path for an interactive shell.
     pub command: String,
+    /// Whether it runs the shell itself rather than a command.
+    pub interactive: bool,
     /// The working directory.
     pub cwd: PathBuf,
     /// When it started.
@@ -40,6 +42,7 @@ impl From<&Terminal> for TerminalInfo {
             id: t.id().clone(),
             key: t.key().to_string(),
             command: t.command().to_string(),
+            interactive: t.is_interactive(),
             cwd: t.cwd().to_path_buf(),
             started_at: t.started_at(),
             state: t.state(),

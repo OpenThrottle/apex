@@ -1,8 +1,11 @@
 //! The terminal panel (plan 69db36ec): a resizable strip under the current page with one tab per
-//! terminal, drawn with xterm.js.
+//! terminal, drawn with xterm.js. Shell terminals (plan 74423800): the + button and the empty
+//! state open one; ⌘C, ⌘V, ⌥← and ⌥→ work in the widget.
 //!
-//! xterm.js and its fit addon are vendored (`assets/vendor/xterm/`, MIT), compiled into the binary
-//! and injected into the page on first use, never fetched. The view carries only where a
+//! xterm.js, its fit addon and its WebGL renderer are vendored (`assets/vendor/xterm/`, MIT),
+//! compiled into the binary and injected into the page on first use, never fetched. The widget
+//! draws with WebGL2 and falls back to xterm's DOM renderer when WebGL2 is missing or its context
+//! is lost. The view carries only where a
 //! terminal's buffer stands (`epoch`, `end_offset`); [`TerminalPane`] pulls the bytes it has not
 //! drawn with `Controller::terminal_bytes` and feeds them to the widget over the JS bridge, and
 //! the widget sends back keystrokes (`TerminalInput`) and its grid size (`ResizeTerminal`). Only
@@ -22,6 +25,7 @@ use crate::common::{Banner, Dot, Icon, send};
 
 const XTERM_JS: &str = include_str!("../assets/vendor/xterm/xterm.js");
 const FIT_JS: &str = include_str!("../assets/vendor/xterm/addon-fit.js");
+const WEBGL_JS: &str = include_str!("../assets/vendor/xterm/addon-webgl.js");
 
 /// The bytes sent to the page per message, so a full 8 MiB buffer is not one IPC message.
 const CHUNK: usize = 256 * 1024;
@@ -29,9 +33,10 @@ const CHUNK: usize = 256 * 1024;
 pub(crate) const ICON_TERMINAL: &str = "M4 5h16v14H4zM7 9l3 3-3 3M12 15h4";
 const ICON_CLOSE: &str = "M6 6l12 12M18 6L6 18";
 const ICON_HIDE: &str = "M6 9l6 6 6-6";
+const ICON_PLUS: &str = "M12 5v14M5 12h14";
 
 /// Whether the page has xterm yet. Answers `true` or `false`.
-const HAS_XTERM: &str = "dioxus.send(typeof window.Terminal !== 'undefined' && typeof window.FitAddon !== 'undefined');";
+const HAS_XTERM: &str = "dioxus.send(typeof window.Terminal !== 'undefined' && typeof window.FitAddon !== 'undefined' && typeof window.WebglAddon !== 'undefined');";
 
 /// Evaluates the vendored scripts once, as page scripts (so they define `Terminal` and `FitAddon`).
 const INJECT: &str = r"
@@ -129,12 +134,19 @@ const term = new window.Terminal({
 const fit = new window.FitAddon.FitAddon();
 term.loadAddon(fit);
 term.open(host);
-// Command chords belong to the app (the menu, the palette, action shortcuts), not the terminal.
-term.attachCustomKeyEventHandler((event) => {
-  const mac = /Mac|iPhone|iPad/.test(navigator.platform);
-  if (mac && event.metaKey) return false;
-  return true;
-});
+// WebGL2 when the page has it; xterm's DOM renderer when it does not, or once the GPU context is
+// lost (disposing the addon hands drawing back to the DOM renderer).
+let webgl = null;
+if (window.WebglAddon && document.createElement('canvas').getContext('webgl2')) {
+  try {
+    webgl = new window.WebglAddon.WebglAddon();
+    webgl.onContextLoss(() => { webgl.dispose(); webgl = null; });
+    term.loadAddon(webgl);
+  } catch (error) {
+    webgl = null;
+  }
+}
+host.dataset.renderer = webgl ? 'webgl' : 'dom';
 const bytesOf = (text) => {
   const bytes = new TextEncoder().encode(text);
   let binary = '';
@@ -142,6 +154,21 @@ const bytesOf = (text) => {
   return btoa(binary);
 };
 let input = false;
+const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+// Command chords belong to the app (the menu, the palette, action shortcuts), not the terminal:
+// ⌘C and ⌘V reach xterm's own copy and paste handlers through the Edit menu, with bracketed paste
+// when the shell asked for it. Option stays Option, except ⌥← and ⌥→, which move by word as in
+// Terminal.app (ESC b, ESC f). Ctrl chords go to the shell untouched.
+term.attachCustomKeyEventHandler((event) => {
+  if (mac && event.metaKey) return false;
+  if (event.type === 'keydown' && event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey
+      && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+    event.preventDefault();
+    if (input) dioxus.send({ k: 'data', d: btoa(event.key === 'ArrowLeft' ? '\x1bb' : '\x1bf') });
+    return false;
+  }
+  return true;
+});
 term.onData((text) => { if (input) dioxus.send({ k: 'data', d: bytesOf(text) }); });
 term.onBinary((text) => {
   if (!input) return;
@@ -233,7 +260,7 @@ async fn ensure_xterm() {
         return;
     }
     let mut inject = document::eval(INJECT);
-    if let Ok(sources) = serde_json::to_string(&[XTERM_JS, FIT_JS])
+    if let Ok(sources) = serde_json::to_string(&[XTERM_JS, FIT_JS, WEBGL_JS])
         && inject.send(sources).is_ok()
     {
         let _ = inject.recv::<bool>().await;
@@ -255,6 +282,17 @@ pub fn TerminalPanel(panel: TerminalPanelView) -> Element {
     } else {
         "term-panel hidden"
     };
+    // The view's shortcut is written for macOS; elsewhere it is Ctrl+Shift+`.
+    let new_terminal_title = panel
+        .new_terminal_disabled_reason
+        .clone()
+        .unwrap_or_else(|| {
+            format!(
+                "{} ({})",
+                panel.new_terminal_label,
+                ot_app_core::terminal::new_terminal_shortcut(cfg!(target_os = "macos"))
+            )
+        });
     rsx! {
         section { id: "term-panel", class: "{class}", aria_label: "Terminal", aria_hidden: "{!panel.open}",
             div { class: "term-resize", role: "separator", aria_orientation: "horizontal", title: "Drag to resize" }
@@ -263,6 +301,14 @@ pub fn TerminalPanel(panel: TerminalPanelView) -> Element {
                     for tab in panel.tabs.iter().cloned() {
                         Tab { key: "{tab.terminal_id}", tab }
                     }
+                }
+                button {
+                    class: "icon-btn",
+                    aria_label: "{panel.new_terminal_label}",
+                    title: "{new_terminal_title}",
+                    disabled: !panel.can_new_terminal,
+                    onclick: move |_| send(Intent::NewTerminal),
+                    Icon { d: ICON_PLUS }
                 }
                 if let Some(terminal) = &panel.terminal {
                     Controls { terminal: terminal.clone() }
@@ -284,7 +330,16 @@ pub fn TerminalPanel(panel: TerminalPanelView) -> Element {
                     Status { terminal: terminal.clone() }
                 },
                 None => rsx! {
-                    div { class: "term-empty", "No terminals. Run an action from the palette or a thread's details." }
+                    div { class: "term-empty",
+                        span { "{panel.empty_text}" }
+                        button {
+                            class: "btn primary",
+                            title: "{new_terminal_title}",
+                            disabled: !panel.can_new_terminal,
+                            onclick: move |_| send(Intent::NewTerminal),
+                            "{panel.new_terminal_label}"
+                        }
+                    }
                 },
             }
         }
@@ -479,6 +534,8 @@ mod tests {
     fn the_vendored_scripts_define_what_the_widget_uses() {
         assert!(XTERM_JS.contains("Terminal"));
         assert!(FIT_JS.contains("FitAddon"));
+        assert!(WEBGL_JS.contains("WebglAddon"));
+        assert!(!WEBGL_JS.contains("sourceMappingURL"));
         assert!(!XTERM_JS.contains("sourceMappingURL"));
     }
 }

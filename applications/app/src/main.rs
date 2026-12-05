@@ -444,6 +444,18 @@ fn Root() -> Element {
                 ot_ui::toggle_session_details();
             } else if menu::is_terminal(event) {
                 ot_ui::toggle_terminal();
+            } else if menu::is_new_terminal(event) {
+                ot_ui::new_terminal();
+            } else if menu::is_close(event) {
+                // Cmd+W: the focused terminal's tab while a terminal has the keyboard, else the
+                // window, as the predefined item did.
+                spawn(async move {
+                    if ot_ui::terminal_has_focus().await {
+                        ot_ui::close_focused_terminal();
+                    } else {
+                        dioxus::desktop::window().close();
+                    }
+                });
             }
         });
         // The OS can install or remove the speech model while the window is away: ask again.

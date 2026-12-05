@@ -245,6 +245,7 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "terminals.dismiss",
     "terminals.input",
     "terminals.list",
+    "terminals.open",
     "terminals.restart",
     "terminals.resize",
     "terminals.stop",
