@@ -34,6 +34,10 @@ pub struct DaemonInfo {
     /// Where `gh` is, found on the daemon's effective PATH; `None` when it is not there.
     #[serde(default)]
     pub gh: Option<String>,
+    /// The login shell a terminal runs while `terminal.shell` is unset: the account record, then
+    /// the daemon's `$SHELL`; `None` when neither names one.
+    #[serde(default)]
+    pub login_shell: Option<String>,
 }
 
 /// The embedding model's cache and whether it is in memory.
