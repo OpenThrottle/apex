@@ -136,8 +136,17 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
                 }
                 Err(failure) => Err(failure.clone()),
             };
+            // Only words for the Shell row: an older daemon, or a failure here, leaves it unnamed.
+            let login_shell = match (&shell, &args) {
+                (Ok(_), Ok(_)) => client.login_shell().await.ok().flatten(),
+                _ => None,
+            };
             let event = match (settle(out, shell), args) {
-                (Ok(shell), Ok(args)) => terminal_settings::Event::Loaded { shell, args },
+                (Ok(shell), Ok(args)) => terminal_settings::Event::Loaded {
+                    shell,
+                    args,
+                    login_shell,
+                },
                 (Err(failure), _) => terminal_settings::Event::LoadFailed(failure),
                 (Ok(_), Err(failure)) => {
                     out.failed(&failure);

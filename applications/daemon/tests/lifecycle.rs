@@ -41,6 +41,13 @@ async fn info_reports_the_daemon_and_logs_go_to_files() -> anyhow::Result<()> {
     assert_eq!(info.log_dir, Some(logs.display().to_string()));
     assert!(!info.model.present && !info.model.loaded, "{info:?}");
     assert!(info.model.idle_drop_ms > 0);
+    // The account record names a login shell for the user running the tests.
+    assert!(
+        info.login_shell
+            .as_deref()
+            .is_some_and(|shell| shell.starts_with('/')),
+        "{info:?}"
+    );
     // The harness serves TCP, so pairing is on; nobody has paired yet.
     assert!(info.paired_devices.supported && info.paired_devices.count == 0);
     assert_eq!(

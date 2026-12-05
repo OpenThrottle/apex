@@ -937,6 +937,7 @@ impl OtApiServer for Service {
             phone_access: self.phone.status().await,
             git: crate::path_env::find_program("git", &path.effective),
             gh: crate::path_env::find_program("gh", &path.effective),
+            login_shell: crate::actions::user_shell().map(|shell| shell.display().to_string()),
             path,
             paired_devices: {
                 let endpoint = self.pairing.endpoint();

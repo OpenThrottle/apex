@@ -475,6 +475,8 @@ pub trait AppClient: Send + Sync + 'static {
         scope: SettingsScope,
         key: SettingKey,
     ) -> impl Future<Output = Fallible<SettingEntry>> + Send;
+    /// The login shell a terminal runs while `terminal.shell` is unset, from `system.info`.
+    fn login_shell(&self) -> impl Future<Output = Fallible<Option<String>>> + Send;
     /// Override one setting at a scope (`settings.set`). Only a local client may.
     fn set_setting(
         &self,
@@ -1748,6 +1750,13 @@ impl AppClient for ot_client::Client {
     async fn get_setting(&self, scope: SettingsScope, key: SettingKey) -> Fallible<SettingEntry> {
         OtApiClient::settings_get(self, scope, key)
             .await
+            .map_err(failure)
+    }
+
+    async fn login_shell(&self) -> Fallible<Option<String>> {
+        OtApiClient::system_info(self)
+            .await
+            .map(|info| info.login_shell)
             .map_err(failure)
     }
 

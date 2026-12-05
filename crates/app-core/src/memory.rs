@@ -1975,6 +1975,11 @@ impl AppClient for MemoryDaemon {
         self.get_setting_now(scope, key)
     }
 
+    async fn login_shell(&self) -> Fallible<Option<String>> {
+        self.reach()?;
+        Ok(Some("/bin/zsh".to_owned()))
+    }
+
     async fn set_setting(
         &self,
         scope: SettingsScope,

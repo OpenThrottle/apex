@@ -56,6 +56,8 @@ pub enum Event {
     Loaded {
         shell: SettingEntry,
         args: SettingEntry,
+        /// The daemon's login shell, which runs while `terminal.shell` is unset.
+        login_shell: Option<String>,
     },
     LoadFailed(ClientFailure),
     /// A write came back with the key's new entry.
@@ -75,6 +77,8 @@ pub struct TerminalSettings {
     shell: Option<Option<String>>,
     /// The saved arguments; `None` until loaded, `Some(None)` for the default.
     args: Option<Option<Vec<String>>>,
+    /// The daemon's login shell, when it reported one.
+    login_shell: Option<String>,
     shell_draft: String,
     args_draft: String,
     loading: bool,
@@ -90,7 +94,7 @@ pub struct TerminalSettings {
 pub struct TerminalShellRowView {
     pub label: String,
     pub help: String,
-    /// What is in effect, in words: "Login shell", "/bin/sh", "-l -i (default)".
+    /// What is in effect, in words: "Login shell (zsh)", "/bin/sh", "-l -i (default)".
     pub current: String,
     /// The text field.
     pub draft: String,
@@ -219,9 +223,14 @@ impl TerminalSettings {
             Event::Input(TerminalSettingsInput::UseDefaultArgs) => {
                 self.write(SettingKey::TerminalShellArgs, None)
             }
-            Event::Loaded { shell, args } => {
+            Event::Loaded {
+                shell,
+                args,
+                login_shell,
+            } => {
                 self.loading = false;
                 self.load_error = None;
+                self.login_shell = login_shell;
                 self.apply(&shell);
                 self.apply(&args);
                 Vec::new()
@@ -273,6 +282,20 @@ impl TerminalSettings {
         }
     }
 
+    /// The Shell row's words while `terminal.shell` is unset: "Login shell (zsh)", or "Login shell"
+    /// when the daemon did not say which.
+    fn login_shell_label(&self) -> String {
+        let name = self
+            .login_shell
+            .as_deref()
+            .and_then(|path| std::path::Path::new(path).file_name())
+            .map(|name| name.to_string_lossy().into_owned());
+        match name {
+            Some(name) => format!("Login shell ({name})"),
+            None => "Login shell".to_owned(),
+        }
+    }
+
     #[must_use]
     pub fn view(&self) -> TerminalSettingsView {
         let can_change = self.can_change();
@@ -296,7 +319,7 @@ impl TerminalSettings {
                     .to_owned(),
                 current: saved_shell
                     .clone()
-                    .unwrap_or_else(|| "Login shell".to_owned()),
+                    .unwrap_or_else(|| self.login_shell_label()),
                 draft: self.shell_draft.clone(),
                 placeholder: "Login shell".to_owned(),
                 can_save: can_change
@@ -427,8 +450,29 @@ mod tests {
         model.update(Event::Loaded {
             shell: entry(SettingKey::TerminalShell, shell),
             args: entry(SettingKey::TerminalShellArgs, args),
+            login_shell: None,
         });
         model
+    }
+
+    #[test]
+    fn the_shell_row_names_the_daemons_login_shell() {
+        let mut model = TerminalSettings::new();
+        model.set_online(true);
+        model.update(Event::Opened);
+        model.update(Event::Loaded {
+            shell: entry(SettingKey::TerminalShell, None),
+            args: entry(SettingKey::TerminalShellArgs, None),
+            login_shell: Some("/opt/homebrew/bin/fish".to_owned()),
+        });
+        assert_eq!(model.view().shell.current, "Login shell (fish)");
+
+        // A saved shell is shown as it is, not the login shell.
+        model.update(Event::Written(entry(
+            SettingKey::TerminalShell,
+            Some(json!("/bin/sh")),
+        )));
+        assert_eq!(model.view().shell.current, "/bin/sh");
     }
 
     #[test]

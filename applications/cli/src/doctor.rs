@@ -942,6 +942,7 @@ mod tests {
             },
             git: git.then(|| "/usr/bin/git".to_owned()),
             gh: gh.then(|| "/opt/homebrew/bin/gh".to_owned()),
+            login_shell: Some("/bin/zsh".to_owned()),
         }
     }
 

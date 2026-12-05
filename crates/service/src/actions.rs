@@ -117,7 +117,7 @@ fn configured_shell(
 }
 
 /// The user's login shell: the account record, then `$SHELL`, then the crate's own fallback.
-fn user_shell() -> Option<PathBuf> {
+pub(crate) fn user_shell() -> Option<PathBuf> {
     crate::path_env::passwd_shell().or_else(|| {
         std::env::var_os("SHELL")
             .filter(|s| !s.is_empty())
