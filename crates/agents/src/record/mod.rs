@@ -32,9 +32,10 @@ use ot_api::domain::QUESTION_TOOL;
 /// How long after the streaming marker an interrupt scenario sends SIGTERM, unless the CLI's
 /// profile says otherwise.
 pub const INTERRUPT_AFTER: Duration = Duration::from_secs(2);
-/// How long a CLI gets to end after SIGTERM, or to run at all, before it is killed.
+/// How long a CLI gets to end after SIGTERM, or to run at all (unless its profile says longer),
+/// before it is killed.
 const GRACE: Duration = Duration::from_secs(15);
-const RUN_LIMIT: Duration = Duration::from_secs(300);
+pub(crate) const RUN_LIMIT: Duration = Duration::from_secs(300);
 
 #[derive(Debug, thiserror::Error)]
 pub enum RecordError {
@@ -170,6 +171,7 @@ pub async fn record_scenario(
                 first: ClaudeDriver::user_message(turn.prompt),
                 answer,
             }),
+            profile.run_limit,
         )
         .await?;
 
@@ -425,6 +427,7 @@ async fn capture(
     spec: &CommandSpec,
     interrupt_on: Option<(&str, Duration)>,
     prompting: Option<Prompting>,
+    run_limit: Duration,
 ) -> Result<Capture, RecordError> {
     let mut command = Command::new(&spec.program);
     command
@@ -465,9 +468,9 @@ async fn capture(
     let mut termed = false;
     loop {
         let deadline = if termed {
-            started + RUN_LIMIT
+            started + run_limit
         } else {
-            term_at.unwrap_or(started + RUN_LIMIT)
+            term_at.unwrap_or(started + run_limit)
         };
         tokio::select! {
             line = lines.next_line() => match line? {

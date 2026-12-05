@@ -197,6 +197,10 @@ pub struct AgentStatus {
     /// older daemon (or a driver with nothing to say) leaves it `None`.
     #[serde(default)]
     pub install: Option<AgentInstall>,
+    /// Why a run on it cannot start although its CLI is installed, when the driver knows:
+    /// the local models endpoint is not configured, does not answer or serves no models.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
 }
 
 /// How to install an agent CLI, as structured data both UIs and `ot doctor` draw.
@@ -254,6 +258,9 @@ impl AgentStatus {
     pub fn blocker(&self) -> Option<String> {
         if !self.installed {
             return Some(format!("{} is {}", self.id, self.install_fix()));
+        }
+        if let Some(reason) = &self.unavailable {
+            return Some(format!("{} is unavailable: {reason}", self.id));
         }
         (self.login == LoginStatus::Unauthenticated)
             .then(|| format!("{} is {}", self.id, Self::login_fix(&self.id)))
@@ -337,6 +344,7 @@ mod tests {
                 url: "https://example.com/codex".to_owned(),
                 commands: vec!["npm i -g @openai/codex".to_owned()],
             }),
+            unavailable: None,
         }
     }
 

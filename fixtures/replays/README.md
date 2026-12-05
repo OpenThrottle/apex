@@ -12,7 +12,7 @@ and the Claude recorder pins `permissions.defaultMode` to `default` there, so a 
 sorted, which v1's recordings did not do.
 
 Record with `cargo run -p ot-agents --example record_agent -- <driver> <scenario>|all`, where
-`<driver>` is `claude`, `codex`, `antigravity`, `cursor`, `opencode` or `copilot`. Each scenario takes its argv from that driver's
+`<driver>` is `claude`, `codex`, `antigravity`, `cursor`, `opencode`, `copilot` or `local`. Each scenario takes its argv from that driver's
 `command()`, and the recorder pins each CLI's permission default and scrubs each CLI's own host
 values (below). Re-apply the sanitizer to a folder without a CLI run with `--resanitize <driver>`.
 
@@ -26,6 +26,7 @@ values (below). Re-apply the sanitizer to a folder without a CLI run with `--res
 | `cursor/` | `cursor-agent --print --output-format stream-json`, 2026.11.22 | by apex, 2026-12-01 | spec for the Cursor driver; no `fork` (cursor-agent cannot fork a chat) |
 | `opencode/` | `opencode run --format json`, opencode 1.19.6, `opencode/big-pickle` | by apex, 2026-12-01 | spec for the OpenCode driver (v1's 1.18 recordings are superseded) |
 | `copilot/` | `copilot -p --output-format json`, copilot 1.0.118, `auto` (free plan) | by apex, 2026-12-01 | spec for the Copilot driver; no `fork` (Copilot forks only interactively) |
+| `local/` | `opencode run --standalone --format json`, opencode 2.4.1, Ollama's `qwen3.5:latest` | by apex, 2026-12-04 | spec for the local models driver (plan 22da6d99); five recordings, below |
 
 Every committed recording passes the recorder's leak check (`crates/agents/tests/fixtures_clean.rs`
 runs it over all of them). The check also refuses the recording host's login name (`$USER`,
@@ -82,6 +83,21 @@ prefix) and no effort (`--variant` is model-specific and an unknown one is ignor
 at the default). OpenCode mints the session id (`ses_…`, on every event; not a UUID, so it is kept as
 recorded) and `--fork` makes a new one. Text arrives whole per part; there is no terminal event, the
 `step_finish` with reason `stop` ends the run. An unknown model is an `error` event and exit 1.
+
+**Local models.** `opencode run --standalone --format json [--auto] [-s <id> [--fork]] -m
+local/<model> -- <prompt>`: OpenCode 2's argv, on an OpenAI-compatible endpoint (Ollama here; set
+`OT_RECORD_LOCAL_BASE_URL` for another, and the server must be running with the profile's model
+pulled). `--standalone` gives the run a private server instead of OpenCode 2's background service,
+and there is no `--dir`: OpenCode 2 refuses it and takes the folder from `PWD`, which the driver
+sets beside the working directory. `OPENCODE_CONFIG_CONTENT` carries the `provider.local` block
+(the endpoint, and its key when it has one) before the same permission rules as OpenCode's; it is
+not part of the recorded argv. The events are OpenCode's and so is the decoder. Four scenarios are
+recorded: `simple-turn`, `accept-edits` (the write lands in `<CWD>`), `resume`, and `command-denied`
+(supervised: OpenCode offers no shell tool, the model tries OpenCode 2's sandboxed `execute` tool,
+which has no file or process access, and answers `denied`; `marker.txt` is never made). A local
+model is slow, the first turn most of all while the server loads it, so a turn gets 15 minutes
+rather than 5. What a small model does with a tool prompt varies from run to run: re-record one
+scenario at a time and read the result before committing it.
 
 **Copilot.** `copilot --prompt=<prompt> --output-format json --no-ask-user --disable-builtin-mcps
 --sync-session=off`, then the access mode (`--disallow-temp-dir`; `--allow-tool=write

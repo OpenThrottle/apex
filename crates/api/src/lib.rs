@@ -12,6 +12,7 @@ mod files;
 mod fs;
 mod id;
 mod issues;
+mod local_models;
 mod mcp;
 mod page;
 mod pairing;
@@ -71,6 +72,10 @@ pub use id::{
     id_resolve_limit, item_resolve_ids,
 };
 pub use issues::{IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuesStatus};
+pub use local_models::{
+    LocalEndpointConfig, LocalEndpointKey, LocalEndpointKind, LocalEndpointPreset,
+    LocalEndpointState, LocalEndpointUpdate, LocalModelsTest, normalize_base_url,
+};
 pub use mcp::{
     McpCatalogEntry, McpImportCandidateState, McpImportFileState, McpImportPick, McpImportScan,
     McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
@@ -189,6 +194,25 @@ pub trait OtApi {
     /// and log tail. The draft's title is its first line. Never files anything. Local clients only.
     #[method(name = "textgen.draftIssue", param_kind = map)]
     async fn textgen_draft_issue(&self, summary: String, report: String) -> RpcResult<TextGenTest>;
+
+    /// Local models (plan 22da6d99): the OpenAI-compatible endpoint the `local` agent driver uses
+    /// (Ollama, LM Studio or a custom base URL), what it resolves to and whether a key is saved
+    /// (never the key).
+    #[method(name = "localModels.get")]
+    async fn local_models_get(&self) -> RpcResult<LocalEndpointState>;
+
+    /// Change the endpoint and/or save or delete its API key (in the Keychain). Local clients
+    /// only.
+    #[method(name = "localModels.set", param_kind = map)]
+    async fn local_models_set(&self, update: LocalEndpointUpdate) -> RpcResult<LocalEndpointState>;
+
+    /// Ask `config`'s endpoint (the saved one when absent) which models it serves, now, with the
+    /// saved key, and say how it went. Local clients only.
+    #[method(name = "localModels.test", param_kind = map)]
+    async fn local_models_test(
+        &self,
+        config: Option<LocalEndpointConfig>,
+    ) -> RpcResult<LocalModelsTest>;
 
     /// Paired devices, oldest first. A phone sees only itself.
     #[method(name = "device.list")]

@@ -249,6 +249,16 @@ pub enum Effect {
     TestTextGen {
         config: ot_client::TextGenConfig,
     },
+    /// Read the local models endpoint (plan 22da6d99).
+    LoadLocalModels,
+    /// Save the local models endpoint and/or its key.
+    SaveLocalModels {
+        update: ot_client::LocalEndpointUpdate,
+    },
+    /// Ask the endpoint `config` for its models, to test it without saving.
+    TestLocalModels {
+        config: ot_client::LocalEndpointConfig,
+    },
     /// Read the "wake this Mac for scheduled runs" setting.
     LoadWake,
     /// Turn that setting on or off.

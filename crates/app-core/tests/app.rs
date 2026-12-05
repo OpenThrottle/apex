@@ -1599,7 +1599,7 @@ async fn settings_lists_the_agents_and_a_plan_runs_on_the_driver_picked_for_it()
     });
     let view = frames
         .until("the agents", |v| {
-            settings(v).is_some_and(|s| s.agents.len() == 3)
+            settings(v).is_some_and(|s| s.agents.len() == 4)
         })
         .await?;
     let agents = &settings(&view)
@@ -1630,7 +1630,7 @@ async fn settings_lists_the_agents_and_a_plan_runs_on_the_driver_picked_for_it()
     controller.intent(Intent::OpenPlan { plan_id: bench });
     frames
         .until("the run configuration", |v| {
-            detail(v).is_some_and(|d| d.run_config.loaded && d.run_config.drivers.len() == 3)
+            detail(v).is_some_and(|d| d.run_config.loaded && d.run_config.drivers.len() == 4)
         })
         .await?;
     controller.intent(Intent::SetPlanRunDriver {

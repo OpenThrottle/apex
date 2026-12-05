@@ -895,6 +895,7 @@ mod tests {
             account,
             override_env: Some(format!("OT_{}_BIN", id.to_uppercase())),
             install: None,
+            unavailable: None,
         }
     }
 

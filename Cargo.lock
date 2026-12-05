@@ -4766,6 +4766,7 @@ dependencies = [
  "ot-textgen",
  "ot-usage",
  "rcgen",
+ "reqwest",
  "rustls",
  "serde",
  "serde_json",

@@ -122,6 +122,8 @@ struct State {
     wake_refusal: Option<String>,
     /// Background text generation, as the daemon would report it (no generator runs here).
     textgen: ot_client::TextGenState,
+    /// The local models endpoint, as the daemon would report it (no server is asked here).
+    local_models: ot_client::LocalEndpointState,
     /// The PATH the daemon reports, with the `extra_path` the demo lets the user edit.
     path: ot_client::PathInfo,
     pairing_codes: u32,
@@ -395,6 +397,7 @@ impl MemoryDaemon {
                     },
                     wake_refusal: None,
                     textgen: demo_textgen(),
+                    local_models: demo_local_models(),
                     path: ot_client::PathInfo {
                         effective: "/usr/bin:/bin".to_owned(),
                         ..ot_client::PathInfo::default()
@@ -1950,6 +1953,55 @@ impl AppClient for MemoryDaemon {
         })
     }
 
+    async fn local_models(&self) -> Fallible<ot_client::LocalEndpointState> {
+        self.reach()?;
+        Ok(self.state().local_models.clone())
+    }
+
+    async fn set_local_models(
+        &self,
+        update: ot_client::LocalEndpointUpdate,
+    ) -> Fallible<ot_client::LocalEndpointState> {
+        self.reach()?;
+        let mut state = self.state();
+        if let Some(key) = update.key {
+            state.local_models.has_key = key.key.is_some_and(|k| !k.trim().is_empty());
+        }
+        if let Some(config) = update.config {
+            let (base_url, error) = match config.resolved_base_url() {
+                Ok(url) => (url, None),
+                Err(error) => (None, Some(error)),
+            };
+            state.local_models.config = config;
+            state.local_models.base_url = base_url;
+            state.local_models.error = error;
+        }
+        Ok(state.local_models.clone())
+    }
+
+    async fn test_local_models(
+        &self,
+        config: ot_client::LocalEndpointConfig,
+    ) -> Fallible<ot_client::LocalModelsTest> {
+        self.reach()?;
+        Ok(match config.resolved_base_url() {
+            Ok(Some(url)) => ot_client::LocalModelsTest {
+                base_url: Some(url),
+                models: DEMO_LOCAL_MODELS.map(str::to_owned).to_vec(),
+                error: None,
+                elapsed_ms: 240,
+            },
+            Ok(None) => ot_client::LocalModelsTest {
+                error: Some("no endpoint is set up".to_owned()),
+                ..ot_client::LocalModelsTest::default()
+            },
+            Err(error) => ot_client::LocalModelsTest {
+                error: Some(error),
+                ..ot_client::LocalModelsTest::default()
+            },
+        })
+    }
+
     async fn wake_setting(&self) -> Fallible<WakeSetting> {
         self.reach()?;
         Ok(self.state().wake.clone())
@@ -3263,6 +3315,31 @@ fn worktree_row(state: &mut State, id: RepositoryId) -> &mut WorktreeOverrides {
 /// The demo plays canned replies: it has no agent to compact.
 fn demo_has_no_agent() -> ClientFailure {
     ClientFailure::new(FailureKind::Invalid, "the demo cannot compact a session")
+}
+
+/// The models the demo's local endpoint serves: the composer lists them under Local models.
+pub(crate) const DEMO_LOCAL_MODELS: [&str; 3] = ["qwen3-coder", "llama3.2", "gemma3"];
+
+/// The demo daemon's local endpoint: Ollama on its own URL, with no key.
+fn demo_local_models() -> ot_client::LocalEndpointState {
+    let config = ot_client::LocalEndpointConfig {
+        kind: Some(ot_client::LocalEndpointKind::Ollama),
+        base_url: None,
+    };
+    ot_client::LocalEndpointState {
+        base_url: config.resolved_base_url().ok().flatten(),
+        config,
+        has_key: false,
+        error: None,
+        presets: ot_client::LocalEndpointKind::ALL
+            .into_iter()
+            .map(|kind| ot_client::LocalEndpointPreset {
+                kind,
+                name: kind.name().to_owned(),
+                default_base_url: kind.default_base_url().map(str::to_owned),
+            })
+            .collect(),
+    }
 }
 
 /// The demo daemon's text generation: automatic, on a made-up fast model, with one generation.

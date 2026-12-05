@@ -260,6 +260,7 @@ pub async fn inspect<H: Host>(
                     .map(|c| (*c).to_owned())
                     .collect(),
             }),
+        unavailable: driver.unavailable(),
     }
 }
 
@@ -421,7 +422,11 @@ impl StatusCache {
             && let Some((at, status)) = entries.get(&key)
             && at.elapsed() < TTL
         {
-            return status.clone();
+            // What is in the way of a run changes without the CLI or the account changing.
+            return AgentStatus {
+                unavailable: driver.unavailable(),
+                ..status.clone()
+            };
         }
         let status = inspect(host, driver, path).await;
         if let Ok(mut entries) = self.entries.lock() {

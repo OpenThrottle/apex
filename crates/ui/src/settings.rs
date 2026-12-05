@@ -6,10 +6,10 @@
 use dioxus::prelude::*;
 use ot_app_core::{
     AgentRowView, AppearanceScheme, DictationModelStatus, DictationSettingsView, ExtraPathView,
-    FontChoice, FontRowView, Intent, NotificationsView, PaletteSwatchView, ScheduledWorktreeInput,
-    ScheduledWorktreesView, SettingsPage, SettingsView, TextGenChoiceView, TextGenInput,
-    TextGenSettingsView, Tone, WakeView, WorktreeField, WorktreeGroup, WorktreeInput,
-    WorktreeSettingsView,
+    FontChoice, FontRowView, Intent, LocalModelsInput, LocalModelsSettingsView, NotificationsView,
+    PaletteSwatchView, ScheduledWorktreeInput, ScheduledWorktreesView, SettingsPage, SettingsView,
+    TextGenChoiceView, TextGenInput, TextGenSettingsView, Tone, WakeView, WorktreeField,
+    WorktreeGroup, WorktreeInput, WorktreeSettingsView,
 };
 
 use crate::appearance::{AppearancePrefs, update};
@@ -35,6 +35,10 @@ fn scheduled(input: ScheduledWorktreeInput) {
 
 fn textgen(input: TextGenInput) {
     send(Intent::TextGen { input });
+}
+
+fn local_models(input: LocalModelsInput) {
+    send(Intent::LocalModels { input });
 }
 
 #[component]
@@ -279,6 +283,7 @@ fn AgentsPage(view: SettingsView) -> Element {
             }
         }
         TextGenSection { view: view.textgen.clone() }
+        LocalModelsSection { view: view.local_models.clone() }
     }
 }
 
@@ -449,6 +454,145 @@ fn TextGenSection(view: TextGenSettingsView) -> Element {
                         span { class: "muted", "{row.generator} · {row.elapsed} · {date_time(row.at_ms)}" }
                     }
                     pre { class: "code", "{row.text}" }
+                }
+            }
+        }
+    }
+}
+
+/// Settings › Agents › Local models (plan 22da6d99): the OpenAI-compatible endpoint the `local`
+/// agent runs on (Ollama, LM Studio or custom), its optional key and a connection test. app-core's
+/// view decides every word and what is enabled.
+#[component]
+fn LocalModelsSection(view: LocalModelsSettingsView) -> Element {
+    let kinds = view.kinds.clone();
+    let editable = view.disabled_reason.is_none() && !view.busy;
+    rsx! {
+        div { id: "{view.anchor}",
+            SettingsSection { title: view.title.clone(), padded: true,
+                div { class: "title-row",
+                    Pill { label: view.status.clone(), tone: view.tone }
+                }
+                p { class: "para", "{view.explanation}" }
+                Segmented {
+                    label: "Server".to_owned(),
+                    items: view.kinds.iter().map(|k| (k.label.clone(), k.selected)).collect::<Vec<_>>(),
+                    onpick: move |index: usize| {
+                        if let Some(kind) = kinds.get(index) {
+                            local_models(LocalModelsInput::SetKind { kind: kind.id.clone() });
+                        }
+                    },
+                }
+                if view.show_endpoint {
+                    label { class: "field-label", "Base URL" }
+                    div { class: "actions",
+                        input {
+                            class: "field",
+                            value: "{view.base_url}",
+                            placeholder: "{view.base_url_placeholder}",
+                            readonly: !view.base_url_editable,
+                            disabled: !editable,
+                            oninput: |event| local_models(LocalModelsInput::SetBaseUrl { text: event.value() }),
+                        }
+                        if view.can_override_url {
+                            ActionButton {
+                                label: "Edit URL".to_owned(),
+                                enabled: editable,
+                                reason: view.disabled_reason.clone(),
+                                primary: false,
+                                onclick: |()| local_models(LocalModelsInput::EditUrl),
+                            }
+                        }
+                        if view.can_reset_url {
+                            ActionButton {
+                                label: "Use default".to_owned(),
+                                enabled: editable,
+                                reason: view.disabled_reason.clone(),
+                                primary: false,
+                                onclick: |()| local_models(LocalModelsInput::ResetUrl),
+                            }
+                        }
+                    }
+                    if let Some(error) = &view.url_error {
+                        div { class: "caption", "{error}" }
+                    }
+                    label { class: "field-label", "API key (optional)" }
+                    div { class: "caption", "{view.key_status}" }
+                    div { class: "actions",
+                        input {
+                            class: "field",
+                            r#type: "password",
+                            autocomplete: "off",
+                            placeholder: "Paste a key",
+                            value: "{view.key}",
+                            disabled: !editable,
+                            oninput: |event| local_models(LocalModelsInput::SetKey { text: event.value() }),
+                        }
+                        ActionButton {
+                            label: "Save key".to_owned(),
+                            enabled: view.can_save_key,
+                            reason: view.disabled_reason.clone(),
+                            primary: false,
+                            onclick: |()| local_models(LocalModelsInput::SaveKey),
+                        }
+                        ActionButton {
+                            label: "Delete key".to_owned(),
+                            enabled: view.can_clear_key,
+                            reason: view.disabled_reason.clone(),
+                            primary: false,
+                            onclick: |()| local_models(LocalModelsInput::ClearKey),
+                        }
+                    }
+                }
+                if let Some(error) = &view.error {
+                    Banner { text: error.clone(), tone: Tone::Danger }
+                }
+                div { class: "actions",
+                    ActionButton {
+                        label: if view.busy { "Saving…".to_owned() } else { "Save".to_owned() },
+                        enabled: view.can_save,
+                        reason: view.disabled_reason.clone(),
+                        primary: true,
+                        onclick: |()| local_models(LocalModelsInput::Save),
+                    }
+                    if view.dirty {
+                        ActionButton {
+                            label: "Revert".to_owned(),
+                            enabled: !view.busy,
+                            reason: None,
+                            primary: false,
+                            onclick: |()| local_models(LocalModelsInput::Revert),
+                        }
+                    }
+                    if view.show_endpoint {
+                        ActionButton {
+                            label: if view.testing {
+                                "Testing…".to_owned()
+                            } else {
+                                "Test connection".to_owned()
+                            },
+                            enabled: view.can_test,
+                            reason: view.disabled_reason.clone(),
+                            primary: false,
+                            onclick: |()| local_models(LocalModelsInput::Test),
+                        }
+                    }
+                }
+                if let Some(progress) = &view.progress {
+                    div { class: "caption", "{progress}" }
+                }
+                if let Some(test) = &view.test {
+                    Banner {
+                        text: if test.detail.is_empty() {
+                            test.text.clone()
+                        } else {
+                            format!("{} ({})", test.text, test.detail)
+                        },
+                        tone: if test.ok { Tone::Success } else { Tone::Danger },
+                    }
+                    if let Some(models) = &test.models {
+                        div { class: "caption", "{models}" }
+                    }
                 }
             }
         }

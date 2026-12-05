@@ -148,14 +148,8 @@ impl HttpGenerator {
             .map(str::trim)
             .filter(|u| !u.is_empty())
             .or(provider.default_base_url())
-            .ok_or_else(|| GenError::Unavailable(format!("{provider} needs a base URL")))?
-            .trim_end_matches('/')
-            .to_owned();
-        if !(base_url.starts_with("https://") || base_url.starts_with("http://")) {
-            return Err(GenError::Unavailable(format!(
-                "the base URL must start with https:// or http:// (got {base_url})"
-            )));
-        }
+            .ok_or_else(|| GenError::Unavailable(format!("{provider} needs a base URL")))?;
+        let base_url = ot_api::normalize_base_url(base_url).map_err(GenError::Unavailable)?;
         let model = model
             .map(str::trim)
             .filter(|m| !m.is_empty())
@@ -254,8 +248,9 @@ impl HttpGenerator {
     }
 }
 
-/// The provider's own error message, or the start of the body.
-fn error_message(json: &Value, body: &str) -> String {
+/// The provider's own error message, or the start of the body, cut to a few hundred characters.
+#[must_use]
+pub fn error_message(json: &Value, body: &str) -> String {
     let message = json
         .pointer("/error/message")
         .or_else(|| json.get("error"))

@@ -33,6 +33,7 @@ use crate::dictation_model::DictationModelView;
 use crate::dictation_settings::{self, DictationSettingsView};
 use crate::effect::Effect;
 use crate::issue_settings::{self, IssueSettings, IssueSettingsInput, IssueSettingsView};
+use crate::local_models_settings::{self, LocalModelsSettings, LocalModelsSettingsView};
 use crate::mcp_settings::{self, McpSettings, McpSettingsView};
 use crate::notifications::{NotifyPrefs, NotifyScope};
 use crate::scheduled_worktrees::{self, ScheduledWorktrees, ScheduledWorktreesView};
@@ -206,6 +207,8 @@ pub enum Event {
     Mcp(mcp_settings::Event),
     /// Something in the Agents page's background text section (plan 01a23a7f).
     TextGen(textgen_settings::Event),
+    /// Something in the Agents page's local models section (plan 22da6d99).
+    LocalModels(local_models_settings::Event),
     /// Something in the Source control section.
     SourceControl(source_control::Event),
     /// Something in the Issues section.
@@ -407,6 +410,8 @@ pub struct SettingsView {
     pub extra_path: Option<ExtraPathView>,
     /// Which generator writes chat titles, branch names and commit and PR text (Agents page).
     pub textgen: TextGenSettingsView,
+    /// The local models endpoint the `local` agent runs on (Agents page).
+    pub local_models: LocalModelsSettingsView,
     /// Whether "Pair a phone" works now.
     pub can_pair: bool,
     pub pair_disabled_reason: Option<String>,
@@ -496,6 +501,7 @@ pub struct SettingsScreen {
     scheduled_worktrees: ScheduledWorktrees,
     mcp: McpSettings,
     textgen: TextGenSettings,
+    local_models: LocalModelsSettings,
     /// The devices there were when the code was made: a new one means the code was used.
     baseline: BTreeSet<DeviceId>,
     busy: bool,
@@ -552,6 +558,7 @@ impl SettingsScreen {
             scheduled_worktrees: ScheduledWorktrees::new(),
             mcp: McpSettings::new(),
             textgen: TextGenSettings::new(),
+            local_models: LocalModelsSettings::new(),
             baseline: BTreeSet::new(),
             busy: false,
             poll_generation: 0,
@@ -685,6 +692,7 @@ impl SettingsScreen {
         self.issues.set_online(online);
         self.scheduled_worktrees.set_online(online);
         self.textgen.set_online(online);
+        self.local_models.set_online(online);
         self.mcp.set_online(online);
         self.online = online;
         if !online {
@@ -932,6 +940,7 @@ impl SettingsScreen {
             Event::Issues(event) => self.issues.update(event),
             Event::ScheduledWorktrees(event) => self.scheduled_worktrees.update(event),
             Event::TextGen(event) => self.textgen.update(event),
+            Event::LocalModels(event) => self.local_models.update(event),
             Event::Mcp(event) => self.mcp.update(event),
             Event::AgentsLoaded(agents) => {
                 self.agents = Some(agents);
@@ -1026,6 +1035,10 @@ impl SettingsScreen {
             SettingsPage::Agents => {
                 let mut effects = vec![Effect::LoadAgents];
                 effects.extend(self.textgen.update(textgen_settings::Event::Opened));
+                effects.extend(
+                    self.local_models
+                        .update(local_models_settings::Event::Opened),
+                );
                 effects
             }
             SettingsPage::Worktrees => {
@@ -1303,6 +1316,7 @@ impl SettingsScreen {
             textgen: self
                 .textgen
                 .view(self.agents.as_deref().unwrap_or_default()),
+            local_models: self.local_models.view(),
             can_pair: self.can_pair() && !self.busy,
             pair_disabled_reason: self
                 .pairing_unavailable
@@ -1359,7 +1373,11 @@ mod tests {
         );
         assert_eq!(
             open(&mut screen, SettingsPage::Agents),
-            [Effect::LoadAgents, Effect::LoadTextGen]
+            [
+                Effect::LoadAgents,
+                Effect::LoadTextGen,
+                Effect::LoadLocalModels
+            ]
         );
         assert_eq!(
             open(&mut screen, SettingsPage::Worktrees),
@@ -1410,7 +1428,11 @@ mod tests {
         open(&mut screen, SettingsPage::Agents);
         assert_eq!(
             screen.update(Event::Refresh),
-            [Effect::LoadAgents, Effect::LoadTextGen]
+            [
+                Effect::LoadAgents,
+                Effect::LoadTextGen,
+                Effect::LoadLocalModels
+            ]
         );
     }
 

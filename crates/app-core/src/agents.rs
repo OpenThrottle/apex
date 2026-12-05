@@ -165,12 +165,15 @@ pub fn path_note(path: &PathInfo) -> Option<AgentPathNoteView> {
     })
 }
 
-/// The one-line fix for an agent that cannot run: how to install it, or how to log in. `None`
-/// for a usable one (an unknown login included).
+/// The one-line fix for an agent that cannot run: how to install it, how to log in, or why it is
+/// unavailable (the local endpoint does not answer). `None` for a usable one (an unknown login included).
 #[must_use]
 pub fn fix_line(agent: &AgentStatus) -> Option<String> {
     if !agent.installed {
         return Some(agent.install_fix());
+    }
+    if let Some(reason) = &agent.unavailable {
+        return Some(format!("unavailable: {reason}"));
     }
     (agent.login == LoginStatus::Unauthenticated)
         .then(|| AgentStatus::login_fix(&agent.id).to_owned())
@@ -222,7 +225,8 @@ fn account_record(agent: &AgentStatus) -> Option<AgentAccountRecord> {
     })
 }
 
-fn capitalized(text: &str) -> String {
+/// `text` with its first letter in upper case.
+pub(crate) fn capitalized(text: &str) -> String {
     let mut chars = text.chars();
     chars.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(chars).collect()
@@ -237,6 +241,8 @@ pub fn rows(agents: &[AgentStatus]) -> Vec<AgentRowView> {
         .map(|agent| {
             let (status_label, tone) = if !agent.installed {
                 ("Not installed", Tone::Danger)
+            } else if agent.unavailable.is_some() {
+                ("Unavailable", Tone::Danger)
             } else {
                 match agent.login {
                     LoginStatus::Authenticated => ("Ready", Tone::Success),
@@ -407,6 +413,7 @@ pub(crate) mod tests {
                 url: format!("https://example.com/{id}"),
                 commands: vec![format!("brew install {id}"), format!("npm i -g {id}")],
             }),
+            unavailable: None,
         }
     }
 
@@ -430,6 +437,27 @@ pub(crate) mod tests {
         assert_eq!(
             unusable_reason(&agents, "antigravity").as_deref(),
             Some("Antigravity is not logged in: run `agy` and sign in")
+        );
+    }
+
+    #[test]
+    fn an_installed_driver_that_is_unavailable_says_why_not_install_or_sign_in() {
+        let mut local = status("local", true, LoginStatus::Unknown);
+        local.name = "Local models".to_owned();
+        local.unavailable = Some("nothing is listening at http://localhost:11434/v1".to_owned());
+        let agents = [local];
+        assert_eq!(
+            unusable_reason(&agents, "local").as_deref(),
+            Some("Local models is unavailable: nothing is listening at http://localhost:11434/v1")
+        );
+        let rows = rows(&agents);
+        assert_eq!(rows[0].status_label, "Unavailable");
+        assert_eq!(rows[0].tone, Tone::Danger);
+        assert!(
+            rows[0]
+                .fix
+                .as_deref()
+                .is_some_and(|f| f.starts_with("unavailable:"))
         );
     }
 

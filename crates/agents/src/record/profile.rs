@@ -29,6 +29,8 @@ pub struct Profile {
     pub interrupt_after: Duration,
     /// What the scenarios' `max` effort is for this CLI: the highest its default model accepts.
     pub top_effort: &'static str,
+    /// How long one turn may run before it is killed.
+    pub run_limit: Duration,
 }
 
 /// The profile of the driver named `driver_id`.
@@ -41,6 +43,7 @@ pub fn profile(driver_id: &str) -> Option<Profile> {
         "cursor" => Some(CURSOR),
         "opencode" => Some(OPENCODE),
         "copilot" => Some(COPILOT),
+        "local" => Some(LOCAL),
         _ => None,
     }
 }
@@ -73,6 +76,7 @@ const CLAUDE: Profile = Profile {
     streaming_marker: "\"text_delta\"",
     interrupt_after: super::INTERRUPT_AFTER,
     top_effort: "max",
+    run_limit: super::RUN_LIMIT,
 };
 
 /// Codex pins its posture in the argv: every turn passes `--sandbox read-only` (or `-c
@@ -109,6 +113,7 @@ const CODEX: Profile = Profile {
     streaming_marker: "\"turn.started\"",
     interrupt_after: super::INTERRUPT_AFTER,
     top_effort: "max",
+    run_limit: super::RUN_LIMIT,
 };
 
 /// agy pins its posture in the argv, as codex does: a default turn passes `--settings
@@ -147,6 +152,7 @@ const ANTIGRAVITY: Profile = Profile {
     interrupt_after: Duration::from_millis(200),
     // `agy --help` lists `max`, but the default model refuses it (low, medium, high, xhigh).
     top_effort: "xhigh",
+    run_limit: super::RUN_LIMIT,
 };
 
 /// cursor-agent pins its posture in the argv (`--mode ask`, nothing, or `--force`), so the directory
@@ -182,6 +188,7 @@ const CURSOR: Profile = Profile {
     interrupt_after: Duration::from_millis(500),
     // No effort setting: the recorder drops the scenarios' effort for it.
     top_effort: "max",
+    run_limit: super::RUN_LIMIT,
 };
 
 /// OpenCode pins its posture in `OPENCODE_CONFIG_CONTENT` (the driver's command sets it; it is not
@@ -216,6 +223,7 @@ const OPENCODE: Profile = Profile {
     interrupt_after: Duration::from_millis(500),
     // No effort setting: the recorder drops the scenarios' effort for it.
     top_effort: "max",
+    run_limit: super::RUN_LIMIT,
 };
 
 /// Lines that describe the recording host's Copilot setup, not the run: its MCP servers (with their
@@ -272,6 +280,18 @@ const COPILOT: Profile = Profile {
     interrupt_after: Duration::from_millis(200),
     // No effort setting on `auto`: the recorder drops the scenarios' effort for it.
     top_effort: "max",
+    run_limit: super::RUN_LIMIT,
+};
+
+/// The local models driver is OpenCode on an injected provider, so its profile is OpenCode's: the
+/// posture and the endpoint are in `OPENCODE_CONFIG_CONTENT`, which is not part of the recorded
+/// argv. The recordings were made on Ollama with the model named here; a model served on the
+/// recording machine answers far slower than a hosted one (the first turn also loads it), so a
+/// turn gets longer.
+const LOCAL: Profile = Profile {
+    default_model: Some("qwen3.5:latest"),
+    run_limit: Duration::from_secs(900),
+    ..OPENCODE
 };
 
 #[cfg(test)]
@@ -288,6 +308,7 @@ mod tests {
             "cursor",
             "opencode",
             "copilot",
+            "local",
         ] {
             assert!(profile(id).is_some(), "{id}");
         }

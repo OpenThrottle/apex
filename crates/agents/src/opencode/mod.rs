@@ -100,6 +100,15 @@ impl OpencodeDriver {
         if let Some(cwd) = &request.cwd {
             args.extend(["--dir".to_owned(), cwd.to_string_lossy().into_owned()]);
         }
+        args.extend(Self::turn_args(request));
+        args
+    }
+
+    /// The arguments that say what to run, whichever way the CLI is started: `--auto` for full
+    /// access, the session to resume or fork, the model, and the prompt last, after `--`.
+    #[must_use]
+    pub fn turn_args(request: &RunRequest) -> Vec<String> {
+        let mut args: Vec<String> = Vec::new();
         if request.permission == PermissionMode::Bypass {
             args.push("--auto".to_owned());
         }
@@ -118,10 +127,18 @@ impl OpencodeDriver {
     }
 
     /// The inline config (`OPENCODE_CONFIG_CONTENT`) that pins `permission` and admits exactly
-    /// `add_dirs` outside the working directory. Written by hand: rule order matters (the last
-    /// match wins), and a JSON map would sort the keys.
+    /// `add_dirs` outside the working directory.
     #[must_use]
     pub fn config(permission: PermissionMode, add_dirs: &[PathBuf]) -> String {
+        format!("{{{}}}", Self::permission_rules(permission, add_dirs))
+    }
+
+    /// The `"permission":{…}` member of the inline config, without the braces around it, so
+    /// another driver of the same CLI can put its own members beside it ([`crate::local`]).
+    /// Written by hand: rule order matters (the last match wins), and a JSON map would sort the
+    /// keys.
+    #[must_use]
+    pub fn permission_rules(permission: PermissionMode, add_dirs: &[PathBuf]) -> String {
         let (edit, bash) = match permission {
             PermissionMode::Default => ("deny", "deny"),
             PermissionMode::AcceptEdits => ("allow", "deny"),
@@ -134,30 +151,19 @@ impl OpencodeDriver {
             dirs.push(format!("{}:\"allow\"", quoted(&format!("{dir}/**"))));
         }
         format!(
-            "{{\"permission\":{{\"edit\":\"{edit}\",\"bash\":\"{bash}\",\"external_directory\":{{{}}}}}}}",
+            "\"permission\":{{\"edit\":\"{edit}\",\"bash\":\"{bash}\",\"external_directory\":{{{}}}}}",
             dirs.join(",")
         )
     }
-}
 
-impl AgentDriver for OpencodeDriver {
-    fn id(&self) -> &'static str {
-        "opencode"
-    }
-
-    fn capabilities(&self) -> DriverCapabilities {
+    /// What a driver of this CLI declares, as `id` and `name` offering `models`: every access
+    /// mode, forks, and no effort list.
+    #[must_use]
+    pub fn capabilities_as(id: &str, name: &str, models: Vec<ModelOption>) -> DriverCapabilities {
         DriverCapabilities {
-            id: self.id().to_owned(),
-            name: "OpenCode".to_owned(),
-            models: MODELS
-                .iter()
-                .map(|(id, name)| ModelOption {
-                    id: (*id).to_owned(),
-                    name: (*name).to_owned(),
-                    is_default: *id == DEFAULT_MODEL,
-                    context_window: None,
-                })
-                .collect(),
+            id: id.to_owned(),
+            name: name.to_owned(),
+            models,
             efforts: Vec::new(),
             default_effort: String::new(),
             access_modes: ChatAccess::ALL.to_vec(),
@@ -170,18 +176,42 @@ impl AgentDriver for OpencodeDriver {
         }
     }
 
-    fn binary(&self) -> Option<Binary> {
-        Some(BINARY)
-    }
-
-    /// OpenCode mints its own session id and has no system-prompt flag.
-    fn traits(&self) -> DriverTraits {
+    /// How the CLI is driven: it mints its own session id and has no system-prompt flag.
+    #[must_use]
+    pub fn cli_traits() -> DriverTraits {
         DriverTraits {
             session_ids: SessionIds::Assigned,
             system_prompt: SystemPrompt::PromptPrefix,
             cwd_as_add_dir: false,
             close_stdin: true,
         }
+    }
+}
+
+impl AgentDriver for OpencodeDriver {
+    fn id(&self) -> &'static str {
+        "opencode"
+    }
+
+    fn capabilities(&self) -> DriverCapabilities {
+        let models = MODELS
+            .iter()
+            .map(|(id, name)| ModelOption {
+                id: (*id).to_owned(),
+                name: (*name).to_owned(),
+                is_default: *id == DEFAULT_MODEL,
+                context_window: None,
+            })
+            .collect();
+        Self::capabilities_as(self.id(), "OpenCode", models)
+    }
+
+    fn binary(&self) -> Option<Binary> {
+        Some(BINARY)
+    }
+
+    fn traits(&self) -> DriverTraits {
+        Self::cli_traits()
     }
 
     fn command(&self, request: &RunRequest) -> Result<CommandSpec, String> {
@@ -330,16 +360,17 @@ impl OpencodeDecoder {
 
     fn tool(&mut self, part: ToolPart) -> Vec<AgentEvent> {
         let mut events = Vec::new();
-        if self.opened.insert(part.call_id.clone()) {
+        let call = part.call();
+        if self.opened.insert(call.clone()) {
             events.push(AgentEvent::ToolCall {
-                id: part.call_id.clone(),
+                id: call.clone(),
                 name: part.tool.clone(),
                 input: part.state.input.clone(),
             });
         }
         match part.state.status.as_str() {
             "completed" => events.push(AgentEvent::ToolResult {
-                id: part.call_id,
+                id: call.clone(),
                 output: part.state.output.unwrap_or_default(),
                 is_error: false,
             }),
@@ -350,7 +381,7 @@ impl OpencodeDecoder {
                     None => "tool error".to_owned(),
                 };
                 events.push(AgentEvent::ToolResult {
-                    id: part.call_id,
+                    id: call,
                     output: text.clone(),
                     is_error: true,
                 });
