@@ -2011,6 +2011,11 @@ impl App {
         self.resolve_reload_plans(&mut effects);
         effects.extend(self.chat_list.set_open_chat(self.open_chat_id()));
         self.add.set_root(self.settings.repositories_root());
+        if self.add.wants_root() {
+            effects.push(Effect::LoadWorktreeSettings {
+                scope: ot_client::domain::SettingsScope::Global,
+            });
+        }
         effects.extend(self.repository_arrived());
         effects.extend(self.repository_published());
         effects.dedup();

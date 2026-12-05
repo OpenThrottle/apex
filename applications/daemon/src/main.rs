@@ -182,8 +182,8 @@ fn lock_data_dir(db: &Path) -> anyhow::Result<File> {
 }
 
 /// Keep the data folder to its owner: the database, the TLS key and the socket's neighbours are
-/// private to the user (ADR-13). A folder `lock_data_dir` just made is already 0700 (the user's
-/// umask applies, and a stricter one wins); a folder that exists with group or other access is
+/// private to the user (ADR-13). A folder `lock_data_dir` just made is already 0700, whatever the
+/// umask (`create_private_dir` asks for the mode explicitly, and a umask only removes bits); a folder that exists with group or other access is
 /// tightened to 0700 only when it is the default data folder, since a custom `--db` may sit in a
 /// shared place (a home folder, `/tmp`) that is not ours to change. Anywhere else it only warns.
 fn secure_data_dir(db: &Path) -> anyhow::Result<()> {
@@ -208,10 +208,27 @@ fn secure_data_dir(db: &Path) -> anyhow::Result<()> {
         tracing::warn!(
             dir = %dir.display(),
             mode = format!("{:o}", mode & 0o777),
-            "the data folder is accessible to other users; the database holds your plans and device tokens' hashes. chmod 700 it"
+            "the data folder {} is accessible to other users, and it holds your plans and device tokens' hashes. \
+             otd leaves a folder you chose with --db as it is; to make it private, run: chmod 700 {}",
+            dir.display(),
+            shell_quote(dir)
         );
     }
     Ok(())
+}
+
+/// `path` as one shell word, single-quoted only when it needs to be, for a command a user copies.
+fn shell_quote(path: &Path) -> String {
+    let text = path.display().to_string();
+    let plain = !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-+,:@%".contains(c));
+    if plain {
+        text
+    } else {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
 }
 
 /// Log to stderr (for development and `launchd`'s capture) and to a daily-rotating file in

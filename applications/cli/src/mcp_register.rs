@@ -779,6 +779,24 @@ pub(crate) fn status(lookup: &Lookup, expected: &Path, only: Option<Client>) -> 
     }
 }
 
+/// The first-run next step, said once rather than per client.
+pub(crate) const FIRST_RUN_HINT: &str = "no agent can reach OpenThrottle yet: run `ot mcp install`";
+
+/// Why a dev build's registrations are shown but not judged.
+pub(crate) const NOT_JUDGED: &str = "registrations are not judged: this ot-mcp is not inside an \
+     OpenThrottle.app, so there is no installed copy to compare them with";
+
+/// A first run: at least one client's CLI is installed and none of them has any
+/// `openthrottle-apex` registration yet. A stale or customised one is not a first run.
+pub(crate) fn is_first_run(status: &McpStatus) -> bool {
+    let mut installed = status
+        .clients
+        .iter()
+        .filter(|c| c.state != State::ClientMissing)
+        .peekable();
+    installed.peek().is_some() && installed.all(|c| c.state == State::NotConnected)
+}
+
 // ---- the shell -------------------------------------------------------------------------------
 
 fn report(verb: &str, results: &Results, quiet_unchanged: bool) -> (String, bool) {
@@ -826,6 +844,12 @@ fn report_status(status: &McpStatus) -> String {
             let _ = write!(out, " [{error}]");
         }
         out.push('\n');
+    }
+    if !status.in_bundle {
+        let _ = writeln!(out, "{NOT_JUDGED}");
+    }
+    if is_first_run(status) {
+        let _ = writeln!(out, "next: {FIRST_RUN_HINT}");
     }
     out
 }
@@ -1444,6 +1468,44 @@ esac
         assert_eq!(lookup.locate(Client::Codex), Some(own));
         lookup.codex_override = Some("/no/such/codex");
         assert_eq!(lookup.locate(Client::Codex), None);
+    }
+
+    #[test]
+    fn status_names_the_first_run_step_under_its_table() {
+        let row = |client, state, command: Option<&str>| ClientStatus {
+            client,
+            state,
+            cli: Some("/bin/x".to_owned()),
+            command: command.map(str::to_owned),
+            agent_client_id: Some("a".to_owned()),
+            error: None,
+        };
+        let first = McpStatus {
+            expected: "/Applications/OpenThrottle.app/Contents/MacOS/ot-mcp".to_owned(),
+            in_bundle: true,
+            clients: vec![
+                row(Client::Claude, State::NotConnected, None),
+                row(Client::Codex, State::ClientMissing, None),
+            ],
+        };
+        let text = report_status(&first);
+        assert!(
+            text.ends_with("next: no agent can reach OpenThrottle yet: run `ot mcp install`\n"),
+            "{text}"
+        );
+        assert!(!text.contains("not judged"), "{text}");
+
+        let dev = McpStatus {
+            expected: "/src/target/debug/ot-mcp".to_owned(),
+            in_bundle: false,
+            clients: vec![row(Client::Claude, State::Stale, Some("/old/ot-mcp"))],
+        };
+        let text = report_status(&dev);
+        assert!(text.contains("registrations are not judged"), "{text}");
+        assert!(
+            !text.contains("next:"),
+            "a stale registration is not a first run: {text}"
+        );
     }
 
     #[test]

@@ -487,6 +487,8 @@ pub(crate) struct AddRepository {
     arrival: Option<Arrival>,
     /// Where new clones and projects go (the repositories location), for default destinations.
     root: Option<String>,
+    /// The root was asked for while this flow is open (see [`Self::wants_root`]).
+    root_requested: bool,
 }
 
 fn join(root: Option<&str>, tail: &str) -> Option<String> {
@@ -685,12 +687,30 @@ impl AddRepository {
             panel_request: 0,
             arrival: None,
             root: None,
+            root_requested: false,
         }
     }
 
     /// The repositories location, as settings last read it.
     pub(crate) fn set_root(&mut self, root: Option<String>) {
         self.root = root;
+    }
+
+    /// Whether to load the repositories location now: a clone or new-project flow is open, so its
+    /// default destination is on screen, and the location has not been read (Settings was never
+    /// opened, as on a fresh install). Asks once per open flow, so a failed load is not retried in
+    /// a loop; closing the flow allows the next one to ask again.
+    pub(crate) fn wants_root(&mut self) -> bool {
+        let shows_destination = matches!(self.flow, Some(Flow::Clone(_) | Flow::Project(_)));
+        if !shows_destination {
+            self.root_requested = false;
+            return false;
+        }
+        if self.root.is_some() || !self.online || self.root_requested {
+            return false;
+        }
+        self.root_requested = true;
+        true
     }
 
     pub(crate) fn set_online(&mut self, online: bool) {
@@ -1657,6 +1677,41 @@ mod tests {
             add.input(AddRepositoryInput::Close);
             add.input(open.clone());
         }
+    }
+
+    #[test]
+    fn an_unread_repositories_location_is_asked_for_once_per_destination_sheet() {
+        let mut add = AddRepository::new(true, Duration::ZERO);
+        add.set_online(true);
+        assert!(!add.wants_root(), "no sheet, nothing to show");
+        add.input(AddRepositoryInput::Open {
+            action: AddAction::AddFolder,
+        });
+        assert!(
+            !add.wants_root(),
+            "adding a folder shows no default destination"
+        );
+        add.input(AddRepositoryInput::Close);
+
+        add.input(AddRepositoryInput::Open {
+            action: AddAction::Clone,
+        });
+        assert!(add.wants_root());
+        assert!(!add.wants_root(), "asked already while this sheet is open");
+        add.input(AddRepositoryInput::Close);
+        assert!(!add.wants_root());
+
+        add.input(AddRepositoryInput::Open {
+            action: AddAction::NewProject,
+        });
+        assert!(add.wants_root(), "a new sheet asks again");
+        add.set_root(Some("~/.openthrottle/repositories".to_owned()));
+        add.input(AddRepositoryInput::Close);
+        assert!(!add.wants_root());
+        add.input(AddRepositoryInput::Open {
+            action: AddAction::Clone,
+        });
+        assert!(!add.wants_root(), "a known location is not read again");
     }
 
     #[test]

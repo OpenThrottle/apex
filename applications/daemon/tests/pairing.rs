@@ -336,6 +336,82 @@ async fn a_data_folder_the_daemon_creates_is_private() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Start `otd` under `umask 022` with `HOME` at `home`, without TCP, and wait for its ready line.
+/// `db` of `None` leaves the database at its default place under `home`. Returns the child, with
+/// stderr piped for the caller to read once it is killed.
+async fn spawn_with_umask_022(
+    home: &std::path::Path,
+    db: Option<&std::path::Path>,
+) -> anyhow::Result<tokio::process::Child> {
+    let mut command = tokio::process::Command::new("/bin/sh");
+    command
+        .arg("-c")
+        .arg(r#"umask 022; exec "$0" "$@""#)
+        .arg(env!("CARGO_BIN_EXE_otd"))
+        .env("HOME", home)
+        .env("OTD_SIGN_IN", "off")
+        .env_remove("OTD_DB")
+        .env_remove("OTD_SOCKET")
+        .arg("--socket")
+        .arg(home.join("otd.sock"))
+        .arg("--model-dir")
+        .arg(home.join("no-model"))
+        .env("RUST_LOG", "warn")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(db) = db {
+        command.arg("--db").arg(db);
+    }
+    let mut child = command.spawn()?;
+    let stdout = child.stdout.take().context("stdout")?;
+    let mut lines = tokio::io::BufReader::new(stdout);
+    let mut ready = String::new();
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        tokio::io::AsyncBufReadExt::read_line(&mut lines, &mut ready),
+    )
+    .await
+    .context("otd never printed its ready line")??;
+    anyhow::ensure!(!ready.is_empty(), "otd exited before it was ready");
+    Ok(child)
+}
+
+#[tokio::test]
+async fn the_default_data_folder_is_private_under_a_loose_umask() -> anyhow::Result<()> {
+    // Under umask 022 a plain `create_dir` would give 0755; the default folder must come out 0700.
+    let home = tempfile::tempdir()?;
+    let data = ot_client::domain::data_dir(home.path());
+    assert!(!data.exists());
+    let mut child = spawn_with_umask_022(home.path(), None).await?;
+    assert_eq!(mode(&data)?, 0o700, "the default data folder must be 0700");
+    child.kill().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_shared_custom_data_folder_is_left_alone_with_the_command_to_fix_it() -> anyhow::Result<()>
+{
+    let home = tempfile::tempdir()?;
+    let custom = home.path().join("custom");
+    std::fs::create_dir(&custom)?;
+    std::fs::set_permissions(&custom, std::fs::Permissions::from_mode(0o755))?;
+    let mut child = spawn_with_umask_022(home.path(), Some(&custom.join("otd.db"))).await?;
+    child.kill().await?;
+    let out = child.wait_with_output().await?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        mode(&custom)?,
+        0o755,
+        "a folder chosen with --db is not ours to change"
+    );
+    assert!(
+        stderr.contains(&format!("chmod 700 {}", custom.display())),
+        "the warning names the exact command: {stderr}"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn pairing_is_off_without_tcp() -> anyhow::Result<()> {
     // `Daemon::start` always passes `--tcp`; a later `--tcp` would override, so spawn by hand.
