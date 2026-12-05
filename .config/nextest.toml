@@ -1,0 +1,21 @@
+# nextest configuration, read by `cargo nextest run` and so by `cargo xtask ci`.
+# https://nexte.st/docs/configuration/
+
+[test-groups]
+# Tests that spawn `otd`, `ot` or `ot-mcp`, or wait on a stub CLI, against a fixed deadline. At
+# load averages of 20 to 42 they timed out when many ran at once (OT plan 01a239ed), so at most
+# four run together; every other test keeps the full parallelism.
+heavy = { max-threads = 4 }
+
+[profile.default]
+# Report a test as slow after a minute. Nothing is terminated: a test's own deadline decides.
+slow-timeout = { period = "60s" }
+
+[[profile.default.overrides]]
+filter = """
+    (package(otd) & (binary(loop_runs) | binary(lifecycle) | binary(cli_mcp) | binary(cli_repo)))
+    | (package(ot-mcp) & kind(test))
+    | (package(ot-chat) & binary(apps))
+    | (package(ot-loop) & test(/^forge::forgejo::/))
+"""
+test-group = "heavy"

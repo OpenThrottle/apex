@@ -18,7 +18,7 @@ const TIMING: Timing = Timing {
 };
 
 async fn exit_status(daemon: &mut Daemon) -> anyhow::Result<std::process::ExitStatus> {
-    tokio::time::timeout(Duration::from_secs(20), daemon.child.wait())
+    tokio::time::timeout(common::PATIENCE, daemon.child.wait())
         .await
         .context("otd did not exit in time")?
         .context("waiting for otd")

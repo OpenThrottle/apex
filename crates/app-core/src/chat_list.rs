@@ -2892,6 +2892,39 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_demo_chats_keep_a_today_section_around_midnight() {
+        const MIN: i64 = 60_000;
+        let midnight_utc = NOW - NOW.rem_euclid(DAY_MS);
+        // 00:03 UTC, and 23:57 at UTC-8 (07:57 UTC the next day).
+        for (now, offset) in [
+            (midnight_utc + 3 * MIN, 0),
+            (midnight_utc + DAY_MS + 7 * HOUR + 57 * MIN, -8 * 3600),
+        ] {
+            let mut screen = screen();
+            screen.clock = Clock::fixed(now);
+            screen.update(Event::SetUtcOffset(offset));
+            load(
+                &mut screen,
+                crate::memory::MemoryDaemon::demo_chat_items_at(now),
+                None,
+            );
+            let kinds: Vec<_> = screen.view(None).sections.iter().map(|s| s.kind).collect();
+            assert_eq!(
+                kinds,
+                [
+                    ChatSectionKind::Pinned,
+                    ChatSectionKind::Active,
+                    ChatSectionKind::Today,
+                    ChatSectionKind::Previous7Days,
+                    ChatSectionKind::Older,
+                    ChatSectionKind::Settled
+                ],
+                "at {now} with offset {offset}"
+            );
+        }
+    }
+
+    #[test]
     fn today_follows_the_local_time_zone() {
         let mut screen = screen();
         // 20:00 UTC on some day is already tomorrow at UTC+5.

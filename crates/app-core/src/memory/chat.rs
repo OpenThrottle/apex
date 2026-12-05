@@ -30,6 +30,24 @@ use crate::client::{ChatListStream, ChatStream, ClientFailure, FailureKind, Fall
 /// Filler chats behind the seeds, so the sidebar runs to two pages (`chat.list` serves 50).
 const ARCHIVE_CHATS: usize = 60;
 
+/// How far back the demo's "today" chats reach.
+const TODAY_SPAN_MS: i64 = 6 * 3_600_000;
+
+/// When a demo record `age` milliseconds old is stamped, so it falls on the same UTC day as `now`
+/// if `age` is under [`TODAY_SPAN_MS`]. Just after midnight UTC a chat hours old would land on the
+/// previous day and leave the sidebar's Today section; those ages are squeezed, in order, into the
+/// part of today already gone. Older ages are kept as they are.
+pub(super) fn demo_stamp(now: i64, age: i64) -> i64 {
+    const DAY_MS: i64 = 86_400_000;
+    let elapsed = now.rem_euclid(DAY_MS);
+    let age = if age < TODAY_SPAN_MS && elapsed < TODAY_SPAN_MS {
+        age * elapsed / TODAY_SPAN_MS
+    } else {
+        age
+    };
+    now - age
+}
+
 fn id(n: u128) -> Uuid {
     Uuid::from_u128(0x0000_0000_0000_7000_8000_0000_0001_0000 + n)
 }
@@ -362,13 +380,13 @@ impl ChatState {
                 "/Users/demo/.openthrottle/worktrees/threads/shared-types".to_owned(),
             ),
             group_id: None,
-            created_at: UnixMillis(now - 6 * hour),
-            updated_at: UnixMillis(now - 5 * hour),
+            created_at: UnixMillis(demo_stamp(now, 6 * hour)),
+            updated_at: UnixMillis(demo_stamp(now, 5 * hour)),
         };
         self.chats.push(record.clone());
         for (n, prompt) in prompts.iter().enumerate() {
             let seq = i64::try_from(n).unwrap_or(0) + 1;
-            let at = UnixMillis(now - (6 - seq) * hour);
+            let at = UnixMillis(demo_stamp(now, (6 - seq) * hour));
             let turn = ChatTurn {
                 kind: ot_client::domain::ChatTurnKind::Prompt,
                 subject: None,
@@ -620,7 +638,11 @@ impl MemoryDaemon {
     }
 
     pub(super) fn seed_chats(&self) {
-        let now = UnixMillis::now().0;
+        self.seed_chats_at(UnixMillis::now().0);
+    }
+
+    /// The demo chats, aged relative to `now` (Unix milliseconds).
+    pub(super) fn seed_chats_at(&self, now: i64) {
         let (min, hour, day) = (60_000, 3_600_000, 86_400_000);
         let mut state = self.state();
         // `seed_projects` lists the repositories; make sure they exist when it did not run.
@@ -700,8 +722,8 @@ impl MemoryDaemon {
                 pending_repository_ids: Vec::new(),
                 thread_folder: None,
                 group_id: None,
-                created_at: UnixMillis(now - age),
-                updated_at: UnixMillis(now - age),
+                created_at: UnixMillis(demo_stamp(now, age)),
+                updated_at: UnixMillis(demo_stamp(now, age)),
             };
             chat.chats.push(record.clone());
             record
@@ -730,9 +752,11 @@ impl MemoryDaemon {
                 job_id: (!waiting).then(|| JobId::from(id(9000 + turn_n))),
                 outcome: None,
                 cost_usd: None,
-                created_at: UnixMillis(now - age),
-                started_at: (!waiting).then_some(UnixMillis(now - age)),
-                finished_at: status.is_settled().then_some(UnixMillis(now - age + min)),
+                created_at: UnixMillis(demo_stamp(now, age)),
+                started_at: (!waiting).then_some(UnixMillis(demo_stamp(now, age))),
+                finished_at: status
+                    .is_settled()
+                    .then_some(UnixMillis((demo_stamp(now, age) + min).min(now))),
                 cancel_requested_at: None,
                 agent_account: (!waiting).then(super::demo_account),
             };
@@ -2333,6 +2357,24 @@ impl MemoryDaemon {
             chat.publish_chat(chat_id);
         }
         self.start_next(chat_id);
+    }
+}
+
+#[cfg(test)]
+impl MemoryDaemon {
+    /// The demo's chat rows seeded at `now`, in list order, for grouping tests.
+    pub(crate) fn demo_chat_items_at(now: i64) -> Vec<ChatListItem> {
+        let daemon = Self::empty();
+        daemon.seed_chats_at(now);
+        let state = daemon.state();
+        let chat = &state.chat;
+        let mut chats: Vec<&Chat> = chat
+            .chats
+            .iter()
+            .filter(|c| in_view(c, ChatListKind::Active))
+            .collect();
+        chats.sort_by_key(|c| sort_key(c, ChatListKind::Active));
+        chats.iter().filter_map(|c| chat.item(c.id)).collect()
     }
 }
 
