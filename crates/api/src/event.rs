@@ -51,6 +51,9 @@ pub enum Change {
     /// A run of this plan changed outside its own lifecycle (its pull request merged, OT plan
     /// 700f39eb); refetch the plan's runs.
     PlanRunsChanged(PlanId),
+    /// The loop queue changed: an entry was added, removed, reordered, started or finished, or
+    /// its settings or state moved; refetch `loopQueue.get`.
+    LoopQueueChanged,
 }
 
 /// A [`Change`] as recorded in the durable `events` table, in the same transaction as the write.

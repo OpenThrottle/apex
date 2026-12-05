@@ -5,7 +5,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Patch, PlanId, ProjectId, TaskId, UnixMillis, WorkStatus};
+use crate::{Patch, PlanId, ProjectId, RunStatus, TaskId, UnixMillis, WorkStatus};
 
 /// A plan: a goal and the ordered tasks that reach it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +107,34 @@ pub struct PlanPatch {
 pub struct PlanListItem {
     pub plan: Plan,
     pub tasks: Vec<(TaskId, WorkStatus)>,
+    /// The titles of `tasks`, index for index, so a row can name the task a run is on. Empty from
+    /// an older daemon; a task added since the page loaded has none.
+    #[serde(default)]
+    pub task_titles: Vec<String>,
+    /// The plan's newest run, by creation; none for a plan never run.
+    #[serde(default)]
+    pub latest_run: Option<PlanLatestRun>,
+}
+
+/// What a plan list row needs of the plan's newest run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanLatestRun {
+    pub status: RunStatus,
+    pub branch: Option<String>,
+}
+
+/// How `plan.page` orders plans.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PlanSort {
+    /// Newest created first: the order a call naming no sort gets.
+    #[default]
+    Created,
+    /// Most recently updated first.
+    Updated,
+    /// Title A to Z, ignoring case.
+    Title,
 }
 
 /// A tag on a plan, as v1's `plan_tags` returns it.

@@ -502,6 +502,8 @@ mod tests {
         PlanListItem {
             plan: p,
             tasks: Vec::new(),
+            task_titles: Vec::new(),
+            latest_run: None,
         }
     }
 

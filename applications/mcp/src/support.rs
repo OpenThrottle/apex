@@ -100,7 +100,8 @@ fn conflict_message(conflict: Conflict) -> String {
         | Conflict::ActionNameTaken { .. }
         | Conflict::ActionShortcutTaken { .. }
         | Conflict::ProjectFolderCapReached { .. }
-        | Conflict::ProjectRepositoryCapReached { .. } => {
+        | Conflict::ProjectRepositoryCapReached { .. }
+        | Conflict::LoopQueue(_) => {
             return conflict.to_string();
         }
     };

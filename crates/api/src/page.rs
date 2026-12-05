@@ -64,6 +64,29 @@ impl Cursor {
 }
 
 impl Cursor {
+    /// The cursor for the plan page after the row keyed `(title, id)`, for a page sorted by title.
+    #[must_use]
+    pub fn for_title(title: &str, id: impl Display) -> Self {
+        Self(to_hex(format!("{id}:{title}").as_bytes()))
+    }
+
+    /// The `(title, id)` this title cursor holds. A cursor no title-sorted page produced (a
+    /// time-sorted one included) is [`ApiError::Invalid`].
+    pub fn decode_title<Id: FromStr>(&self) -> Result<(String, Id), ApiError> {
+        let malformed = || {
+            ApiError::Invalid(
+                "`after` is malformed: pass back a page's `next` as it came".to_owned(),
+            )
+        };
+        let text =
+            String::from_utf8(from_hex(&self.0).ok_or_else(malformed)?).map_err(|_| malformed())?;
+        let (id, title) = text.split_once(':').ok_or_else(malformed)?;
+        let id = id.parse().map_err(|_| malformed())?;
+        Ok((title.to_owned(), id))
+    }
+}
+
+impl Cursor {
     /// The cursor for the chat list page after the row keyed `(pinned, at, id)`.
     #[must_use]
     pub fn for_chat(pinned: bool, at: UnixMillis, id: impl Display) -> Self {
@@ -119,7 +142,8 @@ pub struct Page<T> {
 }
 
 /// What `plan.page` returns: a page of plans, each with its tasks' statuses, and how many plans
-/// the whole table holds in each status (whatever the filter), for the filter chips.
+/// match the project and title filter in each status (whatever the status filter), for the filter
+/// chips.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanPage {
@@ -154,6 +178,23 @@ mod tests {
         );
         let plan = Cursor::new(UnixMillis(42), PlanId::new_v7());
         assert!(plan.decode_chat::<ot_domain::ChatId>().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_title_cursor_keeps_colons_and_is_not_a_time_cursor() -> Result<(), ApiError> {
+        let id = PlanId::new_v7();
+        let cursor = Cursor::for_title("fix: a:b", id);
+        assert_eq!(
+            cursor.decode_title::<PlanId>()?,
+            ("fix: a:b".to_owned(), id)
+        );
+        assert!(cursor.decode::<PlanId>().is_err());
+        assert!(
+            Cursor::new(UnixMillis(7), id)
+                .decode_title::<PlanId>()
+                .is_err()
+        );
         Ok(())
     }
 

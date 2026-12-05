@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT plan_id AS \"plan_id!\", id AS \"id!\", status AS \"status!\" FROM tasks\n               WHERE plan_id IN (SELECT value FROM json_each(?1))\n               ORDER BY plan_id, sort_order, created_at, id",
+  "query": "SELECT plan_id AS \"plan_id!\", status AS \"status!\", branch FROM plan_runs\n               WHERE plan_id IN (SELECT value FROM json_each(?1))\n               ORDER BY created_at, id",
   "describe": {
     "columns": [
       {
@@ -9,30 +9,30 @@
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "tasks",
+            "table": "plan_runs",
             "name": "plan_id"
           }
         }
       },
       {
-        "name": "id!",
+        "name": "status!",
         "ordinal": 1,
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "tasks",
-            "name": "id"
+            "table": "plan_runs",
+            "name": "status"
           }
         }
       },
       {
-        "name": "status!",
+        "name": "branch",
         "ordinal": 2,
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "tasks",
-            "name": "status"
+            "table": "plan_runs",
+            "name": "branch"
           }
         }
       }
@@ -43,8 +43,8 @@
     "nullable": [
       false,
       false,
-      false
+      true
     ]
   },
-  "hash": "c2628050fe9fc983eab1d24d1a68bbe1ca06e8adbc5f1fe4af89b975ba985c73"
+  "hash": "afe37596ad3fab996fc9f5b2baeef3eb42d9f4aec2138c7534e5f4f664a5fb0d"
 }

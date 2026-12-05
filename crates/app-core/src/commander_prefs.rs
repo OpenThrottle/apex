@@ -20,6 +20,9 @@ pub const MAX_ENTITIES: usize = 8;
 /// How many run commands are kept.
 pub const MAX_COMMANDS: usize = 5;
 
+/// How many recently used projects are kept (the plans list's project picker).
+pub const MAX_PROJECTS: usize = 5;
+
 /// What a recent entity is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RecentEntityKind {
@@ -46,6 +49,11 @@ pub struct CommanderPrefs {
     pub entities: Vec<RecentEntity>,
     /// Command ids (`ot_commander::CommandId`).
     pub commands: Vec<String>,
+    /// Project ids last picked in the plans list's project picker, latest first. It lives here
+    /// because this is the one small prefs file the driver already reads and writes; an older file
+    /// without it reads as none.
+    #[serde(default)]
+    pub projects: Vec<String>,
 }
 
 impl CommanderPrefs {
@@ -75,6 +83,17 @@ impl CommanderPrefs {
         self.commands.retain(|c| c != id);
         self.commands.insert(0, id.to_owned());
         self.commands.truncate(MAX_COMMANDS);
+        *self != before
+    }
+
+    /// Put the project `id` first, dropping an earlier entry for it. Returns whether anything
+    /// changed.
+    pub fn record_project(&mut self, id: &str) -> bool {
+        let before = self.clone();
+        self.version = VERSION;
+        self.projects.retain(|p| p != id);
+        self.projects.insert(0, id.to_owned());
+        self.projects.truncate(MAX_PROJECTS);
         *self != before
     }
 
@@ -139,6 +158,37 @@ mod tests {
             title: format!("plan {id}"),
             plan_title: None,
         }
+    }
+
+    #[test]
+    fn recent_projects_are_latest_first_deduped_capped_and_survive_a_save() {
+        let mut prefs = CommanderPrefs::default();
+        for n in 0..8 {
+            assert!(prefs.record_project(&n.to_string()));
+        }
+        assert_eq!(prefs.projects, ["7", "6", "5", "4", "3"]);
+        assert!(prefs.record_project("5"));
+        assert_eq!(prefs.projects, ["5", "7", "6", "4", "3"]);
+        assert!(!prefs.record_project("5"), "already first: nothing to save");
+        let dir = std::env::temp_dir().join(format!("ot-recent-projects-{}", std::process::id()));
+        save(&dir, &prefs).expect("save");
+        assert_eq!(load(&dir).projects, prefs.projects);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_from_before_recent_projects_still_loads() {
+        let dir = std::env::temp_dir().join(format!("ot-old-prefs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(
+            dir.join(FILE),
+            r#"{"version":1,"entities":[],"commands":["a"]}"#,
+        )
+        .expect("write");
+        let prefs = load(&dir);
+        assert_eq!(prefs.commands, ["a"]);
+        assert!(prefs.projects.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

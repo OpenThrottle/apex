@@ -19,22 +19,22 @@ use ot_client::domain::{
     AgentClient, AgentClientId, AgentStatus, AgentTier, AvatarMime, Chat, ChatChild, ChatGroup,
     ChatGroupId, ChatId, ChatIssueLink, ChatListItem, ChatListView as ChatListKind, ChatTurn,
     ChatTurnId, Checkout, CheckoutId, Device, DeviceId, DriverCapabilities, NewProject,
-    NewSchedule, OutputChunk, PermissionChoice, Plan, PlanId, PlanPatch, PlanRun, ProjectId,
-    ProjectPatch, QuestionAnswers, Repository, RepositoryId, RepositoryPatch, RunId, ScheduleDraft,
-    ScheduleId, ScheduleRun, ScheduleSpec, SearchResults, Task, TaskId, TurnEdit, UsageRange,
-    WorkStatus,
+    NewSchedule, OutputChunk, PermissionChoice, Plan, PlanId, PlanMessage, PlanPatch, PlanRun,
+    PlanSort, ProjectId, ProjectPatch, QuestionAnswers, Repository, RepositoryId, RepositoryPatch,
+    RunId, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchResults, Task,
+    TaskId, TaskPatch, TurnEdit, UsageRange, WorkStatus,
 };
 use ot_client::{
     AgentSessionChange, Base64Bytes, ChangesBase, ChatAppResource, ChatChanges, ChatSent,
     ChatSession, ChatStreamEvent, ChatTurnsPage, Conflict, Cursor, DirectoryListing, EntityChanged,
     FieldError, FileSearchParams, FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate,
-    IdMatch, IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuesStatus,
-    McpCatalogEntry, McpImportPick, McpImportScan, McpImported, McpInstancePatch, McpInstanceRef,
-    McpInstanceState, McpOAuthStarted, McpSecretSaved, ModelFetchEvent, ModelFetchStart,
-    ModelStatus, NewMcpInstance, OtApiClient, Page, PairingInvite, PathInfo, PathUpdate,
-    PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, RepoActionResult,
-    ResolvedItem, RewindConfirm, RewindPreview, RewindResult, ScheduleListChanged,
-    ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
+    IdMatch, IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuesStatus, LoopQueue,
+    LoopQueueSettingsPatch, McpCatalogEntry, McpImportPick, McpImportScan, McpImported,
+    McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted, McpSecretSaved,
+    ModelFetchEvent, ModelFetchStart, ModelStatus, NewMcpInstance, OtApiClient, Page,
+    PairingInvite, PathInfo, PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar,
+    ProjectSummary, RepoActionResult, ResolvedItem, RewindConfirm, RewindPreview, RewindResult,
+    ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
     ScheduledWorktreeSize, SettingEntry, ShipMessages, SourceControlStatus, TaskStatusChanged,
     TerminalEvent, TerminalId, TerminalOutput, TerminalSummary, TurnSettings, UsageSummary,
     WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
@@ -197,12 +197,16 @@ pub type TerminalOutputStream = mpsc::UnboundedReceiver<TerminalOutput>;
 pub trait AppClient: Send + Sync + 'static {
     fn ping(&self) -> impl Future<Output = Fallible<()>> + Send;
     /// One page of plans with their tasks' statuses and the per-status counts (`plan.page`).
+    #[allow(clippy::too_many_arguments)]
     fn plan_page(
         &self,
         after: Option<Cursor>,
         limit: Option<u32>,
         statuses: Option<Vec<WorkStatus>>,
         project_id: Option<ProjectId>,
+        title: Option<String>,
+        sort: Option<PlanSort>,
+        no_project: bool,
     ) -> impl Future<Output = Fallible<PlanPage>> + Send;
     fn plan_get(&self, id: PlanId) -> impl Future<Output = Fallible<Option<Plan>>> + Send;
     /// Which of `ids` name a plan or a task (`item.resolve`), in request order; the rest are
@@ -357,6 +361,14 @@ pub trait AppClient: Send + Sync + 'static {
         driver: Option<String>,
     ) -> impl Future<Output = Fallible<PlanRun>> + Send;
     fn run_request_cancel(&self, id: RunId) -> impl Future<Output = Fallible<PlanRun>> + Send;
+    /// End an open run as `status` by hand (`run.settle`), with no commit or pull request, and say
+    /// why. A run that is already settled comes back as it is.
+    fn run_settle(
+        &self,
+        id: RunId,
+        status: RunStatus,
+        reason: Option<String>,
+    ) -> impl Future<Output = Fallible<PlanRun>> + Send;
     /// Output chunks of the plan with an id above `after`, oldest first, at most `limit`.
     fn output_list(
         &self,
@@ -364,6 +376,26 @@ pub trait AppClient: Send + Sync + 'static {
         after: Option<i64>,
         limit: i64,
     ) -> impl Future<Output = Fallible<Vec<OutputChunk>>> + Send;
+    /// Output chunks of one task of the plan (`output.list` with its `taskId`), oldest first, at
+    /// most `limit`.
+    fn task_output_list(
+        &self,
+        plan_id: PlanId,
+        task_id: TaskId,
+        limit: i64,
+    ) -> impl Future<Output = Fallible<Vec<OutputChunk>>> + Send;
+    /// The plan's messages, oldest first (`message.list`). The daemon cannot filter them by the
+    /// task they were delivered to, so a screen that wants one task's picks them client-side.
+    fn message_list(
+        &self,
+        plan_id: PlanId,
+    ) -> impl Future<Output = Fallible<Vec<PlanMessage>>> + Send;
+    /// Move one task to `status` (`task.update`).
+    fn task_set_status(
+        &self,
+        id: TaskId,
+        status: WorkStatus,
+    ) -> impl Future<Output = Fallible<Task>> + Send;
     fn search_query(&self, query: String) -> impl Future<Output = Fallible<SearchResults>> + Send;
     /// `search.query` over chats only (the sidebar's filter).
     fn search_chats(&self, query: String) -> impl Future<Output = Fallible<SearchResults>> + Send;
@@ -822,6 +854,34 @@ pub trait AppClient: Send + Sync + 'static {
     /// Each registered agent CLI: installed, version, login and the account a run would bill
     /// (`agents.list`; the daemon caches it for about a minute).
     fn agents_list(&self) -> impl Future<Output = Fallible<Vec<AgentStatus>>> + Send;
+    // ----- the loop queue -----
+
+    /// The loop queue with its entries (`loopQueue.get`).
+    fn loop_queue_get(&self) -> impl Future<Output = Fallible<LoopQueue>> + Send;
+    /// Append plans (`loopQueue.add`); a plan already queued refuses the whole call.
+    fn loop_queue_add(
+        &self,
+        plan_ids: Vec<PlanId>,
+    ) -> impl Future<Output = Fallible<LoopQueue>> + Send;
+    fn loop_queue_remove(
+        &self,
+        plan_id: PlanId,
+    ) -> impl Future<Output = Fallible<LoopQueue>> + Send;
+    /// The queued entries in a new order, naming each exactly once (`loopQueue.reorder`).
+    fn loop_queue_reorder(
+        &self,
+        plan_ids: Vec<PlanId>,
+    ) -> impl Future<Output = Fallible<LoopQueue>> + Send;
+    fn loop_queue_retry(&self, plan_id: PlanId)
+    -> impl Future<Output = Fallible<LoopQueue>> + Send;
+    fn loop_queue_clear_finished(&self) -> impl Future<Output = Fallible<LoopQueue>> + Send;
+    fn loop_queue_update_settings(
+        &self,
+        patch: LoopQueueSettingsPatch,
+    ) -> impl Future<Output = Fallible<LoopQueue>> + Send;
+    fn loop_queue_start(&self) -> impl Future<Output = Fallible<LoopQueue>> + Send;
+    fn loop_queue_pause(&self) -> impl Future<Output = Fallible<LoopQueue>> + Send;
+    fn loop_queue_stop(&self) -> impl Future<Output = Fallible<LoopQueue>> + Send;
     /// The same, looked up afresh: PATH re-resolved and the cache bypassed (`agents.refresh`).
     fn agents_refresh(&self) -> impl Future<Output = Fallible<Vec<AgentStatus>>> + Send;
     /// The PATH the daemon runs with and where it came from (`path.get`).
@@ -1274,16 +1334,29 @@ impl AppClient for ot_client::Client {
         OtApiClient::ping(self).await.map(|_| ()).map_err(failure)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn plan_page(
         &self,
         after: Option<Cursor>,
         limit: Option<u32>,
         statuses: Option<Vec<WorkStatus>>,
         project_id: Option<ProjectId>,
+        title: Option<String>,
+        sort: Option<PlanSort>,
+        no_project: bool,
     ) -> Fallible<PlanPage> {
-        OtApiClient::plan_page(self, after, limit, statuses, project_id)
-            .await
-            .map_err(failure)
+        OtApiClient::plan_page(
+            self,
+            after,
+            limit,
+            statuses,
+            project_id,
+            title,
+            sort,
+            no_project.then_some(true),
+        )
+        .await
+        .map_err(failure)
     }
 
     async fn plan_get(&self, id: PlanId) -> Fallible<Option<Plan>> {
@@ -1547,6 +1620,17 @@ impl AppClient for ot_client::Client {
             .map_err(failure)
     }
 
+    async fn run_settle(
+        &self,
+        id: RunId,
+        status: RunStatus,
+        reason: Option<String>,
+    ) -> Fallible<PlanRun> {
+        OtApiClient::run_settle(self, id, status, None, None, reason)
+            .await
+            .map_err(failure)
+    }
+
     async fn output_list(
         &self,
         plan_id: PlanId,
@@ -1554,6 +1638,29 @@ impl AppClient for ot_client::Client {
         limit: i64,
     ) -> Fallible<Vec<OutputChunk>> {
         OtApiClient::output_list(self, plan_id, after, None::<TaskId>, Some(limit))
+            .await
+            .map_err(failure)
+    }
+
+    async fn task_output_list(
+        &self,
+        plan_id: PlanId,
+        task_id: TaskId,
+        limit: i64,
+    ) -> Fallible<Vec<OutputChunk>> {
+        OtApiClient::output_list(self, plan_id, None, Some(task_id), Some(limit))
+            .await
+            .map_err(failure)
+    }
+
+    async fn message_list(&self, plan_id: PlanId) -> Fallible<Vec<PlanMessage>> {
+        OtApiClient::message_list(self, plan_id, None)
+            .await
+            .map_err(failure)
+    }
+
+    async fn task_set_status(&self, id: TaskId, status: WorkStatus) -> Fallible<Task> {
+        OtApiClient::task_update(self, id, TaskPatch::status(status))
             .await
             .map_err(failure)
     }
@@ -2302,6 +2409,61 @@ impl AppClient for ot_client::Client {
 
     async fn agents_refresh(&self) -> Fallible<Vec<AgentStatus>> {
         OtApiClient::agents_refresh(self).await.map_err(failure)
+    }
+
+    async fn loop_queue_get(&self) -> Fallible<LoopQueue> {
+        OtApiClient::loop_queue_get(self).await.map_err(failure)
+    }
+
+    async fn loop_queue_add(&self, plan_ids: Vec<PlanId>) -> Fallible<LoopQueue> {
+        OtApiClient::loop_queue_add(self, plan_ids)
+            .await
+            .map_err(failure)
+    }
+
+    async fn loop_queue_remove(&self, plan_id: PlanId) -> Fallible<LoopQueue> {
+        OtApiClient::loop_queue_remove(self, plan_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn loop_queue_reorder(&self, plan_ids: Vec<PlanId>) -> Fallible<LoopQueue> {
+        OtApiClient::loop_queue_reorder(self, plan_ids)
+            .await
+            .map_err(failure)
+    }
+
+    async fn loop_queue_retry(&self, plan_id: PlanId) -> Fallible<LoopQueue> {
+        OtApiClient::loop_queue_retry(self, plan_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn loop_queue_clear_finished(&self) -> Fallible<LoopQueue> {
+        OtApiClient::loop_queue_clear_finished(self)
+            .await
+            .map_err(failure)
+    }
+
+    async fn loop_queue_update_settings(
+        &self,
+        patch: LoopQueueSettingsPatch,
+    ) -> Fallible<LoopQueue> {
+        OtApiClient::loop_queue_update_settings(self, patch)
+            .await
+            .map_err(failure)
+    }
+
+    async fn loop_queue_start(&self) -> Fallible<LoopQueue> {
+        OtApiClient::loop_queue_start(self).await.map_err(failure)
+    }
+
+    async fn loop_queue_pause(&self) -> Fallible<LoopQueue> {
+        OtApiClient::loop_queue_pause(self).await.map_err(failure)
+    }
+
+    async fn loop_queue_stop(&self) -> Fallible<LoopQueue> {
+        OtApiClient::loop_queue_stop(self).await.map_err(failure)
     }
 
     async fn path_get(&self) -> Fallible<PathInfo> {

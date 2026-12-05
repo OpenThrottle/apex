@@ -55,7 +55,7 @@ use crate::prompt::{PromptInput, build_prompt, commit_fix_prompt, tail, validati
 use crate::routing;
 use crate::summary;
 use crate::worktree::{self, Committed, Workspace};
-use crate::{PLAN_RUN, PlanRunPayload, STUB_DRIVER, StubPlanRunner};
+use crate::{PLAN_RUN, PlanRunPayload, RunOverrides, STUB_DRIVER, StubPlanRunner};
 use ot_git::{Git, GitError, slug};
 use ot_textgen::{PullRequestText, TextContext, TextGen, TextKind};
 
@@ -209,6 +209,8 @@ struct Ctx<'a> {
     /// The skills the run's driver hides, by name (OT plan 01a23a7f); empty for a driver that
     /// cannot hide them.
     hidden_skills: Vec<String>,
+    /// What the start asked beyond the run's row (the loop queue's effort, base and draft).
+    overrides: RunOverrides,
 }
 
 fn plan_status(status: WorkStatus) -> PlanPatch {
@@ -450,6 +452,7 @@ impl Inner {
         &self,
         plan_id: ot_store::domain::PlanId,
         run_id: RunId,
+        overrides: RunOverrides,
         cancel: &CancellationToken,
     ) -> Result<(), Stop> {
         let run = self.store.start_run(run_id).await?;
@@ -473,7 +476,15 @@ impl Inner {
             .get(&run.driver)
             .ok_or_else(|| Stop::Fail(format!("no agent driver named {:?}", run.driver)))?;
         let out = PlanOutput::new(self.store.clone(), plan.id);
-        let ws = self.workspace(&run, &plan, &config, cancel).await?;
+        let ws = self
+            .workspace(
+                &run,
+                &plan,
+                &config,
+                overrides.base_branch.as_deref(),
+                cancel,
+            )
+            .await?;
         self.store
             .update_plan(plan.id, plan_status(WorkStatus::InProgress))
             .await?;
@@ -502,6 +513,7 @@ impl Inner {
             cancel,
             mcp,
             hidden_skills,
+            overrides,
         };
         loop {
             if self.at_boundary(&ctx).await? {
@@ -644,11 +656,15 @@ impl Inner {
 
     /// The run's worktree: reused when an earlier attempt made it, else created, registered as a
     /// checkout and recorded on the run. Writes the hook settings either way.
+    ///
+    /// A new branch starts from `stack_on` when given (the loop queue stacking on an earlier
+    /// run's branch, which is local and used as it is), else from the repository's base branch.
     async fn workspace(
         &self,
         run: &PlanRun,
         plan: &Plan,
         config: &RunConfig,
+        stack_on: Option<&str>,
         cancel: &CancellationToken,
     ) -> Result<Workspace, Stop> {
         let (repository, primary) = self.repository(plan).await?;
@@ -677,18 +693,25 @@ impl Inner {
             .resolve(&repository, config.remote.as_deref())
             .await
             .map_err(|err| Stop::Fail(err.to_string()))?;
+        let stack_on = stack_on.map(str::trim).filter(|b| !b.is_empty());
         let base = ot_git::base_ref(
             &self.git,
             &primary,
-            forge
+            stack_on.or(forge
                 .base
                 .as_deref()
-                .or(repository.default_branch.as_deref()),
+                .or(repository.default_branch.as_deref())),
             &forge.remote,
-            settings.start_from_remote,
+            // An earlier run's branch is this daemon's own work: the local one is the truth.
+            settings.start_from_remote && stack_on.is_none(),
             cancel,
         )
         .await?;
+        if stack_on.is_some_and(|on| on == branch) {
+            return Err(Stop::Fail(format!(
+                "the run's branch {branch:?} cannot stack on itself"
+            )));
+        }
         let home = std::env::var_os("HOME").map(PathBuf::from);
         let root = match settings.location.as_deref().map(str::trim) {
             Some(location) if !location.is_empty() => {
@@ -986,7 +1009,12 @@ impl Inner {
         let start = ctx.ws.head(git, cancel).await?;
         let ask = Ask {
             model: model.as_deref(),
-            effort: ctx.config.effort.as_deref().or(effort.as_deref()),
+            effort: ctx
+                .config
+                .effort
+                .as_deref()
+                .or(ctx.overrides.effort.as_deref())
+                .or(effort.as_deref()),
         };
         let mut turn = self
             .turn(ctx, task.id, Session::New(Uuid::now_v7()), prompt, ask)
@@ -1111,8 +1139,9 @@ impl Inner {
     /// The model a task runs on: what the driver is asked for, what the session records, and the
     /// effort the routing asks for. A model pinned in the plan's run config wins, then the run's
     /// own, then the routing policy by the task's category, for a driver that has a tier entry.
-    /// A pinned model brings no routed effort, and a plan-pinned effort beats a routed one
-    /// ([`Ctx::config`]'s, applied in [`Self::turn`]).
+    /// A pinned model brings no routed effort. Effort likewise: a plan-pinned one beats the one
+    /// the start named (the loop queue's), which beats a routed one (applied in
+    /// [`Self::work_task`]).
     fn model_for(ctx: &Ctx<'_>, task: &Task) -> Choice {
         if let Some(model) = ctx.config.model.as_ref().or(ctx.run.model.as_ref()) {
             return Choice {
@@ -1506,11 +1535,21 @@ impl Inner {
                 .strip_prefix(&format!("{}/", resolved.remote))
                 .unwrap_or(&ctx.ws.base)
                 .to_owned(),
-            draft: resolved.draft,
+            draft: resolved.draft || ctx.overrides.draft,
             head_sha: head.clone(),
             title,
             body,
         };
+        if request.branch == request.base {
+            // Never push the base branch itself.
+            let reason = format!(
+                "the run's branch {:?} is its pull request's base",
+                request.branch
+            );
+            self.settle(ctx, RunStatus::Failed, Some(&head), None, &reason)
+                .await?;
+            return Ok(());
+        }
         match resolved.forge.open_pull_request(&request, ctx.cancel).await {
             Ok(number) => {
                 ctx.out
@@ -1569,7 +1608,7 @@ impl Handler for PlanRunner {
         }
         let last_attempt = job.attempts >= job.max_attempts;
         let (reason, retryable) = match inner
-            .execute(payload.plan_id, payload.run_id, &cancel)
+            .execute(payload.plan_id, payload.run_id, payload.overrides, &cancel)
             .await
         {
             Ok(()) => return Ok(()),

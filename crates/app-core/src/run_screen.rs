@@ -15,15 +15,21 @@ use serde::{Deserialize, Serialize};
 
 use crate::app::Intent;
 use crate::client::{ClientFailure, OUTPUT_PAGE};
-use crate::common::{OFFLINE_REASON, Tone, progress, run_label, work_label};
+use crate::common::{Clock, OFFLINE_REASON, Tone, progress, run_label, work_label};
 use crate::effect::Effect;
+use crate::plan_layout::{progress_label, resume_position};
+use crate::plan_rail::{RailTask, rail_of};
+use crate::rail::RailView;
+use crate::route_toolbar::{RouteToolbarView, ToolbarActionView};
+use crate::run_layout::{self, FactView};
+use crate::run_output::{self, BlockTask, OutputBlockView, OutputLine};
 use crate::toasts::{RetryTarget, Toast};
 
-/// How many log lines the view carries. Older lines are counted, not kept: the view is copied to
+/// How many output lines the view carries. Older lines are counted, not kept: the view is copied to
 /// the UI every frame, so it must stay small however long the run.
 pub const LOG_WINDOW: usize = 500;
 
-/// How many lines the screen keeps in memory.
+/// How many output lines the screen keeps in memory.
 const LOG_KEEP: usize = 5_000;
 
 /// How often the open run's output is polled.
@@ -35,6 +41,12 @@ pub struct TaskSnapshot {
     pub id: TaskId,
     pub title: String,
     pub status: WorkStatus,
+    /// The wave the task runs in, for the rail's groups.
+    #[serde(default)]
+    pub wave: Option<i64>,
+    /// The task's place in the plan's run order.
+    #[serde(default)]
+    pub sort_order: i64,
 }
 
 /// What the offline cache keeps of a run screen: enough to show it, and the output cursor to
@@ -45,8 +57,9 @@ pub struct RunSnapshot {
     pub title: String,
     pub tasks: Vec<TaskSnapshot>,
     pub run: Option<PlanRun>,
-    /// The newest [`LOG_WINDOW`] lines.
-    pub log: Vec<String>,
+    /// The newest [`LOG_WINDOW`] lines (a cache from before output was grouped by task has none).
+    #[serde(default)]
+    pub lines: Vec<OutputLine>,
     pub log_dropped: u64,
     pub cursor: Option<i64>,
 }
@@ -99,6 +112,43 @@ pub enum Event {
     CancelFailed {
         failure: ClientFailure,
     },
+    /// The user asked to close out a run left open: show the confirmation.
+    CloseOutTapped,
+    /// A status was picked in the confirmation: settle the run as it.
+    CloseOutChosen(RunStatus),
+    /// The confirmation was dismissed.
+    CloseOutDismissed,
+    /// `run.settle` answered with the settled run.
+    ClosedOut {
+        run: PlanRun,
+    },
+    CloseOutFailed {
+        failure: ClientFailure,
+    },
+    /// A row of the task rail was picked: show that task's output only.
+    TaskSelected(TaskId),
+    /// The All tasks / selected task switch.
+    ScopeSet {
+        task_only: bool,
+    },
+    /// The find box's text.
+    FindChanged(String),
+    /// Follow was switched, or the user scrolled up and it turned itself off.
+    FollowSet(bool),
+    /// The narrow window's rail sheet opened or closed.
+    RailOpenSet(bool),
+}
+
+/// The confirmation before a run left open is closed out: the status to settle it as.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CloseOutView {
+    pub heading: String,
+    pub message: String,
+    /// Completed, Cancelled and Failed, each settling the run as that status.
+    pub choices: Vec<ToolbarActionView>,
+    pub cancel_label: String,
+    /// The settle is in flight: the choices are disabled.
+    pub closing: bool,
 }
 
 /// One task row, ready to draw.
@@ -135,9 +185,31 @@ pub struct RunView {
     /// The run has not settled: output is still being polled.
     pub is_running: bool,
     pub tasks: Vec<TaskRowView>,
-    /// The newest [`LOG_WINDOW`] lines, oldest first.
+    /// The facts strip: progress, agent and model, branch, pull request, heartbeat.
+    pub facts: Vec<FactView>,
+    /// The shared task rail, the scoped task selected.
+    pub rail: RailView,
+    /// The narrow window's rail sheet is open.
+    pub rail_open: bool,
+    /// The switch is on one task rather than All tasks.
+    pub task_only: bool,
+    /// The switch's second button: "Task 3 only", or "Selected task" before one is picked.
+    pub task_scope_label: String,
+    /// A task has been picked, so the second button can be pressed.
+    pub can_scope_task: bool,
+    /// The find box's text.
+    pub find: String,
+    /// How many lines contain it (all of them when it is empty).
+    pub find_matches: u64,
+    pub follow: bool,
+    /// The output grouped by task: a block for the run's own lines, then one per task in plan
+    /// order (or the one task selected).
+    pub blocks: Vec<OutputBlockView>,
+    /// Said in place of the blocks when there is nothing to draw: no output yet, or no match.
+    pub output_message: Option<String>,
+    /// The newest [`LOG_WINDOW`] shown lines as plain text, oldest first.
     pub log_lines: Vec<String>,
-    /// How many lines came before `log_lines`.
+    /// How many lines came before the ones shown.
     pub log_hidden: u64,
     pub banner: Option<String>,
     pub banner_tone: Tone,
@@ -147,6 +219,8 @@ pub struct RunView {
     pub can_cancel: bool,
     /// Why cancelling is disabled; set whenever `can_cancel` is false.
     pub cancel_disabled_reason: Option<String>,
+    /// The close-out confirmation, while it is open.
+    pub close_out: Option<CloseOutView>,
     /// The daemon is reachable.
     pub is_live: bool,
     /// From the offline cache, or the daemon is unreachable.
@@ -161,14 +235,26 @@ pub struct RunScreen {
     title: String,
     tasks: Vec<TaskSnapshot>,
     run: Option<PlanRun>,
-    log: VecDeque<String>,
+    log: VecDeque<OutputLine>,
     log_dropped: u64,
     cursor: Option<i64>,
+    /// The task last picked in the rail.
+    scope_task: Option<TaskId>,
+    /// The switch is on that task rather than All tasks.
+    task_only: bool,
+    find: String,
+    follow: bool,
+    rail_open: bool,
+    clock: Clock,
     loaded: bool,
     loading: bool,
     from_cache: bool,
     starting: bool,
     cancelling: bool,
+    /// The close-out confirmation is open.
+    confirming_close_out: bool,
+    /// A close-out settle is in flight.
+    closing_out: bool,
     polling: bool,
     generation: u64,
     online: bool,
@@ -189,17 +275,30 @@ impl RunScreen {
             log: VecDeque::new(),
             log_dropped: 0,
             cursor: None,
+            scope_task: None,
+            task_only: false,
+            find: String::new(),
+            follow: true,
+            rail_open: false,
+            clock: Clock::system(),
             loaded: false,
             loading: false,
             from_cache: false,
             starting: false,
             cancelling: false,
+            confirming_close_out: false,
+            closing_out: false,
             polling: false,
             generation: 0,
             online: false,
             error: None,
             poll_interval,
         }
+    }
+
+    /// Where "now" comes from, for the heartbeat's age.
+    pub fn set_clock(&mut self, clock: Clock) {
+        self.clock = clock;
     }
 
     #[must_use]
@@ -225,9 +324,14 @@ impl RunScreen {
         self.title = snapshot.title;
         self.tasks = snapshot.tasks;
         self.run = snapshot.run;
-        self.log = snapshot.log.into();
+        self.log = snapshot.lines.into();
         self.log_dropped = snapshot.log_dropped;
-        self.cursor = snapshot.cursor;
+        // Lines the cache did not keep are read again.
+        self.cursor = if self.log.is_empty() {
+            None
+        } else {
+            snapshot.cursor
+        };
         self.from_cache = true;
     }
 
@@ -237,7 +341,7 @@ impl RunScreen {
             title: self.title.clone(),
             tasks: self.tasks.clone(),
             run: self.run.clone(),
-            log: self
+            lines: self
                 .log
                 .iter()
                 .skip(self.log.len().saturating_sub(LOG_WINDOW))
@@ -255,6 +359,7 @@ impl RunScreen {
             self.loading = false;
             self.starting = false;
             self.cancelling = false;
+            self.closing_out = false;
             self.polling = false;
         }
     }
@@ -345,12 +450,9 @@ impl RunScreen {
                 task_id,
                 status,
             } if id == plan_id => {
-                if let Some(task) = self.tasks.iter_mut().find(|t| t.id == task_id)
-                    && task.status != status
-                {
+                // The task's block header shows the new status; no line is written for it.
+                if let Some(task) = self.tasks.iter_mut().find(|t| t.id == task_id) {
                     task.status = status;
-                    let line = format!("▸ {} → {}", task.title, work_label(status));
-                    self.push_log(line);
                 }
                 Vec::new()
             }
@@ -373,7 +475,10 @@ impl RunScreen {
                     }
                     self.cursor = Some(chunk.id);
                     for line in chunk.content.lines() {
-                        self.push_log(line.to_owned());
+                        self.push_log(OutputLine {
+                            task: chunk.task_id,
+                            text: line.to_owned(),
+                        });
                     }
                 }
                 let mut effects = Vec::new();
@@ -464,6 +569,81 @@ impl RunScreen {
                     RetryTarget::Run(plan_id),
                 )
             }
+            Event::CloseOutTapped => {
+                if self.close_out_block().is_none() {
+                    self.confirming_close_out = true;
+                }
+                Vec::new()
+            }
+            Event::CloseOutDismissed => {
+                if !self.closing_out {
+                    self.confirming_close_out = false;
+                }
+                Vec::new()
+            }
+            Event::CloseOutChosen(status) => {
+                let Some(run_id) = self.run.as_ref().map(|r| r.id) else {
+                    return Vec::new();
+                };
+                let chosen = matches!(
+                    status,
+                    RunStatus::Completed | RunStatus::Cancelled | RunStatus::Failed
+                );
+                if !self.confirming_close_out || !chosen || self.close_out_block().is_some() {
+                    return Vec::new();
+                }
+                self.closing_out = true;
+                vec![Effect::CloseOutRun { run_id, status }]
+            }
+            Event::ClosedOut { run } => {
+                if self.run.as_ref().map(|r| r.id) != Some(run.id) {
+                    return Vec::new();
+                }
+                self.closing_out = false;
+                self.confirming_close_out = false;
+                self.cancelling = false;
+                self.run = Some(run);
+                // The run's tasks and the plan's own status changed with it.
+                self.loading = true;
+                vec![
+                    Effect::LoadRun { plan_id },
+                    Effect::ReloadPlans,
+                    Effect::Persist,
+                ]
+            }
+            Event::CloseOutFailed { failure } => {
+                self.closing_out = false;
+                Toast::action_failed_retry(
+                    "Could not close out the run",
+                    &failure,
+                    Intent::CloseOutRun,
+                    RetryTarget::Run(plan_id),
+                )
+            }
+            Event::TaskSelected(task_id) => {
+                if self.tasks.iter().any(|t| t.id == task_id) {
+                    self.scope_task = Some(task_id);
+                    self.task_only = true;
+                    self.rail_open = false;
+                }
+                Vec::new()
+            }
+            Event::ScopeSet { task_only } => {
+                self.task_only = task_only && self.scope_task.is_some();
+                Vec::new()
+            }
+            Event::FindChanged(text) => {
+                self.find = text;
+                Vec::new()
+            }
+            Event::FollowSet(follow) => {
+                self.follow = follow;
+                Vec::new()
+            }
+            Event::RailOpenSet(open) => {
+                self.rail_open = open;
+                Vec::new()
+            }
             Event::Loaded { .. }
             | Event::LoadFailed { .. }
             | Event::TaskStatusChanged { .. }
@@ -471,7 +651,7 @@ impl RunScreen {
         }
     }
 
-    fn push_log(&mut self, line: String) {
+    fn push_log(&mut self, line: OutputLine) {
         self.log.push_back(line);
         if self.log.len() > LOG_KEEP {
             self.log.pop_front();
@@ -509,12 +689,181 @@ impl RunScreen {
         }
     }
 
+    /// Whether Close out run is offered: the run has not settled and is not live in otd's own
+    /// executor. A run the executor owns has a job (`job_id`) and settles itself, or goes `STALE`
+    /// when its heartbeat stops; only an interactive run, one an agent registered and settles
+    /// itself, can be left open for good by an agent that died. (`STALE` is already settled, so
+    /// there is nothing to close out.)
+    fn close_out_offered(&self) -> bool {
+        self.run
+            .as_ref()
+            .is_some_and(|r| !r.status.is_settled() && r.job_id.is_none())
+    }
+
+    /// Why Close out run cannot be used now; only asked of a run that offers it.
+    fn close_out_block(&self) -> Option<String> {
+        if !self.close_out_offered() {
+            Some("Only an open run that no executor owns can be closed out".to_owned())
+        } else if !self.online {
+            Some(OFFLINE_REASON.to_owned())
+        } else if self.closing_out {
+            Some("Closing out the run…".to_owned())
+        } else {
+            None
+        }
+    }
+
+    /// The close-out confirmation, while it is open.
+    fn close_out_view(&self) -> Option<CloseOutView> {
+        if !self.confirming_close_out || !self.close_out_offered() {
+            return None;
+        }
+        let block = self.close_out_block();
+        let choice = |label: &str, status: RunStatus| {
+            let mut action = ToolbarActionView::new(
+                label,
+                Intent::CloseOutRunAs {
+                    status: status.as_str().to_owned(),
+                },
+            );
+            if let Some(reason) = &block {
+                action = action.disabled(reason.clone());
+            }
+            action
+        };
+        Some(CloseOutView {
+            heading: "Close out this run?".to_owned(),
+            message: "No agent is working on it any more. Pick the status to record: it ends \
+                      the run now, with no commit or pull request, and cannot be reopened."
+                .to_owned(),
+            choices: vec![
+                choice("Completed", RunStatus::Completed),
+                choice("Cancelled", RunStatus::Cancelled),
+                choice("Failed", RunStatus::Failed),
+            ],
+            cancel_label: "Cancel".to_owned(),
+            closing: self.closing_out,
+        })
+    }
+
+    /// The tasks in the plan's run order.
+    fn ordered_tasks(&self) -> Vec<&TaskSnapshot> {
+        let mut ordered: Vec<&TaskSnapshot> = self.tasks.iter().collect();
+        ordered.sort_by_key(|t| t.sort_order);
+        ordered
+    }
+
+    /// The task a stale run lost contact during: the one in progress, else the first unfinished.
+    fn stalled_task(&self) -> Option<TaskId> {
+        if self.run.as_ref().map(|r| r.status) != Some(RunStatus::Stale) {
+            return None;
+        }
+        let ordered = self.ordered_tasks();
+        ordered
+            .iter()
+            .find(|t| t.status == WorkStatus::InProgress)
+            .or_else(|| ordered.iter().find(|t| !t.status.is_resolved()))
+            .map(|t| t.id)
+    }
+
+    /// The tasks as output blocks need them, in plan order.
+    fn block_tasks(&self) -> Vec<BlockTask> {
+        let stalled = self.stalled_task();
+        self.ordered_tasks()
+            .into_iter()
+            .enumerate()
+            .map(|(at, task)| {
+                let is_stalled = stalled == Some(task.id);
+                BlockTask {
+                    id: task.id,
+                    number: at + 1,
+                    title: task.title.clone(),
+                    status: task.status,
+                    status_label: if is_stalled {
+                        "Stalled".to_owned()
+                    } else {
+                        work_label(task.status).to_owned()
+                    },
+                    tone: if is_stalled {
+                        Tone::Warning
+                    } else {
+                        Tone::of_work(task.status)
+                    },
+                    is_active: !is_stalled && task.status == WorkStatus::InProgress,
+                    stalled: is_stalled,
+                }
+            })
+            .collect()
+    }
+
+    /// The task the switch is on, when it is on one.
+    fn scope(&self) -> Option<TaskId> {
+        self.scope_task.filter(|_| self.task_only)
+    }
+
+    /// Where Run plan resumes (1-based) after a run that stopped short.
+    fn resume_from(&self) -> Option<usize> {
+        let statuses: Vec<WorkStatus> = self.ordered_tasks().iter().map(|t| t.status).collect();
+        resume_position(&statuses, self.run.as_ref().map(|r| r.status))
+    }
+
+    /// What Copy output copies: the output as the switch and find text show it (every retained
+    /// line of it, not only the newest window).
+    #[must_use]
+    pub fn output_text(&self) -> String {
+        run_output::copy_text(&self.log, &self.block_tasks(), self.scope(), &self.find)
+    }
+
+    /// The registered checkout the run works in, which Open worktree opens a terminal in.
+    #[must_use]
+    pub fn checkout_id(&self) -> Option<ot_client::domain::CheckoutId> {
+        self.run.as_ref().and_then(|r| r.checkout_id)
+    }
+
+    fn worktree_block(&self) -> Option<String> {
+        match &self.run {
+            None => Some("No run yet".to_owned()),
+            Some(run) if run.checkout_id.is_none() => Some(if run.checkout.is_some() {
+                "The run's folder is not a registered checkout".to_owned()
+            } else {
+                "This run has no worktree recorded".to_owned()
+            }),
+            Some(_) if !self.online => Some(OFFLINE_REASON.to_owned()),
+            Some(_) => None,
+        }
+    }
+
+    /// The title-bar toolbar: breadcrumb, Copy output, Open worktree, and Cancel run while the run
+    /// is live, else Run plan or Resume from task N.
+    #[must_use]
+    pub fn toolbar(&self) -> RouteToolbarView {
+        let plan_id = self.plan_id.to_string();
+        let (start, cancel, worktree) = (
+            self.start_block(),
+            self.cancel_block(),
+            self.worktree_block(),
+        );
+        let copy = self.output_text().is_empty().then_some("No output to copy");
+        let close_out = self.close_out_block();
+        run_layout::run_toolbar(&run_layout::ToolbarInput {
+            plan_title: self.title(),
+            live_run: self.is_open(),
+            resume_from: self.resume_from(),
+            start_block: start.as_deref(),
+            cancel_block: cancel.as_deref(),
+            copy_block: copy,
+            worktree_block: worktree.as_deref(),
+            close_out_offered: self.close_out_offered(),
+            close_out_block: close_out.as_deref(),
+            plan_id: &plan_id,
+        })
+    }
+
     /// The screen as a UI should draw it.
     #[must_use]
     pub fn view(&self) -> RunView {
         let done = self.tasks.iter().filter(|t| t.status.is_resolved()).count();
         let (subtitle, progress) = progress(done, self.tasks.len());
-        let skip = self.log.len().saturating_sub(LOG_WINDOW);
         let cancelling = self.is_open()
             && (self.cancelling
                 || self
@@ -550,6 +899,102 @@ impl RunScreen {
         };
         let (start_disabled_reason, cancel_disabled_reason) =
             (self.start_block(), self.cancel_block());
+
+        let block_tasks = self.block_tasks();
+        let selection = run_output::select(
+            &self.log,
+            &block_tasks,
+            self.scope(),
+            &self.find,
+            LOG_WINDOW,
+        );
+        let resume_from = self.resume_from();
+        let notice = || {
+            run_layout::stalled_notice(
+                self.run.as_ref().and_then(|r| r.settled_reason.as_deref()),
+                resume_from,
+                start_disabled_reason.as_deref(),
+            )
+        };
+        let blocks: Vec<OutputBlockView> = selection
+            .blocks
+            .iter()
+            .map(|(who, texts)| {
+                let task = who.and_then(|i| block_tasks.get(i));
+                OutputBlockView {
+                    task_id: task.map(|t| t.id.to_string()),
+                    heading: run_output::heading(*who, &block_tasks),
+                    status_label: task.map(|t| t.status_label.clone()),
+                    tone: task.map_or(Tone::Neutral, |t| t.tone),
+                    is_active: task.is_some_and(|t| t.is_active),
+                    lines: run_output::line_views(texts, &self.find),
+                    empty_label: (task.is_some() && texts.is_empty())
+                        .then(|| "No output recorded".to_owned()),
+                    notice: task.filter(|t| t.stalled).map(|_| notice()),
+                }
+            })
+            .collect();
+        let output_message = blocks.is_empty().then(|| {
+            if self.find.is_empty() {
+                "No output yet".to_owned()
+            } else {
+                format!("No lines match \"{}\"", self.find)
+            }
+        });
+        let log_lines: Vec<String> = selection
+            .blocks
+            .iter()
+            .flat_map(|(_, texts)| texts.iter().cloned())
+            .collect();
+        let find_matches = selection.matching as u64;
+        let hidden_before = selection.hidden as u64
+            + if self.scope().is_none() && self.find.is_empty() {
+                self.log_dropped
+            } else {
+                0
+            };
+        let ids: Vec<String> = self.tasks.iter().map(|t| t.id.to_string()).collect();
+        let rail_items: Vec<RailTask<'_>> = self
+            .tasks
+            .iter()
+            .zip(&ids)
+            .map(|(t, id)| RailTask {
+                id,
+                title: &t.title,
+                status: t.status,
+                wave: t.wave,
+                sort_order: t.sort_order,
+            })
+            .collect();
+        let current = self.scope().map(|id| id.to_string());
+        let rail = rail_of(
+            &rail_items,
+            current.as_deref(),
+            self.run.as_ref().map(|r| r.status),
+        );
+        let billed_account = self
+            .run
+            .as_ref()
+            .and_then(|r| r.agent_account.as_ref())
+            .map(AgentAccountRecord::label);
+        let progress_text = progress_label(done, self.tasks.len(), None);
+        let facts = run_layout::facts(
+            if progress_text.is_empty() {
+                "No tasks"
+            } else {
+                &progress_text
+            },
+            self.run.as_ref(),
+            billed_account.as_deref(),
+            self.clock.now_ms(),
+        );
+        let task_scope_label = self
+            .scope_task
+            .and_then(|id| self.ordered_tasks().iter().position(|t| t.id == id))
+            .map_or_else(
+                || "Selected task".to_owned(),
+                |at| format!("Task {} only", at + 1),
+            );
         RunView {
             plan_id: self.plan_id.to_string(),
             run_id: self.run.as_ref().map(|r| r.id.to_string()),
@@ -568,11 +1013,7 @@ impl RunScreen {
                 parts.extend(r.branch.clone());
                 parts.join(" · ")
             }),
-            billed_account: self
-                .run
-                .as_ref()
-                .and_then(|r| r.agent_account.as_ref())
-                .map(AgentAccountRecord::label),
+            billed_account,
             is_running: self.is_open(),
             tasks: self
                 .tasks
@@ -585,14 +1026,26 @@ impl RunScreen {
                     is_active: task.status == WorkStatus::InProgress,
                 })
                 .collect(),
-            log_lines: self.log.iter().skip(skip).cloned().collect(),
-            log_hidden: self.log_dropped + skip as u64,
+            facts,
+            rail,
+            rail_open: self.rail_open,
+            task_only: self.scope().is_some(),
+            task_scope_label,
+            can_scope_task: self.scope_task.is_some(),
+            find: self.find.clone(),
+            find_matches,
+            follow: self.follow,
+            blocks,
+            output_message,
+            log_lines,
+            log_hidden: hidden_before,
             banner,
             banner_tone,
             can_start: start_disabled_reason.is_none(),
             start_disabled_reason,
             can_cancel: cancel_disabled_reason.is_none(),
             cancel_disabled_reason,
+            close_out: self.close_out_view(),
             is_live: self.online,
             stale: !self.online,
             loading: self.loading,
@@ -602,7 +1055,7 @@ impl RunScreen {
 
 #[cfg(test)]
 mod tests {
-    use ot_client::domain::UnixMillis;
+    use ot_client::domain::{JobId, UnixMillis};
 
     use super::*;
     use crate::testing::run;
@@ -612,7 +1065,33 @@ mod tests {
             id: TaskId::new_v7(),
             title: format!("task {n}"),
             status,
+            wave: None,
+            sort_order: i64::from(n) * 1000,
         }
+    }
+
+    fn chunk_of(plan_id: PlanId, id: i64, task: Option<TaskId>, content: &str) -> OutputChunk {
+        OutputChunk {
+            task_id: task,
+            ..chunk(plan_id, id, content)
+        }
+    }
+
+    /// An open run of two tasks (task 1 running, task 2 pending) with `chunks` polled in.
+    fn polled(chunks: Vec<OutputChunk>, tasks: &[TaskSnapshot]) -> RunScreen {
+        let (mut screen, effects) = loaded(
+            tasks.to_vec(),
+            vec![run(PlanId::new_v7(), RunStatus::InProgress)],
+        );
+        let (_, _, generation) = poll_of(&effects).expect("poll");
+        let run_id = screen.run.as_ref().map(|r| r.id).expect("run");
+        screen.update(Event::OutputPolled {
+            generation,
+            run_id,
+            chunks,
+            run: screen.run.clone(),
+        });
+        screen
     }
 
     fn chunk(plan_id: PlanId, id: i64, content: &str) -> OutputChunk {
@@ -893,11 +1372,8 @@ mod tests {
             (view.tasks[0].tone, view.tasks[0].is_active),
             (Tone::Active, true)
         );
-        assert_eq!(
-            view.log_lines,
-            ["▸ task 1 → Running"],
-            "a repeated status logs nothing"
-        );
+        assert!(view.log_lines.is_empty(), "a status writes no output line");
+        assert_eq!(view.blocks[0].status_label.as_deref(), Some("Running"));
         screen.update(moved(a.id, WorkStatus::Completed));
         assert_eq!(screen.view().subtitle, "1 of 2 tasks done");
         assert!((screen.view().progress - 0.5).abs() < f32::EPSILON);
@@ -1051,7 +1527,10 @@ mod tests {
             title: "Cached".to_owned(),
             tasks: vec![snap(1, WorkStatus::Pending)],
             run: Some(run(plan_id, RunStatus::InProgress)),
-            log: vec!["old line".to_owned()],
+            lines: vec![OutputLine {
+                task: None,
+                text: "old line".to_owned(),
+            }],
             log_dropped: 3,
             cursor: Some(42),
         });
@@ -1074,5 +1553,428 @@ mod tests {
             Some(Some(42)),
             "continues from the cursor"
         );
+    }
+
+    #[test]
+    fn output_is_grouped_by_task_with_unowned_chunks_in_time_order() {
+        let (a, b) = (
+            snap(1, WorkStatus::InProgress),
+            snap(2, WorkStatus::Pending),
+        );
+        let plan = PlanId::new_v7();
+        let screen = polled(
+            vec![
+                chunk_of(plan, 1, None, "plan one"),
+                chunk_of(plan, 2, Some(a.id), "a1\na2"),
+                chunk_of(plan, 3, None, "plan two"),
+            ],
+            &[a.clone(), b],
+        );
+        let view = screen.view();
+        let blocks: Vec<(&str, Vec<String>)> = view
+            .blocks
+            .iter()
+            .map(|b| {
+                (
+                    b.heading.as_str(),
+                    b.lines
+                        .iter()
+                        .map(|l| l.segments.iter().map(|s| s.text.as_str()).collect())
+                        .collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            blocks,
+            [
+                (
+                    "Run output",
+                    vec!["plan one".to_owned(), "plan two".to_owned()]
+                ),
+                ("Task 1 · task 1", vec!["a1".to_owned(), "a2".to_owned()]),
+                ("Task 2 · task 2", Vec::new()),
+            ]
+        );
+        assert_eq!(view.blocks[1].status_label.as_deref(), Some("Running"));
+        assert_eq!(
+            view.blocks[2].empty_label.as_deref(),
+            Some("No output recorded")
+        );
+        assert_eq!(view.blocks[1].empty_label, None);
+        assert_eq!(view.log_lines, ["plan one", "plan two", "a1", "a2"]);
+    }
+
+    #[test]
+    fn live_output_keeps_streaming_into_the_blocks_and_follow_is_state() {
+        let (a, b) = (
+            snap(1, WorkStatus::InProgress),
+            snap(2, WorkStatus::Pending),
+        );
+        let plan = PlanId::new_v7();
+        let mut screen = polled(
+            vec![chunk_of(plan, 1, Some(a.id), "first")],
+            &[a.clone(), b],
+        );
+        assert!(screen.view().follow, "follow starts on");
+        screen.update(Event::FollowSet(false));
+        assert!(!screen.view().follow);
+        let (generation, run_id) = (
+            screen.generation,
+            screen.run.as_ref().map(|r| r.id).expect("run"),
+        );
+        let effects = screen.update(Event::OutputPolled {
+            generation,
+            run_id,
+            chunks: vec![chunk_of(plan, 2, Some(a.id), "second")],
+            run: screen.run.clone(),
+        });
+        assert_eq!(poll_of(&effects).map(|p| p.0), Some(Some(2)));
+        assert_eq!(screen.view().log_lines, ["first", "second"]);
+    }
+
+    #[test]
+    fn the_rail_selects_a_task_and_the_switch_follows_it() {
+        let (a, b) = (
+            snap(1, WorkStatus::InProgress),
+            snap(2, WorkStatus::Pending),
+        );
+        let plan = PlanId::new_v7();
+        let mut screen = polled(
+            vec![
+                chunk_of(plan, 1, Some(a.id), "from a"),
+                chunk_of(plan, 2, Some(b.id), "from b"),
+            ],
+            &[a.clone(), b.clone()],
+        );
+        let view = screen.view();
+        assert!(!view.task_only && !view.can_scope_task);
+        assert_eq!(view.task_scope_label, "Selected task");
+        assert_eq!(view.rail.row_count(), 2);
+
+        screen.update(Event::RailOpenSet(true));
+        assert!(screen.view().rail_open);
+        screen.update(Event::TaskSelected(b.id));
+        let view = screen.view();
+        assert!(!view.rail_open, "picking a row closes the sheet");
+        assert!(view.task_only && view.can_scope_task);
+        assert_eq!(view.task_scope_label, "Task 2 only");
+        assert_eq!(view.log_lines, ["from b"]);
+        assert_eq!(view.blocks.len(), 1);
+        let selected: Vec<bool> = view
+            .rail
+            .groups
+            .iter()
+            .flat_map(|g| g.rows.iter().map(|r| r.selected))
+            .collect();
+        assert_eq!(selected, [false, true]);
+
+        screen.update(Event::ScopeSet { task_only: false });
+        let view = screen.view();
+        assert_eq!(view.log_lines, ["from a", "from b"]);
+        assert!(view.can_scope_task, "the pick is remembered");
+        screen.update(Event::ScopeSet { task_only: true });
+        assert_eq!(screen.view().log_lines, ["from b"]);
+
+        let before = screen.view();
+        screen.update(Event::TaskSelected(TaskId::new_v7()));
+        assert_eq!(screen.view(), before, "an unknown task changes nothing");
+    }
+
+    #[test]
+    fn find_filters_and_highlights_and_copy_copies_what_is_shown() {
+        let (a, b) = (
+            snap(1, WorkStatus::InProgress),
+            snap(2, WorkStatus::Pending),
+        );
+        let plan = PlanId::new_v7();
+        let mut screen = polled(
+            vec![
+                chunk_of(plan, 1, Some(a.id), "Compiling foo\nlinking"),
+                chunk_of(plan, 2, Some(b.id), "foo done"),
+                chunk_of(plan, 3, None, "boot"),
+            ],
+            &[a.clone(), b.clone()],
+        );
+        assert_eq!(
+            screen.output_text(),
+            "Run output\nboot\n\nTask 1 · task 1\nCompiling foo\nlinking\n\nTask 2 · task 2\nfoo done"
+        );
+        screen.update(Event::FindChanged("FOO".to_owned()));
+        let view = screen.view();
+        assert_eq!(view.find_matches, 2);
+        assert_eq!(view.log_lines, ["Compiling foo", "foo done"]);
+        let hits: Vec<&str> = view.blocks[0].lines[0]
+            .segments
+            .iter()
+            .filter(|s| s.hit)
+            .map(|s| s.text.as_str())
+            .collect();
+        assert_eq!(hits, ["foo"]);
+        assert_eq!(
+            screen.output_text(),
+            "Task 1 · task 1\nCompiling foo\n\nTask 2 · task 2\nfoo done"
+        );
+
+        screen.update(Event::TaskSelected(b.id));
+        assert_eq!(screen.output_text(), "foo done");
+        screen.update(Event::FindChanged("zzz".to_owned()));
+        let view = screen.view();
+        assert_eq!(
+            view.output_message.as_deref(),
+            Some("No lines match \"zzz\"")
+        );
+        assert_eq!(screen.output_text(), "");
+        assert!(screen.toolbar().secondary[0].disabled_reason.is_some());
+    }
+
+    #[test]
+    fn a_stale_run_marks_the_stalled_task_with_the_reason_and_resume() {
+        let plan = PlanId::new_v7();
+        let (done, stuck, later) = (
+            snap(1, WorkStatus::Completed),
+            snap(2, WorkStatus::InProgress),
+            snap(3, WorkStatus::Pending),
+        );
+        let mut lost = run(plan, RunStatus::Stale);
+        lost.settled_reason = Some("v1 run imported".to_owned());
+        let (screen, _) = loaded(vec![done, stuck.clone(), later], vec![lost]);
+        let view = screen.view();
+        let blocks: Vec<_> = view.blocks.iter().filter(|b| b.task_id.is_some()).collect();
+        assert_eq!(blocks[1].status_label.as_deref(), Some("Stalled"));
+        assert_eq!(blocks[1].tone, Tone::Warning);
+        let notice = blocks[1].notice.as_ref().expect("notice");
+        assert_eq!(notice.message, "v1 run imported");
+        let action = notice.action.as_ref().expect("action");
+        assert_eq!(
+            (action.label.as_str(), &action.intent),
+            ("Resume from task 2", &Intent::StartRun)
+        );
+        assert!(blocks[0].notice.is_none() && blocks[2].notice.is_none());
+        assert_eq!(
+            view.rail.groups[0].rows[1].status.as_deref(),
+            Some("Stalled")
+        );
+        let primary = screen.toolbar().primary.expect("primary").action;
+        assert_eq!(primary.label, "Resume from task 2");
+        assert!(primary.enabled());
+    }
+
+    #[test]
+    fn the_toolbar_is_cancel_while_live_and_keeps_the_reasons() {
+        let (screen, _) = loaded(
+            vec![snap(1, WorkStatus::InProgress)],
+            vec![run(PlanId::new_v7(), RunStatus::InProgress)],
+        );
+        let bar = screen.toolbar();
+        assert_eq!(
+            bar.breadcrumb.expect("crumbs").text(),
+            "Plans / Spike / Run"
+        );
+        let primary = bar.primary.expect("primary").action;
+        assert_eq!(
+            (primary.label.as_str(), &primary.intent),
+            ("Cancel run", &Intent::CancelRun)
+        );
+        assert!(primary.enabled());
+        assert_eq!(
+            bar.secondary[0].disabled_reason.as_deref(),
+            Some("No output to copy")
+        );
+        assert_eq!(
+            bar.secondary[1].disabled_reason.as_deref(),
+            Some("This run has no worktree recorded")
+        );
+
+        let (mut screen, _) = loaded(vec![snap(1, WorkStatus::Pending)], Vec::new());
+        let primary = screen.toolbar().primary.expect("primary").action;
+        assert_eq!(
+            (primary.label.as_str(), &primary.intent),
+            ("Run plan", &Intent::StartRun)
+        );
+        screen.set_online(false);
+        let primary = screen.toolbar().primary.expect("primary").action;
+        assert_eq!(primary.disabled_reason.as_deref(), Some(OFFLINE_REASON));
+    }
+
+    #[test]
+    fn the_facts_strip_reads_the_run_and_the_clock() {
+        let plan = PlanId::new_v7();
+        let mut r = run(plan, RunStatus::InProgress);
+        r.last_heartbeat_at = Some(UnixMillis(1_000_000 - 12_000));
+        r.pr_number = Some(7);
+        r.pr_url = Some("https://example.com/pr/7".to_owned());
+        let (mut screen, _) = loaded(vec![snap(1, WorkStatus::InProgress)], vec![r]);
+        screen.set_clock(Clock::fixed(1_000_000));
+        let facts = screen.view().facts;
+        let get = |label: &str| facts.iter().find(|f| f.label == label).expect("fact");
+        assert_eq!(get("Progress").value, "0 of 1 tasks");
+        assert_eq!(get("Heartbeat").value, "12s ago");
+        assert_eq!(
+            get("Pull request").url.as_deref(),
+            Some("https://example.com/pr/7")
+        );
+        assert_eq!(get("Branch").value, "ot/spikes");
+    }
+
+    fn more_labels(screen: &RunScreen) -> Vec<String> {
+        screen.toolbar().more.into_iter().map(|a| a.label).collect()
+    }
+
+    #[test]
+    fn close_out_is_offered_only_for_an_open_run_no_executor_owns() {
+        let plan = PlanId::new_v7();
+        let open = |status, job: bool| {
+            let mut r = run(plan, status);
+            r.job_id = job.then(JobId::new_v7);
+            loaded(vec![snap(1, WorkStatus::InProgress)], vec![r]).0
+        };
+        for status in [RunStatus::InProgress, RunStatus::Queued] {
+            assert_eq!(more_labels(&open(status, false)), ["Close out run"]);
+        }
+        // An executor-owned run settles itself.
+        assert!(more_labels(&open(RunStatus::InProgress, true)).is_empty());
+        // A settled run, `STALE` included, has nothing to close out.
+        for status in [
+            RunStatus::Completed,
+            RunStatus::Cancelled,
+            RunStatus::Failed,
+            RunStatus::Stale,
+        ] {
+            assert!(more_labels(&open(status, false)).is_empty(), "{status}");
+        }
+        let mut screen = open(RunStatus::InProgress, false);
+        screen.update(Event::CloseOutTapped);
+        // Settled while the confirmation is open: it goes away.
+        let mut done = run(plan, RunStatus::Completed);
+        done.id = screen.run.as_ref().expect("run").id;
+        screen.run = Some(done);
+        assert_eq!(screen.view().close_out, None);
+    }
+
+    #[test]
+    fn close_out_is_disabled_offline_and_cannot_be_opened() {
+        let plan = PlanId::new_v7();
+        let (mut screen, _) = loaded(
+            vec![snap(1, WorkStatus::InProgress)],
+            vec![run(plan, RunStatus::InProgress)],
+        );
+        screen.set_online(false);
+        let action = screen.toolbar().more.remove(0);
+        assert_eq!(action.disabled_reason.as_deref(), Some(OFFLINE_REASON));
+        assert!(screen.update(Event::CloseOutTapped).is_empty());
+        assert_eq!(screen.view().close_out, None);
+    }
+
+    #[test]
+    fn close_out_asks_first_then_settles_with_the_chosen_status_and_refreshes() {
+        let plan = PlanId::new_v7();
+        let (mut screen, _) = loaded(
+            vec![snap(1, WorkStatus::InProgress)],
+            vec![run(plan, RunStatus::InProgress)],
+        );
+        let run_id = screen.run.as_ref().expect("run").id;
+        assert_eq!(screen.toolbar().more[0].intent, Intent::CloseOutRun);
+
+        // Choosing without having been asked does nothing.
+        assert!(
+            screen
+                .update(Event::CloseOutChosen(RunStatus::Completed))
+                .is_empty()
+        );
+        assert_eq!(screen.view().close_out, None);
+
+        screen.update(Event::CloseOutTapped);
+        let confirm = screen.view().close_out.expect("confirmation");
+        let choices: Vec<(&str, &Intent)> = confirm
+            .choices
+            .iter()
+            .map(|c| (c.label.as_str(), &c.intent))
+            .collect();
+        assert_eq!(
+            choices,
+            [
+                (
+                    "Completed",
+                    &Intent::CloseOutRunAs {
+                        status: "COMPLETED".to_owned()
+                    }
+                ),
+                (
+                    "Cancelled",
+                    &Intent::CloseOutRunAs {
+                        status: "CANCELLED".to_owned()
+                    }
+                ),
+                (
+                    "Failed",
+                    &Intent::CloseOutRunAs {
+                        status: "FAILED".to_owned()
+                    }
+                ),
+            ]
+        );
+
+        // Dismissing closes it without sending anything.
+        assert!(screen.update(Event::CloseOutDismissed).is_empty());
+        assert_eq!(screen.view().close_out, None);
+        screen.update(Event::CloseOutTapped);
+
+        // `STALE` is not a status to close out as.
+        assert!(
+            screen
+                .update(Event::CloseOutChosen(RunStatus::Stale))
+                .is_empty()
+        );
+        let effects = screen.update(Event::CloseOutChosen(RunStatus::Cancelled));
+        assert_eq!(
+            effects,
+            [Effect::CloseOutRun {
+                run_id,
+                status: RunStatus::Cancelled
+            }]
+        );
+        assert!(screen.view().close_out.expect("open").closing);
+        // A second choice while it is in flight sends nothing.
+        assert!(
+            screen
+                .update(Event::CloseOutChosen(RunStatus::Failed))
+                .is_empty()
+        );
+
+        let mut settled = screen.run.clone().expect("run");
+        settled.status = RunStatus::Cancelled;
+        let effects = screen.update(Event::ClosedOut { run: settled });
+        assert_eq!(
+            effects,
+            [
+                Effect::LoadRun {
+                    plan_id: screen.plan_id()
+                },
+                Effect::ReloadPlans,
+                Effect::Persist
+            ]
+        );
+        let view = screen.view();
+        assert_eq!(view.run_status_label, "Cancelled");
+        assert!(!view.is_running);
+        assert_eq!(view.close_out, None);
+        assert!(screen.toolbar().more.is_empty());
+    }
+
+    #[test]
+    fn a_failed_close_out_reopens_the_choices_and_says_so() {
+        let plan = PlanId::new_v7();
+        let (mut screen, _) = loaded(
+            vec![snap(1, WorkStatus::InProgress)],
+            vec![run(plan, RunStatus::InProgress)],
+        );
+        screen.update(Event::CloseOutTapped);
+        screen.update(Event::CloseOutChosen(RunStatus::Failed));
+        let toasts = screen.update(Event::CloseOutFailed {
+            failure: ClientFailure::new(crate::client::FailureKind::Other, "no"),
+        });
+        assert!(!toasts.is_empty());
+        let confirm = screen.view().close_out.expect("still open");
+        assert!(!confirm.closing && confirm.choices.iter().all(ToolbarActionView::enabled));
     }
 }

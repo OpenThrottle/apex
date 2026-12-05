@@ -486,6 +486,12 @@ impl CommanderScreen {
         self.save_if(changed)
     }
 
+    /// Remember a project picked in the plans list's project picker.
+    pub(crate) fn record_project(&mut self, id: &str) -> Vec<Effect> {
+        let changed = self.prefs.record_project(id);
+        self.save_if(changed)
+    }
+
     /// Bring the stored titles of a plan and its tasks up to date.
     pub(crate) fn retitle(
         &mut self,
@@ -711,6 +717,7 @@ const fn tab_keywords(tab: Tab) -> &'static [&'static str] {
 
 const fn filter_slug(filter: PlanFilter) -> &'static str {
     match filter {
+        PlanFilter::Active => "active",
         PlanFilter::All => "all",
         PlanFilter::InProgress => "in-progress",
         PlanFilter::Pending => "pending",
@@ -722,6 +729,7 @@ const fn filter_slug(filter: PlanFilter) -> &'static str {
 
 const fn filter_keywords(filter: PlanFilter) -> &'static [&'static str] {
     match filter {
+        PlanFilter::Active => &["filter", "status", "open", "unfinished", "not done"],
         PlanFilter::All => &["filter", "status", "every plan", "clear filter"],
         PlanFilter::InProgress => &["filter", "status", "running", "active"],
         PlanFilter::Pending => &["filter", "status", "queued", "backlog", "not started"],

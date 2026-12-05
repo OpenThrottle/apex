@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE loop_queue SET state = ?1, stop_requested_at = ?2, updated_at = ?3 WHERE id = 1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "9a3286602a44805405ee21b856e7ad70795a28591c4ca87bc17d0bccb0e14208"
+}

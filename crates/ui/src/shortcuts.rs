@@ -1,7 +1,7 @@
 //! App-wide window shortcuts that the desktop menu also carries: Cmd+B (Ctrl+B off macOS) shows
 //! or hides the sidebar, Cmd+I (Ctrl+I) the session details beside a thread, Cmd+J (Ctrl+J) the
 //! terminal panel, and Cmd+F (Ctrl+F) focuses the chat list's filter field when it is showing
-//! (done in the page, no intent). Cmd plus another modifier and a key is a project action's chord
+//! (done in the page, no intent), and `/` focuses the plans list's title filter the same way. Cmd plus another modifier and a key is a project action's chord
 //! (plan 69db36ec): the page sends `RunActionShortcut` in the canonical form and app-core runs
 //! the current repository's action that has it; a chord no action has passes through. [`ShortcutKeys`]
 //! catches the key in the page, in the capture phase so a focused text field cannot swallow it;
@@ -59,6 +59,20 @@ window.addEventListener('keydown', (event) => {
   // Ctrl+Shift+` on every platform: a new terminal, before the terminal itself sees the key.
   if (event.ctrlKey && event.shiftKey && !event.metaKey && !event.altKey && event.code === 'Backquote') {
     if (!event.repeat) claim(event, 'new-terminal');
+    return;
+  }
+  // The slash key focuses the plans list title filter, unless a field already has the keyboard.
+  if (event.key === '/' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.repeat) {
+    const active = document.activeElement;
+    const typing = active && active.closest
+      && active.closest('input, textarea, select, [contenteditable]:not([contenteditable=false])');
+    const field = document.getElementById('plans-filter');
+    if (!typing && field) {
+      event.preventDefault();
+      event.stopPropagation();
+      field.focus();
+      field.select();
+    }
     return;
   }
   if (cmd && !ctrl && !event.altKey) {

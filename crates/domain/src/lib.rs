@@ -17,6 +17,7 @@ mod ids;
 mod issue;
 mod jsonc;
 mod ledger;
+mod loop_queue;
 mod mcp;
 mod mcp_import;
 mod message;
@@ -92,6 +93,10 @@ pub use jsonc::strip_jsonc;
 pub use ledger::{
     ArtifactKind, CommitFooters, NewArtifact, WorkArtifact, is_commit_sha, parse_commit_footers,
 };
+pub use loop_queue::{
+    LoopQueueRefusal, LoopQueueSettings, LoopQueueState, OnFailure, QueueCommand, QueueEntry,
+    QueueEntryState, StackSlot, stack_base,
+};
 pub use mcp::{
     BUILTIN_MCP_NAME, MCP_NAME_MAX, McpAuth, McpAuthMethod, McpField, McpInstance, McpName,
     McpOAuth, McpOAuthSecret, McpOAuthSession, McpOAuthStatus, McpOwnClient, McpPreset,
@@ -112,8 +117,8 @@ pub use note::{NewNote, Note, NotePatch};
 pub use output::OutputChunk;
 pub use patch::Patch;
 pub use plan::{
-    NewPlan, NewPlanTag, Plan, PlanDraft, PlanListItem, PlanPatch, PlanTag, TagDimension, TagError,
-    TagSource, check_tag,
+    NewPlan, NewPlanTag, Plan, PlanDraft, PlanLatestRun, PlanListItem, PlanPatch, PlanSort,
+    PlanTag, TagDimension, TagError, TagSource, check_tag,
 };
 pub use pr_url::{TurnPrUrl, last_pr_url, pr_number};
 pub use project::{

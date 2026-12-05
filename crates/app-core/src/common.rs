@@ -277,6 +277,38 @@ pub fn conflict_message(conflict: &ot_client::Conflict) -> String {
         Conflict::ActionCapReached { .. }
         | Conflict::ActionNameTaken { .. }
         | Conflict::ActionShortcutTaken { .. } => conflict.to_string(),
+        Conflict::LoopQueue(refusal) => loop_queue_sentence(refusal),
+    }
+}
+
+/// A loop queue refusal as a plain sentence.
+fn loop_queue_sentence(refusal: &ot_client::domain::LoopQueueRefusal) -> String {
+    use ot_client::domain::{LoopQueueRefusal, QueueCommand};
+    match refusal {
+        LoopQueueRefusal::IllegalTransition { command, .. } => match command {
+            QueueCommand::Pause => "The queue isn't running, so there's nothing to pause.",
+            QueueCommand::Stop => "The queue isn't running, so there's nothing to stop.",
+            QueueCommand::Start
+            | QueueCommand::Halt
+            | QueueCommand::Drain
+            | QueueCommand::Interrupt => "The queue can't do that right now.",
+        }
+        .to_owned(),
+        LoopQueueRefusal::IllegalEntryTransition { .. } => {
+            "That plan can't change like that in the queue.".to_owned()
+        }
+        LoopQueueRefusal::AlreadyQueued { .. } => "That plan is already in the queue.".to_owned(),
+        LoopQueueRefusal::NotQueued { .. } => {
+            "That plan has already started, so it can't be moved or removed.".to_owned()
+        }
+        LoopQueueRefusal::NothingQueued => "Add a plan to the queue first.".to_owned(),
+        LoopQueueRefusal::AnotherRunning { .. } => {
+            "Another plan in the queue is still running.".to_owned()
+        }
+        LoopQueueRefusal::QueueNotRunning { .. } => "The queue isn't running.".to_owned(),
+        LoopQueueRefusal::StopPending { .. } => {
+            "The queue is still stopping. Try again in a moment.".to_owned()
+        }
     }
 }
 

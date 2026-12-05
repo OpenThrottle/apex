@@ -3,6 +3,10 @@
 //! [`OtApiServer`] is implemented by `ot-service`; [`OtApiClient`] is implemented for every
 //! jsonrpsee client, so `ot-client` gets the typed methods for free (ADR-14).
 
+// `plan.page` takes one param per filter (the wire shape its callers rely on), and the `rpc`
+// macro's generated methods do not carry a method-level allow.
+#![allow(clippy::too_many_arguments)]
+
 mod actions;
 mod agent_client;
 mod chat;
@@ -16,6 +20,7 @@ mod fs;
 mod id;
 mod issues;
 mod local_models;
+mod loop_queue;
 mod mcp;
 mod model;
 mod page;
@@ -47,7 +52,7 @@ use ot_domain::{
     LastActivity, LinearTeam, McpField, McpScope, McpTransport, MessageKind, MessageStatus,
     NewCheckout, NewIssue, NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote,
     NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionChoice,
-    Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectAction,
+    Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction,
     ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch,
     PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId,
     RepositoryPatch, ResolvedCheckout, ResolvedSetting, RunId, RunMcpServer, RunSkill, RunStatus,
@@ -91,6 +96,7 @@ pub use local_models::{
     LocalEndpointConfig, LocalEndpointKey, LocalEndpointKind, LocalEndpointPreset,
     LocalEndpointState, LocalEndpointUpdate, LocalModelsTest, normalize_base_url,
 };
+pub use loop_queue::{LoopQueue, LoopQueueItem, LoopQueueSettingsPatch};
 pub use mcp::{
     McpCatalogEntry, McpImportCandidateState, McpImportFileState, McpImportPick, McpImportScan,
     McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
@@ -335,12 +341,17 @@ pub trait OtApi {
     #[method(name = "plan.list")]
     async fn plan_list(&self) -> RpcResult<Vec<Plan>>;
 
-    /// One page of plans, newest first (as `plan.list`), each with its tasks' `(id, status)` in run
-    /// order, plus how many plans the whole table holds in each status. Pass a page's `next` as
-    /// `after` for the page after it; a plan created meanwhile sorts before the first page, so the
-    /// walk neither repeats nor skips a row. `limit` defaults to [`PLAN_PAGE_DEFAULT`] and is
-    /// clamped to `1..=`[`PLAN_PAGE_MAX`]; `statuses`, when given, keeps only plans in one of them,
-    /// and `project_id` only the plans of that project. A cursor no page produced is invalid.
+    /// One page of plans, each with its tasks' `(id, status)` in run order, its newest run and its
+    /// task titles, plus how many plans match in each status. Sorted by `sort` (default newest
+    /// created first, as `plan.list`; `updated` is newest update first, `title` A to Z). Pass a
+    /// page's `next` as `after` for the page after it, with the same filters and sort: a plan
+    /// created meanwhile sorts before the first page of a created sort, so that walk neither
+    /// repeats nor skips a row. `limit` defaults to [`PLAN_PAGE_DEFAULT`] and is clamped to
+    /// `1..=`[`PLAN_PAGE_MAX`]; `statuses`, when given, keeps only plans in one of them,
+    /// `project_id` only the plans of that project and `title` only those whose title contains it,
+    /// ignoring case (blank means no filter). `no_project: true` keeps only the plans with no
+    /// project (alongside a `project_id` nothing matches); absent or false it filters nothing. The
+    /// counts follow `project_id`, `no_project` and `title` but not `statuses`. A cursor no page of this sort produced is invalid.
     #[method(name = "plan.page", param_kind = map)]
     async fn plan_page(
         &self,
@@ -348,6 +359,9 @@ pub trait OtApi {
         limit: Option<u32>,
         statuses: Option<Vec<WorkStatus>>,
         project_id: Option<ProjectId>,
+        title: Option<String>,
+        sort: Option<PlanSort>,
+        no_project: Option<bool>,
     ) -> RpcResult<PlanPage>;
 
     /// The repository a run of the plan would use (ADR-25): the plan's own repository, else its
@@ -483,6 +497,61 @@ pub trait OtApi {
 
     #[method(name = "run.get", param_kind = map)]
     async fn run_get(&self, id: RunId) -> RpcResult<Option<PlanRun>>;
+
+    /// The loop queue (one per daemon) in one call: its state, settings and entries in queue
+    /// order, each with its plan's title, category, status and task counts, its run's status,
+    /// branch and pull request, the repository it runs in and the plan it stacks on.
+    #[method(name = "loopQueue.get")]
+    async fn loop_queue_get(&self) -> RpcResult<LoopQueue>;
+
+    /// Append plans to the queue, in the order given. A plan already in the queue, in any state,
+    /// is refused (`LOOP_QUEUE_REFUSED`, `alreadyQueued`), and then none is added. Allowed while
+    /// the queue runs.
+    #[method(name = "loopQueue.add", param_kind = map)]
+    async fn loop_queue_add(&self, plan_ids: Vec<PlanId>) -> RpcResult<LoopQueue>;
+
+    /// Take a queued plan out of the queue. Only a queued entry can be removed (`notQueued`);
+    /// allowed while the queue runs.
+    #[method(name = "loopQueue.remove", param_kind = map)]
+    async fn loop_queue_remove(&self, plan_id: PlanId) -> RpcResult<LoopQueue>;
+
+    /// Put the queued entries in the order given, which must name every queued entry exactly
+    /// once. Running and finished entries keep their places; the queued ones take the queued
+    /// places in the new order. Allowed while the queue runs.
+    #[method(name = "loopQueue.reorder", param_kind = map)]
+    async fn loop_queue_reorder(&self, plan_ids: Vec<PlanId>) -> RpcResult<LoopQueue>;
+
+    /// Queue a failed or skipped entry again, at the end, clearing what its last run recorded.
+    #[method(name = "loopQueue.retry", param_kind = map)]
+    async fn loop_queue_retry(&self, plan_id: PlanId) -> RpcResult<LoopQueue>;
+
+    /// Remove every done, failed and skipped entry, so their plans can be queued again.
+    #[method(name = "loopQueue.clearFinished")]
+    async fn loop_queue_clear_finished(&self) -> RpcResult<LoopQueue>;
+
+    /// Change the queue's settings: stacking, what a failure does, and the driver, model and
+    /// effort every run uses. A change applies from the next entry the queue starts.
+    #[method(name = "loopQueue.updateSettings", param_kind = map)]
+    async fn loop_queue_update_settings(
+        &self,
+        patch: LoopQueueSettingsPatch,
+    ) -> RpcResult<LoopQueue>;
+
+    /// Run the queue, or resume it when paused or stopped, or cancel a pending pause. Refused with
+    /// nothing queued (`nothingQueued`) or while a stop is still being carried out
+    /// (`stopPending`). Starting a running queue changes nothing.
+    #[method(name = "loopQueue.start")]
+    async fn loop_queue_start(&self) -> RpcResult<LoopQueue>;
+
+    /// Pause after the entry in hand: the queue becomes `PAUSING`, and `PAUSED` at the next
+    /// boundary. Refused unless running (`illegalTransition`).
+    #[method(name = "loopQueue.pause")]
+    async fn loop_queue_pause(&self) -> RpcResult<LoopQueue>;
+
+    /// Stop the queue now: it becomes `STOPPED`, and an entry in hand is recorded in
+    /// `stopRequestedAt` for the runner to cancel. Refused while idle.
+    #[method(name = "loopQueue.stop")]
+    async fn loop_queue_stop(&self) -> RpcResult<LoopQueue>;
 
     /// Begin work on a task: ends the plan's open session, if any, and opens a new one.
     #[method(name = "session.beginTask", param_kind = map)]

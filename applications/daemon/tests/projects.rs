@@ -117,11 +117,20 @@ async fn projects_are_created_updated_linked_listed_and_deleted() -> anyhow::Res
     let inside = client.plan_create(new_plan(Some(id), None)).await?;
     let outside = client.plan_create(new_plan(None, None)).await?;
     assert_eq!(inside.project_id, Some(id));
-    let all = client.plan_page(None, None, None, None).await?;
+    let all = client
+        .plan_page(None, None, None, None, None, None, None)
+        .await?;
     assert_eq!(all.page.items.len(), 2);
-    let only = client.plan_page(None, None, None, Some(id)).await?;
+    let only = client
+        .plan_page(None, None, None, Some(id), None, None, None)
+        .await?;
     assert_eq!(only.page.items.len(), 1);
     assert_eq!(only.page.items[0].plan.id, inside.id);
+    let none = client
+        .plan_page(None, None, None, None, None, None, Some(true))
+        .await?;
+    assert_eq!(none.page.items.len(), 1);
+    assert_eq!(none.page.items[0].plan.id, outside.id);
     assert_eq!(client.project_list().await?[0].plan_count, 1);
 
     // plan.update moves a plan between projects, and a repository must belong to its project.

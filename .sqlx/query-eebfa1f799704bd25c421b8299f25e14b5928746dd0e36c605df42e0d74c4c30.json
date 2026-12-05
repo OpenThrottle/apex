@@ -1,0 +1,110 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT state, stack, on_failure, driver, model, effort, stop_requested_at, updated_at\n         FROM loop_queue WHERE id = 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "state",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "loop_queue",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "stack",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "loop_queue",
+            "name": "stack"
+          }
+        }
+      },
+      {
+        "name": "on_failure",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "loop_queue",
+            "name": "on_failure"
+          }
+        }
+      },
+      {
+        "name": "driver",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "loop_queue",
+            "name": "driver"
+          }
+        }
+      },
+      {
+        "name": "model",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "loop_queue",
+            "name": "model"
+          }
+        }
+      },
+      {
+        "name": "effort",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "loop_queue",
+            "name": "effort"
+          }
+        }
+      },
+      {
+        "name": "stop_requested_at",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "loop_queue",
+            "name": "stop_requested_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "loop_queue",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "eebfa1f799704bd25c421b8299f25e14b5928746dd0e36c605df42e0d74c4c30"
+}

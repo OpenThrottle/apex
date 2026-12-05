@@ -2,8 +2,8 @@
 //! cancel the active one.
 
 use ot_client::domain::{
-    AgentStatus, DriverCapabilities, Plan, PlanId, PlanRun, ProjectId, RepositoryId, Task, TaskId,
-    WorkStatus, requirement_text,
+    AgentStatus, DriverCapabilities, Plan, PlanId, PlanRun, ProjectId, RepositoryId, RunStatus,
+    Task, TaskId, WorkStatus, requirement_text,
 };
 use ot_client::{ResolvedItem, ResolvedKind};
 use ot_markdown::Document;
@@ -18,7 +18,10 @@ use crate::client::ClientFailure;
 use crate::common::{OFFLINE_REASON, Tone, progress, run_label, work_label};
 use crate::composer::ChoiceView;
 use crate::effect::Effect;
+use crate::plan_layout::{self, PlanTab, RunBannerView, SegmentView};
+use crate::plan_rail::plan_task_rail;
 use crate::projects::RepositoryChoiceView;
+use crate::route_toolbar::{RouteToolbarView, UnderlineTabView};
 use crate::run_config::{self, RunSettings};
 use crate::toasts::{RetryTarget, Toast};
 
@@ -28,6 +31,14 @@ pub struct DetailSnapshot {
     pub plan: Plan,
     pub tasks: Vec<Task>,
     pub runs: Vec<PlanRun>,
+}
+
+/// How far a plan's detail has got loading, for a start asked for before it arrived.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LoadState {
+    Loading,
+    Failed,
+    Ready,
 }
 
 /// What can happen to the detail screen.
@@ -104,6 +115,8 @@ pub enum Event {
     RunModelPicked(Option<String>),
     /// An effort for every task; `None` is the driver's own.
     RunEffortPicked(Option<String>),
+    /// A tab of the detail was picked.
+    TabPicked(PlanTab),
 }
 
 /// The plan's run configuration: which agent runs it, on which model and effort.
@@ -174,6 +187,34 @@ pub struct TaskDetailRowView {
     /// Concurrency layer, when the plan has one.
     pub wave: Option<i64>,
     pub requirements: Vec<String>,
+}
+
+/// One task in the Tasks tab, ready to draw. Open it with `Intent::OpenTask`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlanTaskRowView {
+    pub id: String,
+    /// 1-based, in run order.
+    pub number: u32,
+    pub title: String,
+    /// One line of the description, without its Markdown.
+    pub excerpt: Option<String>,
+    pub category: Option<String>,
+    /// "Done", "Stalled", "Pending", ...
+    pub status_label: String,
+    pub tone: Tone,
+    pub is_active: bool,
+    /// In progress in a run that lost contact.
+    pub stalled: bool,
+}
+
+/// A wave of tasks under its header; a plan with no waves has one group with no header.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TaskGroupView {
+    /// "Wave 3".
+    pub header: Option<String>,
+    /// "2 of 5 done", "Waits on wave 2".
+    pub note: Option<String>,
+    pub rows: Vec<PlanTaskRowView>,
 }
 
 /// What a resolved reference names.
@@ -274,6 +315,26 @@ pub struct PlanDetailView {
     pub inspector_open: bool,
     /// The plan chat dock at the foot of the main column; the app sets it.
     pub dock: crate::dock::DockView,
+    /// The tab on show; it stays while a task is open and Back returns.
+    pub tab: PlanTab,
+    pub tabs: Vec<UnderlineTabView>,
+    /// The header pill: the plan's status, or "Lost contact" while its newest run is stale.
+    pub pill_label: String,
+    pub pill_tone: Tone,
+    /// Category, author, repository and branch, for the line under the title.
+    pub meta: Vec<String>,
+    /// One per task, in run order.
+    pub segments: Vec<SegmentView>,
+    /// "2 of 9 tasks · wave 3 of 5".
+    pub progress_label: String,
+    /// The Tasks tab: tasks under their waves.
+    pub task_groups: Vec<TaskGroupView>,
+    /// Over the tasks: the newest run is live, or stopped responding.
+    pub run_banner: Option<RunBannerView>,
+    /// The newest run, for the inspector's card.
+    pub latest_run: Option<RunRowView>,
+    /// "Claude Code · Opus · medium": what the next run uses.
+    pub run_summary: String,
 }
 
 #[derive(Debug)]
@@ -306,6 +367,8 @@ pub struct PlanDetailScreen {
     agents_loaded: bool,
     /// The run configuration is being written.
     run_saving: bool,
+    /// The tab on show. The screen outlives a task opened from it, so it is still there on Back.
+    tab: PlanTab,
 }
 
 impl PlanDetailScreen {
@@ -333,6 +396,7 @@ impl PlanDetailScreen {
             capabilities: Vec::new(),
             agents_loaded: false,
             run_saving: false,
+            tab: PlanTab::default(),
         }
     }
 
@@ -509,6 +573,21 @@ impl PlanDetailScreen {
 
     fn active_run(&self) -> Option<&PlanRun> {
         self.runs.iter().find(|r| !r.status.is_settled())
+    }
+
+    /// Whether Run plan can be judged: the plan and its runs are fresh from the
+    /// daemon (not a cached copy), so a start would not repeat a run already going.
+    pub(crate) fn load_state(&self) -> LoadState {
+        if self.not_found || (self.error.is_some() && !self.loading) {
+            LoadState::Failed
+        } else if !self.online {
+            // Offline, nothing will arrive: the start is refused with its reason.
+            LoadState::Ready
+        } else if self.loading || self.from_cache || self.plan.is_none() {
+            LoadState::Loading
+        } else {
+            LoadState::Ready
+        }
     }
 
     fn all_resolved(&self) -> bool {
@@ -732,6 +811,10 @@ impl PlanDetailScreen {
                     ..self.run_settings()
                 };
                 self.save_run_settings(settings)
+            }
+            Event::TabPicked(tab) => {
+                self.tab = tab;
+                Vec::new()
             }
             // Results for another plan: a stale reply.
             Event::PlanUpdated { .. }
@@ -971,6 +1054,138 @@ impl PlanDetailScreen {
         }
     }
 
+    /// The newest run (runs are newest first).
+    fn latest_run(&self) -> Option<&PlanRun> {
+        self.runs.first()
+    }
+
+    /// The plan's newest run's status, for a screen that marks a task stalled.
+    pub(crate) fn latest_run_status(&self) -> Option<RunStatus> {
+        self.latest_run().map(|r| r.status)
+    }
+
+    /// Where Run plan resumes (1-based) after a run that stopped short.
+    fn resume_from(&self) -> Option<usize> {
+        let statuses: Vec<WorkStatus> = self.tasks.iter().map(|t| t.status).collect();
+        plan_layout::resume_position(&statuses, self.latest_run().map(|r| r.status))
+    }
+
+    /// The agent, model and effort of the next run, as one line.
+    fn run_summary_of(config: &RunConfigView) -> String {
+        let picked = |choices: &[ChoiceView]| {
+            choices
+                .iter()
+                .find(|c| c.selected && !c.id.is_empty())
+                .map(|c| c.label.clone())
+        };
+        let driver = config
+            .drivers
+            .iter()
+            .find(|d| d.selected)
+            .map_or_else(|| config.driver_id.clone(), |d| d.name.clone());
+        plan_layout::run_summary(
+            &driver,
+            picked(&config.models).as_deref(),
+            picked(&config.efforts).as_deref(),
+        )
+    }
+
+    /// The title-bar toolbar: breadcrumb, Copy id, the more menu and the split Run plan.
+    #[must_use]
+    pub fn toolbar(&self) -> RouteToolbarView {
+        let plan_id = self.plan_id.to_string();
+        let live = self.active_run().is_some();
+        let summary = Self::run_summary_of(&self.run_config_view());
+        let (start, cancel, project) = (
+            self.start_block(),
+            self.cancel_block(),
+            self.project_block(),
+        );
+        let project = project.or_else(|| {
+            self.project_edit
+                .is_some()
+                .then(|| "Choosing a project already".to_owned())
+        });
+        plan_layout::plan_toolbar(&plan_layout::ToolbarInput {
+            plan_id: &plan_id,
+            title: self.title(),
+            resume_from: self.resume_from(),
+            start_block: start.as_deref(),
+            live_run: live,
+            cancel_block: cancel.as_deref(),
+            project_block: project.as_deref(),
+            run_summary: &summary,
+        })
+    }
+
+    /// The Tasks tab's groups, from the plan's rail (waves and their notes), and the position of
+    /// the task a banner is about: the stalled one, else the first unfinished.
+    fn task_groups(&self, stalled_run: bool) -> (Vec<TaskGroupView>, Option<usize>) {
+        let latest = self.latest_run().map(|r| r.status);
+        let rail = plan_task_rail(&self.tasks, None, latest);
+        let mut stalled_at = None;
+        let groups = rail
+            .groups
+            .iter()
+            .map(|group| TaskGroupView {
+                header: group.header.clone(),
+                note: group.note.clone(),
+                rows: group
+                    .rows
+                    .iter()
+                    .filter_map(|row| {
+                        let index = self.tasks.iter().position(|t| t.id.to_string() == row.id)?;
+                        let task = self.tasks.get(index)?;
+                        let stalled = stalled_run && row.status.as_deref() == Some("Stalled");
+                        if stalled && stalled_at.is_none() {
+                            stalled_at = Some(index + 1);
+                        }
+                        Some(PlanTaskRowView {
+                            id: row.id.clone(),
+                            number: u32::try_from(index + 1).unwrap_or(u32::MAX),
+                            title: task.title.clone(),
+                            excerpt: self
+                                .task_docs
+                                .get(index)
+                                .and_then(Option::as_ref)
+                                .map(|p| p.excerpt.clone())
+                                .filter(|e| !e.is_empty()),
+                            category: task.category.clone(),
+                            status_label: if stalled {
+                                "Stalled".to_owned()
+                            } else {
+                                work_label(task.status).to_owned()
+                            },
+                            tone: if stalled { Tone::Warning } else { row.tone },
+                            is_active: task.status == WorkStatus::InProgress && !stalled,
+                            stalled,
+                        })
+                    })
+                    .collect(),
+            })
+            .collect();
+        let first_unfinished = self
+            .tasks
+            .iter()
+            .position(|t| !t.status.is_resolved())
+            .map(|i| i + 1);
+        (groups, stalled_at.or(first_unfinished))
+    }
+
+    /// (this wave's place among the plan's waves, how many waves) for the first unfinished task.
+    fn wave_progress(&self) -> Option<(usize, usize)> {
+        let mut waves: Vec<i64> = self.tasks.iter().filter_map(|t| t.wave).collect();
+        waves.sort_unstable();
+        waves.dedup();
+        let current = self
+            .tasks
+            .iter()
+            .find(|t| !t.status.is_resolved())
+            .or_else(|| self.tasks.last())?
+            .wave?;
+        Some((waves.iter().position(|w| *w == current)? + 1, waves.len()))
+    }
+
     #[must_use]
     pub fn view(&self) -> PlanDetailView {
         let done = self.tasks.iter().filter(|t| t.status.is_resolved()).count();
@@ -984,6 +1199,57 @@ impl PlanDetailScreen {
         } else {
             self.error.clone()
         };
+        let latest = self.latest_run();
+        let stalled_run = latest.is_some_and(|r| r.status == RunStatus::Stale);
+        let (task_groups, banner_task) = self.task_groups(stalled_run);
+        let run_config = self.run_config_view();
+        let status_label = status.map_or_else(String::new, |s| work_label(s).to_owned());
+        let tone = status.map_or(Tone::Neutral, Tone::of_work);
+        let (pill_label, pill_tone) = if stalled_run && status == Some(WorkStatus::InProgress) {
+            (run_label(RunStatus::Stale).to_owned(), Tone::Warning)
+        } else {
+            (status_label.clone(), tone)
+        };
+        let mut meta: Vec<String> = Vec::new();
+        if let Some(p) = plan {
+            meta.push(p.category.clone());
+            meta.push(p.author.clone());
+        }
+        meta.extend(plan.and_then(|p| p.repository_id.as_deref()).map(|id| {
+            self.catalog
+                .repository_by_text(id)
+                .map_or_else(|| id.to_owned(), |r| r.name.clone())
+        }));
+        meta.extend(latest.and_then(|r| r.branch.clone()));
+        meta.retain(|m| !m.is_empty());
+        let rows: Vec<&PlanTaskRowView> = task_groups.iter().flat_map(|g| &g.rows).collect();
+        let segments = self
+            .tasks
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let row = rows.iter().find(|r| r.number as usize == i + 1);
+                plan_layout::segment(
+                    i + 1,
+                    t.status,
+                    row.is_some_and(|r| r.stalled),
+                    row.map_or_else(|| work_label(t.status), |r| r.status_label.as_str()),
+                )
+            })
+            .collect();
+        let run_banner = plan_layout::run_banner(
+            latest
+                .map(|r| (r.id.to_string(), r.status))
+                .as_ref()
+                .map(|(id, s)| (id.as_str(), *s)),
+            banner_task,
+            self.tasks.len(),
+        );
+        let run_summary = Self::run_summary_of(&run_config);
+        let progress_label =
+            plan_layout::progress_label(done, self.tasks.len(), self.wave_progress());
+        let latest_run = latest.map(run_row);
+        let tabs = plan_layout::tab_views(self.tab, self.tasks.len(), self.runs.len());
         PlanDetailView {
             plan_id: self.plan_id.to_string(),
             title: match plan {
@@ -991,8 +1257,8 @@ impl PlanDetailScreen {
                 None if self.loading => "Loading…".to_owned(),
                 None => "Plan".to_owned(),
             },
-            status_label: status.map_or_else(String::new, |s| work_label(s).to_owned()),
-            tone: status.map_or(Tone::Neutral, Tone::of_work),
+            status_label,
+            tone,
             description: plan.and_then(|p| p.description.clone()),
             description_doc: self.plan_doc.clone(),
             references: self.reference_views(),
@@ -1038,29 +1304,9 @@ impl PlanDetailScreen {
                         .collect(),
                 })
                 .collect(),
-            runs: self
-                .runs
-                .iter()
-                .map(|r| RunRowView {
-                    id: r.id.to_string(),
-                    status_label: if r.cancel_requested_at.is_some() && !r.status.is_settled() {
-                        "Cancelling…".to_owned()
-                    } else {
-                        run_label(r.status).to_owned()
-                    },
-                    tone: Tone::of_run(r.status),
-                    is_active: !r.status.is_settled(),
-                    driver: r.driver.clone(),
-                    model: r.model_label(),
-                    branch: r.branch.clone(),
-                    pr_number: r.pr_number,
-                    settled_reason: r.settled_reason.clone(),
-                    created_at_ms: r.created_at.0,
-                    settled_at_ms: r.settled_at.map(|t| t.0),
-                })
-                .collect(),
+            runs: self.runs.iter().map(run_row).collect(),
             active_run_id: self.active_run().map(|r| r.id.to_string()),
-            run_config: self.run_config_view(),
+            run_config,
             can_start_run: start_disabled_reason.is_none(),
             start_disabled_reason,
             can_cancel_run: cancel_disabled_reason.is_none(),
@@ -1075,7 +1321,39 @@ impl PlanDetailScreen {
             banner,
             inspector_open: false,
             dock: crate::dock::DockView::default(),
+            tab: self.tab,
+            tabs,
+            pill_label,
+            pill_tone,
+            meta,
+            segments,
+            progress_label,
+            task_groups,
+            run_banner,
+            latest_run,
+            run_summary,
         }
+    }
+}
+
+/// One run as a row.
+fn run_row(r: &PlanRun) -> RunRowView {
+    RunRowView {
+        id: r.id.to_string(),
+        status_label: if r.cancel_requested_at.is_some() && !r.status.is_settled() {
+            "Cancelling…".to_owned()
+        } else {
+            run_label(r.status).to_owned()
+        },
+        tone: Tone::of_run(r.status),
+        is_active: !r.status.is_settled(),
+        driver: r.driver.clone(),
+        model: r.model_label(),
+        branch: r.branch.clone(),
+        pr_number: r.pr_number,
+        settled_reason: r.settled_reason.clone(),
+        created_at_ms: r.created_at.0,
+        settled_at_ms: r.settled_at.map(|t| t.0),
     }
 }
 
@@ -1140,6 +1418,94 @@ mod tests {
             runs,
         });
         (screen, plan, tasks)
+    }
+
+    #[test]
+    fn a_stopped_run_resumes_from_the_first_unfinished_task_with_a_plain_banner() {
+        let p = plan("Spikes", WorkStatus::InProgress, 5);
+        let stale = run(p.id, RunStatus::Stale);
+        let stale_id = stale.id.to_string();
+        let (screen, _, _) = loaded(
+            &[
+                WorkStatus::Completed,
+                WorkStatus::InProgress,
+                WorkStatus::Pending,
+            ],
+            vec![stale],
+        );
+        let view = screen.view();
+        assert_eq!(view.pill_label, "Lost contact");
+        assert_eq!(view.tab, PlanTab::Tasks);
+        let banner = view.run_banner.expect("banner");
+        assert_eq!(
+            banner.title,
+            "The last run stopped responding during task 2"
+        );
+        assert_eq!(banner.run_id.as_deref(), Some(stale_id.as_str()));
+        assert_eq!(view.progress_label, "1 of 3 tasks");
+        let rows: Vec<_> = view.task_groups.iter().flat_map(|g| &g.rows).collect();
+        assert!(rows[1].stalled && rows[1].status_label == "Stalled");
+        assert_eq!(view.segments.len(), 3);
+        assert_eq!(view.segments[1].tone, Tone::Warning);
+        let primary = screen.toolbar().primary.expect("primary");
+        assert_eq!(primary.action.label, "Resume from task 2");
+        assert_eq!(primary.action.intent, Intent::StartRun);
+    }
+
+    #[test]
+    fn the_toolbar_keeps_the_run_checks_and_their_reasons() {
+        // A live run: Run plan is blocked, Cancel run is offered and works.
+        let p = plan("Spikes", WorkStatus::InProgress, 5);
+        let (screen, _, _) = loaded(
+            &[WorkStatus::InProgress, WorkStatus::Pending],
+            vec![run(p.id, RunStatus::InProgress)],
+        );
+        let toolbar = screen.toolbar();
+        let primary = toolbar.primary.expect("primary");
+        assert_eq!(primary.action.label, "Run plan");
+        assert_eq!(
+            primary.action.disabled_reason,
+            screen.view().start_disabled_reason
+        );
+        assert!(!primary.action.enabled());
+        let cancel = toolbar
+            .more
+            .iter()
+            .find(|a| a.label == "Cancel run")
+            .expect("cancel");
+        assert!(cancel.enabled());
+        assert!(toolbar.more.iter().any(|a| a.label == "Change project"));
+        assert!(
+            screen
+                .view()
+                .run_banner
+                .is_some_and(|b| b.action_label == "Open live run")
+        );
+
+        // Offline: every write says why, and Cancel run is not offered without a live run.
+        let (mut idle, _, _) = loaded(&[WorkStatus::Pending], Vec::new());
+        idle.set_online(false);
+        let toolbar = idle.toolbar();
+        assert_eq!(toolbar.more.len(), 1);
+        assert_eq!(
+            toolbar.more[0].disabled_reason.as_deref(),
+            Some(OFFLINE_REASON)
+        );
+        let primary = toolbar.primary.expect("primary");
+        assert_eq!(
+            primary.action.disabled_reason.as_deref(),
+            Some(OFFLINE_REASON)
+        );
+        assert_eq!(toolbar.secondary[0].label, "Copy id");
+    }
+
+    #[test]
+    fn the_tab_is_remembered_by_the_screen() {
+        let (mut screen, _, _) = loaded(&[WorkStatus::Pending], Vec::new());
+        screen.update(Event::TabPicked(PlanTab::Runs));
+        let view = screen.view();
+        assert_eq!(view.tab, PlanTab::Runs);
+        assert!(view.tabs[2].selected);
     }
 
     /// A plan whose description names `other` (a plan), and whose first task's names `step` (a

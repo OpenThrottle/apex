@@ -19,7 +19,7 @@ use ot_app_core::charts::{
 };
 use ot_app_core::domain::{
     ChatAccess, Destination, HideReason, IntervalUnit, IssueStateFilter, MisfirePolicy,
-    PermissionChoice, UsageRange, Weekday,
+    PermissionChoice, PlanSort, UsageRange, Weekday,
 };
 use ot_app_core::driver::{self, Controller, Demo, Options, Source, ViewSink};
 use ot_app_core::markdown::{
@@ -32,43 +32,51 @@ use ot_app_core::{
     AddRepositoryInput, AddRepositoryView, AgentChoiceView, AgentClientRowView, AgentClientsInput,
     AgentClientsSettingsView, AgentInstallView, AgentPathNoteView, AgentRowView, AgentSetupView,
     AgentTestView, AlreadyClonedView, AppAskView, AppDecidedView, AppSurfaceView, AppView,
-    ArchivedBarView, AvatarImage, AvatarRef, AvatarState, ChatDropTarget, ChatListView, ChatPhase,
-    ChatRowView, ChatSectionKind, ChatSectionView, ChatView, CheckoutRowView, ChildAgentRowView,
-    ChoiceView, CloneProgressView, CloneView, CommanderGroupView, CommanderRowKind,
-    CommanderRowView, CommanderView, ComposerView, ConnectionAction, ConnectionBanner,
-    ConnectionStatus, ConnectionView, ContextView, CostView, Credentials, DaemonLifecycle,
-    DeviceRowView, DictationModelStatus, DictationModelView, DictationPhase, DictationSettingsView,
-    DictationView, DrawerView, DriverChoiceView, EnvironmentRow, ExtraPathView, FileMentionKind,
-    FileMentionView, FilterChipView, FolderBrowserView, FolderEntryView, ForgeTabView,
-    GroupTargetKind, GroupTargetView, HighlightRange, InFlightView, InitialiseView, Intent,
-    IntervalUnitChoiceView, IssuedTokenView, LastRunView, LocalChoiceView, LocalModelsInput,
-    LocalModelsSettingsView, LocalModelsTestView, MentionKey, MisfireChoiceView,
-    ModelDownloadState, ModelDownloadView, NewGroupView, NewProjectView, OpenLinkView,
-    OwnerChoiceView, PairView, PairingView, PermissionOutcome, PhoneAccessView, PlanDetailView,
-    PlanFilter, PlanProjectEditView, PlanRowView, PlansView, PreviewFireView, ProjectBadge,
-    ProjectChoiceView, ProjectDetailView, ProjectEditorView, ProjectRefView,
-    ProjectRepositoryRowView, ProjectRowView, ProjectsView, PublishIncompleteView, PublishInput,
-    PublishView, QuestionOptionView, QuestionOutcome, QuestionReply, QuestionView, QueuedTurnView,
-    ReferenceKind, ReferenceView, RemoteRepositoryRowView, RepositoriesView, RepositoryChoiceView,
-    RepositoryDetailView, RepositoryRowView, RowAction, RowActionView, RunConfigView, RunRowView,
-    RunView, ScheduleAccessChoiceView, ScheduleDestinationChoiceView, ScheduleDetailView,
-    ScheduleEditorView, ScheduleKind, ScheduleKindChoiceView, ScheduleRowView, ScheduleRunRowView,
-    ScheduleWorkspaceChoiceView, ScheduledView, ScheduledWorktreeGroupView, ScheduledWorktreeInput,
-    ScheduledWorktreeRowView, ScheduledWorktreesView, ScreenProblem, ScreenView, SearchGroupView,
-    SearchHitView, SearchView, SessionActionView, SessionCommand, SessionDividerKind,
-    SessionDividerView, SessionView, SettingsPage, SettingsPageEntry, SettingsReveal, SettingsView,
-    SlashCommandView, SourceKind, SwatchView, Tab, TabEntry, TargetChoiceView, TargetGroupView,
-    TaskDetailRowView, TaskDetailView, TaskRowView, TerminalBytes, TerminalPanelView,
-    TerminalTabView, TerminalView, TextGenChoiceView, TextGenInput, TextGenRowView,
-    TextGenSettingsView, TextGenTestView, TextScale, ToastActionView, ToastTone, ToastView,
-    TokenRow, Tone, ToolCallView, ToolCategory, TurnItemView, TurnView, UndoView, UsageBreakdown,
-    UsageBreakdownChoiceView, UsageBreakdownRowView, UsageMetric, UsageMetricChoiceView,
-    UsageProviderRowView, UsageRangeChoiceView, UsageScreenView, UsageTileView, UsageView,
-    WakeView, WeekdayChipView, WidthClass, WorktreeAdvancedView, WorktreeChoiceOptionView,
-    WorktreeChoiceView, WorktreeCleanNowView, WorktreeCleanupLogRowView, WorktreeCleanupLogView,
-    WorktreeField, WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView, WorktreeInput,
-    WorktreePreviewRowView, WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView,
-    WorktreeSettingsView, WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
+    ArchivedBarView, AvatarImage, AvatarRef, AvatarState, BreadcrumbView, ChatDropTarget,
+    ChatListView, ChatPhase, ChatRowView, ChatSectionKind, ChatSectionView, ChatView,
+    CheckoutRowView, ChildAgentRowView, ChoiceView, CloneProgressView, CloneView, CloseOutView,
+    CommanderGroupView, CommanderRowKind, CommanderRowView, CommanderView, ComposerView,
+    ConnectionAction, ConnectionBanner, ConnectionStatus, ConnectionView, ContextView, CostView,
+    Credentials, CrumbView, DaemonLifecycle, DeviceRowView, DictationModelStatus,
+    DictationModelView, DictationPhase, DictationSettingsView, DictationView, DrawerView,
+    DriverChoiceView, EnvironmentRow, ExtraPathView, FileMentionKind, FileMentionView,
+    FilterChipView, FolderBrowserView, FolderEntryView, ForgeTabView, GroupTargetKind,
+    GroupTargetView, HighlightRange, InFlightView, InitialiseView, Intent, IntervalUnitChoiceView,
+    IssuedTokenView, LastRunView, LivePlanView, LocalChoiceView, LocalModelsInput,
+    LocalModelsSettingsView, LocalModelsTestView, LoopActionView, LoopCardState, LoopCardView,
+    LoopPhase, LoopQueueInput, LoopQueuePanelView, LoopSegmentView, LoopSettingsView,
+    LoopStopConfirmView, MentionKey, MisfireChoiceView, ModelDownloadState, ModelDownloadView,
+    NewGroupView, NewProjectView, OpenLinkView, OwnerChoiceView, PairView, PairingView,
+    PanelNoticeView, PermissionOutcome, PhoneAccessView, PlanDetailView, PlanFilter, PlanGroup,
+    PlanGroupView, PlanProjectEditView, PlanRowActionKind, PlanRowActionView, PlanRowView,
+    PlanState, PlanStateKind, PlanTab, PlanTaskRowView, PlansView, PreviewFireView,
+    PrimaryActionView, ProjectBadge, ProjectChoice, ProjectChoiceView, ProjectDetailView,
+    ProjectEditorView, ProjectRefView, ProjectRepositoryRowView, ProjectRowView, ProjectsView,
+    PropertyRowView, PublishIncompleteView, PublishInput, PublishView, QuestionOptionView,
+    QuestionOutcome, QuestionReply, QuestionView, QueuedTurnView, ReferenceKind, ReferenceView,
+    RemoteRepositoryRowView, RepositoriesView, RepositoryChoiceView, RepositoryDetailView,
+    RepositoryRowView, RouteToolbarView, RowAction, RowActionView, RunBannerView, RunConfigView,
+    RunRowView, RunView, ScheduleAccessChoiceView, ScheduleDestinationChoiceView,
+    ScheduleDetailView, ScheduleEditorView, ScheduleKind, ScheduleKindChoiceView, ScheduleRowView,
+    ScheduleRunRowView, ScheduleWorkspaceChoiceView, ScheduledView, ScheduledWorktreeGroupView,
+    ScheduledWorktreeInput, ScheduledWorktreeRowView, ScheduledWorktreesView, ScreenProblem,
+    ScreenView, SearchGroupView, SearchHitView, SearchView, SegmentView, SessionActionView,
+    SessionCommand, SessionDividerKind, SessionDividerView, SessionView, SettingsPage,
+    SettingsPageEntry, SettingsReveal, SettingsView, SlashCommandView, SourceKind, StepperView,
+    SwatchView, Tab, TabEntry, TargetChoiceView, TargetGroupView, TaskDetailRowView,
+    TaskDetailView, TaskGroupView, TaskMessageView, TaskPanelView, TaskRefView, TaskRowView,
+    TaskTab, TerminalBytes, TerminalPanelView, TerminalTabView, TerminalView, TextGenChoiceView,
+    TextGenInput, TextGenRowView, TextGenSettingsView, TextGenTestView, TextScale, ToastActionView,
+    ToastTone, ToastView, TokenRow, Tone, ToolCallView, ToolCategory, ToolbarActionView,
+    ToolbarMenuView, ToolbarStepperView, TurnItemView, TurnView, UnderlineTabView, UndoView,
+    UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView, UsageMetric,
+    UsageMetricChoiceView, UsageProviderRowView, UsageRangeChoiceView, UsageScreenView,
+    UsageTileView, UsageView, WakeView, WeekdayChipView, WidthClass, WorktreeAdvancedView,
+    WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeCleanNowView, WorktreeCleanupLogRowView,
+    WorktreeCleanupLogView, WorktreeField, WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView,
+    WorktreeInput, WorktreePreviewRowView, WorktreePreviewView, WorktreeScopeGroupView,
+    WorktreeScopeOptionView, WorktreeSettingsView, WorktreeSourceKind, WorktreeTextView,
+    WorktreeToggleView,
 };
 use ot_app_core::{
     AppearancePageView, AppearancePrefs, AppearanceScheme, AppearanceView, ChordAction, ChordKey,
@@ -86,6 +94,10 @@ use ot_app_core::{
     IssueSettingsView, IssueStateChoiceView, IssueTrackerChoiceView, IssueTrackerPickerView,
     IssueTransitionView, IssueTypeView, IssueUserView, IssuesInput, IssuesUnavailableView,
     IssuesView, JiraSettingsView, LinearSettingsView, NewIssueSheetView, PickerRowView, PickerView,
+};
+use ot_app_core::{
+    BlockNoticeView, FactView, LineSegmentView, OutputBlockView, OutputLineView, RailGroupView,
+    RailRowView, RailView,
 };
 use ot_app_core::{
     ChangeGroupView, ChangedFileView, ChangesBaseChoice, ChangesBaseOptionView, ChangesInput,
@@ -406,6 +418,18 @@ pub struct TabEntry {
     pub count: Option<u32>,
 }
 
+/// One live plan under Plans in the sidebar: see `ot_app_core::LivePlanView`.
+#[uniffi::remote(Record)]
+pub struct LivePlanView {
+    pub id: String,
+    pub title: String,
+    pub tone: Tone,
+    pub note: String,
+    pub detail: String,
+    pub needs_you: bool,
+    pub opens_run: bool,
+}
+
 #[uniffi::remote(Enum)]
 pub enum Tab {
     Plans,
@@ -436,6 +460,7 @@ pub enum PermissionChoice {
 
 #[uniffi::remote(Enum)]
 pub enum PlanFilter {
+    Active,
     All,
     InProgress,
     Pending,
@@ -938,6 +963,21 @@ pub enum Intent {
     SetPlanProjectFilter {
         project_id: Option<String>,
     },
+    SetPlanNoProjectFilter {
+        no_project: bool,
+    },
+    SetPlanTitleFilter {
+        title: String,
+    },
+    SetPlanSort {
+        sort: PlanSort,
+    },
+    SetPlansGrouped {
+        grouped: bool,
+    },
+    ResumePlan {
+        plan_id: String,
+    },
     OpenProject {
         project_id: String,
     },
@@ -1004,6 +1044,9 @@ pub enum Intent {
     },
     RemoveProjectAvatar,
     SaveProject,
+    SetPlanTab {
+        tab: PlanTab,
+    },
     ChangePlanProject,
     PickPlanProject {
         project_id: Option<String>,
@@ -1014,6 +1057,9 @@ pub enum Intent {
     SavePlanProject,
     CancelPlanProject,
     LoadMorePlans,
+    LoopQueue {
+        input: LoopQueueInput,
+    },
     SetPlanRunDriver {
         driver: String,
     },
@@ -1034,6 +1080,11 @@ pub enum Intent {
     },
     StartRun,
     CancelRun,
+    CloseOutRun,
+    CloseOutRunAs {
+        status: String,
+    },
+    CancelCloseOutRun,
     SetQuery {
         query: String,
     },
@@ -1338,6 +1389,36 @@ pub enum Intent {
     CopyText {
         text: String,
         label: String,
+    },
+    SelectRunTask {
+        task_id: String,
+    },
+    SetRunTaskOnly {
+        task_only: bool,
+    },
+    SetRunFind {
+        query: String,
+    },
+    SetRunFollow {
+        follow: bool,
+    },
+    SetRunRailOpen {
+        open: bool,
+    },
+    SetTaskRailOpen {
+        open: bool,
+    },
+    SetTaskTab {
+        tab: TaskTab,
+    },
+    SetTaskStatus {
+        task_id: String,
+        status: String,
+    },
+    CopyRunOutput,
+    OpenRunWorktree,
+    OpenUrl {
+        url: String,
     },
     ShowSampleToasts,
     OpenSchedule {
@@ -2644,6 +2725,70 @@ pub struct PlanRowView {
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
     pub project: Option<ProjectRefView>,
+    pub state: PlanState,
+    pub latest_run_label: Option<String>,
+    pub latest_run_tone: Option<Tone>,
+    pub repository: Option<String>,
+    pub branch: Option<String>,
+    pub action: Option<PlanRowActionView>,
+    pub loop_queue_number: Option<u32>,
+    pub can_queue: bool,
+}
+
+#[uniffi::remote(Enum)]
+pub enum PlanRowActionKind {
+    Resume,
+    Open,
+}
+
+#[uniffi::remote(Record)]
+pub struct PlanRowActionView {
+    pub kind: PlanRowActionKind,
+    pub label: String,
+    pub disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum PlanGroup {
+    NeedsYou,
+    Running,
+    UpNext,
+    Completed,
+}
+
+#[uniffi::remote(Enum)]
+pub enum PlanStateKind {
+    Running,
+    Blocked,
+    Stalled,
+    Failed,
+    UpNext,
+    Done,
+    Closed,
+}
+
+#[uniffi::remote(Record)]
+pub struct PlanState {
+    pub group: PlanGroup,
+    pub kind: PlanStateKind,
+    pub tone: Tone,
+    pub note: String,
+    pub task_position: Option<u32>,
+    pub task_title: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct PlanGroupView {
+    pub group: PlanGroup,
+    pub label: String,
+    pub rows: Vec<PlanRowView>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum PlanSort {
+    Created,
+    Updated,
+    Title,
 }
 
 #[uniffi::remote(Record)]
@@ -2682,12 +2827,27 @@ pub struct FilterChipView {
 }
 
 #[uniffi::remote(Record)]
+pub struct ProjectChoice {
+    pub id: String,
+    pub name: String,
+    pub owner: Option<String>,
+    pub repository: Option<String>,
+    pub recent: Option<u32>,
+}
+
+#[uniffi::remote(Record)]
 pub struct PlansView {
     pub rows: Vec<PlanRowView>,
+    pub groups: Vec<PlanGroupView>,
     pub filters: Vec<FilterChipView>,
     pub filter: PlanFilter,
+    pub title: String,
+    pub sort: PlanSort,
+    pub grouped: bool,
     pub projects: Vec<ProjectRefView>,
     pub project_filter: Option<ProjectRefView>,
+    pub no_project_filter: bool,
+    pub project_choices: Vec<ProjectChoice>,
     pub total: u32,
     pub loading: bool,
     pub has_more: bool,
@@ -2695,6 +2855,7 @@ pub struct PlansView {
     pub loading_more: bool,
     pub stale: bool,
     pub empty_message: Option<String>,
+    pub loop_queue: LoopQueuePanelView,
 }
 
 #[uniffi::remote(Record)]
@@ -2779,6 +2940,139 @@ pub struct PlanDetailView {
     pub banner_tone: Tone,
     pub inspector_open: bool,
     pub dock: DockView,
+    pub tab: PlanTab,
+    pub tabs: Vec<UnderlineTabView>,
+    pub pill_label: String,
+    pub pill_tone: Tone,
+    pub meta: Vec<String>,
+    pub segments: Vec<SegmentView>,
+    pub progress_label: String,
+    pub task_groups: Vec<TaskGroupView>,
+    pub run_banner: Option<RunBannerView>,
+    pub latest_run: Option<RunRowView>,
+    pub run_summary: String,
+}
+
+#[uniffi::remote(Enum)]
+pub enum PlanTab {
+    Tasks,
+    Brief,
+    Runs,
+    Output,
+}
+
+#[uniffi::remote(Record)]
+pub struct PlanTaskRowView {
+    pub id: String,
+    pub number: u32,
+    pub title: String,
+    pub excerpt: Option<String>,
+    pub category: Option<String>,
+    pub status_label: String,
+    pub tone: Tone,
+    pub is_active: bool,
+    pub stalled: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct TaskGroupView {
+    pub header: Option<String>,
+    pub note: Option<String>,
+    pub rows: Vec<PlanTaskRowView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct SegmentView {
+    pub tone: Tone,
+    pub filled: bool,
+    pub label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct RunBannerView {
+    pub title: String,
+    pub message: String,
+    pub tone: Tone,
+    pub action_label: String,
+    pub run_id: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct UnderlineTabView {
+    pub label: String,
+    pub count: Option<u32>,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct CrumbView {
+    pub label: String,
+    pub intent: Intent,
+}
+
+#[uniffi::remote(Record)]
+pub struct BreadcrumbView {
+    pub ancestors: Vec<CrumbView>,
+    pub current: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct ToolbarActionView {
+    pub label: String,
+    pub intent: Intent,
+    pub disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct PrimaryActionView {
+    pub action: ToolbarActionView,
+    pub menu: Vec<ToolbarActionView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ToolbarStepperView {
+    pub label: String,
+    pub prev: ToolbarActionView,
+    pub next: ToolbarActionView,
+}
+
+#[uniffi::remote(Record)]
+pub struct ToolbarMenuView {
+    pub label: String,
+    pub tone: Tone,
+    pub disabled_reason: Option<String>,
+    pub entries: Vec<ToolbarActionView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct RouteToolbarView {
+    pub breadcrumb: Option<BreadcrumbView>,
+    pub secondary: Vec<ToolbarActionView>,
+    pub more: Vec<ToolbarActionView>,
+    pub primary: Option<PrimaryActionView>,
+    pub stepper: Option<ToolbarStepperView>,
+    pub menus: Vec<ToolbarMenuView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct PropertyRowView {
+    pub label: String,
+    pub value: String,
+    pub tone: Tone,
+    pub key: Option<String>,
+    pub muted: bool,
+    pub at_ms: Option<i64>,
+    pub link: Option<Intent>,
+}
+
+#[uniffi::remote(Record)]
+pub struct StepperView {
+    pub position: u32,
+    pub total: u32,
+    pub prev_id: Option<String>,
+    pub next_id: Option<String>,
+    pub prev_key: String,
+    pub next_key: String,
 }
 
 #[uniffi::remote(Record)]
@@ -2943,6 +3237,151 @@ pub struct AddActionView {
     pub label: String,
     pub enabled: bool,
     pub disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum LoopQueueInput {
+    Add {
+        plan_id: String,
+    },
+    Remove {
+        plan_id: String,
+    },
+    MoveUp {
+        plan_id: String,
+    },
+    MoveDown {
+        plan_id: String,
+    },
+    Move {
+        plan_id: String,
+        before: Option<String>,
+    },
+    SetStack {
+        stack: bool,
+    },
+    SetSkipOnFailure {
+        skip: bool,
+    },
+    SetDriver {
+        driver: String,
+    },
+    SetModel {
+        model: Option<String>,
+    },
+    SetEffort {
+        effort: Option<String>,
+    },
+    Start,
+    Pause,
+    RequestStop,
+    CancelStop,
+    ConfirmStop,
+    Retry {
+        plan_id: String,
+    },
+    ClearFinished,
+}
+
+#[uniffi::remote(Enum)]
+pub enum LoopPhase {
+    Building,
+    Running,
+    Pausing,
+    Paused,
+    Stopped,
+}
+
+#[uniffi::remote(Enum)]
+pub enum LoopCardState {
+    Queued,
+    Running,
+    Done,
+    Failed,
+    Skipped,
+}
+
+#[uniffi::remote(Record)]
+pub struct LoopSegmentView {
+    pub plan_id: String,
+    pub weight: u32,
+    pub progress: f32,
+    pub state: LoopCardState,
+    pub label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct LoopCardView {
+    pub plan_id: String,
+    pub number: u32,
+    pub title: String,
+    pub state: LoopCardState,
+    pub status: String,
+    pub tone: Tone,
+    pub stack_note: String,
+    pub progress: Option<f32>,
+    pub failure: Option<String>,
+    pub pr_label: Option<String>,
+    pub pr_url: Option<String>,
+    pub run_id: Option<String>,
+    pub reorderable: bool,
+    pub can_move_up: bool,
+    pub can_move_down: bool,
+    pub can_remove: bool,
+    pub can_retry: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct LoopActionView {
+    pub label: String,
+    pub enabled: bool,
+    pub reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct LoopSettingsView {
+    pub stack: bool,
+    pub skip_on_failure: bool,
+    pub drivers: Vec<DriverChoiceView>,
+    pub models: Vec<ChoiceView>,
+    pub efforts: Vec<ChoiceView>,
+    pub editable: bool,
+    pub disabled_reason: Option<String>,
+    pub summary: Vec<String>,
+    pub keep_awake: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct LoopStopConfirmView {
+    pub heading: String,
+    pub message: String,
+    pub confirm_label: String,
+    pub cancel_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct LoopQueuePanelView {
+    pub loaded: bool,
+    pub phase: LoopPhase,
+    pub status_label: Option<String>,
+    pub tone: Tone,
+    pub summary: String,
+    pub plan_count: u32,
+    pub task_count: u32,
+    pub tasks_done: u32,
+    pub segments: Vec<LoopSegmentView>,
+    pub base_label: String,
+    pub cards: Vec<LoopCardView>,
+    pub drop_label: String,
+    pub empty_hint: Option<String>,
+    pub settings: LoopSettingsView,
+    pub start: LoopActionView,
+    pub pause: LoopActionView,
+    pub stop: LoopActionView,
+    pub can_clear_finished: bool,
+    pub confirm_stop: Option<LoopStopConfirmView>,
+    pub busy: bool,
+    pub can_add: bool,
 }
 
 #[uniffi::remote(Enum)]
@@ -3243,6 +3682,64 @@ pub struct TaskDetailView {
     pub banner_tone: Tone,
     pub inspector_open: bool,
     pub dock: DockView,
+    pub stalled: bool,
+    pub meta: Vec<String>,
+    pub progress_label: String,
+    pub progress: f32,
+    pub rail: RailView,
+    pub rail_open: bool,
+    pub stepper: Option<StepperView>,
+    pub requirements_empty: String,
+    pub builds_on: Vec<TaskRefView>,
+    pub builds_on_empty: String,
+    pub panel: TaskPanelView,
+    pub properties: Vec<PropertyRowView>,
+    pub keys: Vec<PropertyRowView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct TaskRefView {
+    pub id: String,
+    pub number: u32,
+    pub title: String,
+    pub status_label: String,
+    pub tone: Tone,
+}
+
+#[uniffi::remote(Enum)]
+pub enum TaskTab {
+    Output,
+    Summary,
+    Messages,
+}
+
+#[uniffi::remote(Record)]
+pub struct TaskMessageView {
+    pub kind_label: String,
+    pub body: String,
+    pub created_at_ms: i64,
+    pub delivered_at_ms: Option<i64>,
+}
+
+#[uniffi::remote(Record)]
+pub struct PanelNoticeView {
+    pub title: String,
+    pub message: String,
+    pub tone: Tone,
+    pub action: Option<ToolbarActionView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct TaskPanelView {
+    pub tab: TaskTab,
+    pub tabs: Vec<UnderlineTabView>,
+    pub loading: bool,
+    pub output: Vec<OutputLineView>,
+    pub output_hidden: u32,
+    pub output_notice: Option<PanelNoticeView>,
+    pub summary: Option<String>,
+    pub messages: Vec<TaskMessageView>,
+    pub error: Option<String>,
 }
 
 #[uniffi::remote(Record)]
@@ -3252,6 +3749,70 @@ pub struct TaskRowView {
     pub status_label: String,
     pub tone: Tone,
     pub is_active: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct RailView {
+    pub groups: Vec<RailGroupView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct RailGroupView {
+    pub header: Option<String>,
+    pub note: Option<String>,
+    pub rows: Vec<RailRowView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct RailRowView {
+    pub id: String,
+    pub tone: Tone,
+    pub key: String,
+    pub title: String,
+    pub status: Option<String>,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct FactView {
+    pub label: String,
+    pub value: String,
+    pub detail: Option<String>,
+    pub muted: bool,
+    pub tone: Tone,
+    pub mono: bool,
+    pub url: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct LineSegmentView {
+    pub text: String,
+    pub hit: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct OutputLineView {
+    pub segments: Vec<LineSegmentView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct BlockNoticeView {
+    pub title: String,
+    pub message: String,
+    pub tone: Tone,
+    pub action: Option<ToolbarActionView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct OutputBlockView {
+    pub task_id: Option<String>,
+    pub heading: String,
+    pub status_label: Option<String>,
+    pub tone: Tone,
+    pub is_active: bool,
+    pub lines: Vec<OutputLineView>,
+    pub empty_label: Option<String>,
+    pub notice: Option<BlockNoticeView>,
 }
 
 #[uniffi::remote(Record)]
@@ -3267,6 +3828,17 @@ pub struct RunView {
     pub billed_account: Option<String>,
     pub is_running: bool,
     pub tasks: Vec<TaskRowView>,
+    pub facts: Vec<FactView>,
+    pub rail: RailView,
+    pub rail_open: bool,
+    pub task_only: bool,
+    pub task_scope_label: String,
+    pub can_scope_task: bool,
+    pub find: String,
+    pub find_matches: u64,
+    pub follow: bool,
+    pub blocks: Vec<OutputBlockView>,
+    pub output_message: Option<String>,
     pub log_lines: Vec<String>,
     pub log_hidden: u64,
     pub banner: Option<String>,
@@ -3275,9 +3847,20 @@ pub struct RunView {
     pub start_disabled_reason: Option<String>,
     pub can_cancel: bool,
     pub cancel_disabled_reason: Option<String>,
+    pub close_out: Option<CloseOutView>,
     pub is_live: bool,
     pub stale: bool,
     pub loading: bool,
+}
+
+/// The confirmation before a run left open is closed out.
+#[uniffi::remote(Record)]
+pub struct CloseOutView {
+    pub heading: String,
+    pub message: String,
+    pub choices: Vec<ToolbarActionView>,
+    pub cancel_label: String,
+    pub closing: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -5114,6 +5697,7 @@ pub struct AppView {
     pub title: String,
     pub tab: Tab,
     pub tabs: Vec<TabEntry>,
+    pub live_plans: Vec<LivePlanView>,
     pub can_go_back: bool,
     pub can_go_history_back: bool,
     pub can_go_forward: bool,
@@ -5127,6 +5711,7 @@ pub struct AppView {
     pub action_chords: Vec<String>,
     pub toasts: Vec<ToastView>,
     pub toast_overflow: u32,
+    pub toolbar: Option<RouteToolbarView>,
 }
 
 /// What a toast is about: see `ot_app_core::ToastTone`.

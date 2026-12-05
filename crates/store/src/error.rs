@@ -2,7 +2,9 @@
 
 use std::path::PathBuf;
 
-use ot_api::domain::{ChatId, ChatTurnId, PlanId, ProjectId, Repository, RepositoryId};
+use ot_api::domain::{
+    ChatId, ChatTurnId, LoopQueueRefusal, PlanId, ProjectId, Repository, RepositoryId,
+};
 use ot_schedule::ScheduleError;
 
 /// A rule that refused a request that was otherwise well formed (ADR-25). Each is its own variant
@@ -85,6 +87,15 @@ pub enum Refusal {
     /// The project has as many repositories linked as it may (`PROJECT_REPOSITORY_CAP`).
     #[error("a project may have at most {max} repositories; unlink one first")]
     ProjectRepositoryCap { max: usize },
+    /// The loop queue's rules refused the request.
+    #[error("{0}")]
+    LoopQueue(LoopQueueRefusal),
+}
+
+impl From<LoopQueueRefusal> for StoreError {
+    fn from(refusal: LoopQueueRefusal) -> Self {
+        Self::Refused(Refusal::LoopQueue(refusal))
+    }
 }
 
 /// Why a project action was refused: each is a state of the repository's other actions, not a

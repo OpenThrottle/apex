@@ -48,6 +48,7 @@ use crate::search;
 use crate::session_commands::SessionCommand;
 use crate::settings;
 use crate::source_control;
+use crate::task_panel;
 use crate::textgen_settings;
 use crate::usage;
 use crate::worktree_settings::{self as worktrees, WorktreeField};
@@ -97,15 +98,78 @@ pub(crate) async fn perform<C: AppClient>(
     avatars: &AvatarCache,
 ) {
     match effect {
+        Effect::LoadLivePlans { generation } => {
+            let event = match client
+                .plan_page(
+                    None,
+                    Some(crate::sidebar::LIVE_PAGE),
+                    Some(crate::sidebar::LIVE_STATUSES.to_vec()),
+                    None,
+                    None,
+                    Some(ot_client::domain::PlanSort::Updated),
+                    false,
+                )
+                .await
+            {
+                Ok(page) => crate::sidebar::Event::Loaded { generation, page },
+                Err(failure) => {
+                    out.failed(&failure);
+                    crate::sidebar::Event::LoadFailed { generation }
+                }
+            };
+            out.send(Event::LivePlans(event));
+        }
+        Effect::LoadLoopQueue { generation } => {
+            let event = match client.loop_queue_get().await {
+                Ok(queue) => crate::loop_queue::Event::Loaded { generation, queue },
+                Err(failure) => {
+                    out.failed(&failure);
+                    crate::loop_queue::Event::LoadFailed { generation }
+                }
+            };
+            out.send(Event::LoopQueue(event));
+        }
+        Effect::WriteLoopQueue { write } => {
+            use crate::loop_queue::LoopQueueWrite as W;
+            let outcome = match &write {
+                W::Add(ids) => client.loop_queue_add(ids.clone()).await,
+                W::Remove(id) => client.loop_queue_remove(*id).await,
+                W::Reorder(ids) => client.loop_queue_reorder(ids.clone()).await,
+                W::Retry(id) => client.loop_queue_retry(*id).await,
+                W::ClearFinished => client.loop_queue_clear_finished().await,
+                W::Settings(patch) => client.loop_queue_update_settings(patch.clone()).await,
+                W::Start => client.loop_queue_start().await,
+                W::Pause => client.loop_queue_pause().await,
+                W::Stop => client.loop_queue_stop().await,
+            };
+            if let Err(failure) = &outcome {
+                out.failed(failure);
+            }
+            out.send(Event::LoopQueue(crate::loop_queue::Event::Written {
+                write,
+                outcome,
+            }));
+        }
         Effect::LoadPlans {
             filter,
             project_id,
+            no_project,
+            title,
+            sort,
             after,
             generation,
         } => {
             let more = after.is_some();
             let event = match client
-                .plan_page(after, None, filter.statuses(), project_id)
+                .plan_page(
+                    after,
+                    None,
+                    filter.statuses(),
+                    project_id,
+                    (!title.trim().is_empty()).then_some(title),
+                    Some(sort),
+                    no_project,
+                )
                 .await
             {
                 Ok(page) => plans::Event::Loaded {
@@ -161,6 +225,8 @@ pub(crate) async fn perform<C: AppClient>(
                             id: t.id,
                             title: t.title,
                             status: t.status,
+                            wave: t.wave,
+                            sort_order: t.sort_order,
                         })
                         .collect(),
                     runs,
@@ -271,6 +337,63 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(event);
         }
+        Effect::CloseOutRun { run_id, status } => {
+            let reason = Some("Closed out by hand from the app".to_owned());
+            let event = match client.run_settle(run_id, status, reason).await {
+                Ok(run) => run_screen::Event::ClosedOut { run },
+                Err(failure) => {
+                    out.failed(&failure);
+                    run_screen::Event::CloseOutFailed { failure }
+                }
+            };
+            out.send(Event::Run(event));
+        }
+        Effect::LoadTaskPanel {
+            plan_id,
+            task_id,
+            generation,
+        } => {
+            let loaded = async {
+                let chunks = client
+                    .task_output_list(plan_id, task_id, task_panel::CHUNK_LIMIT)
+                    .await?;
+                let messages = client.message_list(plan_id).await?;
+                Ok::<_, ClientFailure>((chunks, messages))
+            }
+            .await;
+            let event = match loaded {
+                Ok((chunks, messages)) => task_panel::Event::Loaded {
+                    generation,
+                    chunks,
+                    messages,
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    task_panel::Event::LoadFailed {
+                        generation,
+                        message: failure.to_string(),
+                    }
+                }
+            };
+            out.send(Event::TaskPanel(event));
+        }
+        Effect::SetTaskStatus {
+            plan_id,
+            task_id,
+            status,
+        } => match client.task_set_status(task_id, status).await {
+            Ok(task) => out.send(Event::TaskPanel(task_panel::Event::StatusSet {
+                plan_id,
+                task_id,
+                status: task.status,
+            })),
+            Err(failure) => {
+                out.failed(&failure);
+                out.send(Event::TaskPanel(task_panel::Event::StatusFailed {
+                    message: failure.to_string(),
+                }));
+            }
+        },
         Effect::PollOutput {
             plan_id,
             run_id,
@@ -1655,7 +1778,10 @@ pub(crate) async fn perform<C: AppClient>(
             });
         }
         Effect::LoadProjectPlans { project_id } => {
-            let event = match client.plan_page(None, None, None, Some(project_id)).await {
+            let event = match client
+                .plan_page(None, None, None, Some(project_id), None, None, false)
+                .await
+            {
                 Ok(page) => projects::Event::PlansLoaded {
                     project_id,
                     items: page.page.items,

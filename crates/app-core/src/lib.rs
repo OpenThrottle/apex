@@ -106,6 +106,7 @@ pub mod forge_picker;
 pub mod issue_settings;
 pub mod issues;
 pub mod local_models_settings;
+pub mod loop_queue;
 pub mod mcp_import;
 pub mod mcp_settings;
 pub mod memory;
@@ -113,16 +114,26 @@ pub mod model_fetch;
 pub mod notifications;
 pub mod pairing;
 pub mod picker;
+pub mod plan_layout;
+pub mod plan_rail;
+pub mod plan_state;
 pub mod plans;
+pub mod popover_list;
 mod probe;
 pub mod problem;
 pub mod project_editor;
 pub mod project_folders;
+pub mod project_picker;
 pub mod projects;
+pub mod properties;
 pub mod publish;
+pub mod rail;
 pub mod repositories;
 pub mod rewind;
+pub mod route_toolbar;
 pub mod run_config;
+pub mod run_layout;
+pub mod run_output;
 pub mod run_screen;
 pub mod sandbox;
 pub mod schedule_detail;
@@ -132,10 +143,13 @@ pub mod scheduled_worktrees;
 pub mod search;
 pub mod session_commands;
 pub mod settings;
+pub mod sidebar;
 pub mod skills_settings;
 pub mod source;
 pub mod source_control;
+pub mod stepper;
 pub mod task;
+pub mod task_panel;
 pub mod terminal;
 pub mod terminal_appearance;
 pub mod terminal_settings;
@@ -208,8 +222,8 @@ pub use conversation::{
     TurnView, UsageView, WorktreePromptView,
 };
 pub use detail::{
-    PlanDetailView, PlanProjectEditView, ProjectChoiceView, ReferenceKind, ReferenceView,
-    RunConfigView, RunRowView, TaskDetailRowView,
+    PlanDetailView, PlanProjectEditView, PlanTaskRowView, ProjectChoiceView, ReferenceKind,
+    ReferenceView, RunConfigView, RunRowView, TaskDetailRowView, TaskGroupView,
 };
 pub use dictation::{DictationEngine, DictationPhase, DictationSink, DictationView};
 pub use dictation_model::{
@@ -242,6 +256,10 @@ pub use issues::{
 pub use local_models_settings::{
     LocalChoiceView, LocalModelsInput, LocalModelsSettingsView, LocalModelsTestView,
 };
+pub use loop_queue::{
+    LoopActionView, LoopCardState, LoopCardView, LoopModel, LoopPhase, LoopQueueInput,
+    LoopQueuePanelView, LoopQueueWrite, LoopSegmentView, LoopSettingsView, LoopStopConfirmView,
+};
 pub use mcp_import::{
     McpImportEvent, McpImportInput, McpImportRenameView, McpImportRowView, McpImportView,
 };
@@ -254,13 +272,27 @@ pub use mcp_settings::{
 };
 pub use model_fetch::{ModelDownloadState, ModelDownloadView};
 pub use notifications::{LogNotifier, Notification, Notifier, NotifyPrefs, NotifyScope};
-/// The Markdown tree the views carry (`description_doc`), and `is_safe_link` for opening links.
 pub use ot_charts as charts;
 pub use ot_client::domain;
 pub use ot_markdown as markdown;
 pub use pairing::{Credentials, PairScreen, PairView};
 pub use picker::{ChipColorView, Picker, PickerItem, PickerRowView, PickerView};
-pub use plans::{FilterChipView, PlanFilter, PlanRowView, PlansSnapshot, PlansView};
+pub use plan_layout::{
+    PlanTab, RunBannerView, SegmentView, ToolbarInput, plan_toolbar, primary_label, progress_label,
+    resume_position, run_banner, run_summary, segment, tab_views,
+};
+pub use plan_rail::{RailTask, plan_task_rail, rail_of};
+pub use plan_state::{
+    PlanGroup, PlanRowActionKind, PlanRowActionView, PlanState, PlanStateKind, plan_state,
+    row_action,
+};
+pub use plans::{
+    FilterChipView, PlanFilter, PlanGroupView, PlanRowView, PlansSnapshot, PlansView, group_rows,
+};
+/// The Markdown tree the views carry (`description_doc`), and `is_safe_link` for opening links.
+pub use popover_list::{
+    PopoverGroupView, PopoverItem, PopoverList, PopoverListView, PopoverRowView,
+};
 pub use probe::mark_first_frame;
 pub use problem::ScreenProblem;
 pub use project_editor::{AvatarState, ProjectEditorView, SwatchView};
@@ -268,17 +300,31 @@ pub use project_folders::{
     FolderInput, FolderRefusalView, FolderRemoveConfirmView, FolderResultView, FolderRowView,
     ProjectFoldersView,
 };
+pub use project_picker::{
+    ALL_PROJECTS_ID, NO_PROJECT_FOOTER, NO_PROJECT_LABEL, ProjectChoice, project_choices,
+    project_items,
+};
 pub use projects::{
     ProjectDetailView, ProjectRepositoryRowView, ProjectRowView, ProjectsView, RepositoryChoiceView,
 };
+pub use properties::PropertyRowView;
 pub use publish::{PublishIncompleteView, PublishInput, PublishView};
+pub use rail::{RailGroupView, RailRowView, RailView};
 pub use repositories::{
     CheckoutRowView, RepositoriesView, RepositoryDetailView, RepositoryRowView,
 };
 pub use rewind::{
     RewindInput, RewindRepoView, RewindResultView, RewindStage, RewindView, RewoundRepoView,
 };
-pub use run_screen::{LOG_WINDOW, RunView, TaskRowView, TaskSnapshot};
+pub use route_toolbar::{
+    BreadcrumbView, CrumbView, PrimaryActionView, RouteToolbarView, ToolbarActionView,
+    ToolbarMenuView, ToolbarStepperView, UnderlineTabView, step_tab,
+};
+pub use run_layout::FactView;
+pub use run_output::{
+    BlockNoticeView, LineSegmentView, OutputBlockView, OutputLine, OutputLineView,
+};
+pub use run_screen::{CloseOutView, LOG_WINDOW, RunView, TaskRowView, TaskSnapshot};
 pub use schedule_detail::{ScheduleDetailScreen, ScheduleDetailView, ScheduleRunRowView};
 pub use schedule_editor::{
     IntervalUnitChoiceView, MisfireChoiceView, PreviewFireView, ScheduleAccessChoiceView,
@@ -298,6 +344,7 @@ pub use settings::{
     DeviceRowView, ExtraPathView, NotificationsView, PairingView, PhoneAccessView, SettingsPage,
     SettingsPageEntry, SettingsReveal, SettingsView, WakeView,
 };
+pub use sidebar::{LIVE_PLANS_SHOWN, LivePlanView};
 pub use skills_settings::{
     HiddenSkillRowView, SkillChoiceView, SkillOverrideRowView, SkillsInput, SkillsRepositoryView,
     SkillsView, skill_name_problem,
@@ -309,7 +356,9 @@ pub use source_control::{
     SourceControlSourceKind, SourceControlTextView, SourceControlToggleView, SourceControlView,
     VcsRowView,
 };
-pub use task::{StepDirection, TaskDetailView};
+pub use stepper::{StepDirection, StepperView};
+pub use task::{TaskDetailView, TaskRefView};
+pub use task_panel::{PanelNoticeView, TaskMessageView, TaskPanelView, TaskTab};
 pub use terminal::{
     ChordAction, ChordKey, TerminalBytes, TerminalChord, TerminalPanelView, TerminalTabView,
     TerminalView,
