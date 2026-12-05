@@ -632,6 +632,7 @@ impl MemoryDaemon {
             repository_id: checkout.repository_id,
             url: format!("{remote}/pull/{number}"),
             number: Some(number),
+            merged_at: None,
         };
         state.chat.add_pull_request(chat_id, pull_request.clone());
         result.pull_request = Some(pull_request);

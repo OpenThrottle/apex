@@ -13,6 +13,7 @@ mod forge;
 mod harvest;
 mod hooks;
 mod output;
+mod pr_watch;
 mod prompt;
 mod reaper;
 mod routing;
@@ -41,6 +42,10 @@ pub use harvest::{HarvestError, HarvestReport, HarvestRunner, LEDGER_HARVEST, Le
 pub use hooks::{HOOK_EVENTS, HookConfig, RUN_ID_ENV, SOCKET_ENV, hook_event};
 pub use ot_agents::Drivers;
 pub use ot_search::default_model_dir;
+pub use pr_watch::{
+    PR_WATCH, PR_WATCH_MAX_AGE, PrWatchConfig, PullRequestWatcher, PullRequestWatches, WatchError,
+    WatchReport,
+};
 pub use prompt::{PromptInput, build_prompt};
 pub use reaper::{MergeProof, Pick, ReapError, ReapMode, Reaper, ReaperConfig, WORKTREE_REAP};
 pub use runner::{PlanRunner, RunnerConfig};

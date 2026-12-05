@@ -1262,6 +1262,7 @@ mod tests {
             repository_id: repository,
             url: "https://github.com/o/apex/pull/12".to_owned(),
             number: Some(12),
+            merged_at: None,
         });
         let effects = model.update(Event::ActionDone {
             checkout_id: ida,
@@ -1287,6 +1288,7 @@ mod tests {
             repository_id: repository,
             url: "https://github.com/o/apex/pull/12".to_owned(),
             number: Some(12),
+            merged_at: None,
         });
         let generation = model.generation;
         model.update(Event::Loaded {
@@ -1345,6 +1347,7 @@ mod tests {
             repository_id: repos[0],
             url: "https://github.com/o/apex/pull/1".to_owned(),
             number: Some(1),
+            merged_at: None,
         });
         let mut failed = RepoActionResult::new(idb, repos[1]);
         failed.committed = Some(CommittedChange {

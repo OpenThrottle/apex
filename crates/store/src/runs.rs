@@ -1,10 +1,13 @@
 //! The `plan_runs` table.
 
 use ot_api::domain::normalize_path;
-use ot_api::domain::{JobId, PlanId, PlanRun, RunId, RunSkill, RunStatus, UnixMillis};
+use ot_api::domain::{
+    JobId, PlanId, PlanRun, RepositoryId, RunId, RunSkill, RunStatus, UnixMillis,
+};
 use sqlx::SqliteConnection;
 
 use crate::agent_accounts::latest_session_account_in;
+use crate::events::{Change, record_change};
 use crate::ledger::record_run_artifacts_in;
 use crate::repositories::resolve_checkout_in;
 use crate::{Store, StoreError};
@@ -29,6 +32,8 @@ struct RunRow {
     pr_number: Option<i64>,
     settled_reason: Option<String>,
     job_id: Option<String>,
+    pr_url: Option<String>,
+    pr_merged_at: Option<i64>,
 }
 
 impl TryFrom<RunRow> for PlanRun {
@@ -55,6 +60,8 @@ impl TryFrom<RunRow> for PlanRun {
             settled_at: row.settled_at.map(UnixMillis),
             head_sha: row.head_sha,
             pr_number: row.pr_number,
+            pr_url: row.pr_url,
+            pr_merged_at: row.pr_merged_at.map(UnixMillis),
             settled_reason: row.settled_reason,
             job_id: row
                 .job_id
@@ -127,7 +134,7 @@ async fn get_run_in(conn: &mut SqliteConnection, id: &str) -> Result<Option<Plan
         RunRow,
         "SELECT id, plan_id, driver, model, branch, checkout, checkout_id, status, attempts,
                 cancel_requested_at, last_heartbeat_at, created_at, updated_at, settled_at,
-                head_sha, pr_number, settled_reason, job_id
+                head_sha, pr_number, settled_reason, job_id, pr_url, pr_merged_at
          FROM plan_runs WHERE id = ?1",
         id,
     )
@@ -244,7 +251,7 @@ impl Store {
             RunRow,
             "SELECT id, plan_id, driver, model, branch, checkout, checkout_id, status, attempts,
                     cancel_requested_at, last_heartbeat_at, created_at, updated_at, settled_at,
-                    head_sha, pr_number, settled_reason, job_id
+                    head_sha, pr_number, settled_reason, job_id, pr_url, pr_merged_at
              FROM plan_runs WHERE plan_id = ?1 ORDER BY created_at DESC, id DESC",
             plan_id,
         )
@@ -480,7 +487,8 @@ impl Store {
                          last_heartbeat_at AS "last_heartbeat_at?", created_at AS "created_at!",
                          updated_at AS "updated_at!", settled_at AS "settled_at?", head_sha AS "head_sha?",
                          pr_number AS "pr_number?",
-                         settled_reason AS "settled_reason?", job_id AS "job_id?""#,
+                         settled_reason AS "settled_reason?", job_id AS "job_id?",
+                         pr_url AS "pr_url?", pr_merged_at AS "pr_merged_at?""#,
             now,
         )
         .fetch_all(&mut *tx)
@@ -499,7 +507,8 @@ impl Store {
                          last_heartbeat_at AS "last_heartbeat_at?", created_at AS "created_at!",
                              updated_at AS "updated_at!", settled_at AS "settled_at?", head_sha AS "head_sha?",
                          pr_number AS "pr_number?",
-                             settled_reason AS "settled_reason?", job_id AS "job_id?""#,
+                             settled_reason AS "settled_reason?", job_id AS "job_id?",
+                         pr_url AS "pr_url?", pr_merged_at AS "pr_merged_at?""#,
                 now,
                 timeout,
                 cutoff,
@@ -537,4 +546,88 @@ async fn record_run_settled_in(
     )
     .await?;
     Ok(())
+}
+
+/// A settled run's pull request the forge has not yet been seen to merge: what the `pr_watch` job
+/// (OT plan 700f39eb) needs to ask the forge about it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnmergedRunPullRequest {
+    pub run_id: RunId,
+    pub plan_id: PlanId,
+    pub pr_number: i64,
+    /// The repository to ask: the run's checkout's, else its plan's. None when neither resolves.
+    pub repository_id: Option<RepositoryId>,
+}
+
+impl Store {
+    /// Settled runs with a pull request number and no recorded merge that settled at or after
+    /// `since`, oldest first.
+    pub async fn unmerged_run_pull_requests(
+        &self,
+        since: UnixMillis,
+    ) -> Result<Vec<UnmergedRunPullRequest>, StoreError> {
+        let rows = sqlx::query!(
+            r#"SELECT plan_runs.id AS "id!", plan_runs.plan_id AS "plan_id!",
+                      plan_runs.pr_number AS "pr_number!",
+                      coalesce(repository_checkouts.repository_id, plans.repository_id) AS "repository_id?: String"
+               FROM plan_runs
+               JOIN plans ON plans.id = plan_runs.plan_id
+               LEFT JOIN repository_checkouts ON repository_checkouts.id = plan_runs.checkout_id
+               WHERE plan_runs.settled_at IS NOT NULL AND plan_runs.settled_at >= ?1
+                 AND plan_runs.pr_number IS NOT NULL AND plan_runs.pr_merged_at IS NULL
+               ORDER BY plan_runs.settled_at, plan_runs.id"#,
+            since.0,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(UnmergedRunPullRequest {
+                    run_id: row.id.parse().map_err(StoreError::corrupt)?,
+                    plan_id: row.plan_id.parse().map_err(StoreError::corrupt)?,
+                    pr_number: row.pr_number,
+                    repository_id: row
+                        .repository_id
+                        .map(|id| id.parse().map_err(StoreError::corrupt))
+                        .transpose()?,
+                })
+            })
+            .collect()
+    }
+
+    /// Record that the run's pull request merged at `at`, with its web address, and a
+    /// `PlanRunsChanged` event for its plan in the same transaction. Once only: a run whose merge
+    /// is already recorded, or that has no pull request, is left alone and nothing is recorded.
+    /// Returns the run when this call recorded the merge, `None` when it changed nothing.
+    pub async fn set_run_pr_merged(
+        &self,
+        id: RunId,
+        url: &str,
+        at: UnixMillis,
+    ) -> Result<Option<PlanRun>, StoreError> {
+        let id_text = id.to_string();
+        let mut tx = self.begin().await?;
+        let done = sqlx::query!(
+            "UPDATE plan_runs SET pr_url = ?2, pr_merged_at = ?3
+             WHERE id = ?1 AND pr_number IS NOT NULL AND pr_merged_at IS NULL",
+            id_text,
+            url,
+            at.0,
+        )
+        .execute(&mut *tx)
+        .await?;
+        if done.rows_affected() == 0 {
+            if get_run_in(&mut tx, &id_text).await?.is_none() {
+                return Err(StoreError::NotFound("run"));
+            }
+            return Ok(None);
+        }
+        let run = get_run_in(&mut tx, &id_text)
+            .await?
+            .ok_or(StoreError::NotFound("run"))?;
+        let change = record_change(&mut tx, Change::PlanRunsChanged(run.plan_id), at).await?;
+        tx.commit().await?;
+        self.publish_changes([change]);
+        Ok(Some(run))
+    }
 }

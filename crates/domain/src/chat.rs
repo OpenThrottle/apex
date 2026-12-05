@@ -249,6 +249,9 @@ pub struct ChatPullRequest {
     /// The forge's number for it; none when only its URL is known.
     #[serde(default)]
     pub number: Option<i64>,
+    /// When the forge reported it merged (OT plan 700f39eb); none until then.
+    #[serde(default)]
+    pub merged_at: Option<UnixMillis>,
 }
 
 /// A chat.

@@ -256,6 +256,21 @@ impl ChatState {
         self.publish_chat(chat_id);
     }
 
+    /// Mark the chat's pull request at `url` merged, as otd's `pr_watch` would, and tell the list
+    /// stream. Returns whether it changed anything.
+    pub(super) fn mark_pull_request_merged(&mut self, chat_id: ChatId, url: &str) -> bool {
+        let Some(pr) = self.chat_mut(chat_id).and_then(|chat| {
+            chat.pull_requests
+                .iter_mut()
+                .find(|pr| pr.url == url && pr.merged_at.is_none())
+        }) else {
+            return false;
+        };
+        pr.merged_at = Some(UnixMillis::now());
+        self.publish_chat(chat_id);
+        true
+    }
+
     /// The marker turn a rewind to `to` adds: settled at once, no job.
     pub(super) fn add_marker_turn(&mut self, chat_id: ChatId, to: &ChatTurn) -> ChatTurnId {
         let now = UnixMillis::now();

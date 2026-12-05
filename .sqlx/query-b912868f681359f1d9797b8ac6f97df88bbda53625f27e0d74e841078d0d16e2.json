@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE plan_runs SET pr_url = ?2, pr_merged_at = ?3\n             WHERE id = ?1 AND pr_number IS NOT NULL AND pr_merged_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "b912868f681359f1d9797b8ac6f97df88bbda53625f27e0d74e841078d0d16e2"
+}

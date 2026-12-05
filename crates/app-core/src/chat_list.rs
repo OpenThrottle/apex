@@ -2273,6 +2273,7 @@ pub(crate) mod tests {
             repository_id: ot_client::domain::RepositoryId::new_v7(),
             url: "https://github.com/o/r/pull/7".to_owned(),
             number: Some(7),
+            merged_at: None,
         }];
         let without = item("Talked", NOW - 2 * HOUR, false, false);
         load(&mut screen, vec![with_pr, without], None);

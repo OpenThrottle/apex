@@ -535,6 +535,7 @@ fn chat_item(id: ChatId, pr_url: Option<&str>) -> ChatListItem {
                     repository_id: ot_client::domain::RepositoryId::new_v7(),
                     url: url.to_owned(),
                     number: None,
+                    merged_at: None,
                 })
                 .into_iter()
                 .collect(),
@@ -653,6 +654,8 @@ fn plan_run(plan_id: PlanId, status: RunStatus, reason: Option<&str>) -> PlanRun
         settled_at: status.is_settled().then_some(UnixMillis(20)),
         head_sha: None,
         pr_number: None,
+        pr_url: None,
+        pr_merged_at: None,
         settled_reason: reason.map(str::to_owned),
         job_id: None,
         agent_account: None,
@@ -866,4 +869,198 @@ fn no_watch_poll_while_the_run_screen_polls_the_run() {
         run: Some(open),
     }));
     assert!(watch_polls(&answered).is_empty(), "{answered:?}");
+}
+
+// "Pull request merged" (OT plan 700f39eb): a chat's from the list stream, a run's after
+// `PlanRunsChanged`.
+
+fn merged_chat(id: ChatId, url: &str, merged: bool) -> ChatListItem {
+    let mut item = chat_item(id, Some(url));
+    item.chat.pull_requests[0].merged_at = merged.then_some(UnixMillis(50));
+    item
+}
+
+fn merged_run(plan_id: PlanId, merged: bool) -> PlanRun {
+    let mut run = plan_run(plan_id, RunStatus::Completed, None);
+    run.pr_number = Some(35);
+    if merged {
+        run.pr_url = Some(PR.to_owned());
+        run.pr_merged_at = Some(UnixMillis(60));
+    }
+    run
+}
+
+impl Harness {
+    fn dismiss_all(&mut self) {
+        for toast in self.view().toasts {
+            self.send(Intent::DismissToast { toast_id: toast.id });
+        }
+    }
+
+    fn plan_runs_changed(&mut self, plan_id: PlanId) -> Vec<Effect> {
+        self.app
+            .update(Event::EntityChanged(ot_client::EntityChanged {
+                event_id: 1,
+                change: ot_client::Change::PlanRunsChanged(plan_id),
+                at: UnixMillis(70),
+            }))
+    }
+
+    fn run_screen_loaded(&mut self, plan_id: PlanId, runs: Vec<PlanRun>) -> Vec<Effect> {
+        self.app.update(Event::Run(run_screen::Event::Loaded {
+            plan_id,
+            plan_title: "Ship it".to_owned(),
+            tasks: Vec::new(),
+            runs,
+        }))
+    }
+}
+
+fn loads_runs(effects: &[Effect], plan_id: PlanId) -> bool {
+    effects
+        .iter()
+        .any(|e| matches!(e, Effect::LoadRun { plan_id: id } if *id == plan_id))
+}
+
+#[test]
+fn a_known_chats_pull_request_merging_toasts_once_with_both_buttons() {
+    let mut h = Harness::new();
+    let id = ChatId::new_v7();
+    h.chats_loaded(vec![merged_chat(id, PR, false)]);
+    h.chat_changed(merged_chat(id, PR, true));
+    let toasts = h.view().toasts;
+    assert_eq!(toasts.len(), 1, "{:?}", h.titles());
+    assert_eq!(toasts[0].title, "Pull request merged");
+    assert_eq!(toasts[0].body.as_deref(), Some("OpenThrottle/apex#35"));
+    assert_eq!(toasts[0].tone, ToastTone::Success);
+    let labels: Vec<&str> = toasts[0].actions.iter().map(|a| a.label.as_str()).collect();
+    assert_eq!(labels, ["Open PR", "Open chat"]);
+    let effects = h.send(Intent::ToastAction {
+        toast_id: toasts[0].id,
+        action_id: toasts[0].actions[0].id,
+    });
+    assert!(effects.contains(&Effect::OpenUrl { url: PR.to_owned() }));
+
+    // The same merged chat again, or after a reconnect's replay, is not news.
+    h.dismiss_all();
+    h.chat_changed(merged_chat(id, PR, true));
+    h.online();
+    h.chat_changed(merged_chat(id, PR, true));
+    assert!(h.view().toasts.is_empty(), "{:?}", h.titles());
+}
+
+#[test]
+fn a_chat_first_seen_merged_is_not_news() {
+    let mut h = Harness::new();
+    let loaded = ChatId::new_v7();
+    h.chats_loaded(vec![merged_chat(loaded, PR, true)]);
+    h.chat_changed(merged_chat(loaded, PR, true));
+    // First seen from the stream, already merged.
+    h.chat_changed(merged_chat(ChatId::new_v7(), PR, true));
+    // A pull request the chat did not have, arriving merged.
+    let other = ChatId::new_v7();
+    h.chats_loaded(vec![chat_item(other, None)]);
+    h.chat_changed(merged_chat(other, PR, true));
+    assert!(
+        !h.titles().iter().any(|t| t == "Pull request merged"),
+        "{:?}",
+        h.titles()
+    );
+}
+
+#[test]
+fn a_new_pull_request_after_a_merge_is_opened_not_merged() {
+    let mut h = Harness::new();
+    let id = ChatId::new_v7();
+    h.chats_loaded(vec![merged_chat(id, PR, false)]);
+    h.chat_changed(merged_chat(id, PR, true));
+    h.dismiss_all();
+    h.chat_changed(merged_chat(
+        id,
+        "https://github.com/OpenThrottle/apex/pull/36",
+        false,
+    ));
+    assert_eq!(h.titles(), ["Pull request opened"]);
+}
+
+#[test]
+fn the_chat_on_screen_still_hears_its_merge_without_open_chat() {
+    let mut h = Harness::new();
+    let id = ChatId::new_v7();
+    h.chats_loaded(vec![merged_chat(id, PR, false)]);
+    h.send(Intent::OpenChat {
+        chat_id: Some(id.to_string()),
+    });
+    h.chat_changed(merged_chat(id, PR, true));
+    let toasts = h.view().toasts;
+    let merged: Vec<_> = toasts
+        .iter()
+        .filter(|t| t.title == "Pull request merged")
+        .collect();
+    assert_eq!(merged.len(), 1, "{:?}", h.titles());
+    let labels: Vec<&str> = merged[0].actions.iter().map(|a| a.label.as_str()).collect();
+    assert_eq!(labels, ["Open PR"]);
+}
+
+#[test]
+fn a_runs_pull_request_merging_loads_the_runs_and_toasts_once() {
+    let mut h = Harness::new();
+    h.online();
+    let plan_id = PlanId::new_v7();
+    let unmerged = merged_run(plan_id, false);
+    h.runs_loaded(plan_id, vec![unmerged.clone()]);
+    assert!(h.view().toasts.is_empty());
+
+    let effects = h.plan_runs_changed(plan_id);
+    assert!(loads_runs(&effects, plan_id), "{effects:?}");
+    // A replay while that read is in flight asks nothing more.
+    assert!(!loads_runs(&h.plan_runs_changed(plan_id), plan_id));
+
+    let mut merged = merged_run(plan_id, true);
+    merged.id = unmerged.id;
+    h.run_screen_loaded(plan_id, vec![merged.clone()]);
+    let toasts = h.view().toasts;
+    assert_eq!(toasts.len(), 1, "{:?}", h.titles());
+    assert_eq!(toasts[0].title, "Pull request merged");
+    assert_eq!(toasts[0].body.as_deref(), Some("OpenThrottle/apex#35"));
+    let labels: Vec<&str> = toasts[0].actions.iter().map(|a| a.label.as_str()).collect();
+    assert_eq!(labels, ["Open PR", "Open run"]);
+
+    // Seen again, or replayed after a reconnect: nothing new, and nothing to load.
+    h.dismiss_all();
+    h.runs_loaded(plan_id, vec![merged]);
+    h.online();
+    assert!(!loads_runs(&h.plan_runs_changed(plan_id), plan_id));
+    assert!(h.view().toasts.is_empty(), "{:?}", h.titles());
+}
+
+#[test]
+fn a_run_first_loaded_merged_and_an_unwatched_plan_raise_nothing() {
+    let mut h = Harness::new();
+    h.online();
+    let plan_id = PlanId::new_v7();
+    h.runs_loaded(plan_id, vec![merged_run(plan_id, true)]);
+    assert!(!loads_runs(&h.plan_runs_changed(plan_id), plan_id));
+    assert!(!loads_runs(&h.plan_runs_changed(PlanId::new_v7()), plan_id));
+    assert!(h.view().toasts.is_empty(), "{:?}", h.titles());
+}
+
+#[tokio::test]
+async fn the_memory_daemon_tells_both_merges_on_its_streams() -> anyhow::Result<()> {
+    use ot_app_core::client::AppClient as _;
+    let daemon = MemoryDaemon::empty();
+    let plan_id = PlanId::new_v7();
+    let mut run = merged_run(plan_id, false);
+    run.plan_id = plan_id;
+    daemon.add_run(run.clone());
+    let mut changes = daemon.subscribe_entities(None).await?;
+    daemon.merge_run_pull_request(run.id, PR);
+    let heard = tokio::time::timeout(Duration::from_secs(2), changes.recv()).await?;
+    assert_eq!(
+        heard.map(|event| event.change),
+        Some(ot_client::Change::PlanRunsChanged(plan_id))
+    );
+    let runs = daemon.run_list(plan_id).await?;
+    assert_eq!(runs[0].pr_url.as_deref(), Some(PR));
+    Ok(())
 }

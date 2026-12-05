@@ -100,6 +100,13 @@ pub struct PlanRun {
     /// The commit the run ended on.
     pub head_sha: Option<String>,
     pub pr_number: Option<i64>,
+    /// The web address of the run's pull request, learnt from the forge when it merged (OT plan
+    /// 700f39eb). None until then.
+    #[serde(default)]
+    pub pr_url: Option<String>,
+    /// When the forge reported the run's pull request merged; none until then.
+    #[serde(default)]
+    pub pr_merged_at: Option<UnixMillis>,
     /// Why it settled the way it did, when that is worth saying (a failure's cause).
     pub settled_reason: Option<String>,
     /// The job that executes it; none for an interactive run.

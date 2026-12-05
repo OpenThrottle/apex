@@ -68,6 +68,8 @@ pub(crate) fn run(plan_id: PlanId, status: RunStatus) -> PlanRun {
         settled_at: status.is_settled().then_some(UnixMillis(20)),
         head_sha: None,
         pr_number: None,
+        pr_url: None,
+        pr_merged_at: None,
         settled_reason: None,
         job_id: None,
         agent_account: None,

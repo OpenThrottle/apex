@@ -29,6 +29,7 @@ mod pairing;
 pub mod path_env;
 mod phone;
 mod power;
+mod pr_watch;
 mod publish;
 mod rpc;
 mod scheduler;
@@ -53,8 +54,9 @@ use ot_chat::{CHAT_TURN_JOB, ChatConfig, ChatRunner};
 use ot_jobs::KindFilter;
 use ot_jobs::{Jobs, JobsError, Worker, WorkerConfig};
 use ot_loop::{
-    ForgeRegistry, HarvestRunner, LedgerHarvests, PlanRunner, PlanRuns, Reaper, ReaperConfig,
-    RunnerConfig, SEARCH_INDEX, Search, SearchError, SearchQueue, WORKTREE_REAP,
+    ForgeRegistry, HarvestRunner, LedgerHarvests, PR_WATCH, PlanRunner, PlanRuns, PrWatchConfig,
+    PullRequestWatcher, PullRequestWatches, Reaper, ReaperConfig, RunnerConfig, SEARCH_INDEX,
+    Search, SearchError, SearchQueue, WORKTREE_REAP,
 };
 use ot_store::domain::UnixMillis;
 use ot_store::{EVENT_RETENTION_DAYS, Store, StoreError};
@@ -173,6 +175,13 @@ pub struct Config {
     pub usage: UsageSources,
     /// How often usage is rescanned, besides once at startup and on `usage.refresh`.
     pub usage_scan_every: Duration,
+    /// How often the forge is asked whether the pull requests chats and plan runs opened have
+    /// merged (OT plan 700f39eb), besides once at startup. `None` turns the interval off; the
+    /// startup pass still runs.
+    pub pr_watch_every: Option<Duration>,
+    /// How long a pull request is watched for a merge after its chat recorded it or its run
+    /// settled.
+    pub pr_watch_max_age: Duration,
     /// Where MCP server secrets are kept (OT plan c95247a4); `None` is the platform's store: the
     /// macOS Keychain, or on Linux one that refuses to save. Tests pass a memory store.
     pub secrets: Option<Arc<dyn SecretStore>>,
@@ -258,6 +267,8 @@ impl Default for Config {
             run_scheduler: true,
             usage: UsageSources::default(),
             usage_scan_every: Duration::from_secs(5 * 60),
+            pr_watch_every: Some(Duration::from_secs(2 * 60)),
+            pr_watch_max_age: ot_loop::PR_WATCH_MAX_AGE,
             secrets: None,
             builtin_mcp: None,
             oauth_sign_in_timeout: Duration::from_secs(10 * 60),
@@ -324,6 +335,8 @@ pub struct Service {
     store: Store,
     runs: PlanRuns,
     harvests: LedgerHarvests,
+    /// Queues the `pr_watch` job (OT plan 700f39eb).
+    pr_watches: PullRequestWatches,
     jobs: Jobs,
     search: Search,
     search_queue: SearchQueue,
@@ -400,6 +413,7 @@ impl Service {
         let jobs = Jobs::new(store.pool().clone(), config.lease);
         let runs = PlanRuns::new(store.clone(), jobs.clone());
         let harvests = LedgerHarvests::new(store.clone(), jobs.clone());
+        let pr_watches = PullRequestWatches::new(jobs.clone());
         let search = Search::open(store.clone(), &config.model_dir, config.embedder_idle).await?;
         let search_queue = SearchQueue::new(store.clone(), jobs.clone());
         let usage = config.usage.scanner(store.clone());
@@ -466,6 +480,7 @@ impl Service {
             store,
             runs,
             harvests,
+            pr_watches,
             jobs,
             search,
             search_queue,
@@ -730,6 +745,11 @@ impl Service {
         if let Err(err) = self.usage_queue.enqueue_if_idle().await {
             tracing::warn!(%err, "could not queue the startup usage scan");
         }
+        // Record the pull requests that merged while the daemon was down. That pass only writes
+        // state; clients decide what is news.
+        if let Err(err) = self.pr_watches.enqueue_if_idle().await {
+            tracing::warn!(%err, "could not queue the startup pull request watch");
+        }
         tracing::info!(
             took_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             "caught up after the start"
@@ -798,6 +818,13 @@ impl Service {
                 })
             }),
             harvests: HarvestRunner::new(self.store.clone(), Arc::clone(&self.forges)),
+            pr_watch: PullRequestWatcher::new(
+                self.store.clone(),
+                Arc::clone(&self.forges),
+                PrWatchConfig {
+                    max_age: self.config.pr_watch_max_age,
+                },
+            ),
             reaper: self.reaper.clone(),
             search: self.search.clone(),
             usage: self.usage.clone().stop_on(usage_stop.clone()),
@@ -821,6 +848,7 @@ impl Service {
                 SEARCH_INDEX.to_owned(),
                 CHAT_TURN_JOB.to_owned(),
                 WORKTREE_REAP.to_owned(),
+                PR_WATCH.to_owned(),
                 USAGE_SCAN.to_owned(),
                 REPOSITORY_CLONE.to_owned(),
                 MODEL_FETCH.to_owned(),
@@ -848,9 +876,11 @@ impl Service {
         let search_worker =
             Worker::new(self.jobs.clone(), Arc::clone(&handler), self.config.worker)
                 .with_kinds(KindFilter::Only(vec![SEARCH_INDEX.to_owned()]));
-        // Cleanup is quick but must not wait behind a plan run that takes hours.
-        let reap_worker = Worker::new(self.jobs.clone(), handler, self.config.worker)
-            .with_kinds(KindFilter::Only(vec![WORKTREE_REAP.to_owned()]));
+        // Cleanup is quick but must not wait behind a plan run that takes hours; neither must the
+        // pull request watch, which shares its lane.
+        let reap_worker = Worker::new(self.jobs.clone(), handler, self.config.worker).with_kinds(
+            KindFilter::Only(vec![WORKTREE_REAP.to_owned(), PR_WATCH.to_owned()]),
+        );
         // Neither has claimed anything yet, so this releases only what a dead daemon left.
         let released = self.jobs.release_orphans(worker.owner()).await?;
         if released > 0 {
@@ -886,6 +916,8 @@ impl Service {
         let usage_shutdown = shutdown.clone();
         let usage_tick_shutdown = shutdown.clone();
         let usage_service = self.clone();
+        let pr_watch_shutdown = shutdown.clone();
+        let pr_watch_service = self.clone();
         let mut usage_stop_watch = shutdown.clone();
         Ok(tokio::spawn(async move {
             tokio::join!(
@@ -894,6 +926,7 @@ impl Service {
                 model_worker.run(model_shutdown),
                 usage_worker.run(usage_shutdown),
                 usage_service.usage_scan_loop(usage_tick_shutdown),
+                pr_watch_service.pr_watch_loop(pr_watch_shutdown),
                 async move {
                     while !*usage_stop_watch.borrow() {
                         if usage_stop_watch.changed().await.is_err() {

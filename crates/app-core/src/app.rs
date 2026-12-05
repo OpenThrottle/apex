@@ -2512,6 +2512,10 @@ impl App {
             effects.push(Effect::Persist);
             return effects;
         }
+        // Nor is a plan's runs changing outside their lifecycle (a pull request merged).
+        if let Change::PlanRunsChanged(_) = event.change {
+            return vec![Effect::Persist];
+        }
         let mut effects = vec![Effect::LoadCatalog, Effect::Persist];
         if matches!(
             event.change,
@@ -2531,7 +2535,8 @@ impl App {
             // Handled above: they are not in the catalog.
             Change::WorktreeSettingsChanged(_)
             | Change::McpServersChanged
-            | Change::ProjectActionsChanged(_) => (None, None),
+            | Change::ProjectActionsChanged(_)
+            | Change::PlanRunsChanged(_) => (None, None),
             Change::ScheduleChanged(id)
             | Change::ScheduleDeleted(id)
             | Change::ScheduleRunChanged(id) => {

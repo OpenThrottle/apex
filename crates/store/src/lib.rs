@@ -18,6 +18,7 @@ mod chat_pull_requests;
 mod chat_snapshots;
 pub use chat_pending_repositories::PendingRepository;
 pub use chat_permissions::DECLINED as QUESTION_DECLINED;
+pub use chat_pull_requests::UnmergedChatPullRequest;
 pub use chat_snapshots::TurnSnapshot;
 mod chat_session;
 mod chats;
@@ -79,7 +80,7 @@ pub use ot_api::{
 pub use plans::PlanPageRows;
 pub use projects::ProjectAvatar;
 pub use repositories::RemoteSet;
-pub use runs::NewRun;
+pub use runs::{NewRun, UnmergedRunPullRequest};
 pub use schedule_runs::{FiredRun, LimitResolution, ScheduleRunPageKey, ScheduleRunsPage};
 pub use schedules::AGENT_SCHEDULE_CAP;
 pub use search::{DirtyEntity, SearchText};

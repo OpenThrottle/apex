@@ -51,7 +51,8 @@
 //!   dialog; `OT_APP_REWIND_TURN=<turn id>` opens the rewind confirmation; `OT_APP_CHANGES=open` opens
 //!   the changes panel and a new chat's worktree popover (screenshots; the demo's multi-repository thread is `…0107d0`, its turns `…010834`
 //!   and `…010835`).
-//! - `OT_APP_TOASTS=sample` raises one toast of each kind plus one waiting behind them (screenshots).
+//! - `OT_APP_TOASTS=sample` raises one toast of each kind, two of them waiting behind the rest
+//!   (screenshots).
 //! - `OT_DEMO_MODEL=missing|downloading|failed` stages the embedding model's download in the demo: search
 //!   answers keyword-only, and the palette notice and Settings › General › Search offer the download
 //!   (screenshots).
