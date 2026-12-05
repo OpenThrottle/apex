@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use std::collections::HashMap;
 
-use ot_client::domain::{ChatId, ChatListItem, SearchSource};
+use ot_client::domain::{Chat, ChatId, ChatListItem, ChatListView, SearchSource};
 use ot_client::{Cursor, OtApiClient, chat_page_limit};
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
@@ -25,9 +25,10 @@ pub(crate) fn tools() -> Vec<ToolDef> {
     vec![
         tool::<List, _, _>(
             "list_chats",
-            "List OpenThrottle chats, pinned first then the most recently active (archived chats \
-             are left out unless `archived` is true, which lists only them). Each chat has id, \
-             title, link (openthrottle://chat/<uuid>), pinned, archived, running, group (name), \
+            "List OpenThrottle chats, pinned first then the most recently active. `view` picks the \
+             list: active (the default), settled (chats put aside, still searchable) or archived \
+             (out of lists and search). Each chat has id, \
+             title, link (openthrottle://chat/<uuid>), pinned, settled, archived, running, group (name), \
              updatedAt, driver and model. `limit` defaults to 50 (1 to 200); pass a page's \
              `nextCursor` back as `cursor` for the next page. With `query` the chats are searched \
              by meaning and exact terms instead, best first, each with a snippet, and `cursor` \
@@ -48,7 +49,10 @@ pub(crate) fn tools() -> Vec<ToolDef> {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct List {
-    /// true lists only archived chats (default false: archived chats are left out).
+    /// Which chats: active (default), settled or archived.
+    #[serde(default)]
+    view: Option<View>,
+    /// Deprecated: `true` is `view: "archived"`. `view` wins when both are given.
     #[serde(default)]
     archived: Option<bool>,
     /// Page size, 1 to 200 (default 50).
@@ -62,6 +66,44 @@ struct List {
     query: Option<String>,
 }
 
+/// The list `list_chats` reads.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+enum View {
+    Active,
+    Settled,
+    Archived,
+}
+
+impl List {
+    /// The list asked for: `view`, else the deprecated `archived: true`.
+    fn wanted(&self) -> Option<View> {
+        self.view
+            .or_else(|| (self.archived == Some(true)).then_some(View::Archived))
+    }
+}
+
+impl From<View> for ChatListView {
+    fn from(view: View) -> Self {
+        match view {
+            View::Active => Self::Active,
+            View::Settled => Self::Settled,
+            View::Archived => Self::Archived,
+        }
+    }
+}
+
+/// The list a chat belongs to (a deleted chat belongs to none).
+fn view_of(chat: &Chat) -> ChatListView {
+    if chat.archived_at.is_some() {
+        ChatListView::Archived
+    } else if chat.settled_at.is_some() {
+        ChatListView::Settled
+    } else {
+        ChatListView::Active
+    }
+}
+
 /// One chat as `list_chats` shows it.
 fn summary(item: &ChatListItem, groups: &HashMap<String, String>) -> Value {
     let chat = &item.chat;
@@ -70,6 +112,7 @@ fn summary(item: &ChatListItem, groups: &HashMap<String, String>) -> Value {
         "title": chat.title,
         "link": format!("{CHAT_LINK_PREFIX}{}", chat.id),
         "pinned": chat.pinned,
+        "settled": chat.settled_at.is_some(),
         "archived": chat.archived_at.is_some(),
         "running": item.running,
         "group": chat.group_id.and_then(|id| groups.get(&id.to_string())),
@@ -89,9 +132,10 @@ fn line(chat: &Value) -> String {
         }
     };
     format!(
-        "- {}{}{}{}{} {}{}",
+        "- {}{}{}{}{}{} {}{}",
         chat["title"].as_str().unwrap_or_default(),
         flag("pinned", "pinned"),
+        flag("settled", "settled"),
         flag("archived", "archived"),
         flag("running", "running"),
         chat["group"]
@@ -138,9 +182,7 @@ async fn list_chats(shared: Arc<Shared>, args: List) -> ToolResult {
                 continue;
             };
             if item.chat.deleted_at.is_some()
-                || args
-                    .archived
-                    .is_some_and(|want| want != item.chat.archived_at.is_some())
+                || view_of(&item.chat) != ChatListView::from(args.wanted().unwrap_or(View::Active))
             {
                 continue;
             }
@@ -153,12 +195,13 @@ async fn list_chats(shared: Arc<Shared>, args: List) -> ToolResult {
         }
         (chats, None)
     } else {
+        let wanted = args.wanted().map(ChatListView::from);
         let after: Option<Cursor> = args
             .cursor
             .filter(|cursor| !cursor.trim().is_empty())
             .map(|cursor| serde_json::from_value(Value::String(cursor)))
             .transpose()?;
-        let page = client.chat_list(after, args.limit, args.archived).await?;
+        let page = client.chat_list(after, args.limit, wanted).await?;
         let chats = page
             .items
             .iter()

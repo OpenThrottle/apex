@@ -7,24 +7,24 @@ use jsonrpsee::core::{SubscriptionResult, async_trait};
 use ot_api::domain::{
     Activity, AddedFolder, AgentClient, AgentClientId, AgentSessionEnd, AgentStatus, AgentTier,
     ArtifactKind, Chat, ChatAccess, ChatAgentEvent, ChatAttention, ChatChild, ChatGroup,
-    ChatGroupId, ChatId, ChatIssueLink, ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId,
-    CheckoutKind, CloneEvent, CloneStart, CloneStatus, CreatedRepository, Device, DeviceId,
-    DiscoveryReport, DriverCapabilities, ForgeKind, HideReason, IdQuery, Issue, IssueComment,
-    IssueFilter, IssueLabel, IssueMilestone, IssueStateReason, IssueSummary, IssueTrackerKind,
-    IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity, LinearTeam, McpField,
-    McpScope, MessageKind, MessageStatus, NewArtifact, NewChat, NewChatTurn, NewCheckout, NewIssue,
-    NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule,
-    NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice,
-    PermissionResolvedBy, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag,
-    ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId,
-    ProjectFolderKind, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
-    RemoteRepository, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedSetting,
-    RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun,
-    ScheduleRunId, ScheduleRunTrigger, ScheduleSpec, SearchResults, SearchSource, SessionId,
-    SettingKey, SettingsScope, Task, TaskDraft, TaskId, TaskPatch, TurnEdit, TurnStatus,
-    UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport,
-    WorktreeCommandKind, WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch, activity_window,
-    derive_title, describe_in_zone,
+    ChatGroupId, ChatId, ChatIssueLink, ChatListItem, ChatListView, ChatSettledBy, ChatTurn,
+    ChatTurnId, Checkout, CheckoutId, CheckoutKind, CloneEvent, CloneStart, CloneStatus,
+    CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities, ForgeKind,
+    HideReason, IdQuery, Issue, IssueComment, IssueFilter, IssueLabel, IssueMilestone,
+    IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser,
+    JiraProject, JobId, LastActivity, LinearTeam, McpField, McpScope, MessageKind, MessageStatus,
+    NewArtifact, NewChat, NewChatTurn, NewCheckout, NewIssue, NewNote, NewPlan, NewProject,
+    NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask, Note, NoteId,
+    NotePatch, OutputChunk, PermissionAnswer, PermissionChoice, PermissionResolvedBy, Plan,
+    PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectAction, ProjectActionId,
+    ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectFolderKind, ProjectId, ProjectPatch,
+    PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId,
+    RepositoryPatch, ResolvedCheckout, ResolvedSetting, RunId, RunMcpServer, RunSkill, RunStatus,
+    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger, ScheduleSpec,
+    SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, Task, TaskDraft, TaskId,
+    TaskPatch, TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
+    WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch,
+    activity_window, derive_title, describe_in_zone,
 };
 use ot_api::{
     AgentSessionChange, ApiError, Base64Bytes, CHILD_STARTED_EVENT, Change, ChatAppResource,
@@ -155,6 +155,9 @@ fn refusal_error(refusal: StoreRefusal) -> ApiError {
             turn_id,
             request_id,
         }),
+        StoreRefusal::ChatArchived { chat_id } => {
+            ApiError::Conflict(Conflict::ChatArchived { chat_id })
+        }
         StoreRefusal::PermissionTurnSettled { turn_id } => {
             ApiError::Conflict(Conflict::PermissionTurnSettled { turn_id })
         }
@@ -2076,14 +2079,14 @@ impl OtApiServer for Service {
         &self,
         after: Option<Cursor>,
         limit: Option<u32>,
-        archived: Option<bool>,
+        view: Option<ChatListView>,
     ) -> RpcResult<Page<ChatListItem>> {
         let after = after
             .map(|cursor| cursor.decode_chat::<ChatId>())
             .transpose()?;
         let rows = self
             .store
-            .page_chats(after, chat_page_limit(limit), archived.unwrap_or(false))
+            .page_chats(after, chat_page_limit(limit), view.unwrap_or_default())
             .await
             .map_err(store_error)?;
         let ids: Vec<ChatId> = rows.items.iter().map(|chat| chat.id).collect();
@@ -2246,6 +2249,29 @@ impl OtApiServer for Service {
         self.store.unarchive_chat(id).await.map_err(store_error)
     }
 
+    async fn chat_settle(&self, id: ChatId) -> RpcResult<Chat> {
+        let chat = self.require_chat(id).await?;
+        if chat.archived_at.is_some() {
+            return invalid("an archived chat cannot be settled; unarchive it first");
+        }
+        // Settling cancels nothing: a running turn or delegated chat carries on.
+        self.store
+            .settle_chat(id, ChatSettledBy::User)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn chat_unsettle(&self, id: ChatId) -> RpcResult<Chat> {
+        self.store.unsettle_chat(id).await.map_err(store_error)
+    }
+
+    async fn chat_set_auto_settle(&self, id: ChatId, auto_settle: bool) -> RpcResult<Chat> {
+        self.store
+            .set_chat_auto_settle(id, auto_settle)
+            .await
+            .map_err(store_error)
+    }
+
     async fn chat_mark_read(&self, id: ChatId) -> RpcResult<Chat> {
         self.store
             .set_chat_unread(id, false)
@@ -2286,6 +2312,9 @@ impl OtApiServer for Service {
         let chat = self.require_chat(chat_id).await?;
         if chat.deleted_at.is_some() {
             return invalid("the chat is deleted; restore it first");
+        }
+        if chat.archived_at.is_some() {
+            return Err(ApiError::Conflict(Conflict::ChatArchived { chat_id }).into());
         }
         let caps = self.chat_driver_caps(&chat)?;
         let prompt = if caps.native_compact {
@@ -2400,6 +2429,11 @@ impl OtApiServer for Service {
                 let chat = self.require_chat(id).await?;
                 if chat.deleted_at.is_some() {
                     return invalid("the chat is deleted; restore it first");
+                }
+                if chat.archived_at.is_some() {
+                    return Err(
+                        ApiError::Conflict(Conflict::ChatArchived { chat_id: chat.id }).into(),
+                    );
                 }
                 if driver.as_deref().is_some_and(|named| named != chat.driver) {
                     return invalid("a chat keeps its driver");
@@ -3057,7 +3091,7 @@ impl OtApiServer for Service {
         &self,
         pending: PendingSubscriptionSink,
         // Every change reaches both views: see the method's documentation.
-        _archived: Option<bool>,
+        _view: Option<ChatListView>,
     ) -> SubscriptionResult {
         let mut rx = self.store.subscribe_chat_list();
         let sink = pending.accept().await?;

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!\" FROM chats\n               WHERE deleted_at IS NULL AND archived_at IS NULL AND settled_at IS NULL\n                 AND auto_settle = 1\n                 AND EXISTS (SELECT 1 FROM chat_pull_requests WHERE chat_id = chats.id)\n                 AND (unsettled_at IS NULL\n                      OR unsettled_at <= (SELECT max(created_at) FROM chat_pull_requests\n                                          WHERE chat_id = chats.id))\n               ORDER BY updated_at, id\n               LIMIT ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chats",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "80b8672503c879fea267f934e458cbd6d63fb9568a3923a0431ea01ac7b4e5ff"
+}

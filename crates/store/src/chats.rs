@@ -8,8 +8,9 @@ use std::collections::HashMap;
 
 use ot_api::domain::{
     AgentAccountIdentity, Chat, ChatAccess, ChatAttention, ChatChild, ChatEvent, ChatId,
-    ChatListItem, ChatSubject, ChatTurn, ChatTurnId, CheckoutId, ChildState, JobId, NewChat,
-    NewChatTurn, PlanId, TurnEdit, TurnStatus, UnixMillis, WorktreeRequest,
+    ChatListItem, ChatListView, ChatSettledBy, ChatSubject, ChatTurn, ChatTurnId, CheckoutId,
+    ChildState, JobId, NewChat, NewChatTurn, PlanId, TurnEdit, TurnStatus, UnixMillis,
+    WorktreeRequest,
 };
 use sqlx::SqliteConnection;
 
@@ -21,7 +22,8 @@ use crate::{ChatStreamItem, EntityChanged, Store, StoreError};
 /// `{"chatId": …, "turnId": …}`.
 pub const CHAT_TURN_JOB: &str = "chat_turn";
 
-/// The key of a chat in the sidebar's order: `(pinned, updated_at, id)`, all descending.
+/// The key of a chat in the sidebar's order: `(pinned, updated_at, id)`, all descending. In the
+/// settled list the time is `settled_at`, and in the settled and archived lists `pinned` is false.
 pub type ChatPageKey = (bool, UnixMillis, ChatId);
 
 /// One page of the chat list, from [`Store::page_chats`].
@@ -74,6 +76,9 @@ struct ChatRow {
     schedule_id: Option<String>,
     deleted_at: Option<i64>,
     archived_at: Option<i64>,
+    settled_at: Option<i64>,
+    settled_by: Option<String>,
+    auto_settle: bool,
     unread: bool,
     forked_from_chat_id: Option<String>,
     parent_chat_id: Option<String>,
@@ -114,6 +119,13 @@ impl TryFrom<ChatRow> for Chat {
                 .map_err(StoreError::corrupt)?,
             deleted_at: row.deleted_at.map(UnixMillis),
             archived_at: row.archived_at.map(UnixMillis),
+            settled_at: row.settled_at.map(UnixMillis),
+            settled_by: row
+                .settled_by
+                .map(|by| by.parse())
+                .transpose()
+                .map_err(StoreError::corrupt)?,
+            auto_settle: row.auto_settle,
             unread: row.unread,
             forked_from_chat_id: row
                 .forked_from_chat_id
@@ -299,7 +311,7 @@ pub(crate) async fn get_chat_in(
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                  deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
+                  deleted_at, archived_at, settled_at, settled_by, auto_settle AS "auto_settle!: bool", unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
                   created_at AS "created_at!", updated_at AS "updated_at!"
            FROM chats WHERE id = ?1"#,
         id,
@@ -820,28 +832,33 @@ impl Store {
         get_chat_in(&mut conn, &id.to_string()).await
     }
 
-    /// How many chats the default list holds: not deleted, not archived.
+    /// How many chats the active list holds: not deleted, not settled, not archived.
     pub async fn count_chats(&self) -> Result<u32, StoreError> {
         let count = sqlx::query_scalar!(
             r#"SELECT COUNT(*) AS "count!: i64" FROM chats
-               WHERE deleted_at IS NULL AND archived_at IS NULL"#
+               WHERE deleted_at IS NULL AND archived_at IS NULL AND settled_at IS NULL"#
         )
         .fetch_one(&self.pool)
         .await?;
         u32::try_from(count).map_err(StoreError::corrupt)
     }
 
-    /// One page of the sidebar: pinned first, then `updated_at` newest first, then id, leaving out
-    /// soft-deleted and archived chats. With `archived`, the page of archived chats instead,
-    /// `updated_at` newest first then id, pin ignored (their keys carry `pinned = false`). Keyset
-    /// paging from `after` (the previous page's `next`), at most `limit` long. A chat that moves
-    /// between page loads can repeat or be skipped only if it was pinned or ran a turn meanwhile,
-    /// which is the order the user sees changing.
+    /// One page of a chat list, by `view`, leaving out soft-deleted chats. Keyset paging from
+    /// `after` (the previous page's `next`), at most `limit` long.
+    ///
+    /// - `Active`: neither settled nor archived; pinned first, then `updated_at` newest first, then
+    ///   id.
+    /// - `Settled`: `settled_at` newest first, then id; pin ignored. Keys carry `settled_at` as
+    ///   their time and `pinned = false`.
+    /// - `Archived`: `updated_at` newest first, then id; pin ignored (keys carry `pinned = false`).
+    ///
+    /// A chat that moves between page loads can repeat or be skipped only if it was pinned, ran a
+    /// turn or was settled meanwhile, which is the order the user sees changing.
     pub async fn page_chats(
         &self,
         after: Option<ChatPageKey>,
         limit: u32,
-        archived: bool,
+        view: ChatListView,
     ) -> Result<ChatPageRows, StoreError> {
         // No key starts before every row: pinned is 0 or 1 and no id sorts above "~".
         let (after_pinned, after_at, after_id) = after
@@ -851,53 +868,80 @@ impl Store {
         // One row more than asked for says whether there is a next page.
         let fetch = i64::from(limit) + 1;
         let limit = usize::try_from(limit).map_err(StoreError::corrupt)?;
-        let rows = if archived {
-            sqlx::query_as!(
-                ChatRow,
-                r#"SELECT id AS "id!", title AS "title!",
+        let rows = match view {
+            ChatListView::Archived => {
+                sqlx::query_as!(
+                    ChatRow,
+                    r#"SELECT id AS "id!", title AS "title!",
                           title_set_by_user AS "title_set_by_user!: bool",
                           pinned AS "pinned!: bool", driver AS "driver!", model, effort,
                           access AS "access!", targets AS "targets!", thread_folder,
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                          deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
+                          deleted_at, archived_at, settled_at, settled_by, auto_settle AS "auto_settle!: bool", unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
-                   WHERE deleted_at IS NULL AND archived_at IS NOT NULL
-                     AND (updated_at, id) < (?1, ?2)
-                   ORDER BY updated_at DESC, id DESC
-                   LIMIT ?3"#,
-                after_at,
-                after_id,
-                fetch,
-            )
-            .fetch_all(&self.pool)
-            .await?
-        } else {
-            sqlx::query_as!(
-                ChatRow,
-                r#"SELECT id AS "id!", title AS "title!",
+                       WHERE deleted_at IS NULL AND archived_at IS NOT NULL
+                         AND (updated_at, id) < (?1, ?2)
+                       ORDER BY updated_at DESC, id DESC
+                       LIMIT ?3"#,
+                    after_at,
+                    after_id,
+                    fetch,
+                )
+                .fetch_all(&self.pool)
+                .await?
+            }
+            ChatListView::Settled => {
+                sqlx::query_as!(
+                    ChatRow,
+                    r#"SELECT id AS "id!", title AS "title!",
                           title_set_by_user AS "title_set_by_user!: bool",
                           pinned AS "pinned!: bool", driver AS "driver!", model, effort,
                           access AS "access!", targets AS "targets!", thread_folder,
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                          deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
+                          deleted_at, archived_at, settled_at, settled_by, auto_settle AS "auto_settle!: bool", unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
-                   WHERE deleted_at IS NULL AND archived_at IS NULL
-                     AND (pinned, updated_at, id) < (?1, ?2, ?3)
-                   ORDER BY pinned DESC, updated_at DESC, id DESC
-                   LIMIT ?4"#,
-                after_pinned,
-                after_at,
-                after_id,
-                fetch,
-            )
-            .fetch_all(&self.pool)
-            .await?
+                       WHERE deleted_at IS NULL AND archived_at IS NULL AND settled_at IS NOT NULL
+                         AND (settled_at, id) < (?1, ?2)
+                       ORDER BY settled_at DESC, id DESC
+                       LIMIT ?3"#,
+                    after_at,
+                    after_id,
+                    fetch,
+                )
+                .fetch_all(&self.pool)
+                .await?
+            }
+            ChatListView::Active => {
+                sqlx::query_as!(
+                    ChatRow,
+                    r#"SELECT id AS "id!", title AS "title!",
+                          title_set_by_user AS "title_set_by_user!: bool",
+                          pinned AS "pinned!: bool", driver AS "driver!", model, effort,
+                          access AS "access!", targets AS "targets!", thread_folder,
+                          (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
+                           ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
+                          schedule_id,
+                          deleted_at, archived_at, settled_at, settled_by, auto_settle AS "auto_settle!: bool", unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
+                          created_at AS "created_at!", updated_at AS "updated_at!"
+                   FROM chats
+                       WHERE deleted_at IS NULL AND archived_at IS NULL AND settled_at IS NULL
+                         AND (pinned, updated_at, id) < (?1, ?2, ?3)
+                       ORDER BY pinned DESC, updated_at DESC, id DESC
+                       LIMIT ?4"#,
+                    after_pinned,
+                    after_at,
+                    after_id,
+                    fetch,
+                )
+                .fetch_all(&self.pool)
+                .await?
+            }
         };
         let mut items = rows
             .into_iter()
@@ -906,9 +950,13 @@ impl Store {
         self.fill_pull_requests(&mut items).await?;
         let next = if items.len() > limit {
             items.truncate(limit);
-            items
-                .last()
-                .map(|chat| (chat.pinned && !archived, chat.updated_at, chat.id))
+            items.last().map(|chat| match view {
+                ChatListView::Active => (chat.pinned, chat.updated_at, chat.id),
+                ChatListView::Settled => {
+                    (false, chat.settled_at.unwrap_or(chat.updated_at), chat.id)
+                }
+                ChatListView::Archived => (false, chat.updated_at, chat.id),
+            })
         } else {
             None
         };
@@ -979,15 +1027,21 @@ impl Store {
     }
 
     /// Pin or unpin a chat. Pinning takes the chat out of its group (a chat is pinned or grouped,
-    /// never both); unpinning leaves it ungrouped. Leaves `updated_at` alone.
+    /// never both); unpinning leaves it ungrouped. Pinning a settled chat reactivates it. Leaves `updated_at` alone.
     pub async fn pin_chat(&self, id: ChatId, pinned: bool) -> Result<Chat, StoreError> {
         let id = id.to_string();
+        let now = UnixMillis::now().0;
         let mut conn = self.pool.acquire().await?;
         let changed = sqlx::query!(
-            "UPDATE chats SET pinned = ?2, group_id = CASE WHEN ?2 THEN NULL ELSE group_id END
+            "UPDATE chats SET pinned = ?2, group_id = CASE WHEN ?2 THEN NULL ELSE group_id END,
+                              unsettled_at = CASE WHEN ?2 AND settled_at IS NOT NULL THEN ?3
+                                                  ELSE unsettled_at END,
+                              settled_at = CASE WHEN ?2 THEN NULL ELSE settled_at END,
+                              settled_by = CASE WHEN ?2 THEN NULL ELSE settled_by END
              WHERE id = ?1",
             id,
             pinned,
+            now,
         )
         .execute(&mut *conn)
         .await?
@@ -1031,14 +1085,16 @@ impl Store {
         Ok(chat)
     }
 
-    /// Archive a chat (a no-op when it already is). Leaves `updated_at` alone. A running chat may
-    /// be archived.
+    /// Archive a chat (a no-op when it already is), clearing `settled_at`: settled and archived
+    /// never overlap. Leaves `updated_at` alone. A running chat may be archived.
     pub async fn archive_chat(&self, id: ChatId) -> Result<Chat, StoreError> {
         let id = id.to_string();
         let now = UnixMillis::now().0;
         let mut conn = self.pool.acquire().await?;
         let changed = sqlx::query!(
-            "UPDATE chats SET archived_at = COALESCE(archived_at, ?2) WHERE id = ?1",
+            "UPDATE chats SET archived_at = COALESCE(archived_at, ?2),
+                              settled_at = NULL, settled_by = NULL
+             WHERE id = ?1",
             id,
             now,
         )
@@ -1051,7 +1107,7 @@ impl Store {
         Ok(chat)
     }
 
-    /// Bring an archived chat back to the default list. Leaves `updated_at` alone.
+    /// Bring an archived chat back to the active list. Leaves `updated_at` alone.
     pub async fn unarchive_chat(&self, id: ChatId) -> Result<Chat, StoreError> {
         let id = id.to_string();
         let mut conn = self.pool.acquire().await?;
@@ -1063,6 +1119,189 @@ impl Store {
         drop(conn);
         self.publish_chat_changed(chat.id).await;
         Ok(chat)
+    }
+
+    /// Settle a chat: out of the active list into the settled one, `settled_by` recording who.
+    /// Unpins it and keeps its group. Settling an archived or deleted chat is refused (`NotFound`). A no-op when it is
+    /// already settled (the first `settled_at` and `settled_by` stay). Leaves `updated_at` alone.
+    pub async fn settle_chat(&self, id: ChatId, by: ChatSettledBy) -> Result<Chat, StoreError> {
+        let id = id.to_string();
+        let now = UnixMillis::now().0;
+        let by = by.as_str();
+        let mut conn = self.pool.acquire().await?;
+        let changed = sqlx::query!(
+            "UPDATE chats SET settled_at = COALESCE(settled_at, ?2),
+                              settled_by = COALESCE(settled_by, ?3), pinned = 0
+             WHERE id = ?1 AND archived_at IS NULL AND deleted_at IS NULL",
+            id,
+            now,
+            by,
+        )
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+        let chat = finish_chat_update(&mut conn, &id, changed).await?;
+        drop(conn);
+        self.publish_chat_changed(chat.id).await;
+        Ok(chat)
+    }
+
+    /// Bring a settled chat back to the active list. Leaves `updated_at` alone.
+    pub async fn unsettle_chat(&self, id: ChatId) -> Result<Chat, StoreError> {
+        let id = id.to_string();
+        let now = UnixMillis::now().0;
+        let mut conn = self.pool.acquire().await?;
+        let changed = sqlx::query!(
+            "UPDATE chats SET unsettled_at = CASE WHEN settled_at IS NOT NULL THEN ?2
+                                                  ELSE unsettled_at END,
+                              settled_at = NULL, settled_by = NULL
+             WHERE id = ?1",
+            id,
+            now,
+        )
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+        let chat = finish_chat_update(&mut conn, &id, changed).await?;
+        drop(conn);
+        self.publish_chat_changed(chat.id).await;
+        Ok(chat)
+    }
+
+    /// Allow or stop the auto-settle sweep settling this chat. Leaves `updated_at` alone.
+    pub async fn set_chat_auto_settle(
+        &self,
+        id: ChatId,
+        auto_settle: bool,
+    ) -> Result<Chat, StoreError> {
+        let id = id.to_string();
+        let mut conn = self.pool.acquire().await?;
+        let changed = sqlx::query!(
+            "UPDATE chats SET auto_settle = ?2 WHERE id = ?1",
+            id,
+            auto_settle
+        )
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+        let chat = finish_chat_update(&mut conn, &id, changed).await?;
+        drop(conn);
+        self.publish_chat_changed(chat.id).await;
+        Ok(chat)
+    }
+
+    /// The sweep's settle, one conditional UPDATE so nothing that changed since the candidate query
+    /// is overridden: it settles only a chat that is still not deleted, archived or settled, not
+    /// pinned, with `auto_settle` on and no turn running (the test of `chat_running_in`). With
+    /// `idle_cutoff` (the idle pass) it also needs `updated_at` and `unsettled_at` both before it;
+    /// without (the pull-request pass) it needs `unsettled_at` unset or no later than the latest
+    /// linked pull request's `created_at`. `None` when it skipped the chat. Leaves `updated_at` alone.
+    pub async fn auto_settle_chat(
+        &self,
+        id: ChatId,
+        by: ChatSettledBy,
+        idle_cutoff: Option<UnixMillis>,
+    ) -> Result<Option<Chat>, StoreError> {
+        let id = id.to_string();
+        let now = UnixMillis::now().0;
+        let by = by.as_str();
+        let cutoff = idle_cutoff.map(|cutoff| cutoff.0);
+        let mut conn = self.pool.acquire().await?;
+        let changed = sqlx::query!(
+            "UPDATE chats SET settled_at = ?2, settled_by = ?3, pinned = 0
+             WHERE id = ?1 AND deleted_at IS NULL AND archived_at IS NULL AND settled_at IS NULL
+               AND pinned = 0 AND auto_settle = 1
+               AND NOT EXISTS (SELECT 1 FROM chat_turns
+                               WHERE chat_id = chats.id
+                                 AND (status = 'RUNNING'
+                                      OR (status = 'QUEUED' AND job_id IS NOT NULL)))
+               AND CASE WHEN ?4 IS NOT NULL
+                        THEN max(updated_at, coalesce(unsettled_at, 0)) < ?4
+                        ELSE unsettled_at IS NULL
+                             OR unsettled_at <= coalesce((SELECT max(created_at)
+                                                          FROM chat_pull_requests
+                                                          WHERE chat_id = chats.id), 0)
+                   END",
+            id,
+            now,
+            by,
+            cutoff,
+        )
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+        if changed == 0 {
+            return Ok(None);
+        }
+        let chat = finish_chat_update(&mut conn, &id, changed).await?;
+        drop(conn);
+        self.publish_chat_changed(chat.id).await;
+        Ok(Some(chat))
+    }
+
+    /// Chats the idle sweep may settle: active (not deleted, settled or archived), not pinned,
+    /// `auto_settle` on, no turn running or running-queued (the same test as a busy chat: a
+    /// `RUNNING` turn, or a `QUEUED` one with a job), and idle since before `cutoff`: both
+    /// `updated_at` and `unsettled_at` (when the chat was last brought back) are older. Oldest
+    /// first, at most `limit`.
+    pub async fn idle_settle_candidates(
+        &self,
+        cutoff: UnixMillis,
+        limit: u32,
+    ) -> Result<Vec<ChatId>, StoreError> {
+        let cutoff = cutoff.0;
+        let limit = i64::from(limit);
+        let ids = sqlx::query_scalar!(
+            r#"SELECT id AS "id!" FROM chats
+               WHERE deleted_at IS NULL AND archived_at IS NULL AND settled_at IS NULL
+                 AND pinned = 0 AND auto_settle = 1
+                 AND max(updated_at, coalesce(unsettled_at, 0)) < ?1
+                 AND NOT EXISTS (SELECT 1 FROM chat_turns
+                                 WHERE chat_id = chats.id
+                                   AND (status = 'RUNNING'
+                                        OR (status = 'QUEUED' AND job_id IS NOT NULL)))
+               ORDER BY updated_at, id
+               LIMIT ?2"#,
+            cutoff,
+            limit,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        ids.iter()
+            .map(|id| id.parse().map_err(StoreError::corrupt))
+            .collect()
+    }
+
+    /// Chats the pull-request sweep must check: active, `auto_settle` on and holding at least one
+    /// pull request, leaving out a chat the user brought back (`unsettled_at`) after its latest
+    /// pull request was linked: that merged pull request is old news to them, and the chat stays
+    /// active until a newer pull request is linked. Whether a pull request merged is the caller's to find out, and so is leaving
+    /// out a chat with a running turn (a PR chat is a candidate however recently it ran). Each
+    /// chat carries its `pull_requests`. Oldest first, at most `limit`.
+    pub async fn pr_settle_candidates(&self, limit: u32) -> Result<Vec<Chat>, StoreError> {
+        let limit = i64::from(limit);
+        let ids = sqlx::query_scalar!(
+            r#"SELECT id AS "id!" FROM chats
+               WHERE deleted_at IS NULL AND archived_at IS NULL AND settled_at IS NULL
+                 AND auto_settle = 1
+                 AND EXISTS (SELECT 1 FROM chat_pull_requests WHERE chat_id = chats.id)
+                 AND (unsettled_at IS NULL
+                      OR unsettled_at <= (SELECT max(created_at) FROM chat_pull_requests
+                                          WHERE chat_id = chats.id))
+               ORDER BY updated_at, id
+               LIMIT ?1"#,
+            limit,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut conn = self.pool.acquire().await?;
+        let mut chats = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(chat) = get_chat_in(&mut conn, &id).await? {
+                chats.push(chat);
+            }
+        }
+        Ok(chats)
     }
 
     /// Set or clear the chat's unread flag. Leaves `updated_at` alone.
@@ -1279,12 +1518,19 @@ impl Store {
     ) -> Result<ChatTurn, StoreError> {
         let chat_id = new.chat_id.to_string();
         let mut tx = self.begin().await?;
+        refuse_archived_in(&mut tx, &chat_id).await?;
+        let now = UnixMillis::now().0;
         let busy = chat_running_in(&mut tx, &chat_id).await?;
         let turn = append_turn_in(&mut tx, &new, !busy, worktree).await?;
-        // A new user turn brings an archived chat back and counts as looking at it.
+        // A new user turn reactivates a settled chat and counts as looking at it. It leaves an
+        // archived chat archived: the service refuses a send to one.
         sqlx::query!(
-            "UPDATE chats SET archived_at = NULL, unread = 0 WHERE id = ?1",
+            "UPDATE chats SET unsettled_at = CASE WHEN settled_at IS NOT NULL THEN ?2
+                                                  ELSE unsettled_at END,
+                              settled_at = NULL, settled_by = NULL, unread = 0
+             WHERE id = ?1",
             chat_id,
+            now,
         )
         .execute(&mut *tx)
         .await?;
@@ -1533,6 +1779,11 @@ impl Store {
         sqlx::query!("UPDATE chats SET unread = 1 WHERE id = ?1", chat_key)
             .execute(&mut *tx)
             .await?;
+        // A turn that ends in an error needs the user, so it brings a settled chat back; one that
+        // finishes or is cancelled leaves it settled.
+        if status == TurnStatus::Failed {
+            reactivate_in(&mut tx, turn.chat_id).await?;
+        }
         let event = turn_event_in(&mut tx, KIND_TURN_UPDATED, &turn).await?;
         tx.commit().await?;
         self.publish_changes(run_change);
@@ -2093,6 +2344,46 @@ impl Store {
             Err(err) => tracing::warn!(%err, chat = %id, "could not publish a chat change"),
         }
     }
+}
+
+/// Bring a settled chat back to the active list (a no-op for any other chat): the turn-end paths
+/// that need the user call it inside their transaction.
+pub(crate) async fn reactivate_in(
+    conn: &mut sqlx::SqliteConnection,
+    id: ChatId,
+) -> Result<(), StoreError> {
+    let id = id.to_string();
+    let now = UnixMillis::now().0;
+    sqlx::query!(
+        "UPDATE chats SET settled_at = NULL, settled_by = NULL, unsettled_at = ?2
+         WHERE id = ?1 AND settled_at IS NOT NULL",
+        id,
+        now
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Refuse a new turn for an archived chat ([`Refusal::ChatArchived`]); a racing archive cannot
+/// slip one in because the test runs inside the transaction that appends the turn.
+pub(crate) async fn refuse_archived_in(
+    conn: &mut SqliteConnection,
+    id: &str,
+) -> Result<(), StoreError> {
+    let archived = sqlx::query_scalar!(
+        "SELECT archived_at FROM chats WHERE id = ?1 AND archived_at IS NOT NULL",
+        id
+    )
+    .fetch_optional(conn)
+    .await?;
+    if archived.is_some() {
+        return Err(crate::error::Refusal::ChatArchived {
+            chat_id: id.parse().map_err(StoreError::corrupt)?,
+        }
+        .into());
+    }
+    Ok(())
 }
 
 /// After an UPDATE of one chat row: the chat, or `NotFound` when nothing matched.

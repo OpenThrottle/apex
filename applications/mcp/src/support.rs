@@ -93,6 +93,7 @@ fn conflict_message(conflict: Conflict) -> String {
         | Conflict::AppUnavailable { .. }
         | Conflict::ChildrenRunning { .. }
         | Conflict::ChatBusy { .. }
+        | Conflict::ChatArchived { .. }
         | Conflict::PublishIncomplete { .. }
         | Conflict::CheckoutUnusable { .. }
         | Conflict::ActionCapReached { .. }

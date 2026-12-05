@@ -19,6 +19,66 @@ pub struct ChatParseError {
     value: String,
 }
 
+/// Who settled a chat. Stored and sent in snake_case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatSettledBy {
+    /// The user settled it.
+    User,
+    /// The auto-settle sweep, after the chat sat idle.
+    Idle,
+    /// The auto-settle sweep, after the chat's pull request merged.
+    PrMerged,
+}
+
+impl ChatSettledBy {
+    /// Every value, in declaration order.
+    pub const ALL: [Self; 3] = [Self::User, Self::Idle, Self::PrMerged];
+
+    /// The stored and wire form.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Idle => "idle",
+            Self::PrMerged => "pr_merged",
+        }
+    }
+}
+
+impl FromStr for ChatSettledBy {
+    type Err = ChatParseError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|by| by.as_str() == s)
+            .ok_or_else(|| ChatParseError {
+                what: "chat settled-by",
+                value: s.to_owned(),
+            })
+    }
+}
+
+impl fmt::Display for ChatSettledBy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Which chat list to read: the active one, the settled one or the archived one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChatListView {
+    /// Neither settled nor archived.
+    #[default]
+    Active,
+    /// Settled: out of the active list, still searchable.
+    Settled,
+    /// Archived: out of every list and out of search.
+    Archived,
+}
+
 /// How much the agent may do without asking. Stored and sent in camelCase, as v1 names them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -288,6 +348,16 @@ pub struct Chat {
     /// does not move `updated_at`; a new user turn clears it.
     #[serde(default)]
     pub archived_at: Option<UnixMillis>,
+    /// Set while the chat is settled: out of the active list, in the settled one, still searchable.
+    /// Never set together with `archived_at`. Does not move `updated_at`; any send clears it.
+    #[serde(default)]
+    pub settled_at: Option<UnixMillis>,
+    /// Who settled the chat; `None` while it is not settled.
+    #[serde(default)]
+    pub settled_by: Option<ChatSettledBy>,
+    /// Whether the auto-settle sweep may settle this chat.
+    #[serde(default = "default_auto_settle")]
+    pub auto_settle: bool,
     /// A turn settled since the user last looked: set when a turn ends, cleared by `chat.send`
     /// and `chat.markRead`, set by `chat.markUnread`. Never moves `updated_at`.
     #[serde(default)]
@@ -320,6 +390,10 @@ pub struct Chat {
     pub created_at: UnixMillis,
     /// Moves only when a turn starts or ends.
     pub updated_at: UnixMillis,
+}
+
+const fn default_auto_settle() -> bool {
+    true
 }
 
 impl Chat {

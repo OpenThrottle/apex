@@ -47,6 +47,8 @@ pub mod codes {
     pub const PROJECT_CAP_REACHED: i32 = -32026;
     /// A turn of the chat is queued or running, so it cannot be rewound (OT plan a2a61f62).
     pub const CHAT_BUSY: i32 = -32027;
+    /// The chat is archived, so it takes no new turn until it is unarchived (`chat.unarchive`).
+    pub const CHAT_ARCHIVED: i32 = -32028;
     pub const INVALID: i32 = -32602;
     pub const INTERNAL: i32 = -32603;
 }
@@ -157,6 +159,10 @@ pub enum Conflict {
     #[error("chat {chat_id} has a turn queued or running: wait for it or cancel it first")]
     #[serde(rename_all = "camelCase")]
     ChatBusy { chat_id: ChatId },
+    /// The chat is archived: `chat.send` is refused until `chat.unarchive`.
+    #[error("chat {chat_id} is archived: unarchive it to send to it")]
+    #[serde(rename_all = "camelCase")]
+    ChatArchived { chat_id: ChatId },
     /// The repository holds as many actions as it may.
     #[error("a repository may have at most {max} actions; delete one first")]
     ActionCapReached { max: u32 },
@@ -249,6 +255,7 @@ impl Conflict {
             Self::AppUnavailable { .. } => codes::APP_UNAVAILABLE,
             Self::ChildrenRunning { .. } => codes::CHILDREN_RUNNING,
             Self::ChatBusy { .. } => codes::CHAT_BUSY,
+            Self::ChatArchived { .. } => codes::CHAT_ARCHIVED,
             Self::NotARepository { .. } => codes::NOT_A_REPOSITORY,
             Self::PublishIncomplete { .. } => codes::PUBLISH_INCOMPLETE,
             Self::CheckoutUnusable { .. } => codes::CHECKOUT_UNUSABLE,

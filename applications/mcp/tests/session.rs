@@ -987,10 +987,23 @@ async fn every_tool_works_against_a_real_daemon() -> anyhow::Result<()> {
     s.err("list_chats", json!({ "cursor": "not-a-cursor" }))
         .await?;
     direct.chat_archive(second.id, None).await?;
-    let archived = s.ok("list_chats", json!({ "archived": true })).await?;
+    let archived = s.ok("list_chats", json!({ "view": "archived" })).await?;
     assert_eq!(array_at(&archived, "/chats")?.len(), 1);
     assert_eq!(archived["chats"][0]["id"], second.id.to_string());
     assert_eq!(archived["chats"][0]["archived"], true);
+    // The old `archived` flag still means view=archived, and `view` wins when both are given.
+    let old = s.ok("list_chats", json!({ "archived": true })).await?;
+    assert_eq!(old["chats"][0]["id"], second.id.to_string());
+    let both = s
+        .ok("list_chats", json!({ "archived": true, "view": "active" }))
+        .await?;
+    assert!(
+        array_at(&both, "/chats")?
+            .iter()
+            .all(|chat| chat["id"] != second.id.to_string())
+    );
+    let settled = s.ok("list_chats", json!({ "view": "settled" })).await?;
+    assert!(array_at(&settled, "/chats")?.is_empty());
     let mut found = Value::Null;
     for _ in 0..100 {
         found = s.ok("list_chats", json!({ "query": "flaky" })).await?;

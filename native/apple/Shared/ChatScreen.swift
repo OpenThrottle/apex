@@ -55,10 +55,15 @@ struct ChatScreen: View {
                 if !view.linkedIssues.isEmpty {
                     LinkedIssueChips(chips: view.linkedIssues, hint: view.linkedIssuesHint, send: send)
                 }
-                ComposerSlot(composer: view.composer, focusRequest: view.focusComposer, send: send)
-                    .equatable()
-                    .id(view.chatId ?? "new")
-                    .reportsToastInset("composer")
+                if let bar = view.archived {
+                    ArchivedBar(bar: bar, chatId: view.chatId, send: send)
+                        .reportsToastInset("composer")
+                } else {
+                    ComposerSlot(composer: view.composer, focusRequest: view.focusComposer, send: send)
+                        .equatable()
+                        .id(view.chatId ?? "new")
+                        .reportsToastInset("composer")
+                }
             }
         }
         .background(Tokens.Colors.surface)
@@ -113,6 +118,30 @@ struct ChatScreen: View {
             }
         }
         #endif
+    }
+}
+
+/// An archived chat's composer, replaced: why it cannot send, and a way back.
+private struct ArchivedBar: View {
+    let bar: ArchivedBarView
+    let chatId: String?
+    let send: (Intent) -> Void
+
+    var body: some View {
+        OTHStack(spacing: .md) {
+            Text(bar.message)
+                .otFont(.body)
+                .foregroundStyle(Tokens.Colors.textMuted)
+            Spacer(minLength: 0)
+            Button(bar.actionLabel) {
+                if let chatId { send(.unarchiveChat(chatId: chatId)) }
+            }
+            .otFont(.body, weight: .semibold)
+            .buttonStyle(.borderedProminent)
+            .disabled(chatId == nil)
+        }
+        .otPadding(.md)
+        .accessibilityElement(children: .contain)
     }
 }
 

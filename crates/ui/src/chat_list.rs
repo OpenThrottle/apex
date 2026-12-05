@@ -9,8 +9,8 @@
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    ChatListView, ChatRowView, ChatSectionKind, ChatSectionView, GroupTargetKind, GroupTargetView,
-    Intent, UndoView,
+    ChatDropTarget, ChatListView, ChatRowView, ChatSectionKind, ChatSectionView, GroupTargetKind,
+    GroupTargetView, Intent, UndoView,
 };
 use ot_app_core::{CopyActionView, RowAction, RowActionView};
 
@@ -34,8 +34,12 @@ enum Drag {
     Group(String),
 }
 
-/// The date area's drop key: where a dragged row is taken out of its group.
+/// The date area's drop key: where a dragged row is taken out of its group (and out of Settled).
 const UNGROUPED: &str = "ungrouped";
+/// The Pinned section's drop key.
+const PINNED: &str = "pinned";
+/// The Settled section's drop key.
+const SETTLED: &str = "settled";
 
 type DragState = Signal<Option<Drag>>;
 /// The drop target the drag hovers: a group id or [`UNGROUPED`].
@@ -147,6 +151,7 @@ pub fn ChatListScreen(view: ChatListView, wide: bool) -> Element {
                             can_write: can_edit,
                             menu,
                             drag,
+                            over,
                         }
                     }
                     for section in view.sections.iter().filter(|s| s.kind == ChatSectionKind::Group) {
@@ -175,7 +180,8 @@ pub fn ChatListScreen(view: ChatListView, wide: bool) -> Element {
                             event.prevent_default();
                             drop_on(drag, over, None);
                         },
-                        for section in view.sections.iter().filter(|s| !matches!(s.kind, ChatSectionKind::Group | ChatSectionKind::Pinned)) {
+                        // The Active header (no rows) and the date buckets after it.
+                        for section in view.sections.iter().filter(|s| !matches!(s.kind, ChatSectionKind::Group | ChatSectionKind::Pinned | ChatSectionKind::Settled)) {
                             SectionRows {
                                 key: "{section.title}",
                                 section: section.clone(),
@@ -184,7 +190,20 @@ pub fn ChatListScreen(view: ChatListView, wide: bool) -> Element {
                                 can_write: can_edit,
                                 menu,
                                 drag,
+                                over,
                             }
+                        }
+                    }
+                    for section in view.sections.iter().filter(|s| s.kind == ChatSectionKind::Settled) {
+                        SettledSection {
+                            key: "{section.title}",
+                            section: section.clone(),
+                            wide,
+                            renaming_id: renaming_id.clone(),
+                            can_write: can_edit,
+                            menu,
+                            drag,
+                            over,
                         }
                     }
                 }
@@ -231,15 +250,21 @@ fn clear_over(mut over: OverState, key: &str) {
     }
 }
 
-/// A drop: a row lands in `group` (`None`: out of its group), a group header takes the place of
+/// A drop: a row lands in `group` (`None`: out of its group and Settled, into Active), a group header takes the place of
 /// the header it lands on.
 fn drop_on(mut drag: DragState, mut over: OverState, group: Option<&str>) {
     let held = drag.write().take();
     over.set(None);
     match (held, group) {
-        (Some(Drag::Chat(chat_id)), group_id) => send(Intent::MoveChatToGroup {
+        (Some(Drag::Chat(chat_id)), Some(group_id)) => send(Intent::DropChat {
             chat_id,
-            group_id: group_id.map(str::to_owned),
+            target: ChatDropTarget::Group {
+                group_id: group_id.to_owned(),
+            },
+        }),
+        (Some(Drag::Chat(chat_id)), None) => send(Intent::DropChat {
+            chat_id,
+            target: ChatDropTarget::Active,
         }),
         (Some(Drag::Group(group_id)), Some(target)) if group_id != target => {
             send(Intent::MoveChatGroup {
@@ -251,7 +276,8 @@ fn drop_on(mut drag: DragState, mut over: OverState, group: Option<&str>) {
     }
 }
 
-/// A titled run of rows: Pinned, or a date bucket.
+/// A titled run of rows: Pinned, the Active header (no rows) or a date bucket. Pinned takes
+/// dropped rows.
 #[component]
 fn SectionRows(
     section: ChatSectionView,
@@ -260,20 +286,139 @@ fn SectionRows(
     can_write: bool,
     menu: Signal<Option<String>>,
     drag: DragState,
+    over: OverState,
 ) -> Element {
+    let pinned = section.kind == ChatSectionKind::Pinned;
+    let hovered = pinned && over.read().as_deref() == Some(PINNED);
     rsx! {
         section {
+            class: if hovered { "chat-pinned drop-over" } else { "chat-pinned" },
+            ondragover: move |event| {
+                if pinned && matches!(*drag.read(), Some(Drag::Chat(_))) {
+                    event.prevent_default();
+                    event.stop_propagation();
+                    set_over(over, PINNED);
+                }
+            },
+            ondragleave: move |_| clear_over(over, PINNED),
+            ondrop: move |event| {
+                if pinned {
+                    event.prevent_default();
+                    event.stop_propagation();
+                    drop_chat(drag, over, ChatDropTarget::Pinned);
+                }
+            },
             h3 { class: "chat-section", "{section.title}" }
-            ul { class: "chat-rows",
-                for row in section.rows.iter() {
-                    ChatRow {
-                        key: "{row.id}",
-                        row: row.clone(),
-                        wide,
-                        renaming: renaming_id.as_deref() == Some(row.id.as_str()),
-                        draggable: can_write,
-                        menu,
-                        drag,
+            if !section.rows.is_empty() {
+                ul { class: "chat-rows",
+                    for row in section.rows.iter() {
+                        ChatRow {
+                            key: "{row.id}",
+                            row: row.clone(),
+                            wide,
+                            renaming: renaming_id.as_deref() == Some(row.id.as_str()),
+                            draggable: can_write,
+                            menu,
+                            drag,
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A drop of a held row on `target`.
+fn drop_chat(mut drag: DragState, mut over: OverState, target: ChatDropTarget) {
+    let held = drag.write().take();
+    over.set(None);
+    if let Some(Drag::Chat(chat_id)) = held {
+        send(Intent::DropChat { chat_id, target });
+    }
+}
+
+/// The Settled section: a collapsed header with the loaded count, its rows (each with the reason
+/// it settled) and a "Show more" button while the daemon has more. It takes dropped rows, which
+/// settles them; dragging a row out onto Active reactivates it.
+#[component]
+fn SettledSection(
+    section: ChatSectionView,
+    wide: bool,
+    renaming_id: Option<String>,
+    can_write: bool,
+    menu: Signal<Option<String>>,
+    drag: DragState,
+    over: OverState,
+) -> Element {
+    let hovered = over.read().as_deref() == Some(SETTLED);
+    let mut class = String::from("chat-group chat-settled");
+    if !section.collapsed {
+        class.push_str(" open");
+    }
+    if hovered {
+        class.push_str(" drop-over");
+    }
+    let loaded = section.rows.len();
+    let plus = if section.has_more { "+" } else { "" };
+    let show_count = loaded > 0 || (!section.collapsed && !section.loading);
+    rsx! {
+        section {
+            class: "{class}",
+            ondragover: move |event| {
+                if matches!(*drag.read(), Some(Drag::Chat(_))) {
+                    event.prevent_default();
+                    set_over(over, SETTLED);
+                }
+            },
+            ondragleave: move |_| clear_over(over, SETTLED),
+            ondrop: move |event| {
+                event.prevent_default();
+                drop_chat(drag, over, ChatDropTarget::Settled);
+            },
+            div { class: "chat-group-head chat-settled-head",
+                button {
+                    class: "chat-group-toggle",
+                    aria_expanded: "{!section.collapsed}",
+                    title: if section.collapsed { "Show settled threads" } else { "Hide settled threads" },
+                    onclick: move |_| send(Intent::ToggleSettledChats),
+                    Icon { d: ICON_CHEVRON, class: "chevron" }
+                    h3 { class: "chat-section", "{section.title}" }
+                    if show_count {
+                        span { class: "chat-group-count", "{loaded}{plus}" }
+                    }
+                }
+            }
+            if !section.collapsed {
+                if section.loading {
+                    div { class: "caption chat-group-empty", "Loading…" }
+                } else if section.rows.is_empty() {
+                    div { class: "caption chat-group-empty", "Nothing settled yet" }
+                } else {
+                    ul { class: "chat-rows",
+                        for row in section.rows.iter() {
+                            ChatRow {
+                                key: "{row.id}",
+                                row: row.clone(),
+                                wide,
+                                renaming: renaming_id.as_deref() == Some(row.id.as_str()),
+                                draggable: can_write,
+                                hide_badge: true,
+                                menu,
+                                drag,
+                            }
+                        }
+                    }
+                }
+                if section.loading_more {
+                    div { class: "list-footer", span { class: "spinner", "Loading more threads…" } }
+                } else if section.has_more && !section.loading {
+                    div { class: "list-footer",
+                        button {
+                            class: "btn",
+                            disabled: !section.can_load_more,
+                            onclick: move |_| send(Intent::LoadMoreSettledChats),
+                            "Show more"
+                        }
                     }
                 }
             }
@@ -462,6 +607,7 @@ fn ChatRow(
     wide: bool,
     renaming: bool,
     draggable: bool,
+    #[props(default)] hide_badge: bool,
     menu: Signal<Option<String>>,
     drag: DragState,
 ) -> Element {
@@ -550,10 +696,17 @@ fn ChatRow(
                             }
                             span { "·" }
                         }
+                        if row.settled && row.caption.is_none() && !hide_badge {
+                            span { class: "settled-badge", "Settled" }
+                            span { "·" }
+                        }
                         // 0: a search hit for a chat the list has not loaded, so no time is known.
                         if row.updated_at_ms > 0 {
                             "{relative_time(row.updated_at_ms, now)}"
                         }
+                    }
+                    if let Some(caption) = &row.caption {
+                        span { class: "chat-row-sub settled-caption", "{caption}" }
                     }
                 }
                 button {
@@ -610,15 +763,20 @@ fn MenuItem(chat_id: String, action: RowActionView, menu: Signal<Option<String>>
             }
         };
     }
+    let checked = action.checked;
     rsx! {
         button {
             class,
-            role: "menuitem",
+            role: if checked.is_some() { "menuitemcheckbox" } else { "menuitem" },
+            aria_checked: checked.map(|c| c.to_string()),
             disabled: !action.enabled,
             onclick: move |_| {
                 menu.set(None);
                 send(Intent::ChatRowAction { chat_id: chat_id.clone(), action: id });
             },
+            if let Some(on) = checked {
+                span { class: "menu-check", aria_hidden: "true", if on { "✓" } else { "" } }
+            }
             span { class: "menu-label", "{action.label}" }
             span { class: "menu-shortcut", "{action.shortcut}" }
         }

@@ -1,16 +1,16 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT title FROM chats WHERE id = ?1 AND deleted_at IS NULL",
+  "query": "SELECT archived_at FROM chats WHERE id = ?1 AND archived_at IS NOT NULL",
   "describe": {
     "columns": [
       {
-        "name": "title",
+        "name": "archived_at",
         "ordinal": 0,
-        "type_info": "Text",
+        "type_info": "Integer",
         "origin": {
           "Table": {
             "table": "chats",
-            "name": "title"
+            "name": "archived_at"
           }
         }
       }
@@ -19,8 +19,8 @@
       "Right": 1
     },
     "nullable": [
-      false
+      true
     ]
   },
-  "hash": "095543ab4405d15c78d7cd818380b20920cc34605e018408ab96d01904d158d8"
+  "hash": "7086ae36ab6d0c39901555ac060324ddf5b20d6acf2f97bf205cedbfafc14d11"
 }

@@ -298,6 +298,13 @@ pub enum Event {
     ChatChanged {
         chat_id: ChatId,
     },
+    /// The sidebar has a fresher row of the chat on screen (archived, unarchived, settled, ...).
+    ChatRowChanged {
+        chat: Box<Chat>,
+    },
+    /// A send to the chat on screen was refused with `CHAT_ARCHIVED`: it was archived since this
+    /// screen loaded it. The archived bar replaces the composer.
+    ArchivedOnSend,
     /// An issue URL was pasted into the composer of a chat that can link it: link it.
     LinkIssue {
         reference: String,
@@ -621,6 +628,9 @@ pub struct LinkedIssueChipView {
 /// The conversation with its composer, ready to draw.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatView {
+    /// The archived bar, in place of the composer, on an archived chat: `composer` cannot send
+    /// then. `None` on every other chat.
+    pub archived: Option<ArchivedBarView>,
     /// `None` for a chat not started yet.
     pub chat_id: Option<String>,
     pub title: String,
@@ -679,6 +689,17 @@ pub struct ChatView {
     /// approved yet: offer the approval (`Intent::OpenWorktreeApproval`).
     pub worktree_prompts: Vec<WorktreePromptView>,
 }
+
+/// What replaces the composer on an archived chat: "Archived · Unarchive to reply", with an
+/// Unarchive button (`Intent::UnarchiveChat`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArchivedBarView {
+    pub message: String,
+    pub action_label: String,
+}
+
+/// The composer's reason it cannot send on an archived chat, and the bar's text.
+pub const ARCHIVED_BAR_TEXT: &str = "Archived · Unarchive to reply";
 
 /// A worktree create command waiting for approval, as the thread reported it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1193,6 +1214,8 @@ impl TurnState {
 pub struct ConversationScreen {
     chat_id: Option<ChatId>,
     chat: Option<Chat>,
+    /// A send was refused as archived although the chat row said otherwise.
+    archived_seen: bool,
     turns: Vec<TurnState>,
     /// Ids of the events folded in, so replays and overlaps never apply twice.
     applied: HashSet<i64>,
@@ -1271,6 +1294,7 @@ impl ConversationScreen {
         Self {
             chat_id,
             chat: known.map(|item| item.chat.clone()),
+            archived_seen: false,
             turns: Vec::new(),
             applied: HashSet::new(),
             earlier: None,
@@ -2189,6 +2213,20 @@ impl ConversationScreen {
                 }
                 Vec::new()
             }
+            Event::ChatRowChanged { chat } => {
+                if Some(chat.id) == self.chat_id {
+                    if chat.archived_at.is_none() {
+                        self.archived_seen = false;
+                    }
+                    self.chat = Some(*chat);
+                }
+                Vec::new()
+            }
+            Event::ArchivedOnSend => {
+                self.retrying = false;
+                self.archived_seen = true;
+                Vec::new()
+            }
             Event::ChatChanged { chat_id } => {
                 if Some(chat_id) == self.chat_id {
                     self.load_issue_links()
@@ -2409,8 +2447,15 @@ impl ConversationScreen {
     }
 
     /// Only the newest turn, once settled badly and with nothing running, can be retried.
+    /// Whether the chat is archived: no turn can be sent to it until it is unarchived.
+    #[must_use]
+    pub fn archived(&self) -> bool {
+        self.archived_seen || self.chat.as_ref().is_some_and(|c| c.archived_at.is_some())
+    }
+
     fn can_retry(&self, state: &TurnState) -> bool {
-        self.online
+        !self.archived()
+            && self.online
             && !self.retrying
             && !self.has_open_turn()
             && matches!(
@@ -2800,7 +2845,17 @@ impl ConversationScreen {
     /// The conversation as a UI draws it. `list_title` is the sidebar's current title for the
     /// chat (a rename shows at once); `composer` is the composer's view.
     #[must_use]
-    pub fn view(&self, list_title: Option<&str>, composer: ComposerView) -> ChatView {
+    pub fn view(&self, list_title: Option<&str>, mut composer: ComposerView) -> ChatView {
+        let archived = self.archived().then(|| ArchivedBarView {
+            message: ARCHIVED_BAR_TEXT.to_owned(),
+            action_label: "Unarchive".to_owned(),
+        });
+        if archived.is_some() {
+            composer.can_send = false;
+            composer.can_edit = false;
+            composer.send_disabled_reason = Some(ARCHIVED_BAR_TEXT.to_owned());
+            composer.error = None;
+        }
         let (phase, phase_label) = self.phase();
         let title = list_title
             .filter(|t| !t.trim().is_empty())
@@ -2851,6 +2906,7 @@ impl ConversationScreen {
         });
         let linked_issues = self.linked_issue_chips();
         ChatView {
+            archived,
             chat_id: self.chat_id.map(|id| id.to_string()),
             title,
             is_new: self.chat_id.is_none(),

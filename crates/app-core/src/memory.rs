@@ -9,17 +9,18 @@ use std::time::Duration;
 
 use ot_client::domain::{
     AddedFolder, AgentAccountId, AgentAccountRecord, AgentSessionEnd, AgentStatus, AvatarMime,
-    Chat, ChatChild, ChatGroup, ChatGroupId, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout,
-    CheckoutId, CheckoutKind, CloneStart, CloneStatus, CreatedRepository, Device, DeviceId,
-    DiscoveryReport, DriverCapabilities, ForgeKind, IdQuery, JobId, MAX_AVATAR_BYTES, McpField,
-    McpScope, NewProject, NewProjectRemote, NewSchedule, Note, NoteId, OutputChunk, Patch,
-    PermissionChoice, Plan, PlanId, PlanListItem, PlanPatch, PlanRun, Project, ProjectFolder,
-    ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
-    RemoteRepository, Repository, RepositoryId, RepositoryPatch, RunId, RunStatus, ScheduleDraft,
-    ScheduleId, ScheduleRun, ScheduleSpec, SearchHit, SearchMode, SearchResults, SearchSource,
-    SettingsScope, Task, TaskId, TurnEdit, UnixMillis, UsageEntry, UsageRange, WorkStatus,
-    WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeOverrides, WorktreeSettings,
-    WorktreeSettingsPatch, project_color_for, resolve_worktree_settings,
+    Chat, ChatChild, ChatGroup, ChatGroupId, ChatId, ChatListItem, ChatListView as ChatListKind,
+    ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, CloneStart, CloneStatus,
+    CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities, ForgeKind, IdQuery,
+    JobId, MAX_AVATAR_BYTES, McpField, McpScope, NewProject, NewProjectRemote, NewSchedule, Note,
+    NoteId, OutputChunk, Patch, PermissionChoice, Plan, PlanId, PlanListItem, PlanPatch, PlanRun,
+    Project, ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository,
+    QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId, RepositoryPatch,
+    RunId, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchHit, SearchMode,
+    SearchResults, SearchSource, SettingsScope, Task, TaskId, TurnEdit, UnixMillis, UsageEntry,
+    UsageRange, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
+    WorktreeOverrides, WorktreeSettings, WorktreeSettingsPatch, project_color_for,
+    resolve_worktree_settings,
 };
 use ot_client::{
     AgentSessionChange, Base64Bytes, Change, ChangesBase, ChatChanges, ChatSent, ChatSession,
@@ -1568,7 +1569,12 @@ impl AppClient for MemoryDaemon {
                 ));
             }
         }
-        for chat in state.chat.chats().iter().filter(|c| c.deleted_at.is_none()) {
+        for chat in state
+            .chat
+            .chats()
+            .iter()
+            .filter(|c| c.deleted_at.is_none() && c.archived_at.is_none())
+        {
             let prompts = state
                 .chat
                 .turns()
@@ -2949,10 +2955,10 @@ impl AppClient for MemoryDaemon {
         &self,
         after: Option<Cursor>,
         limit: Option<u32>,
-        archived: bool,
+        view: ChatListKind,
     ) -> Fallible<Page<ChatListItem>> {
         self.reach()?;
-        self.chat_page(after, limit, archived)
+        self.chat_page(after, limit, view)
     }
 
     async fn chat_count(&self) -> Fallible<u32> {
@@ -3062,6 +3068,18 @@ impl AppClient for MemoryDaemon {
         self.chat_archive_now(id)
     }
 
+    async fn chat_settle(&self, id: ChatId) -> Fallible<Chat> {
+        self.reach()?;
+        self.chat_settle_now(id)
+    }
+    async fn chat_unsettle(&self, id: ChatId) -> Fallible<Chat> {
+        self.reach()?;
+        self.chat_unsettle_now(id)
+    }
+    async fn chat_set_auto_settle(&self, id: ChatId, auto_settle: bool) -> Fallible<Chat> {
+        self.reach()?;
+        self.chat_set_auto_settle_now(id, auto_settle)
+    }
     async fn chat_unarchive(&self, id: ChatId) -> Fallible<Chat> {
         self.reach()?;
         self.chat_unarchive_now(id)
@@ -3199,7 +3217,7 @@ impl AppClient for MemoryDaemon {
         self.subscribe_chat_now(chat_id, since)
     }
 
-    async fn subscribe_chat_list(&self, _archived: bool) -> Fallible<ChatListStream> {
+    async fn subscribe_chat_list(&self, _view: ChatListKind) -> Fallible<ChatListStream> {
         self.reach()?;
         Ok(self.subscribe_chat_list_now())
     }

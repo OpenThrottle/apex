@@ -562,11 +562,11 @@ impl Store {
             }
         };
 
-        // The chat: the schedule's own while it exists, else a new one.
+        // The chat: the schedule's own while it exists and is neither deleted nor archived, else a new one.
         let own = match schedule.chat_id {
             Some(chat_id) => get_chat_in(&mut tx, &chat_id.to_string())
                 .await?
-                .filter(|chat| chat.deleted_at.is_none()),
+                .filter(|chat| chat.deleted_at.is_none() && chat.archived_at.is_none()),
             None => None,
         };
         let chat = match own {

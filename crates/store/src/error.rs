@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use ot_api::domain::{ChatTurnId, PlanId, ProjectId, Repository, RepositoryId};
+use ot_api::domain::{ChatId, ChatTurnId, PlanId, ProjectId, Repository, RepositoryId};
 use ot_schedule::ScheduleError;
 
 /// A rule that refused a request that was otherwise well formed (ADR-25). Each is its own variant
@@ -67,6 +67,9 @@ pub enum Refusal {
     /// The turn is no longer running, so a user cannot answer its permission request.
     #[error("turn {turn_id} is no longer running: its permission request cannot be answered")]
     PermissionTurnSettled { turn_id: ChatTurnId },
+    /// The chat is archived, so no turn may be added to it.
+    #[error("chat {chat_id} is archived")]
+    ChatArchived { chat_id: ChatId },
     /// A rule that keeps agents inside what a person approved (OT plan 9be2c046).
     #[error("{0}")]
     ScheduleGuard(ScheduleGuard),

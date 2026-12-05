@@ -179,7 +179,7 @@ impl Store {
     }
 
     /// Move a chat into a group, or out of any with `None`. Moving in clears `pinned` (a chat is
-    /// pinned or grouped, never both). `NotFound` for an unknown chat or group. Leaves
+    /// pinned or grouped, never both) and reactivates a settled chat. `NotFound` for an unknown chat or group. Leaves
     /// `updated_at` alone.
     pub async fn set_chat_group(
         &self,
@@ -188,12 +188,18 @@ impl Store {
     ) -> Result<Chat, StoreError> {
         let key = id.to_string();
         let group = group.map(|group| group.to_string());
+        let now = UnixMillis::now().0;
         let mut conn = self.pool.acquire().await?;
         let changed = sqlx::query!(
-            "UPDATE chats SET group_id = ?2, pinned = CASE WHEN ?2 IS NULL THEN pinned ELSE 0 END
+            "UPDATE chats SET group_id = ?2, pinned = CASE WHEN ?2 IS NULL THEN pinned ELSE 0 END,
+                              unsettled_at = CASE WHEN ?2 IS NOT NULL AND settled_at IS NOT NULL
+                                                  THEN ?3 ELSE unsettled_at END,
+                              settled_at = CASE WHEN ?2 IS NULL THEN settled_at ELSE NULL END,
+                              settled_by = CASE WHEN ?2 IS NULL THEN settled_by ELSE NULL END
              WHERE id = ?1",
             key,
             group,
+            now,
         )
         .execute(&mut *conn)
         .await

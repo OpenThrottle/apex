@@ -7,7 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::Frames;
-use ot_app_core::chat_list::{ChatListView, ChatSectionKind, RowAction};
+use ot_app_core::chat_list::{ChatDropTarget, ChatListView, ChatSectionKind, RowAction};
+use ot_app_core::client::AppClient;
 use ot_app_core::conversation::{ChatPhase, ChatView, TurnItemView};
 use ot_app_core::driver::{self, Controller, Demo, Options, ViewSink};
 use ot_app_core::memory::MemoryDaemon;
@@ -82,9 +83,11 @@ async fn the_sidebar_groups_pages_and_shows_a_running_badge() -> anyhow::Result<
         kinds,
         [
             ChatSectionKind::Pinned,
+            ChatSectionKind::Active,
             ChatSectionKind::Today,
             ChatSectionKind::Previous7Days,
-            ChatSectionKind::Older
+            ChatSectionKind::Older,
+            ChatSectionKind::Settled
         ]
     );
     assert_eq!(sidebar.running_count, 1);
@@ -754,5 +757,424 @@ async fn streamed_output_is_shown_at_most_once_per_stream_frame() -> anyhow::Res
         "{} stream frames in {span:?}: streamed output must wait out STREAM_FRAME",
         changes.len()
     );
+    Ok(())
+}
+
+fn section(
+    view: &AppView,
+    kind: ChatSectionKind,
+) -> Option<&ot_app_core::chat_list::ChatSectionView> {
+    list(view).and_then(|l| l.sections.iter().find(|s| s.kind == kind))
+}
+
+fn titles_in(view: &AppView, kind: ChatSectionKind) -> Vec<String> {
+    section(view, kind)
+        .map(|s| s.rows.iter().map(|r| r.title.clone()).collect())
+        .unwrap_or_default()
+}
+
+fn chat_id_of(id: &str) -> anyhow::Result<ot_client::domain::ChatId> {
+    Ok(id.parse()?)
+}
+
+#[tokio::test]
+async fn settled_is_collapsed_until_opened_and_loads_newest_settled_first() -> anyhow::Result<()> {
+    let daemon = quick();
+    let (controller, frames) = start(&daemon, None);
+    controller.intent(Intent::OpenTab { tab: Tab::Chats });
+    let view = frames
+        .until("the chat list", |v| {
+            list(v).is_some_and(|l| l.row_count == 50)
+        })
+        .await?;
+    let settled =
+        section(&view, ChatSectionKind::Settled).ok_or_else(|| anyhow::anyhow!("Settled"))?;
+    assert!(settled.collapsed && settled.rows.is_empty());
+    assert!(section(&view, ChatSectionKind::Active).is_some_and(|s| s.rows.is_empty()));
+
+    controller.intent(Intent::ToggleSettledChats);
+    let view = frames
+        .until("Settled open and loaded", |v| {
+            section(v, ChatSectionKind::Settled).is_some_and(|s| !s.collapsed && s.rows.len() == 3)
+        })
+        .await?;
+    let settled =
+        section(&view, ChatSectionKind::Settled).ok_or_else(|| anyhow::anyhow!("Settled"))?;
+    // Newest settled first; the daemon's reason for the automatic ones.
+    let rows: Vec<(&str, Option<&str>)> = settled
+        .rows
+        .iter()
+        .map(|r| (r.title.as_str(), r.caption.as_deref()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("Move the schedule editor to tokens", None),
+            ("Ship the usage chart", Some("Settled · PR merged")),
+            ("Spike: SQLite WAL on iOS", Some("Settled · idle 7 days")),
+        ]
+    );
+    assert!(settled.rows.iter().all(|r| r.settled));
+    assert!(!settled.has_more);
+    // Settled does not count among the active chats, and the main list keeps its own paging.
+    assert!(list(&view).is_some_and(|l| l.row_count == 50 && l.has_more));
+
+    controller.intent(Intent::ToggleSettledChats);
+    frames
+        .until("Settled closed again", |v| {
+            section(v, ChatSectionKind::Settled).is_some_and(|s| s.collapsed)
+        })
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn settle_and_reactivate_go_through_the_menu_with_the_archive_undo() -> anyhow::Result<()> {
+    let daemon = quick();
+    let (controller, frames) = start(&daemon, None);
+    controller.intent(Intent::OpenTab { tab: Tab::Chats });
+    let view = frames
+        .until("the chat list", |v| {
+            list(v).is_some_and(|l| l.row_count == 50)
+        })
+        .await?;
+    controller.intent(Intent::ToggleSettledChats);
+    let id = row_id(&view, "Draft the release notes")?;
+
+    // `S` settles the selected chat.
+    controller.intent(Intent::SelectChat {
+        chat_id: Some(id.clone()),
+    });
+    frames
+        .until("the chat open", |v| {
+            open_chat(v).is_some_and(|c| c.title == "Draft the release notes")
+        })
+        .await?;
+    controller.intent(Intent::ChatShortcut {
+        key: "s".to_owned(),
+    });
+    let view = frames
+        .until("the chat settled with an undo", |v| {
+            list(v).is_some_and(|l| {
+                l.undo
+                    .as_ref()
+                    .is_some_and(|u| u.message == "Settled “Draft the release notes”")
+            }) && titles_in(v, ChatSectionKind::Settled)
+                .first()
+                .map(String::as_str)
+                == Some("Draft the release notes")
+        })
+        .await?;
+    assert!(list(&view).is_some_and(|l| l.row_count == 49));
+    let row = section(&view, ChatSectionKind::Settled)
+        .and_then(|s| s.rows.first())
+        .ok_or_else(|| anyhow::anyhow!("row"))?;
+    assert!(row.settled && row.caption.is_none());
+    assert!(
+        row.actions
+            .iter()
+            .any(|a| a.id == RowAction::Reactivate && a.shortcut == "S")
+    );
+
+    // Undo puts it back in Active.
+    controller.intent(Intent::UndoDeleteChat);
+    let view = frames
+        .until("the settle undone", |v| {
+            list(v).is_some_and(|l| l.undo.is_none() && l.row_count == 50)
+                && !titles_in(v, ChatSectionKind::Settled)
+                    .contains(&"Draft the release notes".to_owned())
+        })
+        .await?;
+    assert!(row_id(&view, "Draft the release notes").is_ok());
+
+    // Reactivate from Settled, then undo that: it settles again.
+    let parked = titles_in(&view, ChatSectionKind::Settled)
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("a settled chat"))?;
+    let parked_id = row_id(&view, &parked)?;
+    controller.intent(Intent::ChatRowAction {
+        chat_id: parked_id.clone(),
+        action: RowAction::Reactivate,
+    });
+    let view = frames
+        .until("the chat reactivated with an undo", |v| {
+            list(v).is_some_and(|l| {
+                l.undo
+                    .as_ref()
+                    .is_some_and(|u| u.message.starts_with("Reactivated"))
+                    && l.row_count == 51
+            })
+        })
+        .await?;
+    assert!(!titles_in(&view, ChatSectionKind::Settled).contains(&parked));
+    controller.intent(Intent::UndoDeleteChat);
+    frames
+        .until("settled again", |v| {
+            list(v).is_some_and(|l| l.undo.is_none() && l.row_count == 50)
+                && titles_in(v, ChatSectionKind::Settled).contains(&parked)
+        })
+        .await?;
+
+    // The Auto-settle toggle writes the chat's setting.
+    controller.intent(Intent::ChatRowAction {
+        chat_id: id.clone(),
+        action: RowAction::AutoSettle,
+    });
+    frames
+        .until("auto-settle off", |v| {
+            list(v).is_some_and(|l| {
+                l.sections.iter().flat_map(|s| &s.rows).any(|r| {
+                    r.id == id
+                        && r.actions
+                            .iter()
+                            .any(|a| a.id == RowAction::AutoSettle && a.checked == Some(false))
+                })
+            })
+        })
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn dragging_into_and_out_of_settled_settles_reactivates_pins_and_groups() -> anyhow::Result<()>
+{
+    let daemon = quick();
+    let (controller, frames) = start(&daemon, None);
+    controller.intent(Intent::OpenTab { tab: Tab::Chats });
+    let view = frames
+        .until("the chat list", |v| {
+            list(v).is_some_and(|l| l.row_count == 50)
+        })
+        .await?;
+    controller.intent(Intent::ToggleSettledChats);
+    let id = row_id(&view, "Draft the release notes")?;
+    let settled_has = |v: &AppView| {
+        titles_in(v, ChatSectionKind::Settled).contains(&"Draft the release notes".to_owned())
+    };
+
+    // In: dropping on Settled settles.
+    controller.intent(Intent::DropChat {
+        chat_id: id.clone(),
+        target: ChatDropTarget::Settled,
+    });
+    frames
+        .until("settled by drop", |v| {
+            settled_has(v) && list(v).is_some_and(|l| l.row_count == 49)
+        })
+        .await?;
+
+    // Out to Pinned: reactivated, then pinned.
+    controller.intent(Intent::DropChat {
+        chat_id: id.clone(),
+        target: ChatDropTarget::Pinned,
+    });
+    frames
+        .until("pinned", |v| {
+            !settled_has(v)
+                && titles_in(v, ChatSectionKind::Pinned)
+                    .contains(&"Draft the release notes".to_owned())
+        })
+        .await?;
+
+    // A group: settle it again (settling unpins), then drop it on the group.
+    controller.intent(Intent::StartNewChatGroup { chat_id: None });
+    controller.intent(Intent::CreateChatGroup {
+        name: "Work".to_owned(),
+    });
+    let view = frames
+        .until("the group", |v| {
+            section(v, ChatSectionKind::Group).is_some()
+        })
+        .await?;
+    let group_id = section(&view, ChatSectionKind::Group)
+        .and_then(|s| s.group_id.clone())
+        .ok_or_else(|| anyhow::anyhow!("group id"))?;
+    controller.intent(Intent::DropChat {
+        chat_id: id.clone(),
+        target: ChatDropTarget::Settled,
+    });
+    let view = frames
+        .until("settled and unpinned", |v| {
+            settled_has(v)
+                && !titles_in(v, ChatSectionKind::Pinned)
+                    .contains(&"Draft the release notes".to_owned())
+        })
+        .await?;
+    assert!(
+        section(&view, ChatSectionKind::Settled)
+            .and_then(|s| s.rows.first())
+            .is_some_and(|r| !r.pinned)
+    );
+    controller.intent(Intent::DropChat {
+        chat_id: id.clone(),
+        target: ChatDropTarget::Group {
+            group_id: group_id.clone(),
+        },
+    });
+    frames
+        .until("in the group", |v| {
+            !settled_has(v)
+                && titles_in(v, ChatSectionKind::Group)
+                    .contains(&"Draft the release notes".to_owned())
+        })
+        .await?;
+
+    // Settled keeps the group, and hides the chat from it; Active brings it back to the group.
+    controller.intent(Intent::DropChat {
+        chat_id: id.clone(),
+        target: ChatDropTarget::Settled,
+    });
+    frames
+        .until("settled out of its group", |v| {
+            settled_has(v)
+                && !titles_in(v, ChatSectionKind::Group)
+                    .contains(&"Draft the release notes".to_owned())
+        })
+        .await?;
+    controller.intent(Intent::DropChat {
+        chat_id: id,
+        target: ChatDropTarget::Active,
+    });
+    frames
+        .until("back in its group", |v| {
+            !settled_has(v)
+                && titles_in(v, ChatSectionKind::Group)
+                    .contains(&"Draft the release notes".to_owned())
+        })
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_events_move_rows_between_active_and_settled_and_search_badges_them()
+-> anyhow::Result<()> {
+    let daemon = quick();
+    let (controller, frames) = start(&daemon, None);
+    controller.intent(Intent::OpenTab { tab: Tab::Chats });
+    let view = frames
+        .until("the chat list", |v| {
+            list(v).is_some_and(|l| l.row_count == 50)
+        })
+        .await?;
+    let id = row_id(&view, "Draft the release notes")?;
+    controller.intent(Intent::ToggleSettledChats);
+    frames
+        .until("Settled loaded", |v| {
+            section(v, ChatSectionKind::Settled).is_some_and(|s| s.rows.len() == 3)
+        })
+        .await?;
+
+    // Another client settles it: the row leaves Active and tops Settled.
+    daemon.chat_settle(chat_id_of(&id)?).await?;
+    frames
+        .until("moved to Settled", |v| {
+            list(v).is_some_and(|l| l.row_count == 49)
+                && titles_in(v, ChatSectionKind::Settled)
+                    .first()
+                    .map(String::as_str)
+                    == Some("Draft the release notes")
+        })
+        .await?;
+
+    // Search finds a settled chat, badged; an archived one does not come back.
+    controller.intent(Intent::SetChatFilter {
+        query: "release chat feature".to_owned(),
+    });
+    let view = frames
+        .until("the match", |v| {
+            section(v, ChatSectionKind::Matches)
+                .is_some_and(|s| s.rows.iter().any(|r| r.title == "Draft the release notes"))
+        })
+        .await?;
+    assert!(
+        section(&view, ChatSectionKind::Matches).is_some_and(|s| s.rows.iter().all(|r| r.settled))
+    );
+    daemon.chat_archive(chat_id_of(&id)?).await?;
+    frames
+        .until("no match once archived", |v| {
+            list(v).is_some_and(|l| !l.filter_searching)
+                && section(v, ChatSectionKind::Matches)
+                    .is_none_or(|s| s.rows.iter().all(|r| r.title != "Draft the release notes"))
+        })
+        .await?;
+    controller.intent(Intent::SetChatFilter {
+        query: String::new(),
+    });
+
+    // Unarchived, then reactivated by another client: it returns to Active.
+    daemon.chat_unarchive(chat_id_of(&id)?).await?;
+    daemon.chat_unsettle(chat_id_of(&id)?).await?;
+    frames
+        .until("back in Active", |v| {
+            list(v).is_some_and(|l| l.row_count == 50)
+                && row_id(v, "Draft the release notes").is_ok()
+        })
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_archived_chats_composer_is_the_archived_bar_and_cannot_send() -> anyhow::Result<()> {
+    let daemon = quick();
+    let (controller, frames) = start(&daemon, None);
+    controller.intent(Intent::OpenTab { tab: Tab::Chats });
+    let view = frames
+        .until("the chat list", |v| {
+            list(v).is_some_and(|l| l.row_count == 50)
+        })
+        .await?;
+    let id = row_id(&view, "Draft the release notes")?;
+    controller.intent(Intent::SelectChat {
+        chat_id: Some(id.clone()),
+    });
+    frames
+        .until("a sendable chat", |v| {
+            open_chat(v).is_some_and(|c| {
+                c.title == "Draft the release notes" && c.archived.is_none() && !c.turns.is_empty()
+            })
+        })
+        .await?;
+
+    // Archived by another client while it is open.
+    daemon.chat_archive(chat_id_of(&id)?).await?;
+    let view = frames
+        .until("the archived bar", |v| {
+            open_chat(v).is_some_and(|c| c.archived.is_some())
+        })
+        .await?;
+    let chat = open_chat(&view).ok_or_else(|| anyhow::anyhow!("chat"))?;
+    assert_eq!(
+        chat.archived.as_ref().map(|b| b.message.as_str()),
+        Some("Archived · Unarchive to reply")
+    );
+    assert!(!chat.composer.can_send && !chat.composer.can_edit);
+    let turns = chat.turns.len();
+
+    // Sending does nothing, and the daemon would refuse it as archived anyway.
+    controller.intent(Intent::SetChatDraft {
+        text: "one more thing".to_owned(),
+    });
+    controller.intent(Intent::SendChat);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let view = frames.last().ok_or_else(|| anyhow::anyhow!("frame"))?;
+    assert_eq!(open_chat(&view).map(|c| c.turns.len()), Some(turns));
+    let refused = daemon
+        .chat_send(Some(chat_id_of(&id)?), "late".to_owned(), None, None)
+        .await
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("the send was accepted"))?;
+    assert!(matches!(
+        refused.conflict.as_deref(),
+        Some(ot_client::Conflict::ChatArchived { .. })
+    ));
+
+    // The bar's Unarchive brings the composer back.
+    controller.intent(Intent::UnarchiveChat { chat_id: id });
+    frames
+        .until("the composer back", |v| {
+            open_chat(v).is_some_and(|c| c.archived.is_none())
+        })
+        .await?;
     Ok(())
 }

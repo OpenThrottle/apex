@@ -63,6 +63,8 @@ pub struct FakeForge {
     numbered: Mutex<BTreeMap<i64, PullRequest>>,
     /// Every number `pull_request` was asked about, in order.
     asked: Mutex<Vec<i64>>,
+    /// The error `pull_request` fails with, by number; checked before `numbered`.
+    failures: Mutex<BTreeMap<i64, String>>,
     /// Whether the forge cannot be asked at all, as with no `gh` installed.
     unreachable: bool,
     /// Every body edit, in order: the number and the new body.
@@ -86,6 +88,7 @@ impl FakeForge {
             statuses: Mutex::default(),
             numbered: Mutex::default(),
             asked: Mutex::default(),
+            failures: Mutex::default(),
             unreachable: false,
             edits: Mutex::default(),
             refuse_edits: AtomicBool::new(false),
@@ -150,6 +153,22 @@ impl FakeForge {
             .lock()
             .map(|asked| asked.clone())
             .unwrap_or_default()
+    }
+
+    /// Make `pull_request` answer pull request `number` in `state`, at the fake's own address.
+    pub fn set_pull_request_state(&self, number: i64, state: PullRequestState) {
+        self.set_numbered_pull_request(
+            number,
+            state,
+            format!("https://fake.invalid/pull/{number}"),
+        );
+    }
+
+    /// Make `pull_request` fail for pull request `number` with `message`.
+    pub fn fail_pull_request(&self, number: i64, message: &str) {
+        if let Ok(mut failures) = self.failures.lock() {
+            failures.insert(number, message.to_owned());
+        }
     }
 
     /// Every pull request body edit so far, in order: the number and the new body.
@@ -266,6 +285,14 @@ impl Forge for FakeForge {
                 return Err(ForgeError::Failed(
                     "the fake forge is unreachable".to_owned(),
                 ));
+            }
+            let failure = self
+                .failures
+                .lock()
+                .ok()
+                .and_then(|failures| failures.get(&number).cloned());
+            if let Some(message) = failure {
+                return Err(ForgeError::Failed(message));
             }
             let scripted = self
                 .numbered

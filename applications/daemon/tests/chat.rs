@@ -787,8 +787,13 @@ async fn list_ids(
     client: &Client,
     archived: bool,
 ) -> anyhow::Result<Vec<ot_client::domain::ChatId>> {
+    let view = if archived {
+        ot_client::domain::ChatListView::Archived
+    } else {
+        ot_client::domain::ChatListView::Active
+    };
     Ok(client
-        .chat_list(None, None, Some(archived))
+        .chat_list(None, None, Some(view))
         .await?
         .items
         .iter()
@@ -820,7 +825,9 @@ async fn archived_chats_have_their_own_list_and_leave_the_default_one() -> anyho
     let client = otd.unix().await?;
     let target = checkout(&client, dir.path()).await?;
     let mut list = client.chat_subscribe_list(None).await?;
-    let mut archived_view = client.chat_subscribe_list(Some(true)).await?;
+    let mut archived_view = client
+        .chat_subscribe_list(Some(ot_client::domain::ChatListView::Archived))
+        .await?;
 
     let a = new_chat(&client, "a", target).await?;
     let b = new_chat(&client, "b", target).await?;
@@ -848,10 +855,22 @@ async fn archived_chats_have_their_own_list_and_leave_the_default_one() -> anyho
     assert_eq!(list_ids(&client, false).await?, [c.id]);
 
     // Keyset paging over the archive.
-    let first = client.chat_list(None, Some(1), Some(true)).await?;
+    let first = client
+        .chat_list(
+            None,
+            Some(1),
+            Some(ot_client::domain::ChatListView::Archived),
+        )
+        .await?;
     assert_eq!(first.items.len(), 1);
     assert_eq!(first.items[0].chat.id, b.id);
-    let second = client.chat_list(first.next, Some(1), Some(true)).await?;
+    let second = client
+        .chat_list(
+            first.next,
+            Some(1),
+            Some(ot_client::domain::ChatListView::Archived),
+        )
+        .await?;
     assert_eq!(second.items[0].chat.id, a.id);
     assert!(second.next.is_none());
 
@@ -881,7 +900,7 @@ async fn archived_chats_have_their_own_list_and_leave_the_default_one() -> anyho
 }
 
 #[tokio::test]
-async fn a_running_chat_can_be_archived_and_a_new_turn_unarchives_it() -> anyhow::Result<()> {
+async fn a_running_chat_can_be_archived_and_unarchived() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let otd = start(dir.path()).await?;
     let client = otd.unix().await?;
@@ -906,12 +925,15 @@ async fn a_running_chat_can_be_archived_and_a_new_turn_unarchives_it() -> anyhow
     assert!(item.running, "the archived item still says it is running");
     assert_eq!(list_ids(&client, true).await?, [id]);
 
-    // A follow-up (queued behind the running turn) brings it back, in the same call.
-    let follow = client
-        .chat_send(Some(id), "second".to_owned(), None, on(target))
-        .await?;
-    assert!(follow.queued);
-    assert!(follow.chat.archived_at.is_none());
+    // A send to an archived chat is refused; unarchiving brings it back.
+    assert!(is_code(
+        &client
+            .chat_send(Some(id), "more".to_owned(), None, None)
+            .await,
+        codes::CHAT_ARCHIVED
+    ));
+    let back = client.chat_unarchive(id).await?;
+    assert!(back.archived_at.is_none());
     list_item_where(&mut list, id, |i| i.chat.archived_at.is_none()).await?;
     assert!(list_ids(&client, true).await?.is_empty());
     assert_eq!(list_ids(&client, false).await?, [id]);

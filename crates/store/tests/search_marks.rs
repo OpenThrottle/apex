@@ -1,8 +1,8 @@
 //! The `search_dirty` marks the triggers write, and the text the index is built from.
 
 use ot_api::domain::{
-    ChatAccess, NewChat, NewChatTurn, NewNote, NewPlan, NewTask, NotePatch, Patch, PlanId,
-    PlanPatch, SearchSource, TaskPatch, TurnStatus, WorkStatus,
+    ChatAccess, ChatSettledBy, NewChat, NewChatTurn, NewNote, NewPlan, NewTask, NotePatch, Patch,
+    PlanId, PlanPatch, SearchSource, TaskPatch, TurnStatus, WorkStatus,
 };
 use ot_store::Store;
 
@@ -312,12 +312,16 @@ async fn a_chat_is_marked_by_its_title_turns_and_deletion_but_not_by_streamed_ev
     store.rename_chat(chat.id, "Renamed").await?;
     assert_eq!(drain(&store).await?, key, "a new title");
     store.pin_chat(chat.id, true).await?;
-    store.archive_chat(chat.id).await?;
+    store.settle_chat(chat.id, ChatSettledBy::User).await?;
     store.set_chat_unread(chat.id, true).await?;
     assert!(
         drain(&store).await?.is_empty(),
-        "pin, archive and unread are not indexed text"
+        "pin, settle and unread are not indexed text"
     );
+    store.archive_chat(chat.id).await?;
+    assert_eq!(drain(&store).await?, key, "archiving leaves the index");
+    store.unarchive_chat(chat.id).await?;
+    assert_eq!(drain(&store).await?, key, "unarchiving returns it");
 
     let turn = store.append_turn(chat_turn(chat.id, "hello")).await?;
     assert_eq!(drain(&store).await?, key, "a prompt");
@@ -394,14 +398,28 @@ async fn a_chats_text_is_its_title_and_turns_in_order_and_a_deleted_chat_has_non
         "what is a pulsar\n\nA pulsar is a neutron star.\n\nIt beams radiation.\n\nand a quasar"
     );
 
-    // Archived chats stay indexed.
-    store.archive_chat(chat.id).await?;
+    // Settled chats stay indexed; archived ones leave and come back.
+    store.settle_chat(chat.id, ChatSettledBy::User).await?;
     assert!(
         store
             .search_text(SearchSource::Chat, &chat.id.to_string())
             .await?
             .is_some()
     );
+    store.archive_chat(chat.id).await?;
+    assert!(
+        store
+            .search_text(SearchSource::Chat, &chat.id.to_string())
+            .await?
+            .is_none()
+    );
+    assert!(
+        store
+            .search_entity_ids(SearchSource::Chat)
+            .await?
+            .is_empty()
+    );
+    store.unarchive_chat(chat.id).await?;
     assert_eq!(
         store.search_entity_ids(SearchSource::Chat).await?,
         vec![chat.id.to_string()]

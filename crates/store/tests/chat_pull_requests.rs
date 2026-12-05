@@ -1,6 +1,8 @@
 //! A chat's pull requests, one per repository (OT plan a2a61f62, decision 12).
 
-use ot_api::domain::{CheckoutId, CheckoutKind, NewChat, NewCheckout, NewRepository, Repository};
+use ot_api::domain::{
+    ChatListView, CheckoutId, CheckoutKind, NewChat, NewCheckout, NewRepository, Repository,
+};
 use ot_store::{ChatStreamItem, Store, StoreError};
 
 async fn store() -> anyhow::Result<(tempfile::TempDir, Store)> {
@@ -110,7 +112,7 @@ async fn one_pull_request_per_repository_is_upserted_and_listed_oldest_first() -
     assert!(heard >= 3, "heard {heard}");
 
     // The page of chats carries them too.
-    let page = store.page_chats(None, 10, false).await?;
+    let page = store.page_chats(None, 10, ChatListView::Active).await?;
     assert_eq!(page.items[0].pull_requests, listed);
 
     assert!(matches!(
