@@ -2,7 +2,7 @@
 
 use ot_api::domain::normalize_path;
 use ot_api::domain::{
-    JobId, PlanId, PlanRun, RepositoryId, RunId, RunSkill, RunStatus, UnixMillis,
+    HiddenSkill, JobId, PlanId, PlanRun, RepositoryId, RunId, RunSkill, RunStatus, UnixMillis,
 };
 use sqlx::SqliteConnection;
 
@@ -152,7 +152,8 @@ async fn run_skills_in(
 ) -> Result<Vec<RunSkill>, StoreError> {
     let id_text = id.to_string();
     Ok(sqlx::query!(
-        "SELECT skill_slug, source FROM run_skills WHERE run_id = ?1 ORDER BY skill_slug",
+        "SELECT skill_slug, source, skip_reason FROM run_skills WHERE run_id = ?1
+         ORDER BY skill_slug",
         id_text,
     )
     .fetch_all(conn)
@@ -162,6 +163,7 @@ async fn run_skills_in(
         run_id: id,
         skill_slug: row.skill_slug,
         source: row.source,
+        skip_reason: row.skip_reason,
     })
     .collect())
 }
@@ -327,7 +329,8 @@ impl Store {
         for slug in slugs {
             sqlx::query!(
                 "INSERT INTO run_skills (run_id, skill_slug, source) VALUES (?1, ?2, ?3)
-                 ON CONFLICT (run_id, skill_slug) DO UPDATE SET source = excluded.source",
+                 ON CONFLICT (run_id, skill_slug)
+                 DO UPDATE SET source = excluded.source, skip_reason = NULL",
                 id_text,
                 slug,
                 source,
@@ -344,7 +347,38 @@ impl Store {
         Ok(skills)
     }
 
-    /// The skills a run injects, by slug.
+    /// Record the skills a run left out (hidden ones, OT plan 01a23a7f): each with where it was
+    /// hidden as its source and why as its skip reason. A skill already recorded keeps one row.
+    pub async fn record_run_hidden_skills(
+        &self,
+        id: RunId,
+        hidden: &[HiddenSkill],
+    ) -> Result<(), StoreError> {
+        let id_text = id.to_string();
+        let mut tx = self.begin().await?;
+        for skill in hidden {
+            let slug = skill.name.as_str();
+            let source = skill.source();
+            let reason = skill.skip_reason();
+            sqlx::query!(
+                "INSERT INTO run_skills (run_id, skill_slug, source, skip_reason)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (run_id, skill_slug)
+                 DO UPDATE SET source = excluded.source, skip_reason = excluded.skip_reason",
+                id_text,
+                slug,
+                source,
+                reason,
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(|err| StoreError::or_missing(err, "run"))?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// The skills a run injects, and the ones it left out, by slug.
     pub async fn run_skills(&self, id: RunId) -> Result<Vec<RunSkill>, StoreError> {
         let mut conn = self.pool.acquire().await?;
         if get_run_in(&mut conn, &id.to_string()).await?.is_none() {

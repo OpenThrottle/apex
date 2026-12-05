@@ -27,6 +27,7 @@ mod issue_settings;
 mod issues;
 mod markdown;
 mod mcp;
+mod mcp_skills;
 mod model_download;
 mod pairing;
 mod phone;

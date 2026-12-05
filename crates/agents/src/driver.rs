@@ -81,6 +81,10 @@ pub struct RunRequest {
     /// value, never joined into a shell string, and an empty list changes nothing. The caller
     /// has checked them (`ot_schedule::check_allowed_commands`).
     pub allowed_commands: Vec<String>,
+    /// Skills the CLI must not load, by name (OT plan 01a23a7f). Only a driver whose
+    /// [`DriverCapabilities::hide_skills`](ot_api::domain::DriverCapabilities::hide_skills) is
+    /// true renders them; an empty list changes nothing.
+    pub hidden_skills: Vec<String>,
 }
 
 impl RunRequest {
@@ -119,6 +123,7 @@ impl RunRequest {
             permission_prompts: false,
             mcp: None,
             allowed_commands: Vec::new(),
+            hidden_skills: Vec::new(),
         }
     }
 }

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO run_mcp_servers (run_id, name, included, skip_reason, transport_scope)\n                 VALUES (?1, ?2, ?3, ?4, ?5)\n                 ON CONFLICT (run_id, name)\n                 DO UPDATE SET included = excluded.included, skip_reason = excluded.skip_reason,\n                               transport_scope = excluded.transport_scope",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "fe4f429d20aee5717eb44e27ac043e25ec67c528b2593404e70e0e51fc799f78"
+}

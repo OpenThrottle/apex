@@ -1035,6 +1035,10 @@ pub enum McpSkipReason {
     /// It references `${VAR}` (with no default) and the daemon's environment has no such
     /// variable (OT plan 01a23052).
     MissingEnv { var: String },
+    /// Its settled text would name `${VAR}` that it did not ask for: a default or a plain value
+    /// spliced into a reference to another server's secret or the daemon's own variables
+    /// (OT plan 01a23a7f).
+    UnsafeReference { var: String },
 }
 
 impl fmt::Display for McpSkipReason {
@@ -1044,6 +1048,12 @@ impl fmt::Display for McpSkipReason {
             Self::NeedsSignIn => f.write_str("it needs you to sign in"),
             Self::MissingRuntime { program } => write!(f, "`{program}` is not installed"),
             Self::MissingEnv { var } => write!(f, "`{var}` is not set in the daemon's environment"),
+            Self::UnsafeReference { var } => {
+                write!(
+                    f,
+                    "its settled values would read `{var}`, which it may not use"
+                )
+            }
         }
     }
 }

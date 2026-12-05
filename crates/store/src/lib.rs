@@ -45,6 +45,7 @@ mod schedules;
 mod search;
 mod sessions;
 mod settings;
+mod skills;
 mod tasks;
 mod usage;
 mod worktree_commands;

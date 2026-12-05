@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use ot_client::domain::{
     ChatGroupId, ChatId, ChatTurnId, CheckoutId, DeviceId, ForgeKind, IssueFilter,
-    IssueTrackerKind, JobId, McpField, McpInstanceId, McpScope, NewIssue, NewProjectRemote,
-    PermissionChoice, PlanId, ProjectActionId, ProjectFolderId, ProjectId, QuestionAnswers,
-    RepositoryId, RunId, ScheduleId, ScheduleRunId, ScheduleSpec, SettingKey, SettingsScope,
-    UsageRange, WorktreeCommandKind, WorktreeSettingsPatch,
+    IssueTrackerKind, JobId, McpField, McpInstanceId, McpScope, McpTransport, NewIssue,
+    NewProjectRemote, PermissionChoice, PlanId, ProjectActionId, ProjectFolderId, ProjectId,
+    QuestionAnswers, RepositoryId, RunId, ScheduleId, ScheduleRunId, ScheduleSpec, SettingKey,
+    SettingsScope, SkillName, SkillScope, UsageRange, WorktreeCommandKind, WorktreeSettingsPatch,
 };
 use ot_client::{
     ChangesBase, Cursor, ForgeCredentialUpdate, IssueCredentialUpdate, McpImportPick,
@@ -537,6 +537,21 @@ pub enum Effect {
         instance: McpInstanceId,
         client_id: Option<String>,
         client_secret: Option<SecretText>,
+    },
+    /// A repository's own transport for a server, or with `None` its own again (OT plan
+    /// 01a23a7f, `mcp.setRepositoryTransport`).
+    SetMcpRepositoryTransport {
+        instance: McpInstanceId,
+        repository: RepositoryId,
+        transport: Option<McpTransport>,
+    },
+    /// Read the hidden skills (`skills.list`, OT plan 01a23a7f).
+    LoadSkills,
+    /// Hide or show a skill for a scope (`skills.setHidden`).
+    SetSkillHidden {
+        name: SkillName,
+        scope: SkillScope,
+        hidden: Option<bool>,
     },
     /// Read a repository's MCP config files for servers to import (`mcp.importScan`).
     ScanMcpImport {

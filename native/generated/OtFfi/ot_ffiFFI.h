@@ -763,6 +763,11 @@ RustBuffer uniffi_ot_ffi_fn_func_sandbox_host_page(RustBuffer content, float tex
 RustBuffer uniffi_ot_ffi_fn_func_sandbox_reported_height(RustBuffer message, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_SKILL_NAME_PROBLEM
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_SKILL_NAME_PROBLEM
+RustBuffer uniffi_ot_ffi_fn_func_skill_name_problem(RustBuffer name, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_TERMINAL_FONT_CUSTOM
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_TERMINAL_FONT_CUSTOM
 RustBuffer uniffi_ot_ffi_fn_func_terminal_font_custom(RustBuffer name, RustCallStatus *_Nonnull out_status
@@ -1252,6 +1257,12 @@ uint16_t uniffi_ot_ffi_checksum_func_sandbox_host_page(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_SANDBOX_REPORTED_HEIGHT
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_SANDBOX_REPORTED_HEIGHT
 uint16_t uniffi_ot_ffi_checksum_func_sandbox_reported_height(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_SKILL_NAME_PROBLEM
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_SKILL_NAME_PROBLEM
+uint16_t uniffi_ot_ffi_checksum_func_skill_name_problem(void
     
 );
 #endif

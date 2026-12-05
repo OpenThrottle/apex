@@ -511,23 +511,47 @@ pub fn env_refs(value: &str) -> Vec<String> {
 /// Every `${VAR}` reference in order, with whether it has a `:-default`.
 fn env_refs_with_defaults(value: &str) -> Vec<(String, bool)> {
     let mut refs = Vec::new();
+    let scanned: Result<String, std::convert::Infallible> =
+        rewrite_env_refs(value, |name, default| {
+            refs.push((name.to_owned(), default.is_some()));
+            Ok(String::new())
+        });
+    drop(scanned);
+    refs
+}
+
+/// `value` with each `${NAME}` or `${NAME:-default}` replaced by what `replace(NAME, default)`
+/// returns (OT plan 01a23a7f). Text that is not a valid reference (`${1}`, an unclosed `${`) is
+/// kept as it is.
+///
+/// # Errors
+/// The first error `replace` returns.
+pub fn rewrite_env_refs<E>(
+    value: &str,
+    mut replace: impl FnMut(&str, Option<&str>) -> Result<String, E>,
+) -> Result<String, E> {
+    let mut out = String::with_capacity(value.len());
     let mut rest = value;
     while let Some(start) = rest.find("${") {
         let after = &rest[start + 2..];
         let Some(end) = after.find('}') else { break };
         let inner = &after[..end];
         let (name, default) = match inner.split_once(":-") {
-            Some((name, _)) => (name, true),
-            None => (inner, false),
+            Some((name, default)) => (name, Some(default)),
+            None => (inner, None),
         };
         let valid = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
             && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        out.push_str(&rest[..start]);
         if valid {
-            refs.push((name.to_owned(), default));
+            out.push_str(&replace(name, default)?);
+        } else {
+            out.push_str(&rest[start..start + 2 + end + 1]);
         }
         rest = &after[end + 1..];
     }
-    refs
+    out.push_str(rest);
+    Ok(out)
 }
 
 /// `${env:VAR}` (Cursor, VS Code) as `${VAR}` (Claude Code).
@@ -647,6 +671,69 @@ pub fn transport_required_env(transport: &McpTransport) -> Vec<String> {
     names.sort();
     names.dedup();
     names
+}
+
+/// `transport` with every text that may hold a `${VAR}` (the command, arguments, URL and plain
+/// env and header values; never a secret marker) passed through `rewrite`. Env values go first,
+/// so `rewrite` sees them before the command and arguments that may refer to them.
+///
+/// # Errors
+/// The first error `rewrite` returns.
+pub fn map_transport_texts<E>(
+    transport: &McpTransport,
+    mut rewrite: impl FnMut(TransportText<'_>) -> Result<String, E>,
+) -> Result<McpTransport, E> {
+    let plain_map = |map: &BTreeMap<String, McpValue>,
+                     rewrite: &mut dyn FnMut(TransportText<'_>) -> Result<String, E>|
+     -> Result<BTreeMap<String, McpValue>, E> {
+        map.iter()
+            .map(|(key, value)| {
+                let value = match value {
+                    McpValue::Plain { value } => McpValue::Plain {
+                        value: rewrite(TransportText::Value { key, text: value })?,
+                    },
+                    secret @ McpValue::Secret { .. } => secret.clone(),
+                };
+                Ok((key.clone(), value))
+            })
+            .collect()
+    };
+    Ok(match transport {
+        McpTransport::Stdio { command, args, env } => {
+            let env = plain_map(env, &mut rewrite)?;
+            McpTransport::Stdio {
+                command: rewrite(TransportText::Other(command))?,
+                args: args
+                    .iter()
+                    .map(|arg| rewrite(TransportText::Other(arg)))
+                    .collect::<Result<_, _>>()?,
+                env,
+            }
+        }
+        McpTransport::Http { url, headers } => McpTransport::Http {
+            url: rewrite(TransportText::Other(url))?,
+            headers: plain_map(headers, &mut rewrite)?,
+        },
+    })
+}
+
+/// A text [`map_transport_texts`] hands its callback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransportText<'a> {
+    /// A plain env var's or header's value, under its key.
+    Value { key: &'a str, text: &'a str },
+    /// The command, an argument or the URL.
+    Other(&'a str),
+}
+
+impl<'a> TransportText<'a> {
+    /// The text itself.
+    #[must_use]
+    pub const fn text(self) -> &'a str {
+        match self {
+            Self::Value { text, .. } | Self::Other(text) => text,
+        }
+    }
 }
 
 fn transport_texts(transport: &McpTransport) -> Vec<&str> {
@@ -965,6 +1052,40 @@ mod tests {
         };
         assert_eq!(transport_env_refs(&transport), ["BIN", "ROOT", "TOKEN"]);
         assert_eq!(transport_required_env(&transport), ["ROOT", "TOKEN"]);
+    }
+
+    #[test]
+    fn references_are_rewritten_in_place() {
+        let rewritten: Result<String, String> =
+            rewrite_env_refs("a ${X} b ${Y:-d} ${1BAD} $Z ${open", |name, default| {
+                Ok(format!("<{name}|{}>", default.unwrap_or("-")))
+            });
+        assert_eq!(
+            rewritten.as_deref(),
+            Ok("a <X|-> b <Y|d> ${1BAD} $Z ${open")
+        );
+        let failed = rewrite_env_refs("${A} ${B}", |name, _| Err::<String, _>(name.to_owned()));
+        assert_eq!(failed, Err("A".to_owned()));
+        let transport = McpTransport::Http {
+            url: "https://${HOST}/mcp".to_owned(),
+            headers: BTreeMap::from([
+                ("X-Plain".to_owned(), McpValue::plain("${HOST}")),
+                ("X-Secret".to_owned(), McpValue::secret(None)),
+            ]),
+        };
+        let mapped = map_transport_texts(&transport, |text| {
+            Ok::<_, ()>(text.text().replace("${HOST}", "example.com"))
+        });
+        assert_eq!(
+            mapped,
+            Ok(McpTransport::Http {
+                url: "https://example.com/mcp".to_owned(),
+                headers: BTreeMap::from([
+                    ("X-Plain".to_owned(), McpValue::plain("example.com")),
+                    ("X-Secret".to_owned(), McpValue::secret(None)),
+                ]),
+            })
+        );
     }
 
     #[test]

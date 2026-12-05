@@ -1544,6 +1544,7 @@ mod tests {
             permission_prompts: false,
             native_compact: true,
             allowed_commands: true,
+            hide_skills: false,
         }
     }
 
@@ -1949,6 +1950,7 @@ mod tests {
             id: "codex".to_owned(),
             name: "Codex".to_owned(),
             allowed_commands: false,
+            hide_skills: false,
             ..capabilities()
         };
         rig.screen.set_setup(&ScheduleSetup {

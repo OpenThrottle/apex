@@ -39,6 +39,7 @@ async fn add(store: &Store, instance: &str, preset: &str, global: bool) -> anyho
                 allowed_tools: default_allowed_tools(),
             },
             global,
+            None,
         )
         .await?;
     Ok(())
@@ -274,7 +275,7 @@ async fn changes_are_recorded_as_events() -> anyhow::Result<()> {
 async fn a_run_records_its_servers() -> anyhow::Result<()> {
     let (_dir, store) = store().await?;
     let missing = store
-        .record_run_mcp_servers(RunId::new_v7(), &[("github".to_owned(), None)])
+        .record_run_mcp_servers(RunId::new_v7(), &[("github".to_owned(), None)], &[])
         .await;
     assert!(matches!(missing, Err(StoreError::NotFound("run"))));
     Ok(())
@@ -294,6 +295,7 @@ async fn oauth_state_round_trips_and_only_http_may_sign_in() -> anyhow::Result<(
                 allowed_tools: default_allowed_tools(),
             },
             true,
+            None,
         )
         .await?;
     let lookup = McpLookup::Id(created.id);
@@ -463,5 +465,164 @@ async fn imports_go_with_their_repository() -> anyhow::Result<()> {
         matches!(missing, Err(StoreError::NotFound(_))),
         "{missing:?}"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_repository_runs_a_global_server_with_its_own_transport() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let mine = repository(&store, "mine").await?;
+    let other = repository(&store, "other").await?;
+    add(&store, "linear", "linear", true).await?;
+    let linear = McpLookup::Name(name("linear")?);
+    let auth = McpField::Header("Authorization".to_owned());
+    store
+        .set_mcp_secret_hint(&linear, &auth, Some("lin_…ab12".to_owned()))
+        .await?;
+    let staging = McpTransport::Http {
+        url: "https://staging.example.com/mcp".to_owned(),
+        headers: BTreeMap::from([
+            (
+                "Authorization".to_owned(),
+                McpValue::secret(Some("Bearer ")),
+            ),
+            ("X-Env".to_owned(), McpValue::plain("${STAGE:-staging}")),
+        ]),
+    };
+    store
+        .set_mcp_repository_transport(&linear, mine.id, Some(staging))
+        .await?;
+
+    let url_for = |instances: Vec<ot_api::domain::McpInstance>| -> Option<String> {
+        instances.into_iter().find_map(|i| match i.transport {
+            McpTransport::Http { url, .. } if i.name.as_str() == "linear" => Some(url),
+            _ => None,
+        })
+    };
+    assert_eq!(
+        url_for(store.resolve_effective_mcp(Some(mine.id)).await?).as_deref(),
+        Some("https://staging.example.com/mcp")
+    );
+    assert_eq!(
+        url_for(store.resolve_effective_mcp(Some(other.id)).await?).as_deref(),
+        Some("https://mcp.linear.app/mcp")
+    );
+    // The override's secret resolves to the instance's saved one: its hint comes along.
+    let resolved = store.resolve_effective_mcp(Some(mine.id)).await?;
+    let mine_linear = resolved
+        .iter()
+        .find(|i| i.name.as_str() == "linear")
+        .ok_or_else(|| anyhow::anyhow!("linear"))?;
+    let McpTransport::Http { headers, .. } = &mine_linear.transport else {
+        anyhow::bail!("http");
+    };
+    assert_eq!(
+        headers.get("Authorization"),
+        Some(&McpValue::Secret {
+            prefix: Some("Bearer ".to_owned()),
+            hint: Some("lin_…ab12".to_owned())
+        })
+    );
+    // Only the URL is the repository's: the headers are the instance's as they are now, so a
+    // change to them reaches the repository and the override's own `X-Env` is not used.
+    assert!(!headers.contains_key("X-Env"), "{headers:?}");
+    // A repository that turns it off still does not get it.
+    store
+        .set_mcp_enabled(&linear, McpScope::Repository(mine.id), Some(false))
+        .await?;
+    assert_eq!(
+        url_for(store.resolve_effective_mcp(Some(mine.id)).await?),
+        None
+    );
+
+    let listed = store.list_mcp_instances().await?;
+    let (_, enablements) = listed
+        .iter()
+        .find(|(i, _)| i.name.as_str() == "linear")
+        .ok_or_else(|| anyhow::anyhow!("listed"))?;
+    assert_eq!(enablements.transports.len(), 1);
+    assert_eq!(
+        store.mcp_repository_transport_names(mine.id).await?,
+        ["linear"]
+    );
+
+    // A new secret field, the built-in server and an unknown repository are refused.
+    let new_secret = McpTransport::Http {
+        url: "https://staging.example.com/mcp".to_owned(),
+        headers: BTreeMap::from([("X-Key".to_owned(), McpValue::secret(None))]),
+    };
+    assert!(matches!(
+        store
+            .set_mcp_repository_transport(&linear, mine.id, Some(new_secret))
+            .await,
+        Err(StoreError::Invalid(_))
+    ));
+    let builtin = McpLookup::Name(name(BUILTIN_MCP_NAME)?);
+    assert!(matches!(
+        store
+            .set_mcp_repository_transport(
+                &builtin,
+                mine.id,
+                Some(McpTransport::Stdio {
+                    command: "x".to_owned(),
+                    args: Vec::new(),
+                    env: BTreeMap::new(),
+                })
+            )
+            .await,
+        Err(StoreError::Invalid(_))
+    ));
+    assert!(matches!(
+        store
+            .set_mcp_repository_transport(&linear, ot_api::domain::RepositoryId::new_v7(), None)
+            .await,
+        Err(StoreError::NotFound("repository"))
+    ));
+
+    // Clearing goes back to the instance's transport; deleting the repository drops the rest.
+    store
+        .set_mcp_repository_transport(&linear, mine.id, None)
+        .await?;
+    assert!(
+        store
+            .mcp_repository_transport_names(mine.id)
+            .await?
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_can_be_added_for_one_repository_only() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let mine = repository(&store, "mine").await?;
+    let other = repository(&store, "other").await?;
+    store
+        .create_mcp_instance(
+            NewMcpRow {
+                name: name("wiki")?,
+                preset_key: None,
+                transport: McpTransport::Http {
+                    url: "https://wiki.example.com/mcp".to_owned(),
+                    headers: BTreeMap::new(),
+                },
+                auth: McpAuth::Static,
+                allowed_tools: default_allowed_tools(),
+            },
+            false,
+            Some(mine.id),
+        )
+        .await?;
+    assert!(
+        effective(&store, Some(&mine))
+            .await?
+            .contains(&"wiki".to_owned())
+    );
+    assert!(
+        !effective(&store, Some(&other))
+            .await?
+            .contains(&"wiki".to_owned())
+    );
+    assert!(!effective(&store, None).await?.contains(&"wiki".to_owned()));
     Ok(())
 }

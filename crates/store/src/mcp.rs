@@ -4,12 +4,12 @@
 //! ([`Store::resolve_effective_mcp`]). Secrets are not stored here: an instance's transport keeps
 //! only markers with masked hints.
 
-use ot_api::McpRepositoryOverride;
 use ot_api::domain::{
     McpAuth, McpField, McpInstance, McpInstanceId, McpName, McpScope, McpTransport, McpValue,
     RepositoryId, RunId, RunMcpServer, UnixMillis, check_allowed_tools, check_auth,
     effective_enabled,
 };
+use ot_api::{McpRepositoryOverride, McpRepositoryTransport};
 use sqlx::SqliteConnection;
 
 use crate::events::{Change, record_change};
@@ -36,6 +36,8 @@ impl From<ot_api::McpInstanceRef> for McpLookup {
 pub struct McpEnablements {
     pub global: bool,
     pub overrides: Vec<McpRepositoryOverride>,
+    /// Repositories that run it with their own transport (OT plan 01a23a7f).
+    pub transports: Vec<McpRepositoryTransport>,
 }
 
 /// What the store needs to create an instance; the service fills it in from a preset.
@@ -121,6 +123,44 @@ fn check(
         .and_then(|()| check_auth(auth, transport))
         .and_then(|()| check_allowed_tools(allowed_tools))
         .map_err(|err| StoreError::Invalid(err.to_string()))
+}
+
+/// Whether `transport` may replace `instance`'s own for a repository.
+fn check_repository_transport(
+    instance: &McpInstance,
+    transport: &McpTransport,
+) -> Result<(), StoreError> {
+    let refuse = |why: String| Err(StoreError::Invalid(why));
+    if instance.builtin {
+        return refuse(
+            "the built-in OpenThrottle MCP server cannot run differently for a repository"
+                .to_owned(),
+        );
+    }
+    if instance.auth.oauth().is_some() && !matches!(transport, McpTransport::Http { .. }) {
+        return refuse(format!(
+            "{} signs in with OAuth, so a repository can only point it at another URL",
+            instance.name
+        ));
+    }
+    let own: Vec<McpField> = instance
+        .transport
+        .fields()
+        .into_iter()
+        .filter(|(_, value)| value.is_secret())
+        .map(|(field, _)| field)
+        .collect();
+    if let Some((field, _)) = transport
+        .fields()
+        .into_iter()
+        .find(|(field, value)| value.is_secret() && !own.contains(field))
+    {
+        return refuse(format!(
+            "{field} is not a secret of {}: add it to the server first, or use a ${{NAME}} reference",
+            instance.name
+        ));
+    }
+    check(transport, &instance.auth, &instance.allowed_tools)
 }
 
 /// A unique-name collision as a readable refusal.
@@ -228,6 +268,62 @@ async fn enablement_rows(
     .collect()
 }
 
+/// Every repository transport row: (instance id, repository, transport).
+async fn transport_rows(
+    conn: &mut SqliteConnection,
+) -> Result<Vec<(McpInstanceId, McpRepositoryTransport)>, StoreError> {
+    sqlx::query!(
+        "SELECT instance_id, repository_id, transport_json FROM mcp_repository_transports
+         ORDER BY instance_id, repository_id"
+    )
+    .fetch_all(conn)
+    .await?
+    .into_iter()
+    .map(|row| {
+        Ok((
+            row.instance_id.parse().map_err(StoreError::corrupt)?,
+            McpRepositoryTransport {
+                repository_id: row.repository_id.parse().map_err(StoreError::corrupt)?,
+                transport: serde_json::from_str(&row.transport_json)
+                    .map_err(StoreError::corrupt)?,
+            },
+        ))
+    })
+    .collect()
+}
+
+/// `transport` as it runs in place of `instance`'s own: every secret field carries the hint saved
+/// for the instance's same field, so it resolves to the same stored value.
+fn with_instance_hints(instance: &McpInstance, transport: &McpTransport) -> McpTransport {
+    let mut transport = transport.clone();
+    transport.keep_hints_from(&instance.transport);
+    transport
+}
+
+/// How an instance runs in a repository with its own transport (OT plan 01a23a7f): the
+/// repository's command and arguments, or its URL, with the instance's environment or headers as
+/// they are now, so a later change to the instance reaches the repository too. An override of the
+/// other kind runs as saved; one an OAuth instance can no longer use (it is not HTTP) is ignored.
+fn effective_transport(instance: &McpInstance, own: &McpTransport) -> Option<McpTransport> {
+    match (&instance.transport, own) {
+        (McpTransport::Stdio { env, .. }, McpTransport::Stdio { command, args, .. }) => {
+            Some(McpTransport::Stdio {
+                command: command.clone(),
+                args: args.clone(),
+                env: env.clone(),
+            })
+        }
+        (McpTransport::Http { headers, .. }, McpTransport::Http { url, .. }) => {
+            Some(McpTransport::Http {
+                url: url.clone(),
+                headers: headers.clone(),
+            })
+        }
+        _ if instance.auth.oauth().is_some() => None,
+        _ => Some(with_instance_hints(instance, own)),
+    }
+}
+
 impl Store {
     /// Every instance, the built-in one first and then by name, each with where it is enabled.
     pub async fn list_mcp_instances(
@@ -236,10 +332,21 @@ impl Store {
         let mut conn = self.pool.acquire().await?;
         let instances = all_in(&mut conn).await?;
         let rows = enablement_rows(&mut conn).await?;
+        let transports = transport_rows(&mut conn).await?;
         Ok(instances
             .into_iter()
             .map(|instance| {
-                let mut enablements = McpEnablements::default();
+                let mut enablements = McpEnablements {
+                    transports: transports
+                        .iter()
+                        .filter(|(id, _)| *id == instance.id)
+                        .map(|(_, transport)| McpRepositoryTransport {
+                            repository_id: transport.repository_id,
+                            transport: with_instance_hints(&instance, &transport.transport),
+                        })
+                        .collect(),
+                    ..McpEnablements::default()
+                };
                 for (_, repository, enabled) in rows.iter().filter(|row| row.0 == instance.id) {
                     match repository {
                         None => enablements.global = *enabled,
@@ -263,12 +370,14 @@ impl Store {
         find_in(&mut conn, lookup).await
     }
 
-    /// Create an instance, optionally on globally, and record a change event. A taken name or an
+    /// Create an instance, optionally on globally or for one repository, and record a change
+    /// event. A taken name or an
     /// invalid transport is [`StoreError::Invalid`].
     pub async fn create_mcp_instance(
         &self,
         new: NewMcpRow,
         enable_globally: bool,
+        enable_for_repository: Option<RepositoryId>,
     ) -> Result<McpInstance, StoreError> {
         check(&new.transport, &new.auth, &new.allowed_tools)?;
         let now = UnixMillis::now();
@@ -287,6 +396,10 @@ impl Store {
         insert_in(&mut tx, &instance).await?;
         if enable_globally {
             set_enabled_in(&mut tx, instance.id, McpScope::Global, Some(true), now).await?;
+        }
+        if let Some(repository_id) = enable_for_repository {
+            let scope = McpScope::Repository(repository_id);
+            set_enabled_in(&mut tx, instance.id, scope, Some(true), now).await?;
         }
         let event = record_change(&mut tx, Change::McpServersChanged, now).await?;
         tx.commit().await?;
@@ -547,7 +660,9 @@ impl Store {
     }
 
     /// The instances a run gets: on globally and not turned off by the repository, or turned on
-    /// by it. `None` (a checkout no repository is registered for) gets the global set only.
+    /// by it. `None` (a checkout no repository is registered for) gets the global set only. Then,
+    /// global → repository (OT plan 01a23a7f), each one the repository gives its own transport
+    /// runs with that transport.
     pub async fn resolve_effective_mcp(
         &self,
         repository_id: Option<RepositoryId>,
@@ -555,8 +670,26 @@ impl Store {
         let mut conn = self.pool.acquire().await?;
         let instances = all_in(&mut conn).await?;
         let rows = enablement_rows(&mut conn).await?;
+        let transports = match repository_id {
+            Some(id) => transport_rows(&mut conn)
+                .await?
+                .into_iter()
+                .filter(|(_, transport)| transport.repository_id == id)
+                .collect(),
+            None => Vec::new(),
+        };
         Ok(instances
             .into_iter()
+            .map(|mut instance| {
+                if let Some(transport) = transports
+                    .iter()
+                    .find(|(id, _)| *id == instance.id)
+                    .and_then(|(_, own)| effective_transport(&instance, &own.transport))
+                {
+                    instance.transport = transport;
+                }
+                instance
+            })
             .filter(|instance| {
                 let mine = || rows.iter().filter(|row| row.0 == instance.id);
                 let global = mine().any(|row| row.1.is_none() && row.2);
@@ -570,25 +703,112 @@ impl Store {
             .collect())
     }
 
+    /// Give an instance its own transport for one repository, or with `None` drop that override,
+    /// and record a change event (OT plan 01a23a7f). The built-in instance cannot be overridden;
+    /// an OAuth instance stays HTTP; the transport may keep the instance's secret fields (their
+    /// saved values are used) but add none. A missing repository is [`StoreError::NotFound`].
+    pub async fn set_mcp_repository_transport(
+        &self,
+        lookup: &McpLookup,
+        repository_id: RepositoryId,
+        transport: Option<McpTransport>,
+    ) -> Result<McpInstance, StoreError> {
+        let now = UnixMillis::now();
+        let mut tx = self.begin().await?;
+        let instance = get_in(&mut tx, lookup).await?;
+        let instance_id = instance.id.to_string();
+        let repository = repository_id.to_string();
+        let found = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "n!: i64" FROM repositories WHERE id = ?1"#,
+            repository
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if found == 0 {
+            return Err(StoreError::NotFound("repository"));
+        }
+        match transport {
+            None => {
+                sqlx::query!(
+                    "DELETE FROM mcp_repository_transports
+                     WHERE instance_id = ?1 AND repository_id = ?2",
+                    instance_id,
+                    repository,
+                )
+                .execute(&mut *tx)
+                .await?;
+            }
+            Some(transport) => {
+                check_repository_transport(&instance, &transport)?;
+                let json = serde_json::to_string(&transport).map_err(StoreError::corrupt)?;
+                sqlx::query!(
+                    "INSERT INTO mcp_repository_transports
+                         (instance_id, repository_id, transport_json, updated_at)
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT (instance_id, repository_id)
+                     DO UPDATE SET transport_json = excluded.transport_json,
+                                   updated_at = excluded.updated_at",
+                    instance_id,
+                    repository,
+                    json,
+                    now.0,
+                )
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+        let event = record_change(&mut tx, Change::McpServersChanged, now).await?;
+        tx.commit().await?;
+        self.publish_changes([event]);
+        Ok(instance)
+    }
+
+    /// The names of the instances `repository_id` gives its own transport, for a run's record.
+    pub async fn mcp_repository_transport_names(
+        &self,
+        repository_id: RepositoryId,
+    ) -> Result<Vec<String>, StoreError> {
+        let repository = repository_id.to_string();
+        let mut conn = self.pool.acquire().await?;
+        Ok(sqlx::query_scalar!(
+            "SELECT i.name FROM mcp_repository_transports t
+             JOIN mcp_instances i ON i.id = t.instance_id
+             WHERE t.repository_id = ?1 ORDER BY i.name",
+            repository,
+        )
+        .fetch_all(&mut *conn)
+        .await?)
+    }
+
     /// Record which MCP servers a run got and which enabled ones it was left without.
+    /// `repository_transports` names the servers that ran with their repository's own transport
+    /// (OT plan 01a23a7f).
     pub async fn record_run_mcp_servers(
         &self,
         run_id: RunId,
         servers: &[(String, Option<String>)],
+        repository_transports: &[String],
     ) -> Result<(), StoreError> {
         let run = run_id.to_string();
         let mut tx = self.begin().await?;
         for (name, skip_reason) in servers {
             let included = skip_reason.is_none();
+            let scope = if repository_transports.contains(name) {
+                "repository"
+            } else {
+                "global"
+            };
             sqlx::query!(
-                "INSERT INTO run_mcp_servers (run_id, name, included, skip_reason)
-                 VALUES (?1, ?2, ?3, ?4)
+                "INSERT INTO run_mcp_servers (run_id, name, included, skip_reason, transport_scope)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT (run_id, name)
-                 DO UPDATE SET included = excluded.included, skip_reason = excluded.skip_reason",
+                 DO UPDATE SET included = excluded.included, skip_reason = excluded.skip_reason,
+                               transport_scope = excluded.transport_scope",
                 run,
                 name,
                 included,
                 skip_reason,
+                scope,
             )
             .execute(&mut *tx)
             .await
@@ -603,7 +823,7 @@ impl Store {
         let run = run_id.to_string();
         let mut conn = self.pool.acquire().await?;
         Ok(sqlx::query!(
-            r#"SELECT name, included AS "included: bool", skip_reason
+            r#"SELECT name, included AS "included: bool", skip_reason, transport_scope
                FROM run_mcp_servers WHERE run_id = ?1 ORDER BY name"#,
             run,
         )
@@ -615,6 +835,7 @@ impl Store {
             name: row.name,
             included: row.included,
             skip_reason: row.skip_reason,
+            repository_transport: row.transport_scope == "repository",
         })
         .collect())
     }

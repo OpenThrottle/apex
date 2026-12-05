@@ -9408,6 +9408,68 @@ public func FfiConverterTypeGroupTargetView_lift(_ buf: RustBuffer) throws -> Gr
 }
 
 
+public struct HiddenSkillRowView: Equatable, Hashable {
+    public var name: String
+    public var detail: String?
+    public var showLabel: String
+    public var canShow: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(name: String, detail: String?, showLabel: String, canShow: Bool) {
+        self.name = name
+        self.detail = detail
+        self.showLabel = showLabel
+        self.canShow = canShow
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension HiddenSkillRowView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeHiddenSkillRowView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> HiddenSkillRowView {
+        return
+            try HiddenSkillRowView(
+                name: FfiConverterString.read(from: &buf), 
+                detail: FfiConverterOptionString.read(from: &buf), 
+                showLabel: FfiConverterString.read(from: &buf), 
+                canShow: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: HiddenSkillRowView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterOptionString.write(value.detail, into: &buf)
+        FfiConverterString.write(value.showLabel, into: &buf)
+        FfiConverterBool.write(value.canShow, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeHiddenSkillRowView_lift(_ buf: RustBuffer) throws -> HiddenSkillRowView {
+    return try FfiConverterTypeHiddenSkillRowView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeHiddenSkillRowView_lower(_ value: HiddenSkillRowView) -> RustBuffer {
+    return FfiConverterTypeHiddenSkillRowView.lower(value)
+}
+
+
 public struct HideReasonChoiceView: Equatable, Hashable {
     public var reason: HideReason
     public var label: String
@@ -12710,10 +12772,11 @@ public struct McpConnectForm: Equatable, Hashable {
     public var entries: [McpEntryForm]
     public var secrets: [McpSecretEntry]
     public var oauth: Bool
+    public var repositoryId: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(presetKey: String?, name: String, kind: McpTransportKind, command: String, args: String, url: String, entries: [McpEntryForm], secrets: [McpSecretEntry], oauth: Bool) {
+    public init(presetKey: String?, name: String, kind: McpTransportKind, command: String, args: String, url: String, entries: [McpEntryForm], secrets: [McpSecretEntry], oauth: Bool, repositoryId: String?) {
         self.presetKey = presetKey
         self.name = name
         self.kind = kind
@@ -12723,6 +12786,7 @@ public struct McpConnectForm: Equatable, Hashable {
         self.entries = entries
         self.secrets = secrets
         self.oauth = oauth
+        self.repositoryId = repositoryId
     }
 
     
@@ -12749,7 +12813,8 @@ public struct FfiConverterTypeMcpConnectForm: FfiConverterRustBuffer {
                 url: FfiConverterString.read(from: &buf), 
                 entries: FfiConverterSequenceTypeMcpEntryForm.read(from: &buf), 
                 secrets: FfiConverterSequenceTypeMcpSecretEntry.read(from: &buf), 
-                oauth: FfiConverterBool.read(from: &buf)
+                oauth: FfiConverterBool.read(from: &buf), 
+                repositoryId: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -12763,6 +12828,7 @@ public struct FfiConverterTypeMcpConnectForm: FfiConverterRustBuffer {
         FfiConverterSequenceTypeMcpEntryForm.write(value.entries, into: &buf)
         FfiConverterSequenceTypeMcpSecretEntry.write(value.secrets, into: &buf)
         FfiConverterBool.write(value.oauth, into: &buf)
+        FfiConverterOptionString.write(value.repositoryId, into: &buf)
     }
 }
 
@@ -12799,6 +12865,9 @@ public struct McpConnectView: Equatable, Hashable {
     public var oauthDefault: Bool
     public var oauthLabel: String
     public var oauthNote: String?
+    public var scopeLabel: String
+    public var scopeOptions: [McpScopeOptionView]
+    public var referenceHint: String?
     public var submitLabel: String
     public var canSubmit: Bool
     public var submitDisabledReason: String?
@@ -12807,7 +12876,7 @@ public struct McpConnectView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(title: String, presetKey: String?, description: String, notes: String?, docsUrl: String?, authLabels: [String], badges: [McpBadgeView], transport: String?, defaultName: String, takenNames: [String], secretFields: [McpSecretFieldView], oauthOffered: Bool, oauthOnly: Bool, oauthDefault: Bool, oauthLabel: String, oauthNote: String?, submitLabel: String, canSubmit: Bool, submitDisabledReason: String?, busy: Bool, error: String?) {
+    public init(title: String, presetKey: String?, description: String, notes: String?, docsUrl: String?, authLabels: [String], badges: [McpBadgeView], transport: String?, defaultName: String, takenNames: [String], secretFields: [McpSecretFieldView], oauthOffered: Bool, oauthOnly: Bool, oauthDefault: Bool, oauthLabel: String, oauthNote: String?, scopeLabel: String, scopeOptions: [McpScopeOptionView], referenceHint: String?, submitLabel: String, canSubmit: Bool, submitDisabledReason: String?, busy: Bool, error: String?) {
         self.title = title
         self.presetKey = presetKey
         self.description = description
@@ -12824,6 +12893,9 @@ public struct McpConnectView: Equatable, Hashable {
         self.oauthDefault = oauthDefault
         self.oauthLabel = oauthLabel
         self.oauthNote = oauthNote
+        self.scopeLabel = scopeLabel
+        self.scopeOptions = scopeOptions
+        self.referenceHint = referenceHint
         self.submitLabel = submitLabel
         self.canSubmit = canSubmit
         self.submitDisabledReason = submitDisabledReason
@@ -12863,6 +12935,9 @@ public struct FfiConverterTypeMcpConnectView: FfiConverterRustBuffer {
                 oauthDefault: FfiConverterBool.read(from: &buf), 
                 oauthLabel: FfiConverterString.read(from: &buf), 
                 oauthNote: FfiConverterOptionString.read(from: &buf), 
+                scopeLabel: FfiConverterString.read(from: &buf), 
+                scopeOptions: FfiConverterSequenceTypeMcpScopeOptionView.read(from: &buf), 
+                referenceHint: FfiConverterOptionString.read(from: &buf), 
                 submitLabel: FfiConverterString.read(from: &buf), 
                 canSubmit: FfiConverterBool.read(from: &buf), 
                 submitDisabledReason: FfiConverterOptionString.read(from: &buf), 
@@ -12888,6 +12963,9 @@ public struct FfiConverterTypeMcpConnectView: FfiConverterRustBuffer {
         FfiConverterBool.write(value.oauthDefault, into: &buf)
         FfiConverterString.write(value.oauthLabel, into: &buf)
         FfiConverterOptionString.write(value.oauthNote, into: &buf)
+        FfiConverterString.write(value.scopeLabel, into: &buf)
+        FfiConverterSequenceTypeMcpScopeOptionView.write(value.scopeOptions, into: &buf)
+        FfiConverterOptionString.write(value.referenceHint, into: &buf)
         FfiConverterString.write(value.submitLabel, into: &buf)
         FfiConverterBool.write(value.canSubmit, into: &buf)
         FfiConverterOptionString.write(value.submitDisabledReason, into: &buf)
@@ -13579,10 +13657,11 @@ public struct McpOverrideRowView: Equatable, Hashable {
     public var badges: [McpBadgeView]
     public var options: [McpChoiceView]
     public var canChange: Bool
+    public var transport: McpTransportOverrideView?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(instanceId: String, repositoryId: String, name: String, detail: String?, effectiveOn: Bool, statusLabel: String, sourceLabel: String, badges: [McpBadgeView], options: [McpChoiceView], canChange: Bool) {
+    public init(instanceId: String, repositoryId: String, name: String, detail: String?, effectiveOn: Bool, statusLabel: String, sourceLabel: String, badges: [McpBadgeView], options: [McpChoiceView], canChange: Bool, transport: McpTransportOverrideView?) {
         self.instanceId = instanceId
         self.repositoryId = repositoryId
         self.name = name
@@ -13593,6 +13672,7 @@ public struct McpOverrideRowView: Equatable, Hashable {
         self.badges = badges
         self.options = options
         self.canChange = canChange
+        self.transport = transport
     }
 
     
@@ -13620,7 +13700,8 @@ public struct FfiConverterTypeMcpOverrideRowView: FfiConverterRustBuffer {
                 sourceLabel: FfiConverterString.read(from: &buf), 
                 badges: FfiConverterSequenceTypeMcpBadgeView.read(from: &buf), 
                 options: FfiConverterSequenceTypeMcpChoiceView.read(from: &buf), 
-                canChange: FfiConverterBool.read(from: &buf)
+                canChange: FfiConverterBool.read(from: &buf), 
+                transport: FfiConverterOptionTypeMcpTransportOverrideView.read(from: &buf)
         )
     }
 
@@ -13635,6 +13716,7 @@ public struct FfiConverterTypeMcpOverrideRowView: FfiConverterRustBuffer {
         FfiConverterSequenceTypeMcpBadgeView.write(value.badges, into: &buf)
         FfiConverterSequenceTypeMcpChoiceView.write(value.options, into: &buf)
         FfiConverterBool.write(value.canChange, into: &buf)
+        FfiConverterOptionTypeMcpTransportOverrideView.write(value.transport, into: &buf)
     }
 }
 
@@ -13742,10 +13824,11 @@ public struct McpRepositoryView: Equatable, Hashable {
     public var disabledReason: String?
     public var error: String?
     public var `import`: McpImportView
+    public var skills: SkillsRepositoryView
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(heading: String, note: String, rows: [McpOverrideRowView], loaded: Bool, emptyMessage: String?, canChange: Bool, disabledReason: String?, error: String?, `import`: McpImportView) {
+    public init(heading: String, note: String, rows: [McpOverrideRowView], loaded: Bool, emptyMessage: String?, canChange: Bool, disabledReason: String?, error: String?, `import`: McpImportView, skills: SkillsRepositoryView) {
         self.heading = heading
         self.note = note
         self.rows = rows
@@ -13755,6 +13838,7 @@ public struct McpRepositoryView: Equatable, Hashable {
         self.disabledReason = disabledReason
         self.error = error
         self.`import` = `import`
+        self.skills = skills
     }
 
     
@@ -13781,7 +13865,8 @@ public struct FfiConverterTypeMcpRepositoryView: FfiConverterRustBuffer {
                 canChange: FfiConverterBool.read(from: &buf), 
                 disabledReason: FfiConverterOptionString.read(from: &buf), 
                 error: FfiConverterOptionString.read(from: &buf), 
-                import: FfiConverterTypeMcpImportView.read(from: &buf)
+                import: FfiConverterTypeMcpImportView.read(from: &buf), 
+                skills: FfiConverterTypeSkillsRepositoryView.read(from: &buf)
         )
     }
 
@@ -13795,6 +13880,7 @@ public struct FfiConverterTypeMcpRepositoryView: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.disabledReason, into: &buf)
         FfiConverterOptionString.write(value.error, into: &buf)
         FfiConverterTypeMcpImportView.write(value.`import`, into: &buf)
+        FfiConverterTypeSkillsRepositoryView.write(value.skills, into: &buf)
     }
 }
 
@@ -13811,6 +13897,60 @@ public func FfiConverterTypeMcpRepositoryView_lift(_ buf: RustBuffer) throws -> 
 #endif
 @Sendable public func FfiConverterTypeMcpRepositoryView_lower(_ value: McpRepositoryView) -> RustBuffer {
     return FfiConverterTypeMcpRepositoryView.lower(value)
+}
+
+
+public struct McpScopeOptionView: Equatable, Hashable {
+    public var repositoryId: String?
+    public var label: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(repositoryId: String?, label: String) {
+        self.repositoryId = repositoryId
+        self.label = label
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension McpScopeOptionView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMcpScopeOptionView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> McpScopeOptionView {
+        return
+            try McpScopeOptionView(
+                repositoryId: FfiConverterOptionString.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: McpScopeOptionView, into buf: inout [UInt8]) {
+        FfiConverterOptionString.write(value.repositoryId, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpScopeOptionView_lift(_ buf: RustBuffer) throws -> McpScopeOptionView {
+    return try FfiConverterTypeMcpScopeOptionView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeMcpScopeOptionView_lower(_ value: McpScopeOptionView) -> RustBuffer {
+    return FfiConverterTypeMcpScopeOptionView.lower(value)
 }
 
 
@@ -14120,10 +14260,11 @@ public struct McpSettingsView: Equatable, Hashable {
     public var connect: McpConnectView?
     public var manage: McpManageView?
     public var openUrl: McpOpenUrlView?
+    public var skills: SkillsView
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(anchor: String, intro: String, loaded: Bool, stale: Bool, canChange: Bool, disabledReason: String?, emptyMessage: String?, busy: Bool, error: String?, notice: String?, serversHeading: String, servers: [McpServerRowView], addHeading: String, presets: [McpPresetView], connect: McpConnectView?, manage: McpManageView?, openUrl: McpOpenUrlView?) {
+    public init(anchor: String, intro: String, loaded: Bool, stale: Bool, canChange: Bool, disabledReason: String?, emptyMessage: String?, busy: Bool, error: String?, notice: String?, serversHeading: String, servers: [McpServerRowView], addHeading: String, presets: [McpPresetView], connect: McpConnectView?, manage: McpManageView?, openUrl: McpOpenUrlView?, skills: SkillsView) {
         self.anchor = anchor
         self.intro = intro
         self.loaded = loaded
@@ -14141,6 +14282,7 @@ public struct McpSettingsView: Equatable, Hashable {
         self.connect = connect
         self.manage = manage
         self.openUrl = openUrl
+        self.skills = skills
     }
 
     
@@ -14175,7 +14317,8 @@ public struct FfiConverterTypeMcpSettingsView: FfiConverterRustBuffer {
                 presets: FfiConverterSequenceTypeMcpPresetView.read(from: &buf), 
                 connect: FfiConverterOptionTypeMcpConnectView.read(from: &buf), 
                 manage: FfiConverterOptionTypeMcpManageView.read(from: &buf), 
-                openUrl: FfiConverterOptionTypeMcpOpenUrlView.read(from: &buf)
+                openUrl: FfiConverterOptionTypeMcpOpenUrlView.read(from: &buf), 
+                skills: FfiConverterTypeSkillsView.read(from: &buf)
         )
     }
 
@@ -14197,6 +14340,7 @@ public struct FfiConverterTypeMcpSettingsView: FfiConverterRustBuffer {
         FfiConverterOptionTypeMcpConnectView.write(value.connect, into: &buf)
         FfiConverterOptionTypeMcpManageView.write(value.manage, into: &buf)
         FfiConverterOptionTypeMcpOpenUrlView.write(value.openUrl, into: &buf)
+        FfiConverterTypeSkillsView.write(value.skills, into: &buf)
     }
 }
 
@@ -14287,6 +14431,88 @@ public func FfiConverterTypeMcpToolsView_lift(_ buf: RustBuffer) throws -> McpTo
 #endif
 @Sendable public func FfiConverterTypeMcpToolsView_lower(_ value: McpToolsView) -> RustBuffer {
     return FfiConverterTypeMcpToolsView.lower(value)
+}
+
+
+public struct McpTransportOverrideView: Equatable, Hashable {
+    public var label: String
+    public var text: String
+    public var placeholder: String
+    public var overridden: Bool
+    public var statusLabel: String
+    public var help: String
+    public var saveLabel: String
+    public var resetLabel: String
+    public var canChange: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(label: String, text: String, placeholder: String, overridden: Bool, statusLabel: String, help: String, saveLabel: String, resetLabel: String, canChange: Bool) {
+        self.label = label
+        self.text = text
+        self.placeholder = placeholder
+        self.overridden = overridden
+        self.statusLabel = statusLabel
+        self.help = help
+        self.saveLabel = saveLabel
+        self.resetLabel = resetLabel
+        self.canChange = canChange
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension McpTransportOverrideView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMcpTransportOverrideView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> McpTransportOverrideView {
+        return
+            try McpTransportOverrideView(
+                label: FfiConverterString.read(from: &buf), 
+                text: FfiConverterString.read(from: &buf), 
+                placeholder: FfiConverterString.read(from: &buf), 
+                overridden: FfiConverterBool.read(from: &buf), 
+                statusLabel: FfiConverterString.read(from: &buf), 
+                help: FfiConverterString.read(from: &buf), 
+                saveLabel: FfiConverterString.read(from: &buf), 
+                resetLabel: FfiConverterString.read(from: &buf), 
+                canChange: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: McpTransportOverrideView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterString.write(value.text, into: &buf)
+        FfiConverterString.write(value.placeholder, into: &buf)
+        FfiConverterBool.write(value.overridden, into: &buf)
+        FfiConverterString.write(value.statusLabel, into: &buf)
+        FfiConverterString.write(value.help, into: &buf)
+        FfiConverterString.write(value.saveLabel, into: &buf)
+        FfiConverterString.write(value.resetLabel, into: &buf)
+        FfiConverterBool.write(value.canChange, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpTransportOverrideView_lift(_ buf: RustBuffer) throws -> McpTransportOverrideView {
+    return try FfiConverterTypeMcpTransportOverrideView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeMcpTransportOverrideView_lower(_ value: McpTransportOverrideView) -> RustBuffer {
+    return FfiConverterTypeMcpTransportOverrideView.lower(value)
 }
 
 
@@ -20872,6 +21098,306 @@ public func FfiConverterTypeSettingsView_lift(_ buf: RustBuffer) throws -> Setti
 #endif
 @Sendable public func FfiConverterTypeSettingsView_lower(_ value: SettingsView) -> RustBuffer {
     return FfiConverterTypeSettingsView.lower(value)
+}
+
+
+public struct SkillChoiceView: Equatable, Hashable {
+    public var hidden: Bool?
+    public var label: String
+    public var selected: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(hidden: Bool?, label: String, selected: Bool) {
+        self.hidden = hidden
+        self.label = label
+        self.selected = selected
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SkillChoiceView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSkillChoiceView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SkillChoiceView {
+        return
+            try SkillChoiceView(
+                hidden: FfiConverterOptionBool.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                selected: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SkillChoiceView, into buf: inout [UInt8]) {
+        FfiConverterOptionBool.write(value.hidden, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterBool.write(value.selected, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSkillChoiceView_lift(_ buf: RustBuffer) throws -> SkillChoiceView {
+    return try FfiConverterTypeSkillChoiceView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSkillChoiceView_lower(_ value: SkillChoiceView) -> RustBuffer {
+    return FfiConverterTypeSkillChoiceView.lower(value)
+}
+
+
+public struct SkillOverrideRowView: Equatable, Hashable {
+    public var name: String
+    public var repositoryId: String
+    public var hidden: Bool
+    public var statusLabel: String
+    public var sourceLabel: String
+    public var options: [SkillChoiceView]
+    public var canChange: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(name: String, repositoryId: String, hidden: Bool, statusLabel: String, sourceLabel: String, options: [SkillChoiceView], canChange: Bool) {
+        self.name = name
+        self.repositoryId = repositoryId
+        self.hidden = hidden
+        self.statusLabel = statusLabel
+        self.sourceLabel = sourceLabel
+        self.options = options
+        self.canChange = canChange
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SkillOverrideRowView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSkillOverrideRowView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SkillOverrideRowView {
+        return
+            try SkillOverrideRowView(
+                name: FfiConverterString.read(from: &buf), 
+                repositoryId: FfiConverterString.read(from: &buf), 
+                hidden: FfiConverterBool.read(from: &buf), 
+                statusLabel: FfiConverterString.read(from: &buf), 
+                sourceLabel: FfiConverterString.read(from: &buf), 
+                options: FfiConverterSequenceTypeSkillChoiceView.read(from: &buf), 
+                canChange: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SkillOverrideRowView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.repositoryId, into: &buf)
+        FfiConverterBool.write(value.hidden, into: &buf)
+        FfiConverterString.write(value.statusLabel, into: &buf)
+        FfiConverterString.write(value.sourceLabel, into: &buf)
+        FfiConverterSequenceTypeSkillChoiceView.write(value.options, into: &buf)
+        FfiConverterBool.write(value.canChange, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSkillOverrideRowView_lift(_ buf: RustBuffer) throws -> SkillOverrideRowView {
+    return try FfiConverterTypeSkillOverrideRowView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSkillOverrideRowView_lower(_ value: SkillOverrideRowView) -> RustBuffer {
+    return FfiConverterTypeSkillOverrideRowView.lower(value)
+}
+
+
+public struct SkillsRepositoryView: Equatable, Hashable {
+    public var heading: String
+    public var note: String
+    public var rows: [SkillOverrideRowView]
+    public var loaded: Bool
+    public var emptyMessage: String?
+    public var addPlaceholder: String
+    public var addLabel: String
+    public var canChange: Bool
+    public var disabledReason: String?
+    public var error: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(heading: String, note: String, rows: [SkillOverrideRowView], loaded: Bool, emptyMessage: String?, addPlaceholder: String, addLabel: String, canChange: Bool, disabledReason: String?, error: String?) {
+        self.heading = heading
+        self.note = note
+        self.rows = rows
+        self.loaded = loaded
+        self.emptyMessage = emptyMessage
+        self.addPlaceholder = addPlaceholder
+        self.addLabel = addLabel
+        self.canChange = canChange
+        self.disabledReason = disabledReason
+        self.error = error
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SkillsRepositoryView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSkillsRepositoryView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SkillsRepositoryView {
+        return
+            try SkillsRepositoryView(
+                heading: FfiConverterString.read(from: &buf), 
+                note: FfiConverterString.read(from: &buf), 
+                rows: FfiConverterSequenceTypeSkillOverrideRowView.read(from: &buf), 
+                loaded: FfiConverterBool.read(from: &buf), 
+                emptyMessage: FfiConverterOptionString.read(from: &buf), 
+                addPlaceholder: FfiConverterString.read(from: &buf), 
+                addLabel: FfiConverterString.read(from: &buf), 
+                canChange: FfiConverterBool.read(from: &buf), 
+                disabledReason: FfiConverterOptionString.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SkillsRepositoryView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.heading, into: &buf)
+        FfiConverterString.write(value.note, into: &buf)
+        FfiConverterSequenceTypeSkillOverrideRowView.write(value.rows, into: &buf)
+        FfiConverterBool.write(value.loaded, into: &buf)
+        FfiConverterOptionString.write(value.emptyMessage, into: &buf)
+        FfiConverterString.write(value.addPlaceholder, into: &buf)
+        FfiConverterString.write(value.addLabel, into: &buf)
+        FfiConverterBool.write(value.canChange, into: &buf)
+        FfiConverterOptionString.write(value.disabledReason, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSkillsRepositoryView_lift(_ buf: RustBuffer) throws -> SkillsRepositoryView {
+    return try FfiConverterTypeSkillsRepositoryView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSkillsRepositoryView_lower(_ value: SkillsRepositoryView) -> RustBuffer {
+    return FfiConverterTypeSkillsRepositoryView.lower(value)
+}
+
+
+public struct SkillsView: Equatable, Hashable {
+    public var heading: String
+    public var intro: String
+    public var rows: [HiddenSkillRowView]
+    public var emptyMessage: String?
+    public var addPlaceholder: String
+    public var addLabel: String
+    public var canChange: Bool
+    public var disabledReason: String?
+    public var error: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(heading: String, intro: String, rows: [HiddenSkillRowView], emptyMessage: String?, addPlaceholder: String, addLabel: String, canChange: Bool, disabledReason: String?, error: String?) {
+        self.heading = heading
+        self.intro = intro
+        self.rows = rows
+        self.emptyMessage = emptyMessage
+        self.addPlaceholder = addPlaceholder
+        self.addLabel = addLabel
+        self.canChange = canChange
+        self.disabledReason = disabledReason
+        self.error = error
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SkillsView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSkillsView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SkillsView {
+        return
+            try SkillsView(
+                heading: FfiConverterString.read(from: &buf), 
+                intro: FfiConverterString.read(from: &buf), 
+                rows: FfiConverterSequenceTypeHiddenSkillRowView.read(from: &buf), 
+                emptyMessage: FfiConverterOptionString.read(from: &buf), 
+                addPlaceholder: FfiConverterString.read(from: &buf), 
+                addLabel: FfiConverterString.read(from: &buf), 
+                canChange: FfiConverterBool.read(from: &buf), 
+                disabledReason: FfiConverterOptionString.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SkillsView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.heading, into: &buf)
+        FfiConverterString.write(value.intro, into: &buf)
+        FfiConverterSequenceTypeHiddenSkillRowView.write(value.rows, into: &buf)
+        FfiConverterOptionString.write(value.emptyMessage, into: &buf)
+        FfiConverterString.write(value.addPlaceholder, into: &buf)
+        FfiConverterString.write(value.addLabel, into: &buf)
+        FfiConverterBool.write(value.canChange, into: &buf)
+        FfiConverterOptionString.write(value.disabledReason, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSkillsView_lift(_ buf: RustBuffer) throws -> SkillsView {
+    return try FfiConverterTypeSkillsView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSkillsView_lower(_ value: SkillsView) -> RustBuffer {
+    return FfiConverterTypeSkillsView.lower(value)
 }
 
 
@@ -33476,6 +34002,10 @@ public enum McpInput: Equatable, Hashable {
     )
     case `import`(McpImportInput
     )
+    case setRepositoryTransport(instanceId: String, repositoryId: String, text: String?
+    )
+    case skills(SkillsInput
+    )
 
 
 
@@ -33540,6 +34070,12 @@ public struct FfiConverterTypeMcpInput: FfiConverterRustBuffer {
         )
         
         case 16: return .`import`(try FfiConverterTypeMcpImportInput.read(from: &buf)
+        )
+        
+        case 17: return .setRepositoryTransport(instanceId: try FfiConverterString.read(from: &buf), repositoryId: try FfiConverterString.read(from: &buf), text: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 18: return .skills(try FfiConverterTypeSkillsInput.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -33631,6 +34167,18 @@ public struct FfiConverterTypeMcpInput: FfiConverterRustBuffer {
         case let .`import`(v1):
             writeInt(&buf, Int32(16))
             FfiConverterTypeMcpImportInput.write(v1, into: &buf)
+            
+        
+        case let .setRepositoryTransport(instanceId,repositoryId,text):
+            writeInt(&buf, Int32(17))
+            FfiConverterString.write(instanceId, into: &buf)
+            FfiConverterString.write(repositoryId, into: &buf)
+            FfiConverterOptionString.write(text, into: &buf)
+            
+        
+        case let .skills(v1):
+            writeInt(&buf, Int32(18))
+            FfiConverterTypeSkillsInput.write(v1, into: &buf)
             
         }
     }
@@ -35801,6 +36349,90 @@ public func FfiConverterTypeSettingsPage_lift(_ buf: RustBuffer) throws -> Setti
 #endif
 @Sendable public func FfiConverterTypeSettingsPage_lower(_ value: SettingsPage) -> RustBuffer {
     return FfiConverterTypeSettingsPage.lower(value)
+}
+
+
+
+
+public enum SkillsInput: Equatable, Hashable {
+    
+    case hide(name: String
+    )
+    case show(name: String
+    )
+    case setRepository(name: String, repositoryId: String, hidden: Bool?
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SkillsInput: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSkillsInput: FfiConverterRustBuffer {
+    typealias SwiftType = SkillsInput
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SkillsInput {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .hide(name: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 2: return .show(name: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 3: return .setRepository(name: try FfiConverterString.read(from: &buf), repositoryId: try FfiConverterString.read(from: &buf), hidden: try FfiConverterOptionBool.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SkillsInput, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .hide(name):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(name, into: &buf)
+            
+        
+        case let .show(name):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(name, into: &buf)
+            
+        
+        case let .setRepository(name,repositoryId,hidden):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(name, into: &buf)
+            FfiConverterString.write(repositoryId, into: &buf)
+            FfiConverterOptionBool.write(hidden, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSkillsInput_lift(_ buf: RustBuffer) throws -> SkillsInput {
+    return try FfiConverterTypeSkillsInput.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSkillsInput_lower(_ value: SkillsInput) -> RustBuffer {
+    return FfiConverterTypeSkillsInput.lower(value)
 }
 
 
@@ -39697,6 +40329,30 @@ fileprivate struct FfiConverterOptionTypeMcpOpenUrlView: FfiConverterRustBuffer 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeMcpTransportOverrideView: FfiConverterRustBuffer {
+    typealias SwiftType = McpTransportOverrideView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeMcpTransportOverrideView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeMcpTransportOverrideView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeModelDownloadView: FfiConverterRustBuffer {
     typealias SwiftType = ModelDownloadView?
 
@@ -41511,6 +42167,31 @@ fileprivate struct FfiConverterSequenceTypeGroupTargetView: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeHiddenSkillRowView: FfiConverterRustBuffer {
+    typealias SwiftType = [HiddenSkillRowView]
+
+    public static func write(_ value: [HiddenSkillRowView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeHiddenSkillRowView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [HiddenSkillRowView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [HiddenSkillRowView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeHiddenSkillRowView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeHideReasonChoiceView: FfiConverterRustBuffer {
     typealias SwiftType = [HideReasonChoiceView]
 
@@ -42128,6 +42809,31 @@ fileprivate struct FfiConverterSequenceTypeMcpPresetView: FfiConverterRustBuffer
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeMcpPresetView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeMcpScopeOptionView: FfiConverterRustBuffer {
+    typealias SwiftType = [McpScopeOptionView]
+
+    public static func write(_ value: [McpScopeOptionView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeMcpScopeOptionView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [McpScopeOptionView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [McpScopeOptionView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeMcpScopeOptionView.read(from: &buf))
         }
         return seq
     }
@@ -43153,6 +43859,56 @@ fileprivate struct FfiConverterSequenceTypeSettingsPageEntry: FfiConverterRustBu
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeSettingsPageEntry.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeSkillChoiceView: FfiConverterRustBuffer {
+    typealias SwiftType = [SkillChoiceView]
+
+    public static func write(_ value: [SkillChoiceView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSkillChoiceView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SkillChoiceView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SkillChoiceView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSkillChoiceView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeSkillOverrideRowView: FfiConverterRustBuffer {
+    typealias SwiftType = [SkillOverrideRowView]
+
+    public static func write(_ value: [SkillOverrideRowView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSkillOverrideRowView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SkillOverrideRowView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SkillOverrideRowView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSkillOverrideRowView.read(from: &buf))
         }
         return seq
     }
@@ -44643,6 +45399,17 @@ public func sandboxReportedHeight(message: String) -> Double?  {
 })
 }
 /**
+ * What is wrong with a typed skill name, for a hidden-skills add box's inline error.
+ */
+public func skillNameProblem(name: String) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_func_skill_name_problem(
+        FfiConverterString.lower(name),uniffiCallStatus
+    )
+})
+}
+/**
  * A custom terminal family from typed text; empty text is the app's code font.
  */
 public func terminalFontCustom(name: String) -> TerminalFont  {
@@ -44847,6 +45614,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ot_ffi_checksum_func_sandbox_reported_height() != 1826) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_func_skill_name_problem() != 4471) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ot_ffi_checksum_func_terminal_font_custom() != 30112) {

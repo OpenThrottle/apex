@@ -111,11 +111,15 @@ use ot_app_core::{
     VcsRowView,
 };
 use ot_app_core::{
+    HiddenSkillRowView, SkillChoiceView, SkillOverrideRowView, SkillsInput, SkillsRepositoryView,
+    SkillsView, skill_name_problem as core_skill_name_problem,
+};
+use ot_app_core::{
     McpBadgeView, McpChoiceView, McpConnectForm, McpConnectView, McpEntryForm, McpInput,
     McpManageView, McpOAuthClientEntry, McpOAuthView, McpOpenUrlView, McpOverrideRowView,
-    McpPresetView, McpRepositoryView, McpSecretEntry, McpSecretFieldView, McpSecretRowView,
-    McpServerRowView, McpSettingsView, McpToolsView, McpTransportKind,
-    mcp_name_problem as core_mcp_name_problem,
+    McpPresetView, McpRepositoryView, McpScopeOptionView, McpSecretEntry, McpSecretFieldView,
+    McpSecretRowView, McpServerRowView, McpSettingsView, McpToolsView, McpTransportKind,
+    McpTransportOverrideView, mcp_name_problem as core_mcp_name_problem,
 };
 use ot_app_core::{McpImportInput, McpImportRenameView, McpImportRowView, McpImportView};
 use ot_app_core::{
@@ -5689,6 +5693,12 @@ pub fn mcp_name_problem(name: String, taken: Vec<String>) -> Option<String> {
     core_mcp_name_problem(&name, &taken)
 }
 
+/// What is wrong with a typed skill name, for a hidden-skills add box's inline error.
+#[uniffi::export]
+pub fn skill_name_problem(name: String) -> Option<String> {
+    core_skill_name_problem(&name)
+}
+
 /// An icon-only control with a tooltip: see `ot_app_core::Control`.
 #[uniffi::remote(Enum)]
 pub enum Control {
@@ -6082,6 +6092,7 @@ pub struct McpConnectForm {
     pub entries: Vec<McpEntryForm>,
     pub secrets: Vec<McpSecretEntry>,
     pub oauth: bool,
+    pub repository_id: Option<String>,
 }
 
 #[uniffi::remote(Record)]
@@ -6138,6 +6149,99 @@ pub enum McpInput {
         client: McpOAuthClientEntry,
     },
     Import(McpImportInput),
+    SetRepositoryTransport {
+        instance_id: String,
+        repository_id: String,
+        text: Option<String>,
+    },
+    Skills(SkillsInput),
+}
+
+#[uniffi::remote(Enum)]
+pub enum SkillsInput {
+    Hide {
+        name: String,
+    },
+    Show {
+        name: String,
+    },
+    SetRepository {
+        name: String,
+        repository_id: String,
+        hidden: Option<bool>,
+    },
+}
+
+#[uniffi::remote(Record)]
+pub struct HiddenSkillRowView {
+    pub name: String,
+    pub detail: Option<String>,
+    pub show_label: String,
+    pub can_show: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillsView {
+    pub heading: String,
+    pub intro: String,
+    pub rows: Vec<HiddenSkillRowView>,
+    pub empty_message: Option<String>,
+    pub add_placeholder: String,
+    pub add_label: String,
+    pub can_change: bool,
+    pub disabled_reason: Option<String>,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillChoiceView {
+    pub hidden: Option<bool>,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillOverrideRowView {
+    pub name: String,
+    pub repository_id: String,
+    pub hidden: bool,
+    pub status_label: String,
+    pub source_label: String,
+    pub options: Vec<SkillChoiceView>,
+    pub can_change: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillsRepositoryView {
+    pub heading: String,
+    pub note: String,
+    pub rows: Vec<SkillOverrideRowView>,
+    pub loaded: bool,
+    pub empty_message: Option<String>,
+    pub add_placeholder: String,
+    pub add_label: String,
+    pub can_change: bool,
+    pub disabled_reason: Option<String>,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct McpScopeOptionView {
+    pub repository_id: Option<String>,
+    pub label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct McpTransportOverrideView {
+    pub label: String,
+    pub text: String,
+    pub placeholder: String,
+    pub overridden: bool,
+    pub status_label: String,
+    pub help: String,
+    pub save_label: String,
+    pub reset_label: String,
+    pub can_change: bool,
 }
 
 #[uniffi::remote(Enum)]
@@ -6250,6 +6354,9 @@ pub struct McpConnectView {
     pub oauth_default: bool,
     pub oauth_label: String,
     pub oauth_note: Option<String>,
+    pub scope_label: String,
+    pub scope_options: Vec<McpScopeOptionView>,
+    pub reference_hint: Option<String>,
     pub submit_label: String,
     pub can_submit: bool,
     pub submit_disabled_reason: Option<String>,
@@ -6298,6 +6405,7 @@ pub struct McpOverrideRowView {
     pub badges: Vec<McpBadgeView>,
     pub options: Vec<McpChoiceView>,
     pub can_change: bool,
+    pub transport: Option<McpTransportOverrideView>,
 }
 
 #[uniffi::remote(Record)]
@@ -6370,6 +6478,7 @@ pub struct McpSettingsView {
     pub connect: Option<McpConnectView>,
     pub manage: Option<McpManageView>,
     pub open_url: Option<McpOpenUrlView>,
+    pub skills: SkillsView,
 }
 
 #[uniffi::remote(Record)]
@@ -6383,4 +6492,5 @@ pub struct McpRepositoryView {
     pub disabled_reason: Option<String>,
     pub error: Option<String>,
     pub import: McpImportView,
+    pub skills: SkillsRepositoryView,
 }

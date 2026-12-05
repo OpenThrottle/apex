@@ -59,6 +59,7 @@ struct McpServersSettingsSection: View {
                     }
                 }
             }
+            SkillsSettingsBlock(view: view.skills) { send(.mcp(input: .skills($0))) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .id(view.anchor)
@@ -104,6 +105,14 @@ struct McpRepositoryBlock: View {
                                     instanceId: row.instanceId, repositoryId: row.repositoryId,
                                     enabled: enabled
                                 )))
+                            }
+                            if let transport = row.transport, !mcpReadOnly {
+                                McpTransportOverrideRow(transport: transport) { text in
+                                    send(.mcp(input: .setRepositoryTransport(
+                                        instanceId: row.instanceId, repositoryId: row.repositoryId,
+                                        text: text
+                                    )))
+                                }
                             }
                         }
                     }
@@ -409,6 +418,7 @@ private struct McpConnectFormView: View {
     @State private var entries: [McpEntryDraft] = []
     @State private var secrets: [String] = []
     @State private var oauth = false
+    @State private var scopeIndex = 0
 
     private var custom: Bool { view.presetKey == nil }
     private var http: Bool { kind == .http }
@@ -450,6 +460,20 @@ private struct McpConnectFormView: View {
                     TextField("Name", text: $name, prompt: Text(view.defaultName))
                         .otField()
                         .autocorrectionDisabled()
+                }
+                if view.scopeOptions.count > 1 {
+                    McpRow {
+                        mcpTitle(view.scopeLabel)
+                    } trailing: {
+                        Picker(view.scopeLabel, selection: $scopeIndex) {
+                            ForEach(Array(view.scopeOptions.enumerated()), id: \.offset) { index, option in
+                                Text(option.label).tag(index)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .fixedSize()
+                    }
                 }
                 if custom { customFields }
                 if showOAuthChoice {
@@ -571,7 +595,10 @@ private struct McpConnectFormView: View {
             }
         }
         McpRow {
-            mcpDesc(http ? "Headers sent with every request." : "Environment variables the command runs with.")
+            OTVStack(alignment: .leading, spacing: .xs) {
+                mcpDesc(http ? "Headers sent with every request." : "Environment variables the command runs with.")
+                if let hint = view.referenceHint { mcpDesc(hint) }
+            }
         } trailing: {
             Button(http ? "Add header" : "Add variable") { entries.append(McpEntryDraft()) }
                 .buttonStyle(.bordered)
@@ -605,7 +632,9 @@ private struct McpConnectFormView: View {
             secrets: zip(view.secretFields, secrets).map {
                 McpSecretEntry(field: $0.field, value: $1)
             },
-            oauth: signsIn
+            oauth: signsIn,
+            repositoryId: view.scopeOptions.indices.contains(scopeIndex)
+                ? view.scopeOptions[scopeIndex].repositoryId : nil
         )))
         // The values are sent: the boxes empty at once.
         secrets = Array(repeating: "", count: view.secretFields.count)
@@ -897,6 +926,197 @@ private struct McpOverrideRow: View {
                             if row.options.indices.contains(index) {
                                 onChoose(row.options[index].enabled)
                             }
+                        }
+                    )
+                ) {
+                    ForEach(Array(row.options.enumerated()), id: \.offset) { index, option in
+                        Text(option.label).tag(index)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .fixedSize()
+                .disabled(!row.canChange)
+            }
+        }
+    }
+}
+
+
+/// The per-repository transport override under an override row: a collapsed disclosure holding the
+/// URL or command text. The box keeps unsent text; it follows `text` when the daemon changes it.
+private struct McpTransportOverrideRow: View {
+    let transport: McpTransportOverrideView
+    let send: (String?) -> Void
+
+    @State private var draft = ""
+    @State private var open = false
+
+    var body: some View {
+        McpRow {
+            DisclosureGroup(isExpanded: $open) {
+                OTVStack(alignment: .leading, spacing: .xs) {
+                    OTHStack(spacing: .md) {
+                        TextField(transport.label, text: $draft, prompt: Text(transport.placeholder))
+                            .otField().autocorrectionDisabled()
+                            .disabled(!transport.canChange)
+                        Button(transport.saveLabel) { send(draft) }
+                            .buttonStyle(.bordered)
+                            .disabled(!transport.canChange || draft == transport.text)
+                        if transport.overridden {
+                            Button(transport.resetLabel) { send(nil) }
+                                .buttonStyle(.bordered)
+                                .disabled(!transport.canChange)
+                        }
+                    }
+                    mcpDesc(transport.statusLabel)
+                    mcpDesc(transport.help)
+                }
+                .otPadding(.top, .xs)
+            } label: {
+                mcpTitle(transport.label)
+            }
+        }
+        .onAppear { draft = transport.text }
+        .onChange(of: transport.text) { _, text in draft = text }
+    }
+}
+
+// MARK: - Skills
+
+/// The hidden-skills section of the MCP & Skills settings page.
+private struct SkillsSettingsBlock: View {
+    let view: SkillsView
+    let send: (SkillsInput) -> Void
+
+    @State private var name = ""
+
+    private var trimmed: String { name.trimmingCharacters(in: .whitespaces) }
+    private var problem: String? { trimmed.isEmpty ? nil : skillNameProblem(name: trimmed) }
+
+    var body: some View {
+        OTVStack(alignment: .leading, spacing: .md) {
+            SettingsSectionHeading(view.heading)
+            mcpDesc(view.intro)
+            if let error = view.error { Banner(text: error, tone: .danger) }
+            if let reason = view.disabledReason { mcpDesc(reason) }
+            SettingsCard {
+                if let message = view.emptyMessage {
+                    McpRow { mcpDesc(message) }
+                }
+                ForEach(view.rows, id: \.name) { row in
+                    McpRow {
+                        OTHStack(spacing: .sm) {
+                            mcpTitle(row.name)
+                            if let detail = row.detail { SoftPill(text: detail, tone: .neutral) }
+                        }
+                    } trailing: {
+                        if !mcpReadOnly {
+                            Button(row.showLabel) { send(.show(name: row.name)) }
+                                .buttonStyle(.bordered)
+                                .disabled(!row.canShow || !view.canChange)
+                        }
+                    }
+                }
+                if !mcpReadOnly {
+                    McpRow {
+                        OTVStack(alignment: .leading, spacing: .xs) {
+                            TextField(view.addLabel, text: $name, prompt: Text(view.addPlaceholder))
+                                .otField().autocorrectionDisabled()
+                                .disabled(!view.canChange)
+                            if let problem { mcpError(problem) }
+                        }
+                    } trailing: {
+                        Button(view.addLabel) {
+                            send(.hide(name: trimmed))
+                            name = ""
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(!view.canChange || trimmed.isEmpty || problem != nil)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The skills block of a repository's screen: each hidden or overridden skill with the same
+/// inherit / shown / hidden menu as an MCP override row. Draws nothing until loaded.
+struct SkillsRepositoryBlock: View {
+    let view: SkillsRepositoryView
+    let repositoryId: String
+    let send: (Intent) -> Void
+
+    @State private var name = ""
+
+    private var trimmed: String { name.trimmingCharacters(in: .whitespaces) }
+    private var problem: String? { trimmed.isEmpty ? nil : skillNameProblem(name: trimmed) }
+
+    private func set(_ name: String, _ repositoryId: String, _ hidden: Bool?) {
+        send(.mcp(input: .skills(.setRepository(name: name, repositoryId: repositoryId, hidden: hidden))))
+    }
+
+    var body: some View {
+        if view.loaded {
+            OTVStack(alignment: .leading, spacing: .sm) {
+                Text(view.heading).otFont(.headline).foregroundStyle(Tokens.Colors.text)
+                    .accessibilityAddTraits(.isHeader)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                mcpDesc(view.note).frame(maxWidth: .infinity, alignment: .leading)
+                if let error = view.error { Banner(text: error, tone: .danger) }
+                if let reason = view.disabledReason { mcpDesc(reason) }
+                if let message = view.emptyMessage { mcpDesc(message) }
+                SettingsCard {
+                    ForEach(view.rows, id: \.name) { row in
+                        SkillOverrideRow(row: row) { hidden in set(row.name, row.repositoryId, hidden) }
+                    }
+                    if !mcpReadOnly {
+                        McpRow {
+                            OTVStack(alignment: .leading, spacing: .xs) {
+                                TextField(view.addLabel, text: $name, prompt: Text(view.addPlaceholder))
+                                    .otField().autocorrectionDisabled()
+                                    .disabled(!view.canChange)
+                                if let problem { mcpError(problem) }
+                            }
+                        } trailing: {
+                            Button(view.addLabel) {
+                                set(trimmed, repositoryId, true)
+                                name = ""
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(!view.canChange || trimmed.isEmpty || problem != nil)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct SkillOverrideRow: View {
+    let row: SkillOverrideRowView
+    let onChoose: (Bool?) -> Void
+
+    var body: some View {
+        McpRow {
+            OTVStack(alignment: .leading, spacing: .xs) {
+                mcpTitle(row.name)
+                (Text(row.statusLabel)
+                    .foregroundColor(row.hidden ? Tokens.Colors.textMuted : Tone.success.color)
+                    + Text(" · \(row.sourceLabel)").foregroundColor(Tokens.Colors.textMuted))
+                    .otFont(.caption)
+            }
+        } trailing: {
+            if mcpReadOnly {
+                Text(row.options.first(where: \.selected)?.label ?? "")
+                    .otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+            } else {
+                Picker(
+                    "\(row.name): inherit, shown or hidden",
+                    selection: Binding(
+                        get: { row.options.firstIndex(where: \.selected) ?? 0 },
+                        set: { index in
+                            if row.options.indices.contains(index) { onChoose(row.options[index].hidden) }
                         }
                     )
                 ) {

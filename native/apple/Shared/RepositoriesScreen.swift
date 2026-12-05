@@ -155,6 +155,7 @@ struct RepositoryDetailScreen: View {
                 }
                 .buttonStyle(.bordered)
                 McpRepositoryBlock(view: view.mcp, send: send)
+                SkillsRepositoryBlock(view: view.mcp.skills, repositoryId: view.repositoryId, send: send)
                 #if os(macOS)
                 ActionsBlock(view: view.actions, send: send)
                 #endif

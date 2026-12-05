@@ -2559,6 +2559,14 @@ impl App {
             effects.push(Effect::Persist);
             return effects;
         }
+        // Nor is skill visibility: Settings reads it with `skills.list`.
+        if event.change == Change::SkillsChanged {
+            let mut effects = self
+                .settings
+                .update(settings::Event::Mcp(mcp_settings::Event::SkillsChanged));
+            effects.push(Effect::Persist);
+            return effects;
+        }
         // Nor are project actions: the lists in use read their repository's again.
         if let Change::ProjectActionsChanged(id) = event.change {
             let mut effects = self.actions.changed(id);
@@ -2588,6 +2596,7 @@ impl App {
             // Handled above: they are not in the catalog.
             Change::WorktreeSettingsChanged(_)
             | Change::McpServersChanged
+            | Change::SkillsChanged
             | Change::ProjectActionsChanged(_)
             | Change::PlanRunsChanged(_) => (None, None),
             Change::ScheduleChanged(id)
@@ -6755,6 +6764,7 @@ mod tests {
                 permission_prompts: false,
                 native_compact: true,
                 allowed_commands: false,
+                hide_skills: false,
             }],
             checkouts,
             repositories: Vec::new(),
@@ -6879,6 +6889,7 @@ mod tests {
                     repository_id: repository
                 },
                 Effect::LoadMcpServers,
+                Effect::LoadSkills,
                 Effect::ScanMcpImport { repository },
                 // Its actions editor reads the repository's actions and where they run.
                 Effect::LoadActionCheckouts,

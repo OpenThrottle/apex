@@ -13,10 +13,11 @@ use ot_client::domain::{
     mask_secret, mcp_preset, mcp_presets, parse_mcp_file, same_server, transport_env_refs,
     unique_name,
 };
+use ot_client::domain::{SkillName, SkillRepositoryOverride, SkillScope, SkillVisibility};
 use ot_client::{
     Change, McpCatalogEntry, McpImportCandidateState, McpImportFileState, McpImportPick,
     McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
-    McpOAuthStarted, McpRepositoryOverride, McpSecretSaved, NewMcpInstance,
+    McpOAuthStarted, McpRepositoryOverride, McpRepositoryTransport, McpSecretSaved, NewMcpInstance,
 };
 
 use super::MemoryDaemon;
@@ -27,6 +28,8 @@ struct Entry {
     instance: McpInstance,
     enabled: bool,
     overrides: Vec<(RepositoryId, bool)>,
+    /// Repositories that run it with their own transport (OT plan 01a23a7f).
+    transports: Vec<(RepositoryId, McpTransport)>,
 }
 
 /// What the demo daemon holds of MCP servers.
@@ -39,6 +42,8 @@ pub(super) struct McpState {
     files: BTreeMap<RepositoryId, String>,
     /// The file's text at each repository's last import, standing in for its digest.
     imported: BTreeMap<RepositoryId, (String, UnixMillis)>,
+    /// Hidden skills and their repository overrides (OT plan 01a23a7f), by name.
+    skills: Vec<SkillVisibility>,
 }
 
 /// The `.mcp.json` every demo repository has until a test sets another. Its token is a
@@ -83,10 +88,12 @@ impl Default for McpState {
                 },
                 enabled: true,
                 overrides: Vec::new(),
+                transports: Vec::new(),
             }],
             missing: Vec::new(),
             files: BTreeMap::new(),
             imported: BTreeMap::new(),
+            skills: Vec::new(),
         }
     }
 }
@@ -117,6 +124,14 @@ impl McpState {
                 .map(|(repository_id, enabled)| McpRepositoryOverride {
                     repository_id: *repository_id,
                     enabled: *enabled,
+                })
+                .collect(),
+            repository_transports: entry
+                .transports
+                .iter()
+                .map(|(repository_id, transport)| McpRepositoryTransport {
+                    repository_id: *repository_id,
+                    transport: transport.clone(),
                 })
                 .collect(),
             missing_runtimes: self.missing_for(&entry.instance),
@@ -351,6 +366,7 @@ impl MemoryDaemon {
                 instance: instance.clone(),
                 enabled: false,
                 overrides: vec![(repository, true)],
+                transports: Vec::new(),
             });
             imported.push(McpImported {
                 source: pick.source,
@@ -637,6 +653,41 @@ impl MemoryDaemon {
         Self::publish(&mut state, Change::McpServersChanged);
         found(&state, id)
     }
+
+    /// `mcp.setRepositoryTransport` (OT plan 01a23a7f): a repository's own transport for a
+    /// server, or with `None` the server's own again. The built-in server cannot be overridden.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown server or repository, `Invalid` for the built-in server or a bad
+    /// transport.
+    pub fn mcp_set_repository_transport_now(
+        &self,
+        instance: McpInstanceRef,
+        repository: RepositoryId,
+        transport: Option<McpTransport>,
+    ) -> Fallible<McpInstanceState> {
+        let mut state = self.state();
+        if !state.repositories.iter().any(|r| r.id == repository) {
+            return Err(ClientFailure::new(
+                FailureKind::NotFound,
+                "no such repository",
+            ));
+        }
+        let entry = state.mcp.entry_mut(&instance)?;
+        if entry.instance.builtin {
+            return Err(invalid(
+                "the built-in OpenThrottle MCP server cannot run differently for a repository",
+            ));
+        }
+        entry.transports.retain(|(r, _)| *r != repository);
+        if let Some(transport) = transport {
+            transport.check().map_err(|err| invalid(err.to_string()))?;
+            entry.transports.push((repository, transport));
+        }
+        let id = entry.instance.id;
+        Self::publish(&mut state, Change::McpServersChanged);
+        found(&state, id)
+    }
 }
 
 fn same(instance: &McpInstance, reference: &McpInstanceRef) -> bool {
@@ -708,7 +759,11 @@ fn add_entry(mcp: &mut McpState, new: NewMcpInstance) -> Fallible<McpInstanceId>
             updated_at: now,
         },
         enabled: new.enable_globally,
-        overrides: Vec::new(),
+        overrides: new
+            .enable_for_repository
+            .map(|id| vec![(id, true)])
+            .unwrap_or_default(),
+        transports: Vec::new(),
     };
     check_auth(&entry.instance.auth, &entry.instance.transport)
         .map_err(|err| invalid(err.to_string()))?;
@@ -727,5 +782,64 @@ fn oauth_auth(preset: Option<&McpPreset>) -> Fallible<McpAuth> {
             .map(|oauth| McpAuth::OAuth(Box::new(oauth.instance_state())))
             .ok_or_else(|| invalid(format!("{} has no OAuth sign-in", preset.name))),
         None => Ok(McpAuth::OAuth(Box::new(McpOAuth::new(false)))),
+    }
+}
+
+impl MemoryDaemon {
+    /// `skills.list` (OT plan 01a23a7f).
+    #[must_use]
+    pub fn skills_now(&self) -> Vec<SkillVisibility> {
+        self.state().mcp.skills.clone()
+    }
+
+    /// `skills.setHidden`: the same rules as the store. A global row only ever says hidden.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown repository.
+    pub fn skills_set_hidden_now(
+        &self,
+        name: SkillName,
+        scope: SkillScope,
+        hidden: Option<bool>,
+    ) -> Fallible<Vec<SkillVisibility>> {
+        let mut state = self.state();
+        if let SkillScope::Repository(id) = scope
+            && !state.repositories.iter().any(|r| r.id == id)
+        {
+            return Err(ClientFailure::new(
+                FailureKind::NotFound,
+                "no such repository",
+            ));
+        }
+        let skills = &mut state.mcp.skills;
+        let at = match skills.iter().position(|s| s.name == name) {
+            Some(at) => at,
+            None => {
+                skills.push(SkillVisibility {
+                    name: name.clone(),
+                    hidden_globally: false,
+                    repository_overrides: Vec::new(),
+                });
+                skills.len() - 1
+            }
+        };
+        let skill = &mut skills[at];
+        match scope {
+            SkillScope::Global => skill.hidden_globally = hidden == Some(true),
+            SkillScope::Repository(id) => {
+                skill.repository_overrides.retain(|o| o.repository_id != id);
+                if let Some(hidden) = hidden {
+                    skill.repository_overrides.push(SkillRepositoryOverride {
+                        repository_id: id,
+                        hidden,
+                    });
+                }
+            }
+        }
+        skills.retain(|s| s.hidden_globally || !s.repository_overrides.is_empty());
+        skills.sort_by(|a, b| a.name.cmp(&b.name));
+        let answer = skills.clone();
+        Self::publish(&mut state, Change::SkillsChanged);
+        Ok(answer)
     }
 }
