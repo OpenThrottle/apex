@@ -66,7 +66,10 @@ pub use ot_app_core::{
     SettingsPage, SourceError, Tab, ThreadRepositoriesInput, WidthClass, source_from_env,
 };
 pub use repository_sheets::{FolderPanel, PanelFuture, WorkspacePanel};
-pub use shortcuts::{toggle_session_details, toggle_sidebar, toggle_terminal};
+pub use shortcuts::{
+    close_focused_terminal, new_terminal, terminal_has_focus, toggle_session_details,
+    toggle_sidebar, toggle_terminal,
+};
 pub use text_scale::{TextScale, TextZoom, use_text_scale, zoom};
 use tokio::sync::mpsc;
 

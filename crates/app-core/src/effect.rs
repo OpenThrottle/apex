@@ -875,6 +875,10 @@ pub enum Effect {
         action_id: ProjectActionId,
         checkout_id: CheckoutId,
     },
+    /// `terminals.open`: the login shell in this checkout's folder, or the home folder.
+    OpenTerminal {
+        checkout_id: Option<CheckoutId>,
+    },
     /// `terminals.list`.
     LoadTerminals,
     /// After `delay`, follow the terminal list (`terminals.subscribe`), replacing any earlier

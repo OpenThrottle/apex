@@ -424,6 +424,16 @@ pub enum Intent {
     },
     /// Show or hide the terminal panel at the bottom.
     ToggleTerminalPanel,
+    /// Open the user's login shell in a new terminal (plan 74423800): in the thread's worktree,
+    /// else the main checkout of the repository on screen, else the home folder. Its tab takes the
+    /// focus and the panel opens.
+    NewTerminal,
+    /// Focus the terminal tab before or after the focused one, wrapping (⌘⇧[ and ⌘⇧]).
+    StepTerminal {
+        direction: StepDirection,
+    },
+    /// Close the focused terminal's tab, stopping it first when it runs (⌘W in a terminal).
+    CloseFocusedTerminal,
     /// Make a terminal's tab the focused one.
     FocusTerminal {
         terminal_id: String,
@@ -3511,6 +3521,9 @@ impl App {
             | Intent::RunAction { .. }
             | Intent::RunActionShortcut { .. }
             | Intent::ToggleTerminalPanel
+            | Intent::NewTerminal
+            | Intent::StepTerminal { .. }
+            | Intent::CloseFocusedTerminal
             | Intent::FocusTerminal { .. }
             | Intent::TerminalInput { .. }
             | Intent::ResizeTerminal { .. }

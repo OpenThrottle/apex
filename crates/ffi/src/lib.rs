@@ -1074,6 +1074,11 @@ pub enum Intent {
         chord: String,
     },
     ToggleTerminalPanel,
+    NewTerminal,
+    StepTerminal {
+        direction: StepDirection,
+    },
+    CloseFocusedTerminal,
     FocusTerminal {
         terminal_id: String,
     },
@@ -2484,6 +2489,13 @@ pub struct TerminalPanelView {
     pub running_count: u32,
     pub banner: Option<String>,
     pub stale: bool,
+    pub empty_text: String,
+    pub new_terminal_label: String,
+    pub new_terminal_shortcut: String,
+    pub can_new_terminal: bool,
+    pub new_terminal_disabled_reason: Option<String>,
+    pub can_close_focused: bool,
+    pub can_step: bool,
 }
 
 #[uniffi::remote(Record)]

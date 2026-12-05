@@ -72,11 +72,20 @@ pub enum TerminalState {
     Exited(ExitStatus),
 }
 
+/// What a terminal runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Launch {
+    /// A command line, run as `<shell> -l -c <command>` (a project action).
+    Command(String),
+    /// The shell itself, interactive and login: `<shell> -l -i`.
+    Shell,
+}
+
 /// What to run and where.
 #[derive(Debug, Clone)]
 pub struct TerminalSpec {
-    /// The command line, run as `<shell> -l -c <command>`.
-    pub command: String,
+    /// A command, or the shell itself.
+    pub launch: Launch,
     /// The working directory.
     pub cwd: PathBuf,
     /// The complete environment the shell starts with (nothing is inherited).
@@ -96,9 +105,19 @@ impl TerminalSpec {
     /// A spec for `command` in `cwd` with an empty environment and the defaults.
     #[must_use]
     pub fn new(command: impl Into<String>, cwd: impl Into<PathBuf>) -> Self {
+        Self::launching(Launch::Command(command.into()), cwd.into())
+    }
+
+    /// A spec for an interactive login shell in `cwd` with an empty environment and the defaults.
+    #[must_use]
+    pub fn interactive(cwd: impl Into<PathBuf>) -> Self {
+        Self::launching(Launch::Shell, cwd.into())
+    }
+
+    fn launching(launch: Launch, cwd: PathBuf) -> Self {
         Self {
-            command: command.into(),
-            cwd: cwd.into(),
+            launch,
+            cwd,
             env: BTreeMap::new(),
             shell: None,
             size: None,
@@ -107,7 +126,9 @@ impl TerminalSpec {
         }
     }
 
-    fn resolve_shell(&self) -> PathBuf {
+    /// The shell the spec starts, resolved as [`TerminalSpec::shell`] says.
+    #[must_use]
+    pub fn resolve_shell(&self) -> PathBuf {
         if let Some(shell) = &self.shell {
             return shell.clone();
         }
@@ -155,6 +176,7 @@ struct Inner {
     id: TerminalId,
     key: String,
     command: String,
+    interactive: bool,
     cwd: PathBuf,
     started_at: SystemTime,
     stop_grace: Duration,
@@ -177,6 +199,7 @@ impl fmt::Debug for Terminal {
             .field("id", &self.inner.id)
             .field("key", &self.inner.key)
             .field("command", &self.inner.command)
+            .field("interactive", &self.inner.interactive)
             .finish_non_exhaustive()
     }
 }
@@ -209,8 +232,18 @@ impl Terminal {
             })
             .map_err(|e| spawn_err(&e))?;
 
-        let mut cmd = CommandBuilder::new(spec.resolve_shell());
-        cmd.args(["-l", "-c", spec.command.as_str()]);
+        let shell = spec.resolve_shell();
+        let mut cmd = CommandBuilder::new(&shell);
+        let (command, interactive) = match &spec.launch {
+            Launch::Command(command) => {
+                cmd.args(["-l", "-c", command.as_str()]);
+                (command.clone(), false)
+            }
+            Launch::Shell => {
+                cmd.args(["-l", "-i"]);
+                (shell.to_string_lossy().into_owned(), true)
+            }
+        };
         cmd.cwd(&spec.cwd);
         cmd.env_clear();
         for (k, v) in &spec.env {
@@ -228,7 +261,8 @@ impl Terminal {
         let inner = Arc::new(Inner {
             id: TerminalId::new(),
             key: key.into(),
-            command: spec.command,
+            command,
+            interactive,
             cwd: spec.cwd,
             started_at: SystemTime::now(),
             stop_grace: spec.stop_grace,
@@ -297,10 +331,16 @@ impl Terminal {
         &self.inner.key
     }
 
-    /// The command line it runs.
+    /// The command line it runs, or the shell's path for an interactive shell.
     #[must_use]
     pub fn command(&self) -> &str {
         &self.inner.command
+    }
+
+    /// Whether it runs the shell itself ([`Launch::Shell`]) rather than a command.
+    #[must_use]
+    pub fn is_interactive(&self) -> bool {
+        self.inner.interactive
     }
 
     /// Its working directory.
@@ -399,11 +439,16 @@ impl Terminal {
         }
     }
 
-    /// Stops the process group: SIGTERM, then SIGKILL after the grace period. Returns how it exited.
-    /// A terminal that already exited just returns its status.
+    /// Stops the process group: SIGTERM (SIGHUP for an interactive shell, which ignores SIGTERM,
+    /// as closing a terminal window does), then SIGKILL after the grace period. Returns how it
+    /// exited. A terminal that already exited just returns its status.
     pub async fn stop(&self) -> ExitStatus {
         if self.is_running() {
-            self.signal(Sig::Term);
+            self.signal(if self.inner.interactive {
+                Sig::Hup
+            } else {
+                Sig::Term
+            });
             let grace = self.inner.stop_grace;
             if tokio::time::timeout(grace, self.wait_exit()).await.is_err() {
                 self.signal(Sig::Kill);
@@ -420,6 +465,7 @@ impl Terminal {
             return;
         };
         let signal = match sig {
+            Sig::Hup => Signal::SIGHUP,
             Sig::Term => Signal::SIGTERM,
             Sig::Kill => Signal::SIGKILL,
         };
@@ -434,6 +480,7 @@ impl Terminal {
 
 #[derive(Clone, Copy)]
 enum Sig {
+    Hup,
     Term,
     Kill,
 }

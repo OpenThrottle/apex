@@ -147,7 +147,7 @@ private struct MainWindow: View {
     }
 }
 
-/// New Thread, the Go menu and the View menu's sidebar, details and terminal items.
+/// New Thread, Close, the Go menu and the View menu's sidebar, details and terminal items.
 private struct AppCommands: Commands {
     let model: AppModel
     @ObservedObject var chrome: AppChrome
@@ -189,6 +189,28 @@ private struct AppCommands: Commands {
                 model.send(.toggleTerminalPanel)
             }
             .keyboardShortcut("j", modifiers: .command)
+            // A new shell from anywhere, where "current" points (plan 74423800, decision 9).
+            Button("New Terminal") { model.send(.newTerminal) }
+                .keyboardShortcut("`", modifiers: [.control, .shift])
+            // ⌘⇧[ and ⌘⇧] step through the terminal tabs (decision 12); ⌘[ and ⌘] stay Back
+            // and Forward.
+            Button("Previous Terminal") { model.send(.stepTerminal(direction: .previous)) }
+                .keyboardShortcut("[", modifiers: [.command, .shift])
+            Button("Next Terminal") { model.send(.stepTerminal(direction: .next)) }
+                .keyboardShortcut("]", modifiers: [.command, .shift])
+        }
+        // ⌘W closes the focused terminal's tab while a terminal has the keyboard, else the window
+        // as before (decision 10).
+        CommandGroup(replacing: .saveItem) {
+            Button("Close") {
+                let window = NSApp.keyWindow
+                if window?.firstResponder is OTTerminalResponder {
+                    model.send(.closeFocusedTerminal)
+                } else {
+                    window?.performClose(nil)
+                }
+            }
+            .keyboardShortcut("w", modifiers: .command)
         }
     }
 }

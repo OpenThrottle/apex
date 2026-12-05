@@ -1,6 +1,6 @@
-//! Daemon-hosted PTY terminals (plan 69db36ec): a login shell running one command under a
-//! pseudo-terminal, with bounded scrollback, a replay-then-live attach and a registry of running
-//! and finished terminals.
+//! Daemon-hosted PTY terminals (plan 69db36ec): a login shell running one command, or an
+//! interactive login shell (plan 74423800), under a pseudo-terminal, with bounded scrollback, a
+//! replay-then-live attach and a registry of running and finished terminals.
 //!
 //! A leaf crate: it depends on no internal crate and reads no configuration. The caller builds the
 //! full environment ([`TerminalSpec::env`]) and the crate hands it to the shell untouched.
@@ -21,6 +21,6 @@ mod registry;
 mod scrollback;
 
 pub use error::TerminalError;
-pub use pty::{Attach, ExitStatus, Terminal, TerminalId, TerminalSpec, TerminalState};
+pub use pty::{Attach, ExitStatus, Launch, Terminal, TerminalId, TerminalSpec, TerminalState};
 pub use registry::{RegistryConfig, TerminalInfo, TerminalRegistry};
 pub use scrollback::{Limits, Scrollback};

@@ -7,7 +7,9 @@
 //!
 //! Dioxus replaces its default menu bar when one is given and does not export the default, so
 //! [`menu_bar`] rebuilds the same Window and Edit menus (Edit carries the macOS copy and paste
-//! shortcuts) and, in debug builds, the Help menu whose items Dioxus handles by id.
+//! shortcuts, which the terminal's copy and paste use too) and, in debug builds, the Help menu
+//! whose items Dioxus handles by id. Window's Close is ours rather than the predefined one: Cmd+W
+//! closes the focused terminal's tab while a terminal has the keyboard (plan 74423800).
 
 use std::cell::RefCell;
 
@@ -22,6 +24,8 @@ const COMMANDER: &str = "ot-open-commander";
 const SIDEBAR: &str = "ot-toggle-sidebar";
 const DETAILS: &str = "ot-toggle-session-details";
 const TERMINAL: &str = "ot-toggle-terminal";
+const NEW_TERMINAL: &str = "ot-new-terminal";
+const CLOSE: &str = "ot-close-window";
 const BACK: &str = "ot-history-back";
 const FORWARD: &str = "ot-history-forward";
 
@@ -60,7 +64,7 @@ fn default_menus() -> Result<Menu, dioxus::desktop::muda::Error> {
         &PredefinedMenuItem::show_all(None),
         &PredefinedMenuItem::maximize(None),
         &PredefinedMenuItem::minimize(None),
-        &PredefinedMenuItem::close_window(None),
+        &item(CLOSE, "Close Window", "CmdOrCtrl+KeyW"),
         &PredefinedMenuItem::separator(),
         &PredefinedMenuItem::quit(None),
     ])?;
@@ -103,8 +107,9 @@ fn debug_help_menu() -> Result<Submenu, dioxus::desktop::muda::Error> {
     Ok(help)
 }
 
-/// The menu bar: Window, Edit, View (Toggle Sidebar, Toggle Session Details, Toggle Terminal, Increase / Decrease / Actual Size), Go (Back / Forward / Open
-/// Commander…), and Help in debug builds.
+/// The menu bar: Window, Edit, View (Toggle Sidebar, Toggle Session Details, Toggle Terminal, New
+/// Terminal, Increase / Decrease / Actual Size), Go (Back / Forward / Open Commander…), and Help
+/// in debug builds.
 pub(crate) fn menu_bar() -> Menu {
     let menu = default_menus().unwrap_or_else(|err| {
         eprintln!("ot-app: cannot build the default menus: {err}");
@@ -116,11 +121,13 @@ pub(crate) fn menu_bar() -> Menu {
     let sidebar = item(SIDEBAR, "Toggle Sidebar", "CmdOrCtrl+KeyB");
     let details = item(DETAILS, "Toggle Session Details", "CmdOrCtrl+KeyI");
     let terminal = item(TERMINAL, "Toggle Terminal", "CmdOrCtrl+KeyJ");
+    let new_terminal = item(NEW_TERMINAL, "New Terminal", "Ctrl+Shift+Backquote");
     let view = Submenu::new("View", true);
     if let Err(err) = view.append_items(&[
         &sidebar,
         &details,
         &terminal,
+        &new_terminal,
         &PredefinedMenuItem::separator(),
         &increase,
         &decrease,
@@ -193,6 +200,16 @@ pub(crate) fn is_terminal(event: &MenuEvent) -> bool {
     event.id().as_ref() == TERMINAL
 }
 
+/// Whether a menu event is View → New Terminal.
+pub(crate) fn is_new_terminal(event: &MenuEvent) -> bool {
+    event.id().as_ref() == NEW_TERMINAL
+}
+
+/// Whether a menu event is Window → Close Window (Cmd+W).
+pub(crate) fn is_close(event: &MenuEvent) -> bool {
+    event.id().as_ref() == CLOSE
+}
+
 /// Whether a menu event is Go → Open Commander….
 pub(crate) fn is_commander(event: &MenuEvent) -> bool {
     event.id().as_ref() == COMMANDER
@@ -244,6 +261,8 @@ mod tests {
             "CmdOrCtrl+KeyB",
             "CmdOrCtrl+KeyI",
             "CmdOrCtrl+KeyJ",
+            "CmdOrCtrl+KeyW",
+            "Ctrl+Shift+Backquote",
         ] {
             assert!(
                 accelerator.parse::<Accelerator>().is_ok(),

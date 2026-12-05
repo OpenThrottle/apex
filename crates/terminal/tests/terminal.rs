@@ -16,6 +16,38 @@ fn spec(command: &str) -> TerminalSpec {
     spec
 }
 
+/// An interactive `/bin/sh` whose home is the temp folder, so the user's profile is not read.
+fn shell() -> TerminalSpec {
+    let mut spec = TerminalSpec::interactive(std::env::temp_dir());
+    spec.shell = Some("/bin/sh".into());
+    spec.env = BTreeMap::from([
+        ("PATH".to_string(), "/usr/bin:/bin".to_string()),
+        (
+            "HOME".to_string(),
+            std::env::temp_dir().to_string_lossy().into_owned(),
+        ),
+        ("ENV".to_string(), String::new()),
+    ]);
+    spec.stop_grace = Duration::from_millis(500);
+    spec
+}
+
+/// Reads the live stream into `seen` until it contains `needle`.
+async fn read_until(attach: &mut ot_terminal::Attach, seen: &mut String, needle: &str) {
+    let wait = async {
+        while !seen.contains(needle) {
+            match attach.live.recv().await {
+                Ok(chunk) => seen.push_str(&String::from_utf8_lossy(&chunk)),
+                Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => break,
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), wait)
+        .await
+        .unwrap_or_else(|_| panic!("never saw {needle:?} in {seen:?}"));
+}
+
 fn registry() -> TerminalRegistry {
     TerminalRegistry::new(RegistryConfig::default())
 }
@@ -221,4 +253,70 @@ async fn running_terminals_do_not_count_toward_the_finished_cap() {
     assert_eq!(list.len(), 2);
     assert!(list.iter().any(|i| i.id == *running.id()));
     reg.dismiss(running.id()).await.expect("dismiss");
+}
+
+#[tokio::test]
+async fn an_interactive_shell_echoes_input_resizes_and_exits_cleanly() {
+    let reg = registry();
+    let t = reg.start("shell:1", shell()).expect("start");
+    assert!(t.is_interactive());
+    assert_eq!(t.command(), "/bin/sh");
+    assert!(reg.list()[0].interactive);
+    let mut attach = t.attach();
+    let mut seen = String::from_utf8_lossy(&attach.snapshot).into_owned();
+
+    // The arithmetic is expanded by the shell, so the echo of the typed line cannot match.
+    t.write(b"echo typed-$((40+2))\n".to_vec())
+        .await
+        .expect("write");
+    read_until(&mut attach, &mut seen, "typed-42").await;
+
+    t.resize(33, 101).expect("resize");
+    t.write(b"stty size\n".to_vec()).await.expect("write");
+    read_until(&mut attach, &mut seen, "33 101").await;
+
+    t.write(b"exit\n".to_vec()).await.expect("write");
+    assert_eq!(t.wait_exit().await, ExitStatus::Code(0));
+}
+
+#[tokio::test]
+async fn an_interactive_shell_exits_with_its_status() {
+    let reg = registry();
+    let t = reg.start("shell:1", shell()).expect("start");
+    t.write(b"exit 3\n".to_vec()).await.expect("write");
+    assert_eq!(t.wait_exit().await, ExitStatus::Code(3));
+}
+
+#[tokio::test]
+async fn stop_ends_an_interactive_shell() {
+    let reg = registry();
+    let t = reg.start("shell:1", shell()).expect("start");
+    let mut attach = t.attach();
+    let mut seen = String::from_utf8_lossy(&attach.snapshot).into_owned();
+    t.write(b"echo up-$((1+1))\n".to_vec())
+        .await
+        .expect("write");
+    read_until(&mut attach, &mut seen, "up-2").await;
+    // An interactive shell ignores SIGTERM; it is hung up instead, at once.
+    let started = std::time::Instant::now();
+    let status = t.stop().await;
+    assert!(matches!(status, ExitStatus::Signal(_)), "{status:?}");
+    assert!(!t.is_running());
+    assert!(
+        started.elapsed() < Duration::from_millis(400),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn a_command_spec_is_not_interactive() {
+    assert_eq!(
+        TerminalSpec::new("ls", "/").launch,
+        ot_terminal::Launch::Command("ls".to_string())
+    );
+    assert_eq!(
+        TerminalSpec::interactive("/").launch,
+        ot_terminal::Launch::Shell
+    );
 }

@@ -902,6 +902,11 @@ pub trait AppClient: Send + Sync + 'static {
         action_id: ProjectActionId,
         checkout_id: CheckoutId,
     ) -> impl Future<Output = Fallible<TerminalSummary>> + Send;
+    /// Open the login shell in a new terminal, in the checkout's folder or the home folder.
+    fn terminals_open(
+        &self,
+        checkout_id: Option<CheckoutId>,
+    ) -> impl Future<Output = Fallible<TerminalSummary>> + Send;
     fn terminals_list(&self) -> impl Future<Output = Fallible<Vec<TerminalSummary>>> + Send;
     fn terminals_restart(
         &self,
@@ -2282,6 +2287,12 @@ impl AppClient for ot_client::Client {
         checkout_id: CheckoutId,
     ) -> Fallible<TerminalSummary> {
         OtApiClient::actions_run(self, action_id, checkout_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn terminals_open(&self, checkout_id: Option<CheckoutId>) -> Fallible<TerminalSummary> {
+        OtApiClient::terminals_open(self, checkout_id)
             .await
             .map_err(failure)
     }

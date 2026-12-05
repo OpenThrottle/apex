@@ -130,6 +130,8 @@ async fn an_action_runs_in_a_checkout_and_reports_its_output_and_exit() -> anyho
     let terminal = client.actions_run(echo.id, checkout.id).await?;
     assert_eq!(terminal.action_id, Some(echo.id));
     assert_eq!(terminal.checkout_id, Some(checkout.id));
+    assert_eq!(terminal.kind, ot_client::TerminalKind::Action);
+    assert_eq!(terminal.title, "Echo");
     assert!(matches!(
         next_event(&mut events).await?,
         TerminalEvent::Started { terminal: started } if started.id == terminal.id

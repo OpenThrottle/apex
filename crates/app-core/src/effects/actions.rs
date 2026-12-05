@@ -72,6 +72,10 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
             let outcome = settle(out, client.actions_run(action_id, checkout_id).await);
             out.send(terminal_event(terminal::Event::Ran(outcome)));
         }
+        Effect::OpenTerminal { checkout_id } => {
+            let outcome = settle(out, client.terminals_open(checkout_id).await);
+            out.send(terminal_event(terminal::Event::Opened(outcome)));
+        }
         Effect::LoadTerminals => {
             let event = match client.terminals_list().await {
                 Ok(list) => terminal::Event::Loaded(list),

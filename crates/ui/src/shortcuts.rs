@@ -9,6 +9,11 @@
 //! may not consume the key before the page sees it), so each shortcut ignores a second call in
 //! quick succession, as the commander's toggle does.
 //!
+//! The terminal's keys (plan 74423800): Ctrl+Shift+` opens a new terminal from anywhere (also a
+//! View menu item); Cmd+W closes the focused terminal's tab while a terminal has the keyboard (the
+//! Window menu's Close asks [`terminal_has_focus`] first, else closes the window); Cmd+Shift+[ and
+//! Cmd+Shift+] move between terminal tabs while the panel has the focus.
+//!
 //! The text fields here are plain (`input`, `textarea`): Cmd+B and Cmd+I are not bold or italic
 //! in any of them.
 
@@ -39,9 +44,34 @@ const chordKey = (event) => {
   return NAMED[code] || null;
 };
 const EDITING = new Set(['left', 'right', 'up', 'down']);
+const within = (selector) => {
+  const active = document.activeElement;
+  return !!(active && active.closest && active.closest(selector));
+};
+const claim = (event, message) => {
+  event.preventDefault();
+  event.stopPropagation();
+  dioxus.send(message);
+};
 window.addEventListener('keydown', (event) => {
   const cmd = mac ? event.metaKey : (event.ctrlKey && !event.metaKey);
   const ctrl = mac && event.ctrlKey;
+  // Ctrl+Shift+` on every platform: a new terminal, before the terminal itself sees the key.
+  if (event.ctrlKey && event.shiftKey && !event.metaKey && !event.altKey && event.code === 'Backquote') {
+    if (!event.repeat) claim(event, 'new-terminal');
+    return;
+  }
+  if (cmd && !ctrl && !event.altKey) {
+    const code = event.code || '';
+    if (!event.shiftKey && code === 'KeyW' && within('.term-host')) {
+      if (!event.repeat) claim(event, 'close-terminal');
+      return;
+    }
+    if (event.shiftKey && (code === 'BracketLeft' || code === 'BracketRight') && within('#term-panel')) {
+      claim(event, code === 'BracketLeft' ? 'terminal-previous' : 'terminal-next');
+      return;
+    }
+  }
   if (cmd && (ctrl || event.altKey || event.shiftKey)) {
     const key = chordKey(event);
     const chord = key && ['cmd', ctrl && 'ctrl', event.altKey && 'alt', event.shiftKey && 'shift', key]
@@ -123,6 +153,24 @@ pub fn toggle_terminal() {
     send_once("terminal", Intent::ToggleTerminalPanel);
 }
 
+/// Opens a new terminal (Ctrl+Shift+`). Safe to call twice for one press, like [`toggle_sidebar`].
+pub fn new_terminal() {
+    send_once("new-terminal", Intent::NewTerminal);
+}
+
+/// Closes the focused terminal's tab. Safe to call twice for one press, like [`toggle_sidebar`].
+pub fn close_focused_terminal() {
+    send_once("close-terminal", Intent::CloseFocusedTerminal);
+}
+
+/// Whether a terminal widget has the keyboard, so Cmd+W closes its tab rather than the window.
+pub async fn terminal_has_focus() -> bool {
+    let mut ask = document::eval(
+        "const a = document.activeElement; dioxus.send(!!(a && a.closest && a.closest('.term-host')));",
+    );
+    ask.recv::<bool>().await.unwrap_or(false)
+}
+
 /// Catches the shortcuts above anywhere in the page. Draws nothing. `chords` are the current
 /// repository's action chords (`AppView::action_chords`): the only ones the page claims.
 #[component]
@@ -140,6 +188,14 @@ pub(crate) fn ShortcutKeys(chords: Vec<String>) -> Element {
                 "sidebar" => toggle_sidebar(),
                 "details" => toggle_session_details(),
                 "terminal" => toggle_terminal(),
+                "new-terminal" => new_terminal(),
+                "close-terminal" => close_focused_terminal(),
+                "terminal-previous" => send_outside(Intent::StepTerminal {
+                    direction: ot_app_core::StepDirection::Previous,
+                }),
+                "terminal-next" => send_outside(Intent::StepTerminal {
+                    direction: ot_app_core::StepDirection::Next,
+                }),
                 _ => {
                     if let Some(chord) = key.strip_prefix("chord:") {
                         send_outside(Intent::RunActionShortcut {

@@ -54,7 +54,8 @@ use ot_domain::{
 };
 
 pub use actions::{
-    TerminalEvent, TerminalExit, TerminalId, TerminalOutput, TerminalStatus, TerminalSummary,
+    MAX_RUNNING_SHELLS, TerminalEvent, TerminalExit, TerminalId, TerminalKind, TerminalOutput,
+    TerminalStatus, TerminalSummary,
 };
 pub use chat::{
     AgentSessionChange, CHAT_PAGE_DEFAULT, CHAT_PAGE_MAX, CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX,
@@ -2017,13 +2018,19 @@ pub trait OtApi {
         checkout_id: CheckoutId,
     ) -> RpcResult<TerminalSummary>;
 
+    /// Open the user's login shell in a new terminal: in the checkout's folder, or the home folder
+    /// without one. Always a new terminal. A shell that exits with status 0 is dismissed; one that
+    /// fails stays listed. Refused while [`MAX_RUNNING_SHELLS`] shells run (local clients only).
+    #[method(name = "terminals.open", param_kind = map)]
+    async fn terminals_open(&self, checkout_id: Option<CheckoutId>) -> RpcResult<TerminalSummary>;
+
     /// Every terminal, running and finished, in start order.
     #[method(name = "terminals.list")]
     async fn terminals_list(&self) -> RpcResult<Vec<TerminalSummary>>;
 
-    /// Run the terminal's action again in the same checkout: a running terminal is stopped first,
-    /// a finished one is replaced. Reads the action's command afresh; `NOT_FOUND` once the action
-    /// or the checkout is gone (local clients only).
+    /// Run the terminal's action again in the same checkout, or a fresh shell in the same folder:
+    /// a running terminal is stopped first, a finished one is replaced. Reads the action's command
+    /// afresh; `NOT_FOUND` once the action or the checkout is gone (local clients only).
     #[method(name = "terminals.restart", param_kind = map)]
     async fn terminals_restart(&self, terminal_id: TerminalId) -> RpcResult<TerminalSummary>;
 

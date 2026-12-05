@@ -11,8 +11,8 @@ use ot_client::domain::{
     clean_action_name,
 };
 use ot_client::{
-    Base64Bytes, Change, Conflict, TerminalEvent, TerminalExit, TerminalId, TerminalOutput,
-    TerminalStatus, TerminalSummary,
+    Base64Bytes, Change, Conflict, TerminalEvent, TerminalExit, TerminalId, TerminalKind,
+    TerminalOutput, TerminalStatus, TerminalSummary,
 };
 use tokio::sync::mpsc;
 
@@ -112,6 +112,8 @@ impl ActionState {
     ) -> TerminalSummary {
         let summary = TerminalSummary {
             id: TerminalId(uuid::Uuid::now_v7().to_string()),
+            kind: TerminalKind::Action,
+            title: action.name.clone(),
             action_id: Some(action.id),
             checkout_id: Some(checkout_id),
             command: action.command.clone(),
@@ -123,6 +125,33 @@ impl ActionState {
             summary.id.clone(),
             format!("$ {}\r\n", action.command).into_bytes(),
         );
+        self.terminals.push(summary.clone());
+        self.broadcast(&TerminalEvent::Started {
+            terminal: summary.clone(),
+        });
+        summary
+    }
+
+    /// A shell terminal: it prints a prompt; a test drives the rest.
+    fn start_shell(&mut self, checkout_id: Option<CheckoutId>, cwd: String) -> TerminalSummary {
+        let folder = if checkout_id.is_some() {
+            cwd.rsplit('/').next().unwrap_or(&cwd).to_owned()
+        } else {
+            "~".to_owned()
+        };
+        let summary = TerminalSummary {
+            id: TerminalId(uuid::Uuid::now_v7().to_string()),
+            kind: TerminalKind::Shell,
+            title: format!("zsh · {folder}"),
+            action_id: None,
+            checkout_id,
+            command: "/bin/zsh".to_owned(),
+            cwd,
+            started_at: UnixMillis::now(),
+            status: TerminalStatus::Running,
+        };
+        self.scrollback
+            .insert(summary.id.clone(), format!("{folder} % ").into_bytes());
         self.terminals.push(summary.clone());
         self.broadcast(&TerminalEvent::Started {
             terminal: summary.clone(),
@@ -351,6 +380,47 @@ impl MemoryDaemon {
             .start(&action, checkout_id, checkout.path))
     }
 
+    /// `terminals.open`: always a new shell, at most [`ot_client::MAX_RUNNING_SHELLS`] running.
+    pub(super) fn terminal_open_now(
+        &self,
+        checkout_id: Option<CheckoutId>,
+    ) -> Fallible<TerminalSummary> {
+        let chat_checkouts = self.checkouts_now();
+        let mut state = self.state();
+        let cwd = match checkout_id {
+            Some(id) => chat_checkouts
+                .iter()
+                .chain(state.checkouts.iter())
+                .find(|c| c.id == id)
+                .map(|c| c.path.clone())
+                .ok_or_else(|| not_found("checkout"))?,
+            None => "/Users/demo".to_owned(),
+        };
+        let running = state
+            .actions_state
+            .terminals
+            .iter()
+            .filter(|t| t.kind == TerminalKind::Shell && t.status == TerminalStatus::Running)
+            .count();
+        if running >= ot_client::MAX_RUNNING_SHELLS {
+            return Err(invalid(format!(
+                "{} terminals are already running; close one to open another",
+                ot_client::MAX_RUNNING_SHELLS
+            )));
+        }
+        Ok(state.actions_state.start_shell(checkout_id, cwd))
+    }
+
+    /// A shell exits as the real daemon handles it: a clean exit is dismissed, a failure stays.
+    pub fn shell_exit(&self, id: &TerminalId, exit: TerminalExit) {
+        let mut state = self.state();
+        let success = exit.success();
+        state.actions_state.end(id, exit);
+        if success {
+            state.actions_state.remove(id);
+        }
+    }
+
     pub(super) fn terminal_restart_now(&self, id: &TerminalId) -> Fallible<TerminalSummary> {
         let mut state = self.state();
         let old = state
@@ -360,6 +430,13 @@ impl MemoryDaemon {
             .find(|t| t.id == *id)
             .cloned()
             .ok_or_else(|| not_found("terminal"))?;
+        if old.kind == TerminalKind::Shell {
+            state
+                .actions_state
+                .end(id, TerminalExit::Signal("Hangup".to_owned()));
+            state.actions_state.remove(id);
+            return Ok(state.actions_state.start_shell(old.checkout_id, old.cwd));
+        }
         let action = old
             .action_id
             .and_then(|id| state.actions_state.actions.iter().find(|a| a.id == id))

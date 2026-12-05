@@ -36,10 +36,16 @@ struct TerminalPanel: View {
                 TerminalBody(terminal: terminal, model: model)
                 TerminalStatusLine(terminal: terminal)
             } else {
-                Text("No terminals. Run an action from the palette or a thread's details.")
-                    .otFont(.body)
-                    .foregroundStyle(Tokens.Colors.textMuted)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                OTVStack(spacing: .md) {
+                    Text(panel.emptyText)
+                        .otFont(.body)
+                        .foregroundStyle(Tokens.Colors.textMuted)
+                    Button(panel.newTerminalLabel) { model.send(.newTerminal) }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!panel.canNewTerminal)
+                        .help(panel.newTerminalDisabledReason ?? "\(panel.newTerminalLabel) (\(panel.newTerminalShortcut))")
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .frame(height: height)
@@ -59,6 +65,13 @@ struct TerminalPanel: View {
                     }
                 }
             }
+            Button { model.send(.newTerminal) } label: {
+                Image(systemName: "plus")
+            }
+            .buttonStyle(.borderless)
+            .disabled(!panel.canNewTerminal)
+            .help(panel.newTerminalDisabledReason ?? "\(panel.newTerminalLabel) (\(panel.newTerminalShortcut))")
+            .accessibilityLabel(panel.newTerminalLabel)
             if let terminal = panel.terminal {
                 Button("Stop") { model.send(.stopTerminal(terminalId: terminal.terminalId)) }
                     .disabled(!terminal.canStop)
@@ -202,7 +215,25 @@ private struct TerminalBody: View {
 // MARK: - SwiftTerm widget
 
 /// SwiftTerm's view, marked for the key handlers.
-final class OTTerminalView: SwiftTerm.TerminalView, OTTerminalResponder {}
+final class OTTerminalView: SwiftTerm.TerminalView, OTTerminalResponder {
+    /// Take the keyboard the first time the view is in a window: a new or focused tab.
+    var focusWhenInWindow = true
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if focusWhenInWindow, let window {
+            focusWhenInWindow = false
+            window.makeFirstResponder(self)
+        }
+    }
+
+    // With the Metal renderer a click lands on SwiftTerm's Metal surface, which does not take the
+    // keyboard and hands the click up to this view: take the keyboard here.
+    override func mouseDown(with event: NSEvent) {
+        if window?.firstResponder !== self { window?.makeFirstResponder(self) }
+        super.mouseDown(with: event)
+    }
+}
 
 private struct TerminalWidget: NSViewRepresentable {
     let view: TerminalView
@@ -217,9 +248,12 @@ private struct TerminalWidget: NSViewRepresentable {
         let widget = OTTerminalView(frame: .zero)
         widget.terminalDelegate = context.coordinator
         context.coordinator.widget = widget
+        // Option stays Option, so the keyboard layout composes its characters; SwiftTerm still
+        // sends ⌥← and ⌥→ as word movement (ESC b, ESC f), as the Dioxus terminal does.
+        widget.optionAsMetaKey = false
+        // Metal where the Mac has it; SwiftTerm keeps drawing with CoreGraphics when it throws.
+        try? widget.setUseMetal(true)
         theme(widget)
-        // Take the keyboard once it is in a window (the panel opened for this terminal).
-        DispatchQueue.main.async { widget.window?.makeFirstResponder(widget) }
         return widget
     }
 

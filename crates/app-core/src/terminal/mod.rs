@@ -1,5 +1,5 @@
-//! The terminals of project actions (plan 69db36ec): the bottom panel's model and each
-//! terminal's view model.
+//! The terminals of project actions (plan 69db36ec) and shell terminals (plan 74423800): the
+//! bottom panel's model and each terminal's view model.
 //!
 //! The daemon owns the terminals, so they survive the app closing. [`Terminals`] keeps the list
 //! fresh (`terminals.list`, then `terminals.subscribe`: started, exited and dismissed events),
@@ -25,9 +25,28 @@ pub use buffer::{BUFFER_CAP, ByteBuffer, TerminalBuffers, TerminalBytes};
 pub use view_model::{TerminalView, TerminalViewModel, exit_label, status_text};
 
 use crate::client::ClientFailure;
-use crate::common::Tone;
+use crate::common::{OFFLINE_REASON, Tone};
 use crate::effect::Effect;
+use crate::task::StepDirection;
 use crate::toasts::Toast;
+use ot_client::domain::CheckoutId;
+
+/// The label of the panel's + button, the empty state's button and the palette's command.
+pub const NEW_TERMINAL_LABEL: &str = "New terminal";
+
+/// What the empty panel says.
+pub const EMPTY_PANEL_TEXT: &str =
+    "No terminals. Open one, or run an action from the palette or a thread's details.";
+
+/// The New terminal shortcut (⌃⇧`), as written on `mac` or elsewhere.
+#[must_use]
+pub fn new_terminal_shortcut(mac: bool) -> String {
+    if mac {
+        "⌃⇧`".to_owned()
+    } else {
+        "Ctrl+Shift+`".to_owned()
+    }
+}
 
 /// How long before the terminal list resubscribes after its stream ended on its own.
 pub const RESUBSCRIBE_DELAY: Duration = Duration::from_secs(1);
@@ -56,6 +75,8 @@ pub enum Event {
     },
     /// `actions.run` answered: the terminal to show.
     Ran(Result<TerminalSummary, ClientFailure>),
+    /// `terminals.open` answered: the new shell to show.
+    Opened(Result<TerminalSummary, ClientFailure>),
     /// `terminals.restart` answered with the terminal that replaced `old`.
     Restarted {
         old: TerminalId,
@@ -89,7 +110,8 @@ pub enum Event {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TerminalTabView {
     pub terminal_id: String,
-    /// The action's name (the command's first line when the action is gone).
+    /// The action's name (the command's first line when the action is gone), or the shell's title
+    /// (`zsh · apex`).
     pub title: String,
     /// The checkout it runs in.
     pub subtitle: Option<String>,
@@ -119,6 +141,19 @@ pub struct TerminalPanelView {
     pub banner: Option<String>,
     /// The terminal list is from the cache or the daemon is unreachable.
     pub stale: bool,
+    /// What the empty panel says beside its New terminal button.
+    pub empty_text: String,
+    /// The + button's and the empty state's label, "New terminal".
+    pub new_terminal_label: String,
+    /// The New terminal shortcut on macOS, "⌃⇧`", for the button's tooltip.
+    pub new_terminal_shortcut: String,
+    /// New terminal works (`Intent::NewTerminal`); it is off only while offline.
+    pub can_new_terminal: bool,
+    pub new_terminal_disabled_reason: Option<String>,
+    /// A terminal tab is focused, so ⌘W in a terminal closes it (`Intent::CloseFocusedTerminal`).
+    pub can_close_focused: bool,
+    /// There is another tab to move to (`Intent::StepTerminal`).
+    pub can_step: bool,
 }
 
 /// What names a terminal's tab: the action and the checkout, when the app knows them.
@@ -274,6 +309,7 @@ impl Terminals {
                 }
             }
             Event::Ran(outcome) => self.shown(outcome, "Could not run the action"),
+            Event::Opened(outcome) => self.shown(outcome, "Could not open a terminal"),
             Event::Restarted { old, outcome } => {
                 let replaced = outcome.is_ok();
                 let effects = self.shown(outcome, "Could not restart the terminal");
@@ -493,6 +529,50 @@ impl Terminals {
         self.follow()
     }
 
+    /// Open a new shell in `checkout_id`'s folder (the home folder without one), showing the panel.
+    pub(crate) fn open_shell(&mut self, checkout_id: Option<CheckoutId>) -> Vec<Effect> {
+        if !self.online {
+            let mut effects = vec![Effect::Toast(Toast::error(
+                "Could not open a terminal",
+                OFFLINE_REASON.to_owned(),
+            ))];
+            self.open = true;
+            effects.extend(self.follow());
+            return effects;
+        }
+        self.open = true;
+        self.banner = None;
+        let mut effects = vec![Effect::OpenTerminal { checkout_id }];
+        effects.extend(self.follow());
+        effects
+    }
+
+    /// Focus the tab before or after the focused one, wrapping at both ends.
+    pub(crate) fn step(&mut self, direction: StepDirection) -> Vec<Effect> {
+        let count = self.models.len();
+        if count < 2 {
+            return Vec::new();
+        }
+        let at = self
+            .focused
+            .as_ref()
+            .and_then(|id| self.models.iter().position(|m| m.id() == id))
+            .unwrap_or(0);
+        let next = match direction {
+            StepDirection::Previous => (at + count - 1) % count,
+            StepDirection::Next => (at + 1) % count,
+        };
+        self.focused = Some(self.models[next].id().clone());
+        self.follow()
+    }
+
+    /// Close the focused terminal's tab.
+    pub(crate) fn close_focused(&self) -> Vec<Effect> {
+        self.focused
+            .as_ref()
+            .map_or_else(Vec::new, |id| self.dismiss(id))
+    }
+
     pub(crate) fn input(&self, id: &TerminalId, data: Vec<u8>) -> Vec<Effect> {
         self.model(id).map_or_else(Vec::new, |m| m.input(data))
     }
@@ -575,6 +655,17 @@ impl Terminals {
                 .unwrap_or(u32::MAX),
             banner: self.banner.clone(),
             stale: !self.online || !self.loaded,
+            empty_text: EMPTY_PANEL_TEXT.to_owned(),
+            new_terminal_label: NEW_TERMINAL_LABEL.to_owned(),
+            new_terminal_shortcut: new_terminal_shortcut(true),
+            can_new_terminal: self.online,
+            new_terminal_disabled_reason: (!self.online).then(|| OFFLINE_REASON.to_owned()),
+            can_close_focused: self.online
+                && self
+                    .focused
+                    .as_ref()
+                    .is_some_and(|id| self.model(id).is_some()),
+            can_step: self.models.len() > 1,
         }
     }
 }
