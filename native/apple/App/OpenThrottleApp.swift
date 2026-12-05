@@ -6,6 +6,16 @@ import SwiftUI
 @main
 struct OpenThrottleApp: App {
     #if os(macOS)
+    /// The first window's size: 1000x720, or `OT_APP_WINDOW_SIZE=1400x900` (screenshots; with
+    /// `-ApplePersistenceIgnoreState YES`, since a saved window frame wins).
+    private static var startSize: CGSize {
+        let parts = (ProcessInfo.processInfo.environment["OT_APP_WINDOW_SIZE"] ?? "").split(separator: "x")
+        if parts.count == 2, let width = Double(parts[0]), let height = Double(parts[1]) {
+            return CGSize(width: width, height: height)
+        }
+        return CGSize(width: 1000, height: 720)
+    }
+
     /// The model, held without observing it: the scene reads `model.chrome` instead (see `AppChrome`).
     @StateObject private var holder = ModelHolder()
     private var model: AppModel { holder.model }
@@ -29,7 +39,7 @@ struct OpenThrottleApp: App {
             .environment(\.otTextScale, CGFloat(textScaleFactor(scale: textScale)))
             .background { TextSizeEqualsShortcut { step(textScaleIncreased) } }
         }
-        .defaultSize(width: 1000, height: 720)
+        .defaultSize(Self.startSize)
         .commands {
             AppCommands(model: model, chrome: model.chrome)
             CommandGroup(after: .toolbar) {

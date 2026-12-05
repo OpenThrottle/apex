@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT repositories.id AS \"id!\", repositories.remote_url\n           FROM json_each(?1) AS target\n           JOIN repository_checkouts ON repository_checkouts.id = target.value\n           JOIN repositories ON repositories.id = repository_checkouts.repository_id\n           ORDER BY target.key",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repositories",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "remote_url",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repositories",
+            "name": "remote_url"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "fa36a1ec6459bbd80f928ad31fb2a0bc149a5d6ed5ff7a5d64af00493f54fd28"
+}

@@ -75,6 +75,7 @@ pub mod avatars;
 pub mod badge;
 pub mod cache;
 pub mod catalog;
+pub mod chat_changes;
 pub mod chat_list;
 pub mod chat_prefs;
 pub mod chat_ref;
@@ -112,9 +113,11 @@ pub mod plans;
 mod probe;
 pub mod problem;
 pub mod project_editor;
+pub mod project_folders;
 pub mod projects;
 pub mod publish;
 pub mod repositories;
+pub mod rewind;
 pub mod run_config;
 pub mod run_screen;
 pub mod sandbox;
@@ -133,6 +136,7 @@ pub mod terminal;
 mod testing;
 pub mod text_scale;
 pub mod textgen_settings;
+pub mod thread_repositories;
 pub mod toasts;
 pub mod usage;
 pub mod window_title;
@@ -155,6 +159,11 @@ pub use appearance::{
 };
 pub use avatars::{AvatarCache, AvatarImage};
 pub use badge::{AvatarRef, ProjectBadge, ProjectRefView};
+pub use chat_changes::{
+    ChangeGroupView, ChangedFileView, ChangesBaseChoice, ChangesBaseOptionView, ChangesInput,
+    ChangesView, DiffHunkView, DiffLineKindView, DiffLineView, GroupResultView,
+    PullRequestLinkView,
+};
 pub use chat_list::{
     ChatListView, ChatRowView, ChatSectionKind, ChatSectionView, GroupTargetKind, GroupTargetView,
     NewGroupView, RowAction, RowActionView, UndoView,
@@ -169,7 +178,7 @@ pub use commander_prefs::CommanderPrefs;
 pub use common::{Clock, OFFLINE_REASON, Tone, conflict_message};
 pub use composer::{
     AccessChoiceView, ChoiceView, ComposerView, FileMentionKind, FileMentionView, MentionKey,
-    TargetChoiceView, TargetGroupView,
+    TargetChoiceView, TargetGroupView, WorktreePickerView, WorktreeRepositoryView,
 };
 pub use composer_editor::{
     EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome, MentionToken, PasteAction,
@@ -184,6 +193,7 @@ pub use conversation::{
     AppAskView, AppDecidedView, AppSurfaceView, ChatPhase, ChatView, LinkedIssueChipView,
     OpenLinkView, PermissionOutcome, QuestionOptionView, QuestionOutcome, QuestionReply,
     QuestionView, QueuedTurnView, ToolCallView, ToolCategory, TurnItemView, TurnView, UsageView,
+    WorktreePromptView,
 };
 pub use detail::{
     PlanDetailView, PlanProjectEditView, ProjectChoiceView, ReferenceKind, ReferenceView,
@@ -236,12 +246,19 @@ pub use plans::{FilterChipView, PlanFilter, PlanRowView, PlansSnapshot, PlansVie
 pub use probe::mark_first_frame;
 pub use problem::ScreenProblem;
 pub use project_editor::{AvatarState, ProjectEditorView, SwatchView};
+pub use project_folders::{
+    FolderInput, FolderRefusalView, FolderRemoveConfirmView, FolderResultView, FolderRowView,
+    ProjectFoldersView,
+};
 pub use projects::{
     ProjectDetailView, ProjectRepositoryRowView, ProjectRowView, ProjectsView, RepositoryChoiceView,
 };
 pub use publish::{PublishIncompleteView, PublishInput, PublishView};
 pub use repositories::{
     CheckoutRowView, RepositoriesView, RepositoryDetailView, RepositoryRowView,
+};
+pub use rewind::{
+    RewindInput, RewindRepoView, RewindResultView, RewindStage, RewindView, RewoundRepoView,
 };
 pub use run_screen::{LOG_WINDOW, RunView, TaskRowView, TaskSnapshot};
 pub use schedule_detail::{ScheduleDetailScreen, ScheduleDetailView, ScheduleRunRowView};
@@ -276,6 +293,10 @@ pub use text_scale::{TEXT_SCALE_STEPS, TextScale};
 pub use textgen_settings::{
     TextGenChoiceView, TextGenInput, TextGenRowView, TextGenSettingsView, TextGenTestView,
 };
+pub use thread_repositories::{
+    ThreadRepositoriesInput, ThreadRepositoriesView, ThreadRepositoryChipView,
+    ThreadRepositoryChoiceView, ThreadRepositoryPickerView,
+};
 pub use toasts::{
     Platform, RetryTarget, Toast, ToastAction, ToastActionView, ToastLink, ToastTone, ToastView,
 };
@@ -286,8 +307,9 @@ pub use usage::{
 };
 pub use worktree_settings::{
     WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeCleanNowView,
-    WorktreeCleanupLogRowView, WorktreeCleanupLogView, WorktreeField, WorktreeFieldInfo,
-    WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,
-    WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView,
-    WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
+    WorktreeCleanupLogRowView, WorktreeCleanupLogView, WorktreeCommandRowView,
+    WorktreeCommandsView, WorktreeField, WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView,
+    WorktreeInput, WorktreePreviewRowView, WorktreePreviewView, WorktreeScopeGroupView,
+    WorktreeScopeOptionView, WorktreeSettingsView, WorktreeSourceKind, WorktreeTextView,
+    WorktreeToggleView,
 };

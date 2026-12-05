@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT repository_id AS \"repository_id!\", base\n               FROM chat_pending_repositories WHERE chat_id = ?1\n               ORDER BY created_at, repository_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "repository_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_pending_repositories",
+            "name": "repository_id"
+          }
+        }
+      },
+      {
+        "name": "base",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_pending_repositories",
+            "name": "base"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "c593a83ca69496882169bd6e837f4d805c3e30dfad4c8e2c64c457b5f51e9450"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO worktree_command_approvals\n                 (repository_id, kind, command_hash, command, approved_at)\n             VALUES (?1, ?2, ?3, ?4, ?5)\n             ON CONFLICT (repository_id, kind) DO UPDATE SET\n                 command_hash = excluded.command_hash, command = excluded.command,\n                 approved_at = excluded.approved_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "6f234a233e73a895d344380b877a063561e88f3a2e717c3a29cb30467e904b57"
+}

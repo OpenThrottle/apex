@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT command_hash AS \"hash!\" FROM worktree_command_approvals\n               WHERE repository_id = ?1 AND kind = ?2",
+  "describe": {
+    "columns": [
+      {
+        "name": "hash!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worktree_command_approvals",
+            "name": "command_hash"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "04c9d0d8bc20373a49a0dd95e0e97b3d86e7aa553ebf2399c48c69adbf3bcd4d"
+}

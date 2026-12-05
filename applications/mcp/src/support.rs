@@ -92,11 +92,14 @@ fn conflict_message(conflict: Conflict) -> String {
         | Conflict::PermissionTurnSettled { .. }
         | Conflict::AppUnavailable { .. }
         | Conflict::ChildrenRunning { .. }
+        | Conflict::ChatBusy { .. }
         | Conflict::PublishIncomplete { .. }
         | Conflict::CheckoutUnusable { .. }
         | Conflict::ActionCapReached { .. }
         | Conflict::ActionNameTaken { .. }
-        | Conflict::ActionShortcutTaken { .. } => {
+        | Conflict::ActionShortcutTaken { .. }
+        | Conflict::ProjectFolderCapReached { .. }
+        | Conflict::ProjectRepositoryCapReached { .. } => {
             return conflict.to_string();
         }
     };
@@ -386,5 +389,28 @@ impl JsonSchema for Ignored {
 
     fn inline_schema() -> bool {
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ot_client::domain::ChatId;
+
+    #[test]
+    fn the_project_cap_and_a_busy_chat_say_what_the_daemon_says() {
+        let busy = Conflict::ChatBusy {
+            chat_id: ChatId::new_v7(),
+        };
+        assert_eq!(conflict_message(busy.clone()), busy.to_string());
+        let cap = Conflict::ProjectFolderCapReached { max: 128 };
+        let message = conflict_message(cap.clone());
+        assert_eq!(message, cap.to_string());
+        assert!(message.contains("128"), "{message}");
+        let repositories = Conflict::ProjectRepositoryCapReached { max: 128 };
+        assert_eq!(
+            conflict_message(repositories.clone()),
+            repositories.to_string()
+        );
     }
 }

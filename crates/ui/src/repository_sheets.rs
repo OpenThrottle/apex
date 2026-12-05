@@ -24,6 +24,26 @@ pub struct FolderPanel(pub Arc<dyn Fn() -> PanelFuture + Send + Sync>);
 /// What a panel resolves to: the folder picked, or `None` when it was dismissed.
 pub type PanelFuture = Pin<Box<dyn Future<Output = Option<String>> + Send>>;
 
+/// The platform's native file panel for a `.code-workspace` file (a project's Import workspace),
+/// shaped like [`FolderPanel`]: it resolves to the file picked, or `None` when dismissed (OT plan
+/// a2a61f62).
+#[derive(Clone)]
+pub struct WorkspacePanel(pub Arc<dyn Fn() -> PanelFuture + Send + Sync>);
+
+impl PartialEq for WorkspacePanel {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for WorkspacePanel {}
+
+impl std::fmt::Debug for WorkspacePanel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WorkspacePanel")
+    }
+}
+
 impl PartialEq for FolderPanel {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)

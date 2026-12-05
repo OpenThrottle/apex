@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chat_turn_snapshots SET end_ref_name = ?3, end_commit_sha = ?4\n                 WHERE turn_id = ?1 AND path = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "e93bea0ed26f26c561b4cf7eee1672081e09f2d356482a344faf76d4ceebd60b"
+}

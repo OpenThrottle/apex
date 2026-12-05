@@ -1,9 +1,13 @@
 //! Builders for tests.
 
+use ot_client::ProjectSummary;
 use ot_client::domain::{
-    AgentAccountId, AgentAccountRecord, CredentialKind, Plan, PlanId, PlanRun, RunId, RunStatus,
-    Task, TaskId, UnixMillis, WorkStatus,
+    AgentAccountId, AgentAccountRecord, Chat, Checkout, CheckoutId, CheckoutKind, CredentialKind,
+    Plan, PlanId, PlanRun, Project, ProjectId, Repository, RepositoryId, RunId, RunStatus, Task,
+    TaskId, UnixMillis, WorkStatus,
 };
+
+use crate::catalog::{self, Catalog};
 
 pub(crate) fn plan(title: &str, status: WorkStatus, created: i64) -> Plan {
     Plan {
@@ -89,4 +93,65 @@ pub(crate) fn account(
         first_seen_at: UnixMillis(1),
         last_seen_at: UnixMillis(2),
     }
+}
+
+/// A chat with nothing set.
+pub(crate) fn chat() -> Chat {
+    crate::chat_list::tests::chat("Thread", 1, false)
+}
+
+/// A checkout of `repository`, at `/work/<id>`.
+pub(crate) fn checkout(repository_id: RepositoryId, kind: CheckoutKind) -> Checkout {
+    let id = CheckoutId::new_v7();
+    Checkout {
+        id,
+        repository_id,
+        kind,
+        path: format!("/work/{id}"),
+        branch: Some("main".to_owned()),
+        display_name: "main".to_owned(),
+        foreign_skill_injection_enabled: false,
+        managed: false,
+        busy: false,
+        missing_since: None,
+        created_at: UnixMillis(1),
+        updated_at: UnixMillis(1),
+    }
+}
+
+/// A catalog with repositories named `names` and one project linking the first `linked` of them.
+/// Returns the repositories' ids in order.
+pub(crate) fn catalog_with_project(names: &[&str], linked: usize) -> (Catalog, Vec<RepositoryId>) {
+    let repositories: Vec<Repository> = names
+        .iter()
+        .map(|name| Repository {
+            id: RepositoryId::new_v7(),
+            name: (*name).to_owned(),
+            remote_url: None,
+            default_branch: Some("main".to_owned()),
+            created_at: UnixMillis(1),
+            updated_at: UnixMillis(1),
+            archived_at: None,
+        })
+        .collect();
+    let ids: Vec<RepositoryId> = repositories.iter().map(|r| r.id).collect();
+    let mut catalog = Catalog::default();
+    catalog.update(catalog::Event::Loaded {
+        projects: vec![ProjectSummary {
+            project: Project {
+                id: ProjectId::new_v7(),
+                name: "Project".to_owned(),
+                description: None,
+                abbreviation: None,
+                color: ot_client::domain::project_color_for("Project"),
+                avatar_version: None,
+                created_at: UnixMillis(1),
+                updated_at: UnixMillis(1),
+            },
+            repository_ids: ids[..linked].to_vec(),
+            plan_count: 0,
+        }],
+        repositories,
+    });
+    (catalog, ids)
 }

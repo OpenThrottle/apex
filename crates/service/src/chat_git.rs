@@ -1,0 +1,1371 @@
+//! A chat's changes and Git actions per repository (OT plan a2a61f62, decisions 6, 10, 12, 13):
+//! `chat.changes`, `chat.commit`, `chat.push`, `chat.openPullRequest` and `chat.shipAll`.
+//!
+//! A chat's targets are checkouts; each is one group, followed by a group for every checked-out
+//! submodule inside it (a submodule is a repository of its own, and the parent's diff shows only
+//! the pointer move). Actions run in the group's working tree and go through the same pieces a
+//! plan run uses: `ot-git` for commit and push (a push to an HTTPS remote authenticates with the
+//! forge CLI's credential helper, as `repository.publish` does) and the forge adapters for the
+//! pull request. Nothing is ever forced.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use ot_api::domain::{
+    Chat, ChatId, ChatPullRequest, Checkout, CheckoutId, ForgeKind, Repository, RepositoryId,
+    SettingKey,
+};
+use ot_api::{
+    ApiError, ChangesBase, ChatChanges, CommittedChange, DiffHunk, DiffLine, DiffLineKind,
+    FileChangeKind, FileDiff, GitActionError, GitActionStep, RepoActionResult, RepoChanges,
+    RepoDiff, RpcResult, ShipMessages,
+};
+use ot_git::{ChangeKind, CommitRequest, DiffBase, Git, GitError, LineKind};
+use ot_loop::{Forge, PullRequestRequest};
+use ot_textgen::{PullRequestText, TextContext, TextKind};
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
+
+use crate::Service;
+use crate::clone::credential_helper;
+use crate::rpc::store_error;
+
+/// How many groups `chat.changes` asks git about at once.
+const CHANGES_CONCURRENCY: usize = 4;
+
+/// The most changed files listed in the details sent to the text model.
+const SUMMARY_FILES: usize = 60;
+
+/// One checkout the chat's changes are shown for.
+#[derive(Clone, Debug)]
+struct Group {
+    /// None for a submodule that is not a registered checkout: shown, but with no actions.
+    checkout_id: Option<CheckoutId>,
+    repository: Repository,
+    path: PathBuf,
+    name: String,
+    is_submodule: bool,
+    parent: Option<CheckoutId>,
+}
+
+/// A pull request `chat.shipAll` opened, whose body can still get the links.
+struct Opened {
+    index: usize,
+    repository_id: RepositoryId,
+    number: i64,
+    body: String,
+    path: PathBuf,
+    forge: Arc<dyn Forge>,
+}
+
+fn invalid<T>(why: impl Into<String>) -> RpcResult<T> {
+    Err(ApiError::Invalid(why.into()).into())
+}
+
+fn failure(step: GitActionStep, message: impl Into<String>) -> GitActionError {
+    GitActionError {
+        step,
+        message: message.into(),
+    }
+}
+
+const fn file_kind(kind: ChangeKind) -> FileChangeKind {
+    match kind {
+        ChangeKind::Added => FileChangeKind::Added,
+        ChangeKind::Modified => FileChangeKind::Modified,
+        ChangeKind::Deleted => FileChangeKind::Deleted,
+        ChangeKind::Renamed => FileChangeKind::Renamed,
+        ChangeKind::Copied => FileChangeKind::Copied,
+        ChangeKind::TypeChanged => FileChangeKind::TypeChanged,
+    }
+}
+
+fn repo_diff(diff: ot_git::Diff) -> RepoDiff {
+    RepoDiff {
+        base_ref: diff.base_ref,
+        truncated: diff.truncated,
+        note: diff.note,
+        files: diff
+            .files
+            .into_iter()
+            .map(|file| FileDiff {
+                path: file.path,
+                original_path: file.original_path,
+                kind: file_kind(file.kind),
+                binary: file.binary,
+                additions: file.additions,
+                deletions: file.deletions,
+                submodule: file.submodule,
+                hunks: file
+                    .hunks
+                    .into_iter()
+                    .map(|hunk| DiffHunk {
+                        old_start: hunk.old_start,
+                        old_lines: hunk.old_lines,
+                        new_start: hunk.new_start,
+                        new_lines: hunk.new_lines,
+                        header: hunk.header,
+                        lines: hunk
+                            .lines
+                            .into_iter()
+                            .map(|line| DiffLine {
+                                kind: match line.kind {
+                                    LineKind::Context => DiffLineKind::Context,
+                                    LineKind::Added => DiffLineKind::Added,
+                                    LineKind::Removed => DiffLineKind::Removed,
+                                },
+                                text: line.text,
+                                no_newline_at_eof: line.no_newline_at_eof,
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+    }
+}
+
+/// The branch a group's diff is measured against: the repository's default, else what `origin/HEAD`
+/// says, else `main`.
+async fn default_branch_of(git: &Git, group: &Group, cancel: &CancellationToken) -> String {
+    if let Some(branch) = group.repository.default_branch.as_deref() {
+        return branch.to_owned();
+    }
+    match ot_git::default_branch(git, &group.path, cancel).await {
+        Ok(Some(branch)) => branch,
+        _ => "main".to_owned(),
+    }
+}
+
+/// A group as `chat.changes` shows it when git could not be asked.
+fn unreadable(group: &Group, pull_request: Option<ChatPullRequest>, why: String) -> RepoChanges {
+    RepoChanges {
+        repository_id: group.repository.id,
+        checkout_id: group.checkout_id,
+        path: group.path.to_string_lossy().into_owned(),
+        name: group.name.clone(),
+        branch: None,
+        upstream: None,
+        ahead: 0,
+        behind: 0,
+        is_submodule: group.is_submodule,
+        parent_checkout_id: group.parent,
+        diff: RepoDiff::default(),
+        pull_request,
+        error: Some(why),
+    }
+}
+
+/// One group's status and diff. Never fails: a refusal from git is the group's `error`.
+async fn read_group(
+    git: &Git,
+    group: &Group,
+    base: ChangesBase,
+    pull_request: Option<ChatPullRequest>,
+) -> RepoChanges {
+    let cancel = CancellationToken::new();
+    let status = match ot_git::status(git, &group.path, &cancel).await {
+        Ok(status) => status,
+        Err(err) => return unreadable(group, pull_request, err.to_string()),
+    };
+    let base = match base {
+        ChangesBase::Head => DiffBase::Head,
+        ChangesBase::MergeBase => DiffBase::MergeBase {
+            default_branch: default_branch_of(git, group, &cancel).await,
+        },
+    };
+    let diff = match ot_git::diff(git, &group.path, &base, &cancel).await {
+        Ok(diff) => diff,
+        Err(err) => return unreadable(group, pull_request, err.to_string()),
+    };
+    RepoChanges {
+        repository_id: group.repository.id,
+        checkout_id: group.checkout_id,
+        path: group.path.to_string_lossy().into_owned(),
+        name: group.name.clone(),
+        branch: status.branch,
+        upstream: status.upstream,
+        ahead: status.ahead,
+        behind: status.behind,
+        is_submodule: group.is_submodule,
+        parent_checkout_id: group.parent,
+        diff: repo_diff(diff),
+        pull_request,
+        error: None,
+    }
+}
+
+/// `- path (+added -removed)` lines for the text model.
+fn summary_of(diff: &ot_git::Diff) -> String {
+    let mut lines: Vec<String> = diff
+        .files
+        .iter()
+        .take(SUMMARY_FILES)
+        .map(|file| format!("- {} (+{} -{})", file.path, file.additions, file.deletions))
+        .collect();
+    if diff.files.len() > SUMMARY_FILES {
+        lines.push(format!("- and {} more", diff.files.len() - SUMMARY_FILES));
+    }
+    format!("Changed files:\n{}", lines.join("\n"))
+}
+
+/// The header of a commit made for a chat when nothing better is known.
+fn fallback_message(chat: &Chat) -> String {
+    let title: String = chat
+        .title
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(60)
+        .collect();
+    format!("chore: changes from chat \"{title}\"")
+}
+
+fn is_https(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
+}
+
+impl Service {
+    async fn chat_for_git(&self, chat_id: ChatId) -> RpcResult<Chat> {
+        self.store
+            .get_chat(chat_id)
+            .await
+            .map_err(store_error)?
+            .ok_or_else(|| ApiError::NotFound(format!("chat {chat_id}")).into())
+    }
+
+    /// The chat's groups: each target checkout, then its checked-out submodules. A target that
+    /// is no longer registered is left out. A checkout shown once is not shown again (a
+    /// submodule that is also a target keeps its place under the parent).
+    async fn chat_groups(&self, chat: &Chat, git: &Git) -> RpcResult<Vec<Group>> {
+        let cancel = CancellationToken::new();
+        let registered = self.store.list_checkouts(None).await.map_err(store_error)?;
+        let by_id: HashMap<CheckoutId, &Checkout> = registered.iter().map(|c| (c.id, c)).collect();
+        let by_path: HashMap<&str, &Checkout> =
+            registered.iter().map(|c| (c.path.as_str(), c)).collect();
+        let mut repositories: HashMap<RepositoryId, Repository> = HashMap::new();
+        let mut seen: HashSet<CheckoutId> = HashSet::new();
+        let mut groups = Vec::new();
+        for id in &chat.targets {
+            let Some(checkout) = by_id.get(id) else {
+                continue;
+            };
+            if !seen.insert(checkout.id) {
+                continue;
+            }
+            let Some(repository) = self
+                .group_repository(&mut repositories, checkout.repository_id)
+                .await?
+            else {
+                continue;
+            };
+            let dir = PathBuf::from(&checkout.path);
+            groups.push(Group {
+                checkout_id: Some(checkout.id),
+                repository: repository.clone(),
+                path: dir.clone(),
+                name: repository.name.clone(),
+                is_submodule: false,
+                parent: None,
+            });
+            let submodules = ot_git::submodule_paths(git, &dir, &cancel)
+                .await
+                .unwrap_or_default();
+            for relative in submodules {
+                let path = dir.join(&relative);
+                let found = by_path.get(path.to_string_lossy().as_ref()).copied();
+                if let Some(found) = found {
+                    if !seen.insert(found.id) {
+                        continue;
+                    }
+                    let Some(sub) = self
+                        .group_repository(&mut repositories, found.repository_id)
+                        .await?
+                    else {
+                        continue;
+                    };
+                    groups.push(Group {
+                        checkout_id: Some(found.id),
+                        repository: sub.clone(),
+                        path,
+                        name: sub.name.clone(),
+                        is_submodule: true,
+                        parent: Some(checkout.id),
+                    });
+                } else {
+                    let name = relative.file_name().map_or_else(
+                        || relative.to_string_lossy().into_owned(),
+                        |name| name.to_string_lossy().into_owned(),
+                    );
+                    groups.push(Group {
+                        checkout_id: None,
+                        repository: repository.clone(),
+                        path,
+                        name,
+                        is_submodule: true,
+                        parent: Some(checkout.id),
+                    });
+                }
+            }
+        }
+        Ok(groups)
+    }
+
+    async fn group_repository(
+        &self,
+        cache: &mut HashMap<RepositoryId, Repository>,
+        id: RepositoryId,
+    ) -> RpcResult<Option<Repository>> {
+        if let Some(found) = cache.get(&id) {
+            return Ok(Some(found.clone()));
+        }
+        let found = self.store.get_repository(id).await.map_err(store_error)?;
+        if let Some(repository) = &found {
+            cache.insert(id, repository.clone());
+        }
+        Ok(found)
+    }
+
+    /// The group an action on `checkout_id` runs in: one of the chat's targets or a registered
+    /// submodule inside one.
+    async fn action_group(&self, chat: &Chat, checkout_id: CheckoutId) -> RpcResult<Group> {
+        let groups = self.chat_groups(chat, &Git::new("git")).await?;
+        groups
+            .into_iter()
+            .find(|group| group.checkout_id == Some(checkout_id))
+            .map_or_else(
+                || {
+                    invalid(format!(
+                        "checkout {checkout_id} is not one of this chat's targets or a submodule \
+                         of one"
+                    ))
+                },
+                Ok,
+            )
+    }
+
+    /// `chat.changes`.
+    pub(crate) async fn chat_changes(
+        &self,
+        chat_id: ChatId,
+        base: Option<ChangesBase>,
+    ) -> RpcResult<ChatChanges> {
+        let chat = self.chat_for_git(chat_id).await?;
+        let git = Git::new("git");
+        let groups = self.chat_groups(&chat, &git).await?;
+        let base = base.unwrap_or_default();
+        let permits = Arc::new(Semaphore::new(CHANGES_CONCURRENCY));
+        let mut tasks = JoinSet::new();
+        let pull_request_of = |group: &Group| {
+            group.checkout_id.and_then(|_| {
+                chat.pull_requests
+                    .iter()
+                    .find(|pr| pr.repository_id == group.repository.id)
+                    .cloned()
+            })
+        };
+        for (index, group) in groups.iter().enumerate() {
+            let (permits, git, group) = (Arc::clone(&permits), git.clone(), group.clone());
+            let pull_request = pull_request_of(&group);
+            tasks.spawn(async move {
+                let _permit = permits.acquire_owned().await;
+                (index, read_group(&git, &group, base, pull_request).await)
+            });
+        }
+        let mut read: Vec<Option<RepoChanges>> = vec![None; groups.len()];
+        while let Some(done) = tasks.join_next().await {
+            if let Ok((index, changes)) = done {
+                read[index] = Some(changes);
+            }
+        }
+        let groups = groups
+            .iter()
+            .zip(read)
+            .map(|(group, changes)| {
+                changes.unwrap_or_else(|| {
+                    unreadable(
+                        group,
+                        pull_request_of(group),
+                        "reading the changes failed unexpectedly".to_owned(),
+                    )
+                })
+            })
+            .collect();
+        Ok(ChatChanges { groups })
+    }
+
+    /// The remote a repository's pushes and pull requests go to: the source control setting.
+    async fn remote_name(&self, repository: &Repository) -> RpcResult<String> {
+        let setting = self
+            .store
+            .resolve_setting(SettingKey::SourceControlRemote, Some(repository.id))
+            .await
+            .map_err(store_error)?;
+        Ok(setting
+            .value
+            .as_str()
+            .map(str::trim)
+            .filter(|remote| !remote.is_empty())
+            .unwrap_or("origin")
+            .to_owned())
+    }
+
+    /// The `-c` pairs a push to `remote` needs: the forge CLI's credential helper when the
+    /// remote is HTTPS, as `repository.publish` does.
+    async fn push_config(
+        &self,
+        git: &Git,
+        group: &Group,
+        remote: &str,
+        kind: Option<ForgeKind>,
+    ) -> Vec<String> {
+        let kind = match kind {
+            Some(kind) => Some(kind),
+            None => self.forges.kind_of(&group.repository).await.ok(),
+        };
+        let url = git
+            .output(
+                &group.path,
+                &["config", "--get", &format!("remote.{remote}.url")],
+                &CancellationToken::new(),
+            )
+            .await
+            .ok()
+            .map(|out| out.stdout.trim().to_owned())
+            .unwrap_or_default();
+        if is_https(&url) {
+            credential_helper(kind)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// A commit message from the text model (when one is set up) for the working tree's changes.
+    async fn generated_commit_message(&self, chat: &Chat, git: &Git, dir: &Path) -> Option<String> {
+        let textgen = &self.textgen_settings.textgen;
+        textgen.generator()?;
+        let diff = ot_git::diff(git, dir, &DiffBase::Head, &CancellationToken::new())
+            .await
+            .ok()?;
+        let context = TextContext::new(chat.title.clone()).with_details(summary_of(&diff));
+        let text = textgen.generate(TextKind::CommitMessage, &context).await?;
+        text.lines()
+            .next()
+            .is_some_and(|header| !header.trim().is_empty())
+            .then_some(text)
+    }
+
+    /// A pull request's title and body from the text model (when one is set up).
+    async fn generated_pull_request(
+        &self,
+        chat: &Chat,
+        git: &Git,
+        dir: &Path,
+        base: &str,
+    ) -> Option<(String, String)> {
+        let textgen = &self.textgen_settings.textgen;
+        textgen.generator()?;
+        let diff = ot_git::diff(
+            git,
+            dir,
+            &DiffBase::MergeBase {
+                default_branch: base.to_owned(),
+            },
+            &CancellationToken::new(),
+        )
+        .await
+        .ok()?;
+        let context = TextContext::new(chat.title.clone()).with_details(summary_of(&diff));
+        let text = textgen.generate(TextKind::PullRequest, &context).await?;
+        let pr = PullRequestText::split(&text);
+        (!pr.title.is_empty()).then_some((pr.title, pr.body))
+    }
+
+    /// Commit the group's changes. Sets `result.committed`, or `result.error` on a failure.
+    async fn commit_step(
+        &self,
+        chat: &Chat,
+        group: &Group,
+        message: Option<String>,
+        all: bool,
+        result: &mut RepoActionResult,
+    ) {
+        let git = Git::new("git");
+        let message = match message.filter(|message| !message.trim().is_empty()) {
+            Some(message) => message,
+            None => match self.generated_commit_message(chat, &git, &group.path).await {
+                Some(message) => message,
+                None => fallback_message(chat),
+            },
+        };
+        let outcome = ot_git::commit(
+            &git,
+            &group.path,
+            CommitRequest { message, all },
+            &CancellationToken::new(),
+        )
+        .await;
+        match outcome {
+            Ok(outcome) => {
+                result.committed = Some(CommittedChange {
+                    sha: outcome.sha,
+                    subject: outcome.subject,
+                });
+            }
+            Err(GitError::NothingToCommit) => {
+                result.error = Some(failure(GitActionStep::Commit, "there is nothing to commit"));
+            }
+            Err(err) => result.error = Some(failure(GitActionStep::Commit, err.to_string())),
+        }
+    }
+
+    /// Push the group's branch to `remote` with its upstream. Sets `result.pushed`, or
+    /// `result.error` (with `step`) on a failure.
+    async fn push_step(
+        &self,
+        group: &Group,
+        remote: &str,
+        kind: Option<ForgeKind>,
+        step: GitActionStep,
+        result: &mut RepoActionResult,
+    ) {
+        let git = Git::new("git");
+        let cancel = CancellationToken::new();
+        let branch = match ot_git::current_branch(&git, &group.path, &cancel).await {
+            Ok(Some(branch)) => branch,
+            Ok(None) => {
+                result.error = Some(failure(
+                    step,
+                    "HEAD is detached: check out a branch to push it",
+                ));
+                return;
+            }
+            Err(err) => {
+                result.error = Some(failure(step, err.to_string()));
+                return;
+            }
+        };
+        let config = self.push_config(&git, group, remote, kind).await;
+        match ot_git::push_with_upstream(&git, &group.path, remote, &branch, &config, &cancel).await
+        {
+            Ok(outcome) => result.pushed = result.pushed || !outcome.up_to_date,
+            Err(GitError::PushRejected(_)) => {
+                result.error = Some(failure(
+                    step,
+                    format!(
+                        "{remote} has commits {branch} lacks: pull or rebase, then push again \
+                         (a push is never forced)"
+                    ),
+                ));
+            }
+            Err(err) => result.error = Some(failure(step, err.to_string())),
+        }
+    }
+
+    /// Open (or find) the chat's pull request for the group, pushing first when the branch has no
+    /// upstream or is ahead. Sets `result.pull_request` and `result.pushed`, or `result.error`.
+    /// Answers what a new pull request needs for its links when one was opened.
+    #[allow(clippy::too_many_arguments)]
+    async fn pull_request_step(
+        &self,
+        chat: &Chat,
+        group: &Group,
+        title: Option<String>,
+        body: Option<String>,
+        draft: Option<bool>,
+        index: usize,
+        result: &mut RepoActionResult,
+    ) -> Option<Opened> {
+        let git = Git::new("git");
+        let cancel = CancellationToken::new();
+        let resolved = match self.forges.resolve(&group.repository, None).await {
+            Ok(resolved) => resolved,
+            Err(unavailable) => {
+                result.error = Some(failure(GitActionStep::PullRequest, unavailable.0));
+                return None;
+            }
+        };
+        let status = match ot_git::status(&git, &group.path, &cancel).await {
+            Ok(status) => status,
+            Err(err) => {
+                result.error = Some(failure(GitActionStep::PullRequest, err.to_string()));
+                return None;
+            }
+        };
+        if status.upstream.is_none() || status.ahead > 0 {
+            self.push_step(
+                group,
+                &resolved.remote,
+                Some(resolved.kind),
+                GitActionStep::Push,
+                result,
+            )
+            .await;
+            if result.error.is_some() {
+                return None;
+            }
+        }
+        let existing = match self.store.chat_pull_requests(chat.id).await {
+            Ok(all) => all
+                .into_iter()
+                .find(|pr| pr.repository_id == group.repository.id),
+            Err(err) => {
+                result.error = Some(failure(GitActionStep::PullRequest, err.to_string()));
+                return None;
+            }
+        };
+        if let Some(existing) = existing {
+            result.pull_request = Some(existing);
+            return None;
+        }
+        let Some(branch) = status.branch else {
+            result.error = Some(failure(
+                GitActionStep::PullRequest,
+                "HEAD is detached: check out a branch to open a pull request",
+            ));
+            return None;
+        };
+        let base = match resolved.base.clone() {
+            Some(base) => base,
+            None => default_branch_of(&git, group, &cancel).await,
+        };
+        let head_sha = match git.run(&group.path, &["rev-parse", "HEAD"], &cancel).await {
+            Ok(sha) => sha.trim().to_owned(),
+            Err(err) => {
+                result.error = Some(failure(GitActionStep::PullRequest, err.to_string()));
+                return None;
+            }
+        };
+        let generated = if title.as_deref().is_some_and(|t| !t.trim().is_empty()) {
+            None
+        } else {
+            self.generated_pull_request(chat, &git, &group.path, &base)
+                .await
+        };
+        let title = title
+            .filter(|title| !title.trim().is_empty())
+            .or_else(|| generated.as_ref().map(|(title, _)| title.clone()))
+            .unwrap_or_else(|| fallback_message(chat));
+        let body = body
+            .or_else(|| generated.map(|(_, body)| body))
+            .unwrap_or_else(|| format!("Opened from chat \"{}\".", chat.title.trim()));
+        let request = PullRequestRequest {
+            kind: resolved.kind,
+            worktree: group.path.clone(),
+            remote: resolved.remote.clone(),
+            branch,
+            base,
+            draft: draft.unwrap_or(resolved.draft),
+            head_sha,
+            title,
+            body: body.clone(),
+        };
+        let number = match resolved.forge.open_pull_request(&request, &cancel).await {
+            Ok(number) => number,
+            Err(err) => {
+                result.error = Some(failure(GitActionStep::PullRequest, err.to_string()));
+                return None;
+            }
+        };
+        let url = match resolved
+            .forge
+            .pull_request(&group.path, number, &cancel)
+            .await
+        {
+            Ok(found) if !found.url.trim().is_empty() => found.url,
+            Ok(_) => {
+                result.error = Some(failure(
+                    GitActionStep::PullRequest,
+                    format!("opened pull request #{number} but the forge gave no address for it"),
+                ));
+                return None;
+            }
+            Err(err) => {
+                result.error = Some(failure(
+                    GitActionStep::PullRequest,
+                    format!("opened pull request #{number} but could not read it back: {err}"),
+                ));
+                return None;
+            }
+        };
+        match self
+            .store
+            .upsert_chat_pull_request(chat.id, group.repository.id, &url, Some(number))
+            .await
+        {
+            Ok(stored) => result.pull_request = Some(stored),
+            Err(err) => {
+                result.error = Some(failure(
+                    GitActionStep::PullRequest,
+                    format!("opened {url} but could not record it: {err}"),
+                ));
+                return None;
+            }
+        }
+        Some(Opened {
+            index,
+            repository_id: group.repository.id,
+            number,
+            body,
+            path: group.path.clone(),
+            forge: resolved.forge,
+        })
+    }
+
+    /// `chat.commit`.
+    pub(crate) async fn chat_commit(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        message: Option<String>,
+        all: Option<bool>,
+    ) -> RpcResult<RepoActionResult> {
+        let chat = self.chat_for_git(chat_id).await?;
+        let group = self.action_group(&chat, checkout_id).await?;
+        let mut result = RepoActionResult::new(checkout_id, group.repository.id);
+        self.commit_step(&chat, &group, message, all.unwrap_or(true), &mut result)
+            .await;
+        Ok(result)
+    }
+
+    /// `chat.push`.
+    pub(crate) async fn chat_push(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+    ) -> RpcResult<RepoActionResult> {
+        let chat = self.chat_for_git(chat_id).await?;
+        let group = self.action_group(&chat, checkout_id).await?;
+        let mut result = RepoActionResult::new(checkout_id, group.repository.id);
+        let remote = self.remote_name(&group.repository).await?;
+        self.push_step(&group, &remote, None, GitActionStep::Push, &mut result)
+            .await;
+        Ok(result)
+    }
+
+    /// `chat.openPullRequest`.
+    pub(crate) async fn chat_open_pull_request(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        title: Option<String>,
+        body: Option<String>,
+        draft: Option<bool>,
+    ) -> RpcResult<RepoActionResult> {
+        let chat = self.chat_for_git(chat_id).await?;
+        let group = self.action_group(&chat, checkout_id).await?;
+        let mut result = RepoActionResult::new(checkout_id, group.repository.id);
+        self.pull_request_step(&chat, &group, title, body, draft, 0, &mut result)
+            .await;
+        Ok(result)
+    }
+
+    /// `chat.shipAll`.
+    pub(crate) async fn chat_ship_all(
+        &self,
+        chat_id: ChatId,
+        messages: Option<ShipMessages>,
+        draft: Option<bool>,
+    ) -> RpcResult<Vec<RepoActionResult>> {
+        let chat = self.chat_for_git(chat_id).await?;
+        let git = Git::new("git");
+        let cancel = CancellationToken::new();
+        let groups = self.chat_groups(&chat, &git).await?;
+        let messages = messages.unwrap_or_default();
+
+        // A submodule goes before its parent: the parent's commit then records a pointer to a
+        // commit that is already pushed.
+        let mut order = Vec::with_capacity(groups.len());
+        let mut at = 0;
+        while at < groups.len() {
+            let start = at;
+            at += 1;
+            while at < groups.len() && groups[at].is_submodule {
+                at += 1;
+            }
+            order.extend(start + 1..at);
+            order.push(start);
+        }
+
+        let mut results: Vec<Option<RepoActionResult>> = vec![None; groups.len()];
+        let mut opened: Vec<Opened> = Vec::new();
+        for index in order {
+            let group = &groups[index];
+            let Some(checkout_id) = group.checkout_id else {
+                continue;
+            };
+            let status = match ot_git::status(&git, &group.path, &cancel).await {
+                Ok(status) => status,
+                Err(err) => {
+                    let mut result = RepoActionResult::new(checkout_id, group.repository.id);
+                    result.error = Some(failure(GitActionStep::Commit, err.to_string()));
+                    results[index] = Some(result);
+                    continue;
+                }
+            };
+            let dirty = !status.is_clean();
+            let unpushed = status.ahead > 0
+                || ot_git::has_unpushed(&git, &group.path, &cancel)
+                    .await
+                    .unwrap_or(false);
+            if !dirty && !unpushed {
+                continue;
+            }
+            let mut result = RepoActionResult::new(checkout_id, group.repository.id);
+            if dirty {
+                self.commit_step(
+                    &chat,
+                    group,
+                    messages.get(&checkout_id).cloned(),
+                    true,
+                    &mut result,
+                )
+                .await;
+            }
+            if result.error.is_none()
+                && let Some(new) = self
+                    .pull_request_step(&chat, group, None, None, draft, index, &mut result)
+                    .await
+            {
+                opened.push(new);
+            }
+            results[index] = Some(result);
+        }
+
+        self.link_pull_requests(chat_id, &opened, &mut results)
+            .await;
+        Ok(results.into_iter().flatten().collect())
+    }
+
+    /// One edit per pull request this run opened: append the chat's other pull requests to its
+    /// body. Skipped when the chat has only one. A failed edit is a warning on that result.
+    async fn link_pull_requests(
+        &self,
+        chat_id: ChatId,
+        opened: &[Opened],
+        results: &mut [Option<RepoActionResult>],
+    ) {
+        if opened.is_empty() {
+            return;
+        }
+        let all = match self.store.chat_pull_requests(chat_id).await {
+            Ok(all) if all.len() > 1 => all,
+            _ => return,
+        };
+        let mut names: HashMap<RepositoryId, String> = HashMap::new();
+        for pr in &all {
+            if let Ok(Some(repository)) = self.store.get_repository(pr.repository_id).await {
+                names.insert(pr.repository_id, repository.name);
+            }
+        }
+        for pr in opened {
+            let links: Vec<String> = all
+                .iter()
+                .filter(|other| other.repository_id != pr.repository_id)
+                .map(|other| {
+                    let name = names
+                        .get(&other.repository_id)
+                        .map_or("pull request", String::as_str);
+                    format!("- [{name}]({})", other.url)
+                })
+                .collect();
+            let body = if pr.body.trim().is_empty() {
+                format!("## Related pull requests\n\n{}\n", links.join("\n"))
+            } else {
+                format!(
+                    "{}\n\n## Related pull requests\n\n{}\n",
+                    pr.body.trim_end(),
+                    links.join("\n")
+                )
+            };
+            let edited = pr
+                .forge
+                .update_pull_request_body(&pr.path, pr.number, &body, &CancellationToken::new())
+                .await;
+            if let Err(err) = edited
+                && let Some(result) = results[pr.index].as_mut()
+            {
+                result.warnings.push(format!(
+                    "could not link the other pull requests into #{}: {err}",
+                    pr.number
+                ));
+            }
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::process::Command;
+    use std::sync::Arc;
+
+    use jsonrpsee::core::params::ObjectParams;
+    use ot_agents::secrets::{MemorySecretStore, SecretStore};
+    use ot_api::domain::{
+        ChatAccess, CheckoutKind, NewChat, NewCheckout, NewRepository, RepositoryId,
+    };
+    use ot_api::{FileChangeKind, GitActionStep};
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::{Config, ForgeChoice};
+
+    fn sh(dir: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "protocol.file.allow=always"])
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn write(dir: &Path, name: &str, text: &str) {
+        let path = dir.join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("mkdir");
+        }
+        std::fs::write(path, text).expect("write");
+    }
+
+    /// A repository with one commit on `main`, an identity, and no remote.
+    fn repo(dir: &Path) {
+        std::fs::create_dir_all(dir).expect("mkdir");
+        sh(dir, &["init", "-q", "-b", "main"]);
+        sh(dir, &["config", "user.name", "t"]);
+        sh(dir, &["config", "user.email", "t@example.com"]);
+        sh(dir, &["config", "commit.gpgsign", "false"]);
+        write(dir, "a.txt", "a\n");
+        sh(dir, &["add", "-A"]);
+        sh(dir, &["commit", "-q", "-m", "init"]);
+    }
+
+    /// A bare repository `origin` for `dir`, with `main` pushed and tracked.
+    fn with_remote(dir: &Path, bare: &Path) {
+        std::fs::create_dir_all(bare).expect("mkdir");
+        sh(bare, &["init", "-q", "--bare", "-b", "main"]);
+        sh(dir, &["remote", "add", "origin", &bare.to_string_lossy()]);
+        sh(dir, &["push", "-q", "-u", "origin", "main"]);
+    }
+
+    async fn open(dir: &Path) -> anyhow::Result<Service> {
+        let config = Config {
+            model_dir: dir.join("no-model"),
+            secrets: Some(Arc::new(MemorySecretStore::new()) as Arc<dyn SecretStore>),
+            forge: ForgeChoice::Fake(None),
+            ..Config::default()
+        };
+        Ok(Service::open(&dir.join("otd.db"), config).await?)
+    }
+
+    /// Register `path` as a repository with a primary checkout.
+    async fn register(
+        service: &Service,
+        name: &str,
+        path: &Path,
+    ) -> anyhow::Result<(RepositoryId, CheckoutId)> {
+        let repository = service
+            .store
+            .register_repository(NewRepository {
+                name: name.to_owned(),
+                ..NewRepository::default()
+            })
+            .await?;
+        let checkout = service
+            .store
+            .register_checkout(NewCheckout {
+                repository_id: repository.id,
+                kind: CheckoutKind::Primary,
+                path: path.to_string_lossy().into_owned(),
+                branch: None,
+                display_name: None,
+                foreign_skill_injection_enabled: false,
+                managed: false,
+            })
+            .await?;
+        Ok((repository.id, checkout.id))
+    }
+
+    async fn chat_of(service: &Service, targets: Vec<CheckoutId>) -> anyhow::Result<ChatId> {
+        Ok(service
+            .store
+            .create_chat(NewChat {
+                id: None,
+                title: "Ship it".to_owned(),
+                title_set_by_user: true,
+                driver: "claude".to_owned(),
+                model: None,
+                effort: None,
+                access: ChatAccess::Supervised,
+                targets,
+            })
+            .await?
+            .id)
+    }
+
+    /// Two repositories (`app` with a submodule at `libs/sub`, and `lib`) under `root`.
+    fn workspace(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
+        let (app, lib, sub) = (root.join("app"), root.join("lib"), root.join("sub-origin"));
+        repo(&sub);
+        repo(&app);
+        sh(
+            &app,
+            &["submodule", "add", "-q", &sub.to_string_lossy(), "libs/sub"],
+        );
+        sh(&app, &["config", "-f", ".gitmodules", "--list"]);
+        sh(&app, &["add", "-A"]);
+        sh(&app, &["commit", "-q", "-m", "add the submodule"]);
+        repo(&lib);
+        (app, lib, sub)
+    }
+
+    #[tokio::test]
+    async fn changes_are_one_group_per_target_and_one_per_submodule() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let service = open(dir.path()).await?;
+        let (app, lib, _) = workspace(dir.path());
+        let (app_repo, app_checkout) = register(&service, "app", &app).await?;
+        let (_, lib_checkout) = register(&service, "lib", &lib).await?;
+        let (sub_repo, sub_checkout) = register(&service, "sub", &app.join("libs/sub")).await?;
+        write(&app, "a.txt", "changed\n");
+        write(&app, "libs/sub/new.txt", "inside the submodule\n");
+        let chat = chat_of(&service, vec![app_checkout, lib_checkout]).await?;
+
+        let changes = service.chat_changes(chat, None).await?;
+        let shown: Vec<_> = changes
+            .groups
+            .iter()
+            .map(|group| (group.name.as_str(), group.is_submodule))
+            .collect();
+        assert_eq!(shown, [("app", false), ("sub", true), ("lib", false)]);
+
+        let (parent, sub, clean) = (&changes.groups[0], &changes.groups[1], &changes.groups[2]);
+        assert_eq!(parent.repository_id, app_repo);
+        assert_eq!(parent.checkout_id, Some(app_checkout));
+        assert_eq!(parent.branch.as_deref(), Some("main"));
+        assert_eq!(parent.error, None);
+        // The parent's diff has its own file; the submodule shows only as a pointer at most.
+        let own = parent.diff.files.iter().find(|file| file.path == "a.txt");
+        assert_eq!(own.map(|file| file.kind), Some(FileChangeKind::Modified));
+        assert!(
+            parent
+                .diff
+                .files
+                .iter()
+                .all(|file| file.path != "libs/sub/new.txt")
+        );
+        assert_eq!(sub.repository_id, sub_repo);
+        assert_eq!(sub.checkout_id, Some(sub_checkout));
+        assert_eq!(sub.parent_checkout_id, Some(app_checkout));
+        assert!(sub.diff.files.iter().any(|file| file.path == "new.txt"));
+        assert!(clean.diff.files.is_empty() && clean.error.is_none());
+
+        // The head base answers too.
+        let head = service.chat_changes(chat, Some(ChangesBase::Head)).await?;
+        assert_eq!(head.groups[0].diff.base_ref, "HEAD");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_submodule_without_a_checkout_is_shown_but_has_no_actions() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let service = open(dir.path()).await?;
+        let (app, _, _) = workspace(dir.path());
+        let (app_repo, app_checkout) = register(&service, "app", &app).await?;
+        write(&app, "libs/sub/new.txt", "x\n");
+        let chat = chat_of(&service, vec![app_checkout]).await?;
+
+        let changes = service.chat_changes(chat, None).await?;
+        assert_eq!(changes.groups.len(), 2);
+        let sub = &changes.groups[1];
+        assert!(sub.is_submodule && sub.checkout_id.is_none());
+        assert_eq!(sub.repository_id, app_repo);
+        assert_eq!(sub.parent_checkout_id, Some(app_checkout));
+        assert_eq!(sub.name, "sub");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_group_git_cannot_read_carries_an_error_and_the_rest_still_answer()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let service = open(dir.path()).await?;
+        let (_, lib, _) = workspace(dir.path());
+        let gone = dir.path().join("gone");
+        let (_, gone_checkout) = register(&service, "gone", &gone).await?;
+        let (_, lib_checkout) = register(&service, "lib", &lib).await?;
+        let chat = chat_of(&service, vec![gone_checkout, lib_checkout]).await?;
+
+        let changes = service.chat_changes(chat, None).await?;
+        assert_eq!(changes.groups.len(), 2);
+        assert!(changes.groups[0].error.is_some());
+        assert!(changes.groups[0].diff.files.is_empty());
+        assert_eq!(changes.groups[1].error, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn commit_then_push_and_a_foreign_checkout_is_invalid() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let service = open(dir.path()).await?;
+        let (_, lib, _) = workspace(dir.path());
+        let bare = dir.path().join("lib.git");
+        with_remote(&lib, &bare);
+        let (lib_repo, lib_checkout) = register(&service, "lib", &lib).await?;
+        let (_, other_checkout) = register(&service, "other", &dir.path().join("other")).await?;
+        let chat = chat_of(&service, vec![lib_checkout]).await?;
+        write(&lib, "b.txt", "b\n");
+
+        let committed = service
+            .chat_commit(chat, lib_checkout, Some("feat: add b".to_owned()), None)
+            .await?;
+        assert_eq!(committed.repository_id, lib_repo);
+        assert_eq!(committed.error, None);
+        assert_eq!(
+            committed.committed.as_ref().map(|c| c.subject.as_str()),
+            Some("feat: add b")
+        );
+        let ahead = service.chat_changes(chat, None).await?.groups[0].ahead;
+        assert_eq!(ahead, 1);
+
+        let again = service.chat_commit(chat, lib_checkout, None, None).await?;
+        assert_eq!(
+            again.error.map(|e| (e.step, e.message)),
+            Some((
+                GitActionStep::Commit,
+                "there is nothing to commit".to_owned()
+            ))
+        );
+
+        let pushed = service.chat_push(chat, lib_checkout).await?;
+        assert!(pushed.pushed && pushed.error.is_none(), "{pushed:?}");
+        assert_eq!(service.chat_changes(chat, None).await?.groups[0].ahead, 0);
+
+        // Not one of the chat's targets.
+        let refused = service.chat_push(chat, other_checkout).await;
+        assert!(refused.is_err());
+        let refused = service
+            .chat_commit(chat, CheckoutId::new_v7(), None, None)
+            .await;
+        assert!(refused.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_missing_message_falls_back_to_the_chats_title() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let service = open(dir.path()).await?;
+        let (_, lib, _) = workspace(dir.path());
+        let (_, lib_checkout) = register(&service, "lib", &lib).await?;
+        let chat = chat_of(&service, vec![lib_checkout]).await?;
+        write(&lib, "b.txt", "b\n");
+        let result = service.chat_commit(chat, lib_checkout, None, None).await?;
+        assert_eq!(
+            result.committed.map(|c| c.subject),
+            Some("chore: changes from chat \"Ship it\"".to_owned())
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_pull_request_is_opened_once_per_repository_and_stored() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let service = open(dir.path()).await?;
+        let (_, lib, _) = workspace(dir.path());
+        with_remote(&lib, &dir.path().join("lib.git"));
+        let (lib_repo, lib_checkout) = register(&service, "lib", &lib).await?;
+        let chat = chat_of(&service, vec![lib_checkout]).await?;
+        write(&lib, "b.txt", "b\n");
+        service
+            .chat_commit(chat, lib_checkout, Some("feat: b".to_owned()), None)
+            .await?;
+
+        let opened = service
+            .chat_open_pull_request(chat, lib_checkout, Some("feat: b".to_owned()), None, None)
+            .await?;
+        assert_eq!(opened.error, None, "{opened:?}");
+        assert!(
+            opened.pushed,
+            "the branch was ahead, so it was pushed first"
+        );
+        let pull_request = opened.pull_request.clone().expect("a pull request");
+        assert_eq!(pull_request.repository_id, lib_repo);
+        assert_eq!(pull_request.number, Some(1));
+        let stored = service.store.get_chat(chat).await?.expect("chat");
+        assert_eq!(stored.pull_requests, vec![pull_request.clone()]);
+
+        // Again: the same one comes back and nothing new is opened.
+        let again = service
+            .chat_open_pull_request(chat, lib_checkout, None, None, None)
+            .await?;
+        assert_eq!(again.pull_request, Some(pull_request));
+        let fake = service.forges.fake_forge().expect("fake forge");
+        assert_eq!(fake.opened().len(), 1);
+        assert!(fake.opened()[0].request.draft);
+        Ok(())
+    }
+
+    /// Three repositories with remotes; the third's remote has moved on, so its push is rejected.
+    async fn ship_setup(
+        dir: &Path,
+        service: &Service,
+    ) -> anyhow::Result<(ChatId, Vec<CheckoutId>)> {
+        let mut checkouts = Vec::new();
+        for name in ["one", "two", "three"] {
+            let path = dir.join(name);
+            repo(&path);
+            let bare = dir.join(format!("{name}.git"));
+            with_remote(&path, &bare);
+            write(&path, "work.txt", &format!("{name}\n"));
+            checkouts.push(register(service, name, &path).await?.1);
+        }
+        // `three`'s remote gets a commit it does not have locally.
+        let other = dir.join("three-other");
+        sh(
+            dir,
+            &[
+                "clone",
+                "-q",
+                &dir.join("three.git").to_string_lossy(),
+                &other.to_string_lossy(),
+            ],
+        );
+        sh(&other, &["config", "user.name", "t"]);
+        sh(&other, &["config", "user.email", "t@example.com"]);
+        write(&other, "remote.txt", "r\n");
+        sh(&other, &["add", "-A"]);
+        sh(&other, &["commit", "-q", "-m", "remote work"]);
+        sh(&other, &["push", "-q"]);
+        let chat = chat_of(service, checkouts.clone()).await?;
+        Ok((chat, checkouts))
+    }
+
+    #[tokio::test]
+    async fn ship_all_goes_on_past_a_rejected_push_and_links_the_pull_requests()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let service = open(dir.path()).await?;
+        let (chat, checkouts) = ship_setup(dir.path(), &service).await?;
+
+        let mut messages = ShipMessages::new();
+        messages.insert(checkouts[0], "feat: one".to_owned());
+        let results = service.chat_ship_all(chat, Some(messages), None).await?;
+        assert_eq!(results.len(), 3);
+
+        let by_checkout = |id: CheckoutId| {
+            results
+                .iter()
+                .find(|r| r.checkout_id == id)
+                .expect("result")
+        };
+        let one = by_checkout(checkouts[0]);
+        assert_eq!(one.error, None, "{one:?}");
+        assert_eq!(
+            one.committed.as_ref().map(|c| c.subject.as_str()),
+            Some("feat: one")
+        );
+        assert!(one.pushed && one.pull_request.is_some());
+        let two = by_checkout(checkouts[1]);
+        assert!(two.error.is_none() && two.pull_request.is_some(), "{two:?}");
+        let three = by_checkout(checkouts[2]);
+        assert!(
+            three.committed.is_some(),
+            "committed before its push failed"
+        );
+        assert_eq!(
+            three.error.as_ref().map(|e| e.step),
+            Some(GitActionStep::Push)
+        );
+        assert!(three.pull_request.is_none() && !three.pushed);
+
+        // Two pull requests exist, so each got one edit linking the other.
+        let fake = service.forges.fake_forge().expect("fake forge");
+        let edits = fake.edits();
+        assert_eq!(edits.len(), 2, "{edits:?}");
+        let urls: Vec<String> = results
+            .iter()
+            .filter_map(|r| r.pull_request.as_ref().map(|pr| pr.url.clone()))
+            .collect();
+        for (number, body) in &edits {
+            assert!(body.contains("## Related pull requests"), "{body}");
+            let other = urls
+                .iter()
+                .find(|url| !url.ends_with(&format!("/{number}")))
+                .expect("the other");
+            assert!(body.contains(other.as_str()), "{body}");
+        }
+        assert!(one.warnings.is_empty() && two.warnings.is_empty());
+
+        // Everything shipped but `three`; running it again has only `three` left to do.
+        let again = service.chat_ship_all(chat, None, None).await?;
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].checkout_id, checkouts[2]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_failed_link_edit_is_a_warning_not_a_failure() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let service = open(dir.path()).await?;
+        let (chat, _) = ship_setup(dir.path(), &service).await?;
+        let fake = service.forges.fake_forge().expect("fake forge");
+        fake.refuse_edits(true);
+
+        let results = service.chat_ship_all(chat, None, None).await?;
+        let shipped: Vec<_> = results
+            .iter()
+            .filter(|r| r.pull_request.is_some())
+            .collect();
+        assert_eq!(shipped.len(), 2);
+        for result in shipped {
+            assert_eq!(result.error, None);
+            assert_eq!(result.warnings.len(), 1, "{result:?}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_single_pull_request_gets_no_link_edit() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let service = open(dir.path()).await?;
+        let (_, checkouts) = ship_setup(dir.path(), &service).await?;
+        let chat = chat_of(&service, vec![checkouts[0]]).await?;
+
+        let results = service.chat_ship_all(chat, None, None).await?;
+        assert_eq!(results.len(), 1);
+        assert!(results[0].pull_request.is_some() && results[0].error.is_none());
+        let fake = service.forges.fake_forge().expect("fake forge");
+        assert!(fake.edits().is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn chat_changes_answers_over_json_rpc() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let service = open(dir.path()).await?;
+        let (_, lib, _) = workspace(dir.path());
+        let (_, lib_checkout) = register(&service, "lib", &lib).await?;
+        let chat = chat_of(&service, vec![lib_checkout]).await?;
+        write(&lib, "b.txt", "b\n");
+
+        let module = ot_api::OtApiServer::into_rpc(service);
+        let mut params = ObjectParams::new();
+        params.insert("chatId", json!(chat))?;
+        params.insert("base", json!("head"))?;
+        let answer: Value = module.call("chat.changes", params).await?;
+        let group = &answer["groups"][0];
+        assert_eq!(group["name"], "lib");
+        assert_eq!(group["isSubmodule"], false);
+        assert_eq!(group["diff"]["baseRef"], "HEAD");
+        assert_eq!(group["diff"]["files"][0]["path"], "b.txt");
+        Ok(())
+    }
+}

@@ -97,7 +97,10 @@ Libraries. Keep each crate small and single-purpose: compile times are the agent
   behaviour is in the crate's docs.
 - `git`: running git (`Git`, a typed argv, never a shell) and creating a worktree (`slug`, `valid_branch`,
   `base_ref`, `prepare`). Shared by `loop` and `chat` (`git ← {loop, chat}`); loop-only git steps (commit footers,
-  squash, stash, harvest) stay in `loop`.
+  squash, stash, harvest) stay in `loop`. `custom_worktree` (OT plan a2a61f62) reads a repository's
+  `.openthrottle/worktree.json` `create`/`remove` commands from its primary checkout and runs one (`sh -c`, 10 minute
+  timeout, own process group) only when the caller passes the hash of an approval of that exact text (`decide`);
+  approvals live in `store`, never here.
 - `textgen`: background text generation (plan 01a23a7f): `TextGen::generate(kind, context)` for a chat title,
   a branch slug, a commit message or a pull request's title and body, from whichever `Generator` settings
   chose. It fails soft: no generator, an error, a timeout or an unusable answer is `None`, and the caller
@@ -188,7 +191,7 @@ The shells perform the effects the driver cannot: `Effect::ToastTimer` is the dr
 driver logs and drops them. A link is only opened when `markdown::is_safe_link` accepts it; a refused
 one shows a "Link not opened" warning toast.
 App-level toasts for daemon events (`app/watch.rs`, same no-flood rule as `notifications.rs`: only changes seen
-after a baseline): "Pull request opened" when a known chat's `pr_url` changes on the chat-list stream (skipped
+after a baseline): "Pull request opened" when a known chat's first pull request (`Chat::first_pull_request_url`; a chat keeps one per repository since OT plan a2a61f62) changes on the chat-list stream (skipped
 for the chat on screen); a plan run that was seen open and settles (sticky error with Copy of the reason on a
 failure; app-core polls the runs it knows are open with `Effect::PollOutput` under `u64::MAX`, since no stream
 event says a run settled, and learns of one from a loaded detail or run screen, a started run, or a task going

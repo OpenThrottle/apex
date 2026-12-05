@@ -1,0 +1,254 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!\", chat_id AS \"chat_id!\", seq AS \"seq!\", prompt AS \"prompt!\",\n                      model, effort, access AS \"access!\", targets AS \"targets!\",\n                      status AS \"status!\", job_id, outcome, cost_usd,\n                      created_at AS \"created_at!\", started_at, finished_at, cancel_requested_at,\n                      agent_account_id, subject_plan_id, subject_task_id, kind\n               FROM chat_turns\n               WHERE chat_id = ?1 AND status = 'QUEUED' AND job_id IS NULL\n               ORDER BY seq\n               LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "chat_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "chat_id"
+          }
+        }
+      },
+      {
+        "name": "seq!",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "seq"
+          }
+        }
+      },
+      {
+        "name": "prompt!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "prompt"
+          }
+        }
+      },
+      {
+        "name": "model",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "model"
+          }
+        }
+      },
+      {
+        "name": "effort",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "effort"
+          }
+        }
+      },
+      {
+        "name": "access!",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "access"
+          }
+        }
+      },
+      {
+        "name": "targets!",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "targets"
+          }
+        }
+      },
+      {
+        "name": "status!",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "name": "job_id",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "job_id"
+          }
+        }
+      },
+      {
+        "name": "outcome",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "outcome"
+          }
+        }
+      },
+      {
+        "name": "cost_usd",
+        "ordinal": 11,
+        "type_info": "Float",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "cost_usd"
+          }
+        }
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 12,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "started_at",
+        "ordinal": 13,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "started_at"
+          }
+        }
+      },
+      {
+        "name": "finished_at",
+        "ordinal": 14,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "finished_at"
+          }
+        }
+      },
+      {
+        "name": "cancel_requested_at",
+        "ordinal": 15,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "cancel_requested_at"
+          }
+        }
+      },
+      {
+        "name": "agent_account_id",
+        "ordinal": 16,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "agent_account_id"
+          }
+        }
+      },
+      {
+        "name": "subject_plan_id",
+        "ordinal": 17,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "subject_plan_id"
+          }
+        }
+      },
+      {
+        "name": "subject_task_id",
+        "ordinal": 18,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "subject_task_id"
+          }
+        }
+      },
+      {
+        "name": "kind",
+        "ordinal": 19,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "kind"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "4646466028be22accc56cd35cb7fdb44e88482f2e36aa79a6dc78dd9e8f8143f"
+}

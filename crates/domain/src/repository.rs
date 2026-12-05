@@ -102,6 +102,11 @@ pub struct Checkout {
     pub managed: bool,
     /// Derived, never stored: an unsettled plan run works in this checkout.
     pub busy: bool,
+    /// When its folder was found gone (OT plan a2a61f62); none while it is there. Pickers hide a
+    /// missing checkout, and the folder returning at the same path clears it. It is never a
+    /// reason to deregister: that is the user's act.
+    #[serde(default)]
+    pub missing_since: Option<UnixMillis>,
     pub created_at: UnixMillis,
     pub updated_at: UnixMillis,
 }

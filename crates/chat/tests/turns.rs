@@ -1969,7 +1969,29 @@ async fn a_turn_that_opens_a_pr_leaves_it_on_the_chat_until_a_later_one_replaces
     .await?;
     let mut list = h.store.subscribe_chat_list();
     let worker = h.start_worker();
-    let chat = h.chat(ChatAccess::Supervised, Vec::new()).await?;
+    // A pull request is kept per repository, so the chat works in a registered checkout.
+    let folder = h.dir.path().join("pr");
+    std::fs::create_dir_all(&folder)?;
+    let repository = h
+        .store
+        .register_repository(NewRepository {
+            name: "app".to_owned(),
+            ..NewRepository::default()
+        })
+        .await?;
+    let checkout = h
+        .store
+        .register_checkout(NewCheckout {
+            repository_id: repository.id,
+            kind: CheckoutKind::Primary,
+            path: folder.to_string_lossy().into_owned(),
+            branch: None,
+            display_name: None,
+            foreign_skill_injection_enabled: false,
+            managed: false,
+        })
+        .await?;
+    let chat = h.chat(ChatAccess::Supervised, vec![checkout.id]).await?;
     let pr_url = |n: u32| Some(format!("https://github.com/acme/app/pull/{n}"));
     let stored = || async {
         anyhow::Ok(
@@ -1977,7 +1999,8 @@ async fn a_turn_that_opens_a_pr_leaves_it_on_the_chat_until_a_later_one_replaces
                 .get_chat(chat.id)
                 .await?
                 .context("the chat is gone")?
-                .pr_url,
+                .first_pull_request_url()
+                .map(str::to_owned),
         )
     };
 
@@ -1988,7 +2011,8 @@ async fn a_turn_that_opens_a_pr_leaves_it_on_the_chat_until_a_later_one_replaces
     let mut heard = false;
     while let Ok(item) = list.try_recv() {
         if let ot_store::ChatStreamItem::ListChanged(item) = item {
-            heard |= item.chat.id == chat.id && item.chat.pr_url == pr_url(7);
+            heard |= item.chat.id == chat.id
+                && item.chat.first_pull_request_url().map(str::to_owned) == pr_url(7);
         }
     }
     assert!(

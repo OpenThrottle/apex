@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT OR REPLACE INTO chat_turn_snapshots\n                     (turn_id, chat_id, checkout_id, repository_id, path, ref_name, commit_sha,\n                      head_sha, branch, created_at, end_ref_name, end_commit_sha)\n                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 12
+    },
+    "nullable": []
+  },
+  "hash": "a65931bb5e7644dcba65225bc8c09522091fcb80c8b01b54f9bb1500be0385f9"
+}

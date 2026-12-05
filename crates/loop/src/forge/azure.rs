@@ -664,6 +664,35 @@ impl Forge for AzureForge {
         })
     }
 
+    fn update_pull_request_body<'a>(
+        &'a self,
+        dir: &'a Path,
+        number: i64,
+        body: &'a str,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<(), ForgeError>> {
+        Box::pin(async move {
+            let repo = self.repo()?;
+            let id = number.to_string();
+            let args = [
+                "repos",
+                "pr",
+                "update",
+                "--id",
+                &id,
+                "--description",
+                body,
+                "--org",
+                &repo.org_url,
+                "--output",
+                "none",
+            ];
+            run(&self.az, &dir.to_path_buf(), &args, cancel)
+                .await
+                .map(|_| ())
+        })
+    }
+
     fn squash_pr_number(&self, subject: &str) -> Option<i64> {
         Self::parse_squash_subject(subject)
     }

@@ -11,6 +11,7 @@ use crate::avatar;
 use crate::badge::{Badge, BadgeSize};
 use crate::common::{ActionButton, ConfirmButton, Empty, Icon, Pill, seed, send};
 use crate::plans::PlanRow;
+use crate::project_folders::ProjectFolders;
 use crate::repository_sheets::{AddMenu, AddSheet, EmptyActions, PublishButton};
 use crate::shell::ScreenBanner;
 
@@ -109,6 +110,7 @@ pub fn ProjectDetailScreen(view: ProjectDetailView) -> Element {
                     }
                 }
             }
+            ProjectFolders { view: view.folders.clone() }
             h3 { class: "section", "Repositories" }
             if view.repositories.is_empty() {
                 Empty { text: "No repositories are linked yet" }
@@ -127,6 +129,9 @@ pub fn ProjectDetailScreen(view: ProjectDetailView) -> Element {
                                             "{repo.name}"
                                             if repo.archived {
                                                 span { class: "tag", "Archived" }
+                                            }
+                                            if let Some(missing) = &repo.missing_label {
+                                                span { class: "tag missing", "{missing}" }
                                             }
                                         }
                                         if let Some(url) = &repo.remote_url {

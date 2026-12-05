@@ -10,6 +10,7 @@ use ot_api::domain::{
 use sqlx::SqliteConnection;
 
 use crate::events::{Change, record_change};
+use crate::project_folders::insert_repository_link;
 use crate::{Refusal, Store, StoreError};
 
 /// A project's avatar image.
@@ -113,7 +114,10 @@ pub(crate) async fn get_project_in(
     row.into_summary(repository_ids).map(Some)
 }
 
-async fn require_project(conn: &mut SqliteConnection, id: &str) -> Result<(), StoreError> {
+pub(crate) async fn require_project(
+    conn: &mut SqliteConnection,
+    id: &str,
+) -> Result<(), StoreError> {
     let found = sqlx::query_scalar!(
         r#"SELECT count(*) AS "n!: i64" FROM projects WHERE id = ?1"#,
         id
@@ -295,17 +299,9 @@ impl Store {
         if exists == 0 {
             return Err(StoreError::NotFound("repository"));
         }
-        let done = sqlx::query!(
-            "INSERT INTO project_repositories (project_id, repository_id, created_at)
-             VALUES (?1, ?2, ?3) ON CONFLICT (project_id, repository_id) DO NOTHING",
-            project,
-            repository,
-            now.0,
-        )
-        .execute(&mut *tx)
-        .await?;
+        let changed = insert_repository_link(&mut tx, &project, &repository, true, now).await?;
         let mut events = Vec::new();
-        if done.rows_affected() > 0 {
+        if changed {
             sqlx::query!(
                 "UPDATE projects SET updated_at = ?2 WHERE id = ?1",
                 project,
@@ -364,6 +360,16 @@ impl Store {
             }
             sqlx::query!(
                 "DELETE FROM project_repositories WHERE project_id = ?1 AND repository_id = ?2",
+                project,
+                repository,
+            )
+            .execute(&mut *tx)
+            .await?;
+            // A folder no longer holds what the user took out of the project.
+            sqlx::query!(
+                "DELETE FROM project_folder_repositories
+                 WHERE repository_id = ?2
+                   AND folder_id IN (SELECT id FROM project_folders WHERE project_id = ?1)",
                 project,
                 repository,
             )

@@ -26,8 +26,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ot_client::domain::{
-    InactiveDays, Patch, RepositoryId, SettingSource, SettingsScope, Submodules, WorktreeOverrides,
-    WorktreeSettingSources, WorktreeSettingsPatch, normalize_branch_prefix,
+    InactiveDays, Patch, RepositoryId, SettingSource, SettingsScope, Submodules,
+    WorktreeCommandKind, WorktreeCommands, WorktreeOverrides, WorktreeSettingSources,
+    WorktreeSettingsPatch, normalize_branch_prefix,
 };
 use ot_client::{
     CleanupAction, CleanupPolicy, Cursor, Page, WorktreeCleanupEntry, WorktreeCleanupEvent,
@@ -39,6 +40,7 @@ use crate::client::{ClientFailure, FailureKind};
 use crate::common::{Clock, OFFLINE_REASON, Tone};
 use crate::effect::Effect;
 use crate::scheduled::relative_time;
+use crate::toasts::Toast;
 
 /// The day count "Delete inactive worktrees" turns on with when it was never set.
 const DEFAULT_INACTIVE_DAYS: u32 = 30;
@@ -147,6 +149,16 @@ pub enum WorktreeInput {
     CleanUpNow,
     /// "Show more" under the recent cleanup list.
     LoadMoreCleanupLog,
+    /// "Approve" on a worktree command of the shown repository (OT plan a2a61f62): `kind` is
+    /// `create` or `remove` ([`WorktreeCommandRowView::kind`]). The text approved is the text
+    /// shown, so a file that changed since is refused and read again.
+    ApproveCommand {
+        kind: String,
+    },
+    /// "Revoke" the approval of a command of the shown repository.
+    RevokeCommand {
+        kind: String,
+    },
 }
 
 /// What can happen to the section.
@@ -208,6 +220,59 @@ pub enum Event {
         token: u64,
         failure: ClientFailure,
     },
+    /// `worktree.commands` answered for the shown repository.
+    CommandsLoaded {
+        commands: WorktreeCommands,
+    },
+    CommandsFailed {
+        repository_id: RepositoryId,
+        failure: ClientFailure,
+    },
+    /// An approval (`approve`) or revoke answered with the commands as they stand now.
+    CommandWritten {
+        repository_id: RepositoryId,
+        kind: WorktreeCommandKind,
+        approve: bool,
+        outcome: Result<WorktreeCommands, ClientFailure>,
+    },
+}
+
+/// One worktree command of a repository, ready to draw.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorktreeCommandRowView {
+    /// `create` or `remove`: what `ApproveCommand` and `RevokeCommand` take.
+    pub kind: String,
+    /// "Create command" or "Remove command".
+    pub label: String,
+    /// What it does: "Runs instead of git worktree add."
+    pub description: String,
+    /// The exact text that runs, from `.openthrottle/worktree.json`.
+    pub command: String,
+    pub approved: bool,
+    /// "Approved", or "Needs approval".
+    pub status_label: String,
+    pub tone: Tone,
+    pub can_approve: bool,
+    pub can_revoke: bool,
+    /// Why neither button works now.
+    pub disabled_reason: Option<String>,
+    /// An approval or revoke is on its way.
+    pub busy: bool,
+}
+
+/// A repository's worktree commands, ready to draw. Only for a repository scope.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorktreeCommandsView {
+    pub heading: String,
+    pub description: String,
+    /// `create` first, then `remove`: only the ones the file has.
+    pub rows: Vec<WorktreeCommandRowView>,
+    /// What is wrong with the file or one of its values.
+    pub warnings: Vec<String>,
+    /// "This repository has no worktree commands", once read.
+    pub empty_message: Option<String>,
+    pub loaded: bool,
+    pub error: Option<String>,
 }
 
 /// Where a field's effective value comes from, from the shown scope's point of view.
@@ -449,6 +514,9 @@ pub struct WorktreeSettingsView {
     pub clean_now: WorktreeCleanNowView,
     pub cleanup_log: WorktreeCleanupLogView,
 
+    /// The shown repository's worktree commands and their approvals; none for All repositories.
+    pub commands: Option<WorktreeCommandsView>,
+
     /// "Reset all settings", for the shown scope.
     pub reset_scope_label: String,
     /// What it does: "Every field of this repository inherits again." Show it before resetting.
@@ -511,6 +579,11 @@ pub struct WorktreesSettings {
     clean_now: CleanNow,
     cleanup_log: CleanupLog,
     clock: Clock,
+    /// The shown repository's worktree commands, as last read.
+    commands: Option<WorktreeCommands>,
+    commands_error: Option<String>,
+    /// The command being approved or revoked.
+    command_busy: Option<WorktreeCommandKind>,
 }
 
 impl Default for WorktreesSettings {
@@ -542,6 +615,9 @@ impl WorktreesSettings {
             clean_now: CleanNow::default(),
             cleanup_log: CleanupLog::default(),
             clock: Clock::system(),
+            commands: None,
+            commands_error: None,
+            command_busy: None,
         }
     }
 
@@ -703,7 +779,87 @@ impl WorktreesSettings {
                 }
                 Vec::new()
             }
+            Event::CommandsLoaded { commands } => {
+                if self.scope == SettingsScope::Repository(commands.repository_id) {
+                    self.commands_error = None;
+                    self.commands = Some(commands);
+                }
+                Vec::new()
+            }
+            Event::CommandsFailed {
+                repository_id,
+                failure,
+            } => {
+                if self.scope == SettingsScope::Repository(repository_id) {
+                    self.commands_error = failure.display();
+                }
+                Vec::new()
+            }
+            Event::CommandWritten {
+                repository_id,
+                kind,
+                approve,
+                outcome,
+            } => self.command_written(repository_id, kind, approve, outcome),
         }
+    }
+
+    /// An approval or revoke answered.
+    fn command_written(
+        &mut self,
+        repository_id: RepositoryId,
+        kind: WorktreeCommandKind,
+        approve: bool,
+        outcome: Result<WorktreeCommands, ClientFailure>,
+    ) -> Vec<Effect> {
+        if self.command_busy == Some(kind) {
+            self.command_busy = None;
+        }
+        let shown = self.scope == SettingsScope::Repository(repository_id);
+        match outcome {
+            Ok(commands) => {
+                if shown {
+                    self.commands_error = None;
+                    self.commands = Some(commands);
+                }
+                let what = match kind {
+                    WorktreeCommandKind::Create => "create",
+                    WorktreeCommandKind::Remove => "remove",
+                };
+                vec![Effect::Toast(
+                    if approve {
+                        Toast::success(format!("Approved the {what} command"))
+                    } else {
+                        Toast::info(format!("Revoked the {what} command"))
+                    }
+                    .with_key(format!("worktree-command-{repository_id}-{what}")),
+                )]
+            }
+            Err(failure) => {
+                // The file may have changed since it was read: read it again.
+                let mut effects = Toast::action_failed(
+                    if approve {
+                        "Could not approve the command"
+                    } else {
+                        "Could not revoke the command"
+                    },
+                    &failure,
+                );
+                if self.online && shown {
+                    effects.push(Effect::LoadWorktreeCommands { repository_id });
+                }
+                effects
+            }
+        }
+    }
+
+    /// `kind` of the shown repository's commands, with what the buttons need.
+    fn command_request(&mut self, kind: &str) -> Option<(RepositoryId, WorktreeCommandKind)> {
+        let SettingsScope::Repository(repository_id) = self.scope else {
+            return None;
+        };
+        let kind = kind.parse::<WorktreeCommandKind>().ok()?;
+        (self.online && self.command_busy.is_none()).then_some((repository_id, kind))
     }
 
     // ----- state -----
@@ -744,10 +900,19 @@ impl WorktreesSettings {
             return Vec::new();
         }
         self.loading = true;
-        vec![Effect::LoadWorktreeSettings { scope: self.scope }]
+        let mut effects = vec![Effect::LoadWorktreeSettings { scope: self.scope }];
+        if let SettingsScope::Repository(repository_id) = self.scope {
+            effects.push(Effect::LoadWorktreeCommands { repository_id });
+        }
+        effects
     }
 
     fn switch_scope(&mut self, scope: SettingsScope) -> Vec<Effect> {
+        if self.scope != scope {
+            self.commands = None;
+            self.commands_error = None;
+            self.command_busy = None;
+        }
         self.scope = scope;
         self.field_errors.clear();
         self.attempted.clear();
@@ -861,6 +1026,33 @@ impl WorktreesSettings {
                 }
                 return Vec::new();
             }
+            WorktreeInput::ApproveCommand { kind } => {
+                let Some((repository_id, kind)) = self.command_request(&kind) else {
+                    return Vec::new();
+                };
+                let Some(hash) = self.command_hash(kind) else {
+                    return Vec::new();
+                };
+                self.command_busy = Some(kind);
+                return vec![Effect::ApproveWorktreeCommand {
+                    repository_id,
+                    kind,
+                    hash,
+                }];
+            }
+            WorktreeInput::RevokeCommand { kind } => {
+                let Some((repository_id, kind)) = self.command_request(&kind) else {
+                    return Vec::new();
+                };
+                if self.command_hash(kind).is_none() {
+                    return Vec::new();
+                }
+                self.command_busy = Some(kind);
+                return vec![Effect::RevokeWorktreeCommand {
+                    repository_id,
+                    kind,
+                }];
+            }
             WorktreeInput::ScopeChanged { repository_id } => {
                 return self.scope_changed(repository_id.as_deref());
             }
@@ -962,8 +1154,88 @@ impl WorktreesSettings {
             WorktreeInput::ToggleAdvanced { .. }
             | WorktreeInput::ScopeChanged { .. }
             | WorktreeInput::DismissPreview
-            | WorktreeInput::LoadMoreCleanupLog => Vec::new(),
+            | WorktreeInput::LoadMoreCleanupLog
+            | WorktreeInput::ApproveCommand { .. }
+            | WorktreeInput::RevokeCommand { .. } => Vec::new(),
         }
+    }
+
+    /// The hash of the shown repository's command `kind`, as last read.
+    fn command_hash(&self, kind: WorktreeCommandKind) -> Option<String> {
+        let commands = self.commands.as_ref()?;
+        match kind {
+            WorktreeCommandKind::Create => commands.create.as_ref(),
+            WorktreeCommandKind::Remove => commands.remove.as_ref(),
+        }
+        .map(|c| c.hash.clone())
+    }
+
+    fn commands_view(&self) -> Option<WorktreeCommandsView> {
+        let SettingsScope::Repository(repository_id) = self.scope else {
+            return None;
+        };
+        let commands = self
+            .commands
+            .as_ref()
+            .filter(|c| c.repository_id == repository_id);
+        let reason = if !self.online {
+            Some(OFFLINE_REASON.to_owned())
+        } else if self.command_busy.is_some() {
+            Some("Saving…".to_owned())
+        } else {
+            None
+        };
+        let row = |command: &ot_client::domain::WorktreeCommand| {
+            let (label, description) = match command.kind {
+                WorktreeCommandKind::Create => (
+                    "Create command",
+                    "Runs instead of git worktree add when a worktree of this repository is made.",
+                ),
+                WorktreeCommandKind::Remove => (
+                    "Remove command",
+                    "Runs instead of git worktree remove when a worktree of this repository is removed.",
+                ),
+            };
+            let busy = self.command_busy == Some(command.kind);
+            WorktreeCommandRowView {
+                kind: command.kind.as_str().to_owned(),
+                label: label.to_owned(),
+                description: description.to_owned(),
+                command: command.command.clone(),
+                approved: command.approved,
+                status_label: if command.approved {
+                    "Approved"
+                } else {
+                    "Needs approval"
+                }
+                .to_owned(),
+                tone: if command.approved {
+                    Tone::Success
+                } else {
+                    Tone::Warning
+                },
+                can_approve: reason.is_none() && !command.approved,
+                can_revoke: reason.is_none() && command.approved,
+                disabled_reason: reason.clone(),
+                busy,
+            }
+        };
+        let rows: Vec<WorktreeCommandRowView> = commands
+            .into_iter()
+            .flat_map(|c| c.create.iter().chain(c.remove.iter()))
+            .map(row)
+            .collect();
+        Some(WorktreeCommandsView {
+            heading: "Worktree commands".to_owned(),
+            description: "This repository can set commands in .openthrottle/worktree.json. A command runs only after you approve its exact text, and changing the text needs a new approval.".to_owned(),
+            empty_message: commands
+                .is_some_and(|c| rows.is_empty() && c.warnings.is_empty())
+                .then(|| "This repository has no worktree commands.".to_owned()),
+            warnings: commands.map(|c| c.warnings.clone()).unwrap_or_default(),
+            loaded: commands.is_some(),
+            error: self.commands_error.clone(),
+            rows,
+        })
     }
 
     fn scope_changed(&mut self, repository_id: Option<&str>) -> Vec<Effect> {
@@ -1422,6 +1694,7 @@ impl WorktreesSettings {
             clean_now: self.clean_now_view(can_change),
             cleanup_log: self.cleanup_log_view(),
 
+            commands: self.commands_view(),
             reset_scope_label: "Reset all settings".to_owned(),
             reset_scope_description: if scope_is_repository {
                 "Every setting of this repository goes back to the value of all repositories."
@@ -1881,7 +2154,7 @@ mod tests {
         fn run(&mut self, effects: Vec<Effect>) {
             let mut queue = std::collections::VecDeque::from(effects);
             while let Some(effect) = queue.pop_front() {
-                if effect == Effect::Persist {
+                if effect == Effect::Persist || matches!(effect, Effect::Toast(_)) {
                     continue;
                 }
                 self.asked.push(effect.clone());
@@ -1967,6 +2240,34 @@ mod tests {
                             Err(failure) => Event::CleanupLogFailed { token, failure },
                         }
                     }
+                    Effect::LoadWorktreeCommands { repository_id } => {
+                        match self.daemon.worktree_commands_now(repository_id) {
+                            Ok(commands) => Event::CommandsLoaded { commands },
+                            Err(failure) => Event::CommandsFailed {
+                                repository_id,
+                                failure,
+                            },
+                        }
+                    }
+                    Effect::ApproveWorktreeCommand {
+                        repository_id,
+                        kind,
+                        hash,
+                    } => Event::CommandWritten {
+                        repository_id,
+                        kind,
+                        approve: true,
+                        outcome: self.daemon.worktree_approve_now(repository_id, kind, &hash),
+                    },
+                    Effect::RevokeWorktreeCommand {
+                        repository_id,
+                        kind,
+                    } => Event::CommandWritten {
+                        repository_id,
+                        kind,
+                        approve: false,
+                        outcome: self.daemon.worktree_revoke_now(repository_id, kind),
+                    },
                     other => panic!("unexpected effect {other:?}"),
                 };
                 queue.extend(self.model.update(event));
@@ -2651,9 +2952,14 @@ mod tests {
         rig.event(Event::Changed(GLOBAL));
         assert_eq!(
             rig.take_asked(),
-            [Effect::LoadWorktreeSettings {
-                scope: SettingsScope::Repository(rig.apex)
-            }]
+            [
+                Effect::LoadWorktreeSettings {
+                    scope: SettingsScope::Repository(rig.apex)
+                },
+                Effect::LoadWorktreeCommands {
+                    repository_id: rig.apex
+                }
+            ]
         );
         let view = rig.view();
         assert!(view.dry_run.on);
@@ -2920,6 +3226,7 @@ mod tests {
             policy,
             action,
             reason: "because".to_owned(),
+            thread_checkout_ids: Vec::new(),
         }
     }
 
@@ -3271,6 +3578,125 @@ mod tests {
         assert_eq!(view.cleanup_log.rows.len(), 2, "the rows stay readable");
         rig.input(WorktreeInput::CleanUpNow);
         rig.input(WorktreeInput::LoadMoreCleanupLog);
+        assert!(rig.take_asked().is_empty());
+    }
+
+    #[test]
+    fn a_repositorys_worktree_commands_show_with_approve_and_revoke_and_all_repositories_has_none()
+    {
+        let mut rig = Rig::new();
+        assert!(rig.view().commands.is_none(), "not for All repositories");
+        let apex = rig.apex;
+        rig.daemon.set_worktree_commands(
+            apex,
+            Some("pnpm install"),
+            Some("rm -rf node_modules"),
+            &["worktree.json: unknown key"],
+        );
+        rig.show(apex);
+        let commands = rig.view().commands.expect("commands");
+        assert!(commands.loaded);
+        assert_eq!(commands.warnings, ["worktree.json: unknown key"]);
+        assert_eq!(
+            commands
+                .rows
+                .iter()
+                .map(|r| (
+                    r.kind.as_str(),
+                    r.command.as_str(),
+                    r.approved,
+                    r.can_approve,
+                    r.can_revoke
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("create", "pnpm install", false, true, false),
+                ("remove", "rm -rf node_modules", false, true, false),
+            ]
+        );
+        assert_eq!(commands.rows[0].status_label, "Needs approval");
+        assert_eq!(commands.rows[0].tone, Tone::Warning);
+
+        // Approve sends the hash that was shown, and the answer replaces the rows.
+        let hash = rig
+            .daemon
+            .worktree_commands_now(apex)
+            .ok()
+            .and_then(|c| c.create)
+            .map(|c| c.hash)
+            .expect("hash");
+        rig.take_asked();
+        rig.input(WorktreeInput::ApproveCommand {
+            kind: "create".to_owned(),
+        });
+        assert_eq!(
+            rig.take_asked(),
+            [Effect::ApproveWorktreeCommand {
+                repository_id: apex,
+                kind: WorktreeCommandKind::Create,
+                hash
+            }]
+        );
+        let commands = rig.view().commands.expect("commands");
+        assert!(commands.rows[0].approved && commands.rows[0].can_revoke);
+        assert_eq!(commands.rows[0].status_label, "Approved");
+        assert!(!commands.rows[1].approved, "the remove command is separate");
+
+        rig.input(WorktreeInput::RevokeCommand {
+            kind: "create".to_owned(),
+        });
+        assert!(!rig.view().commands.expect("commands").rows[0].approved);
+        // An unknown kind does nothing.
+        rig.take_asked();
+        rig.input(WorktreeInput::ApproveCommand {
+            kind: "other".to_owned(),
+        });
+        assert!(rig.take_asked().is_empty());
+    }
+
+    #[test]
+    fn an_approval_of_text_that_changed_is_refused_and_the_commands_are_read_again() {
+        let mut rig = Rig::new();
+        let apex = rig.apex;
+        rig.daemon
+            .set_worktree_commands(apex, Some("pnpm install"), None, &[]);
+        rig.show(apex);
+        // The file changes under the screen.
+        rig.daemon
+            .set_worktree_commands(apex, Some("pnpm install --force"), None, &[]);
+        rig.take_asked();
+        rig.input(WorktreeInput::ApproveCommand {
+            kind: "create".to_owned(),
+        });
+        let asked = rig.take_asked();
+        assert!(matches!(
+            asked.as_slice(),
+            [
+                Effect::ApproveWorktreeCommand { .. },
+                Effect::LoadWorktreeCommands { .. }
+            ]
+        ));
+        let commands = rig.view().commands.expect("commands");
+        assert_eq!(commands.rows[0].command, "pnpm install --force");
+        assert!(!commands.rows[0].approved);
+    }
+
+    #[test]
+    fn commands_cannot_be_approved_offline() {
+        let mut rig = Rig::new();
+        let apex = rig.apex;
+        rig.daemon
+            .set_worktree_commands(apex, Some("pnpm install"), None, &[]);
+        rig.show(apex);
+        rig.event(Event::Opened);
+        rig.model.set_online(false);
+        let row = &rig.view().commands.expect("commands").rows[0];
+        assert!(!row.can_approve);
+        assert_eq!(row.disabled_reason.as_deref(), Some(OFFLINE_REASON));
+        rig.take_asked();
+        rig.input(WorktreeInput::ApproveCommand {
+            kind: "create".to_owned(),
+        });
         assert!(rig.take_asked().is_empty());
     }
 }

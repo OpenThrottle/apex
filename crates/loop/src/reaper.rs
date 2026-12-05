@@ -11,15 +11,15 @@
 //! Nothing is ever forced: `git worktree remove` runs without `--force`, so git itself declines a
 //! worktree with changes the status check missed (a locked one, one with submodules).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
-    Checkout, CheckoutId, CheckoutKind, Repository, RepositoryId, UnixMillis, WorktreeSettings,
-    is_commit_sha,
+    Checkout, CheckoutId, CheckoutKind, Repository, RepositoryId, UnixMillis, WorktreeCommandKind,
+    WorktreeSettings, is_commit_sha,
 };
 use ot_store::{
     CheckoutUsage, CleanupAction, CleanupPolicy, Store, StoreError, WorktreeCleanupEntry,
@@ -29,7 +29,8 @@ use tokio_util::sync::CancellationToken;
 use crate::forge::{ForgeError, ForgeRegistry, PullRequestState};
 use crate::hooks::MANAGED_EXCLUDE;
 use crate::worktree;
-use ot_git::{Git, GitError, delete_branch, is_ancestor, is_dirty, remove_worktree};
+use ot_git::custom_worktree::{CommandRunner, RemoveTarget, remove_with_custom};
+use ot_git::{Git, GitError, delete_branch, is_ancestor, is_dirty};
 
 /// The job kind of a cleanup pass.
 pub const WORKTREE_REAP: &str = "worktree_reap";
@@ -172,8 +173,14 @@ impl Reaper {
             None => self.store.list_repositories(true).await?,
         };
         let mut entries = Vec::new();
+        // A thread's worktrees are one unit: the first one a policy picks decides for all of them,
+        // and the rest are skipped, so a thread is reported (or refused) once.
+        let mut handled = HashSet::new();
         for repository in &repositories {
-            entries.extend(self.reap_repository(repository, mode, now, cancel).await?);
+            entries.extend(
+                self.reap_repository(repository, mode, now, cancel, &mut handled)
+                    .await?,
+            );
         }
         Ok(entries)
     }
@@ -184,6 +191,7 @@ impl Reaper {
         mode: ReapMode,
         now: UnixMillis,
         cancel: &CancellationToken,
+        handled: &mut HashSet<CheckoutId>,
     ) -> Result<Vec<WorktreeCleanupEntry>, ReapError> {
         let settings = self.settings(repository.id).await?;
         if !(settings.delete_with_deleted
@@ -201,6 +209,9 @@ impl Reaper {
             if cancel.is_cancelled() {
                 return Err(ReapError::Cancelled);
             }
+            if handled.contains(&checkout.id) {
+                continue;
+            }
             let usage = match self
                 .store
                 .checkout_usage(checkout.id, now.plus_millis(-CHAT_UNDO_MILLIS))
@@ -217,10 +228,11 @@ impl Reaper {
             else {
                 continue;
             };
-            entries.push(
-                self.remove_checkout(checkout.id, pick, mode, now, cancel)
-                    .await?,
-            );
+            let entry = self
+                .remove_checkout(checkout.id, pick, mode, now, cancel)
+                .await?;
+            handled.extend(entry.thread_checkout_ids.iter().copied());
+            entries.push(entry);
         }
         Ok(entries)
     }
@@ -340,6 +352,7 @@ impl Reaper {
             reason,
             proof,
         } = pick;
+        let members = self.members(&checkout).await?;
         let entry = |action, reason: String| WorktreeCleanupEntry {
             checkout_id: checkout.id,
             path: checkout.path.clone(),
@@ -348,9 +361,21 @@ impl Reaper {
             policy,
             action,
             reason,
+            thread_checkout_ids: if members.len() > 1 {
+                members.iter().map(|(member, _)| member.id).collect()
+            } else {
+                Vec::new()
+            },
         };
         let outcome = self
-            .decide(&repository, &settings, &checkout, proof, mode, now, cancel)
+            .decide(
+                &settings,
+                &members,
+                (&checkout, policy, proof),
+                mode,
+                now,
+                cancel,
+            )
             .await?;
         let result = match outcome {
             Outcome::Refused(why) => {
@@ -373,57 +398,168 @@ impl Reaper {
         Ok(result)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn decide(
+    /// The worktrees a decision about `checkout` covers, each with its repository: the checkout
+    /// alone, or every worktree of its multi-repository chat thread (OT plan a2a61f62, decision
+    /// 8), `checkout` among them. They are removed together or not at all.
+    async fn members(&self, checkout: &Checkout) -> Result<Vec<(Checkout, Repository)>, ReapError> {
+        let found = match self.store.thread_worktrees(checkout.id).await? {
+            Some(thread) if thread.checkouts.len() > 1 => thread.checkouts,
+            _ => vec![checkout.clone()],
+        };
+        let mut out = Vec::with_capacity(found.len());
+        for member in found {
+            let repository = self
+                .store
+                .get_repository(member.repository_id)
+                .await?
+                .ok_or(StoreError::NotFound("repository"))?;
+            out.push((member, repository));
+        }
+        Ok(out)
+    }
+
+    /// The guards for one worktree, cheapest first: `Ok(Err(why))` is a refusal.
+    async fn guard(
         &self,
-        repository: &Repository,
-        settings: &WorktreeSettings,
         checkout: &Checkout,
-        proof: Option<MergeProof>,
-        mode: ReapMode,
         now: UnixMillis,
         cancel: &CancellationToken,
-    ) -> Result<Outcome, ReapError> {
-        // Guards, cheapest first.
+    ) -> Result<Result<Guarded, String>, ReapError> {
         if checkout.kind != CheckoutKind::Worktree {
-            return Ok(Outcome::Refused(
-                "a primary checkout is never removed".to_owned(),
-            ));
+            return Ok(Err("a primary checkout is never removed".to_owned()));
         }
         if !checkout.managed {
-            return Ok(Outcome::Refused(
-                "the daemon did not create this worktree".to_owned(),
-            ));
+            return Ok(Err("the daemon did not create this worktree".to_owned()));
         }
         let usage = self
             .store
             .checkout_usage(checkout.id, now.plus_millis(-CHAT_UNDO_MILLIS))
             .await?;
         if usage.open_plan_runs > 0 {
-            return Ok(Outcome::Refused(
-                "a plan run that has not settled is using it".to_owned(),
-            ));
+            return Ok(Err("a plan run that has not settled is using it".to_owned()));
         }
         if usage.active_turns > 0 {
-            return Ok(Outcome::Refused(
+            return Ok(Err(
                 "a chat turn is running or queued in a chat that uses it".to_owned(),
             ));
         }
         let folder = PathBuf::from(&checkout.path);
         let folder_exists = folder.is_dir();
         if folder_exists && let Some(why) = self.dirty(&folder, cancel).await? {
-            return Ok(Outcome::Refused(why));
+            return Ok(Err(why));
         }
         let primary = self.primary(checkout.repository_id).await?;
         if folder_exists && primary.is_none() {
-            return Ok(Outcome::Refused(
+            return Ok(Err(
                 "the repository has no primary checkout to remove it from".to_owned(),
             ));
+        }
+        Ok(Ok(Guarded {
+            folder_exists,
+            primary,
+        }))
+    }
+
+    /// `members` is what the decision covers (see [`Self::members`]); `picked` is the worktree a
+    /// policy picked, with that policy and the merge proof it already has.
+    async fn decide(
+        &self,
+        settings: &WorktreeSettings,
+        members: &[(Checkout, Repository)],
+        picked: (&Checkout, CleanupPolicy, Option<MergeProof>),
+        mode: ReapMode,
+        now: UnixMillis,
+        cancel: &CancellationToken,
+    ) -> Result<Outcome, ReapError> {
+        let (checkout, policy, proof) = picked;
+        let several = members.len() > 1;
+        let named = |why: String, repository: &Repository| {
+            if several {
+                format!("{}: {why}", repository.name)
+            } else {
+                why
+            }
+        };
+        // Guards for every worktree before any is touched: one refusal keeps the whole thread.
+        let mut guarded = Vec::with_capacity(members.len());
+        for (member, member_repository) in members {
+            match self.guard(member, now, cancel).await? {
+                Ok(found) => guarded.push(found),
+                Err(why) => return Ok(Outcome::Refused(named(why, member_repository))),
+            }
+            // A thread is merged when every one of its branches is.
+            if several
+                && policy == CleanupPolicy::Merged
+                && member.id != checkout.id
+                && let Some(branch) = member.branch.as_deref()
+                && self
+                    .merge_proof(member_repository, member, branch, cancel)
+                    .await?
+                    .is_none()
+            {
+                return Ok(Outcome::Refused(named(
+                    format!("{branch} is not merged"),
+                    member_repository,
+                )));
+            }
         }
         if mode == ReapMode::Preview || settings.dry_run {
             return Ok(Outcome::WouldRemove);
         }
 
+        let mut notes = Vec::with_capacity(members.len());
+        for ((member, member_repository), found) in members.iter().zip(guarded) {
+            let member_settings = if member.id == checkout.id {
+                settings.clone()
+            } else {
+                self.settings(member_repository.id).await?
+            };
+            let member_proof = if member.id == checkout.id {
+                proof
+            } else {
+                None
+            };
+            match self
+                .remove_member(
+                    member_repository,
+                    &member_settings,
+                    member,
+                    &found,
+                    member_proof,
+                    cancel,
+                )
+                .await?
+            {
+                Ok(note) => notes.push(if several {
+                    format!("{}: {note}", member_repository.name)
+                } else {
+                    note
+                }),
+                Err(why) => return Ok(Outcome::Refused(named(why, member_repository))),
+            }
+        }
+        // Its worktrees are gone; the thread folder goes too when nothing else is in it.
+        if several && let Some(thread) = self.store.thread_of_checkout(checkout.id).await? {
+            let _ = std::fs::remove_dir(&thread.folder);
+        }
+        Ok(Outcome::Removed(notes.join("; ")))
+    }
+
+    /// Remove one guarded worktree: `git worktree remove` (never forced), prune, deregister, and
+    /// the branch when the settings and a merge proof allow. `Ok(Err(why))` is a refusal.
+    async fn remove_member(
+        &self,
+        repository: &Repository,
+        settings: &WorktreeSettings,
+        checkout: &Checkout,
+        guarded: &Guarded,
+        proof: Option<MergeProof>,
+        cancel: &CancellationToken,
+    ) -> Result<Result<String, String>, ReapError> {
+        let Guarded {
+            folder_exists,
+            primary,
+        } = guarded;
         // The branch is judged before the worktree goes, while everything is still in place.
         let branch_proof = match (settings.delete_merged_branches, proof, &checkout.branch) {
             (false, _, _) | (true, _, None) => None,
@@ -434,17 +570,30 @@ impl Reaper {
             }
         };
 
-        if folder_exists
-            && let Some(primary) = &primary
-            && let Err(err) =
-                remove_worktree(&self.git, primary, &checkout.path, false, cancel).await
-        {
-            if matches!(err, GitError::Cancelled) {
-                return Err(ReapError::Cancelled);
+        if *folder_exists && let Some(primary) = primary {
+            // The repository's own approved `remove` command runs in place of git when it has
+            // one (OT plan a2a61f62, decision 15); one that fails keeps the worktree.
+            let remove_hash = self
+                .store
+                .worktree_command_approved_hash(repository.id, WorktreeCommandKind::Remove)
+                .await?;
+            let runner = CommandRunner::new(ot_agents::search_path::host_env());
+            let target = RemoveTarget {
+                primary,
+                path: &checkout.path,
+                branch: checkout.branch.as_deref().unwrap_or_default(),
+                force: false,
+            };
+            if let Err(err) =
+                remove_with_custom(&self.git, &runner, target, remove_hash.as_deref(), cancel).await
+            {
+                if matches!(err, GitError::Cancelled) {
+                    return Err(ReapError::Cancelled);
+                }
+                return Ok(Err(err.to_string()));
             }
-            return Ok(Outcome::Refused(err.to_string()));
         }
-        if let Some(primary) = &primary
+        if let Some(primary) = primary
             && let Err(why) = self
                 .git_checked(primary, &["worktree", "prune"], cancel)
                 .await?
@@ -454,14 +603,19 @@ impl Reaper {
         match self.store.deregister_checkout(&checkout.path).await {
             Ok(_) | Err(StoreError::NotFound(_)) => {}
             Err(StoreError::Invalid(why)) => {
-                return Ok(Outcome::Refused(format!(
+                return Ok(Err(format!(
                     "removed the folder but could not deregister it: {why}"
                 )));
             }
             Err(err) => return Err(err.into()),
         }
 
-        let note = match (&checkout.branch, branch_proof, &primary) {
+        // The chat snapshots taken in this worktree go with it (OT plan a2a61f62, decision 16):
+        // their refs live in the primary checkout's repository. Best effort.
+        self.discard_snapshots(checkout, primary.as_deref(), cancel)
+            .await;
+
+        Ok(Ok(match (&checkout.branch, branch_proof, primary) {
             (Some(branch), Some(proof), Some(primary))
                 if repository.default_branch.as_deref() != Some(branch.as_str()) =>
             {
@@ -469,8 +623,35 @@ impl Reaper {
             }
             (Some(branch), _, _) => format!("branch {branch} kept"),
             (None, _, _) => "removed".to_owned(),
+        }))
+    }
+
+    /// Take the snapshot rows of a removed worktree (and of submodules inside it) out of the
+    /// store and delete the refs of the worktree's own from `primary`.
+    async fn discard_snapshots(
+        &self,
+        checkout: &Checkout,
+        primary: Option<&Path>,
+        cancel: &CancellationToken,
+    ) {
+        let rows = match self.store.take_snapshots_under(&checkout.path).await {
+            Ok(rows) => rows,
+            Err(err) => {
+                tracing::warn!(%err, path = %checkout.path, "could not remove a worktree's snapshot rows");
+                return;
+            }
         };
-        Ok(Outcome::Removed(note))
+        let refs: Vec<String> = rows
+            .iter()
+            .filter(|row| row.path == checkout.path)
+            .flat_map(ot_store::TurnSnapshot::refs)
+            .collect();
+        if let Some(primary) = primary
+            && !refs.is_empty()
+            && let Err(err) = ot_git::delete_refs(&self.git, primary, &refs, cancel).await
+        {
+            tracing::warn!(%err, path = %checkout.path, "could not delete a worktree's snapshot refs");
+        }
     }
 
     /// Delete a branch proven merged. `git branch -d` first; only a branch the merged pull request
@@ -689,6 +870,12 @@ impl Reaper {
         }
         Ok(())
     }
+}
+
+/// What the guards found about a worktree they let through.
+struct Guarded {
+    folder_exists: bool,
+    primary: Option<PathBuf>,
 }
 
 /// What the guards and git decided.

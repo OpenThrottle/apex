@@ -114,6 +114,44 @@ final class AppModel: ObservableObject {
                 send(.mcp(input: .import(.open(repositoryId: repositoryId))))
             }
         }
+        // The multi-repository screens, as the Dioxus app opens them (screenshots): `OT_APP_OPEN_PROJECT`,
+        // `OT_APP_OPEN_CHAT` (an id or `new`), `OT_APP_WORKTREE_APPROVAL=<repository id>`,
+        // `OT_APP_NEW_CHAT_WORKTREE=<id>,<id>`, `OT_APP_ADD_REPOSITORIES=1`, `OT_APP_REWIND_TURN=<turn id>`
+        // (with `OT_APP_REWIND_CONFIRM=1` to rewind and show the marker) and `OT_APP_CHANGES=open`.
+        // The demo catalog loads a moment after launch; open the screens once it is there.
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            guard let self else { return }
+            if let projectId = env["OT_APP_OPEN_PROJECT"] { send(.openProject(projectId: projectId)) }
+            if let chat = env["OT_APP_OPEN_CHAT"] {
+                let chatId = chat == "new" ? nil : chat
+                #if os(iOS)
+                send(.openChat(chatId: chatId))
+                #else
+                send(.selectChat(chatId: chatId))
+                #endif
+                try? await Task.sleep(nanoseconds: 1_800_000_000)
+            }
+            if env["OT_APP_DRAWER"] != nil { send(.toggleChatDrawer) }
+            if let repositoryId = env["OT_APP_WORKTREE_APPROVAL"] {
+                send(.openWorktreeApproval(repositoryId: repositoryId))
+            }
+            for repositoryId in (env["OT_APP_NEW_CHAT_WORKTREE"] ?? "").split(separator: ",") {
+                send(.toggleWorktreeRepository(repositoryId: String(repositoryId)))
+            }
+            if env["OT_APP_ADD_REPOSITORIES"] != nil {
+                send(.threadRepositories(input: .openPicker))
+            }
+            if let turnId = env["OT_APP_REWIND_TURN"] {
+                send(.rewind(input: .start(turnId: turnId)))
+                if env["OT_APP_REWIND_CONFIRM"] != nil {
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    send(.rewind(input: .confirm))
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    send(.rewind(input: .cancel))
+                }
+            }
+        }
         // `OT_APP_TOASTS=sample` raises one toast of each kind, as the Dioxus app does (screenshots).
         if env["OT_APP_TOASTS"] == "sample" {
             send(.showSampleToasts)

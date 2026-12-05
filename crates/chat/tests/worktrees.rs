@@ -10,7 +10,7 @@ use anyhow::{Context, ensure};
 use ot_agents::claude::ClaudeDecoder;
 use ot_agents::{AgentDriver, CommandSpec, Decoder, DriverCapabilities, Drivers, RunRequest};
 use ot_chat::scheduled_worktrees::{self, KeepPolicy, cleanup_schedule};
-use ot_chat::worktrees::create_turn_worktree;
+use ot_chat::worktrees::create_turn_worktrees;
 use ot_chat::{ChatConfig, ChatRunner};
 use ot_git::Git;
 use ot_jobs::{Jobs, Worker, WorkerConfig};
@@ -19,7 +19,7 @@ use ot_store::domain::{
     BranchNaming, ChatAccess, ChatTurn, CheckoutId, CheckoutKind, Destination, MisfirePolicy,
     NewCheckout, NewRepository, NewSchedule, Patch, RepositoryId, Schedule, ScheduleDraft,
     ScheduleRunTrigger, ScheduleSpec, SettingsScope, TurnStatus, UnixMillis, Weekday, Workspace,
-    WorktreeRequest, WorktreeSettingsPatch,
+    WorktreeRequest, WorktreeSettings, WorktreeSettingsPatch,
 };
 use ot_textgen::{FakeGenerator, TextGen, TextKind};
 use tokio::sync::watch;
@@ -180,15 +180,21 @@ impl World {
         turn: &ChatTurn,
         request: &WorktreeRequest,
     ) -> anyhow::Result<ot_store::domain::Checkout> {
-        Ok(create_turn_worktree(
+        let made = create_turn_worktrees(
             &self.store,
             &self.git,
             &self.root,
+            &WorktreeSettings::built_in(self.root.to_string_lossy()),
             turn.id,
             request,
             &CancellationToken::new(),
         )
-        .await?)
+        .await?;
+        let [one] = made.checkouts.as_slice() else {
+            anyhow::bail!("expected one worktree");
+        };
+        ensure!(made.thread_folder.is_none());
+        Ok(one.clone())
     }
 }
 
@@ -344,6 +350,23 @@ async fn run_turn_with(
     turn: &ChatTurn,
     textgen: TextGen,
 ) -> anyhow::Result<ChatTurn> {
+    run_turn_keeping(
+        w,
+        probe,
+        turn,
+        textgen,
+        ot_chat::snapshots::SNAPSHOT_TURNS_KEPT,
+    )
+    .await
+}
+
+async fn run_turn_keeping(
+    w: &World,
+    probe: &Arc<Probe>,
+    turn: &ChatTurn,
+    textgen: TextGen,
+    snapshot_turns_kept: usize,
+) -> anyhow::Result<ChatTurn> {
     let jobs = Jobs::new(w.store.pool().clone(), Duration::from_secs(30));
     let runner = ChatRunner::new(
         w.store.clone(),
@@ -352,7 +375,9 @@ async fn run_turn_with(
             cancel_poll: Duration::from_millis(20),
             busy_poll: Duration::from_millis(20),
             worktrees_root: w.root.clone(),
+            worktree_defaults: w.defaults(),
             textgen,
+            snapshot_turns_kept,
             ..ChatConfig::default()
         },
     );
@@ -876,6 +901,7 @@ async fn a_chat_started_in_a_new_worktree_works_there() -> anyhow::Result<()> {
         repository_id: w.repository,
         base: None,
         branch: "chat/flaky".to_owned(),
+        additional_repositories: Vec::new(),
     };
     let turn = w
         .store
@@ -952,6 +978,7 @@ async fn default_chat_branch(naming: BranchNaming) -> anyhow::Result<()> {
         repository_id: w.repository,
         base: None,
         branch: format!("chat/{}", &id[..8]),
+        additional_repositories: Vec::new(),
     };
     let turn = w
         .store
@@ -991,5 +1018,1304 @@ async fn default_chat_branch(naming: BranchNaming) -> anyhow::Result<()> {
         BranchNaming::StaticPrefix => format!("chat/{}", &id[..8]),
     };
     assert_eq!(checkout.branch.as_deref(), Some(expected.as_str()));
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Several repositories on one thread branch (OT plan a2a61f62, decisions 7, 8 and 10).
+// ---------------------------------------------------------------------------------------------
+
+impl World {
+    /// Another repository with a clone of a bare origin as its primary checkout, under the same
+    /// temporary folder. Returns its id and primary path.
+    async fn add_repo(&self, name: &str) -> anyhow::Result<(RepositoryId, PathBuf)> {
+        let base = self.dir.path().canonicalize()?;
+        let primary = base.join(name);
+        std::fs::create_dir_all(&primary)?;
+        git(&primary, &["init", "-q", "-b", "main"])?;
+        commit(&primary, "a.txt", "first")?;
+        let origin = base.join(format!("{name}-origin.git"));
+        std::fs::create_dir_all(&origin)?;
+        git(&origin, &["init", "-q", "--bare", "-b", "main"])?;
+        git(
+            &primary,
+            &["remote", "add", "origin", origin.to_str().context("path")?],
+        )?;
+        git(&primary, &["push", "-q", "-u", "origin", "main"])?;
+        self.register_primary(name, &primary)
+            .await
+            .map(|id| (id, primary))
+    }
+
+    async fn register_primary(&self, name: &str, primary: &Path) -> anyhow::Result<RepositoryId> {
+        let repository = self
+            .store
+            .register_repository(NewRepository {
+                id: None,
+                name: name.to_owned(),
+                remote_url: None,
+                default_branch: Some("main".to_owned()),
+            })
+            .await?;
+        self.store
+            .register_checkout(NewCheckout {
+                repository_id: repository.id,
+                kind: CheckoutKind::Primary,
+                path: primary.to_string_lossy().into_owned(),
+                branch: None,
+                display_name: None,
+                foreign_skill_injection_enabled: false,
+                managed: false,
+            })
+            .await?;
+        Ok(repository.id)
+    }
+
+    fn defaults(&self) -> WorktreeSettings {
+        WorktreeSettings::built_in(self.root.to_string_lossy())
+    }
+
+    /// A chat with a first turn that carries `request`.
+    async fn chat_turn(&self, request: &WorktreeRequest) -> anyhow::Result<ChatTurn> {
+        let chat = self
+            .store
+            .create_chat(ot_store::domain::NewChat {
+                id: None,
+                title: "Cross-repo change".to_owned(),
+                title_set_by_user: false,
+                driver: "claude".to_owned(),
+                model: None,
+                effort: None,
+                access: ChatAccess::Supervised,
+                targets: Vec::new(),
+            })
+            .await?;
+        Ok(self
+            .store
+            .send_chat_turn_in_worktree(
+                ot_store::domain::NewChatTurn {
+                    chat_id: chat.id,
+                    prompt: "do it".to_owned(),
+                    model: None,
+                    effort: None,
+                    access: ChatAccess::Supervised,
+                    targets: Vec::new(),
+                    enqueue: false,
+                    subject: None,
+                },
+                request,
+            )
+            .await?)
+    }
+
+    async fn make_set(
+        &self,
+        turn: &ChatTurn,
+        request: &WorktreeRequest,
+    ) -> Result<ot_chat::worktrees::ThreadWorktrees, ot_chat::worktrees::WorktreeError> {
+        create_turn_worktrees(
+            &self.store,
+            &self.git,
+            &self.root,
+            &self.defaults(),
+            turn.id,
+            request,
+            &CancellationToken::new(),
+        )
+        .await
+    }
+}
+
+fn set_request(first: RepositoryId, more: &[RepositoryId], branch: &str) -> WorktreeRequest {
+    WorktreeRequest {
+        repository_id: first,
+        base: None,
+        branch: branch.to_owned(),
+        additional_repositories: more
+            .iter()
+            .map(|id| ot_store::domain::WorktreeRepository {
+                repository_id: *id,
+                base: None,
+            })
+            .collect(),
+    }
+}
+
+fn branches(dir: &Path) -> anyhow::Result<Vec<String>> {
+    Ok(git(dir, &["branch", "--format=%(refname:short)"])?
+        .lines()
+        .map(str::to_owned)
+        .collect())
+}
+
+#[tokio::test]
+async fn three_repositories_get_three_worktrees_in_one_thread_folder() -> anyhow::Result<()> {
+    let w = World::new(false).await?;
+    let (b, b_primary) = w.add_repo("billing").await?;
+    let (c, _) = w.add_repo("web").await?;
+    let request = set_request(w.repository, &[b, c], "chat/cross");
+    let turn = w.chat_turn(&request).await?;
+    let made = w.make_set(&turn, &request).await?;
+
+    assert_eq!(made.branch, "chat/cross");
+    let folder = made.thread_folder.clone().context("thread folder")?;
+    assert_eq!(folder, w.root.join("chat-cross"));
+    let paths: Vec<PathBuf> = made
+        .checkouts
+        .iter()
+        .map(|c| PathBuf::from(&c.path))
+        .collect();
+    assert_eq!(
+        paths,
+        vec![
+            folder.join("apex"),
+            folder.join("billing"),
+            folder.join("web")
+        ]
+    );
+    for checkout in &made.checkouts {
+        assert_eq!(checkout.kind, CheckoutKind::Worktree);
+        assert!(checkout.managed);
+        assert_eq!(checkout.branch.as_deref(), Some("chat/cross"));
+        assert_eq!(
+            git(Path::new(&checkout.path), &["branch", "--show-current"])?,
+            "chat/cross"
+        );
+    }
+    assert!(branches(&b_primary)?.contains(&"chat/cross".to_owned()));
+
+    // Targets in selection order on the turn and the chat, and the thread folder on the chat.
+    let ids: Vec<CheckoutId> = made.checkouts.iter().map(|c| c.id).collect();
+    let turn = w.store.get_chat_turn(turn.id).await?.context("turn")?;
+    assert_eq!(turn.targets, ids);
+    let chat = w.store.get_chat(turn.chat_id).await?.context("chat")?;
+    assert_eq!(chat.targets, ids);
+    assert_eq!(
+        chat.thread_folder.as_deref(),
+        Some(folder.to_string_lossy().as_ref())
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_branch_taken_in_one_repository_moves_the_whole_set_to_the_same_suffix()
+-> anyhow::Result<()> {
+    let w = World::new(false).await?;
+    let (b, b_primary) = w.add_repo("billing").await?;
+    let (c, c_primary) = w.add_repo("web").await?;
+    // Taken in B only, and `-2` taken in C: the set lands on `-3` everywhere.
+    git(&b_primary, &["branch", "chat/cross"])?;
+    git(&c_primary, &["branch", "chat/cross-2"])?;
+    let request = set_request(w.repository, &[b, c], "chat/cross");
+    let turn = w.chat_turn(&request).await?;
+    let made = w.make_set(&turn, &request).await?;
+
+    assert_eq!(made.branch, "chat/cross-3");
+    for checkout in &made.checkouts {
+        assert_eq!(checkout.branch.as_deref(), Some("chat/cross-3"));
+    }
+    assert_eq!(made.thread_folder, Some(w.root.join("chat-cross-3")));
+    // The repositories that had neither name gained only the new one.
+    assert_eq!(
+        branches(&w.primary)?,
+        vec!["chat/cross-3".to_owned(), "main".to_owned()]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failure_in_the_third_repository_leaves_nothing_behind() -> anyhow::Result<()> {
+    let w = World::new(false).await?;
+    let (b, b_primary) = w.add_repo("billing").await?;
+    let (c, c_primary) = w.add_repo("web").await?;
+    let mut request = set_request(w.repository, &[b, c], "chat/cross");
+    request.additional_repositories[1].base = Some("no-such-ref".to_owned());
+    let turn = w.chat_turn(&request).await?;
+    let err = w
+        .make_set(&turn, &request)
+        .await
+        .err()
+        .context("must fail")?;
+    assert!(err.to_string().starts_with("web: "), "{err}");
+
+    for primary in [&w.primary, &b_primary, &c_primary] {
+        assert_eq!(branches(primary)?, vec!["main".to_owned()]);
+        assert_eq!(git(primary, &["worktree", "list"])?.lines().count(), 1);
+    }
+    let checkouts = w.store.list_checkouts(None).await?;
+    assert!(
+        checkouts.iter().all(|c| c.kind == CheckoutKind::Primary),
+        "{checkouts:?}"
+    );
+    assert!(!w.root.join("chat-cross").exists());
+    let chat = w.store.get_chat_turn(turn.id).await?.context("turn")?;
+    assert!(chat.targets.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_parent_covers_its_submodule_and_a_lone_submodule_gets_its_own_worktree()
+-> anyhow::Result<()> {
+    let w = World::new(false).await?;
+    // `libs/shared` is a submodule of apex, and a repository of its own.
+    let base = w.dir.path().canonicalize()?;
+    let shared_origin = base.join("shared-origin");
+    std::fs::create_dir_all(&shared_origin)?;
+    git(&shared_origin, &["init", "-q", "-b", "main"])?;
+    commit(&shared_origin, "s.txt", "shared")?;
+    git(
+        &w.primary,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            shared_origin.to_str().context("path")?,
+            "libs/shared",
+        ],
+    )?;
+    git(&w.primary, &["commit", "-q", "-m", "add the submodule"])?;
+    let shared = w
+        .register_primary("shared", &w.primary.join("libs/shared"))
+        .await?;
+    let (other, _) = w.add_repo("web").await?;
+
+    let request = set_request(w.repository, &[shared, other], "chat/mono");
+    let turn = w.chat_turn(&request).await?;
+    let made = w.make_set(&turn, &request).await?;
+    // The submodule is dropped: apex and web remain, in a thread folder.
+    assert_eq!(made.checkouts.len(), 2);
+    assert_eq!(
+        made.checkouts
+            .iter()
+            .map(|c| c.repository_id)
+            .collect::<Vec<_>>(),
+        vec![w.repository, other]
+    );
+
+    // Parent plus submodule alone is one worktree in today's single-repository layout.
+    let request = set_request(w.repository, &[shared], "chat/just-apex");
+    let turn = w.chat_turn(&request).await?;
+    let made = w.make_set(&turn, &request).await?;
+    assert_eq!(made.checkouts.len(), 1);
+    assert!(made.thread_folder.is_none());
+
+    // The submodule without its parent keeps its own worktree.
+    let request = set_request(shared, &[other], "chat/alone");
+    let turn = w.chat_turn(&request).await?;
+    let made = w.make_set(&turn, &request).await?;
+    assert_eq!(
+        made.checkouts
+            .iter()
+            .map(|c| c.repository_id)
+            .collect::<Vec<_>>(),
+        vec![shared, other]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_repository_keeps_todays_layout() -> anyhow::Result<()> {
+    let w = World::new(false).await?;
+    let request = set_request(w.repository, &[], "chat/flaky");
+    let turn = w.chat_turn(&request).await?;
+    let made = w.make_set(&turn, &request).await?;
+    assert!(made.thread_folder.is_none());
+    let [one] = made.checkouts.as_slice() else {
+        anyhow::bail!("one worktree expected");
+    };
+    // `<root>/<repo>-<branch slug>`, as before multi-repository threads.
+    assert_eq!(PathBuf::from(&one.path), w.root.join("apex-chat-flaky"));
+    let chat = w.store.get_chat(turn.chat_id).await?.context("chat")?;
+    assert_eq!(chat.targets, vec![one.id]);
+    assert_eq!(chat.thread_folder, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_runner_works_in_the_thread_folder_with_every_worktree_as_an_extra_directory()
+-> anyhow::Result<()> {
+    let w = World::new(false).await?;
+    let (b, _) = w.add_repo("billing").await?;
+    let request = set_request(w.repository, &[b], "chat/cross");
+    let turn = w.chat_turn(&request).await?;
+    let probe = Arc::new(Probe::default());
+    run_turn(&w, &probe, &turn).await?;
+
+    let chat = w.store.get_chat(turn.chat_id).await?.context("chat")?;
+    let folder = PathBuf::from(chat.thread_folder.clone().context("thread folder")?);
+    let mut paths = Vec::new();
+    for id in &chat.targets {
+        paths.push(PathBuf::from(
+            w.store.get_checkout(*id).await?.context("checkout")?.path,
+        ));
+    }
+    let requests = probe
+        .requests
+        .lock()
+        .map_err(|e| anyhow::anyhow!("{e}"))?
+        .clone();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].cwd.as_deref(), Some(folder.as_path()));
+    assert_eq!(requests[0].add_dirs, paths);
+    Ok(())
+}
+
+#[test]
+fn without_a_thread_folder_the_first_target_is_the_working_directory() {
+    let targets = vec![
+        PathBuf::from("/a"),
+        PathBuf::from("/b"),
+        PathBuf::from("/c"),
+    ];
+    let (cwd, rest) = ot_chat::working_directories(None, targets.clone());
+    assert_eq!(cwd, Some(PathBuf::from("/a")));
+    assert_eq!(rest, vec![PathBuf::from("/b"), PathBuf::from("/c")]);
+    // A turn pointed outside the folder falls back to the same rule.
+    let (cwd, rest) = ot_chat::working_directories(Some("/thread"), targets);
+    assert_eq!(cwd, Some(PathBuf::from("/a")));
+    assert_eq!(rest.len(), 2);
+}
+
+/// A thread's per-run worktrees as one unit: cleanup removes them together, and a dirty one keeps
+/// the whole set.
+#[tokio::test]
+async fn a_scheduled_turn_with_a_set_is_cleaned_up_as_one_thread() -> anyhow::Result<()> {
+    let w = World::new(true).await?;
+    let (b, b_primary) = w.add_repo("billing").await?;
+    let schedule = w.schedule(None).await?;
+    let (turn, mut request) = w.fire(&schedule, 0).await?;
+    request.additional_repositories = vec![ot_store::domain::WorktreeRepository {
+        repository_id: b,
+        base: None,
+    }];
+    let made = w.make_set(&turn, &request).await?;
+    let [first, second] = made.checkouts.as_slice() else {
+        anyhow::bail!("two worktrees expected");
+    };
+    let folder = made.thread_folder.clone().context("thread folder")?;
+    assert!(folder.starts_with(&w.root));
+    // The run snapshot names the first; the chat targets both.
+    let run = w
+        .store
+        .schedule_run_for_turn(turn.id)
+        .await?
+        .context("run")?;
+    assert_eq!(run.checkout_id, Some(first.id));
+    let chat = w.store.get_chat(turn.chat_id).await?.context("chat")?;
+    assert_eq!(chat.targets, vec![first.id, second.id]);
+    w.store.start_chat_turn(turn.id).await?;
+    w.store
+        .finish_chat_turn(turn.id, TurnStatus::Completed, None, None)
+        .await?;
+
+    // The list shows one entry for the thread.
+    let listed = scheduled_worktrees::list(&w.store, &w.git, Some(schedule.id)).await?;
+    let [entry] = listed.as_slice() else {
+        anyhow::bail!("one entry expected, got {listed:?}");
+    };
+    assert_eq!(entry.thread_checkout_ids, vec![first.id, second.id]);
+
+    // One dirty worktree keeps the set, reported once.
+    std::fs::write(Path::new(&second.path).join("scratch.txt"), "wip")?;
+    let report = scheduled_worktrees::remove(&w.store, &w.git, &[first.id], false).await?;
+    assert!(report.removed.is_empty());
+    assert_eq!(report.kept.len(), 1);
+    assert!(
+        report.kept[0].reason.contains("billing"),
+        "{:?}",
+        report.kept
+    );
+    for checkout in [first, second] {
+        assert!(Path::new(&checkout.path).is_dir());
+        assert!(w.store.get_checkout(checkout.id).await?.is_some());
+    }
+
+    // Cleaned up, the set goes together, and so does the thread folder.
+    std::fs::remove_file(Path::new(&second.path).join("scratch.txt"))?;
+    let policy = KeepPolicy {
+        keep: 0,
+        keep_days: None,
+        now: UnixMillis(NOW + 3_600_000),
+    };
+    let removed = cleanup_schedule(&w.store, &w.git, schedule.id, policy).await?;
+    assert_eq!(removed.len(), 2);
+    for checkout in [first, second] {
+        assert!(!Path::new(&checkout.path).exists());
+        assert!(w.store.get_checkout(checkout.id).await?.is_none());
+    }
+    assert!(!folder.exists());
+    // Nothing was committed: both branches went with them.
+    assert!(
+        !branches(&w.primary)?
+            .iter()
+            .any(|b| b.starts_with("schedule/"))
+    );
+    assert!(
+        !branches(&b_primary)?
+            .iter()
+            .any(|b| b.starts_with("schedule/"))
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Repositories added to a running thread (OT plan a2a61f62, decision 11).
+// ---------------------------------------------------------------------------------------------
+
+fn recorded(probe: &Arc<Probe>) -> anyhow::Result<Vec<RunRequest>> {
+    Ok(probe
+        .requests
+        .lock()
+        .map_err(|e| anyhow::anyhow!("{e}"))?
+        .clone())
+}
+
+async fn follow_up(
+    w: &World,
+    chat: ot_store::domain::ChatId,
+    prompt: &str,
+) -> anyhow::Result<ChatTurn> {
+    let targets = w.store.get_chat(chat).await?.context("chat")?.targets;
+    Ok(w.store
+        .send_chat_turn(ot_store::domain::NewChatTurn {
+            chat_id: chat,
+            prompt: prompt.to_owned(),
+            model: None,
+            effort: None,
+            access: ChatAccess::Supervised,
+            targets,
+            enqueue: false,
+            subject: None,
+        })
+        .await?)
+}
+
+async fn primary_id(w: &World, repository: RepositoryId) -> anyhow::Result<CheckoutId> {
+    w.store
+        .list_checkouts(Some(repository))
+        .await?
+        .into_iter()
+        .find(|c| c.kind == CheckoutKind::Primary)
+        .map(|c| c.id)
+        .context("primary checkout")
+}
+
+async fn path_of(w: &World, id: CheckoutId) -> anyhow::Result<PathBuf> {
+    Ok(PathBuf::from(
+        w.store.get_checkout(id).await?.context("checkout")?.path,
+    ))
+}
+
+#[tokio::test]
+async fn a_thread_folder_chat_gains_a_worktree_on_the_thread_branch_and_is_told_once()
+-> anyhow::Result<()> {
+    let w = World::new(false).await?;
+    let (b, _) = w.add_repo("billing").await?;
+    let (c, c_primary) = w.add_repo("web").await?;
+    let request = set_request(w.repository, &[b], "chat/cross");
+    let first = w.chat_turn(&request).await?;
+    let probe = Arc::new(Probe::default());
+    run_turn(&w, &probe, &first).await?;
+    let chat_id = first.chat_id;
+    let folder = PathBuf::from(
+        w.store
+            .get_chat(chat_id)
+            .await?
+            .context("chat")?
+            .thread_folder
+            .context("thread folder")?,
+    );
+
+    // Queued, not applied: nothing changes until a turn starts.
+    let queued = w
+        .store
+        .add_chat_pending_repository(chat_id, c, None)
+        .await?;
+    assert_eq!(queued.pending_repository_ids, vec![c]);
+    assert_eq!(queued.targets.len(), 2);
+    assert!(!folder.join("web").exists());
+
+    let second = follow_up(&w, chat_id, "go on").await?;
+    run_turn(&w, &probe, &second).await?;
+
+    let chat = w.store.get_chat(chat_id).await?.context("chat")?;
+    assert!(chat.pending_repository_ids.is_empty());
+    assert_eq!(chat.targets.len(), 3);
+    let added = chat.targets[2];
+    let checkout = w.store.get_checkout(added).await?.context("checkout")?;
+    assert_eq!(PathBuf::from(&checkout.path), folder.join("web"));
+    assert_eq!(checkout.repository_id, c);
+    assert_eq!(checkout.kind, CheckoutKind::Worktree);
+    assert_eq!(checkout.branch.as_deref(), Some("chat/cross"));
+    assert!(branches(&c_primary)?.contains(&"chat/cross".to_owned()));
+    // The turn recorded the same targets.
+    let turn = w.store.get_chat_turn(second.id).await?.context("turn")?;
+    assert_eq!(turn.targets, chat.targets);
+
+    let requests = recorded(&probe)?;
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1].cwd.as_deref(), Some(folder.as_path()));
+    assert!(requests[1].add_dirs.contains(&folder.join("web")));
+    let note = format!(
+        "Repositories added to this thread: web at {}.",
+        folder.join("web").display()
+    );
+    assert_eq!(requests[1].prompt, format!("{note}\n\ngo on"));
+    assert_eq!(requests[0].prompt, "do it");
+    // The transcript keeps the prompt as typed.
+    assert_eq!(turn.prompt, "go on");
+
+    // Only the first turn after the addition carries the note.
+    let third = follow_up(&w, chat_id, "and again").await?;
+    run_turn(&w, &probe, &third).await?;
+    let requests = recorded(&probe)?;
+    assert_eq!(requests[2].prompt, "and again");
+    assert!(requests[2].add_dirs.contains(&folder.join("web")));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_primary_checkout_chat_gains_the_primary_checkout_of_the_new_repository()
+-> anyhow::Result<()> {
+    let w = World::new(false).await?;
+    let (b, b_primary) = w.add_repo("billing").await?;
+    let apex = primary_id(&w, w.repository).await?;
+    let chat = w
+        .store
+        .create_chat(ot_store::domain::NewChat {
+            id: None,
+            title: "Primary".to_owned(),
+            title_set_by_user: false,
+            driver: "claude".to_owned(),
+            model: None,
+            effort: None,
+            access: ChatAccess::Supervised,
+            targets: vec![apex],
+        })
+        .await?;
+    w.store
+        .add_chat_pending_repository(chat.id, b, None)
+        .await?;
+    let turn = follow_up(&w, chat.id, "look").await?;
+    let probe = Arc::new(Probe::default());
+    run_turn(&w, &probe, &turn).await?;
+
+    let chat = w.store.get_chat(chat.id).await?.context("chat")?;
+    let billing = primary_id(&w, b).await?;
+    assert_eq!(chat.targets, vec![apex, billing]);
+    assert_eq!(chat.thread_folder, None);
+    assert!(chat.pending_repository_ids.is_empty());
+    let requests = recorded(&probe)?;
+    assert_eq!(requests[0].cwd.as_deref(), Some(w.primary.as_path()));
+    assert_eq!(requests[0].add_dirs, vec![b_primary.clone()]);
+    assert!(requests[0].prompt.starts_with(&format!(
+        "Repositories added to this thread: billing at {}.",
+        b_primary.display()
+    )));
+    // No worktree was made for it.
+    assert!(!w.root.exists() || std::fs::read_dir(&w.root)?.next().is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_single_repository_worktree_chat_gets_a_sibling_and_keeps_its_working_directory()
+-> anyhow::Result<()> {
+    let w = World::new(false).await?;
+    let (b, b_primary) = w.add_repo("billing").await?;
+    let first = w
+        .chat_turn(&set_request(w.repository, &[], "chat/solo"))
+        .await?;
+    let probe = Arc::new(Probe::default());
+    run_turn(&w, &probe, &first).await?;
+    let chat = w.store.get_chat(first.chat_id).await?.context("chat")?;
+    let own = path_of(&w, chat.targets[0]).await?;
+    assert_eq!(own, w.root.join("apex-chat-solo"));
+    assert_eq!(chat.thread_folder, None);
+
+    w.store
+        .add_chat_pending_repository(chat.id, b, None)
+        .await?;
+    let second = follow_up(&w, chat.id, "more").await?;
+    run_turn(&w, &probe, &second).await?;
+
+    let chat = w.store.get_chat(chat.id).await?.context("chat")?;
+    assert_eq!(chat.thread_folder, None);
+    assert_eq!(chat.targets.len(), 2);
+    assert_eq!(path_of(&w, chat.targets[0]).await?, own);
+    let sibling = path_of(&w, chat.targets[1]).await?;
+    assert_eq!(sibling, w.root.join("billing-chat-solo"));
+    assert!(branches(&b_primary)?.contains(&"chat/solo".to_owned()));
+    let requests = recorded(&probe)?;
+    assert_eq!(requests[1].cwd.as_deref(), Some(own.as_path()));
+    assert_eq!(requests[1].add_dirs, vec![sibling]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_branch_name_taken_in_the_added_repository_fails_only_that_addition() -> anyhow::Result<()>
+{
+    let w = World::new(false).await?;
+    let (b, _) = w.add_repo("billing").await?;
+    let (c, c_primary) = w.add_repo("web").await?;
+    let first = w
+        .chat_turn(&set_request(w.repository, &[b], "chat/cross"))
+        .await?;
+    let probe = Arc::new(Probe::default());
+    run_turn(&w, &probe, &first).await?;
+    let before = w.store.get_chat(first.chat_id).await?.context("chat")?;
+    git(&c_primary, &["branch", "chat/cross"])?;
+
+    w.store
+        .add_chat_pending_repository(first.chat_id, c, None)
+        .await?;
+    let second = follow_up(&w, first.chat_id, "next").await?;
+    run_turn(&w, &probe, &second).await?;
+
+    let after = w.store.get_chat(first.chat_id).await?.context("chat")?;
+    // The thread is intact and keeps its branch; the row is gone; the user sees why.
+    assert_eq!(after.targets, before.targets);
+    assert_eq!(after.thread_folder, before.thread_folder);
+    assert!(after.pending_repository_ids.is_empty());
+    assert!(
+        !PathBuf::from(after.thread_folder.context("folder")?)
+            .join("web")
+            .exists()
+    );
+    let events = w.store.chat_events_after(first.chat_id, 0, 200).await?;
+    let warning = events
+        .iter()
+        .find(|event| event.kind == "warning")
+        .context("a warning")?;
+    let text = warning.payload.to_string();
+    assert!(
+        text.contains("web") && text.contains("chat/cross"),
+        "{text}"
+    );
+    assert_eq!(recorded(&probe)?[1].prompt, "next");
+    Ok(())
+}
+
+#[tokio::test]
+async fn pending_repositories_are_idempotent_removable_and_survive_a_reopen() -> anyhow::Result<()>
+{
+    let w = World::new(false).await?;
+    let (b, _) = w.add_repo("billing").await?;
+    let (c, _) = w.add_repo("web").await?;
+    let chat = w
+        .store
+        .create_chat(ot_store::domain::NewChat {
+            id: None,
+            title: "Pending".to_owned(),
+            title_set_by_user: false,
+            driver: "claude".to_owned(),
+            model: None,
+            effort: None,
+            access: ChatAccess::Supervised,
+            targets: Vec::new(),
+        })
+        .await?;
+    w.store
+        .add_chat_pending_repository(chat.id, b, Some("main"))
+        .await?;
+    w.store
+        .add_chat_pending_repository(chat.id, c, None)
+        .await?;
+    // A repeat keeps the place and the first base.
+    let again = w
+        .store
+        .add_chat_pending_repository(chat.id, b, Some("other"))
+        .await?;
+    assert_eq!(again.pending_repository_ids, vec![b, c]);
+    let rows = w.store.chat_pending_repositories(chat.id).await?;
+    assert_eq!(rows[0].base.as_deref(), Some("main"));
+
+    let reopened = Store::open(&w.dir.path().canonicalize()?.join("otd.db")).await?;
+    let reread = reopened.get_chat(chat.id).await?.context("chat")?;
+    assert_eq!(reread.pending_repository_ids, vec![b, c]);
+
+    let removed = w.store.remove_chat_pending_repository(chat.id, b).await?;
+    assert_eq!(removed.pending_repository_ids, vec![c]);
+    // Removing one that is not queued is a no-op.
+    let removed = w.store.remove_chat_pending_repository(chat.id, b).await?;
+    assert_eq!(removed.pending_repository_ids, vec![c]);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// A repository's own worktree commands (OT plan a2a61f62, decisions 14 and 15).
+// ---------------------------------------------------------------------------------------------
+
+mod custom {
+    use super::*;
+    use ot_chat::worktrees::{RepoWorktree, WorktreeError, create_repo_worktree_with};
+    use ot_git::custom_worktree::{CommandRunner, command_hash};
+    use ot_store::domain::WorktreeCommandKind;
+
+    /// Makes the worktree with git itself, then leaves marks the tests look for.
+    const CREATE: &str = r#"git -C "$OT_REPO_PATH" worktree add -q -b "$OT_BRANCH" "$OT_WORKTREE_PATH" "$OT_BASE_REF" && env | grep '^OT_' > "$OT_WORKTREE_PATH/.env-dump" && pwd > "$OT_WORKTREE_PATH/.cwd" && touch "$OT_WORKTREE_PATH/.made-by-custom""#;
+    /// The same without marks, so the worktree stays clean.
+    const PLAIN_CREATE: &str = r#"git -C "$OT_REPO_PATH" worktree add -q -b "$OT_BRANCH" "$OT_WORKTREE_PATH" "$OT_BASE_REF""#;
+    const REMOVE: &str = r#"git -C "$OT_REPO_PATH" worktree remove --force "$OT_WORKTREE_PATH" && touch "$(dirname "$OT_REPO_PATH")/removed-$(basename "$OT_REPO_PATH")""#;
+
+    fn write_config(primary: &Path, create: Option<&str>, remove: Option<&str>) {
+        let mut object = serde_json::Map::new();
+        if let Some(create) = create {
+            object.insert("create".to_owned(), create.into());
+        }
+        if let Some(remove) = remove {
+            object.insert("remove".to_owned(), remove.into());
+        }
+        let dir = primary.join(".openthrottle");
+        std::fs::create_dir_all(&dir).expect("config dir");
+        std::fs::write(
+            dir.join("worktree.json"),
+            serde_json::Value::Object(object).to_string(),
+        )
+        .expect("config file");
+    }
+
+    async fn approve(
+        w: &World,
+        repository: RepositoryId,
+        kind: WorktreeCommandKind,
+        command: &str,
+    ) -> anyhow::Result<()> {
+        w.store
+            .approve_worktree_command(repository, kind, &command_hash(command), command)
+            .await?;
+        Ok(())
+    }
+
+    fn runner() -> CommandRunner {
+        CommandRunner::new(ot_agents::search_path::host_env())
+    }
+
+    async fn make_one(
+        w: &World,
+        runner: &CommandRunner,
+    ) -> Result<ot_chat::worktrees::MadeWorktree, WorktreeError> {
+        let repository = w
+            .store
+            .get_repository(w.repository)
+            .await?
+            .ok_or_else(|| WorktreeError::Failed("repository".to_owned()))?;
+        create_repo_worktree_with(
+            &w.store,
+            &w.git,
+            runner,
+            RepoWorktree {
+                repository: &repository,
+                primary: &w.primary,
+                base: None,
+                branch: "chat/custom",
+                root: &w.root,
+                folder: "apex-custom",
+            },
+            &CancellationToken::new(),
+        )
+        .await
+    }
+
+    async fn registered_worktrees(w: &World) -> anyhow::Result<usize> {
+        Ok(w.store
+            .list_checkouts(None)
+            .await?
+            .iter()
+            .filter(|c| c.kind == CheckoutKind::Worktree)
+            .count())
+    }
+
+    #[tokio::test]
+    async fn an_unapproved_create_command_is_not_run_and_the_turn_is_told() -> anyhow::Result<()> {
+        let w = World::new(false).await?;
+        write_config(&w.primary, Some(CREATE), None);
+        let made = make_one(&w, &runner()).await?;
+        let path = PathBuf::from(&made.checkout.path);
+        assert!(path.is_dir());
+        assert!(!path.join(".made-by-custom").exists());
+        assert!(!made.custom);
+        assert!(made.branch_created);
+        assert_eq!(made.notices.len(), 1, "{:?}", made.notices);
+        assert!(
+            made.notices[0].starts_with("apex: .openthrottle/worktree.json has a create command that is not approved; used git worktree."),
+            "{:?}",
+            made.notices
+        );
+
+        // An approval of another text, or of another kind, does not cover it either.
+        std::fs::remove_dir_all(&path)?;
+        git(&w.primary, &["worktree", "prune"])?;
+        git(&w.primary, &["branch", "-D", "chat/custom"])?;
+        w.store.deregister_checkout(&made.checkout.path).await?;
+        approve(&w, w.repository, WorktreeCommandKind::Create, "echo other").await?;
+        approve(&w, w.repository, WorktreeCommandKind::Remove, CREATE).await?;
+        let again = make_one(&w, &runner()).await?;
+        assert!(!again.custom);
+        assert!(
+            !Path::new(&again.checkout.path)
+                .join(".made-by-custom")
+                .exists()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_approved_create_command_makes_the_worktree_with_the_contract_env()
+    -> anyhow::Result<()> {
+        let w = World::new(false).await?;
+        write_config(&w.primary, Some(CREATE), None);
+        approve(&w, w.repository, WorktreeCommandKind::Create, CREATE).await?;
+        let made = make_one(&w, &runner()).await?;
+        let path = PathBuf::from(&made.checkout.path);
+        assert!(made.custom && made.branch_created && made.notices.is_empty());
+        assert!(path.join(".made-by-custom").exists());
+        assert_eq!(path, w.root.join("apex-custom"));
+
+        // Registered like any managed worktree.
+        assert_eq!(made.checkout.kind, CheckoutKind::Worktree);
+        assert!(made.checkout.managed);
+        assert_eq!(made.checkout.branch.as_deref(), Some("chat/custom"));
+        let listed = w.store.get_checkout(made.checkout.id).await?;
+        assert!(listed.is_some());
+
+        let env = std::fs::read_to_string(path.join(".env-dump"))?;
+        let want = [
+            format!("OT_REPO_PATH={}", w.primary.display()),
+            format!("OT_WORKTREE_PATH={}", path.display()),
+            "OT_BRANCH=chat/custom".to_owned(),
+            "OT_BASE_REF=main".to_owned(),
+        ];
+        for line in &want {
+            assert!(env.lines().any(|l| l == line), "{line} not in:\n{env}");
+        }
+        // The command ran in the primary checkout.
+        let cwd = std::fs::read_to_string(path.join(".cwd"))?;
+        assert_eq!(PathBuf::from(cwd.trim()).canonicalize()?, w.primary);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_file_that_changes_after_approval_is_unapproved_again() -> anyhow::Result<()> {
+        let w = World::new(false).await?;
+        write_config(&w.primary, Some(CREATE), None);
+        approve(&w, w.repository, WorktreeCommandKind::Create, CREATE).await?;
+        let changed = format!("{CREATE} && true");
+        write_config(&w.primary, Some(&changed), None);
+        let made = make_one(&w, &runner()).await?;
+        assert!(!made.custom);
+        assert!(
+            !Path::new(&made.checkout.path)
+                .join(".made-by-custom")
+                .exists()
+        );
+        assert_eq!(made.notices.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_create_command_that_makes_nothing_fails_the_turn_and_registers_nothing()
+    -> anyhow::Result<()> {
+        let w = World::new(false).await?;
+        write_config(&w.primary, Some("echo did nothing"), None);
+        approve(
+            &w,
+            w.repository,
+            WorktreeCommandKind::Create,
+            "echo did nothing",
+        )
+        .await?;
+        let err = make_one(&w, &runner()).await.err().context("must fail")?;
+        assert!(err.to_string().contains("did not make a worktree"), "{err}");
+        assert!(err.to_string().contains("did nothing"), "{err}");
+        assert_eq!(registered_worktrees(&w).await?, 0);
+        assert!(!w.root.join("apex-custom").exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_create_command_that_lands_on_the_wrong_branch_fails_and_is_taken_back()
+    -> anyhow::Result<()> {
+        let w = World::new(false).await?;
+        let wrong = r#"git -C "$OT_REPO_PATH" worktree add -q -b elsewhere "$OT_WORKTREE_PATH" "$OT_BASE_REF""#;
+        write_config(&w.primary, Some(wrong), None);
+        approve(&w, w.repository, WorktreeCommandKind::Create, wrong).await?;
+        let err = make_one(&w, &runner()).await.err().context("must fail")?;
+        assert!(err.to_string().contains("not on \"chat/custom\""), "{err}");
+        assert_eq!(registered_worktrees(&w).await?, 0);
+        assert!(!w.root.join("apex-custom").exists());
+        assert_eq!(git(&w.primary, &["worktree", "list"])?.lines().count(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_failing_create_command_shows_its_output() -> anyhow::Result<()> {
+        let w = World::new(false).await?;
+        let failing = "echo boom-on-stdout; echo boom-on-stderr >&2; exit 3";
+        write_config(&w.primary, Some(failing), None);
+        approve(&w, w.repository, WorktreeCommandKind::Create, failing).await?;
+        let err = make_one(&w, &runner()).await.err().context("must fail")?;
+        let text = err.to_string();
+        assert!(
+            text.contains("boom-on-stdout") && text.contains("boom-on-stderr"),
+            "{text}"
+        );
+        assert!(text.contains("exit status: 3"), "{text}");
+        assert_eq!(registered_worktrees(&w).await?, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_create_command_past_its_timeout_is_killed() -> anyhow::Result<()> {
+        let w = World::new(false).await?;
+        let slow = "sleep 30";
+        write_config(&w.primary, Some(slow), None);
+        approve(&w, w.repository, WorktreeCommandKind::Create, slow).await?;
+        let started = Instant::now();
+        let err = make_one(&w, &runner().with_timeout(Duration::from_millis(500)))
+            .await
+            .err()
+            .context("must fail")?;
+        assert!(err.to_string().contains("timed out"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert_eq!(registered_worktrees(&w).await?, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_approved_remove_command_runs_at_cleanup_and_a_failing_one_keeps_the_worktree()
+    -> anyhow::Result<()> {
+        let w = World::new(true).await?;
+        let schedule = w.schedule(None).await?;
+        let failing = "echo cannot-remove-now >&2; exit 1";
+        write_config(&w.primary, None, Some(failing));
+        approve(&w, w.repository, WorktreeCommandKind::Remove, failing).await?;
+        let one = settled(&w, &schedule, 1).await?;
+
+        let report = scheduled_worktrees::remove(&w.store, &w.git, &[one.id], false).await?;
+        assert!(report.removed.is_empty());
+        assert_eq!(report.kept.len(), 1, "{:?}", report.kept);
+        assert!(
+            report.kept[0].reason.contains("cannot-remove-now"),
+            "{:?}",
+            report.kept
+        );
+        assert!(Path::new(&one.path).is_dir());
+        assert!(w.store.get_checkout(one.id).await?.is_some());
+
+        // The file changes: the old approval no longer covers it, so git removes it.
+        write_config(&w.primary, None, Some(REMOVE));
+        let report = scheduled_worktrees::remove(&w.store, &w.git, &[one.id], false).await?;
+        assert_eq!(report.removed.len(), 1, "{:?}", report.kept);
+        assert!(!w.dir.path().join("removed-apex").exists());
+
+        // Approved, it runs and the worktree is gone.
+        let two = settled(&w, &schedule, 2).await?;
+        approve(&w, w.repository, WorktreeCommandKind::Remove, REMOVE).await?;
+        let report = scheduled_worktrees::remove(&w.store, &w.git, &[two.id], false).await?;
+        assert_eq!(report.removed.len(), 1, "{:?}", report.kept);
+        assert!(w.dir.path().canonicalize()?.join("removed-apex").exists());
+        assert!(!Path::new(&two.path).exists());
+        assert!(w.store.get_checkout(two.id).await?.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_failed_set_rolls_back_by_each_repositorys_own_remove_command() -> anyhow::Result<()>
+    {
+        let w = World::new(false).await?;
+        let (b, b_primary) = w.add_repo("billing").await?;
+        let (c, c_primary) = w.add_repo("web").await?;
+        // billing makes and removes its own worktrees; apex has a remove command that is not
+        // approved; web's create fails.
+        write_config(&b_primary, Some(PLAIN_CREATE), Some(REMOVE));
+        approve(&w, b, WorktreeCommandKind::Create, PLAIN_CREATE).await?;
+        approve(&w, b, WorktreeCommandKind::Remove, REMOVE).await?;
+        write_config(&w.primary, None, Some(REMOVE));
+        let mut request = set_request(w.repository, &[b, c], "chat/cross");
+        request.additional_repositories[1].base = Some("no-such-ref".to_owned());
+        let turn = w.chat_turn(&request).await?;
+        let err = w
+            .make_set(&turn, &request)
+            .await
+            .err()
+            .context("must fail")?;
+        assert!(err.to_string().starts_with("web: "), "{err}");
+
+        let base = w.dir.path().canonicalize()?;
+        assert!(
+            base.join("removed-billing").exists(),
+            "billing's remove command ran"
+        );
+        assert!(
+            !base.join("removed-apex").exists(),
+            "apex's was never approved"
+        );
+        for primary in [&w.primary, &b_primary, &c_primary] {
+            assert_eq!(branches(primary)?, vec!["main".to_owned()]);
+            assert_eq!(git(primary, &["worktree", "list"])?.lines().count(), 1);
+        }
+        assert!(
+            w.store
+                .list_checkouts(None)
+                .await?
+                .iter()
+                .all(|c| c.kind == CheckoutKind::Primary)
+        );
+        assert!(!w.root.join("chat-cross").exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_set_where_one_repository_makes_its_own_worktree_registers_all_of_them()
+    -> anyhow::Result<()> {
+        let w = World::new(false).await?;
+        let (b, b_primary) = w.add_repo("billing").await?;
+        write_config(&b_primary, Some(CREATE), None);
+        approve(&w, b, WorktreeCommandKind::Create, CREATE).await?;
+        let request = set_request(w.repository, &[b], "chat/cross");
+        let turn = w.chat_turn(&request).await?;
+        let made = w.make_set(&turn, &request).await?;
+        assert_eq!(made.checkouts.len(), 2);
+        let folder = made.thread_folder.context("thread folder")?;
+        assert!(folder.join("billing/.made-by-custom").exists());
+        assert!(!folder.join("apex/.made-by-custom").exists());
+        assert!(made.notices.is_empty());
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Snapshots at each turn start, and the rewind note (OT plan a2a61f62, decisions 16 and 17).
+// ---------------------------------------------------------------------------------------------
+
+fn snapshot_refs(dir: &Path) -> anyhow::Result<Vec<String>> {
+    Ok(git(
+        dir,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/openthrottle/snapshots/",
+        ],
+    )?
+    .lines()
+    .map(str::to_owned)
+    .collect())
+}
+
+async fn run_keeping(
+    w: &World,
+    probe: &Arc<Probe>,
+    turn: &ChatTurn,
+    kept: usize,
+) -> anyhow::Result<ChatTurn> {
+    run_turn_keeping(w, probe, turn, TextGen::disabled(), kept).await
+}
+
+#[tokio::test]
+async fn every_turn_start_snapshots_every_repository_and_keeps_the_last_few() -> anyhow::Result<()>
+{
+    let w = World::new(false).await?;
+    let (b, _) = w.add_repo("billing").await?;
+    let request = set_request(w.repository, &[b], "chat/snap");
+    let first = w.chat_turn(&request).await?;
+    let chat_id = first.chat_id;
+    let probe = Arc::new(Probe::default());
+    run_keeping(&w, &probe, &first, 2).await?;
+
+    let rows = w.store.turn_snapshots(first.id).await?;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let chat = w.store.get_chat(chat_id).await?.context("chat")?;
+    let folder = PathBuf::from(chat.thread_folder.context("thread folder")?);
+    assert_eq!(rows[0].path, folder.join("apex").to_string_lossy());
+    assert_eq!(rows[1].path, folder.join("billing").to_string_lossy());
+    for row in &rows {
+        let dir = Path::new(&row.path);
+        let want = format!("refs/openthrottle/snapshots/{chat_id}/{}", first.id);
+        assert_eq!(row.ref_name, want);
+        assert_eq!(git(dir, &["rev-parse", &want])?, row.commit_sha);
+        assert_eq!(
+            row.head_sha.as_deref(),
+            Some(git(dir, &["rev-parse", "HEAD"])?.as_str())
+        );
+        assert_eq!(row.branch.as_deref(), Some("chat/snap"));
+        assert!(row.checkout_id.is_some());
+        // The turn settled, so each repository has an end-of-turn snapshot too.
+        let end = format!("refs/openthrottle/snapshots/{chat_id}/{}-end", first.id);
+        assert_eq!(row.end_ref_name.as_deref(), Some(end.as_str()));
+        assert_eq!(
+            row.end_commit_sha.as_deref(),
+            Some(git(dir, &["rev-parse", &end])?.as_str())
+        );
+    }
+
+    // A file the agent left untracked is in the next turn's snapshot.
+    std::fs::write(folder.join("apex").join("scratch.txt"), "wip")?;
+    let second = follow_up(&w, chat_id, "again").await?;
+    run_keeping(&w, &probe, &second, 2).await?;
+    let rows = w.store.turn_snapshots(second.id).await?;
+    let listed = git(
+        Path::new(&rows[0].path),
+        &["ls-tree", "-r", "--name-only", &rows[0].commit_sha],
+    )?;
+    assert!(listed.lines().any(|l| l == "scratch.txt"), "{listed}");
+
+    // With two kept, the third turn takes the first turn's snapshots away, rows and refs.
+    let third = follow_up(&w, chat_id, "and again").await?;
+    run_keeping(&w, &probe, &third, 2).await?;
+    assert!(w.store.turn_snapshots(first.id).await?.is_empty());
+    assert_eq!(w.store.turn_snapshots(second.id).await?.len(), 2);
+    assert_eq!(w.store.turn_snapshots(third.id).await?.len(), 2);
+    for name in ["apex", "billing"] {
+        let refs = snapshot_refs(&folder.join(name))?;
+        // Two turns kept, a start and an end ref each.
+        assert_eq!(refs.len(), 4, "{name}: {refs:?}");
+        assert!(!refs.iter().any(|r| r.contains(&first.id.to_string())));
+    }
+    // The agent was never touched by any of it.
+    assert_eq!(recorded(&probe)?.len(), 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_submodule_is_snapshotted_as_a_repository_of_its_own() -> anyhow::Result<()> {
+    let w = World::new(false).await?;
+    let base = w.dir.path().canonicalize()?;
+    let shared_origin = base.join("shared-origin");
+    std::fs::create_dir_all(&shared_origin)?;
+    git(&shared_origin, &["init", "-q", "-b", "main"])?;
+    commit(&shared_origin, "s.txt", "shared")?;
+    git(
+        &w.primary,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            shared_origin.to_str().context("path")?,
+            "libs/shared",
+        ],
+    )?;
+    git(&w.primary, &["commit", "-q", "-m", "add the submodule"])?;
+    std::fs::write(w.primary.join("libs/shared/local.txt"), "mine")?;
+
+    let chat = w
+        .store
+        .create_chat(ot_store::domain::NewChat {
+            id: None,
+            title: "On primary".to_owned(),
+            title_set_by_user: false,
+            driver: "claude".to_owned(),
+            model: None,
+            effort: None,
+            access: ChatAccess::Supervised,
+            targets: vec![primary_id(&w, w.repository).await?],
+        })
+        .await?;
+    let turn = follow_up(&w, chat.id, "go").await?;
+    let probe = Arc::new(Probe::default());
+    run_turn(&w, &probe, &turn).await?;
+
+    let rows = w.store.turn_snapshots(turn.id).await?;
+    let paths: Vec<&str> = rows.iter().map(|r| r.path.as_str()).collect();
+    let sub = w.primary.join("libs/shared");
+    assert_eq!(
+        paths,
+        vec![w.primary.to_string_lossy(), sub.to_string_lossy()]
+    );
+    assert!(rows[0].checkout_id.is_some());
+    assert!(rows[1].checkout_id.is_none());
+    let listed = git(&sub, &["ls-tree", "-r", "--name-only", &rows[1].commit_sha])?;
+    assert!(listed.lines().any(|l| l == "local.txt"), "{listed}");
+    assert!(git(&sub, &["rev-parse", &rows[1].ref_name]).is_ok());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_rewind_leaves_a_one_time_note_ahead_of_the_next_prompt() -> anyhow::Result<()> {
+    let w = World::new(false).await?;
+    let (b, _) = w.add_repo("billing").await?;
+    let request = set_request(w.repository, &[b], "chat/note");
+    let first = w.chat_turn(&request).await?;
+    let probe = Arc::new(Probe::default());
+    run_turn(&w, &probe, &first).await?;
+    let chat_id = first.chat_id;
+
+    let marker = w
+        .store
+        .append_rewind_marker(
+            chat_id,
+            ot_store::domain::ChatTurnId::new_v7(),
+            "Rewound 2 repositories to before turn 1.",
+            "The working trees were rewound to their state before turn 1; re-read files before editing.",
+        )
+        .await?;
+    assert_eq!(marker.kind, ot_store::domain::ChatTurnKind::RewindMarker);
+    assert_eq!(marker.status, TurnStatus::Completed);
+    assert_eq!(marker.seq, 2);
+    assert!(marker.job_id.is_none());
+
+    let next = follow_up(&w, chat_id, "carry on").await?;
+    run_turn(&w, &probe, &next).await?;
+    let again = follow_up(&w, chat_id, "once more").await?;
+    run_turn(&w, &probe, &again).await?;
+    let requests = recorded(&probe)?;
+    assert_eq!(
+        requests[1].prompt,
+        "The working trees were rewound to their state before turn 1; re-read files before editing.\n\ncarry on"
+    );
+    assert_eq!(requests[2].prompt, "once more");
+    // The turns before the marker are as they were.
+    let turns = w.store.list_chat_turns(chat_id).await?;
+    assert_eq!(turns[0].id, first.id);
+    assert_eq!(turns[0].prompt, "do it");
+    assert_eq!(turns[0].kind, ot_store::domain::ChatTurnKind::Prompt);
+    Ok(())
+}
+
+#[tokio::test]
+async fn cleaning_up_a_thread_deletes_its_snapshot_refs_and_rows() -> anyhow::Result<()> {
+    let w = World::new(true).await?;
+    let (b, b_primary) = w.add_repo("billing").await?;
+    let schedule = w.schedule(None).await?;
+    let (turn, mut request) = w.fire(&schedule, 0).await?;
+    request.additional_repositories = vec![ot_store::domain::WorktreeRepository {
+        repository_id: b,
+        base: None,
+    }];
+    let made = w.make_set(&turn, &request).await?;
+    let chat = w.store.get_chat(turn.chat_id).await?.context("chat")?;
+    let turn = w.store.get_chat_turn(turn.id).await?.context("turn")?;
+    let warnings = ot_chat::snapshots::snapshot_turn(
+        &w.store,
+        &w.git,
+        &chat,
+        &turn,
+        50,
+        &CancellationToken::new(),
+    )
+    .await?;
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(w.store.turn_snapshots(turn.id).await?.len(), 2);
+    // The refs live in the primary checkouts' repositories (a worktree shares them).
+    assert_eq!(snapshot_refs(&w.primary)?.len(), 1);
+    assert_eq!(snapshot_refs(&b_primary)?.len(), 1);
+
+    w.store.start_chat_turn(turn.id).await?;
+    w.store
+        .finish_chat_turn(turn.id, TurnStatus::Completed, None, None)
+        .await?;
+    let policy = KeepPolicy {
+        keep: 0,
+        keep_days: None,
+        now: UnixMillis(NOW + 3_600_000),
+    };
+    let removed = cleanup_schedule(&w.store, &w.git, schedule.id, policy).await?;
+    assert_eq!(removed.len(), made.checkouts.len());
+    assert!(w.store.turn_snapshots(turn.id).await?.is_empty());
+    assert!(snapshot_refs(&w.primary)?.is_empty());
+    assert!(snapshot_refs(&b_primary)?.is_empty());
     Ok(())
 }

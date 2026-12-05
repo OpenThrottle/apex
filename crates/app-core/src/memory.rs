@@ -11,22 +11,24 @@ use ot_client::domain::{
     AddedFolder, AgentAccountId, AgentAccountRecord, AgentSessionEnd, AgentStatus, AvatarMime,
     Chat, ChatChild, ChatGroup, ChatGroupId, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout,
     CheckoutId, CheckoutKind, CloneStart, CloneStatus, CreatedRepository, Device, DeviceId,
-    DriverCapabilities, ForgeKind, IdQuery, JobId, MAX_AVATAR_BYTES, McpField, McpScope,
-    NewProject, NewProjectRemote, NewSchedule, Note, NoteId, OutputChunk, Patch, PermissionChoice,
-    Plan, PlanId, PlanListItem, PlanPatch, PlanRun, Project, ProjectId, ProjectPatch,
-    PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId,
-    RepositoryPatch, RunId, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec,
-    SearchHit, SearchMode, SearchResults, SearchSource, SettingsScope, Task, TaskId, TurnEdit,
-    UnixMillis, UsageEntry, UsageRange, WorkStatus, WorktreeOverrides, WorktreeSettings,
+    DiscoveryReport, DriverCapabilities, ForgeKind, IdQuery, JobId, MAX_AVATAR_BYTES, McpField,
+    McpScope, NewProject, NewProjectRemote, NewSchedule, Note, NoteId, OutputChunk, Patch,
+    PermissionChoice, Plan, PlanId, PlanListItem, PlanPatch, PlanRun, Project, ProjectFolder,
+    ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
+    RemoteRepository, Repository, RepositoryId, RepositoryPatch, RunId, RunStatus, ScheduleDraft,
+    ScheduleId, ScheduleRun, ScheduleSpec, SearchHit, SearchMode, SearchResults, SearchSource,
+    SettingsScope, Task, TaskId, TurnEdit, UnixMillis, UsageEntry, UsageRange, WorkStatus,
+    WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeOverrides, WorktreeSettings,
     WorktreeSettingsPatch, project_color_for, resolve_worktree_settings,
 };
 use ot_client::{
-    AgentSessionChange, Base64Bytes, Change, ChatSent, ChatSession, ChatTurnsPage, Conflict,
-    Cursor, DirectoryListing, EntityChanged, FileKind, FileMatch, FileSearchParams,
-    FileSearchResult, IdMatch, McpCatalogEntry, McpImportPick, McpImportScan, McpImported,
-    McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted, McpSecretSaved,
-    NewMcpInstance, Page, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
-    ResolvedItem, ResolvedKind, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
+    AgentSessionChange, Base64Bytes, Change, ChangesBase, ChatChanges, ChatSent, ChatSession,
+    ChatTurnsPage, Conflict, Cursor, DirectoryListing, EntityChanged, FileKind, FileMatch,
+    FileSearchParams, FileSearchResult, IdMatch, McpCatalogEntry, McpImportPick, McpImportScan,
+    McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
+    McpSecretSaved, NewMcpInstance, Page, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar,
+    ProjectSummary, RepoActionResult, ResolvedItem, ResolvedKind, RewindConfirm, RewindPreview,
+    RewindResult, ScheduleListItem, SchedulePreview, ScheduleRunStarted, ShipMessages,
     TaskStatusChanged, TurnSettings, UsageSummary, WakeSetting, WakeSettingUpdate,
     WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeSettingsState, cleanup_log_limit,
     id_resolve_limit, plan_page_limit,
@@ -45,6 +47,7 @@ mod chat;
 mod issues;
 pub use issues::DEMO_ISSUE_LOGIN;
 mod mcp;
+mod multi_repo;
 mod onboarding;
 pub use onboarding::DemoOnboarding;
 mod scheduling;
@@ -139,6 +142,8 @@ struct State {
     /// How many `settings.worktrees.set` and `reset` calls were answered.
     worktree_writes: usize,
     chat: chat::ChatState,
+    /// Project folders, per-repository changes, worktree commands and rewind (OT plan a2a61f62).
+    multi: multi_repo::MultiRepoState,
     schedule: scheduling::ScheduleState,
     /// Project actions and their terminals (plan 69db36ec).
     actions_state: actions::ActionState,
@@ -410,6 +415,7 @@ impl MemoryDaemon {
                     cleanup_log: Vec::new(),
                     worktree_writes: 0,
                     chat: chat::ChatState::default(),
+                    multi: multi_repo::MultiRepoState::default(),
                     schedule: scheduling::ScheduleState::default(),
                     actions_state: actions::ActionState::default(),
                     mcp: mcp::McpState::default(),
@@ -442,6 +448,8 @@ impl MemoryDaemon {
         }
         daemon.seed(&demo);
         daemon.seed_chats();
+        daemon.seed_multi_repo_chat();
+        multi_repo::seed(&mut daemon.state());
         daemon.seed_schedules();
         daemon.seed_mcp();
         onboarding::seed(&mut daemon.state());
@@ -962,6 +970,7 @@ impl MemoryDaemon {
             foreign_skill_injection_enabled: false,
             managed: false,
             busy,
+            missing_since: None,
             created_at: UnixMillis::now(),
             updated_at: UnixMillis::now(),
         });
@@ -3071,6 +3080,155 @@ impl AppClient for MemoryDaemon {
         self.reach()?;
         self.subscribe_terminal_output_now(&id)
     }
+    async fn project_list_folders(&self, project_id: ProjectId) -> Fallible<Vec<ProjectFolder>> {
+        self.reach()?;
+        self.folders_now(project_id)
+    }
+
+    async fn project_add_folder(
+        &self,
+        project_id: ProjectId,
+        path: String,
+    ) -> Fallible<ProjectFolder> {
+        self.reach()?;
+        self.folder_add_now(project_id, &path)
+    }
+
+    async fn project_import_workspace(
+        &self,
+        project_id: ProjectId,
+        path: String,
+    ) -> Fallible<WorkspaceImport> {
+        self.reach()?;
+        self.workspace_import_now(project_id, &path)
+    }
+
+    async fn project_remove_folder(
+        &self,
+        project_id: ProjectId,
+        folder_id: ProjectFolderId,
+    ) -> Fallible<ProjectSummary> {
+        self.reach()?;
+        self.folder_remove_now(project_id, folder_id)
+    }
+
+    async fn project_rescan_folders(
+        &self,
+        project_id: ProjectId,
+    ) -> Fallible<Vec<DiscoveryReport>> {
+        self.reach()?;
+        self.folders_rescan_now(project_id)
+    }
+
+    async fn chat_changes(
+        &self,
+        chat_id: ChatId,
+        base: Option<ChangesBase>,
+    ) -> Fallible<ChatChanges> {
+        self.reach()?;
+        self.chat_changes_now(chat_id, base)
+    }
+
+    async fn chat_commit(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        message: Option<String>,
+    ) -> Fallible<RepoActionResult> {
+        self.reach()?;
+        self.chat_commit_now(chat_id, checkout_id, message.as_deref())
+    }
+
+    async fn chat_push(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+    ) -> Fallible<RepoActionResult> {
+        self.reach()?;
+        self.chat_push_now(chat_id, checkout_id)
+    }
+
+    async fn chat_open_pull_request(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        _draft: Option<bool>,
+    ) -> Fallible<RepoActionResult> {
+        self.reach()?;
+        self.chat_open_pull_request_now(chat_id, checkout_id)
+    }
+
+    async fn chat_ship_all(
+        &self,
+        chat_id: ChatId,
+        messages: Option<ShipMessages>,
+        _draft: Option<bool>,
+    ) -> Fallible<Vec<RepoActionResult>> {
+        self.reach()?;
+        self.chat_ship_all_now(chat_id, messages.as_ref())
+    }
+
+    async fn chat_add_repositories(
+        &self,
+        chat_id: ChatId,
+        repository_ids: Vec<RepositoryId>,
+        _base: Option<String>,
+    ) -> Fallible<Chat> {
+        self.reach()?;
+        self.chat_add_repositories_now(chat_id, &repository_ids)
+    }
+
+    async fn chat_remove_pending_repository(
+        &self,
+        chat_id: ChatId,
+        repository_id: RepositoryId,
+    ) -> Fallible<Chat> {
+        self.reach()?;
+        self.chat_remove_pending_now(chat_id, repository_id)
+    }
+
+    async fn chat_rewind_preview(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+    ) -> Fallible<RewindPreview> {
+        self.reach()?;
+        self.chat_rewind_preview_now(chat_id, turn_id)
+    }
+
+    async fn chat_rewind(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        confirm: RewindConfirm,
+    ) -> Fallible<RewindResult> {
+        self.reach()?;
+        self.chat_rewind_now(chat_id, turn_id, confirm)
+    }
+
+    async fn worktree_commands(&self, repository_id: RepositoryId) -> Fallible<WorktreeCommands> {
+        self.reach()?;
+        self.worktree_commands_now(repository_id)
+    }
+
+    async fn worktree_approve_command(
+        &self,
+        repository_id: RepositoryId,
+        kind: WorktreeCommandKind,
+        hash: String,
+    ) -> Fallible<WorktreeCommands> {
+        self.reach()?;
+        self.worktree_approve_now(repository_id, kind, &hash)
+    }
+
+    async fn worktree_revoke_command(
+        &self,
+        repository_id: RepositoryId,
+        kind: WorktreeCommandKind,
+    ) -> Fallible<WorktreeCommands> {
+        self.reach()?;
+        self.worktree_revoke_now(repository_id, kind)
+    }
 }
 
 /// Six projects over three repositories, one of them archived, so the Projects and Repositories
@@ -3124,6 +3282,7 @@ fn seed_projects(state: &mut State, now: i64) {
             foreign_skill_injection_enabled: false,
             managed: false,
             busy,
+            missing_since: None,
             created_at: UnixMillis(now),
             updated_at: UnixMillis(now),
         });

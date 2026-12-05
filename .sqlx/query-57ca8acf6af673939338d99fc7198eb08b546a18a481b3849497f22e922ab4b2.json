@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM chat_prompt_notes WHERE chat_id = ?1 RETURNING note AS \"note!\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "note!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_prompt_notes",
+            "name": "note"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "57ca8acf6af673939338d99fc7198eb08b546a18a481b3849497f22e922ab4b2"
+}

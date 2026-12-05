@@ -7,11 +7,12 @@ use std::collections::HashMap;
 
 use ot_client::domain::{
     AgentStatus, Chat, ChatAccess, ChatId, ChatSubject, Checkout, CheckoutId, CheckoutKind,
-    DriverCapabilities, PlanId, Repository, RepositoryId,
+    DriverCapabilities, PlanId, Repository, RepositoryId, WorktreeRepository,
 };
-use ot_client::{FileKind, FileMatch, FileSearchResult, TurnSettings};
+use ot_client::{FileKind, FileMatch, FileSearchResult, NewWorktree, TurnSettings};
 
 use crate::agents::{self, DriverChoiceView};
+use crate::catalog::Catalog;
 use crate::chat_prefs::{ChatPrefs, DriverPrefs, WidthClass};
 use crate::chat_ref::ChatRefView;
 use crate::client::ClientFailure;
@@ -23,6 +24,7 @@ use crate::dictation_usage::{DictationOutcome, DictationRecord, FIELD_CHAT_COMPO
 use crate::drawer::{self, DrawerView};
 use crate::effect::Effect;
 use crate::file_icon::{FileIconKind, file_icon};
+use crate::project_folders::missing_repositories;
 use crate::session_commands::{SessionCommand, SlashCommandView};
 
 /// The driver a new chat uses when nothing says otherwise.
@@ -82,6 +84,13 @@ pub enum Event {
     /// The new chat is (`Some`) or is no longer (`None`) set to start in a fresh worktree of this
     /// repository: its `@` menu then searches the repository's primary checkout.
     NewWorktreeChanged(Option<RepositoryId>),
+    /// Add the repository to the new chat's worktree, or take it out (OT plan a2a61f62). The
+    /// first one chosen is the primary: the thread's working directory; the rest are added to
+    /// the same branch. Ignored on a chat that has started (see `chat.addRepositories`) and for a
+    /// repository whose checkout is missing.
+    WorktreeRepositoryToggled(RepositoryId),
+    /// Make this repository, already in the new worktree, the primary (first).
+    WorktreeRepositoryMadeFirst(RepositoryId),
     ModelSelected(String),
     EffortSelected(String),
     AccessSelected(ChatAccess),
@@ -286,6 +295,54 @@ pub struct ComposerView {
     /// has started, works in a repository, and the daemon is reachable. Pass it to
     /// `composer_editor::paste_action`, and send `LinkPastedIssue` when that says `LinkIssue`.
     pub can_link_pasted_issues: bool,
+    /// The new chat's worktree picker (OT plan a2a61f62): choose the repositories to start the
+    /// thread in. The app fills in the project's repositories first.
+    pub worktree: WorktreePickerView,
+}
+
+/// A repository of the worktree picker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorktreeRepositoryView {
+    pub id: String,
+    pub name: String,
+    pub remote_label: Option<String>,
+    pub selected: bool,
+    /// The first one chosen: the thread's working directory.
+    pub is_primary: bool,
+    /// Its project is the thread's project: these are listed first.
+    pub in_project: bool,
+    /// "Primary" for the first, "Also" for the others: the chip's small label.
+    pub role_label: Option<String>,
+}
+
+/// The new chat's worktree picker: which repositories the thread works in. Nothing chosen starts
+/// the thread in the folders of the target picker instead.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorktreePickerView {
+    /// A new chat, with repositories to pick: otherwise draw nothing.
+    pub visible: bool,
+    pub can_edit: bool,
+    pub disabled_reason: Option<String>,
+    /// "No worktree", "New worktree of apex", "New worktree of apex +1".
+    pub summary: String,
+    /// The chosen repositories in order, the first is the primary.
+    pub selected: Vec<WorktreeRepositoryView>,
+    /// Everything that can be chosen: the project's repositories first, then the rest by name.
+    /// Repositories whose checkout is missing are left out.
+    pub options: Vec<WorktreeRepositoryView>,
+}
+
+impl Default for WorktreePickerView {
+    fn default() -> Self {
+        Self {
+            visible: false,
+            can_edit: false,
+            disabled_reason: None,
+            summary: "No worktree".to_owned(),
+            selected: Vec::new(),
+            options: Vec::new(),
+        }
+    }
 }
 
 /// Merge ascending character indices into half-open ranges: `[0, 1, 2, 7]` is `0..3` and `7..8`.
@@ -406,8 +463,9 @@ pub struct ComposerScreen {
     pending_insert: Option<PendingInsert>,
     /// The caret in the draft (UTF-16); `None` is the end.
     caret: Option<u32>,
-    /// The repository a new chat will start a fresh worktree of, if it is set to.
-    worktree_repository: Option<RepositoryId>,
+    /// The repositories a new chat will start a fresh worktree of, if it is set to (OT plan
+    /// a2a61f62): the first is the primary, the rest are added to its branch.
+    worktree_repositories: Vec<RepositoryId>,
     mention: Option<Mention>,
     /// The token the user closed with Esc, by the byte offset of its `@`.
     mention_dismissed: Option<usize>,
@@ -513,7 +571,7 @@ impl ComposerScreen {
             dictation_started_ms: None,
             pending_insert: None,
             caret: None,
-            worktree_repository: None,
+            worktree_repositories: Vec::new(),
             mention: None,
             mention_dismissed: None,
             mention_token: 0,
@@ -796,7 +854,7 @@ impl ComposerScreen {
     /// repository primary checkout. Empty means no menu.
     fn mention_checkouts(&self) -> Vec<CheckoutId> {
         if self.chat_id.is_none()
-            && let Some(repository) = self.worktree_repository
+            && let Some(repository) = self.worktree_repositories.first().copied()
         {
             return self
                 .checkouts
@@ -927,7 +985,34 @@ impl ComposerScreen {
                 Vec::new()
             }
             Event::NewWorktreeChanged(repository) => {
-                self.worktree_repository = repository;
+                self.worktree_repositories = repository.into_iter().collect();
+                Vec::new()
+            }
+            Event::WorktreeRepositoryToggled(repository) => {
+                if self.chat_id.is_some() || !self.online {
+                    return Vec::new();
+                }
+                if let Some(at) = self
+                    .worktree_repositories
+                    .iter()
+                    .position(|r| *r == repository)
+                {
+                    self.worktree_repositories.remove(at);
+                } else if !self.worktree_unavailable(repository) {
+                    self.worktree_repositories.push(repository);
+                }
+                Vec::new()
+            }
+            Event::WorktreeRepositoryMadeFirst(repository) => {
+                if self.chat_id.is_none()
+                    && let Some(at) = self
+                        .worktree_repositories
+                        .iter()
+                        .position(|r| *r == repository)
+                {
+                    let chosen = self.worktree_repositories.remove(at);
+                    self.worktree_repositories.insert(0, chosen);
+                }
                 Vec::new()
             }
             Event::MentionDebounceElapsed { token } => {
@@ -1057,6 +1142,9 @@ impl ComposerScreen {
                     effects.extend(self.settle_pending(Some(false)));
                 }
                 self.store_draft();
+                if self.chat_id != chat_id {
+                    self.worktree_repositories.clear();
+                }
                 self.chat_id = chat_id;
                 self.plan_id = plan_id;
                 self.error = None;
@@ -1187,8 +1275,9 @@ impl ComposerScreen {
                         model: self.model.clone(),
                         effort: self.effort.clone(),
                         access: Some(self.access),
-                        targets: Some(self.send_targets()).filter(|t| !t.is_empty()),
-                        worktree: None,
+                        targets: Some(self.send_targets())
+                            .filter(|t| !t.is_empty() && self.new_worktree().is_none()),
+                        worktree: self.new_worktree(),
                         plan_id: self.plan_id.filter(|_| self.chat_id.is_none()),
                     },
                 });
@@ -1203,6 +1292,7 @@ impl ComposerScreen {
                     self.drafts.remove(&chat.id);
                     self.chat_id = Some(chat.id);
                     self.synced = true;
+                    self.worktree_repositories.clear();
                 }
                 Vec::new()
             }
@@ -1283,10 +1373,15 @@ impl ComposerScreen {
             .map(|r| r.id)
     }
 
+    /// A missing checkout is not offered (OT plan a2a61f62), unless it is already chosen.
+    fn listed(&self, checkout: &Checkout) -> bool {
+        checkout.missing_since.is_none() || self.targets.contains(&checkout.id)
+    }
+
     fn target_groups(&self, max: usize) -> Vec<TargetGroupView> {
         let filter = self.target_filter.trim().to_lowercase();
         let mut keys: Vec<Option<RepositoryId>> = Vec::new();
-        for checkout in &self.checkouts {
+        for checkout in self.checkouts.iter().filter(|c| self.listed(c)) {
             let key = self.group_of(checkout);
             if !keys.contains(&key) {
                 keys.push(key);
@@ -1306,7 +1401,7 @@ impl ComposerScreen {
             let mut members: Vec<&Checkout> = self
                 .checkouts
                 .iter()
-                .filter(|c| self.group_of(c) == key)
+                .filter(|c| self.listed(c) && self.group_of(c) == key)
                 .collect();
             members.sort_by(|a, b| {
                 (
@@ -1446,7 +1541,7 @@ impl ComposerScreen {
             return Some(Blocker::Empty);
         }
         let caps = self.caps()?;
-        if caps.target_required && self.send_targets().is_empty() {
+        if caps.target_required && self.send_targets().is_empty() && self.new_worktree().is_none() {
             return Some(Blocker::Reason(
                 "Choose a folder for the agent to work in".to_owned(),
             ));
@@ -1667,6 +1762,124 @@ impl ComposerScreen {
             can_link_pasted_issues: self.online
                 && self.chat_id.is_some()
                 && !self.targets.is_empty(),
+            worktree: self.worktree_picker(None),
+        }
+    }
+
+    /// The repositories that cannot be used now (their checkout is missing).
+    fn missing(&self) -> std::collections::HashSet<RepositoryId> {
+        missing_repositories(&self.checkouts)
+    }
+
+    /// Whether `repository` cannot join a new worktree: unknown, archived, or missing.
+    fn worktree_unavailable(&self, repository: RepositoryId) -> bool {
+        self.missing().contains(&repository)
+            || !self
+                .repositories
+                .iter()
+                .any(|r| r.id == repository && r.archived_at.is_none())
+    }
+
+    /// The worktree a new chat starts in: the first chosen repository, and the others added to
+    /// its branch. None for a chat that has started, and when nothing is chosen.
+    fn new_worktree(&self) -> Option<NewWorktree> {
+        if self.chat_id.is_some() {
+            return None;
+        }
+        let missing = self.missing();
+        let mut chosen = self
+            .worktree_repositories
+            .iter()
+            .copied()
+            .filter(|r| !missing.contains(r));
+        let first = chosen.next()?;
+        Some(NewWorktree {
+            repository_id: first,
+            base: None,
+            branch: None,
+            additional_repositories: chosen
+                .map(|repository_id| WorktreeRepository {
+                    repository_id,
+                    base: None,
+                })
+                .collect(),
+        })
+    }
+
+    /// The worktree picker. `catalog` brings the projects, so the project's repositories (those
+    /// sharing a project with the first chosen repository, or with a chosen folder) come first.
+    pub(crate) fn worktree_picker(&self, catalog: Option<&Catalog>) -> WorktreePickerView {
+        if self.chat_id.is_some() || self.repositories.is_empty() {
+            return WorktreePickerView::default();
+        }
+        let missing = self.missing();
+        let anchor: Vec<RepositoryId> = self
+            .worktree_repositories
+            .first()
+            .copied()
+            .into_iter()
+            .chain(self.targets.iter().filter_map(|id| {
+                self.checkouts
+                    .iter()
+                    .find(|c| c.id == *id)
+                    .map(|c| c.repository_id)
+            }))
+            .take(1)
+            .collect();
+        let project_members: Vec<RepositoryId> = catalog.map_or_else(Vec::new, |catalog| {
+            anchor
+                .iter()
+                .flat_map(|repository| catalog.projects_of(*repository))
+                .flat_map(|project| catalog.project_repositories(project.id))
+                .map(|r| r.id)
+                .collect()
+        });
+        let view = |repository: &Repository| {
+            let at = self
+                .worktree_repositories
+                .iter()
+                .position(|r| *r == repository.id);
+            WorktreeRepositoryView {
+                id: repository.id.to_string(),
+                name: repository.name.clone(),
+                remote_label: repository.remote_url.as_deref().and_then(remote_label),
+                selected: at.is_some(),
+                is_primary: at == Some(0),
+                in_project: project_members.contains(&repository.id),
+                role_label: at.map(|at| if at == 0 { "Primary" } else { "Also" }.to_owned()),
+            }
+        };
+        let mut options: Vec<WorktreeRepositoryView> = self
+            .repositories
+            .iter()
+            .filter(|r| r.archived_at.is_none() && !missing.contains(&r.id))
+            .filter(|r| {
+                self.checkouts
+                    .iter()
+                    .any(|c| c.repository_id == r.id && c.kind == CheckoutKind::Primary)
+            })
+            .map(view)
+            .collect();
+        options.sort_by(|a, b| {
+            (!a.in_project, a.name.to_lowercase()).cmp(&(!b.in_project, b.name.to_lowercase()))
+        });
+        let selected: Vec<WorktreeRepositoryView> = self
+            .worktree_repositories
+            .iter()
+            .filter_map(|id| options.iter().find(|o| o.id == id.to_string()).cloned())
+            .collect();
+        let summary = match selected.as_slice() {
+            [] => "No worktree".to_owned(),
+            [one] => format!("New worktree of {}", one.name),
+            [first, rest @ ..] => format!("New worktree of {} +{}", first.name, rest.len()),
+        };
+        WorktreePickerView {
+            visible: !options.is_empty(),
+            can_edit: self.online && self.sending.is_none(),
+            disabled_reason: (!self.online).then(|| OFFLINE_REASON.to_owned()),
+            summary,
+            selected,
+            options,
         }
     }
 
@@ -1785,6 +1998,7 @@ mod tests {
             foreign_skill_injection_enabled: false,
             managed: false,
             busy: false,
+            missing_since: None,
             created_at: UnixMillis(0),
             updated_at: UnixMillis(0),
         }
@@ -3477,5 +3691,110 @@ mod tests {
         });
         screen.update(Event::MentionKey(MentionKey::Accept));
         assert_eq!(screen.view(false).draft, "@\"my dir/\" ");
+    }
+
+    #[test]
+    fn a_new_chat_in_a_worktree_of_several_repositories_sends_the_first_as_primary() {
+        let (mut screen, checkouts) = picker();
+        let repo = |name: &str| {
+            screen
+                .repositories
+                .iter()
+                .find(|r| r.name == name)
+                .map(|r| r.id)
+                .expect("repository")
+        };
+        let (alpha, zeta, old) = (repo("alpha"), repo("zeta"), repo("old"));
+        // Archived repositories are not offered; the others by name.
+        let picker_view = screen.view(false).worktree;
+        assert!(picker_view.visible && picker_view.selected.is_empty());
+        let names: Vec<&str> = picker_view
+            .options
+            .iter()
+            .map(|o| o.name.as_str())
+            .collect();
+        assert_eq!(names, ["alpha", "zeta"]);
+        assert_eq!(picker_view.summary, "No worktree");
+        assert!(!picker_view.options.iter().any(|o| o.id == old.to_string()));
+
+        screen.update(Event::WorktreeRepositoryToggled(zeta));
+        screen.update(Event::WorktreeRepositoryToggled(alpha));
+        // An archived repository cannot join.
+        screen.update(Event::WorktreeRepositoryToggled(old));
+        let view = screen.view(false).worktree;
+        assert_eq!(view.summary, "New worktree of zeta +1");
+        assert_eq!(
+            view.selected
+                .iter()
+                .map(|r| (r.name.as_str(), r.role_label.as_deref()))
+                .collect::<Vec<_>>(),
+            [("zeta", Some("Primary")), ("alpha", Some("Also"))]
+        );
+        screen.update(Event::WorktreeRepositoryMadeFirst(alpha));
+        assert_eq!(
+            screen.view(false).worktree.summary,
+            "New worktree of alpha +1"
+        );
+
+        screen.update(Event::DraftChanged("share the types".to_owned()));
+        let effects = screen.update(Event::SendTapped);
+        let Some(Effect::SendChat { settings, .. }) = effects
+            .iter()
+            .find(|e| matches!(e, Effect::SendChat { .. }))
+        else {
+            panic!("no send: {effects:?}");
+        };
+        assert_eq!(settings.targets, None, "never with targets");
+        assert_eq!(
+            settings.worktree,
+            Some(NewWorktree {
+                repository_id: alpha,
+                base: None,
+                branch: None,
+                additional_repositories: vec![WorktreeRepository {
+                    repository_id: zeta,
+                    base: None
+                }],
+            })
+        );
+        let _ = checkouts;
+    }
+
+    #[test]
+    fn a_repository_with_a_missing_checkout_is_in_no_picker() {
+        let (mut screen, checkouts) = picker();
+        let mut gone = checkouts.clone();
+        let alpha_primary = gone
+            .iter_mut()
+            .find(|c| c.display_name == "alpha")
+            .expect("alpha");
+        alpha_primary.missing_since = Some(UnixMillis(7));
+        let alpha = alpha_primary.repository_id;
+        let repositories = screen.repositories.clone();
+        screen.update(Event::SetupLoaded {
+            capabilities: vec![caps()],
+            checkouts: gone,
+            repositories,
+        });
+        let view = screen.view(false);
+        assert!(
+            !view.worktree.options.iter().any(|o| o.name == "alpha"),
+            "not in the worktree picker"
+        );
+        screen.update(Event::WorktreeRepositoryToggled(alpha));
+        assert!(screen.view(false).worktree.selected.is_empty());
+        let labels: Vec<&str> = view
+            .target_groups
+            .iter()
+            .flat_map(|g| g.choices.iter().map(|c| c.label.as_str()))
+            .collect();
+        assert!(
+            !labels.contains(&"alpha"),
+            "nor in the target picker: {labels:?}"
+        );
+        assert!(
+            labels.contains(&"a-wt"),
+            "its worktrees are separate checkouts"
+        );
     }
 }

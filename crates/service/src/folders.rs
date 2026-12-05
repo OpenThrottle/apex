@@ -5,13 +5,17 @@
 
 use std::path::{Path, PathBuf};
 
-use ot_api::domain::{AddedFolder, NewRepository, normalize_remote_url};
+use ot_api::domain::{
+    AddedFolder, NewRepository, ProjectFolder, ProjectFolderKind, ProjectId, RefusedFolder,
+    RefusedFolderReason, WorkspaceImport, normalize_remote_url,
+};
 use ot_api::{ApiError, Conflict};
 use ot_git::{Git, GitError};
 use ot_store::Store;
 use tokio_util::sync::CancellationToken;
 
 use crate::rpc::store_error;
+use crate::workspace_file::{MAX_WORKSPACE_FILE_BYTES, WorkspaceEntry, parse_workspace};
 
 /// Files counted in a folder that is not a repository stop here, so a huge tree cannot stall the
 /// answer.
@@ -79,15 +83,248 @@ pub async fn add_folder(
     register_folder(store, git, &top).await
 }
 
+/// Add the folder at `path` to a project (`project.addFolder`). otd decides the kind: a folder
+/// that is itself a git repository (its own toplevel) is `external`, is not scanned, and its
+/// repository is registered and linked to the project through the folder; any other folder, a
+/// subfolder of a repository included, is a `root`. Adding a path again returns the same folder.
+/// A nonexistent path or a file is `INVALID`; the caps are conflicts.
+pub(crate) async fn add_project_folder(
+    store: &Store,
+    git: &Git,
+    project_id: ProjectId,
+    path: &str,
+) -> Result<ProjectFolder> {
+    let cancel = CancellationToken::new();
+    let given = Path::new(path.trim());
+    if !given.is_absolute() {
+        return Err(ApiError::Invalid(format!("{path:?} is not an absolute path")).into());
+    }
+    let dir = match tokio::fs::canonicalize(given).await {
+        Ok(dir) if dir.is_dir() => dir,
+        Ok(_) => return Err(ApiError::Invalid(format!("{path} is not a folder")).into()),
+        Err(err) => {
+            return Err(ApiError::Invalid(format!("{path} cannot be used: {err}")).into());
+        }
+    };
+    let is_repository = ot_git::toplevel(git, &dir, &cancel)
+        .await
+        .map_err(git_error)?
+        .is_some_and(|top| top == dir);
+    let dir_text = dir.to_string_lossy().into_owned();
+    if !is_repository {
+        return store
+            .add_project_folder(project_id, &dir_text, ProjectFolderKind::Root)
+            .await
+            .map_err(store_error);
+    }
+    let existed = store
+        .list_project_folders(project_id)
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .any(|folder| folder.path == dir_text);
+    let folder = store
+        .add_project_folder(project_id, &dir_text, ProjectFolderKind::External)
+        .await
+        .map_err(store_error)?;
+    let linked = async {
+        let top = ot_git::main_checkout(git, &dir, &cancel)
+            .await
+            .map_err(git_error)?
+            .unwrap_or_else(|| dir.clone());
+        let added = register_folder(store, git, &top).await?;
+        store
+            .link_repository_via_folder(folder.id, added.repository.id)
+            .await
+            .map_err(store_error)
+    }
+    .await;
+    if let Err(err) = linked {
+        if !existed {
+            // Do not leave a folder whose repository did not link.
+            let _ = store.remove_project_folder(project_id, folder.id).await;
+        }
+        return Err(err);
+    }
+    Ok(folder)
+}
+
+/// Import the `.code-workspace` file at `path` into a project (`project.importWorkspace`, OT plan
+/// a2a61f62). Every listed folder that is itself a git repository goes through
+/// [`add_project_folder`]; the others are refused with a reason and the import goes on. Once a
+/// cap is hit the remaining entries are refused for it without another attempt. A repository
+/// directly inside one of the project's root folders is refused as `coveredByRoot`. A file that
+/// cannot be read or parsed is `INVALID`.
+pub(crate) async fn import_workspace(
+    store: &Store,
+    git: &Git,
+    project_id: ProjectId,
+    path: &str,
+) -> Result<WorkspaceImport> {
+    let file = Path::new(path.trim());
+    if !file.is_absolute() {
+        return Err(ApiError::Invalid(format!("{path:?} is not an absolute path")).into());
+    }
+    let text = read_workspace_file(file).await?;
+    let base = file.parent().unwrap_or_else(|| Path::new("/"));
+    let entries =
+        parse_workspace(&text, base).map_err(|why| ApiError::Invalid(format!("{path}: {why}")))?;
+    let mut import = WorkspaceImport::default();
+    let roots: Vec<PathBuf> = store
+        .list_project_folders(project_id)
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .filter(|folder| folder.kind == ProjectFolderKind::Root)
+        .map(|folder| PathBuf::from(folder.path))
+        .collect();
+    // Set once a cap refuses a folder: the rest are refused for it unattempted.
+    let mut capped: Option<RefusedFolderReason> = None;
+    for entry in entries {
+        let given = match entry {
+            WorkspaceEntry::Folder(given) => given,
+            WorkspaceEntry::Unsupported { entry, detail } => {
+                import.refused.push(RefusedFolder {
+                    path: entry,
+                    reason: RefusedFolderReason::Unsupported,
+                    detail: Some(detail),
+                });
+                continue;
+            }
+        };
+        let shown = given.to_string_lossy().into_owned();
+        let refuse = |reason, detail: Option<String>| RefusedFolder {
+            path: shown.clone(),
+            reason,
+            detail,
+        };
+        if let Some(reason) = capped {
+            import.refused.push(refuse(reason, None));
+            continue;
+        }
+        let dir = match tokio::fs::canonicalize(&given).await {
+            Ok(dir) if dir.is_dir() => dir,
+            Ok(_) => {
+                import
+                    .refused
+                    .push(refuse(RefusedFolderReason::NotAFolder, None));
+                continue;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                import
+                    .refused
+                    .push(refuse(RefusedFolderReason::Missing, None));
+                continue;
+            }
+            Err(err) => {
+                import
+                    .refused
+                    .push(refuse(RefusedFolderReason::Failed, Some(err.to_string())));
+                continue;
+            }
+        };
+        let top = ot_git::toplevel(git, &dir, &CancellationToken::new()).await;
+        match top {
+            Ok(Some(top)) if top == dir => {}
+            Ok(_) => {
+                import
+                    .refused
+                    .push(refuse(RefusedFolderReason::NotARepository, None));
+                continue;
+            }
+            Err(err) => {
+                import
+                    .refused
+                    .push(refuse(RefusedFolderReason::Failed, Some(err.to_string())));
+                continue;
+            }
+        }
+        // Discovery finds a repository one level below a root, so a second, external folder for
+        // it would only duplicate (OT plan a2a61f62).
+        if dir
+            .parent()
+            .is_some_and(|parent| roots.iter().any(|root| root == parent))
+        {
+            import
+                .refused
+                .push(refuse(RefusedFolderReason::CoveredByRoot, None));
+            continue;
+        }
+        match add_project_folder(store, git, project_id, &dir.to_string_lossy()).await {
+            Ok(folder) => import.added.push(folder),
+            Err(err) => {
+                let (reason, detail) = match Conflict::from_error(&err) {
+                    Some(Conflict::ProjectFolderCapReached { .. }) => {
+                        (RefusedFolderReason::FolderCap, None)
+                    }
+                    Some(Conflict::ProjectRepositoryCapReached { .. }) => {
+                        (RefusedFolderReason::RepositoryCap, None)
+                    }
+                    _ => (RefusedFolderReason::Failed, Some(err.message().to_owned())),
+                };
+                if matches!(
+                    reason,
+                    RefusedFolderReason::FolderCap | RefusedFolderReason::RepositoryCap
+                ) {
+                    capped = Some(reason);
+                }
+                import.refused.push(refuse(reason, detail));
+            }
+        }
+    }
+    Ok(import)
+}
+
+/// The text of a workspace file, at most [`MAX_WORKSPACE_FILE_BYTES`].
+async fn read_workspace_file(file: &Path) -> Result<String> {
+    let invalid = |why: String| -> jsonrpsee::types::ErrorObjectOwned {
+        ApiError::Invalid(format!("{} {why}", file.display())).into()
+    };
+    let meta = tokio::fs::metadata(file)
+        .await
+        .map_err(|err| invalid(format!("cannot be read: {err}")))?;
+    if !meta.is_file() {
+        return Err(invalid("is not a file".to_owned()));
+    }
+    if meta.len() > MAX_WORKSPACE_FILE_BYTES {
+        return Err(invalid(format!(
+            "is larger than {MAX_WORKSPACE_FILE_BYTES} bytes"
+        )));
+    }
+    let bytes = tokio::fs::read(file)
+        .await
+        .map_err(|err| invalid(format!("cannot be read: {err}")))?;
+    if bytes.len() as u64 > MAX_WORKSPACE_FILE_BYTES {
+        return Err(invalid(format!(
+            "is larger than {MAX_WORKSPACE_FILE_BYTES} bytes"
+        )));
+    }
+    String::from_utf8(bytes).map_err(|_| invalid("is not UTF-8 text".to_owned()))
+}
+
 /// Register the git working tree at `dir` (its toplevel) as a repository with a primary
 /// checkout: the repository upserted on the `origin` URL, named after it (or the folder when
 /// there is no remote), with the default branch read from git, and the checkout on the branch
 /// that is checked out. Registered already, `dir` returns its existing rows.
 pub async fn register_folder(store: &Store, git: &Git, dir: &Path) -> Result<AddedFolder> {
+    register_found_folder(store, git, dir, false).await
+}
+
+/// [`register_folder`] for a working tree discovery found. With `lenient`, an `origin` that is
+/// not a remote URL the store accepts (a local path, from `git clone ../api worker`) is dropped
+/// and the repository registers with no remote, as one without an `origin` does (OT plan
+/// a2a61f62). The store's validation is unchanged.
+pub(crate) async fn register_found_folder(
+    store: &Store,
+    git: &Git,
+    dir: &Path,
+    lenient: bool,
+) -> Result<AddedFolder> {
     let cancel = CancellationToken::new();
     let remote = ot_git::origin_url(git, dir, &cancel)
         .await
         .map_err(git_error)?;
+    let remote = remote.filter(|url| !lenient || normalize_remote_url(url).is_some());
     let default_branch = ot_git::default_branch(git, dir, &cancel)
         .await
         .map_err(git_error)?;

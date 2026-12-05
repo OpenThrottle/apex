@@ -6,8 +6,12 @@
 
 mod actions;
 mod agent;
+mod chat_git;
+mod chat_repositories;
+mod chat_rewind;
 mod clone;
 mod create;
+mod discovery;
 mod dispatch;
 mod files;
 mod folders;
@@ -32,6 +36,8 @@ mod settings_file;
 mod textgen;
 mod tls;
 mod usage;
+mod workspace_file;
+mod worktree_commands;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -349,6 +355,9 @@ pub struct Service {
     file_index: ot_file_index::IndexRegistry,
     /// Project actions' terminals, and the events about them.
     terminals: actions::Terminals,
+    /// Repository discovery in project root folders, and the watchers that keep it current (OT
+    /// plan a2a61f62).
+    discovery: Arc<discovery::Discovery>,
 }
 
 impl Service {
@@ -469,6 +478,10 @@ impl Service {
             clones: clone::Clones::default(),
             file_index,
             terminals: actions::Terminals::default(),
+            discovery: Arc::new(discovery::Discovery::new(
+                ot_git::Git::new("git"),
+                discovery::WATCH_DEBOUNCE,
+            )),
         })
     }
 
@@ -708,6 +721,9 @@ impl Service {
         // The local endpoint may be slow or down: its models come on in the background too.
         let service = self.clone();
         tokio::spawn(async move { service.refresh_local_models(false).await });
+        // A full rescan of every project folder and the folder watchers; never holds up startup.
+        let service = self.clone();
+        tokio::spawn(async move { service.discovery.rescan_all(&service.store).await });
         let forges = Arc::clone(&self.forges);
         // Shutdown stops a usage scan between files, so quitting never waits out a long first one.
         let usage_stop = CancellationToken::new();
@@ -736,6 +752,7 @@ impl Service {
                 self.drivers.clone(),
                 ChatConfig {
                     worktrees_root: self.config.worktrees_root.clone(),
+                    worktree_defaults: self.worktree_defaults(),
                     mcp,
                     textgen: self.textgen(),
                     ..ChatConfig::default()

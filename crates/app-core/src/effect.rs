@@ -6,13 +6,14 @@ use std::time::Duration;
 use ot_client::domain::{
     ChatGroupId, ChatId, ChatTurnId, CheckoutId, DeviceId, ForgeKind, IssueFilter,
     IssueTrackerKind, JobId, McpField, McpInstanceId, McpScope, NewIssue, NewProjectRemote,
-    PermissionChoice, PlanId, ProjectActionId, ProjectId, QuestionAnswers, RepositoryId, RunId,
-    ScheduleId, ScheduleRunId, ScheduleSpec, SettingKey, SettingsScope, UsageRange,
-    WorktreeSettingsPatch,
+    PermissionChoice, PlanId, ProjectActionId, ProjectFolderId, ProjectId, QuestionAnswers,
+    RepositoryId, RunId, ScheduleId, ScheduleRunId, ScheduleSpec, SettingKey, SettingsScope,
+    UsageRange, WorktreeCommandKind, WorktreeSettingsPatch,
 };
 use ot_client::{
-    Cursor, ForgeCredentialUpdate, IssueCredentialUpdate, McpImportPick, McpInstancePatch,
-    NewMcpInstance, PhoneAccessUpdate, TerminalId, TurnSettings,
+    ChangesBase, Cursor, ForgeCredentialUpdate, IssueCredentialUpdate, McpImportPick,
+    McpInstancePatch, NewMcpInstance, PhoneAccessUpdate, RewindConfirm, ShipMessages, TerminalId,
+    TurnSettings,
 };
 use uuid::Uuid;
 
@@ -907,6 +908,98 @@ pub enum Effect {
     },
     DismissTerminal {
         terminal_id: TerminalId,
+    },
+    // ----- project folders, per-repository changes, rewind (OT plan a2a61f62) -----
+    /// A project's folders (`project.listFolders`) and the checkouts, which say what is missing.
+    /// Reports `project_folders::Event::Loaded`.
+    LoadProjectFolders {
+        project_id: ProjectId,
+    },
+    /// `project.addFolder` (the repository counts before and after come from `project.list`).
+    AddProjectFolder {
+        project_id: ProjectId,
+        path: String,
+    },
+    /// `project.importWorkspace` for a `.code-workspace` file.
+    ImportProjectWorkspace {
+        project_id: ProjectId,
+        path: String,
+    },
+    /// `project.removeFolder`.
+    RemoveProjectFolder {
+        project_id: ProjectId,
+        folder_id: ProjectFolderId,
+        path: String,
+    },
+    /// `project.rescanFolders`.
+    RescanProjectFolders {
+        project_id: ProjectId,
+    },
+    /// `chat.changes`: `generation` is echoed back so an older answer is dropped.
+    LoadChatChanges {
+        chat_id: ChatId,
+        base: ChangesBase,
+        generation: u64,
+    },
+    /// `chat.commit` for one checkout; no message lets otd write it.
+    CommitChat {
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        message: Option<String>,
+    },
+    /// `chat.push` for one checkout.
+    PushChat {
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+    },
+    /// `chat.openPullRequest` for one checkout; no `draft` uses the repository's default.
+    OpenChatPullRequest {
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        draft: Option<bool>,
+    },
+    /// `chat.shipAll`.
+    ShipChat {
+        chat_id: ChatId,
+        messages: ShipMessages,
+        draft: Option<bool>,
+    },
+    /// `chat.addRepositories`.
+    AddChatRepositories {
+        chat_id: ChatId,
+        repository_ids: Vec<RepositoryId>,
+        base: Option<String>,
+    },
+    /// `chat.removePendingRepository`.
+    RemovePendingChatRepository {
+        chat_id: ChatId,
+        repository_id: RepositoryId,
+    },
+    /// `chat.rewindPreview`.
+    PreviewRewind {
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+    },
+    /// `chat.rewind`.
+    RewindChat {
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        confirm: RewindConfirm,
+    },
+    /// `worktree.commands` for a repository.
+    LoadWorktreeCommands {
+        repository_id: RepositoryId,
+    },
+    /// `worktree.approveCommand`: `hash` is the text the user saw.
+    ApproveWorktreeCommand {
+        repository_id: RepositoryId,
+        kind: WorktreeCommandKind,
+        hash: String,
+    },
+    /// `worktree.revokeCommand`.
+    RevokeWorktreeCommand {
+        repository_id: RepositoryId,
+        kind: WorktreeCommandKind,
     },
     // ----- dictation -----
     /// Tell the dictation engine to start listening for `session`. The driver's own: the engine

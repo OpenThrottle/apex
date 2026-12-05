@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT url FROM chat_pull_requests WHERE chat_id = ?1 AND repository_id = ?2",
+  "describe": {
+    "columns": [
+      {
+        "name": "url",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_pull_requests",
+            "name": "url"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "b5670f1e130a007d9d7c2bd5a055a12573b9c34c1486ad2ca3fae89e92178f88"
+}

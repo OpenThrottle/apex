@@ -219,6 +219,39 @@ pub struct WorktreeRequest {
     pub base: Option<String>,
     /// The new branch's name.
     pub branch: String,
+    /// More repositories that get a worktree on the same branch (OT plan a2a61f62, decision 7).
+    /// Absent in every request stored before multi-repo threads, which reads as none: no data
+    /// migration, and an old client's request still parses.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_repositories: Vec<WorktreeRepository>,
+}
+
+/// One more repository of a [`WorktreeRequest`], with its own base.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeRepository {
+    pub repository_id: RepositoryId,
+    /// The branch or ref to start from; `None` is this repository's `origin/<default branch>`.
+    #[serde(default)]
+    pub base: Option<String>,
+}
+
+impl WorktreeRequest {
+    /// The repositories the request names, in selection order (the first one's `repository_id`
+    /// and `base`, then the additional ones), each once: a repeat is dropped.
+    #[must_use]
+    pub fn repositories(&self) -> Vec<WorktreeRepository> {
+        let mut out = vec![WorktreeRepository {
+            repository_id: self.repository_id,
+            base: self.base.clone(),
+        }];
+        for more in &self.additional_repositories {
+            if !out.iter().any(|r| r.repository_id == more.repository_id) {
+                out.push(more.clone());
+            }
+        }
+        out
+    }
 }
 
 /// What to do about a fire that was missed (the Mac slept, or `otd` was off).

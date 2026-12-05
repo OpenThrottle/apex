@@ -1,0 +1,325 @@
+//! Performing the effects of project folders, per-repository changes, rewind and a repository's
+//! worktree commands (OT plan a2a61f62).
+
+use ot_client::domain::{ChatId, ProjectId};
+
+use super::Out;
+use crate::app::Event;
+use crate::chat_changes::{self, GroupAction};
+use crate::client::{AppClient, ClientFailure, Fallible};
+use crate::conversation;
+use crate::effect::Effect;
+use crate::project_folders::{self, Added, Imported};
+use crate::projects;
+use crate::rewind;
+use crate::settings;
+use crate::thread_repositories;
+use crate::worktree_settings as worktrees;
+
+fn folders(event: project_folders::Event) -> Event {
+    Event::ProjectDetail(projects::Event::Folders(event))
+}
+
+fn changes(chat_id: ChatId, event: chat_changes::Event) -> Event {
+    Event::Conversation(conversation::Event::Changes {
+        chat_id: Some(chat_id),
+        event,
+    })
+}
+
+fn rewinding(chat_id: ChatId, event: rewind::Event) -> Event {
+    Event::Conversation(conversation::Event::Rewind {
+        chat_id: Some(chat_id),
+        event,
+    })
+}
+
+fn thread(chat_id: ChatId, event: thread_repositories::Event) -> Event {
+    Event::Conversation(conversation::Event::ThreadRepositories {
+        chat_id: Some(chat_id),
+        event,
+    })
+}
+
+fn worktree(event: worktrees::Event) -> Event {
+    Event::Settings(settings::Event::Worktrees(event))
+}
+
+/// How many repositories `project_id` holds now, when the list can be read.
+async fn repository_count<C: AppClient>(client: &C, project_id: ProjectId) -> Option<u32> {
+    let projects = client.project_list().await.ok()?;
+    projects
+        .iter()
+        .find(|p| p.project.id == project_id)
+        .map(|p| u32::try_from(p.repository_ids.len()).unwrap_or(u32::MAX))
+}
+
+/// Report a call's failure unless the connection is the problem, which the app handles.
+fn settle<T>(out: &Out, result: Fallible<T>) -> Result<T, ClientFailure> {
+    if let Err(failure) = &result {
+        out.failed(failure);
+    }
+    result
+}
+
+/// Perform one of the multi-repository effects that needs a client.
+#[allow(clippy::too_many_lines)]
+pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out) {
+    match effect {
+        Effect::LoadProjectFolders { project_id } => {
+            let (listed, checkouts) = tokio::join!(
+                client.project_list_folders(project_id),
+                client.checkout_list(None)
+            );
+            let event = match listed.and_then(|f| checkouts.map(|c| (f, c))) {
+                Ok((folder_list, checkouts)) => project_folders::Event::Loaded {
+                    project_id,
+                    folders: folder_list,
+                    checkouts,
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    project_folders::Event::LoadFailed {
+                        project_id,
+                        failure,
+                    }
+                }
+            };
+            out.send(folders(event));
+        }
+        Effect::AddProjectFolder { project_id, path } => {
+            let before = repository_count(client, project_id).await;
+            let outcome = settle(
+                out,
+                client.project_add_folder(project_id, path.clone()).await,
+            );
+            let after = repository_count(client, project_id).await;
+            out.send(folders(project_folders::Event::Added {
+                project_id,
+                path,
+                outcome: outcome.map(|folder| Added {
+                    folder,
+                    repositories_before: before.unwrap_or(0),
+                    repositories_after: after.or(before).unwrap_or(0),
+                }),
+            }));
+        }
+        Effect::ImportProjectWorkspace { project_id, path } => {
+            let before = repository_count(client, project_id).await;
+            let outcome = settle(
+                out,
+                client
+                    .project_import_workspace(project_id, path.clone())
+                    .await,
+            );
+            let after = repository_count(client, project_id).await;
+            out.send(folders(project_folders::Event::Imported {
+                project_id,
+                path,
+                outcome: outcome.map(|import| Imported {
+                    import,
+                    repositories_before: before.unwrap_or(0),
+                    repositories_after: after.or(before).unwrap_or(0),
+                }),
+            }));
+        }
+        Effect::RemoveProjectFolder {
+            project_id,
+            folder_id,
+            path,
+        } => {
+            let outcome = settle(
+                out,
+                client.project_remove_folder(project_id, folder_id).await,
+            );
+            out.send(folders(project_folders::Event::Removed {
+                project_id,
+                folder_id,
+                path,
+                outcome,
+            }));
+        }
+        Effect::RescanProjectFolders { project_id } => {
+            let outcome = settle(out, client.project_rescan_folders(project_id).await);
+            out.send(folders(project_folders::Event::Rescanned {
+                project_id,
+                outcome,
+            }));
+        }
+        Effect::LoadChatChanges {
+            chat_id,
+            base,
+            generation,
+        } => {
+            let outcome = settle(out, client.chat_changes(chat_id, Some(base)).await);
+            out.send(changes(
+                chat_id,
+                chat_changes::Event::Loaded {
+                    generation,
+                    outcome,
+                },
+            ));
+        }
+        Effect::CommitChat {
+            chat_id,
+            checkout_id,
+            message,
+        } => {
+            let outcome = settle(out, client.chat_commit(chat_id, checkout_id, message).await);
+            out.send(changes(
+                chat_id,
+                chat_changes::Event::ActionDone {
+                    checkout_id,
+                    action: GroupAction::Commit,
+                    outcome,
+                },
+            ));
+        }
+        Effect::PushChat {
+            chat_id,
+            checkout_id,
+        } => {
+            let outcome = settle(out, client.chat_push(chat_id, checkout_id).await);
+            out.send(changes(
+                chat_id,
+                chat_changes::Event::ActionDone {
+                    checkout_id,
+                    action: GroupAction::Push,
+                    outcome,
+                },
+            ));
+        }
+        Effect::OpenChatPullRequest {
+            chat_id,
+            checkout_id,
+            draft,
+        } => {
+            let outcome = settle(
+                out,
+                client
+                    .chat_open_pull_request(chat_id, checkout_id, draft)
+                    .await,
+            );
+            out.send(changes(
+                chat_id,
+                chat_changes::Event::ActionDone {
+                    checkout_id,
+                    action: GroupAction::PullRequest,
+                    outcome,
+                },
+            ));
+        }
+        Effect::ShipChat {
+            chat_id,
+            messages,
+            draft,
+        } => {
+            let outcome = settle(
+                out,
+                client
+                    .chat_ship_all(chat_id, Some(messages).filter(|m| !m.is_empty()), draft)
+                    .await,
+            );
+            out.send(changes(chat_id, chat_changes::Event::ShipDone { outcome }));
+        }
+        Effect::AddChatRepositories {
+            chat_id,
+            repository_ids,
+            base,
+        } => {
+            let outcome = settle(
+                out,
+                client
+                    .chat_add_repositories(chat_id, repository_ids.clone(), base)
+                    .await,
+            );
+            out.send(thread(
+                chat_id,
+                thread_repositories::Event::Added {
+                    requested: repository_ids,
+                    outcome,
+                },
+            ));
+        }
+        Effect::RemovePendingChatRepository {
+            chat_id,
+            repository_id,
+        } => {
+            let outcome = settle(
+                out,
+                client
+                    .chat_remove_pending_repository(chat_id, repository_id)
+                    .await,
+            );
+            out.send(thread(
+                chat_id,
+                thread_repositories::Event::PendingRemoved {
+                    repository_id,
+                    outcome,
+                },
+            ));
+        }
+        Effect::PreviewRewind { chat_id, turn_id } => {
+            let outcome = settle(out, client.chat_rewind_preview(chat_id, turn_id).await);
+            out.send(rewinding(
+                chat_id,
+                rewind::Event::Previewed { turn_id, outcome },
+            ));
+        }
+        Effect::RewindChat {
+            chat_id,
+            turn_id,
+            confirm,
+        } => {
+            let outcome = settle(out, client.chat_rewind(chat_id, turn_id, confirm).await);
+            out.send(rewinding(chat_id, rewind::Event::Done { turn_id, outcome }));
+        }
+        Effect::LoadWorktreeCommands { repository_id } => {
+            let event = match client.worktree_commands(repository_id).await {
+                Ok(commands) => worktrees::Event::CommandsLoaded { commands },
+                Err(failure) => {
+                    out.failed(&failure);
+                    worktrees::Event::CommandsFailed {
+                        repository_id,
+                        failure,
+                    }
+                }
+            };
+            out.send(worktree(event));
+        }
+        Effect::ApproveWorktreeCommand {
+            repository_id,
+            kind,
+            hash,
+        } => {
+            let outcome = settle(
+                out,
+                client
+                    .worktree_approve_command(repository_id, kind, hash)
+                    .await,
+            );
+            out.send(worktree(worktrees::Event::CommandWritten {
+                repository_id,
+                kind,
+                approve: true,
+                outcome,
+            }));
+        }
+        Effect::RevokeWorktreeCommand {
+            repository_id,
+            kind,
+        } => {
+            let outcome = settle(
+                out,
+                client.worktree_revoke_command(repository_id, kind).await,
+            );
+            out.send(worktree(worktrees::Event::CommandWritten {
+                repository_id,
+                kind,
+                approve: false,
+                outcome,
+            }));
+        }
+        _ => {}
+    }
+}

@@ -475,6 +475,28 @@ impl Forge for GlabForge {
         })
     }
 
+    fn update_pull_request_body<'a>(
+        &'a self,
+        dir: &'a Path,
+        number: i64,
+        body: &'a str,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<(), ForgeError>> {
+        Box::pin(async move {
+            let number = number.to_string();
+            let args = ["mr", "update", &number, "--description", body];
+            run(
+                &self.glab,
+                &dir.to_path_buf(),
+                &args,
+                self.host.as_deref(),
+                cancel,
+            )
+            .await
+            .map(|_| ())
+        })
+    }
+
     fn squash_pr_number(&self, subject: &str) -> Option<i64> {
         Self::parse_squash_subject(subject)
     }

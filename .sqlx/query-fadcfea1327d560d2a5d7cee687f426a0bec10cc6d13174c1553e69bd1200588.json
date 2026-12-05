@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM chat_pending_repositories WHERE chat_id = ?1 AND repository_id = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "fadcfea1327d560d2a5d7cee687f426a0bec10cc6d13174c1553e69bd1200588"
+}

@@ -73,6 +73,15 @@ use ot_app_core::{
     FontChoiceView, FontDesign, FontRowView, PaletteSwatchView, SchemeChoiceView, StepDirection,
 };
 use ot_app_core::{
+    ChangeGroupView, ChangedFileView, ChangesBaseChoice, ChangesBaseOptionView, ChangesInput,
+    ChangesView, DiffHunkView, DiffLineKindView, DiffLineView, FolderInput, FolderRefusalView,
+    FolderRemoveConfirmView, FolderResultView, FolderRowView, GroupResultView, ProjectFoldersView,
+    PullRequestLinkView, RewindInput, RewindRepoView, RewindResultView, RewindStage, RewindView,
+    RewoundRepoView, ThreadRepositoriesInput, ThreadRepositoriesView, ThreadRepositoryChipView,
+    ThreadRepositoryChoiceView, ThreadRepositoryPickerView, WorktreeCommandRowView,
+    WorktreeCommandsView, WorktreePickerView, WorktreePromptView, WorktreeRepositoryView,
+};
+use ot_app_core::{
     ChatRefView, CopyActionView, EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome,
     LinkChatChoiceView, LinkedIssueChipView, PasteAction,
 };
@@ -457,7 +466,415 @@ pub enum DaemonLifecycle {
 }
 
 #[uniffi::remote(Enum)]
+pub enum FolderInput {
+    AddFolder,
+    FolderChosen { path: String },
+    ImportWorkspace,
+    WorkspaceChosen { path: String },
+    PanelCancelled,
+    RemoveFolder { folder_id: String },
+    ConfirmRemoveFolder,
+    CancelRemoveFolder,
+    Rescan,
+    DismissResult,
+}
+
+#[uniffi::remote(Record)]
+pub struct FolderRowView {
+    pub id: String,
+    pub path: String,
+    pub kind_label: String,
+    pub is_root: bool,
+    pub repository_count: Option<u32>,
+    pub repositories_label: Option<String>,
+    pub can_remove: bool,
+    pub remove_disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct FolderRefusalView {
+    pub path: String,
+    pub reason: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct FolderResultView {
+    pub title: String,
+    pub summary: String,
+    pub refused: Vec<FolderRefusalView>,
+    pub warnings: Vec<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct FolderRemoveConfirmView {
+    pub folder_id: String,
+    pub path: String,
+    pub repository_count: Option<u32>,
+    pub message: String,
+    pub confirm_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct ProjectFoldersView {
+    pub folders: Vec<FolderRowView>,
+    pub folders_label: String,
+    pub empty_message: Option<String>,
+    pub loading: bool,
+    pub uses_panel: bool,
+    pub add_panel_request: u64,
+    pub import_panel_request: u64,
+    pub can_add: bool,
+    pub add_disabled_reason: Option<String>,
+    pub can_import: bool,
+    pub can_rescan: bool,
+    pub rescan_disabled_reason: Option<String>,
+    pub working: Option<String>,
+    pub remove_confirm: Option<FolderRemoveConfirmView>,
+    pub result: Option<FolderResultView>,
+    pub error: Option<String>,
+    pub stale: bool,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ChangesInput {
+    Refresh,
+    SetBase { base: ChangesBaseChoice },
+    ToggleGroup { key: String },
+    ToggleFile { key: String, path: String },
+    SetCommitMessage { key: String, text: String },
+    Commit { key: String },
+    Push { key: String },
+    OpenPullRequest { key: String },
+    SetDraft { draft: bool },
+    ShipAll,
+    DismissResult { key: String },
+}
+
+#[uniffi::remote(Enum)]
+pub enum ChangesBaseChoice {
+    MergeBase,
+    Head,
+}
+
+#[uniffi::remote(Record)]
+pub struct ChangesBaseOptionView {
+    pub base: ChangesBaseChoice,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct ChangesView {
+    pub visible: bool,
+    pub loading: bool,
+    pub stale: bool,
+    pub error: Option<String>,
+    pub base: ChangesBaseChoice,
+    pub base_options: Vec<ChangesBaseOptionView>,
+    pub groups: Vec<ChangeGroupView>,
+    pub summary: String,
+    pub files_changed: u32,
+    pub additions: u32,
+    pub deletions: u32,
+    pub empty_message: Option<String>,
+    pub draft: bool,
+    pub can_ship_all: bool,
+    pub ship_all_disabled_reason: Option<String>,
+    pub shipping: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct ChangeGroupView {
+    pub key: String,
+    pub repository_id: String,
+    pub checkout_id: Option<String>,
+    pub name: String,
+    pub path: String,
+    pub is_submodule: bool,
+    pub branch: Option<String>,
+    pub branch_label: String,
+    pub upstream: Option<String>,
+    pub ahead: u32,
+    pub behind: u32,
+    pub sync_label: Option<String>,
+    pub expanded: bool,
+    pub files: Vec<ChangedFileView>,
+    pub additions: u32,
+    pub deletions: u32,
+    pub files_label: String,
+    pub truncated: bool,
+    pub note: Option<String>,
+    pub error: Option<String>,
+    pub commit_message: String,
+    pub commit_placeholder: String,
+    pub can_commit: bool,
+    pub commit_disabled_reason: Option<String>,
+    pub can_push: bool,
+    pub push_disabled_reason: Option<String>,
+    pub can_open_pull_request: bool,
+    pub pull_request_disabled_reason: Option<String>,
+    pub busy: Option<String>,
+    pub pull_request: Option<PullRequestLinkView>,
+    pub result: Option<GroupResultView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ChangedFileView {
+    pub path: String,
+    pub original_path: Option<String>,
+    pub kind_label: String,
+    pub additions: u32,
+    pub deletions: u32,
+    pub binary: bool,
+    pub submodule: bool,
+    pub expanded: bool,
+    pub has_hunks: bool,
+    pub hunks: Vec<DiffHunkView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct DiffHunkView {
+    pub header: String,
+    pub lines: Vec<DiffLineView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct DiffLineView {
+    pub kind: DiffLineKindView,
+    pub text: String,
+    pub no_newline_at_eof: bool,
+}
+
+#[uniffi::remote(Enum)]
+pub enum DiffLineKindView {
+    Context,
+    Added,
+    Removed,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestLinkView {
+    pub url: String,
+    pub label: String,
+    pub number: Option<i64>,
+}
+
+#[uniffi::remote(Record)]
+pub struct GroupResultView {
+    pub lines: Vec<String>,
+    pub error: Option<String>,
+    pub failed_step: Option<String>,
+    pub warnings: Vec<String>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum RewindInput {
+    Start { turn_id: String },
+    SetDropPushed { value: bool },
+    SetPrimaryCheckouts { value: bool },
+    Confirm,
+    Cancel,
+}
+
+#[uniffi::remote(Enum)]
+pub enum RewindStage {
+    Loading,
+    Confirm,
+    Working,
+    Done,
+}
+
+#[uniffi::remote(Record)]
+pub struct RewindView {
+    pub turn_id: String,
+    pub stage: RewindStage,
+    pub title: String,
+    pub repos: Vec<RewindRepoView>,
+    pub blocked: Option<String>,
+    pub note: Option<String>,
+    pub requires_drop_pushed: bool,
+    pub drop_pushed: bool,
+    pub drop_pushed_label: String,
+    pub requires_primary_checkouts: bool,
+    pub primary_checkouts: bool,
+    pub primary_checkouts_label: String,
+    pub can_confirm: bool,
+    pub confirm_disabled_reason: Option<String>,
+    pub error: Option<String>,
+    pub result: Option<RewindResultView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct RewindRepoView {
+    pub name: String,
+    pub path: String,
+    pub files_changed: u32,
+    pub files_label: String,
+    pub commits_dropped: u32,
+    pub commits_label: String,
+    pub is_primary_checkout: bool,
+    pub remote_has_dropped_commits: bool,
+    pub warnings: Vec<String>,
+    pub outside_changes: Vec<String>,
+    pub problem: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct RewindResultView {
+    pub repos: Vec<RewoundRepoView>,
+    pub applied: bool,
+    pub undo_failed: bool,
+    pub headline: String,
+    pub message: Option<String>,
+    pub stays: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct RewoundRepoView {
+    pub path: String,
+    pub name: String,
+    pub restored: bool,
+    pub status_label: String,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ThreadRepositoriesInput {
+    OpenPicker,
+    ClosePicker,
+    Toggle { repository_id: String },
+    SetBase { base: String },
+    Confirm,
+    RemovePending { repository_id: String },
+}
+
+#[uniffi::remote(Record)]
+pub struct ThreadRepositoriesView {
+    pub visible: bool,
+    pub in_thread: Vec<ThreadRepositoryChipView>,
+    pub pending: Vec<ThreadRepositoryChipView>,
+    pub pending_note: Option<String>,
+    pub add_label: String,
+    pub can_add: bool,
+    pub add_disabled_reason: Option<String>,
+    pub picker: Option<ThreadRepositoryPickerView>,
+    pub stale: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct ThreadRepositoryChipView {
+    pub repository_id: String,
+    pub name: String,
+    pub pending: bool,
+    pub status_label: Option<String>,
+    pub can_remove: bool,
+    pub remove_disabled_reason: Option<String>,
+    pub removing: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct ThreadRepositoryChoiceView {
+    pub id: String,
+    pub name: String,
+    pub remote_label: Option<String>,
+    pub selected: bool,
+    pub in_project: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct ThreadRepositoryPickerView {
+    pub options: Vec<ThreadRepositoryChoiceView>,
+    pub base: String,
+    pub base_placeholder: String,
+    pub confirm_label: String,
+    pub can_confirm: bool,
+    pub confirm_disabled_reason: Option<String>,
+    pub working: bool,
+    pub empty_message: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct WorktreePickerView {
+    pub visible: bool,
+    pub can_edit: bool,
+    pub disabled_reason: Option<String>,
+    pub summary: String,
+    pub selected: Vec<WorktreeRepositoryView>,
+    pub options: Vec<WorktreeRepositoryView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct WorktreeRepositoryView {
+    pub id: String,
+    pub name: String,
+    pub remote_label: Option<String>,
+    pub selected: bool,
+    pub is_primary: bool,
+    pub in_project: bool,
+    pub role_label: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct WorktreePromptView {
+    pub repository_id: String,
+    pub repository_name: String,
+    pub message: String,
+    pub action_label: String,
+    pub dismiss_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct WorktreeCommandsView {
+    pub heading: String,
+    pub description: String,
+    pub rows: Vec<WorktreeCommandRowView>,
+    pub warnings: Vec<String>,
+    pub empty_message: Option<String>,
+    pub loaded: bool,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct WorktreeCommandRowView {
+    pub kind: String,
+    pub label: String,
+    pub description: String,
+    pub command: String,
+    pub approved: bool,
+    pub status_label: String,
+    pub tone: Tone,
+    pub can_approve: bool,
+    pub can_revoke: bool,
+    pub disabled_reason: Option<String>,
+    pub busy: bool,
+}
+
+#[uniffi::remote(Enum)]
 pub enum Intent {
+    ProjectFolders {
+        input: FolderInput,
+    },
+    Changes {
+        input: ChangesInput,
+    },
+    Rewind {
+        input: RewindInput,
+    },
+    ThreadRepositories {
+        input: ThreadRepositoriesInput,
+    },
+    ToggleWorktreeRepository {
+        repository_id: String,
+    },
+    SetWorktreePrimary {
+        repository_id: String,
+    },
+    OpenWorktreeApproval {
+        repository_id: String,
+    },
+    DismissWorktreePrompt {
+        repository_id: String,
+    },
     OpenTab {
         tab: Tab,
     },
@@ -1561,6 +1978,10 @@ pub enum QuestionOutcome {
 
 #[uniffi::remote(Record)]
 pub struct TurnView {
+    pub is_rewind_marker: bool,
+    pub rewind_label: String,
+    pub can_rewind: bool,
+    pub rewind_disabled_reason: Option<String>,
     pub id: String,
     pub seq: i64,
     pub prompt: String,
@@ -1799,6 +2220,7 @@ pub struct RunConfigView {
 
 #[uniffi::remote(Record)]
 pub struct ComposerView {
+    pub worktree: WorktreePickerView,
     pub driver_name: String,
     pub driver_id: String,
     pub drivers: Vec<DriverChoiceView>,
@@ -1838,6 +2260,10 @@ pub struct ComposerView {
 
 #[uniffi::remote(Record)]
 pub struct ChatView {
+    pub changes: ChangesView,
+    pub rewind: Option<RewindView>,
+    pub thread_repositories: ThreadRepositoriesView,
+    pub worktree_prompts: Vec<WorktreePromptView>,
     pub chat_id: Option<String>,
     pub title: String,
     pub is_new: bool,
@@ -2331,6 +2757,8 @@ pub struct ProjectsView {
 
 #[uniffi::remote(Record)]
 pub struct ProjectRepositoryRowView {
+    pub missing: bool,
+    pub missing_label: Option<String>,
     pub id: String,
     pub name: String,
     pub remote_url: Option<String>,
@@ -2341,6 +2769,7 @@ pub struct ProjectRepositoryRowView {
 
 #[uniffi::remote(Record)]
 pub struct ProjectDetailView {
+    pub folders: ProjectFoldersView,
     pub project_id: String,
     pub name: String,
     pub badge: ProjectBadge,
@@ -3642,6 +4071,8 @@ pub enum WorktreeSourceKind {
 
 #[uniffi::remote(Enum)]
 pub enum WorktreeInput {
+    ApproveCommand { kind: String },
+    RevokeCommand { kind: String },
     ScopeChanged { repository_id: Option<String> },
     LocationCommitted { text: String },
     RepositoriesLocationCommitted { text: String },
@@ -3986,6 +4417,7 @@ pub struct WorktreeCleanupLogView {
 
 #[uniffi::remote(Record)]
 pub struct WorktreeSettingsView {
+    pub commands: Option<WorktreeCommandsView>,
     pub scope_label: String,
     pub scope_groups: Vec<WorktreeScopeGroupView>,
     pub scope_selected_label: String,

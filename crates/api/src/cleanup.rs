@@ -63,6 +63,12 @@ pub struct WorktreeCleanupEntry {
     pub action: CleanupAction,
     /// Why, in a sentence: what the policy saw, or what the guard objected to.
     pub reason: String,
+    /// The worktrees of the multi-repository thread this one belongs to, this one included, in
+    /// the chat's order (OT plan a2a61f62, decision 8). Cleanup treats them as one unit: this one
+    /// entry stands for all of them, and none of the others has an entry of its own. Empty for a
+    /// worktree that is not part of a thread; absent in events recorded before threads existed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thread_checkout_ids: Vec<CheckoutId>,
 }
 
 /// A [`WorktreeCleanupEntry`] as recorded in the `events` table.

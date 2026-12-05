@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM chat_turn_snapshots WHERE path = ?1 OR substr(path, 1, length(?2)) = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "0b8529fb22b02233c5efe59f8d173a593ae9a10bfb8ac4651a819bdc171a3e33"
+}

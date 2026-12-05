@@ -76,6 +76,12 @@ pub enum Refusal {
     /// A rule of project actions refused the request.
     #[error("{0}")]
     ProjectAction(ProjectActionRefusal),
+    /// The project holds as many folders as it may (`PROJECT_FOLDER_CAP`).
+    #[error("a project may have at most {max} folders; remove one first")]
+    ProjectFolderCap { max: usize },
+    /// The project has as many repositories linked as it may (`PROJECT_REPOSITORY_CAP`).
+    #[error("a project may have at most {max} repositories; unlink one first")]
+    ProjectRepositoryCap { max: usize },
 }
 
 /// Why a project action was refused: each is a state of the repository's other actions, not a

@@ -555,6 +555,7 @@ impl Store {
                     repository_id: *repository_id,
                     base: base_branch.clone(),
                     branch: worktree_branch(&draft.name, &draft.timezone, now)?,
+                    additional_repositories: Vec::new(),
                 };
                 let json = serde_json::to_string(&request).map_err(StoreError::corrupt)?;
                 (Vec::new(), None, Some(json))

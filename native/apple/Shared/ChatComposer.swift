@@ -366,6 +366,7 @@ struct ChatComposer: View {
         )
         accessMenu
         targetsButton
+        WorktreePickerButton(picker: composer.worktree, send: send)
     }
 
     /// Remember, dictation and Send.

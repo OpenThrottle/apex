@@ -72,6 +72,11 @@ pub struct NewWorktree {
     /// gets `-2`, `-3`... appended.
     #[serde(default)]
     pub branch: Option<String>,
+    /// More repositories that get a worktree on the same branch, in one thread folder (OT plan
+    /// a2a61f62, decisions 7 and 8). Each takes its own `base`. A repository that is a submodule
+    /// of another in the set is covered by its parent and dropped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_repositories: Vec<ot_domain::WorktreeRepository>,
 }
 
 /// A turn and the events it produced, oldest first.

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ot_store::domain::{ForgeKind, NewRemoteRepository, OwnerKind, RemoteOwner, RemoteRepository};
 use serde::Serialize;
@@ -60,6 +61,10 @@ pub struct FakeForge {
     statuses: Mutex<BTreeMap<String, PullRequestStatus>>,
     /// Whether the forge cannot be asked at all, as with no `gh` installed.
     unreachable: bool,
+    /// Every body edit, in order: the number and the new body.
+    edits: Mutex<Vec<(i64, String)>>,
+    /// Whether `update_pull_request_body` fails.
+    refuse_edits: AtomicBool,
     /// The repositories `list_repositories` answers from, and `create_repository` adds to.
     repositories: Mutex<Vec<RemoteRepository>>,
     /// What `list_owners` answers; empty means one personal owner, `fake-user`.
@@ -76,6 +81,8 @@ impl FakeForge {
             opened: Mutex::default(),
             statuses: Mutex::default(),
             unreachable: false,
+            edits: Mutex::default(),
+            refuse_edits: AtomicBool::new(false),
             repositories: Mutex::default(),
             owners: Mutex::default(),
             calls: Mutex::default(),
@@ -107,6 +114,20 @@ impl FakeForge {
                 },
             );
         }
+    }
+
+    /// Every pull request body edit so far, in order: the number and the new body.
+    #[must_use]
+    pub fn edits(&self) -> Vec<(i64, String)> {
+        self.edits
+            .lock()
+            .map(|edits| edits.clone())
+            .unwrap_or_default()
+    }
+
+    /// Make `update_pull_request_body` fail (or work again).
+    pub fn refuse_edits(&self, refuse: bool) {
+        self.refuse_edits.store(refuse, Ordering::SeqCst);
     }
 
     /// Make `list_repositories` answer from `repositories`.
@@ -207,6 +228,27 @@ impl Forge for FakeForge {
                 merge_sha: None,
                 url: format!("https://fake.invalid/pull/{number}"),
             })
+        })
+    }
+
+    fn update_pull_request_body<'a>(
+        &'a self,
+        _dir: &'a Path,
+        number: i64,
+        body: &'a str,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<(), ForgeError>> {
+        Box::pin(async move {
+            if self.unreachable || self.refuse_edits.load(Ordering::SeqCst) {
+                return Err(ForgeError::Failed(
+                    "the fake forge refuses edits".to_owned(),
+                ));
+            }
+            self.edits
+                .lock()
+                .map_err(|_| ForgeError::Failed("fake forge poisoned".to_owned()))?
+                .push((number, body.to_owned()));
+            Ok(())
         })
     }
 
@@ -338,5 +380,22 @@ mod tests {
         assert_eq!(forge.open_pull_request(&request("a"), &cancel).await?, 1);
         assert_eq!(forge.opened().len(), 2);
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_body_edit_is_recorded_until_edits_are_refused() {
+        let fake = FakeForge::default();
+        let cancel = CancellationToken::new();
+        fake.update_pull_request_body(Path::new("/nowhere"), 3, "body", &cancel)
+            .await
+            .expect("edit");
+        assert_eq!(fake.edits(), [(3, "body".to_owned())]);
+        fake.refuse_edits(true);
+        assert!(
+            fake.update_pull_request_body(Path::new("/nowhere"), 3, "more", &cancel)
+                .await
+                .is_err()
+        );
+        assert_eq!(fake.edits().len(), 1);
     }
 }

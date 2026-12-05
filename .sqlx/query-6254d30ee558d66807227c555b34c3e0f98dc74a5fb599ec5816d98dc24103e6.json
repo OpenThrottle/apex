@@ -1,0 +1,158 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT turn_id AS \"turn_id!\", chat_id AS \"chat_id!\", checkout_id,\n                      repository_id AS \"repository_id!\", path AS \"path!\", ref_name AS \"ref_name!\",\n                      commit_sha AS \"commit_sha!\", head_sha, branch, created_at AS \"created_at!\",\n                      end_ref_name, end_commit_sha\n               FROM chat_turn_snapshots WHERE turn_id = ?1 ORDER BY rowid",
+  "describe": {
+    "columns": [
+      {
+        "name": "turn_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turn_snapshots",
+            "name": "turn_id"
+          }
+        }
+      },
+      {
+        "name": "chat_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turn_snapshots",
+            "name": "chat_id"
+          }
+        }
+      },
+      {
+        "name": "checkout_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turn_snapshots",
+            "name": "checkout_id"
+          }
+        }
+      },
+      {
+        "name": "repository_id!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turn_snapshots",
+            "name": "repository_id"
+          }
+        }
+      },
+      {
+        "name": "path!",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turn_snapshots",
+            "name": "path"
+          }
+        }
+      },
+      {
+        "name": "ref_name!",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turn_snapshots",
+            "name": "ref_name"
+          }
+        }
+      },
+      {
+        "name": "commit_sha!",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turn_snapshots",
+            "name": "commit_sha"
+          }
+        }
+      },
+      {
+        "name": "head_sha",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turn_snapshots",
+            "name": "head_sha"
+          }
+        }
+      },
+      {
+        "name": "branch",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turn_snapshots",
+            "name": "branch"
+          }
+        }
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_turn_snapshots",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "end_ref_name",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turn_snapshots",
+            "name": "end_ref_name"
+          }
+        }
+      },
+      {
+        "name": "end_commit_sha",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turn_snapshots",
+            "name": "end_commit_sha"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "6254d30ee558d66807227c555b34c3e0f98dc74a5fb599ec5816d98dc24103e6"
+}

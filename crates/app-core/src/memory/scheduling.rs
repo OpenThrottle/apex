@@ -506,6 +506,7 @@ impl MemoryDaemon {
                         dirty,
                         unpushed,
                         in_use: false,
+                        thread_checkout_ids: Vec::new(),
                     },
                     (k as u64 + 1) * 48_000_000,
                 )

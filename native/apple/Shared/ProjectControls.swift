@@ -57,6 +57,8 @@ struct NavRow<Leading: View>: View {
     let title: String
     var subtitles: [String] = []
     var tag: String?
+    /// A second, warning-toned label beside the tag (a repository whose checkout is missing).
+    var warning: String?
     @ViewBuilder var leading: Leading
 
     var body: some View {
@@ -66,6 +68,7 @@ struct NavRow<Leading: View>: View {
                 OTHStack(spacing: .sm) {
                     Text(title).otFont(.body, weight: .semibold).foregroundStyle(Tokens.Colors.text)
                     if let tag { SoftPill(text: tag, tone: .neutral) }
+                    if let warning { SoftPill(text: warning, tone: .warning) }
                 }
                 ForEach(subtitles, id: \.self) { line in
                     Text(line).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)

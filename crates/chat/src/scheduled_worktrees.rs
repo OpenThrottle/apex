@@ -19,14 +19,15 @@ use ot_api::{
     KeptWorktree, PrunedBranch, RemovedScheduledWorktree, ScheduledWorktree, ScheduledWorktreeSize,
     ScheduledWorktreeState, WorktreeRemoval,
 };
+use ot_git::custom_worktree::{CommandRunner, RemoveTarget, remove_with_custom};
 use ot_git::{
     Git, GitError, branch_of, delete_branch, has_unpushed, is_ancestor, is_dirty,
-    remote_tracking_copies, remove_worktree, resolves,
+    remote_tracking_copies, resolves,
 };
 use ot_schedule::WORKTREE_BRANCH_PREFIX;
 use ot_store::domain::{
     Checkout, CheckoutId, CheckoutKind, Repository, Schedule, ScheduleId, ScheduleRun, UnixMillis,
-    Workspace,
+    Workspace, WorktreeCommandKind,
 };
 use ot_store::{Store, StoreError};
 use tokio_util::sync::CancellationToken;
@@ -105,6 +106,30 @@ fn needs_confirm_reason(inspection: Inspection) -> String {
     }
 }
 
+/// The worktrees removed with `checkout`: every worktree of its multi-repository thread (OT plan
+/// a2a61f62, decision 8), or just itself.
+async fn thread_of(store: &Store, checkout: &Checkout) -> Result<Vec<Checkout>, StoreError> {
+    Ok(match store.thread_worktrees(checkout.id).await? {
+        Some(thread) if thread.checkouts.len() > 1 => thread.checkouts,
+        _ => vec![checkout.clone()],
+    })
+}
+
+/// The inspection that needs more care: a thread is as dirty as its dirtiest worktree.
+fn worse(a: Inspection, b: Inspection) -> Inspection {
+    let state = match (a.state.needs_confirm(), b.state.needs_confirm()) {
+        (true, _) => a.state,
+        (false, true) => b.state,
+        (false, false) if a.state == ScheduledWorktreeState::Missing => b.state,
+        (false, false) => a.state,
+    };
+    Inspection {
+        state,
+        dirty: a.dirty || b.dirty,
+        unpushed: a.unpushed || b.unpushed,
+    }
+}
+
 /// A per-run worktree: one the daemon made on a `schedule/` branch.
 fn is_per_run(checkout: &Checkout) -> bool {
     checkout.kind == CheckoutKind::Worktree
@@ -165,11 +190,29 @@ pub async fn list(
                 dirty: true,
                 unpushed: false,
             });
-            let in_use = !store
+            // A thread of several repositories is one entry that covers every worktree.
+            let members = thread_of(store, checkout).await?;
+            let mut inspection = inspection;
+            let mut in_use = !store
                 .open_runs_on_checkout(checkout.id, None)
                 .await?
                 .is_empty()
                 || checkout.busy;
+            let mut thread_checkout_ids = Vec::new();
+            if members.len() > 1 {
+                for member in members.iter().filter(|m| m.id != checkout.id) {
+                    inspection = worse(
+                        inspection,
+                        inspect(git, member, &CancellationToken::new()).await,
+                    );
+                    in_use |= !store
+                        .open_runs_on_checkout(member.id, None)
+                        .await?
+                        .is_empty()
+                        || member.busy;
+                }
+                thread_checkout_ids = members.iter().map(|m| m.id).collect();
+            }
             let repository = store.get_repository(checkout.repository_id).await?;
             let schedule_name = store
                 .get_schedule(run.schedule_id)
@@ -191,6 +234,7 @@ pub async fn list(
                 dirty: inspection.dirty,
                 unpushed: inspection.unpushed,
                 in_use,
+                thread_checkout_ids,
             });
         }
     }
@@ -405,8 +449,9 @@ enum Outcome {
     Kept(String),
 }
 
-/// Remove one per-run worktree. Without `force` one that needs a confirm is kept. A worktree a run
-/// is using is always kept.
+/// Remove one per-run worktree, and with it the rest of its thread when it has one (OT plan
+/// a2a61f62, decision 8): all of them go or none. Without `force` one that needs a confirm keeps
+/// the whole thread, reported once. A worktree a run is using is always kept.
 async fn remove_one(
     store: &Store,
     git: &Git,
@@ -414,18 +459,76 @@ async fn remove_one(
     schedule: Option<ScheduleId>,
     force: bool,
     cancel: &CancellationToken,
-) -> Result<Outcome, WorktreeError> {
-    let Some(branch) = checkout.branch.clone() else {
-        return Ok(Outcome::Kept("has no branch".to_owned()));
-    };
+) -> Result<Vec<Outcome>, WorktreeError> {
+    let members = thread_of(store, checkout).await?;
+    let several = members.len() > 1;
+    let mut inspections = Vec::with_capacity(members.len());
+    for member in &members {
+        match guard(store, git, member, force, cancel).await? {
+            Ok(inspection) => inspections.push(inspection),
+            Err(reason) => {
+                let reason = if several {
+                    let name = store
+                        .get_repository(member.repository_id)
+                        .await?
+                        .map_or_else(String::new, |r| r.name);
+                    format!("{name}: {reason}")
+                } else {
+                    reason
+                };
+                return Ok(vec![Outcome::Kept(reason)]);
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(members.len());
+    for (member, inspection) in members.iter().zip(inspections) {
+        out.push(perform(store, git, member, schedule, inspection, cancel).await?);
+    }
+    if several && let Some(thread) = store.thread_of_checkout(checkout.id).await? {
+        // The folder goes when nothing else is in it.
+        let _ = std::fs::remove_dir(&thread.folder);
+    }
+    Ok(out)
+}
+
+/// Whether one worktree may go: `Err(reason)` keeps it.
+async fn guard(
+    store: &Store,
+    git: &Git,
+    checkout: &Checkout,
+    force: bool,
+    cancel: &CancellationToken,
+) -> Result<Result<Inspection, String>, WorktreeError> {
+    if checkout.branch.is_none() {
+        return Ok(Err("has no branch".to_owned()));
+    }
     if checkout.busy
         || !store
             .open_runs_on_checkout(checkout.id, None)
             .await?
             .is_empty()
     {
-        return Ok(Outcome::Kept("a run is working in it".to_owned()));
+        return Ok(Err("a run is working in it".to_owned()));
     }
+    let inspection = inspect(git, checkout, cancel).await;
+    if inspection.state.needs_confirm() && !force {
+        return Ok(Err(needs_confirm_reason(inspection)));
+    }
+    Ok(Ok(inspection))
+}
+
+/// Remove one worktree that [`guard`] let through, then judge its branch.
+async fn perform(
+    store: &Store,
+    git: &Git,
+    checkout: &Checkout,
+    schedule: Option<ScheduleId>,
+    inspection: Inspection,
+    cancel: &CancellationToken,
+) -> Result<Outcome, WorktreeError> {
+    let Some(branch) = checkout.branch.clone() else {
+        return Ok(Outcome::Kept("has no branch".to_owned()));
+    };
     let repository = store
         .get_repository(checkout.repository_id)
         .await?
@@ -435,17 +538,25 @@ async fn remove_one(
         .map(|c| PathBuf::from(c.path))
         .ok_or_else(|| WorktreeError::Failed("the repository has no primary checkout".into()))?;
 
-    let inspection = inspect(git, checkout, cancel).await;
     let confirm = inspection.state.needs_confirm();
-    if confirm && !force {
-        return Ok(Outcome::Kept(needs_confirm_reason(inspection)));
-    }
     if inspection.state == ScheduledWorktreeState::Missing {
         git.run(&primary, &["worktree", "prune"], cancel).await?;
     } else {
         // Confirmed by the user: git is told to drop the changes too. Not forced: git itself
         // refuses a worktree that turns out dirty or locked.
-        remove_worktree(git, &primary, &checkout.path, confirm, cancel).await?;
+        // The repository's own approved `remove` command runs in place of git when it has one
+        // (OT plan a2a61f62, decision 15); one that fails keeps the worktree.
+        let remove_hash = store
+            .worktree_command_approved_hash(repository.id, WorktreeCommandKind::Remove)
+            .await?;
+        let runner = CommandRunner::new(ot_agents::search_path::host_env());
+        let target = RemoveTarget {
+            primary: &primary,
+            path: &checkout.path,
+            branch: &branch,
+            force: confirm,
+        };
+        remove_with_custom(git, &runner, target, remove_hash.as_deref(), cancel).await?;
     }
 
     let bases = bases_for(store, git, &primary, &repository, schedule, cancel).await?;
@@ -472,6 +583,8 @@ async fn remove_one(
         }
     };
     store.deregister_checkout(&checkout.path).await?;
+    crate::snapshots::discard_worktree_snapshots(store, git, &checkout.path, &primary, cancel)
+        .await;
     Ok(Outcome::Removed(RemovedScheduledWorktree {
         checkout_id: checkout.id,
         path: checkout.path.clone(),
@@ -514,12 +627,18 @@ pub async fn remove(
             .find(|(c, _)| c.id == checkout.id)
             .map(|(_, run)| run.schedule_id);
         match remove_one(store, git, &checkout, schedule, force, &cancel).await {
-            Ok(Outcome::Removed(gone)) => report.removed.push(gone),
-            Ok(Outcome::Kept(reason)) => report.kept.push(KeptWorktree {
-                checkout_id: checkout.id,
-                path: checkout.path,
-                reason,
-            }),
+            Ok(outcomes) => {
+                for outcome in outcomes {
+                    match outcome {
+                        Outcome::Removed(gone) => report.removed.push(gone),
+                        Outcome::Kept(reason) => report.kept.push(KeptWorktree {
+                            checkout_id: checkout.id,
+                            path: checkout.path.clone(),
+                            reason,
+                        }),
+                    }
+                }
+            }
             Err(err) => report.kept.push(KeptWorktree {
                 checkout_id: checkout.id,
                 path: checkout.path,
@@ -671,8 +790,13 @@ pub async fn cleanup_schedule(
             continue;
         }
         match remove_one(store, git, checkout, Some(schedule_id), false, &cancel).await {
-            Ok(Outcome::Removed(gone)) => removed.push(gone),
-            Ok(Outcome::Kept(_)) => {}
+            Ok(outcomes) => {
+                for outcome in outcomes {
+                    if let Outcome::Removed(gone) = outcome {
+                        removed.push(gone);
+                    }
+                }
+            }
             Err(err) => tracing::warn!(
                 %err,
                 path = %checkout.path,

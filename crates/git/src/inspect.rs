@@ -92,6 +92,32 @@ pub async fn toplevel(
     Ok((out.success && !top.is_empty()).then(|| PathBuf::from(top)))
 }
 
+/// The submodules of the working tree `dir` that are checked out, as paths relative to `dir`
+/// (`git submodule status`): one level, not recursive. A submodule that was never initialised
+/// (status `-`) is left out, so is one whose folder is gone; a modified or conflicted one is kept.
+/// A repository with no submodules answers an empty list.
+pub async fn submodule_paths(
+    git: &Git,
+    dir: &Path,
+    cancel: &CancellationToken,
+) -> Result<Vec<PathBuf>, GitError> {
+    let status = git.run(dir, &["submodule", "status"], cancel).await?;
+    Ok(status
+        .lines()
+        .filter_map(|line| {
+            // `<flag><sha> <path> (<describe>)`; the flag is a space, `-`, `+` or `U`.
+            let (flag, rest) = (line.chars().next()?, line.get(1..)?);
+            if flag == '-' {
+                return None;
+            }
+            let (_sha, rest) = rest.split_once(' ')?;
+            let path = rest.rfind(" (").map_or(rest, |at| &rest[..at]).trim();
+            (!path.is_empty()).then(|| PathBuf::from(path))
+        })
+        .filter(|path| dir.join(path).exists())
+        .collect())
+}
+
 /// When `dir` is a linked worktree (`git worktree add`), the toplevel of the main checkout it
 /// belongs to; `None` for a main checkout, a submodule, or a worktree of a bare repository.
 pub async fn main_checkout(

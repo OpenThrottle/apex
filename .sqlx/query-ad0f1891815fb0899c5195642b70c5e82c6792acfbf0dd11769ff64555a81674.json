@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE project_repositories SET manual = 1\n                 WHERE project_id = ?1 AND repository_id = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "ad0f1891815fb0899c5195642b70c5e82c6792acfbf0dd11769ff64555a81674"
+}

@@ -13,6 +13,7 @@ use crate::client::ClientFailure;
 use crate::common::{OFFLINE_REASON, Tone, count_of};
 use crate::effect::Effect;
 use crate::plans::{PlanRowView, plan_row};
+use crate::project_folders::{self, ProjectFolders, ProjectFoldersView, missing_repositories};
 use crate::toasts::{RetryTarget, Toast};
 
 /// One write to a project's repositories, or to the project itself.
@@ -115,6 +116,8 @@ pub enum Event {
     },
     /// A write went through (the app has already put the answer in the catalog).
     Written,
+    /// The project's folders (OT plan a2a61f62).
+    Folders(project_folders::Event),
 }
 
 /// A repository linked to the project, ready to draw.
@@ -124,6 +127,10 @@ pub struct ProjectRepositoryRowView {
     pub name: String,
     pub remote_url: Option<String>,
     pub archived: bool,
+    /// The checkout's folder is gone (OT plan a2a61f62): it is not offered in any picker.
+    pub missing: bool,
+    /// "Missing" when it is.
+    pub missing_label: Option<String>,
     pub can_unlink: bool,
     pub unlink_disabled_reason: Option<String>,
 }
@@ -157,6 +164,8 @@ pub struct ProjectDetailView {
     pub repositories: Vec<ProjectRepositoryRowView>,
     /// Active repositories not yet linked: what "Link a repository" offers.
     pub linkable_repositories: Vec<RepositoryChoiceView>,
+    /// The project's folders and how to change them (OT plan a2a61f62).
+    pub folders: ProjectFoldersView,
     pub can_link: bool,
     pub link_disabled_reason: Option<String>,
     /// The project's plans, newest first (the first page).
@@ -183,6 +192,7 @@ pub struct ProjectDetailScreen {
     writing: Option<ProjectWrite>,
     online: bool,
     error: Option<String>,
+    folders: ProjectFolders,
 }
 
 impl ProjectDetailScreen {
@@ -195,7 +205,13 @@ impl ProjectDetailScreen {
             writing: None,
             online: false,
             error: None,
+            folders: ProjectFolders::new(project_id),
         }
+    }
+
+    /// Whether the shell can open a native folder panel on the machine the daemon runs on.
+    pub(crate) const fn set_same_host(&mut self, same_host: bool) {
+        self.folders.set_same_host(same_host);
     }
 
     #[must_use]
@@ -209,6 +225,7 @@ impl ProjectDetailScreen {
             self.loading = false;
             self.writing = None;
         }
+        self.folders.set_online(online);
     }
 
     fn load(&mut self) -> Vec<Effect> {
@@ -216,9 +233,11 @@ impl ProjectDetailScreen {
             return Vec::new();
         }
         self.loading = true;
-        vec![Effect::LoadProjectPlans {
+        let mut effects = vec![Effect::LoadProjectPlans {
             project_id: self.project_id,
-        }]
+        }];
+        effects.extend(self.folders.update(project_folders::Event::Load));
+        effects
     }
 
     fn write_block(&self, exists: bool) -> Option<String> {
@@ -332,6 +351,7 @@ impl ProjectDetailScreen {
                 self.writing = None;
                 self.load()
             }
+            Event::Folders(event) => self.folders.update(event),
             Event::PlansLoaded { .. } | Event::LoadFailed { .. } => Vec::new(),
         }
     }
@@ -342,6 +362,7 @@ impl ProjectDetailScreen {
         let block = self.write_block(exists);
         let not_found = !exists && !catalog.is_stale();
         let linked = catalog.project_repositories(self.project_id);
+        let missing = missing_repositories(self.folders.checkouts());
         let repositories = linked
             .iter()
             .map(|r| {
@@ -351,6 +372,8 @@ impl ProjectDetailScreen {
                     name: r.name.clone(),
                     remote_url: r.remote_url.clone(),
                     archived: r.archived_at.is_some(),
+                    missing: missing.contains(&r.id),
+                    missing_label: missing.contains(&r.id).then(|| "Missing".to_owned()),
                     can_unlink: reason.is_none(),
                     unlink_disabled_reason: reason,
                 }
@@ -359,7 +382,11 @@ impl ProjectDetailScreen {
         let linkable_repositories: Vec<RepositoryChoiceView> = catalog
             .repositories()
             .iter()
-            .filter(|r| r.archived_at.is_none() && !linked.iter().any(|l| l.id == r.id))
+            .filter(|r| {
+                r.archived_at.is_none()
+                    && !missing.contains(&r.id)
+                    && !linked.iter().any(|l| l.id == r.id)
+            })
             .map(RepositoryChoiceView::of)
             .collect();
         let link_block = block.clone().or_else(|| {
@@ -393,6 +420,7 @@ impl ProjectDetailScreen {
             can_link: link_block.is_none(),
             link_disabled_reason: link_block,
             linkable_repositories,
+            folders: self.folders.view(catalog),
             plans: self
                 .plans
                 .iter()
@@ -500,7 +528,10 @@ mod tests {
         screen.set_online(true);
         assert_eq!(
             screen.update(Event::Opened, true),
-            [Effect::LoadProjectPlans { project_id: id }]
+            [
+                Effect::LoadProjectPlans { project_id: id },
+                Effect::LoadProjectFolders { project_id: id }
+            ]
         );
         screen.update(
             Event::PlansLoaded {

@@ -3,8 +3,8 @@
 //! `since` without repeats or gaps.
 
 use ot_api::domain::{
-    ChatAccess, ChatId, ChatTurnId, NewChat, NewChatTurn, NewPlan, PlanId, Question, RunStatus,
-    TurnStatus,
+    ChatAccess, ChatId, ChatTurnId, CheckoutId, CheckoutKind, NewChat, NewChatTurn, NewCheckout,
+    NewPlan, NewRepository, PlanId, Question, RunStatus, TurnStatus,
 };
 use ot_api::{FeedItem, FeedKind, InputKind};
 use ot_store::{FeedFilter, FeedRead, Store};
@@ -26,6 +26,28 @@ async fn plan(store: &Store) -> anyhow::Result<PlanId> {
         })
         .await?
         .id)
+}
+
+/// A registered checkout for a chat to work in: a pull request is kept per repository.
+async fn a_checkout(store: &Store, path: &str) -> anyhow::Result<CheckoutId> {
+    let repository = store
+        .register_repository(NewRepository {
+            name: "app".to_owned(),
+            ..NewRepository::default()
+        })
+        .await?;
+    let checkout = store
+        .register_checkout(NewCheckout {
+            repository_id: repository.id,
+            kind: CheckoutKind::Primary,
+            path: path.to_owned(),
+            branch: None,
+            display_name: None,
+            foreign_skill_injection_enabled: false,
+            managed: false,
+        })
+        .await?;
+    Ok(checkout.id)
 }
 
 fn new_chat() -> NewChat {
@@ -71,7 +93,17 @@ fn kinds(read: &FeedRead) -> Vec<FeedKind> {
 async fn every_kind_is_recorded_once_in_order() -> anyhow::Result<()> {
     let (_dir, store) = store().await?;
     let plan = plan(&store).await?;
-    let chat = store.create_plan_chat(new_chat(), plan).await?.id;
+    let target = a_checkout(&store, "/w/app").await?;
+    let chat = store
+        .create_plan_chat(
+            NewChat {
+                targets: vec![target],
+                ..new_chat()
+            },
+            plan,
+        )
+        .await?
+        .id;
     let turn = running_turn(&store, chat).await?;
 
     store
@@ -169,7 +201,14 @@ async fn every_kind_is_recorded_once_in_order() -> anyhow::Result<()> {
 async fn a_reader_resumes_after_a_gap_without_repeats_and_filters_hold() -> anyhow::Result<()> {
     let (_dir, store) = store().await?;
     let one = store.create_chat(new_chat()).await?.id;
-    let two = store.create_chat(new_chat()).await?.id;
+    let target = a_checkout(&store, "/w/app").await?;
+    let two = store
+        .create_chat(NewChat {
+            targets: vec![target],
+            ..new_chat()
+        })
+        .await?
+        .id;
 
     let first_turn = running_turn(&store, one).await?;
     store

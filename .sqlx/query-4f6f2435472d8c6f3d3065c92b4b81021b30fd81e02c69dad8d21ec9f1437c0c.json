@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM project_folder_repositories\n                 WHERE repository_id = ?2\n                   AND folder_id IN (SELECT id FROM project_folders WHERE project_id = ?1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "4f6f2435472d8c6f3d3065c92b4b81021b30fd81e02c69dad8d21ec9f1437c0c"
+}

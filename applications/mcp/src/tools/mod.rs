@@ -1,6 +1,7 @@
 //! The tool surface, one module per area.
 
 mod activity;
+mod chat_changes;
 mod chats;
 mod delegate;
 mod events;
@@ -10,6 +11,7 @@ mod messages;
 mod notes;
 mod output;
 mod plans;
+mod project_folders;
 mod projects;
 mod repositories;
 mod runs;
@@ -33,11 +35,13 @@ pub(crate) fn all(toolsets: Toolsets) -> Vec<ToolDef> {
             Vec::new()
         },
         activity::tools(),
+        chat_changes::tools(),
         chats::tools(),
         delegate::tools(),
         events::tools(),
         issues::tools(),
         plans::tools(),
+        project_folders::tools(),
         projects::tools(),
         repositories::tools(),
         tasks::tools(),

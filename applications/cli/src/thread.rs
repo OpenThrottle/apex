@@ -1,4 +1,5 @@
-//! `ot thread list|read|start|send|wait` (plan 01a23a7f): drive OpenThrottle chats from a shell.
+//! `ot thread list|read|start|send|wait|changes|rewind` (plan 01a23a7f; the last two OT plan
+//! a2a61f62): drive OpenThrottle chats from a shell.
 //!
 //! Thin clients over `chat.*`; the wait is `ot-client`'s, shared with `ot-mcp`'s `wait_for_chat`.
 //! The exit code tells a script how a wait ended (see [`EXIT_CODES`]).
@@ -19,6 +20,7 @@ use ot_client::{
 use serde_json::{Value, json};
 
 use crate::daemon::{Where, connect};
+use crate::thread_changes::{self, ChangesArgs, RewindArgs};
 
 /// What a chat link starts with (`ot_app_core::chat_ref::CHAT_LINK_PREFIX`).
 const CHAT_LINK_PREFIX: &str = "openthrottle://chat/";
@@ -60,6 +62,12 @@ pub(crate) enum Action {
     /// Wait until a chat's turn settles, needs the user, or --timeout passes; the exit code says
     /// which.
     Wait(WaitArgs),
+    /// Show what a chat changed in each of its repositories: branch, ahead and behind, files with
+    /// their added and removed lines, and hunks while they stay short (OT plan a2a61f62).
+    Changes(ChangesArgs),
+    /// Put every repository of a chat back to the state before a turn. Prints a preview first;
+    /// `--dry-run` stops there. It never pushes (OT plan a2a61f62).
+    Rewind(RewindArgs),
 }
 
 #[derive(Debug, ClapArgs)]
@@ -203,12 +211,14 @@ pub(crate) fn run(action: Action) -> anyhow::Result<u8> {
             Action::Start(args) => start(args).await,
             Action::Send(args) => send(args).await,
             Action::Wait(args) => wait(&args).await,
+            Action::Changes(args) => thread_changes::changes(&args).await,
+            Action::Rewind(args) => thread_changes::rewind(&args).await,
         }
     })
 }
 
 /// The id in a chat link, or the argument as it is.
-fn chat_id(arg: &str) -> anyhow::Result<ChatId> {
+pub(crate) fn chat_id(arg: &str) -> anyhow::Result<ChatId> {
     let arg = arg.trim();
     let bare = arg
         .get(..CHAT_LINK_PREFIX.len())
@@ -243,7 +253,7 @@ fn wire<T: serde::Serialize>(value: &T) -> String {
         .unwrap_or_default()
 }
 
-fn print_json(value: &Value) -> anyhow::Result<()> {
+pub(crate) fn print_json(value: &Value) -> anyhow::Result<()> {
     println!("{}", serde_json::to_string_pretty(value)?);
     Ok(())
 }

@@ -8,8 +8,8 @@ use ot_app_core::{
     AgentRowView, AppearanceScheme, DictationModelStatus, DictationSettingsView, ExtraPathView,
     FontChoice, FontRowView, Intent, LocalModelsInput, LocalModelsSettingsView, NotificationsView,
     PaletteSwatchView, ScheduledWorktreeInput, ScheduledWorktreesView, SettingsPage, SettingsView,
-    TextGenChoiceView, TextGenInput, TextGenSettingsView, Tone, WakeView, WorktreeField,
-    WorktreeGroup, WorktreeInput, WorktreeSettingsView,
+    TextGenChoiceView, TextGenInput, TextGenSettingsView, Tone, WakeView, WorktreeCommandsView,
+    WorktreeField, WorktreeGroup, WorktreeInput, WorktreeSettingsView,
 };
 
 use crate::appearance::{AppearancePrefs, update};
@@ -738,6 +738,9 @@ fn WorktreesSection(view: WorktreeSettingsView) -> Element {
             if let Some(message) = &view.empty_message {
                 div { class: "subtitle", "{message}" }
             } else {
+                if let Some(commands) = &view.commands {
+                    WorktreeCommands { view: commands.clone() }
+                }
                 SettingsSection { title: view.creation_heading.clone(),
                     TextRow {
                         view: view.location.clone(),
@@ -808,6 +811,66 @@ fn WorktreesSection(view: WorktreeSettingsView) -> Element {
                     }
                 }
                 PreviewBlock { view: view.clone() }
+            }
+        }
+    }
+}
+
+/// A repository's own worktree commands from `.openthrottle/worktree.json` (OT plan a2a61f62): the
+/// exact text each runs, whether it is approved, and Approve or Revoke. A command never runs until
+/// the user approved this text; a file that changed since needs approving again.
+#[component]
+fn WorktreeCommands(view: WorktreeCommandsView) -> Element {
+    rsx! {
+        SettingsSection { title: view.heading.clone(),
+            div { class: "ws-note", "{view.description}" }
+            if let Some(error) = &view.error {
+                Banner { text: error.clone(), tone: Tone::Danger }
+            }
+            if let Some(message) = &view.empty_message {
+                div { class: "ws-note", "{message}" }
+            }
+            for row in view.rows.iter().cloned() {
+                {
+                    let (approve_kind, revoke_kind) = (row.kind.clone(), row.kind.clone());
+                    let tip = row.disabled_reason.clone().unwrap_or_default();
+                    rsx! {
+                        div { key: "{row.kind}", class: "ws-row ws-command",
+                            div { class: "ws-row-text",
+                                div { class: "ws-row-title",
+                                    "{row.label}"
+                                    Pill { label: row.status_label.clone(), tone: row.tone }
+                                }
+                                div { class: "ws-row-desc", "{row.description}" }
+                                pre { class: "code", aria_label: "{row.label}", "{row.command}" }
+                            }
+                            div { class: "ws-row-control ws-row-actions",
+                                if row.approved {
+                                    button {
+                                        class: "btn",
+                                        disabled: !row.can_revoke || row.busy,
+                                        title: "{tip}",
+                                        aria_label: "Revoke approval of the {row.label}",
+                                        onclick: move |_| worktrees(WorktreeInput::RevokeCommand { kind: revoke_kind.clone() }),
+                                        "Revoke"
+                                    }
+                                } else {
+                                    button {
+                                        class: "btn primary",
+                                        disabled: !row.can_approve || row.busy,
+                                        title: "{tip}",
+                                        aria_label: "Approve the {row.label}",
+                                        onclick: move |_| worktrees(WorktreeInput::ApproveCommand { kind: approve_kind.clone() }),
+                                        "Approve"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for warning in view.warnings.iter() {
+                div { class: "ws-note warn", "{warning}" }
             }
         }
     }

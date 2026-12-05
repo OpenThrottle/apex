@@ -20,8 +20,9 @@ use ot_store::domain::{
 use ot_store::{CHAT_TURN_JOB, Refusal, Store, StoreError};
 use ot_textgen::{TextContext, TextGen, TextKind};
 
+use crate::added_repositories::apply_pending_repositories;
 use crate::linked_issues::{IssueReader, linked_issue_block, with_linked_issues};
-use crate::worktrees::{WorktreeError, create_turn_worktree};
+use crate::worktrees::{WorktreeError, create_turn_worktrees};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -43,6 +44,9 @@ pub struct ChatConfig {
     pub busy_poll: Duration,
     /// New worktrees for scheduled turns are created here (the plan runs' root).
     pub worktrees_root: PathBuf,
+    /// The built-in worktree settings: where the first repository's location setting resolves
+    /// against for a thread of several repositories (OT plan a2a61f62).
+    pub worktree_defaults: WorktreeSettings,
     /// The git program.
     pub git: OsString,
     /// Where the MCP servers' secrets come from (OT plan c95247a4).
@@ -50,6 +54,8 @@ pub struct ChatConfig {
     /// Writes a chat's title after its first turn (plan 01a23a7f); disabled by default, which
     /// keeps the title derived from the first prompt.
     pub textgen: TextGen,
+    /// How many turns' snapshots a chat keeps (OT plan a2a61f62, decision 16).
+    pub snapshot_turns_kept: usize,
 }
 
 impl Default for ChatConfig {
@@ -58,9 +64,13 @@ impl Default for ChatConfig {
             cancel_poll: Duration::from_millis(250),
             busy_poll: Duration::from_millis(250),
             worktrees_root: std::env::temp_dir().join("ot-worktrees"),
+            worktree_defaults: WorktreeSettings::built_in(
+                std::env::temp_dir().join("ot-worktrees").to_string_lossy(),
+            ),
             git: "git".into(),
             mcp: McpContext::default(),
             textgen: TextGen::disabled(),
+            snapshot_turns_kept: crate::snapshots::SNAPSHOT_TURNS_KEPT,
         }
     }
 }
@@ -162,7 +172,7 @@ impl ChatRunner {
             TurnStatus::Running => {
                 self.resolve_pending(turn.id, PermissionResolvedBy::Interrupted)
                     .await;
-                self.settle(
+                self.settle_without_end_snapshot(
                     &turn,
                     TurnStatus::Interrupted,
                     Some("the daemon stopped while this turn was running"),
@@ -225,12 +235,92 @@ impl ChatRunner {
                 .await;
                 return Ok(());
             }
-            Err(WorktreeError::Failed(message)) => {
-                self.settle(&started, TurnStatus::Failed, Some(&message), None)
+            Err(err @ (WorktreeError::Failed(_) | WorktreeError::BranchesTaken { .. })) => {
+                self.settle(&started, TurnStatus::Failed, Some(&err.to_string()), None)
                     .await;
                 return Ok(());
             }
         };
+        // A new worktree thread gave the chat its targets and thread folder just now.
+        let chat = if started.targets == chat.targets {
+            chat
+        } else {
+            self.store
+                .get_chat(started.chat_id)
+                .await
+                .map_err(retryable)?
+                .unwrap_or(chat)
+        };
+        // Repositories added to the thread since its last turn join it now (OT plan a2a61f62,
+        // decision 11). One that cannot be added is a warning; it never fails the turn.
+        let (started, chat, added) =
+            match apply_pending_repositories(&self.store, &self.git, &chat, &started, cancel).await
+            {
+                Ok(applied) if applied.is_empty() => (started, chat, applied),
+                Ok(applied) => {
+                    for failure in &applied.failures {
+                        self.warn(&started, failure).await;
+                    }
+                    for notice in &applied.notices {
+                        self.warn_notice(&started, notice).await;
+                    }
+                    let turn = self
+                        .store
+                        .get_chat_turn(started.id)
+                        .await
+                        .map_err(retryable)?
+                        .unwrap_or(started);
+                    let chat = self
+                        .store
+                        .get_chat(turn.chat_id)
+                        .await
+                        .map_err(retryable)?
+                        .unwrap_or(chat);
+                    (turn, chat, applied)
+                }
+                Err(WorktreeError::Cancelled) => {
+                    self.settle(
+                        &started,
+                        TurnStatus::Interrupted,
+                        Some("the job's lease was lost while this turn was starting"),
+                        None,
+                    )
+                    .await;
+                    return Ok(());
+                }
+                Err(err) => {
+                    let message = format!("could not add the thread's new repositories: {err}");
+                    self.settle(&started, TurnStatus::Failed, Some(&message), None)
+                        .await;
+                    return Ok(());
+                }
+            };
+        // Every target repository is snapshotted before the agent touches it (decision 16). A
+        // repository that cannot be is a warning; the turn goes on without its snapshot.
+        match crate::snapshots::snapshot_turn(
+            &self.store,
+            &self.git,
+            &chat,
+            &started,
+            self.config.snapshot_turns_kept,
+            cancel,
+        )
+        .await
+        {
+            Ok(warnings) => {
+                for warning in &warnings {
+                    self.warn(&started, warning).await;
+                }
+            }
+            Err(err) => {
+                tracing::warn!(%err, turn = %started.id, "could not record the turn's snapshots");
+                self.warn(
+                    &started,
+                    &format!("could not record this turn's snapshots: {err}"),
+                )
+                .await;
+            }
+        }
         // A delegated chat never runs with more access than the chats above it allow now, even
         // if a parent was lowered after this turn was sent (plan 01a2344c).
         let mut started = started;
@@ -330,6 +420,22 @@ impl ChatRunner {
         } else {
             self.linked_issues(&started, &mut request).await
         };
+        // The agent hears about the folders that joined, once, ahead of everything else. The
+        // stored prompt (the transcript's) stays as typed. A compaction's prompt is the
+        // compaction itself, so it carries no note.
+        if !compacting && let Some(note) = added.note() {
+            request.prompt = format!("{note}\n\n{}", request.prompt);
+        }
+        // A rewind leaves a one-time note: the working trees are not as the agent left them.
+        if !compacting {
+            match self.store.take_chat_prompt_note(started.chat_id).await {
+                Ok(Some(note)) => request.prompt = format!("{note}\n\n{}", request.prompt),
+                Ok(None) => {}
+                Err(err) => {
+                    tracing::warn!(%err, turn = %started.id, "could not read the chat's prompt note");
+                }
+            }
+        }
         let mut spec = match driver.command(&request) {
             Ok(spec) => spec,
             Err(message) => {
@@ -579,16 +685,25 @@ impl ChatRunner {
         {
             request.branch = branch;
         }
-        let checkout = create_turn_worktree(
+        let made = create_turn_worktrees(
             &self.store,
             &self.git,
             &self.config.worktrees_root,
+            &self.config.worktree_defaults,
             turn.id,
             &request,
             cancel,
         )
         .await?;
-        tracing::info!(turn = %turn.id, path = %checkout.path, "created a worktree for a turn");
+        for notice in &made.notices {
+            self.warn_notice(turn, notice).await;
+        }
+        tracing::info!(
+            turn = %turn.id,
+            worktrees = made.checkouts.len(),
+            first = %made.checkouts[0].path,
+            "created worktrees for a turn"
+        );
         self.store
             .get_chat_turn(turn.id)
             .await?
@@ -596,7 +711,8 @@ impl ChatRunner {
     }
 
     /// The run to start: the first target is the working directory and the rest extra
-    /// directories, resolved from checkout ids; the chat's session resumes when it has one.
+    /// directories, resolved from checkout ids (a chat with a thread folder runs in it, with
+    /// every target an extra directory: see [`working_directories`]); the chat's session resumes when it has one.
     /// A chat forked from another (`fork_from` is the source's session) forks it on its first
     /// turn, into a session of its own; once that session has started, the turns resume it.
     async fn request(
@@ -616,7 +732,7 @@ impl ChatRunner {
                 .ok_or_else(|| format!("target checkout {id} is not registered"))?;
             paths.push(PathBuf::from(checkout.path));
         }
-        let mut paths = paths.into_iter();
+        let (cwd, add_dirs) = working_directories(chat.thread_folder.as_deref(), paths);
         // The first turn opens the CLI's session under the chat's own id. A later turn with no
         // resume id (the first was interrupted before the CLI reported one) starts afresh under a
         // new id: the CLI may already hold a session for the chat id and refuses to reuse it.
@@ -639,8 +755,8 @@ impl ChatRunner {
                 self.subject_prompt(turn).await,
                 seed.map(|summary| seeded_system_prompt(&summary)),
             ),
-            cwd: paths.next(),
-            add_dirs: paths.collect(),
+            cwd,
+            add_dirs,
             partial: true,
             // Set by the caller, once the driver is known.
             permission_prompts: false,
@@ -759,8 +875,25 @@ impl ChatRunner {
 
     /// Store a warning in the turn's chat events.
     async fn warn(&self, turn: &ChatTurn, message: &str) {
+        self.warn_with(turn, message, None).await;
+    }
+
+    /// [`Self::warn`] for a worktree notice, which may name a repository whose create command was
+    /// not approved.
+    async fn warn_notice(&self, turn: &ChatTurn, notice: &crate::worktrees::Notice) {
+        self.warn_with(turn, &notice.text, notice.unapproved_create)
+            .await;
+    }
+
+    async fn warn_with(
+        &self,
+        turn: &ChatTurn,
+        message: &str,
+        unapproved_create: Option<ot_store::domain::RepositoryId>,
+    ) {
         let event = ChatAgentEvent::Warning {
             message: message.to_owned(),
+            unapproved_create,
         };
         match serde_json::to_value(&event) {
             Ok(payload) => {
@@ -1043,6 +1176,28 @@ impl ChatRunner {
         outcome: Option<&str>,
         cost_usd: Option<f64>,
     ) {
+        // Every repository is snapshotted again as the turn settles, before the queue's next turn
+        // can start (OT plan a2a61f62); a failure there never fails the turn.
+        crate::snapshots::snapshot_turn_end(
+            &self.store,
+            &self.git,
+            turn,
+            &CancellationToken::new(),
+        )
+        .await;
+        self.settle_without_end_snapshot(turn, status, outcome, cost_usd)
+            .await;
+    }
+
+    /// [`Self::settle`] without the end-of-turn snapshot: for a turn a dead runner left behind,
+    /// whose working trees may have been edited since.
+    async fn settle_without_end_snapshot(
+        &self,
+        turn: &ChatTurn,
+        status: TurnStatus,
+        outcome: Option<&str>,
+        cost_usd: Option<f64>,
+    ) {
         match self
             .store
             .finish_chat_turn(turn.id, status, outcome, cost_usd)
@@ -1169,4 +1324,26 @@ fn seeded_system_prompt(summary: &str) -> String {
         "This conversation continues an earlier session whose context was compacted. A summary of it follows; carry on from it.\n\n{}",
         summary.trim()
     )
+}
+
+/// The agent's working directory and extra directories for a turn whose targets resolved to
+/// `targets`, in order.
+///
+/// Without a thread folder, or when some target lies outside it (a turn that was pointed
+/// elsewhere), the first target is the working directory and the rest are extra directories, as
+/// for any chat (OT plan a2a61f62, decision 9). In a thread folder (decision 8) the folder is the
+/// working directory and every target is an extra directory: they are its subfolders, but a
+/// driver that scopes tool access by directory needs them named.
+pub fn working_directories(
+    thread_folder: Option<&str>,
+    targets: Vec<PathBuf>,
+) -> (Option<PathBuf>, Vec<PathBuf>) {
+    if let Some(folder) = thread_folder.map(PathBuf::from)
+        && !targets.is_empty()
+        && targets.iter().all(|path| path.starts_with(&folder))
+    {
+        return (Some(folder), targets);
+    }
+    let mut targets = targets.into_iter();
+    (targets.next(), targets.collect())
 }

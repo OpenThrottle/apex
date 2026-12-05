@@ -767,3 +767,178 @@ async fn repository_settings_override_the_global_ones() -> anyhow::Result<()> {
     assert!(Path::new(&wt.path).is_dir());
     Ok(())
 }
+
+/// Two repositories' worktrees in one thread folder on one branch, listed on a chat's targets
+/// (OT plan a2a61f62, decision 8).
+struct Thread {
+    folder: PathBuf,
+    first: Checkout,
+    second: Checkout,
+    second_primary: PathBuf,
+}
+
+async fn thread(fx: &Fixture) -> anyhow::Result<Thread> {
+    let base = fx
+        .worktrees
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    let second_primary = base.join("lib");
+    std::fs::create_dir_all(&second_primary)?;
+    git(&second_primary, &["init", "-b", "main"])?;
+    commit(&second_primary, "chore: init")?;
+    let lib = fx
+        .store
+        .register_repository(NewRepository {
+            name: "lib".to_owned(),
+            default_branch: Some("main".to_owned()),
+            ..NewRepository::default()
+        })
+        .await?;
+    fx.store
+        .register_checkout(NewCheckout {
+            repository_id: lib.id,
+            kind: CheckoutKind::Primary,
+            path: second_primary.to_string_lossy().into_owned(),
+            branch: Some("main".to_owned()),
+            display_name: None,
+            foreign_skill_injection_enabled: false,
+            managed: false,
+        })
+        .await?;
+    let folder = fx.worktrees.join("chat-cross");
+    std::fs::create_dir_all(&folder)?;
+    let mut made = Vec::new();
+    for (repository, primary, name) in [
+        (fx.repository.id, &fx.primary, "app"),
+        (lib.id, &second_primary, "lib"),
+    ] {
+        let path = folder.join(name);
+        git(
+            primary,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "chat/cross",
+                &path.to_string_lossy(),
+            ],
+        )?;
+        made.push(
+            fx.store
+                .register_checkout(NewCheckout {
+                    repository_id: repository,
+                    kind: CheckoutKind::Worktree,
+                    path: path.to_string_lossy().into_owned(),
+                    branch: Some("chat/cross".to_owned()),
+                    display_name: None,
+                    foreign_skill_injection_enabled: false,
+                    managed: true,
+                })
+                .await?,
+        );
+    }
+    let chat = fx
+        .store
+        .create_chat(NewChat {
+            id: None,
+            title: "cross".to_owned(),
+            title_set_by_user: false,
+            driver: "claude".to_owned(),
+            model: None,
+            effort: None,
+            access: ChatAccess::default(),
+            targets: Vec::new(),
+        })
+        .await?;
+    let turn = fx
+        .store
+        .send_chat_turn(NewChatTurn {
+            chat_id: chat.id,
+            prompt: "go".to_owned(),
+            model: None,
+            effort: None,
+            access: ChatAccess::default(),
+            targets: Vec::new(),
+            enqueue: false,
+            subject: None,
+        })
+        .await?;
+    let ids: Vec<_> = made.iter().map(|c| c.id).collect();
+    fx.store
+        .set_turn_targets_in_folder(turn.id, &ids, Some(&folder.to_string_lossy()))
+        .await?;
+    fx.store.start_chat_turn(turn.id).await?;
+    fx.store
+        .finish_chat_turn(turn.id, ot_store::domain::TurnStatus::Completed, None, None)
+        .await?;
+    let second = made.pop().ok_or_else(|| anyhow::anyhow!("two"))?;
+    let first = made.pop().ok_or_else(|| anyhow::anyhow!("two"))?;
+    Ok(Thread {
+        folder,
+        first,
+        second,
+        second_primary,
+    })
+}
+
+#[tokio::test]
+async fn a_dirty_worktree_keeps_the_whole_thread_and_is_reported_once() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    fx.settings(on(false, false, Some(1))).await?;
+    let t = thread(&fx).await?;
+    std::fs::write(Path::new(&t.second.path).join("scratch.txt"), "unsaved")?;
+
+    // Every repository is in scope: the thread is decided once, not once per worktree.
+    let entries = fx
+        .reaper
+        .reap(
+            None,
+            ReapMode::Apply,
+            UnixMillis::now().plus_millis(2 * DAY),
+            &CancellationToken::new(),
+        )
+        .await?;
+    let entry = only(&entries)?;
+    assert_eq!(entry.action, CleanupAction::Refused);
+    assert!(
+        entry.reason.contains("lib: it has uncommitted"),
+        "{}",
+        entry.reason
+    );
+    assert_eq!(entry.thread_checkout_ids, vec![t.first.id, t.second.id]);
+    for checkout in [&t.first, &t.second] {
+        assert!(Path::new(&checkout.path).is_dir());
+        assert!(fx.registered(checkout).await?);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_clean_thread_is_removed_together_with_its_folder() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    fx.settings(on(false, false, Some(1))).await?;
+    let t = thread(&fx).await?;
+
+    let entries = fx
+        .reaper
+        .reap(
+            None,
+            ReapMode::Apply,
+            UnixMillis::now().plus_millis(2 * DAY),
+            &CancellationToken::new(),
+        )
+        .await?;
+    let entry = only(&entries)?;
+    assert_eq!(entry.action, CleanupAction::Removed, "{}", entry.reason);
+    assert_eq!(entry.thread_checkout_ids, vec![t.first.id, t.second.id]);
+    for checkout in [&t.first, &t.second] {
+        assert!(!Path::new(&checkout.path).exists());
+        assert!(!fx.registered(checkout).await?);
+    }
+    assert!(!t.folder.exists());
+    // Their branch stays: nothing proved it merged.
+    assert!(branch_exists(&fx.primary, "chat/cross"));
+    assert!(branch_exists(&t.second_primary, "chat/cross"));
+    Ok(())
+}

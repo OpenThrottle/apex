@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chats SET targets = ?2, thread_folder = ?3 WHERE id = ?1 AND targets = '[]'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "87b8f2b27540e84281b22e916090fc7ed4b8fc0255d8ee6c926a2afcae1749f1"
+}
