@@ -74,6 +74,8 @@ const EXPECTED_TOOLS: &[&str] = &[
     "health",
     "import_project_workspace",
     "list_chats",
+    "list_issue_assignees",
+    "list_issue_labels",
     "list_host_directories",
     "list_notes",
     "list_plans_by_status",
@@ -90,9 +92,12 @@ const EXPECTED_TOOLS: &[&str] = &[
     "rescan_project_folders",
     "rewind_chat_preview",
     "semantic_search",
+    "set_issue_assignees",
+    "set_issue_labels",
     "send_chat_message",
     "settle_plan_run",
     "show_visual",
+    "update_issue",
     "update_note",
     "update_plan",
     "update_project",
@@ -829,6 +834,62 @@ async fn every_tool_works_against_a_real_daemon() -> anyhow::Result<()> {
         )
         .await?;
     assert_eq!(str_at(&got, "/issue/body")?, "It crashes.");
+    let repo_id = repo.id.to_string();
+    let edited = s
+        .ok(
+            "update_issue",
+            json!({ "key": key, "title": " Crash on launch ", "body": "Still crashes.", "repositoryId": repo_id }),
+        )
+        .await?;
+    assert_eq!(str_at(&edited, "/issue/title")?, "Crash on launch");
+    assert_eq!(str_at(&edited, "/issue/body")?, "Still crashes.");
+    let nothing = s
+        .err(
+            "update_issue",
+            json!({ "key": key, "repositoryId": repo_id }),
+        )
+        .await?;
+    assert!(!nothing.is_empty());
+    let labels = s
+        .ok("list_issue_labels", json!({ "repositoryId": repo_id }))
+        .await?;
+    let label = array_at(&labels, "/labels")?
+        .first()
+        .and_then(|label| label["name"].as_str())
+        .ok_or_else(|| anyhow::anyhow!("no labels offered"))?
+        .to_owned();
+    let labelled = s
+        .ok(
+            "set_issue_labels",
+            json!({ "key": key, "labels": [label], "repositoryId": repo_id }),
+        )
+        .await?;
+    assert_eq!(str_at(&labelled, "/issue/labels/0/name")?, label);
+    let users = s
+        .ok("list_issue_assignees", json!({ "repositoryId": repo_id }))
+        .await?;
+    let user = str_at(&users, "/assignees/1/id")?.to_owned();
+    let assigned = s
+        .ok(
+            "set_issue_assignees",
+            json!({ "key": key, "assignees": [user, "@me"], "repositoryId": repo_id }),
+        )
+        .await?;
+    assert_eq!(array_at(&assigned, "/issue/assignees")?.len(), 2);
+    let cleared = s
+        .ok(
+            "set_issue_assignees",
+            json!({ "key": key, "assignees": [], "repositoryId": repo_id }),
+        )
+        .await?;
+    assert!(array_at(&cleared, "/issue/assignees")?.is_empty());
+    let unknown = s
+        .err(
+            "set_issue_labels",
+            json!({ "key": "999", "labels": [], "repositoryId": repo_id }),
+        )
+        .await?;
+    assert!(unknown.contains("not found"), "{unknown}");
     let untitled = s
         .err(
             "create_issue",

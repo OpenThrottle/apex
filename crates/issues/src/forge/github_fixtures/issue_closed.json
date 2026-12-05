@@ -1,0 +1,62 @@
+{
+  "data": {
+    "repository": {
+      "viewerPermission": "ADMIN",
+      "issue": {
+        "number": 71,
+        "title": "Test Issue",
+        "state": "CLOSED",
+        "stateReason": "COMPLETED",
+        "url": "https://github.com/OpenThrottle/apex/issues/71",
+        "updatedAt": "2026-12-04T06:07:22Z",
+        "createdAt": "2026-12-04T06:04:03Z",
+        "body": "## Summary\n\nJust testing an issue...",
+        "viewerCanUpdate": true,
+        "viewerCanDelete": true,
+        "isPinned": false,
+        "author": {
+          "login": "visormatt"
+        },
+        "issueType": null,
+        "milestone": null,
+        "labels": {
+          "nodes": [],
+          "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": null
+          }
+        },
+        "assignees": {
+          "nodes": [],
+          "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": null
+          }
+        },
+        "comments": {
+          "nodes": [
+            {
+              "id": "IC_kwDOWBAGr88AAAABuUI-Sg",
+              "databaseId": 7403093578,
+              "url": "https://github.com/OpenThrottle/apex/issues/71#issuecomment-7403093578",
+              "body": "That worked.",
+              "createdAt": "2026-12-04T06:07:22Z",
+              "isMinimized": false,
+              "minimizedReason": null,
+              "viewerCanUpdate": true,
+              "viewerCanDelete": true,
+              "viewerCanMinimize": true,
+              "author": {
+                "login": "visormatt"
+              }
+            }
+          ],
+          "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": "Y3Vyc29yOnYyOpHPAAAAAblCPko="
+          }
+        }
+      }
+    }
+  }
+}

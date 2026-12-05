@@ -24,6 +24,7 @@ use crate::dictation_usage::{DictationOutcome, DictationRecord, FIELD_CHAT_COMPO
 use crate::drawer::{self, DrawerView};
 use crate::effect::Effect;
 use crate::file_icon::{FileIconKind, file_icon};
+use crate::picker::{self, Picker};
 use crate::project_folders::missing_repositories;
 use crate::session_commands::{SessionCommand, SlashCommandView};
 
@@ -424,7 +425,8 @@ pub struct ComposerScreen {
     agents: Vec<AgentStatus>,
     checkouts: Vec<Checkout>,
     repositories: Vec<Repository>,
-    target_filter: String,
+    /// The target picker's shared model (query; the folders stay in `targets`, which is ordered).
+    target_picker: Picker,
     /// Groups the user opened or closed by hand (`None` is "Other").
     group_open: HashMap<Option<RepositoryId>, bool>,
     setup_loaded: bool,
@@ -539,7 +541,7 @@ impl ComposerScreen {
             agents: Vec::new(),
             checkouts: Vec::new(),
             repositories: Vec::new(),
-            target_filter: String::new(),
+            target_picker: Picker::multi(),
             group_open: HashMap::new(),
             setup_loaded: false,
             setup_loading: false,
@@ -1214,11 +1216,8 @@ impl ComposerScreen {
                 if !self.online || !self.checkouts.iter().any(|c| c.id == id) {
                     return Vec::new();
                 }
-                if let Some(at) = self.targets.iter().position(|t| *t == id) {
-                    self.targets.remove(at);
-                } else if self.targets.len() < self.max_targets() {
-                    self.targets.push(id);
-                } else {
+                let max = self.max_targets();
+                if !picker::toggle_ordered(&mut self.targets, id, max) {
                     return Vec::new();
                 }
                 self.remember_choices()
@@ -1232,7 +1231,7 @@ impl ComposerScreen {
                 _ => Vec::new(),
             },
             Event::TargetFilterChanged(text) => {
-                self.target_filter = text;
+                self.target_picker.set_query(text);
                 Vec::new()
             }
             Event::TargetGroupToggled(key) => {
@@ -1379,7 +1378,7 @@ impl ComposerScreen {
     }
 
     fn target_groups(&self, max: usize) -> Vec<TargetGroupView> {
-        let filter = self.target_filter.trim().to_lowercase();
+        let filter = self.target_picker.query().trim();
         let mut keys: Vec<Option<RepositoryId>> = Vec::new();
         for checkout in self.checkouts.iter().filter(|c| self.listed(c)) {
             let key = self.group_of(checkout);
@@ -1420,18 +1419,22 @@ impl ComposerScreen {
                 .filter(|c| self.targets.contains(&c.id))
                 .count();
             let group_matches = !filter.is_empty()
-                && (name.to_lowercase().contains(&filter)
-                    || remote.is_some_and(|r| r.to_lowercase().contains(&filter)));
+                && picker::contains_query(
+                    filter,
+                    [Some(name.as_str()), remote].into_iter().flatten(),
+                );
             if !filter.is_empty() && !group_matches {
                 members.retain(|c| {
-                    [
-                        Some(c.display_name.as_str()),
-                        c.branch.as_deref(),
-                        Some(c.path.as_str()),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .any(|text| text.to_lowercase().contains(&filter))
+                    picker::contains_query(
+                        filter,
+                        [
+                            Some(c.display_name.as_str()),
+                            c.branch.as_deref(),
+                            Some(c.path.as_str()),
+                        ]
+                        .into_iter()
+                        .flatten(),
+                    )
                 });
                 if members.is_empty() {
                     continue;
@@ -1721,7 +1724,7 @@ impl ComposerScreen {
                     .collect()
             }),
             target_groups: self.target_groups(max),
-            target_filter: self.target_filter.clone(),
+            target_filter: self.target_picker.query().to_owned(),
             target_summary: self.target_summary(),
             max_targets: u32::try_from(max).unwrap_or(u32::MAX),
             target_required: caps.is_some_and(|c| c.target_required),

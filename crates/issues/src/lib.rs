@@ -17,14 +17,16 @@ use std::future::Future;
 use std::pin::Pin;
 
 use ot_store::domain::{
-    Issue, IssueComment, IssueFilter, IssueSummary, IssueTrackerKind, IssueTransition, NewIssue,
+    HideReason, Issue, IssueCapabilities, IssueComment, IssueFilter, IssueLabel, IssueMilestone,
+    IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser,
+    NewIssue,
 };
 use tokio_util::sync::CancellationToken;
 
 pub use credentials::{
     TrackerCredential, credential_ref, read as read_credential, read_exact as read_exact_credential,
 };
-pub use fake::{FAKE_TEAM, FakeTracker, FakeTrackerCall};
+pub use fake::{FAKE_TEAM, FakeTracker, FakeTrackerCall, all_capabilities, all_permissions};
 pub use forge::{AzureTracker, ForgejoTracker, GhTracker, GlabTracker};
 pub use jira::JiraTracker;
 pub use linear::{LINEAR_API_URL, LinearTracker};
@@ -103,6 +105,188 @@ pub trait IssueTracker: Send + Sync + fmt::Debug {
         issue: &'a NewIssue,
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<IssueSummary, IssueError>>;
+
+    /// What this tracker can do beyond the basics. Defaults to nothing; clients draw a control
+    /// only when its capability is on.
+    fn capabilities(&self) -> IssueCapabilities {
+        IssueCapabilities::default()
+    }
+
+    /// [`Self::transition`] with a close `reason` and, for a duplicate, the key of the issue it
+    /// duplicates. With neither it is [`Self::transition`]; a tracker that takes reasons
+    /// overrides this, and any other refuses one.
+    fn transition_with<'a>(
+        &'a self,
+        key: &'a str,
+        transition: &'a str,
+        reason: Option<IssueStateReason>,
+        duplicate_of: Option<&'a str>,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<IssueSummary, IssueError>> {
+        if reason.is_none() && duplicate_of.is_none() {
+            return self.transition(key, transition, cancel);
+        }
+        Box::pin(async move { Err(unsupported(self.kind(), "close reasons")) })
+    }
+
+    /// The labels the repository offers, for the picker. Defaults to refusing.
+    fn labels<'a>(
+        &'a self,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<IssueLabel>, IssueError>> {
+        Box::pin(async move { Err(unsupported(self.kind(), "listing labels")) })
+    }
+
+    /// The people an issue in the repository can be assigned to, for the picker. Defaults to refusing.
+    fn assignable_users<'a>(
+        &'a self,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<IssueUser>, IssueError>> {
+        Box::pin(async move { Err(unsupported(self.kind(), "assigning issues")) })
+    }
+
+    /// The repository's milestones, for the picker. Defaults to refusing.
+    fn milestones<'a>(
+        &'a self,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<IssueMilestone>, IssueError>> {
+        Box::pin(async move { Err(unsupported(self.kind(), "milestones")) })
+    }
+
+    /// The issue types the repository's tracker offers, for the picker. Defaults to refusing.
+    fn types<'a>(
+        &'a self,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<IssueType>, IssueError>> {
+        Box::pin(async move { Err(unsupported(self.kind(), "issue types")) })
+    }
+
+    /// Change issue `key`'s title and/or body; returns the issue afterwards. Defaults to refusing.
+    fn update<'a>(
+        &'a self,
+        _key: &'a str,
+        _title: Option<&'a str>,
+        _body: Option<&'a str>,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Issue, IssueError>> {
+        Box::pin(async move { Err(unsupported(self.kind(), "editing issues")) })
+    }
+
+    /// Change comment `comment_id` on issue `key`; returns it afterwards. Defaults to refusing.
+    fn update_comment<'a>(
+        &'a self,
+        _key: &'a str,
+        _comment_id: &'a str,
+        _body: &'a str,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<IssueComment, IssueError>> {
+        Box::pin(async move { Err(unsupported(self.kind(), "editing comments")) })
+    }
+
+    /// Delete comment `comment_id` on issue `key`. It cannot be undone. Defaults to refusing.
+    fn delete_comment<'a>(
+        &'a self,
+        _key: &'a str,
+        _comment_id: &'a str,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<(), IssueError>> {
+        Box::pin(async move { Err(unsupported(self.kind(), "deleting comments")) })
+    }
+
+    /// Hide comment `comment_id` on issue `key` for `reason`; returns it afterwards. Defaults to refusing.
+    fn hide_comment<'a>(
+        &'a self,
+        _key: &'a str,
+        _comment_id: &'a str,
+        _reason: HideReason,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<IssueComment, IssueError>> {
+        Box::pin(async move { Err(unsupported(self.kind(), "hiding comments")) })
+    }
+
+    /// Show hidden comment `comment_id` on issue `key` again; returns it afterwards. Defaults to refusing.
+    fn unhide_comment<'a>(
+        &'a self,
+        _key: &'a str,
+        _comment_id: &'a str,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<IssueComment, IssueError>> {
+        Box::pin(async move { Err(unsupported(self.kind(), "hiding comments")) })
+    }
+
+    /// Pin issue `key` to the top of its repository's list; returns it afterwards. Defaults to refusing.
+    fn pin<'a>(
+        &'a self,
+        _key: &'a str,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Issue, IssueError>> {
+        Box::pin(async move { Err(unsupported(self.kind(), "pinning issues")) })
+    }
+
+    /// Unpin issue `key`; returns it afterwards. Defaults to refusing.
+    fn unpin<'a>(
+        &'a self,
+        _key: &'a str,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Issue, IssueError>> {
+        Box::pin(async move { Err(unsupported(self.kind(), "pinning issues")) })
+    }
+
+    /// Delete issue `key`. It cannot be undone. Defaults to refusing.
+    fn delete<'a>(
+        &'a self,
+        _key: &'a str,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<(), IssueError>> {
+        Box::pin(async move { Err(unsupported(self.kind(), "deleting issues")) })
+    }
+
+    /// Replace issue `key`'s assignees with `assignees`, each an [`IssueUser::id`]; returns it afterwards. Defaults to refusing.
+    fn set_assignees<'a>(
+        &'a self,
+        _key: &'a str,
+        _assignees: &'a [String],
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Issue, IssueError>> {
+        Box::pin(async move { Err(unsupported(self.kind(), "assigning issues")) })
+    }
+
+    /// Replace issue `key`'s labels with `labels`, by name; returns it afterwards. Defaults to refusing.
+    fn set_labels<'a>(
+        &'a self,
+        _key: &'a str,
+        _labels: &'a [String],
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Issue, IssueError>> {
+        Box::pin(async move { Err(unsupported(self.kind(), "setting labels")) })
+    }
+
+    /// Set issue `key`'s type (an [`IssueType::id`]), or clear it; returns it afterwards. Defaults to refusing.
+    fn set_type<'a>(
+        &'a self,
+        _key: &'a str,
+        _type_id: Option<&'a str>,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Issue, IssueError>> {
+        Box::pin(async move { Err(unsupported(self.kind(), "issue types")) })
+    }
+
+    /// Set issue `key`'s milestone (an [`IssueMilestone::id`]), or clear it; returns it afterwards. Defaults to refusing.
+    fn set_milestone<'a>(
+        &'a self,
+        _key: &'a str,
+        _milestone_id: Option<&'a str>,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Issue, IssueError>> {
+        Box::pin(async move { Err(unsupported(self.kind(), "milestones")) })
+    }
+}
+
+/// The refusal a tracker gives for something it cannot do: "Linear does not support pinning
+/// issues".
+#[must_use]
+pub fn unsupported(kind: IssueTrackerKind, what: &str) -> IssueError {
+    IssueError::Invalid(format!("{} does not support {what}", kind.display_name()))
 }
 
 /// `body` trimmed, or [`IssueError::Invalid`] when nothing is left.
@@ -134,6 +318,75 @@ pub fn checked_new_issue(issue: &NewIssue) -> Result<NewIssue, IssueError> {
     })
 }
 
+/// An issue edit with its text trimmed: at least one of `title` and `body`, and none given blank.
+///
+/// # Errors
+/// Neither given, or one that is blank.
+pub fn checked_issue_update(
+    title: Option<&str>,
+    body: Option<&str>,
+) -> Result<(Option<String>, Option<String>), IssueError> {
+    if title.is_none() && body.is_none() {
+        return Err(IssueError::Invalid(
+            "an edit needs a new title or body".to_owned(),
+        ));
+    }
+    let title = title
+        .map(|title| {
+            let title = title.trim();
+            if title.is_empty() {
+                Err(IssueError::Invalid("an issue needs a title".to_owned()))
+            } else {
+                Ok(title.to_owned())
+            }
+        })
+        .transpose()?;
+    let body = body
+        .map(|body| {
+            let body = body.trim();
+            if body.is_empty() {
+                Err(IssueError::Invalid("an issue needs some text".to_owned()))
+            } else {
+                Ok(body.to_owned())
+            }
+        })
+        .transpose()?;
+    Ok((title, body))
+}
+
+/// A comment's edited text, trimmed.
+///
+/// # Errors
+/// An empty or blank body.
+pub fn checked_comment_edit(body: &str) -> Result<&str, IssueError> {
+    comment_body(body)
+}
+
+/// `ids` trimmed and de-duplicated, in order, for a tracker with `capabilities`.
+///
+/// # Errors
+/// More than one assignee on a tracker that takes one.
+pub fn checked_assignees(
+    ids: &[String],
+    capabilities: IssueCapabilities,
+    kind: IssueTrackerKind,
+) -> Result<Vec<String>, IssueError> {
+    let ids = clean_list(ids);
+    if ids.len() > 1 && !capabilities.multiple_assignees {
+        return Err(IssueError::Invalid(format!(
+            "{} takes one assignee",
+            kind.display_name()
+        )));
+    }
+    Ok(ids)
+}
+
+/// `names` trimmed and de-duplicated, in order.
+#[must_use]
+pub fn checked_labels(names: &[String]) -> Vec<String> {
+    clean_list(names)
+}
+
 fn clean_list(items: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for item in items {
@@ -159,12 +412,155 @@ mod tests {
         })?;
         assert_eq!(issue.title, "Crash");
         assert_eq!(issue.body, "body");
-        assert_eq!(issue.labels, vec!["bug"]);
-        assert_eq!(issue.assignees, vec!["me"]);
+        assert_eq!(issue.labels, vec!["bug".to_owned()]);
+        assert_eq!(issue.assignees, vec!["me".to_owned()]);
         assert!(matches!(
             checked_new_issue(&NewIssue::default()),
             Err(IssueError::Invalid(_))
         ));
+        Ok(())
+    }
+
+    #[derive(Debug)]
+    struct Bare;
+
+    impl IssueTracker for Bare {
+        fn kind(&self) -> IssueTrackerKind {
+            IssueTrackerKind::Linear
+        }
+        fn list<'a>(
+            &'a self,
+            _: &'a IssueFilter,
+            _: &'a CancellationToken,
+        ) -> BoxFuture<'a, Result<Vec<IssueSummary>, IssueError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn get<'a>(
+            &'a self,
+            key: &'a str,
+            _: &'a CancellationToken,
+        ) -> BoxFuture<'a, Result<Issue, IssueError>> {
+            Box::pin(async move { Err(IssueError::NotFound(key.to_owned())) })
+        }
+        fn comment<'a>(
+            &'a self,
+            key: &'a str,
+            _: &'a str,
+            _: &'a CancellationToken,
+        ) -> BoxFuture<'a, Result<IssueComment, IssueError>> {
+            Box::pin(async move { Err(IssueError::NotFound(key.to_owned())) })
+        }
+        fn transitions<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a CancellationToken,
+        ) -> BoxFuture<'a, Result<Vec<IssueTransition>, IssueError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn transition<'a>(
+            &'a self,
+            key: &'a str,
+            _: &'a str,
+            _: &'a CancellationToken,
+        ) -> BoxFuture<'a, Result<IssueSummary, IssueError>> {
+            Box::pin(async move { Err(IssueError::NotFound(key.to_owned())) })
+        }
+        fn create<'a>(
+            &'a self,
+            _: &'a NewIssue,
+            _: &'a CancellationToken,
+        ) -> BoxFuture<'a, Result<IssueSummary, IssueError>> {
+            Box::pin(async { Err(IssueError::Failed("no".to_owned())) })
+        }
+    }
+
+    fn refusal<T>(result: Result<T, IssueError>) -> String {
+        match result {
+            Err(IssueError::Invalid(message)) => message,
+            _ => "not refused".to_owned(),
+        }
+    }
+
+    #[tokio::test]
+    async fn new_operations_default_to_refusing_by_tracker_name() {
+        let cancel = CancellationToken::new();
+        let t = Bare;
+        assert_eq!(t.capabilities(), IssueCapabilities::default());
+        assert_eq!(
+            refusal(t.pin("1", &cancel).await),
+            "Linear does not support pinning issues"
+        );
+        assert!(refusal(t.labels(&cancel).await).starts_with("Linear does not support"));
+        assert!(refusal(t.assignable_users(&cancel).await).contains("Linear"));
+        assert!(refusal(t.milestones(&cancel).await).contains("Linear"));
+        assert!(refusal(t.types(&cancel).await).contains("Linear"));
+        assert!(refusal(t.update("1", Some("t"), None, &cancel).await).contains("Linear"));
+        assert!(refusal(t.update_comment("1", "c", "b", &cancel).await).contains("Linear"));
+        assert!(refusal(t.delete_comment("1", "c", &cancel).await).contains("Linear"));
+        assert!(
+            refusal(t.hide_comment("1", "c", HideReason::Spam, &cancel).await).contains("Linear")
+        );
+        assert!(refusal(t.unhide_comment("1", "c", &cancel).await).contains("Linear"));
+        assert!(refusal(t.unpin("1", &cancel).await).contains("Linear"));
+        assert!(refusal(t.delete("1", &cancel).await).contains("Linear"));
+        assert!(refusal(t.set_assignees("1", &[], &cancel).await).contains("Linear"));
+        assert!(refusal(t.set_labels("1", &[], &cancel).await).contains("Linear"));
+        assert!(refusal(t.set_type("1", None, &cancel).await).contains("Linear"));
+        assert!(refusal(t.set_milestone("1", None, &cancel).await).contains("Linear"));
+        // Without a reason the old transition runs; with one it is refused.
+        assert!(matches!(
+            t.transition_with("1", "x", None, None, &cancel).await,
+            Err(IssueError::NotFound(_))
+        ));
+        assert_eq!(
+            refusal(
+                t.transition_with("1", "x", Some(IssueStateReason::NotPlanned), None, &cancel)
+                    .await
+            ),
+            "Linear does not support close reasons"
+        );
+    }
+
+    #[test]
+    fn edits_are_trimmed_and_refused_when_empty() -> Result<(), IssueError> {
+        assert_eq!(
+            checked_issue_update(Some(" T "), None)?,
+            (Some("T".to_owned()), None)
+        );
+        assert_eq!(
+            checked_issue_update(None, Some(" b\n"))?,
+            (None, Some("b".to_owned()))
+        );
+        assert!(checked_issue_update(None, None).is_err());
+        assert!(checked_issue_update(Some(" "), None).is_err());
+        assert!(checked_issue_update(None, Some("\n")).is_err());
+        assert_eq!(checked_comment_edit(" x ")?, "x");
+        assert!(checked_comment_edit(" ").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn assignees_are_deduplicated_and_limited_by_capability() -> Result<(), IssueError> {
+        let many = IssueCapabilities {
+            multiple_assignees: true,
+            ..IssueCapabilities::default()
+        };
+        let ids = vec![
+            "a".to_owned(),
+            " a ".to_owned(),
+            "b".to_owned(),
+            String::new(),
+        ];
+        let kind = IssueTrackerKind::GitHub;
+        assert_eq!(checked_assignees(&ids, many, kind)?, ["a", "b"]);
+        let one = IssueCapabilities::default();
+        assert_eq!(
+            refusal(checked_assignees(&ids, one, IssueTrackerKind::Jira)),
+            "Jira takes one assignee"
+        );
+        assert_eq!(checked_assignees(&ids[..2], one, kind)?, ["a"]);
+        assert!(checked_assignees(&[], one, kind)?.is_empty());
+        assert_eq!(checked_labels(&[" x ".to_owned(), "x".to_owned()]), ["x"]);
         Ok(())
     }
 

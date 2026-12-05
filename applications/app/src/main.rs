@@ -14,6 +14,9 @@
 //! - `OT_APP_OPEN_TASK=<task id>` (with `OT_APP_OPEN_PLAN`) opens one of the plan's tasks, and
 //!   `OT_APP_DOCK=expanded` expands the plan chat dock (screenshots; the demo's first plan,
 //!   `…0002`, has tasks `00000000-0000-7000-8000-00000000006c` to `…006f`).
+//! - `OT_APP_START_TAB=issues` opens the Issues tab and `OT_APP_OPEN_ISSUE=<key>` also opens that issue
+//!   (screenshots; the demo's are `101` to `106`); `OT_APP_ISSUES_STAGE=edit|delete|assignees|labels|type|
+//!   milestone|new-issue|new-issue-labels|duplicate` then stages that state (with `OT_APP_STEP_DELAY_MS`).
 //! - `OT_APP_USAGE_PROVIDER=<provider>` filters the Usage tab to one provider, such as `codex`
 //!   (screenshots, demos).
 //! - `OT_APP_OPEN_CHAT=<chat id>` (or `new`) also opens a chat beside the chat list (screenshots,
@@ -160,9 +163,36 @@ fn start_intents() -> Vec<Intent> {
             "chats" => Tab::Chats,
             "scheduled" => Tab::Scheduled,
             "usage" => Tab::Usage,
+            "issues" => Tab::Issues,
             _ => Tab::Plans,
         };
         intents.push(Intent::OpenTab { tab });
+    }
+    if let Some(key) = var("OT_APP_OPEN_ISSUE") {
+        use ot_ui::IssuesInput;
+        let issues = |input| Intent::Issues { input };
+        // Read the list first, so the issue is there to open (use with `OT_APP_STEP_DELAY_MS`).
+        intents.push(issues(IssuesInput::Refresh));
+        intents.push(issues(IssuesInput::OpenIssue { key }));
+        let picker = |kind| issues(IssuesInput::OpenPicker { kind });
+        use ot_ui::IssuePickerKind as Kind;
+        match var("OT_APP_ISSUES_STAGE").as_deref() {
+            Some("edit") => intents.push(issues(IssuesInput::StartEdit { comment_id: None })),
+            Some("delete") => intents.push(issues(IssuesInput::RequestDelete { comment_id: None })),
+            Some("assignees") => intents.push(picker(Kind::Assignees)),
+            Some("labels") => intents.push(picker(Kind::Labels)),
+            Some("type") => intents.push(picker(Kind::IssueType)),
+            Some("milestone") => intents.push(picker(Kind::Milestone)),
+            Some("new-issue") => intents.push(issues(IssuesInput::StartNewIssue)),
+            Some("new-issue-labels") => {
+                intents.push(issues(IssuesInput::StartNewIssue));
+                intents.push(picker(Kind::NewIssueLabels));
+            }
+            Some("duplicate") => intents.push(issues(IssuesInput::Transition {
+                transition_id: "close:duplicate".to_owned(),
+            })),
+            _ => {}
+        }
     }
     if let Some(plan_id) = var("OT_APP_OPEN_PLAN") {
         intents.push(Intent::OpenPlan {

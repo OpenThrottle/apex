@@ -41,8 +41,9 @@ use ot_domain::{
     Activity, AddedFolder, AgentClient, AgentClientId, AgentStatus, AgentTier, ArtifactKind, Chat,
     ChatAccess, ChatChild, ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem, ChatTurn,
     ChatTurnId, Checkout, CheckoutId, CloneEvent, CloneStart, CloneStatus, CreatedRepository,
-    Device, DeviceId, DiscoveryReport, DriverCapabilities, ForgeKind, Issue, IssueComment,
-    IssueFilter, IssueSummary, IssueTrackerKind, IssueTransition, JiraProject, JobId, LastActivity,
+    Device, DeviceId, DiscoveryReport, DriverCapabilities, ForgeKind, HideReason, Issue,
+    IssueComment, IssueFilter, IssueLabel, IssueMilestone, IssueStateReason, IssueSummary,
+    IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity,
     LinearTeam, McpField, McpScope, MessageKind, MessageStatus, NewCheckout, NewIssue, NewNote,
     NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask,
     Note, NoteId, NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft, PlanId, PlanMessage,
@@ -1680,7 +1681,141 @@ pub trait OtApi {
         repository_id: RepositoryId,
         key: String,
         transition: String,
+        reason: Option<IssueStateReason>,
+        duplicate_of: Option<String>,
     ) -> RpcResult<IssueSummary>;
+
+    /// The labels a repository's tracker offers, for the label picker and filter. `refresh`
+    /// skips the service's five-minute cache. A read, so a phone may call it.
+    #[method(name = "issues.labels", param_kind = map)]
+    async fn issues_labels(
+        &self,
+        repository_id: RepositoryId,
+        refresh: Option<bool>,
+    ) -> RpcResult<Vec<IssueLabel>>;
+
+    /// The people an issue in the repository can be assigned to. `refresh` as `issues.labels`. A
+    /// read.
+    #[method(name = "issues.assignableUsers", param_kind = map)]
+    async fn issues_assignable_users(
+        &self,
+        repository_id: RepositoryId,
+        refresh: Option<bool>,
+    ) -> RpcResult<Vec<IssueUser>>;
+
+    /// The repository's milestones. `refresh` as `issues.labels`. A read.
+    #[method(name = "issues.milestones", param_kind = map)]
+    async fn issues_milestones(
+        &self,
+        repository_id: RepositoryId,
+        refresh: Option<bool>,
+    ) -> RpcResult<Vec<IssueMilestone>>;
+
+    /// The issue types the repository's tracker offers. `refresh` as `issues.labels`. A read.
+    #[method(name = "issues.types", param_kind = map)]
+    async fn issues_types(
+        &self,
+        repository_id: RepositoryId,
+        refresh: Option<bool>,
+    ) -> RpcResult<Vec<IssueType>>;
+
+    /// Change an issue's title and/or body (Markdown); at least one is required, else `INVALID`.
+    /// Returns the issue afterwards.
+    #[method(name = "issues.update", param_kind = map)]
+    async fn issues_update(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        title: Option<String>,
+        body: Option<String>,
+    ) -> RpcResult<Issue>;
+
+    /// Change a comment's body. An empty body is `INVALID`. Returns the comment afterwards.
+    #[method(name = "issues.updateComment", param_kind = map)]
+    async fn issues_update_comment(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        comment_id: String,
+        body: String,
+    ) -> RpcResult<IssueComment>;
+
+    /// Delete a comment. It cannot be undone.
+    #[method(name = "issues.deleteComment", param_kind = map)]
+    async fn issues_delete_comment(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        comment_id: String,
+    ) -> RpcResult<()>;
+
+    /// Hide a comment, with a reason.
+    #[method(name = "issues.hideComment", param_kind = map)]
+    async fn issues_hide_comment(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        comment_id: String,
+        reason: HideReason,
+    ) -> RpcResult<IssueComment>;
+
+    /// Show a hidden comment again.
+    #[method(name = "issues.unhideComment", param_kind = map)]
+    async fn issues_unhide_comment(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        comment_id: String,
+    ) -> RpcResult<IssueComment>;
+
+    /// Pin an issue to the top of its repository's list.
+    #[method(name = "issues.pin", param_kind = map)]
+    async fn issues_pin(&self, repository_id: RepositoryId, key: String) -> RpcResult<Issue>;
+
+    /// Unpin an issue.
+    #[method(name = "issues.unpin", param_kind = map)]
+    async fn issues_unpin(&self, repository_id: RepositoryId, key: String) -> RpcResult<Issue>;
+
+    /// Delete an issue. It cannot be undone.
+    #[method(name = "issues.delete", param_kind = map)]
+    async fn issues_delete(&self, repository_id: RepositoryId, key: String) -> RpcResult<()>;
+
+    /// Replace an issue's assignees with `assignees`, each an `IssueUser.id`. A tracker with one
+    /// assignee takes at most one. Returns the issue afterwards.
+    #[method(name = "issues.setAssignees", param_kind = map)]
+    async fn issues_set_assignees(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        assignees: Vec<String>,
+    ) -> RpcResult<Issue>;
+
+    /// Replace an issue's labels with `labels`, by name. Returns the issue afterwards.
+    #[method(name = "issues.setLabels", param_kind = map)]
+    async fn issues_set_labels(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        labels: Vec<String>,
+    ) -> RpcResult<Issue>;
+
+    /// Set an issue's type (an `IssueType.id`), or clear it with `null`.
+    #[method(name = "issues.setType", param_kind = map)]
+    async fn issues_set_type(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        type_id: Option<String>,
+    ) -> RpcResult<Issue>;
+
+    /// Set an issue's milestone (an `IssueMilestone.id`), or clear it with `null`.
+    #[method(name = "issues.setMilestone", param_kind = map)]
+    async fn issues_set_milestone(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        milestone_id: Option<String>,
+    ) -> RpcResult<Issue>;
 
     /// File an issue in the repository's tracker; returns it as filed. An empty title, an unknown
     /// label or assignee is `INVALID`.

@@ -389,11 +389,29 @@ pub enum Effect {
         repository_id: RepositoryId,
         key: String,
         transition: String,
+        /// Why a close happened, on a tracker that takes one.
+        reason: Option<ot_client::domain::IssueStateReason>,
+        /// The original's number or key, for a duplicate.
+        duplicate_of: Option<String>,
+    },
+    /// Read a picker's candidates (`issues.labels`, `assignableUsers`, `milestones`, `types`);
+    /// answered with `issues::Event::CandidatesLoaded`. `refresh` skips the daemon's cache.
+    LoadIssueCandidates {
+        repository_id: RepositoryId,
+        kind: crate::issues::IssueCandidateKind,
+        refresh: bool,
     },
     CreateIssue {
         token: u64,
         repository_id: RepositoryId,
         issue: NewIssue,
+    },
+    /// Edit, pin, hide or delete on an issue or one of its comments (OT plan 389a511d); answered
+    /// with `issues::Event::Written`.
+    WriteIssue {
+        repository_id: RepositoryId,
+        key: String,
+        write: crate::issues::IssueWrite,
     },
     /// Read what Settings > Issues shows for a scope (`issues.status`).
     LoadIssueSettings {

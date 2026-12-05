@@ -156,6 +156,179 @@ impl IssueStateCategory {
 pub struct IssueState {
     pub name: String,
     pub category: IssueStateCategory,
+    /// Why it is closed, where the tracker says (GitHub's state reason).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<IssueStateReason>,
+}
+
+/// Why an issue was closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum IssueStateReason {
+    Completed,
+    NotPlanned,
+    /// A copy of another issue.
+    Duplicate,
+}
+
+/// Why a comment is hidden.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HideReason {
+    Spam,
+    Abuse,
+    OffTopic,
+    Outdated,
+    Duplicate,
+    Resolved,
+}
+
+/// A label, as a tracker reports it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueLabel {
+    pub name: String,
+    /// Hex colour without the `#`, where the tracker has one.
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+impl IssueLabel {
+    /// A label known only by its name.
+    #[must_use]
+    pub fn named(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            color: None,
+            description: None,
+        }
+    }
+}
+
+/// A person on a tracker: an assignee, or someone who can be assigned.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueUser {
+    /// What the tracker assigns by: the login on GitHub, the user id on Linear, the account id on
+    /// Jira.
+    pub id: String,
+    /// The handle or display name a person reads and filters by.
+    pub login: String,
+    /// The full name, where it differs from the login.
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+}
+
+impl IssueUser {
+    /// A user known only by one string, used as id and login.
+    #[must_use]
+    pub fn named(name: impl Into<String>) -> Self {
+        let name = name.into();
+        Self {
+            id: name.clone(),
+            login: name,
+            name: None,
+            avatar_url: None,
+        }
+    }
+
+    /// Whether `text` names this user: its id, login or name, ignoring case.
+    #[must_use]
+    pub fn matches(&self, text: &str) -> bool {
+        self.id.eq_ignore_ascii_case(text)
+            || self.login.eq_ignore_ascii_case(text)
+            || self
+                .name
+                .as_deref()
+                .is_some_and(|name| name.eq_ignore_ascii_case(text))
+    }
+}
+
+/// What the viewer may do with an issue or a comment, and on its repository. A tracker that does
+/// not report permissions leaves them all false; clients then offer what the tracker's
+/// capabilities allow and surface a refusal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssuePermissions {
+    #[serde(default)]
+    pub can_update: bool,
+    #[serde(default)]
+    pub can_delete: bool,
+    /// Hide the comment.
+    #[serde(default)]
+    pub can_minimize: bool,
+    /// Repository level: pin or unpin issues.
+    #[serde(default)]
+    pub can_pin: bool,
+    /// Repository level: change an issue's labels.
+    #[serde(default)]
+    pub can_set_labels: bool,
+    /// Repository level: change an issue's assignees.
+    #[serde(default)]
+    pub can_set_assignees: bool,
+}
+
+/// What a tracker can do beyond reading, creating, commenting and moving states. Clients draw a
+/// control only when its capability is on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueCapabilities {
+    #[serde(default)]
+    pub edit_issue: bool,
+    #[serde(default)]
+    pub edit_comment: bool,
+    #[serde(default)]
+    pub delete_issue: bool,
+    #[serde(default)]
+    pub delete_comment: bool,
+    #[serde(default)]
+    pub pin: bool,
+    #[serde(default)]
+    pub hide_comment: bool,
+    #[serde(default)]
+    pub set_assignees: bool,
+    /// More than one assignee at a time.
+    #[serde(default)]
+    pub multiple_assignees: bool,
+    #[serde(default)]
+    pub set_labels: bool,
+    /// Closing takes a reason ([`IssueStateReason`]).
+    #[serde(default)]
+    pub close_reasons: bool,
+    #[serde(default)]
+    pub issue_types: bool,
+    #[serde(default)]
+    pub milestones: bool,
+}
+
+/// A milestone an issue can belong to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueMilestone {
+    /// What `setMilestone` takes: the milestone's number on GitHub.
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Due date, RFC 3339.
+    #[serde(default)]
+    pub due_on: Option<String>,
+}
+
+/// An issue type (GitHub's organisation issue types: Bug, Feature, Task).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueType {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub color: Option<String>,
 }
 
 impl IssueState {
@@ -165,6 +338,7 @@ impl IssueState {
         Self {
             name: "Open".to_owned(),
             category: IssueStateCategory::Open,
+            reason: None,
         }
     }
 
@@ -174,6 +348,7 @@ impl IssueState {
         Self {
             name: "Closed".to_owned(),
             category: IssueStateCategory::Done,
+            reason: None,
         }
     }
 }
@@ -264,10 +439,7 @@ impl IssueFilter {
         }
         if let Some(assignee) = self.assignee()
             && assignee != "@me"
-            && !issue
-                .assignees
-                .iter()
-                .any(|login| login.eq_ignore_ascii_case(assignee))
+            && !issue.assignees.iter().any(|user| user.matches(assignee))
         {
             return false;
         }
@@ -275,7 +447,7 @@ impl IssueFilter {
             issue
                 .labels
                 .iter()
-                .any(|label| label.eq_ignore_ascii_case(wanted))
+                .any(|label| label.name.eq_ignore_ascii_case(wanted))
         }) {
             return false;
         }
@@ -295,11 +467,10 @@ pub struct IssueSummary {
     pub key: String,
     pub title: String,
     pub state: IssueState,
-    /// Logins or display names, as the tracker reports them.
     #[serde(default)]
-    pub assignees: Vec<String>,
+    pub assignees: Vec<IssueUser>,
     #[serde(default)]
-    pub labels: Vec<String>,
+    pub labels: Vec<IssueLabel>,
     /// The issue's page on the tracker.
     pub url: String,
     /// When it last changed, as the tracker wrote it (RFC 3339).
@@ -320,14 +491,24 @@ impl IssueSummary {
 }
 
 /// A comment on an issue.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IssueComment {
+    /// The tracker's id for the comment, which edit, delete and hide take.
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub url: Option<String>,
     #[serde(default)]
     pub author: Option<String>,
     pub body: String,
     #[serde(default)]
     pub created_at: Option<String>,
+    /// Why the comment is hidden, when it is.
+    #[serde(default)]
+    pub minimized: Option<HideReason>,
+    #[serde(default)]
+    pub permissions: IssuePermissions,
 }
 
 /// One issue, read in full.
@@ -346,9 +527,38 @@ pub struct Issue {
     /// Oldest first.
     #[serde(default)]
     pub comments: Vec<IssueComment>,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub issue_type: Option<IssueType>,
+    #[serde(default)]
+    pub milestone: Option<IssueMilestone>,
+    /// What the viewer may do with the issue and its repository.
+    #[serde(default)]
+    pub permissions: IssuePermissions,
+    /// What the issue's tracker supports.
+    #[serde(default)]
+    pub capabilities: IssueCapabilities,
 }
 
 impl Issue {
+    /// An issue with only its summary: no body, comments, permissions or capabilities.
+    #[must_use]
+    pub fn new(summary: IssueSummary) -> Self {
+        Self {
+            summary,
+            body: String::new(),
+            author: None,
+            created_at: None,
+            comments: Vec::new(),
+            pinned: false,
+            issue_type: None,
+            milestone: None,
+            permissions: IssuePermissions::default(),
+            capabilities: IssueCapabilities::default(),
+        }
+    }
+
     /// The issue as plain text for an agent's context: title, state, labels, body and comments.
     #[must_use]
     pub fn as_context(&self) -> String {
@@ -362,10 +572,25 @@ impl Issue {
             summary.title
         );
         if !summary.labels.is_empty() {
-            text.push_str(&format!("Labels: {}\n", summary.labels.join(", ")));
+            text.push_str(&format!(
+                "Labels: {}\n",
+                names(summary.labels.iter().map(|label| label.name.as_str()))
+            ));
         }
         if !summary.assignees.is_empty() {
-            text.push_str(&format!("Assignees: {}\n", summary.assignees.join(", ")));
+            text.push_str(&format!(
+                "Assignees: {}\n",
+                summary
+                    .assignees
+                    .iter()
+                    .map(|user| if user.id == user.login {
+                        user.login.clone()
+                    } else {
+                        format!("{} (id {})", user.login, user.id)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
         }
         let body = self.body.trim();
         if !body.is_empty() {
@@ -382,6 +607,10 @@ impl Issue {
         }
         text
     }
+}
+
+fn names<'a>(items: impl Iterator<Item = &'a str>) -> String {
+    items.collect::<Vec<_>>().join(", ")
 }
 
 /// A move an issue can make from its current state: a forge's close or reopen, or one of a Linear
@@ -572,9 +801,10 @@ mod tests {
             state: IssueState {
                 name: "x".to_owned(),
                 category: state,
+                reason: None,
             },
-            assignees: assignees.iter().map(|&s| s.to_owned()).collect(),
-            labels: labels.iter().map(|&s| s.to_owned()).collect(),
+            assignees: assignees.iter().map(|&s| IssueUser::named(s)).collect(),
+            labels: labels.iter().map(|&s| IssueLabel::named(s)).collect(),
             url: "https://github.com/o/r/issues/7".to_owned(),
             updated_at: None,
         }
@@ -620,6 +850,102 @@ mod tests {
     }
 
     #[test]
+    fn filter_matches_users_by_id_login_or_name() {
+        let mut issue = summary(IssueStateCategory::Open, &[], &[]);
+        issue.assignees = vec![IssueUser {
+            id: "u-1".to_owned(),
+            login: "alice".to_owned(),
+            name: Some("Alice Liddell".to_owned()),
+            avatar_url: None,
+        }];
+        for who in ["u-1", "ALICE", "alice liddell"] {
+            let filter = IssueFilter {
+                assignee: Some(who.to_owned()),
+                ..IssueFilter::default()
+            };
+            assert!(filter.admits(&issue), "{who}");
+        }
+        let filter = IssueFilter {
+            assignee: Some("bob".to_owned()),
+            ..IssueFilter::default()
+        };
+        assert!(!filter.admits(&issue));
+    }
+
+    #[test]
+    fn new_shapes_use_camel_case_wire_names() -> Result<(), Box<dyn std::error::Error>> {
+        let label = IssueLabel {
+            name: "bug".to_owned(),
+            color: Some("d73a4a".to_owned()),
+            description: None,
+        };
+        let json = serde_json::to_value(&label)?;
+        assert_eq!(json["color"], "d73a4a");
+        assert_eq!(serde_json::from_value::<IssueLabel>(json)?, label);
+
+        let user = IssueUser {
+            id: "u1".to_owned(),
+            login: "alice".to_owned(),
+            name: Some("Alice".to_owned()),
+            avatar_url: Some("https://a/x.png".to_owned()),
+        };
+        let json = serde_json::to_value(&user)?;
+        assert_eq!(json["avatarUrl"], "https://a/x.png");
+        assert_eq!(serde_json::from_value::<IssueUser>(json)?, user);
+
+        assert_eq!(
+            serde_json::to_string(&IssueStateReason::NotPlanned)?,
+            "\"notPlanned\""
+        );
+        assert_eq!(
+            serde_json::to_string(&HideReason::OffTopic)?,
+            "\"offTopic\""
+        );
+        assert_eq!(
+            serde_json::from_str::<HideReason>("\"resolved\"")?,
+            HideReason::Resolved
+        );
+
+        let permissions = IssuePermissions {
+            can_update: true,
+            can_set_labels: true,
+            ..IssuePermissions::default()
+        };
+        let json = serde_json::to_value(permissions)?;
+        assert_eq!(json["canUpdate"], true);
+        assert_eq!(json["canSetLabels"], true);
+        assert_eq!(
+            serde_json::from_value::<IssuePermissions>(json)?,
+            permissions
+        );
+
+        let capabilities = IssueCapabilities {
+            multiple_assignees: true,
+            close_reasons: true,
+            ..IssueCapabilities::default()
+        };
+        let json = serde_json::to_value(capabilities)?;
+        assert_eq!(json["multipleAssignees"], true);
+        assert_eq!(json["closeReasons"], true);
+        assert_eq!(
+            serde_json::from_value::<IssueCapabilities>(json)?,
+            capabilities
+        );
+
+        let state = IssueState {
+            reason: Some(IssueStateReason::Duplicate),
+            ..IssueState::closed()
+        };
+        let json = serde_json::to_value(&state)?;
+        assert_eq!(json["reason"], "duplicate");
+        assert_eq!(serde_json::from_value::<IssueState>(json)?, state);
+        // Older payloads carry none of the new fields.
+        let old: IssueState = serde_json::from_str(r#"{"name":"Open","category":"open"}"#)?;
+        assert_eq!(old, IssueState::open());
+        Ok(())
+    }
+
+    #[test]
     fn limit_is_capped_and_defaults() -> Result<(), Box<dyn std::error::Error>> {
         let filter: IssueFilter = serde_json::from_str("{}")?;
         assert_eq!(filter.limit, ISSUE_LIST_LIMIT_DEFAULT);
@@ -657,10 +983,19 @@ mod tests {
             author: Some("alice".to_owned()),
             created_at: None,
             comments: vec![IssueComment {
+                id: "c1".to_owned(),
+                url: None,
                 author: Some("bob".to_owned()),
                 body: "Me too".to_owned(),
                 created_at: None,
+                minimized: None,
+                permissions: IssuePermissions::default(),
             }],
+            pinned: false,
+            issue_type: None,
+            milestone: None,
+            permissions: IssuePermissions::default(),
+            capabilities: IssueCapabilities::default(),
         };
         let text = issue.as_context();
         assert!(

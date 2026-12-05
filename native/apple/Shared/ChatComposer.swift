@@ -534,16 +534,7 @@ private struct TargetsPopover: View {
     let send: (Intent) -> Void
     let close: () -> Void
 
-    @State private var filter: String
     @State private var highlighted: String?
-    @FocusState private var searchFocused: Bool
-
-    init(composer: ComposerView, send: @escaping (Intent) -> Void, close: @escaping () -> Void) {
-        self.composer = composer
-        self.send = send
-        self.close = close
-        _filter = State(initialValue: composer.targetFilter)
-    }
 
     private var visibleRows: [TargetChoiceView] {
         composer.targetGroups.filter(\.expanded).flatMap(\.choices)
@@ -554,12 +545,19 @@ private struct TargetsPopover: View {
     }
 
     var body: some View {
-        OTVStack(alignment: .leading, spacing: .sm) {
-            Text("Targets").otFont(.headline)
-            Text("Up to \(composer.maxTargets). The first is where the agent starts.")
-                .otFont(.caption)
-                .foregroundStyle(Tokens.Colors.textMuted)
-            searchField
+        PickerShell(
+            title: "Targets",
+            caption: "Up to \(composer.maxTargets). The first is where the agent starts.",
+            placeholder: "Search folders", query: composer.targetFilter,
+            onQuery: { send(.setChatTargetFilter(text: $0)) },
+            onMove: { move($0) },
+            onSpace: {
+                guard let row = visibleRows.first(where: { $0.id == highlighted }) else { return false }
+                if row.canToggle || row.selected { send(.toggleChatTarget(checkoutId: row.id)) }
+                return true
+            },
+            onClose: close
+        ) {
             ScrollViewReader { proxy in
                 ScrollView {
                     OTLazyVStack(alignment: .leading, spacing: .xs) {
@@ -585,38 +583,6 @@ private struct TargetsPopover: View {
         }
         .otPadding(.md)
         .frame(width: 400)
-        .onAppear { searchFocused = true }
-        .onChange(of: composer.targetFilter) { _, new in
-            if new != filter { filter = new }
-        }
-        .onKeyPress(.downArrow) { move(1); return .handled }
-        .onKeyPress(.upArrow) { move(-1); return .handled }
-        .onKeyPress(.space) {
-            guard filter.isEmpty, let row = visibleRows.first(where: { $0.id == highlighted }) else {
-                return .ignored
-            }
-            if row.canToggle || row.selected { send(.toggleChatTarget(checkoutId: row.id)) }
-            return .handled
-        }
-        .onKeyPress(.escape) { close(); return .handled }
-    }
-
-    private var searchField: some View {
-        OTHStack(spacing: .sm) {
-            Image(systemName: "magnifyingglass").foregroundStyle(Tokens.Colors.textMuted)
-            TextField("Search folders", text: $filter)
-                .textFieldStyle(.plain)
-                .otFont(.body)
-                .focused($searchFocused)
-                .onChange(of: filter) { _, new in send(.setChatTargetFilter(text: new)) }
-            if !filter.isEmpty {
-                Button { filter = "" } label: { Image(systemName: "xmark.circle.fill") }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Tokens.Colors.textMuted)
-            }
-        }
-        .otPadding(.sm)
-        .otFieldSurface(focused: searchFocused, radius: Tokens.Radius.md)
     }
 
     private func move(_ delta: Int) {

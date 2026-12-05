@@ -1,0 +1,19 @@
+{
+  "data": {
+    "repository": {
+      "labels": {
+        "nodes": [
+          {
+            "name": "ui",
+            "color": "0e8a16",
+            "description": "Looks"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false,
+          "endCursor": "Mw"
+        }
+      }
+    }
+  }
+}

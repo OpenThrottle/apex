@@ -1721,6 +1721,82 @@ impl AppClient for MemoryDaemon {
         self.issues_comment_now(repository_id, &key, &body)
     }
 
+    async fn issues_update(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        title: Option<String>,
+        body: Option<String>,
+    ) -> Fallible<ot_client::domain::Issue> {
+        self.reach()?;
+        self.issues_update_now(repository_id, &key, title.as_deref(), body.as_deref())
+    }
+
+    async fn issues_update_comment(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        comment_id: String,
+        body: String,
+    ) -> Fallible<ot_client::domain::IssueComment> {
+        self.reach()?;
+        self.issues_update_comment_now(repository_id, &key, &comment_id, &body)
+    }
+
+    async fn issues_delete_comment(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        comment_id: String,
+    ) -> Fallible<()> {
+        self.reach()?;
+        self.issues_delete_comment_now(repository_id, &key, &comment_id)
+    }
+
+    async fn issues_hide_comment(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        comment_id: String,
+        reason: ot_client::domain::HideReason,
+    ) -> Fallible<ot_client::domain::IssueComment> {
+        self.reach()?;
+        self.issues_hide_comment_now(repository_id, &key, &comment_id, Some(reason))
+    }
+
+    async fn issues_unhide_comment(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        comment_id: String,
+    ) -> Fallible<ot_client::domain::IssueComment> {
+        self.reach()?;
+        self.issues_hide_comment_now(repository_id, &key, &comment_id, None)
+    }
+
+    async fn issues_pin(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+    ) -> Fallible<ot_client::domain::Issue> {
+        self.reach()?;
+        self.issues_pin_now(repository_id, &key, true)
+    }
+
+    async fn issues_unpin(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+    ) -> Fallible<ot_client::domain::Issue> {
+        self.reach()?;
+        self.issues_pin_now(repository_id, &key, false)
+    }
+
+    async fn issues_delete(&self, repository_id: RepositoryId, key: String) -> Fallible<()> {
+        self.reach()?;
+        self.issues_delete_now(repository_id, &key)
+    }
+
     async fn issues_transitions(
         &self,
         repository_id: RepositoryId,
@@ -1735,9 +1811,93 @@ impl AppClient for MemoryDaemon {
         repository_id: RepositoryId,
         key: String,
         transition: String,
+        reason: Option<ot_client::domain::IssueStateReason>,
+        duplicate_of: Option<String>,
     ) -> Fallible<ot_client::domain::IssueSummary> {
         self.reach()?;
-        self.issues_transition_now(repository_id, &key, &transition)
+        self.issues_transition_now(
+            repository_id,
+            &key,
+            &transition,
+            reason,
+            duplicate_of.as_deref(),
+        )
+    }
+
+    async fn issues_labels(
+        &self,
+        repository_id: RepositoryId,
+        _refresh: bool,
+    ) -> Fallible<Vec<ot_client::domain::IssueLabel>> {
+        self.reach()?;
+        self.issues_labels_now(repository_id)
+    }
+
+    async fn issues_assignable_users(
+        &self,
+        repository_id: RepositoryId,
+        _refresh: bool,
+    ) -> Fallible<Vec<ot_client::domain::IssueUser>> {
+        self.reach()?;
+        self.issues_assignable_users_now(repository_id)
+    }
+
+    async fn issues_milestones(
+        &self,
+        repository_id: RepositoryId,
+        _refresh: bool,
+    ) -> Fallible<Vec<ot_client::domain::IssueMilestone>> {
+        self.reach()?;
+        self.issues_milestones_now(repository_id)
+    }
+
+    async fn issues_types(
+        &self,
+        repository_id: RepositoryId,
+        _refresh: bool,
+    ) -> Fallible<Vec<ot_client::domain::IssueType>> {
+        self.reach()?;
+        self.issues_types_now(repository_id)
+    }
+
+    async fn issues_set_assignees(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        assignees: Vec<String>,
+    ) -> Fallible<ot_client::domain::Issue> {
+        self.reach()?;
+        self.issues_set_assignees_now(repository_id, &key, &assignees)
+    }
+
+    async fn issues_set_labels(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        labels: Vec<String>,
+    ) -> Fallible<ot_client::domain::Issue> {
+        self.reach()?;
+        self.issues_set_labels_now(repository_id, &key, &labels)
+    }
+
+    async fn issues_set_type(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        type_id: Option<String>,
+    ) -> Fallible<ot_client::domain::Issue> {
+        self.reach()?;
+        self.issues_set_type_now(repository_id, &key, type_id.as_deref())
+    }
+
+    async fn issues_set_milestone(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        milestone_id: Option<String>,
+    ) -> Fallible<ot_client::domain::Issue> {
+        self.reach()?;
+        self.issues_set_milestone_now(repository_id, &key, milestone_id.as_deref())
     }
 
     async fn issues_create(

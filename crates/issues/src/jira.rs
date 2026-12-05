@@ -10,18 +10,55 @@ use std::sync::Arc;
 
 use ot_agents::secrets::SecretStore;
 use ot_store::domain::{
-    Issue, IssueComment, IssueFilter, IssueState, IssueStateCategory, IssueStateFilter,
-    IssueSummary, IssueTrackerKind, IssueTransition, JiraProject, NewIssue, RepositoryId,
+    Issue, IssueCapabilities, IssueComment, IssueFilter, IssueLabel, IssuePermissions, IssueState,
+    IssueStateCategory, IssueStateFilter, IssueSummary, IssueTrackerKind, IssueTransition,
+    IssueUser, JiraProject, NewIssue, RepositoryId,
 };
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::credentials::{self, TrackerCredential};
-use crate::{BoxFuture, IssueError, IssueTracker, checked_new_issue, comment_body, http};
+use crate::{
+    BoxFuture, IssueError, IssueTracker, checked_assignees, checked_labels, checked_new_issue,
+    comment_body, http,
+};
 
 /// The fields every listed issue is read with.
 const SUMMARY_FIELDS: &str = "summary,status,assignee,labels,updated";
+
+/// Labels per page of the site's label list (Jira's largest).
+const LABEL_PAGE: usize = 1000;
+
+/// Users per page of the assignable-user search.
+const USER_PAGE: usize = 100;
+
+/// What the Jira adapter can do beyond reading, commenting, moving and filing: the two pickers.
+const CAPABILITIES: IssueCapabilities = IssueCapabilities {
+    edit_issue: false,
+    edit_comment: false,
+    delete_issue: false,
+    delete_comment: false,
+    pin: false,
+    hide_comment: false,
+    set_assignees: true,
+    multiple_assignees: false,
+    set_labels: true,
+    close_reasons: false,
+    issue_types: false,
+    milestones: false,
+};
+
+/// Jira does not report what the viewer may do: its pickers are offered and a refusal surfaces
+/// as the error the tracker gives (OT plan 389a511d, decision b).
+const PERMISSIONS: IssuePermissions = IssuePermissions {
+    can_update: false,
+    can_delete: false,
+    can_minimize: false,
+    can_pin: false,
+    can_set_labels: true,
+    can_set_assignees: true,
+};
 
 /// One project's issues in Jira Cloud.
 #[derive(Debug)]
@@ -115,7 +152,77 @@ fn state_of(node: &Value) -> IssueState {
     IssueState {
         category: category(text(node, "/statusCategory/key").unwrap_or_default(), &name),
         name,
+        reason: None,
     }
+}
+
+/// The avatar to draw for a user: the 48x48 one, else the largest `WxH` Jira sent.
+fn avatar(node: &Value) -> Option<String> {
+    let urls = node.get("avatarUrls")?.as_object()?;
+    let size = |key: &String| {
+        key.split('x')
+            .next()
+            .and_then(|width| width.parse::<u32>().ok())
+            .unwrap_or(0)
+    };
+    urls.get("48x48")
+        .or_else(|| {
+            urls.iter()
+                .max_by_key(|(key, _)| size(key))
+                .map(|(_, url)| url)
+        })
+        .and_then(Value::as_str)
+        .filter(|url| !url.is_empty())
+        .map(str::to_owned)
+}
+
+/// A Jira user node: the account id Jira assigns by, the display name as the login.
+fn user(node: &Value) -> Option<IssueUser> {
+    let login = owned(node, "/displayName").filter(|name| !name.is_empty());
+    let id = owned(node, "/accountId").filter(|id| !id.is_empty());
+    let (id, login) = match (id, login) {
+        (Some(id), Some(login)) => (id, login),
+        (Some(id), None) => (id.clone(), id),
+        (None, Some(login)) => (login.clone(), login),
+        (None, None) => return None,
+    };
+    Some(IssueUser {
+        id,
+        login,
+        // Jira has one display name: nothing distinct to add.
+        name: None,
+        avatar_url: avatar(node),
+    })
+}
+
+/// Whether `who` is an account id (24 hex digits, or `<digits>:<uuid>`) rather than a name or
+/// email to look up.
+fn is_account_id(who: &str) -> bool {
+    let hex = |text: &str| !text.is_empty() && text.chars().all(|c| c.is_ascii_hexdigit());
+    if who.len() == 24 && hex(who) {
+        return true;
+    }
+    who.split_once(':').is_some_and(|(site, id)| {
+        !site.is_empty()
+            && site.chars().all(|c| c.is_ascii_digit())
+            && id.len() == 36
+            && id.chars().all(|c| c == '-' || c.is_ascii_hexdigit())
+    })
+}
+
+/// `names` as Jira labels: trimmed and de-duplicated, or [`IssueError::Invalid`] naming the first
+/// with a space (Jira splits a label there).
+fn jira_labels(names: &[String]) -> Result<Vec<String>, IssueError> {
+    let labels = checked_labels(names);
+    if let Some(label) = labels
+        .iter()
+        .find(|label| label.contains(char::is_whitespace))
+    {
+        return Err(IssueError::Invalid(format!(
+            "Jira labels cannot contain spaces: {label:?}"
+        )));
+    }
+    Ok(labels)
 }
 
 /// An issue node as a summary; `base_url` makes its page.
@@ -132,13 +239,13 @@ fn summary(base_url: &str, node: &Value) -> Result<IssueSummary, IssueError> {
             .get("status")
             .map(state_of)
             .unwrap_or_else(IssueState::open),
-        assignees: owned(fields, "/assignee/displayName").into_iter().collect(),
+        assignees: fields.get("assignee").and_then(user).into_iter().collect(),
         labels: fields
             .get("labels")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .filter_map(|label| label.as_str().map(str::to_owned))
+            .filter_map(|label| label.as_str().map(IssueLabel::named))
             .collect(),
         updated_at: owned(fields, "/updated"),
     })
@@ -149,6 +256,7 @@ fn comment(node: &Value) -> IssueComment {
         author: owned(node, "/author/displayName"),
         body: node.get("body").map(adf_to_text).unwrap_or_default(),
         created_at: owned(node, "/created"),
+        ..IssueComment::default()
     }
 }
 
@@ -164,7 +272,6 @@ fn issue(base_url: &str, node: &Value) -> Result<Issue, IssueError> {
         .map(comment)
         .collect();
     Ok(Issue {
-        summary: summary(base_url, node)?,
         body: fields
             .get("description")
             .map(adf_to_text)
@@ -172,6 +279,9 @@ fn issue(base_url: &str, node: &Value) -> Result<Issue, IssueError> {
         author: owned(fields, "/reporter/displayName"),
         created_at: owned(fields, "/created"),
         comments,
+        capabilities: CAPABILITIES,
+        permissions: PERMISSIONS,
+        ..Issue::new(summary(base_url, node)?)
     })
 }
 
@@ -422,9 +532,16 @@ impl JiraTracker {
             request = request.json(body);
         }
         let (status, body) = http::send("Jira", request, cancel).await?;
-        if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+        if status == StatusCode::UNAUTHORIZED {
             return Err(IssueError::Unavailable(
                 "Jira refused the login: update it in Issues settings".to_owned(),
+            ));
+        }
+        if status == StatusCode::FORBIDDEN {
+            return Err(IssueError::Unavailable(
+                "Jira refused this: the signed-in account may not do that in this project, or \
+                 the login is out of date (update it in Issues settings)"
+                    .to_owned(),
             ));
         }
         if status == StatusCode::NOT_FOUND
@@ -473,12 +590,16 @@ impl JiraTracker {
         Ok(transitions_of(&body))
     }
 
-    /// The account id of the user an assignee names: `@me` is the signed-in user.
+    /// The account id of the user an assignee names: an account id as is, `@me` the signed-in user,
+    /// anything else a name or email to look up.
     async fn account_id(
         &self,
         who: &str,
         cancel: &CancellationToken,
     ) -> Result<String, IssueError> {
+        if is_account_id(who) {
+            return Ok(who.to_owned());
+        }
         let (path, pointer) = if who == "@me" {
             ("/rest/api/3/myself".to_owned(), "/accountId")
         } else {
@@ -490,6 +611,11 @@ impl JiraTracker {
         let body = self.call(Method::GET, &path, None, None, cancel).await?;
         owned(&body, pointer)
             .ok_or_else(|| IssueError::Invalid(format!("Jira has no user {who:?}")))
+    }
+
+    /// Issue `key` as it reads now, after a write.
+    async fn reread(&self, key: &str, cancel: &CancellationToken) -> Result<Issue, IssueError> {
+        self.get(key, cancel).await
     }
 
     /// Every Jira project the saved login can see, for choosing one to bind. Works on a tracker
@@ -571,6 +697,124 @@ impl IssueTracker for JiraTracker {
         })
     }
 
+    fn capabilities(&self) -> IssueCapabilities {
+        CAPABILITIES
+    }
+
+    fn labels<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<IssueLabel>, IssueError>> {
+        Box::pin(async move {
+            // The site's labels: Jira has no per-project list, and no colour or description.
+            let mut labels: Vec<IssueLabel> = Vec::new();
+            let mut start = 0;
+            loop {
+                let path = format!("/rest/api/3/label?startAt={start}&maxResults={LABEL_PAGE}");
+                let body = self.call(Method::GET, &path, None, None, cancel).await?;
+                let page: Vec<&str> = body
+                    .get("values")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect();
+                labels.extend(page.iter().map(|name| IssueLabel::named(*name)));
+                let last = body.get("isLast").and_then(Value::as_bool).unwrap_or(true);
+                if last || page.is_empty() {
+                    break;
+                }
+                start += page.len();
+            }
+            labels.sort_by_key(|label| label.name.to_lowercase());
+            Ok(labels)
+        })
+    }
+
+    fn assignable_users<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<IssueUser>, IssueError>> {
+        Box::pin(async move {
+            self.require_project()?;
+            let mut users: Vec<IssueUser> = Vec::new();
+            let mut start = 0;
+            loop {
+                let path = format!(
+                    "/rest/api/3/user/assignable/search?project={}&startAt={start}&maxResults={USER_PAGE}",
+                    encode(&self.project)
+                );
+                let body = self.call(Method::GET, &path, None, None, cancel).await?;
+                let nodes = body.as_array().map(Vec::as_slice).unwrap_or_default();
+                // People only: apps and deactivated accounts cannot be assigned from a picker.
+                users.extend(
+                    nodes
+                        .iter()
+                        .filter(|node| {
+                            node.get("active").and_then(Value::as_bool) != Some(false)
+                                && text(node, "/accountType") != Some("app")
+                        })
+                        .filter_map(user),
+                );
+                // A bare array has no last-page flag: a short page is the end.
+                if nodes.len() < USER_PAGE {
+                    break;
+                }
+                start += nodes.len();
+            }
+            users.sort_by_key(|user| user.login.to_lowercase());
+            Ok(users)
+        })
+    }
+
+    fn set_labels<'a>(
+        &'a self,
+        key: &'a str,
+        labels: &'a [String],
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Issue, IssueError>> {
+        Box::pin(async move {
+            let labels = jira_labels(labels)?;
+            let path = Self::issue_path(key)?;
+            self.call(
+                Method::PUT,
+                &path,
+                Some(json!({ "fields": { "labels": labels } })),
+                Some(key),
+                cancel,
+            )
+            .await?;
+            self.reread(key, cancel).await
+        })
+    }
+
+    fn set_assignees<'a>(
+        &'a self,
+        key: &'a str,
+        assignees: &'a [String],
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Issue, IssueError>> {
+        Box::pin(async move {
+            let wanted = checked_assignees(assignees, CAPABILITIES, IssueTrackerKind::Jira)?;
+            let path = format!("{}/assignee", Self::issue_path(key)?);
+            // A null account id clears the assignee.
+            let account = match wanted.first() {
+                Some(who) if who == "@me" => json!(self.account_id(who, cancel).await?),
+                Some(id) => json!(id),
+                None => Value::Null,
+            };
+            self.call(
+                Method::PUT,
+                &path,
+                Some(json!({ "accountId": account })),
+                Some(key),
+                cancel,
+            )
+            .await?;
+            self.reread(key, cancel).await
+        })
+    }
+
     fn comment<'a>(
         &'a self,
         key: &'a str,
@@ -642,33 +886,22 @@ impl IssueTracker for JiraTracker {
     ) -> BoxFuture<'a, Result<IssueSummary, IssueError>> {
         Box::pin(async move {
             let issue = checked_new_issue(issue)?;
-            if issue.assignees.len() > 1 {
-                return Err(IssueError::Invalid(
-                    "a Jira issue has one assignee".to_owned(),
-                ));
-            }
-            if let Some(label) = issue
-                .labels
-                .iter()
-                .find(|label| label.contains(char::is_whitespace))
-            {
-                return Err(IssueError::Invalid(format!(
-                    "Jira labels cannot contain spaces: {label:?}"
-                )));
-            }
+            let assignees =
+                checked_assignees(&issue.assignees, CAPABILITIES, IssueTrackerKind::Jira)?;
+            let labels = jira_labels(&issue.labels)?;
             self.require_project()?;
             let mut fields = json!({
                 "project": { "key": self.project },
                 "summary": issue.title,
                 "issuetype": { "name": "Task" },
             });
-            if !issue.labels.is_empty() {
-                fields["labels"] = json!(issue.labels);
+            if !labels.is_empty() {
+                fields["labels"] = json!(labels);
             }
             if !issue.body.is_empty() {
                 fields["description"] = text_to_adf(&issue.body);
             }
-            if let Some(who) = issue.assignees.first() {
+            if let Some(who) = assignees.first() {
                 fields["assignee"] = json!({ "accountId": self.account_id(who, cancel).await? });
             }
             let created = self
@@ -745,6 +978,300 @@ mod tests {
 
     fn doc(content: Vec<Value>) -> Value {
         json!({ "type": "doc", "version": 1, "content": content })
+    }
+
+    fn user_node(id: &str, name: &str) -> Value {
+        json!({ "accountId": id, "displayName": name, "accountType": "atlassian", "active": true,
+            "avatarUrls": { "16x16": "https://img/16", "48x48": "https://img/48",
+                "32x32": "https://img/32" } })
+    }
+
+    /// The mock for a write: 204 to the PUT, then the issue read back.
+    fn write_mock(seen: &crate::http::mock::Seen) -> (u16, String) {
+        if seen.method == "PUT" {
+            (204, String::new())
+        } else {
+            ok(&node("ENG-1", ("To Do", "new")))
+        }
+    }
+
+    #[test]
+    fn users_carry_account_id_and_the_48px_avatar() {
+        let user = user(&user_node("acc-1", "Alice")).unwrap_or_else(|| IssueUser::named("?"));
+        assert_eq!(user.id, "acc-1");
+        assert_eq!(user.login, "Alice");
+        assert_eq!(user.name, None);
+        assert_eq!(user.avatar_url.as_deref(), Some("https://img/48"));
+        let big = json!({ "accountId": "a", "displayName": "B",
+            "avatarUrls": { "16x16": "https://img/16", "128x128": "https://img/128" } });
+        assert_eq!(
+            avatar(&big).as_deref(),
+            Some("https://img/128"),
+            "the largest when there is no 48x48"
+        );
+        assert_eq!(avatar(&json!({})), None);
+        assert!(super::user(&json!({})).is_none());
+    }
+
+    #[test]
+    fn account_ids_are_told_from_names() {
+        assert!(is_account_id("5b10ac8d82e05b22cc7d4ef5"));
+        assert!(is_account_id("712020:0b8f6c1e-1c2d-4e3f-8a9b-0c1d2e3f4a5b"));
+        assert!(!is_account_id("Alice"));
+        assert!(!is_account_id("alice@acme.com"));
+        assert!(!is_account_id("@me"));
+    }
+
+    #[test]
+    fn capabilities_are_the_two_pickers_with_one_assignee() {
+        let tracker = JiraTracker::new(Arc::new(MemorySecretStore::new()), None, SITE, "ENG");
+        let caps = tracker.capabilities();
+        assert!(caps.set_labels && caps.set_assignees && !caps.multiple_assignees);
+        assert_eq!(
+            IssueCapabilities {
+                set_labels: false,
+                set_assignees: false,
+                ..caps
+            },
+            IssueCapabilities::default()
+        );
+    }
+
+    #[tokio::test]
+    async fn get_maps_the_assignee_and_capabilities() -> TestResult {
+        let mock = Mock::start(|_| {
+            let mut issue = node("ENG-1", ("To Do", "new"));
+            issue["fields"]["assignee"] = user_node("acc-1", "Alice");
+            ok(&issue)
+        })
+        .await?;
+        let issue = tracker(&mock)?
+            .get("ENG-1", &CancellationToken::new())
+            .await?;
+        assert_eq!(issue.summary.assignees.len(), 1);
+        assert_eq!(issue.summary.assignees[0].id, "acc-1");
+        assert_eq!(issue.summary.labels, vec![IssueLabel::named("bug")]);
+        assert!(issue.capabilities.set_labels && issue.capabilities.set_assignees);
+        assert!(!issue.capabilities.edit_issue);
+        // The tracker reports no permissions, so the pickers are offered (decision b).
+        assert!(issue.permissions.can_set_labels && issue.permissions.can_set_assignees);
+        assert!(!issue.permissions.can_update && !issue.permissions.can_delete);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn labels_page_until_the_last() -> TestResult {
+        let mock = Mock::start(|seen| {
+            if seen.target.contains("startAt=0") {
+                ok(&json!({ "values": ["ui", "Bug"], "isLast": false, "startAt": 0 }))
+            } else {
+                ok(&json!({ "values": ["alpha"], "isLast": true, "startAt": 2 }))
+            }
+        })
+        .await?;
+        let labels = tracker(&mock)?.labels(&CancellationToken::new()).await?;
+        let names: Vec<_> = labels.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, ["alpha", "Bug", "ui"]);
+        assert!(
+            labels
+                .iter()
+                .all(|l| l.color.is_none() && l.description.is_none())
+        );
+        let seen = mock.seen();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0].method, "GET");
+        assert_eq!(
+            seen[0].target,
+            "/rest/api/3/label?startAt=0&maxResults=1000"
+        );
+        assert_eq!(
+            seen[1].target,
+            "/rest/api/3/label?startAt=2&maxResults=1000"
+        );
+        assert_eq!(seen[0].authorization.as_deref(), Some(BASIC));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn assignable_users_page_until_a_short_page() -> TestResult {
+        let mock = Mock::start(|seen| {
+            if seen.target.contains("startAt=0") {
+                let full: Vec<Value> = (0..USER_PAGE)
+                    .map(|n| user_node(&format!("acc-{n:03}"), &format!("user {n:03}")))
+                    .collect();
+                ok(&Value::Array(full))
+            } else {
+                let mut bot = user_node("app-1", "Some Bot");
+                bot["accountType"] = json!("app");
+                let mut gone = user_node("acc-gone", "Gone");
+                gone["active"] = json!(false);
+                ok(&json!([user_node("acc-999", "Aaron"), bot, gone]))
+            }
+        })
+        .await?;
+        let users = tracker(&mock)?
+            .assignable_users(&CancellationToken::new())
+            .await?;
+        assert_eq!(users.len(), USER_PAGE + 1);
+        assert_eq!(users[0].login, "Aaron", "sorted by login");
+        assert!(users.iter().all(|u| u.id != "app-1" && u.id != "acc-gone"));
+        let seen = mock.seen();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(
+            seen[0].target,
+            "/rest/api/3/user/assignable/search?project=ENG&startAt=0&maxResults=100"
+        );
+        assert_eq!(
+            seen[1].target,
+            "/rest/api/3/user/assignable/search?project=ENG&startAt=100&maxResults=100"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn set_labels_puts_the_whole_set_and_reads_back() -> TestResult {
+        let mock = Mock::start(write_mock).await?;
+        let issue = tracker(&mock)?
+            .set_labels(
+                "ENG-1",
+                &["ui".to_owned(), " bug ".to_owned(), "ui".to_owned()],
+                &CancellationToken::new(),
+            )
+            .await?;
+        assert_eq!(issue.summary.key, "ENG-1");
+        let seen = mock.seen();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0].method, "PUT");
+        assert_eq!(seen[0].target, "/rest/api/3/issue/ENG-1");
+        assert_eq!(
+            seen[0].json(),
+            json!({ "fields": { "labels": ["ui", "bug"] } })
+        );
+        assert_eq!(seen[1].method, "GET");
+        assert!(
+            seen[1]
+                .target
+                .starts_with("/rest/api/3/issue/ENG-1?fields=")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn set_labels_can_clear_them() -> TestResult {
+        let mock = Mock::start(write_mock).await?;
+        tracker(&mock)?
+            .set_labels("ENG-1", &[], &CancellationToken::new())
+            .await?;
+        assert_eq!(mock.seen()[0].json(), json!({ "fields": { "labels": [] } }));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn set_labels_refuses_a_space_and_sends_nothing() -> TestResult {
+        let mock = Mock::start(write_mock).await?;
+        let err = tracker(&mock)?
+            .set_labels(
+                "ENG-1",
+                &["ok".to_owned(), "two words".to_owned()],
+                &CancellationToken::new(),
+            )
+            .await;
+        assert!(matches!(err, Err(IssueError::Invalid(why)) if why.contains("two words")));
+        assert!(mock.seen().is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn set_assignees_sets_one_or_clears() -> TestResult {
+        let mock = Mock::start(write_mock).await?;
+        let tracker = tracker(&mock)?;
+        let cancel = CancellationToken::new();
+        tracker
+            .set_assignees("ENG-1", &["acc-1".to_owned()], &cancel)
+            .await?;
+        tracker.set_assignees("ENG-1", &[], &cancel).await?;
+        let puts: Vec<_> = mock
+            .seen()
+            .into_iter()
+            .filter(|s| s.method == "PUT")
+            .collect();
+        assert_eq!(puts.len(), 2);
+        assert!(
+            puts.iter()
+                .all(|s| s.target == "/rest/api/3/issue/ENG-1/assignee")
+        );
+        assert_eq!(puts[0].json(), json!({ "accountId": "acc-1" }));
+        assert_eq!(puts[1].json(), json!({ "accountId": null }));
+        assert_eq!(mock.seen().len(), 4, "each write is read back");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn set_assignees_refuses_more_than_one() -> TestResult {
+        let mock = Mock::start(write_mock).await?;
+        let err = tracker(&mock)?
+            .set_assignees(
+                "ENG-1",
+                &["acc-1".to_owned(), "acc-2".to_owned()],
+                &CancellationToken::new(),
+            )
+            .await;
+        assert!(matches!(err, Err(IssueError::Invalid(_))));
+        assert!(mock.seen().is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn writes_map_403_and_404() -> TestResult {
+        let mock = Mock::start(|seen| {
+            if seen.target.contains("ENG-9") {
+                (404, "{}".to_owned())
+            } else {
+                (403, "{}".to_owned())
+            }
+        })
+        .await?;
+        let tracker = tracker(&mock)?;
+        let cancel = CancellationToken::new();
+        let missing = tracker
+            .set_assignees("ENG-9", &["acc-1".to_owned()], &cancel)
+            .await;
+        assert!(matches!(missing, Err(IssueError::NotFound(key)) if key == "ENG-9"));
+        let denied = tracker
+            .set_labels("ENG-1", &["bug".to_owned()], &cancel)
+            .await;
+        assert!(matches!(denied,
+            Err(IssueError::Unavailable(why)) if why.contains("may not do that")));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn create_accepts_an_account_id_as_is() -> TestResult {
+        let mock = Mock::start(|seen| {
+            if seen.method == "POST" {
+                ok(&json!({ "key": "ENG-7" }))
+            } else {
+                ok(&node("ENG-7", ("To Do", "new")))
+            }
+        })
+        .await?;
+        tracker(&mock)?
+            .create(
+                &NewIssue {
+                    title: "T".to_owned(),
+                    assignees: vec!["5b10ac8d82e05b22cc7d4ef5".to_owned()],
+                    ..NewIssue::default()
+                },
+                &CancellationToken::new(),
+            )
+            .await?;
+        let seen = mock.seen();
+        assert_eq!(seen.len(), 2, "no user lookup");
+        assert_eq!(
+            seen[0].json()["fields"]["assignee"],
+            json!({ "accountId": "5b10ac8d82e05b22cc7d4ef5" })
+        );
+        Ok(())
     }
 
     #[test]
@@ -894,8 +1421,8 @@ mod tests {
         assert_eq!(issues[0].key, "ENG-1");
         assert_eq!(issues[0].title, "Crash on launch");
         assert_eq!(issues[0].state.category, IssueStateCategory::Open);
-        assert_eq!(issues[0].assignees, vec!["Alice"]);
-        assert_eq!(issues[0].labels, vec!["bug"]);
+        assert_eq!(issues[0].assignees, vec![IssueUser::named("Alice")]);
+        assert_eq!(issues[0].labels, vec![IssueLabel::named("bug")]);
         assert_eq!(issues[0].url, format!("{}/browse/ENG-1", mock.url));
         assert_eq!(
             issues[0].updated_at.as_deref(),

@@ -2069,21 +2069,19 @@ async fn a_delegated_turn_runs_under_its_parents_access() -> anyhow::Result<()> 
 }
 
 fn tracker_issue(key: &str, title: &str, body: &str) -> Issue {
+    let summary = IssueSummary {
+        tracker: IssueTrackerKind::GitHub,
+        key: key.to_owned(),
+        title: title.to_owned(),
+        state: IssueState::open(),
+        assignees: Vec::new(),
+        labels: Vec::new(),
+        url: format!("https://github.com/o/r/issues/{key}"),
+        updated_at: None,
+    };
     Issue {
-        summary: IssueSummary {
-            tracker: IssueTrackerKind::GitHub,
-            key: key.to_owned(),
-            title: title.to_owned(),
-            state: IssueState::open(),
-            assignees: Vec::new(),
-            labels: Vec::new(),
-            url: format!("https://github.com/o/r/issues/{key}"),
-            updated_at: None,
-        },
         body: body.to_owned(),
-        author: None,
-        created_at: None,
-        comments: Vec::new(),
+        ..Issue::new(summary)
     }
 }
 

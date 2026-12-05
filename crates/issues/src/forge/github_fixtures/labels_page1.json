@@ -1,0 +1,24 @@
+{
+  "data": {
+    "repository": {
+      "labels": {
+        "nodes": [
+          {
+            "name": "accessibility",
+            "color": "9ce9f4",
+            "description": ""
+          },
+          {
+            "name": "bug",
+            "color": "d73a4a",
+            "description": "Something isn't working"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": true,
+          "endCursor": "Mg"
+        }
+      }
+    }
+  }
+}

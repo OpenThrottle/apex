@@ -4,10 +4,12 @@
 //! the Linear and Jira logins, kept as a masked hint only.
 
 use ot_client::domain::{
-    ChatId, ChatIssueLink, ForgeKind, Issue, IssueComment, IssueFilter, IssueState,
-    IssueStateCategory, IssueSummary, IssueTrackerKind, IssueTransition, JiraProject, LinearTeam,
-    NewIssue, Repository, RepositoryId, SettingKey, SettingsScope, UnixMillis, clone_url_host,
-    forge_kind_for_host, host_mappings, issue_key_from_url, jira_site_host, mask_secret,
+    ChatId, ChatIssueLink, ForgeKind, HideReason, Issue, IssueCapabilities, IssueComment,
+    IssueFilter, IssueLabel, IssueMilestone, IssuePermissions, IssueState, IssueStateCategory,
+    IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser,
+    JiraProject, LinearTeam, NewIssue, Repository, RepositoryId, SettingKey, SettingsScope,
+    UnixMillis, clone_url_host, forge_kind_for_host, host_mappings, issue_key_from_url,
+    jira_site_host, mask_secret,
 };
 use ot_client::{IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuesStatus, Resolved};
 
@@ -51,6 +53,144 @@ pub(super) struct IssuesState {
     links: Vec<(ChatId, ChatIssueLink)>,
 }
 
+/// What the viewer may do on a tracker that supports it all: the demo's GitHub boards.
+const FULL_PERMISSIONS: IssuePermissions = IssuePermissions {
+    can_update: true,
+    can_delete: true,
+    can_minimize: true,
+    can_pin: true,
+    can_set_labels: true,
+    can_set_assignees: true,
+};
+
+/// The demo's GitHub boards support every action; the other trackers report none of them.
+const FULL_CAPABILITIES: IssueCapabilities = IssueCapabilities {
+    edit_issue: true,
+    edit_comment: true,
+    delete_issue: true,
+    delete_comment: true,
+    pin: true,
+    hide_comment: true,
+    set_assignees: true,
+    multiple_assignees: true,
+    set_labels: true,
+    close_reasons: true,
+    issue_types: true,
+    milestones: true,
+};
+
+/// Linear and Jira offer the two pickers, one assignee at most, and report no permissions: the
+/// demo's boards say the viewer may set both.
+const PICKER_CAPABILITIES: IssueCapabilities = IssueCapabilities {
+    edit_issue: false,
+    edit_comment: false,
+    delete_issue: false,
+    delete_comment: false,
+    pin: false,
+    hide_comment: false,
+    set_assignees: true,
+    multiple_assignees: false,
+    set_labels: true,
+    close_reasons: false,
+    issue_types: false,
+    milestones: false,
+};
+
+const PICKER_PERMISSIONS: IssuePermissions = IssuePermissions {
+    can_update: false,
+    can_delete: false,
+    can_minimize: false,
+    can_pin: false,
+    can_set_labels: true,
+    can_set_assignees: true,
+};
+
+/// The labels the demo's trackers offer: name, colour, description.
+const DEMO_LABELS: &[(&str, &str, &str)] = &[
+    ("bug", "d73a4a", "Something is broken"),
+    ("performance", "fbca04", "Slow or heavy"),
+    ("design", "0e1b5c", "Look and feel"),
+    ("good first issue", "7057ff", "Good for newcomers"),
+    ("enhancement", "a2eeef", "New feature or request"),
+    ("docs", "0075ca", "Documentation"),
+    ("ci", "ededed", ""),
+];
+
+/// The people the demo's trackers can assign: login, full name.
+const DEMO_USERS: &[(&str, &str)] = &[
+    (DEMO_ISSUE_LOGIN, "Octo Cat"),
+    ("mona", "Mona Lisa"),
+    ("hubot", "Hu Bot"),
+];
+
+fn demo_user(login: &str) -> IssueUser {
+    let name = DEMO_USERS
+        .iter()
+        .find(|(known, _)| *known == login)
+        .map(|(_, name)| (*name).to_owned());
+    IssueUser {
+        id: login.to_owned(),
+        login: login.to_owned(),
+        name,
+        avatar_url: None,
+    }
+}
+
+fn demo_label(name: &str) -> IssueLabel {
+    DEMO_LABELS
+        .iter()
+        .find(|(known, ..)| known.eq_ignore_ascii_case(name))
+        .map_or_else(
+            || IssueLabel::named(name),
+            |(known, color, description)| IssueLabel {
+                name: (*known).to_owned(),
+                color: Some((*color).to_owned()),
+                description: (!description.is_empty()).then(|| (*description).to_owned()),
+            },
+        )
+}
+
+fn demo_milestones() -> Vec<IssueMilestone> {
+    vec![
+        IssueMilestone {
+            id: "1".to_owned(),
+            title: "v1.0".to_owned(),
+            description: Some("The first release".to_owned()),
+            due_on: Some("2027-01-31T00:00:00Z".to_owned()),
+        },
+        IssueMilestone {
+            id: "2".to_owned(),
+            title: "v1.1".to_owned(),
+            description: None,
+            due_on: None,
+        },
+    ]
+}
+
+fn demo_types() -> Vec<IssueType> {
+    [
+        ("T1", "Bug", "An unexpected problem", "d73a4a"),
+        ("T2", "Feature", "A request or idea", "0e8a16"),
+        ("T3", "Task", "A specific piece of work", "fbca04"),
+    ]
+    .into_iter()
+    .map(|(id, name, description, color)| IssueType {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        description: Some(description.to_owned()),
+        color: Some(color.to_owned()),
+    })
+    .collect()
+}
+
+fn comment_mut<'a>(issue: &'a mut Issue, comment_id: &str) -> Fallible<&'a mut IssueComment> {
+    issue
+        .comments
+        .iter_mut()
+        .find(|c| c.id == comment_id)
+        .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, format!("comment {comment_id}")))
+}
+
 fn invalid(message: impl Into<String>) -> ClientFailure {
     ClientFailure::new(FailureKind::Invalid, message)
 }
@@ -60,6 +200,7 @@ fn workflow(kind: IssueTrackerKind) -> Vec<IssueState> {
     let state = |name: &str, category| IssueState {
         name: name.to_owned(),
         category,
+        reason: None,
     };
     match kind {
         IssueTrackerKind::Linear => vec![
@@ -198,6 +339,24 @@ impl Board {
         }
     }
 
+    /// A GitHub board reports full permissions, Linear and Jira the two pickers' (they do not
+    /// report permissions), the other forges none.
+    fn permissions(&self) -> IssuePermissions {
+        match self.tracker {
+            IssueTrackerKind::GitHub => FULL_PERMISSIONS,
+            IssueTrackerKind::Linear | IssueTrackerKind::Jira => PICKER_PERMISSIONS,
+            _ => IssuePermissions::default(),
+        }
+    }
+
+    fn capabilities(&self) -> IssueCapabilities {
+        match self.tracker {
+            IssueTrackerKind::GitHub => FULL_CAPABILITIES,
+            IssueTrackerKind::Linear | IssueTrackerKind::Jira => PICKER_CAPABILITIES,
+            _ => IssueCapabilities::default(),
+        }
+    }
+
     fn url(&self, repository: &Repository, key: &str) -> String {
         match self.tracker {
             IssueTrackerKind::Linear => format!("https://linear.app/demo/issue/{key}"),
@@ -237,8 +396,8 @@ impl Board {
                     key: key.clone(),
                     title: seed.title.to_owned(),
                     state: state_for(tracker, seed.category),
-                    assignees: seed.assignees.iter().map(|&a| a.to_owned()).collect(),
-                    labels: seed.labels.iter().map(|&l| l.to_owned()).collect(),
+                    assignees: seed.assignees.iter().map(|&a| demo_user(a)).collect(),
+                    labels: seed.labels.iter().map(|&l| demo_label(l)).collect(),
                     url: board.url(repository, &key),
                     updated_at: Some(at.clone()),
                 },
@@ -248,12 +407,22 @@ impl Board {
                 comments: seed
                     .comments
                     .iter()
-                    .map(|&(author, body)| IssueComment {
+                    .enumerate()
+                    .map(|(index, &(author, body))| IssueComment {
+                        id: format!("c{}", index + 1),
+                        url: None,
                         author: Some(author.to_owned()),
                         body: body.to_owned(),
                         created_at: Some(at.clone()),
+                        minimized: None,
+                        permissions: board.permissions(),
                     })
                     .collect(),
+                pinned: false,
+                issue_type: None,
+                milestone: None,
+                permissions: board.permissions(),
+                capabilities: board.capabilities(),
             });
         }
         board
@@ -652,16 +821,152 @@ impl MemoryDaemon {
         }
         self.with_board(repository_id, |board, _| {
             let now = UnixMillis::now().0;
+            let board_permissions = board.permissions();
             let issue = board.find(key)?;
             let comment = IssueComment {
+                id: format!("c{}", issue.comments.len() + 1),
+                url: None,
                 author: Some(DEMO_ISSUE_LOGIN.to_owned()),
                 body: body.to_owned(),
                 created_at: Some(UnixMillis(now).to_iso()),
+                minimized: None,
+                permissions: board_permissions,
             };
             issue.comments.push(comment.clone());
             let key = issue.summary.key.clone();
             board.touch(&key, now);
             Ok(comment)
+        })
+    }
+
+    /// `issues.update`: change the title and/or the body.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::issues_get_now`], or `Invalid` for nothing to change or a blank title.
+    pub fn issues_update_now(
+        &self,
+        repository_id: RepositoryId,
+        key: &str,
+        title: Option<&str>,
+        body: Option<&str>,
+    ) -> Fallible<Issue> {
+        if title.is_none() && body.is_none() {
+            return Err(invalid("name a title or a body to change"));
+        }
+        if title.is_some_and(|t| t.trim().is_empty()) {
+            return Err(invalid("an issue needs a title"));
+        }
+        self.with_board(repository_id, |board, _| {
+            let now = UnixMillis::now().0;
+            let issue = board.find(key)?;
+            if let Some(title) = title {
+                title.trim().clone_into(&mut issue.summary.title);
+            }
+            if let Some(body) = body {
+                body.clone_into(&mut issue.body);
+            }
+            let key = issue.summary.key.clone();
+            board.touch(&key, now);
+            board.find(&key).map(|i| i.clone())
+        })
+    }
+
+    /// `issues.updateComment`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::issues_get_now`], `NotFound` for an unknown comment, `Invalid` for an empty
+    /// body.
+    pub fn issues_update_comment_now(
+        &self,
+        repository_id: RepositoryId,
+        key: &str,
+        comment_id: &str,
+        body: &str,
+    ) -> Fallible<IssueComment> {
+        if body.trim().is_empty() {
+            return Err(invalid("a comment needs some text"));
+        }
+        self.with_board(repository_id, |board, _| {
+            let comment = comment_mut(board.find(key)?, comment_id)?;
+            body.clone_into(&mut comment.body);
+            Ok(comment.clone())
+        })
+    }
+
+    /// `issues.deleteComment`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::issues_get_now`], or `NotFound` for an unknown comment.
+    pub fn issues_delete_comment_now(
+        &self,
+        repository_id: RepositoryId,
+        key: &str,
+        comment_id: &str,
+    ) -> Fallible<()> {
+        self.with_board(repository_id, |board, _| {
+            let issue = board.find(key)?;
+            let before = issue.comments.len();
+            issue.comments.retain(|c| c.id != comment_id);
+            if issue.comments.len() == before {
+                return Err(ClientFailure::new(
+                    FailureKind::NotFound,
+                    format!("comment {comment_id}"),
+                ));
+            }
+            Ok(())
+        })
+    }
+
+    /// `issues.hideComment` (a `reason`) and `issues.unhideComment` (`None`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::issues_get_now`], or `NotFound` for an unknown comment.
+    pub fn issues_hide_comment_now(
+        &self,
+        repository_id: RepositoryId,
+        key: &str,
+        comment_id: &str,
+        reason: Option<HideReason>,
+    ) -> Fallible<IssueComment> {
+        self.with_board(repository_id, |board, _| {
+            let comment = comment_mut(board.find(key)?, comment_id)?;
+            comment.minimized = reason;
+            Ok(comment.clone())
+        })
+    }
+
+    /// `issues.pin` and `issues.unpin`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::issues_get_now`].
+    pub fn issues_pin_now(
+        &self,
+        repository_id: RepositoryId,
+        key: &str,
+        pinned: bool,
+    ) -> Fallible<Issue> {
+        self.with_board(repository_id, |board, _| {
+            let issue = board.find(key)?;
+            issue.pinned = pinned;
+            Ok(issue.clone())
+        })
+    }
+
+    /// `issues.delete`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::issues_get_now`].
+    pub fn issues_delete_now(&self, repository_id: RepositoryId, key: &str) -> Fallible<()> {
+        self.with_board(repository_id, |board, _| {
+            let key = board.find(key)?.summary.key.clone();
+            board.issues.retain(|i| i.summary.key != key);
+            Ok(())
         })
     }
 
@@ -682,21 +987,26 @@ impl MemoryDaemon {
         })
     }
 
-    /// `issues.transition`.
+    /// `issues.transition`. A close on a tracker with close reasons may carry one, and a duplicate
+    /// names the original (a number, `#number` or key).
     ///
     /// # Errors
     ///
-    /// As [`Self::issues_get_now`], or `Invalid` for a move that is not on offer.
+    /// As [`Self::issues_get_now`], or `Invalid` for a move that is not on offer, a reason the
+    /// tracker does not take, a duplicate with no original or one that names the issue itself.
     pub fn issues_transition_now(
         &self,
         repository_id: RepositoryId,
         key: &str,
         transition: &str,
+        reason: Option<IssueStateReason>,
+        duplicate_of: Option<&str>,
     ) -> Fallible<IssueSummary> {
         self.with_board(repository_id, |board, _| {
             let tracker = board.tracker;
+            let reasons = board.capabilities().close_reasons;
             let issue = board.find(key)?;
-            let Some(to) = transitions_from(tracker, &issue.summary.state)
+            let Some(mut to) = transitions_from(tracker, &issue.summary.state)
                 .into_iter()
                 .find(|t| t.id == transition)
                 .map(|t| t.to)
@@ -706,11 +1016,264 @@ impl MemoryDaemon {
                     issue.summary.key
                 )));
             };
+            if reason.is_some() || duplicate_of.is_some() {
+                if !reasons {
+                    return Err(invalid(format!("{tracker} does not support close reasons")));
+                }
+                if transition != "close" {
+                    return Err(invalid("only a close takes a reason"));
+                }
+                if duplicate_of.is_some() && reason != Some(IssueStateReason::Duplicate) {
+                    return Err(invalid("a duplicate-of issue needs the duplicate reason"));
+                }
+                if let Some(original) = duplicate_of {
+                    let original = original.trim().trim_start_matches('#');
+                    if original.is_empty() || !original.bytes().all(|b| b.is_ascii_digit()) {
+                        return Err(invalid(format!("{original:?} is not an issue number")));
+                    }
+                    if original == issue.summary.key {
+                        return Err(invalid("an issue cannot duplicate itself"));
+                    }
+                }
+                to.reason = reason;
+            }
             issue.summary.state = to;
             let key = issue.summary.key.clone();
             board
                 .touch(&key, UnixMillis::now().0)
                 .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, format!("issue {key}")))
+        })
+    }
+
+    /// `issues.labels`.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for an unknown repository, `Invalid` when the tracker has no label picker.
+    pub fn issues_labels_now(&self, repository_id: RepositoryId) -> Fallible<Vec<IssueLabel>> {
+        self.with_board(repository_id, |board, _| {
+            if !board.capabilities().set_labels {
+                return Err(invalid(format!(
+                    "{} does not support labels",
+                    board.tracker
+                )));
+            }
+            Ok(DEMO_LABELS
+                .iter()
+                .map(|(name, ..)| demo_label(name))
+                .collect())
+        })
+    }
+
+    /// `issues.assignableUsers`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::issues_labels_now`].
+    pub fn issues_assignable_users_now(
+        &self,
+        repository_id: RepositoryId,
+    ) -> Fallible<Vec<IssueUser>> {
+        self.with_board(repository_id, |board, _| {
+            if !board.capabilities().set_assignees {
+                return Err(invalid(format!(
+                    "{} does not support assigning issues",
+                    board.tracker
+                )));
+            }
+            Ok(DEMO_USERS
+                .iter()
+                .map(|(login, _)| demo_user(login))
+                .collect())
+        })
+    }
+
+    /// `issues.milestones`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::issues_labels_now`].
+    pub fn issues_milestones_now(
+        &self,
+        repository_id: RepositoryId,
+    ) -> Fallible<Vec<IssueMilestone>> {
+        self.with_board(repository_id, |board, _| {
+            if !board.capabilities().milestones {
+                return Err(invalid(format!(
+                    "{} does not support milestones",
+                    board.tracker
+                )));
+            }
+            Ok(demo_milestones())
+        })
+    }
+
+    /// `issues.types`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::issues_labels_now`].
+    pub fn issues_types_now(&self, repository_id: RepositoryId) -> Fallible<Vec<IssueType>> {
+        self.with_board(repository_id, |board, _| {
+            if !board.capabilities().issue_types {
+                return Err(invalid(format!(
+                    "{} does not support issue types",
+                    board.tracker
+                )));
+            }
+            Ok(demo_types())
+        })
+    }
+
+    /// `issues.setAssignees`: the whole set, by login (`@me` is the demo's signed-in login).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::issues_get_now`], or `Invalid` for an unknown person, or more than one on a
+    /// tracker that takes one.
+    pub fn issues_set_assignees_now(
+        &self,
+        repository_id: RepositoryId,
+        key: &str,
+        assignees: &[String],
+    ) -> Fallible<Issue> {
+        self.with_board(repository_id, |board, _| {
+            let caps = board.capabilities();
+            if !caps.set_assignees {
+                return Err(invalid(format!(
+                    "{} does not support assigning issues",
+                    board.tracker
+                )));
+            }
+            let mut users: Vec<IssueUser> = Vec::new();
+            for id in assignees {
+                let id = id.trim();
+                let login = if id == "@me" { DEMO_ISSUE_LOGIN } else { id };
+                if !DEMO_USERS.iter().any(|(known, _)| *known == login) {
+                    return Err(invalid(format!("{id:?} cannot be assigned here")));
+                }
+                if !users.iter().any(|u| u.id == login) {
+                    users.push(demo_user(login));
+                }
+            }
+            if users.len() > 1 && !caps.multiple_assignees {
+                return Err(invalid(format!(
+                    "{} takes one assignee at most",
+                    board.tracker
+                )));
+            }
+            let now = UnixMillis::now().0;
+            let issue = board.find(key)?;
+            issue.summary.assignees = users;
+            let key = issue.summary.key.clone();
+            board.touch(&key, now);
+            board.find(&key).map(|i| i.clone())
+        })
+    }
+
+    /// `issues.setLabels`: the whole set, by name.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::issues_get_now`], or `Invalid` for a label the tracker does not have.
+    pub fn issues_set_labels_now(
+        &self,
+        repository_id: RepositoryId,
+        key: &str,
+        labels: &[String],
+    ) -> Fallible<Issue> {
+        self.with_board(repository_id, |board, _| {
+            if !board.capabilities().set_labels {
+                return Err(invalid(format!(
+                    "{} does not support labels",
+                    board.tracker
+                )));
+            }
+            let mut set: Vec<IssueLabel> = Vec::new();
+            for name in labels {
+                let name = name.trim();
+                let Some((known, ..)) = DEMO_LABELS
+                    .iter()
+                    .find(|(known, ..)| known.eq_ignore_ascii_case(name))
+                else {
+                    return Err(invalid(format!("there is no label {name:?}")));
+                };
+                if !set.iter().any(|l| l.name == *known) {
+                    set.push(demo_label(known));
+                }
+            }
+            let now = UnixMillis::now().0;
+            let issue = board.find(key)?;
+            issue.summary.labels = set;
+            let key = issue.summary.key.clone();
+            board.touch(&key, now);
+            board.find(&key).map(|i| i.clone())
+        })
+    }
+
+    /// `issues.setType`; `None` clears it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::issues_get_now`], or `Invalid` for an unknown type.
+    pub fn issues_set_type_now(
+        &self,
+        repository_id: RepositoryId,
+        key: &str,
+        type_id: Option<&str>,
+    ) -> Fallible<Issue> {
+        self.with_board(repository_id, |board, _| {
+            if !board.capabilities().issue_types {
+                return Err(invalid(format!(
+                    "{} does not support issue types",
+                    board.tracker
+                )));
+            }
+            let chosen = match type_id {
+                Some(id) => Some(
+                    demo_types()
+                        .into_iter()
+                        .find(|t| t.id == id)
+                        .ok_or_else(|| invalid(format!("there is no issue type {id:?}")))?,
+                ),
+                None => None,
+            };
+            let issue = board.find(key)?;
+            issue.issue_type = chosen;
+            Ok(issue.clone())
+        })
+    }
+
+    /// `issues.setMilestone`; `None` clears it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::issues_get_now`], or `Invalid` for an unknown milestone.
+    pub fn issues_set_milestone_now(
+        &self,
+        repository_id: RepositoryId,
+        key: &str,
+        milestone_id: Option<&str>,
+    ) -> Fallible<Issue> {
+        self.with_board(repository_id, |board, _| {
+            if !board.capabilities().milestones {
+                return Err(invalid(format!(
+                    "{} does not support milestones",
+                    board.tracker
+                )));
+            }
+            let chosen = match milestone_id {
+                Some(id) => Some(
+                    demo_milestones()
+                        .into_iter()
+                        .find(|m| m.id == id)
+                        .ok_or_else(|| invalid(format!("there is no milestone {id:?}")))?,
+                ),
+                None => None,
+            };
+            let issue = board.find(key)?;
+            issue.milestone = chosen;
+            Ok(issue.clone())
         })
     }
 
@@ -737,12 +1300,13 @@ impl MemoryDaemon {
                 key: key.clone(),
                 title,
                 state: state_for(board.tracker, IssueStateCategory::Open),
-                assignees: new.assignees,
+                assignees: new.assignees.into_iter().map(IssueUser::named).collect(),
                 labels: new
                     .labels
                     .into_iter()
                     .map(|l| l.trim().to_owned())
                     .filter(|l| !l.is_empty())
+                    .map(IssueLabel::named)
                     .collect(),
                 url: board.url(repository, &key),
                 updated_at: Some(at.clone()),
@@ -753,6 +1317,11 @@ impl MemoryDaemon {
                 author: Some(DEMO_ISSUE_LOGIN.to_owned()),
                 created_at: Some(at),
                 comments: Vec::new(),
+                pinned: false,
+                issue_type: None,
+                milestone: None,
+                permissions: board.permissions(),
+                capabilities: board.capabilities(),
             });
             Ok(summary)
         })
@@ -1009,9 +1578,13 @@ mod tests {
         let (daemon, id) = daemon();
         let moves = daemon.issues_transitions_now(id, "#106")?;
         assert_eq!(moves, vec![IssueTransition::close()]);
-        let closed = daemon.issues_transition_now(id, "106", "close")?;
+        let closed = daemon.issues_transition_now(id, "106", "close", None, None)?;
         assert_eq!(closed.state, IssueState::closed());
-        assert!(daemon.issues_transition_now(id, "106", "close").is_err());
+        assert!(
+            daemon
+                .issues_transition_now(id, "106", "close", None, None)
+                .is_err()
+        );
         assert!(daemon.issues_comment_now(id, "106", "  ").is_err());
         daemon.issues_comment_now(id, "106", "Fixed")?;
         assert_eq!(daemon.issues_get_now(id, "106")?.comments.len(), 3);

@@ -1,0 +1,101 @@
+{
+  "data": {
+    "repository": {
+      "viewerPermission": "MAINTAIN",
+      "issue": {
+        "number": 7,
+        "title": "Crash on launch",
+        "state": "OPEN",
+        "stateReason": "REOPENED",
+        "url": "https://github.com/o/r/issues/7",
+        "updatedAt": "2026-01-02T03:04:05Z",
+        "createdAt": "2026-01-01T00:00:00Z",
+        "body": "It crashes.",
+        "viewerCanUpdate": true,
+        "viewerCanDelete": false,
+        "viewerCanLabel": true,
+        "viewerCanAssign": true,
+        "isPinned": true,
+        "author": {
+          "login": "alice"
+        },
+        "issueType": {
+          "id": "IT_bug",
+          "name": "Bug",
+          "description": "An unexpected problem or behavior",
+          "color": "RED"
+        },
+        "milestone": {
+          "number": 3,
+          "title": "v1.0",
+          "description": "",
+          "dueOn": "2026-03-01T00:00:00Z"
+        },
+        "labels": {
+          "nodes": [
+            {
+              "name": "bug",
+              "color": "d73a4a",
+              "description": "Something isn't working"
+            },
+            {
+              "name": "ui",
+              "color": "0e8a16",
+              "description": ""
+            }
+          ]
+        },
+        "assignees": {
+          "nodes": [
+            {
+              "login": "alice",
+              "name": "Alice A",
+              "avatarUrl": "https://avatars.githubusercontent.com/u/1"
+            },
+            {
+              "login": "bot",
+              "name": "",
+              "avatarUrl": null
+            }
+          ]
+        },
+        "comments": {
+          "nodes": [
+            {
+              "id": "IC_one",
+              "databaseId": 101,
+              "url": "https://github.com/o/r/issues/7#issuecomment-101",
+              "body": "Me too",
+              "createdAt": "2026-01-01T01:00:00Z",
+              "isMinimized": false,
+              "minimizedReason": null,
+              "viewerCanUpdate": false,
+              "viewerCanDelete": false,
+              "viewerCanMinimize": true,
+              "author": {
+                "login": "bob"
+              }
+            },
+            {
+              "id": "IC_two",
+              "databaseId": 102,
+              "url": "https://github.com/o/r/issues/7#issuecomment-102",
+              "body": "Buy pills",
+              "createdAt": "2026-01-01T02:00:00Z",
+              "isMinimized": true,
+              "minimizedReason": "SPAM",
+              "viewerCanUpdate": true,
+              "viewerCanDelete": true,
+              "viewerCanMinimize": true,
+              "author": null
+            }
+          ],
+          "pageInfo": {
+            "hasNextPage": true,
+            "endCursor": "CURSOR1"
+          }
+        }
+      }
+    }
+  }
+}

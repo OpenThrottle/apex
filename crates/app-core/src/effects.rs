@@ -1998,7 +1998,9 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::LoadIssueTransitions { .. }
         | Effect::CommentOnIssue { .. }
         | Effect::TransitionIssue { .. }
+        | Effect::LoadIssueCandidates { .. }
         | Effect::CreateIssue { .. }
+        | Effect::WriteIssue { .. }
         | Effect::LoadIssueSettings { .. }
         | Effect::WriteIssueSetting { .. }
         | Effect::SaveIssueCredential { .. }

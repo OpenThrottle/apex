@@ -132,6 +132,31 @@ final class AppModel: ObservableObject {
                 #endif
                 try? await Task.sleep(nanoseconds: 1_800_000_000)
             }
+            // `OT_APP_OPEN_ISSUE=<key>` opens that issue (the demo's are `101` to `106`) and
+            // `OT_APP_ISSUES_STAGE=edit|delete|assignees|labels|type|milestone|new-issue|new-issue-labels|duplicate`
+            // stages one more state, as the Dioxus app does (screenshots).
+            if let key = env["OT_APP_OPEN_ISSUE"] {
+                let issues = { (input: IssuesInput) in self.send(.issues(input: input)) }
+                issues(.refresh)
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                issues(.openIssue(key: key))
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                switch env["OT_APP_ISSUES_STAGE"] {
+                case "edit": issues(.startEdit(commentId: nil))
+                case "delete": issues(.requestDelete(commentId: nil))
+                case "assignees": issues(.openPicker(kind: .assignees))
+                case "labels": issues(.openPicker(kind: .labels))
+                case "type": issues(.openPicker(kind: .issueType))
+                case "milestone": issues(.openPicker(kind: .milestone))
+                case "new-issue": issues(.startNewIssue)
+                case "new-issue-labels":
+                    issues(.startNewIssue)
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    issues(.openPicker(kind: .newIssueLabels))
+                case "duplicate": issues(.transition(transitionId: "close:duplicate"))
+                default: break
+                }
+            }
             if env["OT_APP_DRAWER"] != nil { send(.toggleChatDrawer) }
             if let repositoryId = env["OT_APP_WORKTREE_APPROVAL"] {
                 send(.openWorktreeApproval(repositoryId: repositoryId))
@@ -415,7 +440,7 @@ final class AppModel: ObservableObject {
             )
         }
 
-        /// `OT_APP_START_TAB=plans|chats|scheduled|projects|repositories|search|usage|settings`, for screenshots.
+        /// `OT_APP_START_TAB=plans|chats|scheduled|projects|repositories|search|usage|issues|settings`, for screenshots.
         static func startTabFromEnvironment() -> Tab? {
             switch ProcessInfo.processInfo.environment["OT_APP_START_TAB"] {
             case "plans": .plans
@@ -425,6 +450,7 @@ final class AppModel: ObservableObject {
             case "repositories": .repositories
             case "search": .search
             case "usage": .usage
+            case "issues": .issues
             case "settings": .settings
             default: nil
             }
