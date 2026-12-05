@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM worktree_command_approvals WHERE repository_id = ?1 AND kind = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "cab095f68410e662406ea3cfc1b08bf44a7da2ceceb4b864533ca12d4a92113c"
+}

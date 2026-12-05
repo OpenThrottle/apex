@@ -49,6 +49,7 @@ pub(crate) struct CheckoutRow {
     foreign_skill_injection_enabled: bool,
     managed: bool,
     busy: bool,
+    missing_since: Option<i64>,
     created_at: i64,
     updated_at: i64,
 }
@@ -67,6 +68,7 @@ impl TryFrom<CheckoutRow> for Checkout {
             foreign_skill_injection_enabled: row.foreign_skill_injection_enabled,
             managed: row.managed,
             busy: row.busy,
+            missing_since: row.missing_since.map(UnixMillis),
             created_at: UnixMillis(row.created_at),
             updated_at: UnixMillis(row.updated_at),
         })
@@ -116,7 +118,7 @@ pub(crate) async fn list_checkouts_in(
                   EXISTS (SELECT 1 FROM plan_runs r
                           WHERE r.settled_at IS NULL
                             AND (r.checkout_id = c.id OR r.checkout = c.path)) AS "busy!: bool",
-                  c.created_at, c.updated_at
+                  c.missing_since, c.created_at, c.updated_at
            FROM repository_checkouts c
            WHERE (?1 IS NULL OR c.repository_id = ?1) AND (?2 IS NULL OR c.path = ?2)
            ORDER BY c.path"#,
@@ -144,7 +146,7 @@ pub(crate) async fn resolve_checkout_in(
                   EXISTS (SELECT 1 FROM plan_runs r
                           WHERE r.settled_at IS NULL
                             AND (r.checkout_id = c.id OR r.checkout = c.path)) AS "busy!: bool",
-                  c.created_at, c.updated_at
+                  c.missing_since, c.created_at, c.updated_at
            FROM repository_checkouts c
            WHERE c.path = ?1 OR substr(?1, 1, length(c.path) + 1) = c.path || '/'
            ORDER BY length(c.path) DESC
@@ -246,6 +248,7 @@ async fn upsert_checkout_in(
              display_name = coalesce(?6, display_name),
              foreign_skill_injection_enabled = excluded.foreign_skill_injection_enabled,
              managed = max(managed, excluded.managed),
+             missing_since = NULL,
              updated_at = excluded.updated_at
          WHERE repository_id = excluded.repository_id",
         id,
@@ -612,7 +615,7 @@ impl Store {
                       EXISTS (SELECT 1 FROM plan_runs r
                               WHERE r.settled_at IS NULL
                                 AND (r.checkout_id = c.id OR r.checkout = c.path)) AS "busy!: bool",
-                      c.created_at, c.updated_at
+                      c.missing_since, c.created_at, c.updated_at
                FROM repository_checkouts c
                WHERE c.id = ?1"#,
             id,

@@ -1908,7 +1908,10 @@ impl ChatListScreen {
                 snippet: None,
                 selected: selected == Some(item.chat.id),
                 actions: self.row_actions(item),
-                copy_actions: chat_ref::copy_actions(&item.chat.id, item.chat.pr_url.as_deref()),
+                copy_actions: chat_ref::copy_actions(
+                    &item.chat.id,
+                    item.chat.first_pull_request_url(),
+                ),
                 can_rename: self.online,
                 can_pin: self.online,
                 can_delete: self.online && !item.running,
@@ -2094,7 +2097,9 @@ pub(crate) mod tests {
             forked_from_chat_id: None,
             parent_chat_id: None,
             plan_id: None,
-            pr_url: None,
+            pull_requests: Vec::new(),
+            pending_repository_ids: Vec::new(),
+            thread_folder: None,
             group_id: None,
             created_at: UnixMillis(updated),
             updated_at: UnixMillis(updated),
@@ -2264,7 +2269,11 @@ pub(crate) mod tests {
     fn a_row_with_a_stored_pr_offers_its_link_without_being_opened() {
         let mut screen = screen();
         let mut with_pr = item("Shipped", NOW - HOUR, false, false);
-        with_pr.chat.pr_url = Some("https://github.com/o/r/pull/7".to_owned());
+        with_pr.chat.pull_requests = vec![ot_client::domain::ChatPullRequest {
+            repository_id: ot_client::domain::RepositoryId::new_v7(),
+            url: "https://github.com/o/r/pull/7".to_owned(),
+            number: Some(7),
+        }];
         let without = item("Talked", NOW - 2 * HOUR, false, false);
         load(&mut screen, vec![with_pr, without], None);
         let view = screen.view(None);

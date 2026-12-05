@@ -6,11 +6,12 @@ use std::sync::Arc;
 
 use ot_client::PrunedBranch;
 use ot_client::domain::{
-    AddedFolder, CloneEvent, CloneStart, CloneStatus, CreatedRepository, ForgeKind, Issue,
-    IssueComment, IssueFilter, IssueSummary, IssueTrackerKind, IssueTransition, JiraProject, JobId,
-    LinearTeam, McpField, McpScope, NewIssue, NewProjectAction, NewProjectRemote, ProjectAction,
-    ProjectActionId, ProjectActionPatch, PublishedRepository, RemoteOwner, RemoteRepository,
-    SearchSource, SettingKey, SettingsScope, WorktreeSettingsPatch,
+    AddedFolder, CloneEvent, CloneStart, CloneStatus, CreatedRepository, DiscoveryReport,
+    ForgeKind, Issue, IssueComment, IssueFilter, IssueSummary, IssueTrackerKind, IssueTransition,
+    JiraProject, JobId, LinearTeam, McpField, McpScope, NewIssue, NewProjectAction,
+    NewProjectRemote, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder,
+    ProjectFolderId, PublishedRepository, RemoteOwner, RemoteRepository, SearchSource, SettingKey,
+    SettingsScope, WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
 };
 use ot_client::domain::{
     AgentStatus, AvatarMime, Chat, ChatChild, ChatGroup, ChatGroupId, ChatId, ChatIssueLink,
@@ -21,17 +22,18 @@ use ot_client::domain::{
     UsageRange, WorkStatus,
 };
 use ot_client::{
-    AgentSessionChange, Base64Bytes, ChatAppResource, ChatSent, ChatSession, ChatStreamEvent,
-    ChatTurnsPage, Conflict, Cursor, DirectoryListing, EntityChanged, FieldError, FileSearchParams,
-    FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, IssueCredentialStatus,
-    IssueCredentialUpdate, IssueList, IssuesStatus, McpCatalogEntry, McpImportPick, McpImportScan,
-    McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
-    McpSecretSaved, NewMcpInstance, OtApiClient, Page, PairingInvite, PathInfo, PathUpdate,
-    PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, ResolvedItem,
+    AgentSessionChange, Base64Bytes, ChangesBase, ChatAppResource, ChatChanges, ChatSent,
+    ChatSession, ChatStreamEvent, ChatTurnsPage, Conflict, Cursor, DirectoryListing, EntityChanged,
+    FieldError, FileSearchParams, FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate,
+    IdMatch, IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuesStatus,
+    McpCatalogEntry, McpImportPick, McpImportScan, McpImported, McpInstancePatch, McpInstanceRef,
+    McpInstanceState, McpOAuthStarted, McpSecretSaved, NewMcpInstance, OtApiClient, Page,
+    PairingInvite, PathInfo, PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar,
+    ProjectSummary, RepoActionResult, ResolvedItem, RewindConfirm, RewindPreview, RewindResult,
     ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
-    ScheduledWorktreeSize, SettingEntry, SourceControlStatus, TaskStatusChanged, TerminalEvent,
-    TerminalId, TerminalOutput, TerminalSummary, TurnSettings, UsageSummary, WakeSetting,
-    WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
+    ScheduledWorktreeSize, SettingEntry, ShipMessages, SourceControlStatus, TaskStatusChanged,
+    TerminalEvent, TerminalId, TerminalOutput, TerminalSummary, TurnSettings, UsageSummary,
+    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
     WorktreeSettingsState, codes,
 };
 use tokio::sync::mpsc;
@@ -926,6 +928,117 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         id: TerminalId,
     ) -> impl Future<Output = Fallible<TerminalOutputStream>> + Send;
+
+    // ----- project folders (OT plan a2a61f62) -----
+    /// A project's folders, oldest first (`project.listFolders`).
+    fn project_list_folders(
+        &self,
+        project_id: ProjectId,
+    ) -> impl Future<Output = Fallible<Vec<ProjectFolder>>> + Send;
+    /// Add a folder to a project (`project.addFolder`).
+    fn project_add_folder(
+        &self,
+        project_id: ProjectId,
+        path: String,
+    ) -> impl Future<Output = Fallible<ProjectFolder>> + Send;
+    /// Import a `.code-workspace` file (`project.importWorkspace`).
+    fn project_import_workspace(
+        &self,
+        project_id: ProjectId,
+        path: String,
+    ) -> impl Future<Output = Fallible<WorkspaceImport>> + Send;
+    /// Remove a folder, unlinking the repositories only it held (`project.removeFolder`).
+    fn project_remove_folder(
+        &self,
+        project_id: ProjectId,
+        folder_id: ProjectFolderId,
+    ) -> impl Future<Output = Fallible<ProjectSummary>> + Send;
+    /// Scan the project's root folders again (`project.rescanFolders`).
+    fn project_rescan_folders(
+        &self,
+        project_id: ProjectId,
+    ) -> impl Future<Output = Fallible<Vec<DiscoveryReport>>> + Send;
+
+    // ----- per-repository changes of a chat, and its thread's repositories -----
+    /// What the chat changed, one group per repository (`chat.changes`).
+    fn chat_changes(
+        &self,
+        chat_id: ChatId,
+        base: Option<ChangesBase>,
+    ) -> impl Future<Output = Fallible<ChatChanges>> + Send;
+    /// Commit one checkout's changes (`chat.commit`).
+    fn chat_commit(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        message: Option<String>,
+    ) -> impl Future<Output = Fallible<RepoActionResult>> + Send;
+    /// Push one checkout's branch (`chat.push`).
+    fn chat_push(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+    ) -> impl Future<Output = Fallible<RepoActionResult>> + Send;
+    /// Open the chat's pull request in one checkout's repository (`chat.openPullRequest`).
+    fn chat_open_pull_request(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        draft: Option<bool>,
+    ) -> impl Future<Output = Fallible<RepoActionResult>> + Send;
+    /// Commit, push and open a pull request for every changed repository (`chat.shipAll`).
+    fn chat_ship_all(
+        &self,
+        chat_id: ChatId,
+        messages: Option<ShipMessages>,
+        draft: Option<bool>,
+    ) -> impl Future<Output = Fallible<Vec<RepoActionResult>>> + Send;
+    /// Queue repositories for the thread's next turn (`chat.addRepositories`).
+    fn chat_add_repositories(
+        &self,
+        chat_id: ChatId,
+        repository_ids: Vec<RepositoryId>,
+        base: Option<String>,
+    ) -> impl Future<Output = Fallible<Chat>> + Send;
+    /// Undo a queued addition (`chat.removePendingRepository`).
+    fn chat_remove_pending_repository(
+        &self,
+        chat_id: ChatId,
+        repository_id: RepositoryId,
+    ) -> impl Future<Output = Fallible<Chat>> + Send;
+    /// What rewinding to a turn would do (`chat.rewindPreview`).
+    fn chat_rewind_preview(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+    ) -> impl Future<Output = Fallible<RewindPreview>> + Send;
+    /// Rewind every repository of the chat to before a turn (`chat.rewind`).
+    fn chat_rewind(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        confirm: RewindConfirm,
+    ) -> impl Future<Output = Fallible<RewindResult>> + Send;
+
+    // ----- a repository's own worktree commands -----
+    /// The `create` and `remove` commands of `.openthrottle/worktree.json` (`worktree.commands`).
+    fn worktree_commands(
+        &self,
+        repository_id: RepositoryId,
+    ) -> impl Future<Output = Fallible<WorktreeCommands>> + Send;
+    /// Approve the command whose text hashes to `hash` (`worktree.approveCommand`).
+    fn worktree_approve_command(
+        &self,
+        repository_id: RepositoryId,
+        kind: WorktreeCommandKind,
+        hash: String,
+    ) -> impl Future<Output = Fallible<WorktreeCommands>> + Send;
+    /// Withdraw an approval (`worktree.revokeCommand`).
+    fn worktree_revoke_command(
+        &self,
+        repository_id: RepositoryId,
+        kind: WorktreeCommandKind,
+    ) -> impl Future<Output = Fallible<WorktreeCommands>> + Send;
 }
 
 /// Makes (and re-makes) the connection to a daemon.
@@ -2233,6 +2346,173 @@ impl AppClient for ot_client::Client {
             }
         });
         Ok(rx)
+    }
+
+    async fn project_list_folders(&self, project_id: ProjectId) -> Fallible<Vec<ProjectFolder>> {
+        OtApiClient::project_list_folders(self, project_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn project_add_folder(
+        &self,
+        project_id: ProjectId,
+        path: String,
+    ) -> Fallible<ProjectFolder> {
+        OtApiClient::project_add_folder(self, project_id, path)
+            .await
+            .map_err(failure)
+    }
+
+    async fn project_import_workspace(
+        &self,
+        project_id: ProjectId,
+        path: String,
+    ) -> Fallible<WorkspaceImport> {
+        OtApiClient::project_import_workspace(self, project_id, path)
+            .await
+            .map_err(failure)
+    }
+
+    async fn project_remove_folder(
+        &self,
+        project_id: ProjectId,
+        folder_id: ProjectFolderId,
+    ) -> Fallible<ProjectSummary> {
+        OtApiClient::project_remove_folder(self, project_id, folder_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn project_rescan_folders(
+        &self,
+        project_id: ProjectId,
+    ) -> Fallible<Vec<DiscoveryReport>> {
+        OtApiClient::project_rescan_folders(self, project_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_changes(
+        &self,
+        chat_id: ChatId,
+        base: Option<ChangesBase>,
+    ) -> Fallible<ChatChanges> {
+        OtApiClient::chat_changes(self, chat_id, base)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_commit(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        message: Option<String>,
+    ) -> Fallible<RepoActionResult> {
+        OtApiClient::chat_commit(self, chat_id, checkout_id, message, None)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_push(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+    ) -> Fallible<RepoActionResult> {
+        OtApiClient::chat_push(self, chat_id, checkout_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_open_pull_request(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        draft: Option<bool>,
+    ) -> Fallible<RepoActionResult> {
+        OtApiClient::chat_open_pull_request(self, chat_id, checkout_id, None, None, draft)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_ship_all(
+        &self,
+        chat_id: ChatId,
+        messages: Option<ShipMessages>,
+        draft: Option<bool>,
+    ) -> Fallible<Vec<RepoActionResult>> {
+        OtApiClient::chat_ship_all(self, chat_id, messages, draft)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_add_repositories(
+        &self,
+        chat_id: ChatId,
+        repository_ids: Vec<RepositoryId>,
+        base: Option<String>,
+    ) -> Fallible<Chat> {
+        OtApiClient::chat_add_repositories(self, chat_id, repository_ids, base)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_remove_pending_repository(
+        &self,
+        chat_id: ChatId,
+        repository_id: RepositoryId,
+    ) -> Fallible<Chat> {
+        OtApiClient::chat_remove_pending_repository(self, chat_id, repository_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_rewind_preview(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+    ) -> Fallible<RewindPreview> {
+        OtApiClient::chat_rewind_preview(self, chat_id, turn_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_rewind(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        confirm: RewindConfirm,
+    ) -> Fallible<RewindResult> {
+        OtApiClient::chat_rewind(self, chat_id, turn_id, confirm)
+            .await
+            .map_err(failure)
+    }
+
+    async fn worktree_commands(&self, repository_id: RepositoryId) -> Fallible<WorktreeCommands> {
+        OtApiClient::worktree_commands(self, repository_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn worktree_approve_command(
+        &self,
+        repository_id: RepositoryId,
+        kind: WorktreeCommandKind,
+        hash: String,
+    ) -> Fallible<WorktreeCommands> {
+        OtApiClient::worktree_approve_command(self, repository_id, kind, hash)
+            .await
+            .map_err(failure)
+    }
+
+    async fn worktree_revoke_command(
+        &self,
+        repository_id: RepositoryId,
+        kind: WorktreeCommandKind,
+    ) -> Fallible<WorktreeCommands> {
+        OtApiClient::worktree_revoke_command(self, repository_id, kind)
+            .await
+            .map_err(failure)
     }
 }
 

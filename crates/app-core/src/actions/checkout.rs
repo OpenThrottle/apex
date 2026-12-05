@@ -46,6 +46,7 @@ mod tests {
             foreign_skill_injection_enabled: false,
             managed: false,
             busy: false,
+            missing_since: None,
             created_at: UnixMillis(0),
             updated_at: UnixMillis(0),
         }

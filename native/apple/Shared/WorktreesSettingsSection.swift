@@ -38,6 +38,9 @@ struct WorktreesSettingsSection: View {
     }
 
     @ViewBuilder private var cards: some View {
+        if let commands = view.commands {
+            WorktreeCommandsBlock(view: commands, input: input)
+        }
         SettingsSectionHeading(view.creationHeading)
         SettingsCard {
             SettingsTextRow(
@@ -242,6 +245,90 @@ private struct PreviewRow: View {
             }
             .otPadding(.vertical, .md)
             .otPadding(.horizontal, .lg)
+        }
+    }
+}
+
+/// A repository's own worktree commands from `.openthrottle/worktree.json` (OT plan a2a61f62): the
+/// exact text each runs, whether it is approved, and Approve or Revoke. A command never runs until
+/// the user approved this text; a file that changed since needs approving again.
+private struct WorktreeCommandsBlock: View {
+    let view: WorktreeCommandsView
+    let input: (WorktreeInput) -> Void
+
+    var body: some View {
+        SettingsSectionHeading(view.heading)
+        Text(view.description)
+            .otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        if let error = view.error { Banner(text: error, tone: .danger) }
+        if let message = view.emptyMessage {
+            Text(message).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+        }
+        if !view.rows.isEmpty {
+            SettingsCard {
+                ForEach(view.rows, id: \.kind) { row in CommandRow(row: row, input: input) }
+            }
+        }
+        ForEach(Array(view.warnings.enumerated()), id: \.offset) { _, warning in
+            Text(warning).otFont(.caption).foregroundStyle(Tokens.Colors.toneWarning)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+private struct CommandRow: View {
+    let row: WorktreeCommandRowView
+    let input: (WorktreeInput) -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider().overlay(Tokens.Colors.border)
+            OTVStack(alignment: .leading, spacing: .sm) {
+                OTHStack(spacing: .sm) {
+                    Text(row.label).otFont(.body, weight: .semibold).foregroundStyle(Tokens.Colors.text)
+                    SoftPill(text: row.statusLabel, tone: row.tone)
+                    Spacer(minLength: 0)
+                    action
+                }
+                Text(row.description)
+                    .otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                ScrollView(.horizontal) {
+                    Text(row.command)
+                        .otFont(.mono)
+                        .foregroundStyle(Tokens.Colors.text)
+                        .textSelection(.enabled)
+                        .fixedSize()
+                        .otPadding(.vertical, .xs)
+                        .otPadding(.horizontal, .sm)
+                }
+                .background(Tokens.Colors.inputBackground, in: RoundedRectangle(cornerRadius: Tokens.Radius.sm))
+                .accessibilityLabel(row.label)
+                .accessibilityValue(row.command)
+                if !row.canApprove && !row.canRevoke { TouchReasons(reasons: [row.disabledReason]) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .otPadding(.vertical, .md)
+            .otPadding(.horizontal, .lg)
+        }
+    }
+
+    @ViewBuilder private var action: some View {
+        if row.approved {
+            Button("Revoke") { input(.revokeCommand(kind: row.kind)) }
+                .buttonStyle(.bordered)
+                .disabled(!row.canRevoke || row.busy)
+                .otDisabledHelp(enabled: row.canRevoke, reason: row.disabledReason)
+                .accessibilityLabel("Revoke approval of the \(row.label)")
+        } else {
+            Button("Approve") { input(.approveCommand(kind: row.kind)) }
+                .buttonStyle(.borderedProminent).tint(OTTheme.toneActive)
+                .disabled(!row.canApprove || row.busy)
+                .otDisabledHelp(enabled: row.canApprove, reason: row.disabledReason)
+                .accessibilityLabel("Approve the \(row.label)")
         }
     }
 }

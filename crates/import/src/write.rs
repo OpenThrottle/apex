@@ -1337,6 +1337,7 @@ async fn chats(
                 finished_at: finished.map(UnixMillis),
                 cancel_requested_at: None,
                 agent_account: account.cloned(),
+                kind: Default::default(),
             };
             let at = rows.user.created_at;
             let finished_at = finished.unwrap_or(at);

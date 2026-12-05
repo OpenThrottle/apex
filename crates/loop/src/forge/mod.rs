@@ -123,6 +123,16 @@ pub trait Forge: Send + Sync + fmt::Debug {
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<PullRequest, ForgeError>>;
 
+    /// Replace the body of pull request `number` with `body`, asked from the repository at `dir`
+    /// (OT plan a2a61f62: a chat's pull requests link each other once all are open).
+    fn update_pull_request_body<'a>(
+        &'a self,
+        dir: &'a Path,
+        number: i64,
+        body: &'a str,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<(), ForgeError>>;
+
     /// The pull request number this forge's squash-merge commit `subject` names (GitHub ends it
     /// `(#N)`, GitLab says `See merge request group/proj!N`, Azure `Merged PR N: ...`).
     fn squash_pr_number(&self, subject: &str) -> Option<i64>;

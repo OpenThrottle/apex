@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM chat_turn_snapshots\n             WHERE chat_id = ?1 AND turn_id NOT IN (\n                 SELECT turn_id FROM chat_turn_snapshots WHERE chat_id = ?1\n                 GROUP BY turn_id ORDER BY MAX(created_at) DESC, turn_id DESC LIMIT ?2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "503bdd3792331a2617db55786d58e696743aa79473390e762a73a139f08bdc9c"
+}

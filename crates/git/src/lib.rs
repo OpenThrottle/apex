@@ -1,19 +1,35 @@
 //! Running git and creating worktrees: a leaf crate (no internal dependencies) shared by the OT
-//! Loop and by chat turns that run in a new worktree. Always a typed argv, never a shell.
+//! Loop and by chat turns that run in a new worktree. Git itself always runs as a typed argv, never through a shell; only a
+//! repository's own approved worktree commands (`custom_worktree`) run through `sh -c`.
 
 mod clone;
+mod commit;
+pub mod custom_worktree;
+mod diff;
 mod git;
 mod inspect;
 mod push;
+mod snapshot;
+mod status;
 mod worktree;
 
 pub use clone::{CloneError, CloneProgress, clone, is_ssh_access_failure, parse_progress};
+pub use commit::{CommitOutcome, CommitRequest, commit};
+pub use diff::{
+    Diff, DiffBase, DiffLine, FileDiff, Hunk, LineKind, MAX_DIFF_LINES, MAX_UNTRACKED_BYTES, diff,
+};
 pub use git::{Git, GitError, GitOutput};
 pub use inspect::{
     current_branch, default_branch, has_unpushed, is_ancestor, is_dirty, main_checkout, origin_url,
-    remote_tracking_copies, toplevel,
+    remote_tracking_copies, submodule_paths, toplevel,
 };
-pub use push::{PushError, push_upstream};
+pub use push::{PushError, PushOutcome, push_upstream, push_with_upstream};
+pub use snapshot::{
+    DroppedCommits, MARKER as SNAPSHOT_MARKER, Snapshot, capture_tree, delete_refs,
+    delete_snapshot_refs, dropped_commits, files_changed, list_refs, prune_snapshots,
+    read_snapshot, ref_exists, restore, snapshot,
+};
+pub use status::{ChangeKind, Status, StatusEntry, status};
 pub use worktree::{
     Placement, base_ref, branch_of, delete_branch, prepare, remove_worktree, resolves, slug,
     valid_branch,

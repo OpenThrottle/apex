@@ -530,7 +530,16 @@ fn chat_item(id: ChatId, pr_url: Option<&str>) -> ChatListItem {
             forked_from_chat_id: None,
             parent_chat_id: None,
             plan_id: None,
-            pr_url: pr_url.map(str::to_owned),
+            pull_requests: pr_url
+                .map(|url| ot_client::domain::ChatPullRequest {
+                    repository_id: ot_client::domain::RepositoryId::new_v7(),
+                    url: url.to_owned(),
+                    number: None,
+                })
+                .into_iter()
+                .collect(),
+            pending_repository_ids: Vec::new(),
+            thread_folder: None,
             group_id: None,
             created_at: UnixMillis(1),
             updated_at: UnixMillis(1),

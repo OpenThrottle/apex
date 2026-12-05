@@ -93,7 +93,7 @@ async fn the_sidebar_groups_pages_and_shows_a_running_badge() -> anyhow::Result<
     controller.intent(Intent::LoadMoreChats);
     let view = frames
         .until("the second page", |v| {
-            list(v).is_some_and(|l| l.row_count == 64)
+            list(v).is_some_and(|l| l.row_count == 65)
         })
         .await?;
     assert!(list(&view).is_some_and(|l| !l.has_more));

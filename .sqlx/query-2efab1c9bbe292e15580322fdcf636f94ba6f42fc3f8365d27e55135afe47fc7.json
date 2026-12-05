@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT ch.id AS \"id!\", ch.thread_folder AS \"thread_folder!\", ch.targets AS \"targets!\"\n               FROM chats ch\n               WHERE ch.thread_folder IS NOT NULL\n                 AND EXISTS (SELECT 1 FROM json_each(ch.targets) j WHERE j.value = ?1)\n               ORDER BY ch.created_at, ch.id LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chats",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "thread_folder!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chats",
+            "name": "thread_folder"
+          }
+        }
+      },
+      {
+        "name": "targets!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chats",
+            "name": "targets"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "2efab1c9bbe292e15580322fdcf636f94ba6f42fc3f8365d27e55135afe47fc7"
+}

@@ -226,6 +226,9 @@ pub fn conflict_message(conflict: &ot_client::Conflict) -> String {
         Conflict::NotARepository { path, file_count } => {
             format!("{path} is not a git repository yet ({file_count} files).")
         }
+        Conflict::ChatBusy { .. } => {
+            "This chat has a turn queued or running. Wait for it or stop it first.".to_owned()
+        }
         Conflict::ChildrenRunning { running: 1, .. } => {
             "An agent this chat delegated is still running. Stop it first.".to_owned()
         }
@@ -240,6 +243,12 @@ pub fn conflict_message(conflict: &ot_client::Conflict) -> String {
         } => checkout_sentence(repository_name, path.as_deref(), problem),
         // The sentence names every step that finished and the one that failed.
         Conflict::PublishIncomplete { .. } => conflict.to_string(),
+        Conflict::ProjectFolderCapReached { max } => format!(
+            "This project already has the most folders it can hold ({max}). Remove one first."
+        ),
+        Conflict::ProjectRepositoryCapReached { max } => format!(
+            "This project already has the most repositories it can hold ({max}). Unlink one first."
+        ),
         // The sentence says which rule and what to change.
         Conflict::ActionCapReached { .. }
         | Conflict::ActionNameTaken { .. }

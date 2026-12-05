@@ -11,12 +11,15 @@ use ot_app_core::{
 };
 use ot_app_core::{PromptSegment, composer_editor::mention_text};
 
+use crate::changes::ChangesPanel;
 use crate::chat_list::open_chat;
 use crate::common::{Banner, Dot, Empty, Icon, Pill, Wide, send};
 use crate::composer::Composer;
 use crate::file_icon::FileIcon;
 use crate::markdown::Markdown;
+use crate::rewind::{RewindAction, RewindDialog, RewindMarker};
 use crate::sandbox::{FrameMessage, SandboxFrame};
+use crate::worktree_picker::{ThreadRepositories, WorktreePrompts};
 
 const ICON_STOP: &str = "M7 7h10v10H7z";
 const ICON_RETRY: &str = "M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5";
@@ -79,6 +82,9 @@ pub fn ChatScreen(view: ChatView, online: bool) -> Element {
     rsx! {
         div { class: "chat",
             Thread { view: view.clone() }
+            if view.changes.visible {
+                ChangesPanel { view: view.changes.clone() }
+            }
             if !online {
                 div { class: "chat-offline", "You are offline. Threads are read-only until the daemon is back." }
             }
@@ -88,11 +94,16 @@ pub fn ChatScreen(view: ChatView, online: bool) -> Element {
             if !view.queued.is_empty() {
                 QueueStrip { view: view.clone() }
             }
+            WorktreePrompts { prompts: view.worktree_prompts.clone() }
+            ThreadRepositories { view: view.thread_repositories.clone() }
             if !view.linked_issues.is_empty() {
                 LinkedIssues { chips: view.linked_issues.clone(), hint: view.linked_issues_hint.clone() }
             }
             // Keyed by chat, so switching chats starts the composer's typing state afresh.
             Composer { key: "{key}", composer: view.composer.clone(), online, focus: view.focus_composer }
+            if let Some(rewind) = &view.rewind {
+                RewindDialog { view: rewind.clone() }
+            }
         }
     }
 }
@@ -280,6 +291,9 @@ fn PromptBubble(segments: Vec<PromptSegment>) -> Element {
 
 #[component]
 fn Turn(turn: TurnView) -> Element {
+    if turn.is_rewind_marker {
+        return rsx! { RewindMarker { turn } };
+    }
     let show_status = turn.is_running || matches!(turn.tone, Tone::Danger | Tone::Warning);
     let id = turn.id.clone();
     rsx! {
@@ -312,6 +326,7 @@ fn Turn(turn: TurnView) -> Element {
                     }
                 }
             }
+            RewindAction { turn: turn.clone() }
             if show_status || turn.usage.is_some() || turn.billed_account.is_some() {
                 div { class: "turn-footer",
                     if show_status {

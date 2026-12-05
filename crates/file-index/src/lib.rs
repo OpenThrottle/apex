@@ -22,10 +22,12 @@ use nucleo_matcher::{Config, Matcher, Utf32Str};
 
 use ot_api as _;
 
+mod dir_watch;
 mod watch;
 
 mod registry;
 
+pub use dir_watch::DirWatcher;
 pub use registry::{
     DEFAULT_TTL, DEFAULT_WAIT, IndexRegistry, RegistryConfig, RegistryError, SearchOutcome,
 };

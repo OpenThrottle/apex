@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT repository_id FROM project_folder_repositories WHERE folder_id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "repository_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_folder_repositories",
+            "name": "repository_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "d74dd596b2098bf0a56c5b7ecf4b52275df1c379a57341206a7f60d8b97f086e"
+}

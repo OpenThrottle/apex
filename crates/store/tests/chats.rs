@@ -1,8 +1,8 @@
 //! Chat tables against a real SQLite file.
 
 use ot_api::domain::{
-    Chat, ChatAccess, ChatId, CheckoutId, NewChat, NewChatTurn, NewPlan, PlanId, TurnEdit,
-    TurnStatus,
+    Chat, ChatAccess, ChatId, CheckoutId, CheckoutKind, NewChat, NewChatTurn, NewCheckout, NewPlan,
+    NewRepository, PlanId, TurnEdit, TurnStatus,
 };
 use ot_store::{CHAT_TURN_JOB, Store, StoreError};
 use serde_json::json;
@@ -348,12 +348,35 @@ async fn turn_changes_write_their_event_in_causal_order() -> anyhow::Result<()> 
 #[tokio::test]
 async fn a_chat_remembers_its_pull_request_and_a_fork_copies_it() -> anyhow::Result<()> {
     let (_dir, store) = store().await?;
-    let chat = store.create_chat(new_chat("ship it")).await?;
-    assert_eq!(chat.pr_url, None);
+    let repository = store
+        .register_repository(NewRepository {
+            name: "app".to_owned(),
+            remote_url: Some("https://github.com/acme/app".to_owned()),
+            ..NewRepository::default()
+        })
+        .await?;
+    let checkout = store
+        .register_checkout(NewCheckout {
+            repository_id: repository.id,
+            kind: CheckoutKind::Primary,
+            path: "/w/app".to_owned(),
+            branch: None,
+            display_name: None,
+            foreign_skill_injection_enabled: false,
+            managed: false,
+        })
+        .await?;
+    let chat = store
+        .create_chat(NewChat {
+            targets: vec![checkout.id],
+            ..new_chat("ship it")
+        })
+        .await?;
+    assert!(chat.pull_requests.is_empty());
 
     let first = "https://github.com/acme/app/pull/1";
     let set = store.set_chat_pr_url(chat.id, first).await?;
-    assert_eq!(set.pr_url.as_deref(), Some(first));
+    assert_eq!(set.first_pull_request_url(), Some(first));
     assert_eq!(set.updated_at, chat.updated_at);
 
     // Latest wins.
@@ -363,11 +386,11 @@ async fn a_chat_remembers_its_pull_request_and_a_fork_copies_it() -> anyhow::Res
         .get_chat(chat.id)
         .await?
         .ok_or_else(|| anyhow::anyhow!("gone"))?;
-    assert_eq!(read.pr_url.as_deref(), Some(second));
+    assert_eq!(read.first_pull_request_url(), Some(second));
 
     store.set_chat_resume_session(chat.id, "session-1").await?;
     let fork = store.fork_chat(chat.id).await?;
-    assert_eq!(fork.pr_url.as_deref(), Some(second));
+    assert_eq!(fork.first_pull_request_url(), Some(second));
 
     assert!(matches!(
         store.set_chat_pr_url(ChatId::new_v7(), first).await.err(),

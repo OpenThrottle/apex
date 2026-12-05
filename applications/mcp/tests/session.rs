@@ -33,6 +33,7 @@ const SHA_B: &str = "89abcdef0123456789abcdef0123456789abcdef";
 /// The tools the surface must offer: v1's core-loop tools (ADR-06), under v1's names.
 const EXPECTED_TOOLS: &[&str] = &[
     "add_plan_to_project",
+    "add_project_folder",
     "add_repository_folder",
     "append_plan_output",
     "attach_session_subject",
@@ -56,6 +57,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "end_session",
     "get_activity_by_date",
     "get_chat",
+    "get_chat_changes",
     "get_events",
     "get_issue",
     "get_last_activity",
@@ -70,10 +72,12 @@ const EXPECTED_TOOLS: &[&str] = &[
     "get_tasks_by_plan_id",
     "get_work_sessions",
     "health",
+    "import_project_workspace",
     "list_chats",
     "list_host_directories",
     "list_notes",
     "list_plans_by_status",
+    "list_project_folders",
     "list_projects",
     "list_repositories",
     "list_tasks_by_category",
@@ -83,6 +87,8 @@ const EXPECTED_TOOLS: &[&str] = &[
     "register_plan_run_worktree_checkout",
     "remove_plan_from_project",
     "reorder_plan_tasks",
+    "rescan_project_folders",
+    "rewind_chat_preview",
     "semantic_search",
     "send_chat_message",
     "settle_plan_run",
@@ -309,6 +315,30 @@ async fn every_tool_works_against_a_real_daemon() -> anyhow::Result<()> {
             Some("object"),
             "{}: input schema",
             tool.name
+        );
+    }
+
+    // Nothing here commits, pushes, rewinds, approves or runs a worktree command: an agent
+    // reads changes and previews a rewind, and the user does the rest.
+    for banned in [
+        "rewind_chat",
+        "remove_project_folder",
+        "add_chat_repositories",
+        "commit_chat",
+        "push_chat",
+        "open_pull_request",
+        "ship_chat",
+        "list_worktree_commands",
+        "approve_worktree_command",
+        "revoke_worktree_command",
+    ] {
+        assert!(!names.contains(banned), "{banned} must not be a tool");
+    }
+    // The one tool that names a worktree records a checkout for a plan run; it is not a command.
+    for name in &names {
+        assert!(
+            !name.contains("approve") && !name.contains("revoke") && !name.contains("command"),
+            "{name} must not be a tool"
         );
     }
 
@@ -1547,6 +1577,124 @@ async fn every_tool_works_against_a_real_daemon() -> anyhow::Result<()> {
         )
         .await?;
     assert!(remote_arg.contains("remote"), "{remote_arg}");
+
+    // --- project folders, per-repo changes and rewind preview (OT plan a2a61f62) ----------------
+    let folders_project = s.ok("create_project", json!({ "name": "Folders" })).await?;
+    let folders_project = str_at(&folders_project, "/project/id")?.to_owned();
+    let added = s
+        .ok(
+            "add_project_folder",
+            json!({ "projectId": folders_project, "path": project.to_string_lossy() }),
+        )
+        .await?;
+    assert_eq!(str_at(&added, "/folder/kind")?, "external");
+    assert_eq!(str_at(&added, "/folder/path")?, project.to_string_lossy());
+    let again = s
+        .ok(
+            "add_project_folder",
+            json!({ "projectId": folders_project, "path": project.to_string_lossy() }),
+        )
+        .await?;
+    assert_eq!(
+        again["folder"]["id"], added["folder"]["id"],
+        "adding twice is the same folder"
+    );
+    let root = s
+        .ok(
+            "add_project_folder",
+            json!({ "projectId": folders_project, "path": tree.join("plain").to_string_lossy() }),
+        )
+        .await?;
+    assert_eq!(str_at(&root, "/folder/kind")?, "root");
+    let listed = s
+        .ok(
+            "list_project_folders",
+            json!({ "projectId": folders_project }),
+        )
+        .await?;
+    assert_eq!(array_at(&listed, "/folders")?.len(), 2);
+    let rescanned = s
+        .ok(
+            "rescan_project_folders",
+            json!({ "projectId": folders_project }),
+        )
+        .await?;
+    assert_eq!(array_at(&rescanned, "/reports")?.len(), 2);
+    std::fs::write(
+        tree.join("ws.code-workspace"),
+        r#"{ "folders": [ { "path": "project" }, { "path": "plain" }, { "path": "nope" } ] }"#,
+    )?;
+    let imported = s
+        .ok(
+            "import_project_workspace",
+            json!({
+                "projectId": folders_project,
+                "path": tree.join("ws.code-workspace").to_string_lossy(),
+            }),
+        )
+        .await?;
+    assert_eq!(array_at(&imported, "/added")?.len(), 1, "{imported}");
+    let refused = array_at(&imported, "/refused")?;
+    assert_eq!(refused.len(), 2, "{imported}");
+    assert_eq!(refused[0]["reason"], "notARepository");
+    assert_eq!(refused[1]["reason"], "missing");
+    s.err(
+        "import_project_workspace",
+        json!({
+            "projectId": folders_project,
+            "path": tree.join("absent.code-workspace").to_string_lossy(),
+        }),
+    )
+    .await?;
+    s.err(
+        "add_project_folder",
+        json!({ "projectId": "nope", "path": project.to_string_lossy() }),
+    )
+    .await?;
+
+    // The chat's checkout is a plain folder, not a repository: its group carries the error and
+    // the call still succeeds.
+    let changes = s
+        .ok("get_chat_changes", json!({ "chatId": chat.id.to_string() }))
+        .await?;
+    assert_eq!(array_at(&changes, "/groups")?.len(), 1, "{changes}");
+    assert!(changes["groups"][0]["error"].is_string(), "{changes}");
+    assert_eq!(changes["truncated"], false);
+    let with_hunks = s
+        .ok(
+            "get_chat_changes",
+            json!({
+                "chatId": format!("openthrottle://chat/{}", chat.id),
+                "base": "head",
+                "includeHunks": true,
+                "maxLines": 10,
+            }),
+        )
+        .await?;
+    assert_eq!(array_at(&with_hunks, "/groups")?.len(), 1);
+    s.err(
+        "get_chat_changes",
+        json!({ "chatId": chat.id.to_string(), "base": "main" }),
+    )
+    .await?;
+    s.err(
+        "get_chat_changes",
+        json!({ "chatId": "00000000-0000-4000-8000-000000000000" }),
+    )
+    .await?;
+    let preview = s
+        .ok(
+            "rewind_chat_preview",
+            json!({ "chatId": chat.id.to_string(), "turnId": sent_turn }),
+        )
+        .await?;
+    assert_eq!(str_at(&preview, "/turnId")?, sent_turn);
+    assert!(preview["repos"].is_array(), "{preview}");
+    s.err(
+        "rewind_chat_preview",
+        json!({ "chatId": chat.id.to_string(), "turnId": "00000000-0000-4000-8000-000000000000" }),
+    )
+    .await?;
 
     // --- finish the plan, then delete --------------------------------------------------------
     for task in [&t1, &t2, &t4] {

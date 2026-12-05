@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO chat_turns (id, chat_id, seq, prompt, access, status, created_at,\n                                     started_at, finished_at, kind)\n             VALUES (?1, ?2,\n                     (SELECT COALESCE(MAX(seq), 0) + 1 FROM chat_turns WHERE chat_id = ?2),\n                     ?3, 'supervised', 'COMPLETED', ?4, ?4, ?4, ?5)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "e43ac950728ff56b4249f9aa1d9005cfd6687fa1c38a259b7a6a40069b8cc072"
+}

@@ -2,6 +2,7 @@
 
 mod actions;
 mod issues;
+mod multi_repo;
 
 use std::time::Instant;
 
@@ -1879,6 +1880,23 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::StopTerminal { .. }
         | Effect::RestartTerminal { .. }
         | Effect::DismissTerminal { .. }) => actions::perform(client, effect, out).await,
+        effect @ (Effect::LoadProjectFolders { .. }
+        | Effect::AddProjectFolder { .. }
+        | Effect::ImportProjectWorkspace { .. }
+        | Effect::RemoveProjectFolder { .. }
+        | Effect::RescanProjectFolders { .. }
+        | Effect::LoadChatChanges { .. }
+        | Effect::CommitChat { .. }
+        | Effect::PushChat { .. }
+        | Effect::OpenChatPullRequest { .. }
+        | Effect::ShipChat { .. }
+        | Effect::AddChatRepositories { .. }
+        | Effect::RemovePendingChatRepository { .. }
+        | Effect::PreviewRewind { .. }
+        | Effect::RewindChat { .. }
+        | Effect::LoadWorktreeCommands { .. }
+        | Effect::ApproveWorktreeCommand { .. }
+        | Effect::RevokeWorktreeCommand { .. }) => multi_repo::perform(client, effect, out).await,
         effect @ (Effect::LoadIssues { .. }
         | Effect::LoadIssue { .. }
         | Effect::LoadIssueTransitions { .. }

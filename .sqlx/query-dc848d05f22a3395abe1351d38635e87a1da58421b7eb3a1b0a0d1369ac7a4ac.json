@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO project_folder_repositories (folder_id, repository_id)\n             VALUES (?1, ?2) ON CONFLICT (folder_id, repository_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "dc848d05f22a3395abe1351d38635e87a1da58421b7eb3a1b0a0d1369ac7a4ac"
+}

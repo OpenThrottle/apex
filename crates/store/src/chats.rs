@@ -42,6 +42,23 @@ pub struct ChatTurnsPageRows {
     pub earlier: Option<i64>,
 }
 
+/// The worktrees of a multi-repository chat and the folder holding them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatThread {
+    pub chat_id: ChatId,
+    pub folder: String,
+    /// The chat's targets, in order.
+    pub checkouts: Vec<CheckoutId>,
+}
+
+/// A thread's worktree checkouts (see [`Store::thread_worktrees`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadWorktreeSet {
+    pub chat_id: ChatId,
+    pub folder: std::path::PathBuf,
+    pub checkouts: Vec<crate::domain::Checkout>,
+}
+
 struct ChatRow {
     id: String,
     title: String,
@@ -52,6 +69,7 @@ struct ChatRow {
     effort: Option<String>,
     access: String,
     targets: String,
+    thread_folder: Option<String>,
     resume_session_id: Option<String>,
     schedule_id: Option<String>,
     deleted_at: Option<i64>,
@@ -60,7 +78,6 @@ struct ChatRow {
     forked_from_chat_id: Option<String>,
     parent_chat_id: Option<String>,
     plan_id: Option<String>,
-    pr_url: Option<String>,
     group_id: Option<String>,
     created_at: i64,
     updated_at: i64,
@@ -88,6 +105,7 @@ impl TryFrom<ChatRow> for Chat {
             effort: row.effort,
             access: row.access.parse().map_err(StoreError::corrupt)?,
             targets: parse_targets(&row.targets)?,
+            thread_folder: row.thread_folder,
             resume_session_id: row.resume_session_id,
             schedule_id: row
                 .schedule_id
@@ -112,7 +130,8 @@ impl TryFrom<ChatRow> for Chat {
                 .map(|id| id.parse())
                 .transpose()
                 .map_err(StoreError::corrupt)?,
-            pr_url: row.pr_url,
+            pull_requests: Vec::new(),
+            pending_repository_ids: Vec::new(),
             group_id: row
                 .group_id
                 .map(|id| id.parse())
@@ -144,6 +163,7 @@ struct TurnRow {
     agent_account_id: Option<String>,
     subject_plan_id: Option<String>,
     subject_task_id: Option<String>,
+    kind: String,
 }
 
 impl TryFrom<TurnRow> for ChatTurn {
@@ -173,6 +193,7 @@ impl TryFrom<TurnRow> for ChatTurn {
             cancel_requested_at: row.cancel_requested_at.map(UnixMillis),
             // Filled in by `turns_in`, which looks the account up.
             agent_account: None,
+            kind: row.kind.parse().map_err(StoreError::corrupt)?,
             subject: row
                 .subject_plan_id
                 .map(|plan| -> Result<_, StoreError> {
@@ -270,23 +291,30 @@ pub(crate) async fn get_chat_in(
     conn: &mut SqliteConnection,
     id: &str,
 ) -> Result<Option<Chat>, StoreError> {
-    sqlx::query_as!(
+    let chat = sqlx::query_as!(
         ChatRow,
         r#"SELECT id AS "id!", title AS "title!", title_set_by_user AS "title_set_by_user!: bool",
                   pinned AS "pinned!: bool", driver AS "driver!", model, effort,
-                  access AS "access!", targets AS "targets!",
+                  access AS "access!", targets AS "targets!", thread_folder,
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                  deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, pr_url, group_id,
+                  deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
                   created_at AS "created_at!", updated_at AS "updated_at!"
            FROM chats WHERE id = ?1"#,
         id,
     )
-    .fetch_optional(conn)
+    .fetch_optional(&mut *conn)
     .await?
     .map(Chat::try_from)
-    .transpose()
+    .transpose()?;
+    let Some(mut chat) = chat else {
+        return Ok(None);
+    };
+    chat.pull_requests = crate::chat_pull_requests::pull_requests_in(conn, id).await?;
+    chat.pending_repository_ids =
+        crate::chat_pending_repositories::pending_ids_in(conn, id).await?;
+    Ok(Some(chat))
 }
 
 pub(crate) async fn get_turn_in(
@@ -298,7 +326,7 @@ pub(crate) async fn get_turn_in(
         r#"SELECT id AS "id!", chat_id AS "chat_id!", seq AS "seq!", prompt AS "prompt!", model,
                   effort, access AS "access!", targets AS "targets!", status AS "status!",
                   job_id, outcome, cost_usd, created_at AS "created_at!", started_at, finished_at, cancel_requested_at,
-                      agent_account_id, subject_plan_id, subject_task_id
+                      agent_account_id, subject_plan_id, subject_task_id, kind
            FROM chat_turns WHERE id = ?1"#,
         id,
     )
@@ -829,11 +857,11 @@ impl Store {
                 r#"SELECT id AS "id!", title AS "title!",
                           title_set_by_user AS "title_set_by_user!: bool",
                           pinned AS "pinned!: bool", driver AS "driver!", model, effort,
-                          access AS "access!", targets AS "targets!",
+                          access AS "access!", targets AS "targets!", thread_folder,
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                          deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, pr_url, group_id,
+                          deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
                    WHERE deleted_at IS NULL AND archived_at IS NOT NULL
@@ -852,11 +880,11 @@ impl Store {
                 r#"SELECT id AS "id!", title AS "title!",
                           title_set_by_user AS "title_set_by_user!: bool",
                           pinned AS "pinned!: bool", driver AS "driver!", model, effort,
-                          access AS "access!", targets AS "targets!",
+                          access AS "access!", targets AS "targets!", thread_folder,
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                          deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, pr_url, group_id,
+                          deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
                    WHERE deleted_at IS NULL AND archived_at IS NULL
@@ -875,6 +903,7 @@ impl Store {
             .into_iter()
             .map(Chat::try_from)
             .collect::<Result<Vec<_>, _>>()?;
+        self.fill_pull_requests(&mut items).await?;
         let next = if items.len() > limit {
             items.truncate(limit);
             items
@@ -884,6 +913,31 @@ impl Store {
             None
         };
         Ok(ChatPageRows { items, next })
+    }
+
+    /// Set each chat's `pull_requests` and `pending_repository_ids` from one query each.
+    async fn fill_pull_requests(&self, chats: &mut [Chat]) -> Result<(), StoreError> {
+        if chats.is_empty() {
+            return Ok(());
+        }
+        let ids: Vec<String> = chats.iter().map(|chat| chat.id.to_string()).collect();
+        let ids = serde_json::to_string(&ids).map_err(StoreError::corrupt)?;
+        let mut conn = self.pool.acquire().await?;
+        for (chat_id, pull_request) in
+            crate::chat_pull_requests::pull_requests_of(&mut conn, &ids).await?
+        {
+            if let Some(chat) = chats.iter_mut().find(|chat| chat.id.to_string() == chat_id) {
+                chat.pull_requests.push(pull_request);
+            }
+        }
+        for (chat_id, repository_id) in
+            crate::chat_pending_repositories::pending_ids_of(&mut conn, &ids).await?
+        {
+            if let Some(chat) = chats.iter_mut().find(|chat| chat.id.to_string() == chat_id) {
+                chat.pending_repository_ids.push(repository_id);
+            }
+        }
+        Ok(())
     }
 
     /// Rename a chat; the title is the user's from now on. Leaves `updated_at` alone.
@@ -1025,41 +1079,6 @@ impl Store {
         Ok(chat)
     }
 
-    /// Record the pull request the chat's agent opened, replacing any earlier one. Leaves
-    /// `updated_at` alone. Only when the value changed does it publish the chat change and
-    /// record a `prOpened` feed event.
-    pub async fn set_chat_pr_url(&self, id: ChatId, pr_url: &str) -> Result<Chat, StoreError> {
-        let key = id.to_string();
-        let mut tx = self.begin().await?;
-        let changed = sqlx::query!(
-            "UPDATE chats SET pr_url = ?2 WHERE id = ?1 AND pr_url IS NOT ?2",
-            key,
-            pr_url,
-        )
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-        let chat = get_chat_in(&mut tx, &key)
-            .await?
-            .ok_or(StoreError::NotFound("chat"))?;
-        if changed > 0 {
-            crate::events::record_feed(
-                &mut tx,
-                &ot_api::FeedItem::PrOpened {
-                    chat_id: chat.id,
-                    url: pr_url.to_owned(),
-                },
-                UnixMillis::now(),
-            )
-            .await?;
-        }
-        tx.commit().await?;
-        if changed > 0 {
-            self.publish_chat_changed(chat.id).await;
-        }
-        Ok(chat)
-    }
-
     /// The driver session a forked chat's first turn forks from, until that turn's session has
     /// started. `None` for any other chat.
     pub async fn chat_fork_session(&self, id: ChatId) -> Result<Option<String>, StoreError> {
@@ -1096,7 +1115,7 @@ impl Store {
         let now = UnixMillis::now().0;
         sqlx::query!(
             "INSERT INTO chats (id, title, title_set_by_user, driver, model, effort, access,
-                                targets, forked_from_chat_id, fork_session_id, pr_url,
+                                targets, thread_folder, forked_from_chat_id, fork_session_id,
                                 created_at, updated_at)
              VALUES (?1, ?2, 1, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
             new_key,
@@ -1106,13 +1125,15 @@ impl Store {
             src.effort,
             access,
             targets,
+            src.thread_folder,
             source_id,
             session,
-            src.pr_url,
             now,
         )
         .execute(&mut *tx)
         .await?;
+
+        crate::chat_pull_requests::copy_pull_requests_in(&mut tx, &source_id, &new_key).await?;
 
         // Settled turns, copied under new ids with no job (the source's jobs stay its own).
         let mut turn_ids: Vec<(String, String)> = Vec::new();
@@ -1122,7 +1143,7 @@ impl Store {
                       model, effort, access AS "access!", targets AS "targets!",
                       status AS "status!", job_id, outcome, cost_usd,
                       created_at AS "created_at!", started_at, finished_at, cancel_requested_at,
-                      agent_account_id, subject_plan_id, subject_task_id
+                      agent_account_id, subject_plan_id, subject_task_id, kind
                FROM chat_turns
                WHERE chat_id = ?1 AND status NOT IN ('QUEUED', 'RUNNING')
                ORDER BY seq"#,
@@ -1136,9 +1157,9 @@ impl Store {
                 "INSERT INTO chat_turns (id, chat_id, seq, prompt, model, effort, access, targets,
                                          status, outcome, cost_usd, created_at, started_at,
                                          finished_at, cancel_requested_at, agent_account_id,
-                                         subject_plan_id, subject_task_id)
+                                         subject_plan_id, subject_task_id, kind)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                         ?17, ?18)",
+                         ?17, ?18, ?19)",
                 new_turn,
                 new_key,
                 turn.seq,
@@ -1157,6 +1178,7 @@ impl Store {
                 turn.agent_account_id,
                 turn.subject_plan_id,
                 turn.subject_task_id,
+                turn.kind,
             )
             .execute(&mut *tx)
             .await?;
@@ -1321,7 +1343,7 @@ impl Store {
                       model, effort, access AS "access!", targets AS "targets!",
                       status AS "status!", job_id, outcome, cost_usd,
                       created_at AS "created_at!", started_at, finished_at, cancel_requested_at,
-                      agent_account_id, subject_plan_id, subject_task_id
+                      agent_account_id, subject_plan_id, subject_task_id, kind
                FROM chat_turns WHERE chat_id = ?1 ORDER BY seq"#,
             chat_id,
         )
@@ -1341,7 +1363,7 @@ impl Store {
                       model, effort, access AS "access!", targets AS "targets!",
                       status AS "status!", job_id, outcome, cost_usd,
                       created_at AS "created_at!", started_at, finished_at, cancel_requested_at,
-                      agent_account_id, subject_plan_id, subject_task_id
+                      agent_account_id, subject_plan_id, subject_task_id, kind
                FROM chat_turns
                WHERE chat_id = ?1
                  AND (status = 'RUNNING' OR (status = 'QUEUED' AND job_id IS NOT NULL))
@@ -1364,7 +1386,7 @@ impl Store {
                       model, effort, access AS "access!", targets AS "targets!",
                       status AS "status!", job_id, outcome, cost_usd,
                       created_at AS "created_at!", started_at, finished_at, cancel_requested_at,
-                      agent_account_id, subject_plan_id, subject_task_id
+                      agent_account_id, subject_plan_id, subject_task_id, kind
                FROM chat_turns
                WHERE chat_id = ?1 AND status = 'QUEUED' AND job_id IS NULL
                ORDER BY seq
@@ -1786,6 +1808,18 @@ impl Store {
         id: ChatTurnId,
         targets: &[CheckoutId],
     ) -> Result<ChatTurn, StoreError> {
+        self.set_turn_targets_in_folder(id, targets, None).await
+    }
+
+    /// [`Self::set_turn_targets`] for a turn that got several worktrees in a thread folder (OT
+    /// plan a2a61f62, decision 8): the chat that takes the targets takes the folder with them,
+    /// and the agent's working directory from then on.
+    pub async fn set_turn_targets_in_folder(
+        &self,
+        id: ChatTurnId,
+        targets: &[CheckoutId],
+        thread_folder: Option<&str>,
+    ) -> Result<ChatTurn, StoreError> {
         let id = id.to_string();
         let json = targets_json(targets)?;
         let mut tx = self.begin().await?;
@@ -1801,9 +1835,10 @@ impl Store {
             .ok_or(StoreError::NotFound("turn"))?;
         let chat_id = turn.chat_id.to_string();
         sqlx::query!(
-            "UPDATE chats SET targets = ?2 WHERE id = ?1 AND targets = '[]'",
+            "UPDATE chats SET targets = ?2, thread_folder = ?3 WHERE id = ?1 AND targets = '[]'",
             chat_id,
             json,
+            thread_folder,
         )
         .execute(&mut *tx)
         .await?;
@@ -1814,7 +1849,65 @@ impl Store {
         Ok(turn)
     }
 
-    /// Whether a turn of the chat is in flight (`RUNNING`, or `QUEUED` with its job written).
+    /// The chat thread a checkout belongs to: the oldest chat with a thread folder whose targets
+    /// list it, with every one of its target checkouts (OT plan a2a61f62, decision 8). `None` for
+    /// a checkout no thread chat lists. Cleanup removes a thread's worktrees as one unit.
+    pub async fn thread_of_checkout(
+        &self,
+        id: CheckoutId,
+    ) -> Result<Option<ChatThread>, StoreError> {
+        let id = id.to_string();
+        let row = sqlx::query!(
+            r#"SELECT ch.id AS "id!", ch.thread_folder AS "thread_folder!", ch.targets AS "targets!"
+               FROM chats ch
+               WHERE ch.thread_folder IS NOT NULL
+                 AND EXISTS (SELECT 1 FROM json_each(ch.targets) j WHERE j.value = ?1)
+               ORDER BY ch.created_at, ch.id LIMIT 1"#,
+            id,
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(|row| {
+            Ok(ChatThread {
+                chat_id: row.id.parse().map_err(StoreError::corrupt)?,
+                folder: row.thread_folder,
+                checkouts: parse_targets(&row.targets)?,
+            })
+        })
+        .transpose()
+    }
+
+    /// The managed worktrees of the thread `id` belongs to, in the chat's target order, when it
+    /// belongs to one (OT plan a2a61f62, decision 8): the checkouts the thread chat lists that are
+    /// worktrees inside its thread folder. Cleanup removes them as one unit. `None` when no thread
+    /// chat lists the checkout, or the checkout is not inside the thread's folder.
+    pub async fn thread_worktrees(
+        &self,
+        id: CheckoutId,
+    ) -> Result<Option<ThreadWorktreeSet>, StoreError> {
+        let Some(thread) = self.thread_of_checkout(id).await? else {
+            return Ok(None);
+        };
+        let folder = std::path::PathBuf::from(&thread.folder);
+        let mut members = Vec::new();
+        for member in &thread.checkouts {
+            if let Some(checkout) = self.get_checkout(*member).await?
+                && checkout.kind == crate::domain::CheckoutKind::Worktree
+                && std::path::Path::new(&checkout.path).starts_with(&folder)
+            {
+                members.push(checkout);
+            }
+        }
+        if !members.iter().any(|member| member.id == id) {
+            return Ok(None);
+        }
+        Ok(Some(ThreadWorktreeSet {
+            chat_id: thread.chat_id,
+            folder,
+            checkouts: members,
+        }))
+    }
+
     pub async fn chat_is_running(&self, id: ChatId) -> Result<bool, StoreError> {
         let mut conn = self.pool.acquire().await?;
         chat_running_in(&mut conn, &id.to_string()).await
@@ -1892,7 +1985,7 @@ impl Store {
                       model, effort, access AS "access!", targets AS "targets!",
                       status AS "status!", job_id, outcome, cost_usd,
                       created_at AS "created_at!", started_at, finished_at, cancel_requested_at,
-                      agent_account_id, subject_plan_id, subject_task_id
+                      agent_account_id, subject_plan_id, subject_task_id, kind
                FROM chat_turns WHERE chat_id = ?1 AND seq < ?2
                ORDER BY seq DESC
                LIMIT ?3"#,

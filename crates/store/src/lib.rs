@@ -11,8 +11,13 @@ mod agent_sessions;
 mod chat_groups;
 mod chat_hub;
 mod chat_issue_links;
+mod chat_pending_repositories;
 mod chat_permissions;
+mod chat_pull_requests;
+mod chat_snapshots;
+pub use chat_pending_repositories::PendingRepository;
 pub use chat_permissions::DECLINED as QUESTION_DECLINED;
+pub use chat_snapshots::TurnSnapshot;
 mod chat_session;
 mod chats;
 mod db;
@@ -27,6 +32,7 @@ mod notes;
 mod output;
 mod plans;
 mod project_actions;
+mod project_folders;
 mod projects;
 mod repositories;
 mod run_target;
@@ -38,6 +44,7 @@ mod sessions;
 mod settings;
 mod tasks;
 mod usage;
+mod worktree_commands;
 mod worktree_reap;
 mod worktree_settings;
 
@@ -53,7 +60,9 @@ pub use chat_hub::{
     KIND_TURN_REMOVED, KIND_TURN_UPDATED,
 };
 pub use chat_session::{ChatSessionRows, ChatToolCallRow, ChatUsageRow};
-pub use chats::{CHAT_TURN_JOB, ChatPageKey, ChatPageRows, ChatTurnsPageRows};
+pub use chats::{
+    CHAT_TURN_JOB, ChatPageKey, ChatPageRows, ChatThread, ChatTurnsPageRows, ThreadWorktreeSet,
+};
 pub use db::open_pool;
 pub use error::{ProjectActionRefusal, Refusal, ScheduleGuard, StoreError};
 pub use events::{EVENT_RETENTION_DAYS, FeedFilter, FeedRead};

@@ -14,6 +14,7 @@ mod forge;
 mod id_query;
 mod ids;
 mod issue;
+mod jsonc;
 mod ledger;
 mod mcp;
 mod mcp_import;
@@ -25,6 +26,7 @@ mod plan;
 mod pr_url;
 mod project;
 mod project_action;
+mod project_folder;
 mod remote_repository;
 mod repositories_layout;
 mod repository;
@@ -38,6 +40,7 @@ mod task;
 mod time;
 mod usage;
 mod visual;
+mod worktree_command;
 mod worktree_settings;
 
 pub use activity::{
@@ -52,10 +55,10 @@ pub use agent::{
 pub use chat::{
     AgentSession, AgentSessionEnd, CHAT_GROUP_NAME_MAX, CHILD_REQUEST_EVENT, Chat, ChatAccess,
     ChatAgentEvent, ChatAttention, ChatChild, ChatEvent, ChatGroup, ChatListItem, ChatParseError,
-    ChatRunOutcome, ChatSubject, ChatTurn, ChildRequest, ChildState, DERIVED_TITLE_MAX,
-    DriverCapabilities, ModelOption, NewChat, NewChatTurn, PermissionAnswer, PermissionChoice,
-    PermissionRequest, PermissionResolvedBy, QUESTION_TOOL, Question, QuestionAnswers,
-    QuestionOption, TokenUsage, TurnEdit, TurnStatus, derive_title,
+    ChatPullRequest, ChatRunOutcome, ChatSubject, ChatTurn, ChatTurnKind, ChildRequest, ChildState,
+    DERIVED_TITLE_MAX, DriverCapabilities, ModelOption, NewChat, NewChatTurn, PermissionAnswer,
+    PermissionChoice, PermissionRequest, PermissionResolvedBy, QUESTION_TOOL, Question,
+    QuestionAnswers, QuestionOption, TokenUsage, TurnEdit, TurnStatus, derive_title,
 };
 pub use clone::{
     CloneEvent, CloneStart, CloneState, CloneStatus, clone_owner_and_name, clone_url_host,
@@ -68,8 +71,8 @@ pub use forge::{ForgeKind, ForgeKindParseError, forge_kind_for_host};
 pub use id_query::{ID_FRAGMENT_MIN, IdQuery, IdRange, fragment_range};
 pub use ids::{
     AgentAccountId, ArtifactId, ChatGroupId, ChatId, ChatTurnId, CheckoutId, DeviceId,
-    IdParseError, JobId, McpInstanceId, MessageId, NoteId, PlanId, ProjectActionId, ProjectId,
-    RepositoryId, RunId, ScheduleId, ScheduleRunId, SessionId, TaskId,
+    IdParseError, JobId, McpInstanceId, MessageId, NoteId, PlanId, ProjectActionId,
+    ProjectFolderId, ProjectId, RepositoryId, RunId, ScheduleId, ScheduleRunId, SessionId, TaskId,
 };
 pub use issue::{
     ChatIssueLink, ISSUE_LIST_LIMIT_DEFAULT, ISSUE_LIST_LIMIT_MAX, Issue, IssueComment,
@@ -77,6 +80,7 @@ pub use issue::{
     IssueTrackerKindParseError, IssueTransition, JiraProject, LinearTeam, NewIssue,
     issue_key_from_url, jira_site_host,
 };
+pub use jsonc::strip_jsonc;
 pub use ledger::{
     ArtifactKind, CommitFooters, NewArtifact, WorkArtifact, is_commit_sha, parse_commit_footers,
 };
@@ -113,6 +117,10 @@ pub use project_action::{
     NewProjectAction, ProjectAction, ProjectActionPatch, RESERVED_SHORTCUTS, ShortcutError,
     clean_action_command, clean_action_name,
 };
+pub use project_folder::{
+    DiscoveryReport, PROJECT_FOLDER_CAP, PROJECT_REPOSITORY_CAP, ProjectFolder, ProjectFolderKind,
+    RefusedFolder, RefusedFolderReason, WorkspaceImport,
+};
 pub use remote_repository::{
     CreatedRepository, NewProjectRemote, NewRemoteRepository, OwnerKind, PublishStep,
     PublishedRepository, RemoteOwner, RemoteRepository,
@@ -127,7 +135,7 @@ pub use schedule::{
     ApprovalState, DEFAULT_KEEP_WORKTREES, Destination, IntervalUnit, MAX_KEEP_DAYS,
     MAX_KEEP_WORKTREES, MisfirePolicy, NewSchedule, Schedule, ScheduleCreatedVia, ScheduleDraft,
     ScheduleParseError, ScheduleRun, ScheduleRunStatus, ScheduleRunTrigger, ScheduleSpec, Weekday,
-    Workspace, WorktreeRequest, describe, describe_in_zone,
+    Workspace, WorktreeRepository, WorktreeRequest, describe, describe_in_zone,
 };
 pub use search::{SearchHit, SearchMode, SearchResults, SearchSource, SearchSourceParseError};
 pub use session::WorkSession;
@@ -145,6 +153,9 @@ pub use usage::{
 pub use visual::{
     VISUAL_HTML_MAX_BYTES, VISUAL_TITLE_MAX, VISUAL_TOOL, Visual, VisualError, is_visual_tool,
     mcp_tool_parts, ui_resource_uri,
+};
+pub use worktree_command::{
+    WorktreeCommand, WorktreeCommandApproval, WorktreeCommandKind, WorktreeCommands,
 };
 pub use worktree_settings::{
     BranchNaming, DEFAULT_BRANCH_PREFIX, DEFAULT_REPOSITORIES_ROOT, DEFAULT_WORKTREE_ROOT,

@@ -10,6 +10,7 @@ mod actions_editor;
 mod appearance;
 mod avatar;
 mod badge;
+mod changes;
 mod chat;
 mod chat_list;
 mod commander;
@@ -28,8 +29,10 @@ mod mcp;
 mod pairing;
 mod phone;
 mod plans;
+mod project_folders;
 mod projects;
 mod repository_sheets;
+mod rewind;
 mod run;
 mod sandbox;
 mod schedule_editor;
@@ -46,6 +49,7 @@ mod terminal;
 mod text_scale;
 mod toasts;
 mod usage;
+mod worktree_picker;
 
 use std::sync::{Arc, OnceLock};
 
@@ -58,10 +62,10 @@ pub use ot_app_core::driver;
 use ot_app_core::driver::{Controller, Options, Source, ViewSink};
 pub use ot_app_core::{
     ActionsInput, AddAction, AddRepositoryInput, DictationEngine, DictationSink, Intent,
-    McpImportInput, McpInput, ModelAvailability, ModelSink, PublishInput, SettingsPage,
-    SourceError, Tab, WidthClass, source_from_env,
+    McpImportInput, McpInput, ModelAvailability, ModelSink, PublishInput, RewindInput,
+    SettingsPage, SourceError, Tab, ThreadRepositoriesInput, WidthClass, source_from_env,
 };
-pub use repository_sheets::{FolderPanel, PanelFuture};
+pub use repository_sheets::{FolderPanel, PanelFuture, WorkspacePanel};
 pub use shortcuts::{toggle_session_details, toggle_sidebar, toggle_terminal};
 pub use text_scale::{TextScale, TextZoom, use_text_scale, zoom};
 use tokio::sync::mpsc;
@@ -130,6 +134,8 @@ pub struct Launch {
     /// A pause before each start intent, so one can wait for what the one before it loads
     /// (screenshots of the multi-step flows); zero sends them all at once.
     pub start_intent_delay: std::time::Duration,
+    /// Open a conversation's changes panel at once instead of folded (screenshots, demos).
+    pub changes_open: bool,
 }
 
 /// The cloneable, comparable part of the driver's [`Options`] a launcher sets.
@@ -140,6 +146,8 @@ pub struct OptionsSpec {
     pub dictation: Option<Dictation>,
     /// The platform's native folder panel (Add folder); none leaves the sheet to report it dismissed.
     pub folder_panel: Option<FolderPanel>,
+    /// The platform's native file panel for a `.code-workspace` (Import workspace on a project).
+    pub workspace_panel: Option<WorkspacePanel>,
 }
 
 /// A dictation engine, compared by identity so [`OptionsSpec`] stays comparable.
@@ -248,6 +256,11 @@ pub fn App(launch: Launch) -> Element {
     if let Some(panel) = launch.options.folder_panel.clone() {
         use_hook(|| provide_context(panel));
     }
+    if let Some(panel) = launch.options.workspace_panel.clone() {
+        use_hook(|| provide_context(panel));
+    }
+    let changes_open = launch.changes_open;
+    use_hook(|| provide_context(changes::ChangesOpen(changes_open)));
     commander::register(&controller);
     use_context_provider(|| controller);
     use_effect(move || {

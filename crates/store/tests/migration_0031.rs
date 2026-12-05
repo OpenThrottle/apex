@@ -41,6 +41,6 @@ async fn a_chat_from_before_the_migration_has_no_pull_request() -> anyhow::Resul
         .await?
         .ok_or_else(|| anyhow::anyhow!("gone"))?;
     assert_eq!(chat.title, "old");
-    assert_eq!(chat.pr_url, None);
+    assert!(chat.pull_requests.is_empty());
     Ok(())
 }

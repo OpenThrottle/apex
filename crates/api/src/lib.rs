@@ -5,6 +5,8 @@
 
 mod actions;
 mod chat;
+mod chat_changes;
+mod chat_rewind;
 mod cleanup;
 mod error;
 mod event;
@@ -35,18 +37,20 @@ pub use ot_domain as domain;
 use ot_domain::{
     Activity, AddedFolder, AgentStatus, ArtifactKind, Chat, ChatAccess, ChatChild, ChatGroup,
     ChatGroupId, ChatId, ChatIssueLink, ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId,
-    CloneEvent, CloneStart, CloneStatus, CreatedRepository, Device, DeviceId, DriverCapabilities,
-    ForgeKind, Issue, IssueComment, IssueFilter, IssueSummary, IssueTrackerKind, IssueTransition,
-    JiraProject, JobId, LastActivity, LinearTeam, McpField, McpScope, MessageKind, MessageStatus,
-    NewCheckout, NewIssue, NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote,
-    NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionChoice,
-    Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectAction,
-    ProjectActionId, ProjectActionPatch, ProjectId, ProjectPatch, PublishedRepository,
-    QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId, RepositoryPatch,
-    ResolvedCheckout, ResolvedSetting, RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft,
-    ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec, SearchResults, SearchSource, SessionId,
-    SettingKey, SettingsScope, Task, TaskDraft, TaskId, TaskPatch, TurnEdit, UnixMillis,
-    UsageRange, WorkArtifact, WorkSession, WorkStatus, WorktreeSettingsPatch,
+    CloneEvent, CloneStart, CloneStatus, CreatedRepository, Device, DeviceId, DiscoveryReport,
+    DriverCapabilities, ForgeKind, Issue, IssueComment, IssueFilter, IssueSummary,
+    IssueTrackerKind, IssueTransition, JiraProject, JobId, LastActivity, LinearTeam, McpField,
+    McpScope, MessageKind, MessageStatus, NewCheckout, NewIssue, NewNote, NewPlan, NewProject,
+    NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask, Note, NoteId,
+    NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch,
+    PlanRun, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder,
+    ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
+    RemoteRepository, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedSetting,
+    RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun,
+    ScheduleRunId, ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey, SettingsScope,
+    Task, TaskDraft, TaskId, TaskPatch, TurnEdit, UnixMillis, UsageRange, WorkArtifact,
+    WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
+    WorktreeSettingsPatch,
 };
 
 pub use actions::{
@@ -59,6 +63,11 @@ pub use chat::{
     SessionCost, SessionSettings, SessionTarget, SessionToolCall, TurnSettings, chat_page_limit,
     chat_turns_limit,
 };
+pub use chat_changes::{
+    ChangesBase, ChatChanges, CommittedChange, DiffHunk, DiffLine, DiffLineKind, FileChangeKind,
+    FileDiff, GitActionError, GitActionStep, RepoActionResult, RepoChanges, RepoDiff, ShipMessages,
+};
+pub use chat_rewind::{RewindConfirm, RewindPreview, RewindRepo, RewindResult, RewoundRepo};
 pub use cleanup::{CleanupAction, CleanupPolicy, WorktreeCleanupEntry, WorktreeCleanupEvent};
 pub use error::{ApiError, CheckoutProblem, Conflict, FieldError, ScheduleField, codes};
 pub use event::{
@@ -673,6 +682,56 @@ pub trait OtApi {
         repository_id: RepositoryId,
     ) -> RpcResult<ProjectSummary>;
 
+    /// Add a folder to a project: a folder that is itself a git repository is stored `external`
+    /// (its repository is registered and linked to the project), any other folder is a `root`
+    /// (to be scanned for repositories). Adding the same path again returns the existing folder.
+    /// `PROJECT_CAP_REACHED` at 128 folders or 128 repositories. `path` is absolute.
+    #[method(name = "project.addFolder", param_kind = map)]
+    async fn project_add_folder(
+        &self,
+        project_id: ProjectId,
+        path: String,
+    ) -> RpcResult<ProjectFolder>;
+
+    /// Import a `.code-workspace` file (`path`, absolute) into a project: each of its `folders`,
+    /// in file order, that is itself a git repository is added like `project.addFolder` adds an
+    /// external folder (relative paths resolve against the file's folder; a `file://` uri is
+    /// accepted). Entries that are missing, not a folder, not a repository, over the folder or
+    /// repository cap, or not local come back in `refused` with a reason; a folder already in the
+    /// project counts as added. A file that is missing, too large, not JSON(C) or without a
+    /// `folders` array is `INVALID`.
+    #[method(name = "project.importWorkspace", param_kind = map)]
+    async fn project_import_workspace(
+        &self,
+        project_id: ProjectId,
+        path: String,
+    ) -> RpcResult<WorkspaceImport>;
+
+    /// A project's folders, oldest first.
+    #[method(name = "project.listFolders", param_kind = map)]
+    async fn project_list_folders(&self, project_id: ProjectId) -> RpcResult<Vec<ProjectFolder>>;
+
+    /// Remove a folder from a project, and unlink the repositories only it held (not those also
+    /// linked by hand or through another folder). `REPOSITORY_IN_USE` while one of the project's
+    /// plans runs in a repository that would be unlinked. The folder on disk is untouched.
+    #[method(name = "project.removeFolder", param_kind = map)]
+    async fn project_remove_folder(
+        &self,
+        project_id: ProjectId,
+        folder_id: ProjectFolderId,
+    ) -> RpcResult<ProjectSummary>;
+
+    /// Scan every `root` folder of the project again for git repositories one level down (and
+    /// the submodules of those it finds), register and link what is new, mark checkouts whose
+    /// folder is gone missing and clear those whose folder is back. One report per folder
+    /// (external folders only get the missing check). Nothing is ever deregistered. Bounded and
+    /// non-fatal: a failure is a warning in the report.
+    #[method(name = "project.rescanFolders", param_kind = map)]
+    async fn project_rescan_folders(
+        &self,
+        project_id: ProjectId,
+    ) -> RpcResult<Vec<DiscoveryReport>>;
+
     /// Set the project's avatar: `data` is the image as standard base64, `mime` one of
     /// `image/png`, `image/jpeg`, `image/webp` (`AVATAR_TYPE` otherwise), at most 512 KB
     /// decoded (`AVATAR_TOO_LARGE`). Returns the project with its new `avatarVersion`.
@@ -1169,6 +1228,124 @@ pub trait OtApi {
     #[method(name = "chat.issueLinks", param_kind = map)]
     async fn chat_issue_links(&self, chat_id: ChatId) -> RpcResult<Vec<ChatIssueLink>>;
 
+    /// What a chat changed (OT plan a2a61f62): one group per target checkout, in target order, each
+    /// followed by a group per checked-out submodule inside it (submodules are repositories of
+    /// their own; the parent's diff shows only the pointer move). `base` is `head` (everything
+    /// uncommitted) or `mergeBase` (everything on the branch against the repository's default
+    /// branch; the default). A checkout git cannot read is a group with `error` and an empty diff;
+    /// the call itself never fails for one repository.
+    #[method(name = "chat.changes", param_kind = map)]
+    async fn chat_changes(
+        &self,
+        chat_id: ChatId,
+        base: Option<ChangesBase>,
+    ) -> RpcResult<ChatChanges>;
+
+    /// Commit a checkout's changes (`all`, default true, stages everything first). `message` is
+    /// written by the background text model when absent and one is configured, else a plain
+    /// `chore: changes from chat "<title>"`. `checkout_id` must be one of the chat's targets or a
+    /// registered submodule inside one, else `INVALID`. A failure is in the result's `error`.
+    #[method(name = "chat.commit", param_kind = map)]
+    async fn chat_commit(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        message: Option<String>,
+        all: Option<bool>,
+    ) -> RpcResult<RepoActionResult>;
+
+    /// Add repositories to a chat's thread (OT plan a2a61f62, decision 11). Accepted at any time,
+    /// mid-turn included: each repository is queued (`Chat.pendingRepositoryIds`) and applied when
+    /// the chat's next turn starts, which makes its worktree on the thread's branch (or adds its
+    /// primary checkout, for a chat on primary checkouts), appends it to the chat's targets and
+    /// tells the agent which folders were added. `base` is the branch or ref the new worktrees
+    /// start from (the repository's default branch when absent). A repository the thread already
+    /// has, one already queued, and a submodule of a repository in the thread are skipped, not
+    /// errors. `INVALID` for no repository ids, or a repository with no primary checkout or whose
+    /// primary checkout's folder is missing; `NOT_FOUND` for an unknown chat or repository.
+    #[method(name = "chat.addRepositories", param_kind = map)]
+    async fn chat_add_repositories(
+        &self,
+        chat_id: ChatId,
+        repository_ids: Vec<RepositoryId>,
+        base: Option<String>,
+    ) -> RpcResult<Chat>;
+
+    /// Undo a queued addition before it applies. A repository that is not queued is a no-op.
+    #[method(name = "chat.removePendingRepository", param_kind = map)]
+    async fn chat_remove_pending_repository(
+        &self,
+        chat_id: ChatId,
+        repository_id: RepositoryId,
+    ) -> RpcResult<Chat>;
+
+    /// What rewinding the chat to a turn would do (OT plan a2a61f62, decisions 16 to 19): for each
+    /// repository the turn snapshotted (and each submodule inside one), the files and commits a
+    /// restore would change, whether the branch's remote holds commits it would drop, and for a
+    /// primary checkout what changed there outside the chat. `blocked` says why a rewind cannot
+    /// run now. Reads only; nothing is fetched. `NOT_FOUND` for an unknown chat or turn.
+    #[method(name = "chat.rewindPreview", param_kind = map)]
+    async fn chat_rewind_preview(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+    ) -> RpcResult<RewindPreview>;
+
+    /// Rewind every repository of the chat to the state before `turn_id` started, all or none
+    /// (OT plan a2a61f62, decisions 16 to 19). Refused with `CHAT_BUSY` while a turn of the chat is
+    /// queued or running, and with `INVALID` when the preview is `blocked`, when a repository's
+    /// remote branch holds commits the rewind would drop and `confirm.dropPushedCommits` is not
+    /// set, or when a primary checkout is involved and `confirm.primaryCheckouts` is not set. A
+    /// safety snapshot of every repository's current state is taken first; if any restore fails
+    /// the others are put back from it. Never pushes: a later `chat.push` is rejected as a
+    /// non-fast-forward when the remote has the dropped commits. The transcript keeps every turn
+    /// and gains a marker turn (`kind: rewindMarker`); the agent's next prompt starts with a note
+    /// that the working trees were rewound. Rewinding to the marker turn undoes the rewind.
+    #[method(name = "chat.rewind", param_kind = map)]
+    async fn chat_rewind(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        confirm: RewindConfirm,
+    ) -> RpcResult<RewindResult>;
+
+    /// Push a checkout's branch to its remote, setting the upstream. Never forced: a rejected push
+    /// is the result's `error`. Validation as for `chat.commit`.
+    #[method(name = "chat.push", param_kind = map)]
+    async fn chat_push(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+    ) -> RpcResult<RepoActionResult>;
+
+    /// Open the chat's pull request in a checkout's repository (`draft` defaults to true), pushing
+    /// first when the branch has no upstream or is ahead. A chat has one per repository: when one
+    /// exists it is returned and nothing is opened. Title and body come from the background text
+    /// model when absent and one is configured. The pull request is stored on the chat
+    /// (`Chat.pullRequests`). Validation as for `chat.commit`.
+    #[method(name = "chat.openPullRequest", param_kind = map)]
+    async fn chat_open_pull_request(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        title: Option<String>,
+        body: Option<String>,
+        draft: Option<bool>,
+    ) -> RpcResult<RepoActionResult>;
+
+    /// Commit (when dirty), push and open a pull request for every group of the chat that has
+    /// changes or unpushed commits, one result each, in group order. `messages` gives a commit
+    /// message per checkout. It carries on past a repository that fails and reports it. After the
+    /// last pull request opens, each pull request's body gets a "Related pull requests" list of
+    /// the chat's others (skipped for a single one); a failed edit is a warning on that result.
+    #[method(name = "chat.shipAll", param_kind = map)]
+    async fn chat_ship_all(
+        &self,
+        chat_id: ChatId,
+        messages: Option<ShipMessages>,
+        draft: Option<bool>,
+    ) -> RpcResult<Vec<RepoActionResult>>;
+
     /// Agent usage over `range` (plan ed3dae8b): totals, per provider, per model and per bucket
     /// (hourly for one day, daily otherwise, in the daemon's time zone), aggregated from the
     /// Claude Code and Codex transcripts on the daemon's machine. With `provider`, everything but
@@ -1246,6 +1423,36 @@ pub trait OtApi {
         &self,
         scope: SettingsScope,
     ) -> RpcResult<WorktreeSettingsState>;
+
+    /// The repository's own worktree commands (OT plan a2a61f62, decision 14): the `create` and
+    /// `remove` commands read now from `.openthrottle/worktree.json` in its primary checkout, each
+    /// with its hash and whether the user has approved exactly that text. An unapproved command
+    /// is never run: the built-in `git worktree` is used instead. A repository that does not
+    /// exist is `NOT_FOUND`.
+    #[method(name = "worktree.commands", param_kind = map)]
+    async fn worktree_commands(&self, repository_id: RepositoryId) -> RpcResult<WorktreeCommands>;
+
+    /// Approve the repository's `kind` command. The file is read again and the approval is
+    /// stored only when the command now in it hashes to `hash` (`INVALID` otherwise: it changed,
+    /// review it again); a new approval replaces the earlier one of that kind. Local clients only
+    /// (never an agent). Returns what `worktree.commands` would and records a change event.
+    #[method(name = "worktree.approveCommand", param_kind = map)]
+    async fn worktree_approve_command(
+        &self,
+        repository_id: RepositoryId,
+        kind: WorktreeCommandKind,
+        hash: String,
+    ) -> RpcResult<WorktreeCommands>;
+
+    /// Withdraw the approval of the repository's `kind` command; the built-in `git worktree` is
+    /// used again. Local clients only (never an agent). Returns what `worktree.commands` would and
+    /// records a change event.
+    #[method(name = "worktree.revokeCommand", param_kind = map)]
+    async fn worktree_revoke_command(
+        &self,
+        repository_id: RepositoryId,
+        kind: WorktreeCommandKind,
+    ) -> RpcResult<WorktreeCommands>;
 
     /// A scoped setting (typed keys with built-in defaults; see `SettingKey`): `isSet` says
     /// whether `scope` overrides it, and `value` is that override or the default. An unknown key

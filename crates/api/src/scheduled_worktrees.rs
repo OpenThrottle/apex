@@ -62,6 +62,12 @@ pub struct ScheduledWorktree {
     pub unpushed: bool,
     /// A run that has not settled is working in it: it cannot be removed.
     pub in_use: bool,
+    /// The worktrees of the multi-repository thread this run made, this one included, in the
+    /// chat's order (OT plan a2a61f62, decision 8); empty for a run with one worktree. The entry
+    /// stands for all of them: `state`, `dirty`, `unpushed` and `in_use` cover every one, and
+    /// removing it removes them together or not at all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thread_checkout_ids: Vec<CheckoutId>,
 }
 
 /// Sizes are asked for apart from the list: walking a folder can be slow.

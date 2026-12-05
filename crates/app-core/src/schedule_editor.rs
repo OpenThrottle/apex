@@ -1510,6 +1510,7 @@ mod tests {
             display_name: path.rsplit('/').next().unwrap_or(path).to_owned(),
             foreign_skill_injection_enabled: false,
             busy: false,
+            missing_since: None,
             managed: false,
             created_at: UnixMillis(1),
             updated_at: UnixMillis(1),

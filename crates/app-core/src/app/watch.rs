@@ -6,7 +6,7 @@
 //! pages for pull requests, a run's first sight for runs), and each toast is raised once.
 //!
 //! - **Pull request opened.** The chat list stream sends every chat change, carrying the chat's
-//!   `pr_url` (otd records it as the turn settles). A change from a *known* value (none, or
+//!   first pull request address (otd records it as the turn settles). A change from a *known* value (none, or
 //!   another URL) to a new one toasts. A chat first seen from the stream, rather than from a page
 //!   load, has no previous value, so it only records. Skipped while that chat is the one on screen.
 //! - **Plan run settled.** No stream event says a run settled (`EntityChanged` has no run
@@ -44,7 +44,7 @@ const NEWS_FOR: Duration = Duration::from_secs(8);
 /// What the watch knows.
 #[derive(Debug, Default)]
 pub(super) struct Watch {
-    /// Each chat's `pr_url` as last seen, from a page or the stream.
+    /// Each chat's first pull request address as last seen, from a page or the stream.
     pr_urls: HashMap<ChatId, Option<String>>,
     /// Chats the stream has reported since the connection began: a page that arrives after
     /// is older than what the stream said, so it does not overwrite them.
@@ -71,9 +71,10 @@ impl App {
             Event::ChatList(chat_list::Event::Loaded { more: _, page, .. }) => {
                 for item in &page.items {
                     if !self.watch.fresh.contains(&item.chat.id) {
-                        self.watch
-                            .pr_urls
-                            .insert(item.chat.id, item.chat.pr_url.clone());
+                        self.watch.pr_urls.insert(
+                            item.chat.id,
+                            item.chat.first_pull_request_url().map(str::to_owned),
+                        );
                     }
                 }
                 Vec::new()
@@ -167,18 +168,27 @@ impl App {
     fn watch_chat(&mut self, item: &ChatListItem) -> Vec<Effect> {
         let chat = &item.chat;
         self.watch.fresh.insert(chat.id);
-        let previous = self.watch.pr_urls.insert(chat.id, chat.pr_url.clone());
-        let (Some(previous), Some(url)) = (previous, chat.pr_url.as_ref()) else {
+        let previous = self
+            .watch
+            .pr_urls
+            .insert(chat.id, chat.first_pull_request_url().map(str::to_owned));
+        let (Some(previous), Some(url)) = (previous, chat.first_pull_request_url()) else {
             return Vec::new();
         };
-        if previous.as_ref() == Some(url) || self.open_chat_id() == Some(chat.id) {
+        if previous.as_deref() == Some(url) || self.open_chat_id() == Some(chat.id) {
             return Vec::new();
         }
         let toast = Toast::success("Pull request opened")
             .with_body(pr_label(url))
             .with_key(format!("pr-{}", chat.id))
             .with_duration(ToastDuration::After(NEWS_FOR))
-            .with_action("Open PR", ToastAction::OpenUrl { url: url.clone() }, true)
+            .with_action(
+                "Open PR",
+                ToastAction::OpenUrl {
+                    url: url.to_owned(),
+                },
+                true,
+            )
             .with_link("Open chat", ToastLink::Chat(chat.id));
         vec![Effect::Toast(toast)]
     }

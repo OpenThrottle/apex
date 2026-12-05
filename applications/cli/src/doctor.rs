@@ -1354,6 +1354,7 @@ mod tests {
             dirty,
             unpushed,
             in_use: false,
+            thread_checkout_ids: Vec::new(),
         }
     }
 

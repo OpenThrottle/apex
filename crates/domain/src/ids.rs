@@ -100,6 +100,10 @@ id_type!(
     ProjectActionId
 );
 id_type!(
+    /// A project folder's id: a row of `project_folders`.
+    ProjectFolderId
+);
+id_type!(
     /// A work-ledger artifact's id.
     ArtifactId
 );

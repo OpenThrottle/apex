@@ -115,6 +115,7 @@ pub(super) fn stage(state: &mut State, staged: &DemoOnboarding) {
             foreign_skill_injection_enabled: false,
             managed: false,
             busy: false,
+            missing_since: None,
             created_at: now,
             updated_at: now,
         });
@@ -249,6 +250,7 @@ fn register(state: &mut State, path: &str, name: &str, remote: Option<String>) -
         foreign_skill_injection_enabled: false,
         managed: false,
         busy: false,
+        missing_since: None,
         created_at: now,
         updated_at: now,
     };

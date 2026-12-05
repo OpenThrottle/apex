@@ -42,6 +42,14 @@
 //! - `OT_APP_DRAWER=1` also opens the session details beside the chat `OT_APP_OPEN_CHAT` opened.
 //! - `OT_APP_REPOSITORY_FLOW`, `OT_APP_STEP_DELAY_MS` and `OT_DEMO_ONBOARDING` stage the Repositories
 //!   screen's Add and Publish sheets (screenshots; see `repository_flow`).
+//! - `OT_APP_OPEN_PROJECT=<id>` opens a project's screen (the demo's first is
+//!   `00000000-0000-7000-8000-000000001450`, with a root and an external folder);
+//!   `OT_APP_WORKTREE_APPROVAL=<repository id>` opens Settings on that repository's worktree commands;
+//!   `OT_APP_NEW_CHAT_WORKTREE=<id>,<id>` ticks repositories in a new chat's worktree picker (with
+//!   `OT_APP_OPEN_CHAT=new`); `OT_APP_ADD_REPOSITORIES=1` opens a running thread's add-repositories
+//!   dialog; `OT_APP_REWIND_TURN=<turn id>` opens the rewind confirmation; `OT_APP_CHANGES=open` opens
+//!   the changes panel and a new chat's worktree popover (screenshots; the demo's multi-repository thread is `…0107d0`, its turns `…010834`
+//!   and `…010835`).
 //! - `OT_APP_TOASTS=sample` raises one toast of each kind plus one waiting behind them (screenshots).
 //! - `OT_DEMO_AUTOSTART`, `OT_DEMO_LINES_PER_SECOND`, `OT_DEMO_START_ON_RUN` shape the demo.
 
@@ -57,7 +65,9 @@ use std::path::PathBuf;
 
 use dioxus::prelude::*;
 use ot_ui::driver::Source;
-use ot_ui::{App, Dictation, FolderPanel, Intent, Launch, OptionsSpec, Tab, WidthClass};
+use ot_ui::{
+    App, Dictation, FolderPanel, Intent, Launch, OptionsSpec, Tab, WidthClass, WorkspacePanel,
+};
 
 /// The native folder panel behind Add folder, where the platform has one.
 fn folder_panel() -> Option<FolderPanel> {
@@ -66,6 +76,26 @@ fn folder_panel() -> Option<FolderPanel> {
         Some(FolderPanel(std::sync::Arc::new(|| {
             Box::pin(async {
                 let picked = rfd::AsyncFileDialog::new().pick_folder().await?;
+                Some(picked.path().to_string_lossy().into_owned())
+            })
+        })))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        None
+    }
+}
+
+/// The native file panel behind a project's Import workspace: one `.code-workspace` file.
+fn workspace_panel() -> Option<WorkspacePanel> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        Some(WorkspacePanel(std::sync::Arc::new(|| {
+            Box::pin(async {
+                let picked = rfd::AsyncFileDialog::new()
+                    .add_filter("VS Code workspace", &["code-workspace"])
+                    .pick_file()
+                    .await?;
                 Some(picked.path().to_string_lossy().into_owned())
             })
         })))
@@ -244,6 +274,35 @@ fn start_intents() -> Vec<Intent> {
     if var("OT_APP_TOASTS").as_deref() == Some("sample") {
         intents.push(Intent::ShowSampleToasts);
     }
+    if let Some(project_id) = var("OT_APP_OPEN_PROJECT") {
+        intents.push(Intent::OpenProject { project_id });
+    }
+    if let Some(repository_id) = var("OT_APP_WORKTREE_APPROVAL") {
+        intents.push(Intent::OpenWorktreeApproval { repository_id });
+    }
+    if let Some(repositories) = var("OT_APP_NEW_CHAT_WORKTREE") {
+        for repository_id in repositories.split(',').filter(|id| !id.is_empty()) {
+            intents.push(Intent::ToggleWorktreeRepository {
+                repository_id: repository_id.to_owned(),
+            });
+        }
+    }
+    if var("OT_APP_ADD_REPOSITORIES").is_some() {
+        intents.push(Intent::ThreadRepositories {
+            input: ot_ui::ThreadRepositoriesInput::OpenPicker,
+        });
+    }
+    if let Some(turn_id) = var("OT_APP_REWIND_TURN") {
+        intents.push(Intent::Rewind {
+            input: ot_ui::RewindInput::Start { turn_id },
+        });
+        if var("OT_APP_REWIND_CONFIRM").is_some() {
+            // Rewind, then close its result: the thread shows the marker turn.
+            for input in [ot_ui::RewindInput::Confirm, ot_ui::RewindInput::Cancel] {
+                intents.push(Intent::Rewind { input });
+            }
+        }
+    }
     if let Some(query) = var("OT_APP_QUERY") {
         intents.push(Intent::SetQuery { query });
         intents.push(Intent::SubmitQuery);
@@ -319,7 +378,9 @@ fn main() {
             cache_dir: Some(cache_dir()),
             dictation: dictation::engine().map(Dictation),
             folder_panel: folder_panel(),
+            workspace_panel: workspace_panel(),
         },
+        changes_open: std::env::var("OT_APP_CHANGES").as_deref() == Ok("open"),
         start_intents: start_intents(),
         start_intent_delay: std::env::var("OT_APP_STEP_DELAY_MS")
             .ok()

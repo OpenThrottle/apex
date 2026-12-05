@@ -23,6 +23,7 @@ use crate::agents;
 use crate::avatars::{self, AvatarKey};
 use crate::cache::{self, CacheData};
 use crate::catalog::{self, Catalog};
+use crate::chat_changes::ChangesInput;
 use crate::chat_list::{self, ChatListScreen, ChatListView};
 use crate::chat_prefs::{ChatPrefs, WidthClass};
 use crate::client::{ClientFailure, FailureKind};
@@ -49,12 +50,14 @@ use crate::notifications::NotifyPrefs;
 use crate::plans::{self, PlanFilter, PlansScreen, PlansView};
 use crate::problem::ScreenProblem;
 use crate::project_editor::{self, ProjectEditorScreen, ProjectEditorView};
+use crate::project_folders::{self, FolderInput};
 use crate::projects::{self, ProjectDetailScreen, ProjectDetailView, ProjectsView};
 use crate::publish::{self, PublishInput};
 use crate::repositories::{
     self, ListEvent, RepositoriesScreen, RepositoriesView, RepositoryDetailScreen,
     RepositoryDetailView,
 };
+use crate::rewind::RewindInput;
 use crate::run_screen::{self, POLL_INTERVAL, RunScreen, RunView};
 use crate::schedule_detail::{self, ScheduleDetailScreen, ScheduleDetailView};
 use crate::schedule_editor::{self, ScheduleEditorScreen, ScheduleEditorView, ScheduleKind};
@@ -66,6 +69,7 @@ use crate::settings::{self, SettingsPage, SettingsPageEntry, SettingsScreen, Set
 use crate::source_control::{self, SourceControlInput};
 use crate::task::{self, StepDirection, TaskDetailView};
 use crate::terminal::{self, TerminalBuffers, TerminalPanelView, Terminals};
+use crate::thread_repositories::ThreadRepositoriesInput;
 use crate::toasts::ToastView;
 use crate::usage::{self, UsageBreakdown, UsageMetric, UsageScreen, UsageScreenView};
 use crate::worktree_settings::{self, WorktreeInput};
@@ -672,6 +676,43 @@ pub enum Intent {
     /// history Back does not walk through settings pages.
     OpenSettingsPage {
         page: SettingsPage,
+    },
+    /// On a project's detail: add, import, remove or rescan its folders (OT plan a2a61f62). The
+    /// shell opens its folder panel when `ProjectFoldersView::add_panel_request` or
+    /// `import_panel_request` changes, and answers with `FolderChosen`, `WorkspaceChosen` or
+    /// `PanelCancelled`.
+    ProjectFolders {
+        input: FolderInput,
+    },
+    /// On a conversation: the changes panel (OT plan a2a61f62).
+    Changes {
+        input: ChangesInput,
+    },
+    /// On a conversation: the rewind picker.
+    Rewind {
+        input: RewindInput,
+    },
+    /// On a conversation: add repositories to the thread, or take back a queued one.
+    ThreadRepositories {
+        input: ThreadRepositoriesInput,
+    },
+    /// A new chat's worktree picker: add the repository to the worktree, or take it out. The
+    /// first one is the primary.
+    ToggleWorktreeRepository {
+        repository_id: String,
+    },
+    /// Make a repository of the new chat's worktree its primary (first).
+    SetWorktreePrimary {
+        repository_id: String,
+    },
+    /// A thread's worktree could not use a repository's create command until it is approved: open
+    /// Settings on Worktrees, showing that repository's commands.
+    OpenWorktreeApproval {
+        repository_id: String,
+    },
+    /// "Not now" on a worktree approval prompt of the conversation on screen.
+    DismissWorktreePrompt {
+        repository_id: String,
     },
     /// Open or close the session drawer (OT plan 180bae08), and remember it for the current width
     /// class (⌘I, Ctrl+I off Apple platforms). Ignored unless a thread is on screen.
@@ -1664,7 +1705,30 @@ impl App {
                 effects
             }
             Event::Usage(event) => self.usage.update(event),
-            Event::Settings(event) => self.settings.update(event),
+            Event::Settings(event) => {
+                // A create command's approval settles the thread's prompt for its repository.
+                let approval = match &event {
+                    settings::Event::Worktrees(worktree_settings::Event::CommandWritten {
+                        repository_id,
+                        outcome: Ok(commands),
+                        ..
+                    }) => commands
+                        .create
+                        .as_ref()
+                        .map(|create| (*repository_id, create.approved)),
+                    _ => None,
+                };
+                let mut effects = self.settings.update(event);
+                if let Some((repository_id, approved)) = approval {
+                    effects.extend(self.conversation_intent(
+                        conversation::Event::WorktreeApprovalChanged {
+                            repository_id,
+                            approved,
+                        },
+                    ));
+                }
+                effects
+            }
             Event::Issues(issues::Event::LinkedToChat { token, result }) => {
                 self.issue_linked(token, result)
             }
@@ -2089,6 +2153,26 @@ impl App {
             } => Some(item.chat.clone()),
             _ => None,
         };
+        let written_chat = match &event {
+            conversation::Event::ThreadRepositories {
+                event:
+                    crate::thread_repositories::Event::Added {
+                        outcome: Ok(chat), ..
+                    }
+                    | crate::thread_repositories::Event::PendingRemoved {
+                        outcome: Ok(chat), ..
+                    },
+                ..
+            } => Some(chat.clone()),
+            _ => None,
+        };
+        if let Some(chat) = written_chat {
+            let running = self
+                .conversation
+                .as_ref()
+                .is_some_and(ConversationScreen::has_open_turn);
+            self.chat_list.upsert_chat(chat, running);
+        }
         let mut effects = self
             .conversation
             .as_mut()
@@ -3300,6 +3384,61 @@ impl App {
             }
             Intent::OpenMcpSettings => self.open_settings_page(SettingsPage::Mcp),
             Intent::OpenSettingsPage { page } => self.open_settings_page(page),
+            Intent::ProjectFolders { input } => self.project_intent(projects::Event::Folders(
+                project_folders::Event::Input(input),
+            )),
+            Intent::Changes { input } => self.conversation_intent(conversation::Event::Changes {
+                chat_id: None,
+                event: crate::chat_changes::Event::Input(input),
+            }),
+            Intent::Rewind { input } => self.conversation_intent(conversation::Event::Rewind {
+                chat_id: None,
+                event: crate::rewind::Event::Input(input),
+            }),
+            Intent::ThreadRepositories { input } => {
+                self.conversation_intent(conversation::Event::ThreadRepositories {
+                    chat_id: None,
+                    event: crate::thread_repositories::Event::Input(input),
+                })
+            }
+            Intent::ToggleWorktreeRepository { repository_id } => {
+                match repository_id.parse::<RepositoryId>() {
+                    Ok(id) => self
+                        .composer
+                        .update(composer::Event::WorktreeRepositoryToggled(id)),
+                    Err(_) => Vec::new(),
+                }
+            }
+            Intent::SetWorktreePrimary { repository_id } => {
+                match repository_id.parse::<RepositoryId>() {
+                    Ok(id) => self
+                        .composer
+                        .update(composer::Event::WorktreeRepositoryMadeFirst(id)),
+                    Err(_) => Vec::new(),
+                }
+            }
+            Intent::OpenWorktreeApproval { repository_id } => {
+                if repository_id.parse::<RepositoryId>().is_err() {
+                    return Vec::new();
+                }
+                let mut effects = self.open_settings_page(SettingsPage::Worktrees);
+                effects.extend(self.settings.update(settings::Event::Worktrees(
+                    worktree_settings::Event::Input(WorktreeInput::ScopeChanged {
+                        repository_id: Some(repository_id),
+                    }),
+                )));
+                effects
+            }
+            Intent::DismissWorktreePrompt { repository_id } => {
+                match repository_id.parse::<RepositoryId>() {
+                    Ok(repository_id) => {
+                        self.conversation_intent(conversation::Event::DismissWorktreePrompt {
+                            repository_id,
+                        })
+                    }
+                    Err(_) => Vec::new(),
+                }
+            }
             Intent::StartDictation => self.composer.update(composer::Event::DictationStart),
             Intent::StopDictation => self.composer.update(composer::Event::DictationStop),
             Intent::CancelDictation => self.composer.update(composer::Event::DictationCancel),
@@ -3712,6 +3851,7 @@ impl App {
             Some(Route::Project(id)) => {
                 if self.project.as_ref().map(ProjectDetailScreen::project_id) != Some(id) {
                     let mut screen = ProjectDetailScreen::new(id);
+                    screen.set_same_host(self.config.same_host);
                     screen.set_online(self.online());
                     self.project = Some(screen);
                 }
@@ -3859,7 +3999,7 @@ impl App {
         // The sidebar's row is the freshest copy of the chat: a pull request a turn opened since
         // the chat loaded is on it.
         if let Some(item) = listed
-            && let Some(pr_url) = item.chat.pr_url.as_deref()
+            && let Some(pr_url) = item.chat.first_pull_request_url()
         {
             view.copy_actions = crate::chat_ref::copy_actions(&item.chat.id, Some(pr_url));
         }
@@ -3870,6 +4010,7 @@ impl App {
     fn composer_view(&self, busy: bool) -> crate::composer::ComposerView {
         let mut view = self.composer.view(busy);
         view.chat_refs = self.chat_list.chat_refs();
+        view.worktree = self.composer.worktree_picker(Some(&self.catalog));
         view
     }
 
@@ -3887,6 +4028,22 @@ impl App {
         // The conversation on screen is always the newest one, so its epoch is the current one.
         if self.composer_focus_epoch == self.conversation_epoch {
             view.focus_composer = self.composer_focus;
+        }
+        for prompt in &mut view.worktree_prompts {
+            if let Some(repository) = self.catalog.repository_by_text(&prompt.repository_id) {
+                prompt.repository_name.clone_from(&repository.name);
+            }
+        }
+        if let Some(conversation) = &self.conversation {
+            let listed = conversation
+                .chat_id()
+                .and_then(|id| self.chat_list.chat(id))
+                .map(|item| &item.chat);
+            view.thread_repositories = conversation.thread_repositories_view(
+                &self.catalog,
+                self.composer.checkouts(),
+                listed,
+            );
         }
         view
     }
@@ -6401,6 +6558,7 @@ mod tests {
             foreign_skill_injection_enabled: false,
             managed: false,
             busy: false,
+            missing_since: None,
             created_at: UnixMillis(0),
             updated_at: UnixMillis(0),
         }]
@@ -6445,7 +6603,8 @@ mod tests {
             effects,
             [
                 Effect::LoadCatalog,
-                Effect::LoadProjectPlans { project_id: id }
+                Effect::LoadProjectPlans { project_id: id },
+                Effect::LoadProjectFolders { project_id: id }
             ]
         );
         assert_eq!(

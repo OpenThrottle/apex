@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO chat_pending_repositories (chat_id, repository_id, base, created_at)\n             VALUES (?1, ?2, ?3, ?4)\n             ON CONFLICT (chat_id, repository_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "c69235149c46626e1eaf34916661386594054260a1b9d7d9db1f41e6b8981d00"
+}

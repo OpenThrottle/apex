@@ -119,7 +119,9 @@ impl ChatState {
             forked_from_chat_id: None,
             parent_chat_id: None,
             plan_id: None,
-            pr_url: None,
+            pull_requests: Vec::new(),
+            pending_repository_ids: Vec::new(),
+            thread_folder: None,
             group_id: None,
             created_at: now,
             updated_at: now,
@@ -143,6 +145,7 @@ impl ChatState {
             finished_at: Some(now),
             cancel_requested_at: None,
             agent_account: None,
+            kind: Default::default(),
         };
         self.chats.push(chat.clone());
         self.turns.push(turn.clone());
@@ -224,6 +227,144 @@ impl ChatState {
         );
         self.publish_chat(chat_id);
         Ok(AgentSessionChange { ended, started })
+    }
+
+    pub(super) fn checkouts_mut(&mut self) -> &mut Vec<Checkout> {
+        &mut self.checkouts
+    }
+
+    pub(super) fn chat_mut(&mut self, chat_id: ChatId) -> Option<&mut Chat> {
+        self.chats
+            .iter_mut()
+            .find(|c| c.id == chat_id && c.deleted_at.is_none())
+    }
+
+    /// A turn of the chat is queued or running.
+    pub(super) fn is_busy(&self, chat_id: ChatId) -> bool {
+        self.running(chat_id)
+    }
+
+    /// Record a pull request the chat opened, and tell the sidebar.
+    pub(super) fn add_pull_request(
+        &mut self,
+        chat_id: ChatId,
+        pr: ot_client::domain::ChatPullRequest,
+    ) {
+        if let Some(chat) = self.chat_mut(chat_id) {
+            chat.pull_requests.push(pr);
+        }
+        self.publish_chat(chat_id);
+    }
+
+    /// The marker turn a rewind to `to` adds: settled at once, no job.
+    pub(super) fn add_marker_turn(&mut self, chat_id: ChatId, to: &ChatTurn) -> ChatTurnId {
+        let now = UnixMillis::now();
+        let seq = self
+            .turns
+            .iter()
+            .filter(|t| t.chat_id == chat_id)
+            .map(|t| t.seq)
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let marker = ChatTurn {
+            kind: ot_client::domain::ChatTurnKind::RewindMarker,
+            subject: None,
+            id: ChatTurnId::new_v7(),
+            chat_id,
+            seq,
+            prompt: format!("Rewound to before turn {}", to.seq),
+            model: None,
+            effort: None,
+            access: to.access,
+            targets: to.targets.clone(),
+            status: TurnStatus::Completed,
+            job_id: None,
+            outcome: None,
+            cost_usd: None,
+            created_at: now,
+            started_at: None,
+            finished_at: Some(now),
+            cancel_requested_at: None,
+            agent_account: None,
+        };
+        self.turns.push(marker.clone());
+        self.append(
+            chat_id,
+            Some(marker.id),
+            "turnAdded",
+            json!({ "turn": marker }),
+        );
+        self.publish_chat(chat_id);
+        marker.id
+    }
+
+    /// A finished thread over `targets`, one completed turn per prompt, for the demo.
+    pub(super) fn seed_thread(&mut self, title: &str, targets: &[CheckoutId], prompts: &[&str]) {
+        let now = UnixMillis::now().0;
+        let hour = 3_600_000;
+        let chat_id = ChatId::from(id(2_000));
+        let record = Chat {
+            id: chat_id,
+            title: title.to_owned(),
+            title_set_by_user: true,
+            pinned: false,
+            driver: "claude".to_owned(),
+            model: Some("opus".to_owned()),
+            effort: Some("medium".to_owned()),
+            access: ChatAccess::AutoAcceptEdits,
+            targets: targets.to_vec(),
+            resume_session_id: Some("demo-session-multi".to_owned()),
+            schedule_id: None,
+            deleted_at: None,
+            archived_at: None,
+            unread: false,
+            forked_from_chat_id: None,
+            parent_chat_id: None,
+            plan_id: None,
+            pull_requests: Vec::new(),
+            pending_repository_ids: Vec::new(),
+            thread_folder: Some(
+                "/Users/demo/.openthrottle/worktrees/threads/shared-types".to_owned(),
+            ),
+            group_id: None,
+            created_at: UnixMillis(now - 6 * hour),
+            updated_at: UnixMillis(now - 5 * hour),
+        };
+        self.chats.push(record.clone());
+        for (n, prompt) in prompts.iter().enumerate() {
+            let seq = i64::try_from(n).unwrap_or(0) + 1;
+            let at = UnixMillis(now - (6 - seq) * hour);
+            let turn = ChatTurn {
+                kind: ot_client::domain::ChatTurnKind::Prompt,
+                subject: None,
+                id: ChatTurnId::from(id(2_100 + n as u128)),
+                chat_id,
+                seq,
+                prompt: (*prompt).to_owned(),
+                model: record.model.clone(),
+                effort: record.effort.clone(),
+                access: record.access,
+                targets: record.targets.clone(),
+                status: TurnStatus::Completed,
+                job_id: Some(JobId::from(id(2_200 + n as u128))),
+                outcome: None,
+                cost_usd: Some(0.08),
+                created_at: at,
+                started_at: Some(at),
+                finished_at: Some(at),
+                cancel_requested_at: None,
+                agent_account: Some(super::demo_account()),
+            };
+            self.turns.push(turn.clone());
+            self.agent(chat_id, turn.id, "text", json!({"text": "Done."}));
+            self.agent(
+                chat_id,
+                turn.id,
+                "finished",
+                json!({"outcome": {"status": "success"}, "costUsd": 0.08, "turns": 1}),
+            );
+        }
     }
 
     fn is_open(turn: &ChatTurn) -> bool {
@@ -355,6 +496,7 @@ fn checkout(n: u128, repo: u128, kind: CheckoutKind, name: &str, branch: &str) -
         foreign_skill_injection_enabled: false,
         managed: false,
         busy: false,
+        missing_since: None,
         created_at: UnixMillis(0),
         updated_at: UnixMillis(0),
     }
@@ -513,7 +655,9 @@ impl MemoryDaemon {
                 forked_from_chat_id: None,
                 parent_chat_id: None,
                 plan_id: None,
-                pr_url: None,
+                pull_requests: Vec::new(),
+                pending_repository_ids: Vec::new(),
+                thread_folder: None,
                 group_id: None,
                 created_at: UnixMillis(now - age),
                 updated_at: UnixMillis(now - age),
@@ -531,6 +675,7 @@ impl MemoryDaemon {
                             waiting: bool| {
             turn_n += 1;
             let turn = ChatTurn {
+                kind: Default::default(),
                 subject: None,
                 id: ChatTurnId::from(id(5000 + turn_n)),
                 chat_id: record.id,
@@ -1262,7 +1407,9 @@ impl MemoryDaemon {
             forked_from_chat_id: None,
             parent_chat_id: None,
             plan_id: None,
-            pr_url: None,
+            pull_requests: Vec::new(),
+            pending_repository_ids: Vec::new(),
+            thread_folder: None,
             group_id: None,
             created_at: now,
             updated_at: now,
@@ -1565,6 +1712,28 @@ impl MemoryDaemon {
                 }
             }
             let now = UnixMillis::now();
+            // A new worktree chat works in its repositories' primary checkouts here (the demo
+            // makes no worktrees): the first repository's first.
+            let primary_of = |repository: ot_client::domain::RepositoryId| {
+                chat_state
+                    .checkouts
+                    .iter()
+                    .find(|c| {
+                        c.repository_id == repository
+                            && c.kind == ot_client::domain::CheckoutKind::Primary
+                    })
+                    .map(|c| c.id)
+            };
+            let worktree_targets: Vec<CheckoutId> = settings
+                .worktree
+                .iter()
+                .flat_map(|w| {
+                    std::iter::once(w.repository_id)
+                        .chain(w.additional_repositories.iter().map(|r| r.repository_id))
+                })
+                .filter_map(primary_of)
+                .collect();
+            let is_worktree = settings.worktree.is_some();
             let record = match chat_id {
                 Some(chat_id) => chat_state
                     .chats
@@ -1574,6 +1743,7 @@ impl MemoryDaemon {
                 None => {
                     let targets = targets
                         .clone()
+                        .or_else(|| Some(worktree_targets.clone()).filter(|t| !t.is_empty()))
                         .or_else(|| chat_state.checkouts.first().map(|c| vec![c.id]))
                         .unwrap_or_default();
                     chat_state.chats.push(Chat {
@@ -1594,7 +1764,10 @@ impl MemoryDaemon {
                         forked_from_chat_id: None,
                         parent_chat_id: None,
                         plan_id: settings.plan_id,
-                        pr_url: None,
+                        pull_requests: Vec::new(),
+                        pending_repository_ids: Vec::new(),
+                        thread_folder: (is_worktree && worktree_targets.len() > 1)
+                            .then(|| "/Users/demo/.openthrottle/worktrees/threads/new".to_owned()),
                         group_id: None,
                         created_at: now,
                         updated_at: now,
@@ -1617,6 +1790,14 @@ impl MemoryDaemon {
             if let Some(targets) = targets {
                 record.targets = targets;
             }
+            // Repositories queued with `chat.addRepositories` join when the next turn starts.
+            for repository in std::mem::take(&mut record.pending_repository_ids) {
+                if let Some(checkout) = primary_of(repository)
+                    && !record.targets.contains(&checkout)
+                {
+                    record.targets.push(checkout);
+                }
+            }
             record.updated_at = now;
             // A send brings an archived chat back and reads it.
             record.archived_at = None;
@@ -1636,6 +1817,7 @@ impl MemoryDaemon {
             let record = record.clone();
             let queued = chat_state.running(record.id);
             let turn = ChatTurn {
+                kind: Default::default(),
                 subject,
                 id: ChatTurnId::new_v7(),
                 chat_id: record.id,

@@ -7,8 +7,8 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentAccountRecord, ChatGroupId, ChatId, ChatTurnId, CheckoutId, JobId, PlanId, ScheduleId,
-    TaskId, UnixMillis,
+    AgentAccountRecord, ChatGroupId, ChatId, ChatTurnId, CheckoutId, JobId, PlanId, RepositoryId,
+    ScheduleId, TaskId, UnixMillis,
 };
 
 /// A stored chat value that is not one of the known names.
@@ -238,6 +238,19 @@ impl DriverCapabilities {
     }
 }
 
+/// A pull request a chat opened in one repository (OT plan a2a61f62, decision 12). A chat has at
+/// most one per repository.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatPullRequest {
+    pub repository_id: RepositoryId,
+    /// The pull request's web address, such as `https://github.com/<owner>/<repo>/pull/<n>`.
+    pub url: String,
+    /// The forge's number for it; none when only its URL is known.
+    #[serde(default)]
+    pub number: Option<i64>,
+}
+
 /// A chat.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -254,6 +267,11 @@ pub struct Chat {
     pub access: ChatAccess,
     /// Registered checkout ids, ordered; the first is the working directory.
     pub targets: Vec<CheckoutId>,
+    /// The folder holding the chat's per-repository worktrees, when it runs in several (OT plan
+    /// a2a61f62, decision 8): the agent's working directory, with `targets` the worktrees inside
+    /// it. `None` for every other chat.
+    #[serde(default)]
+    pub thread_folder: Option<String>,
     /// The driver's session id the next turn resumes: the latest [`AgentSession`]'s, once the CLI
     /// has reported one. None for a chat that has not run yet, and after `/clear` until the next
     /// turn starts a session.
@@ -282,10 +300,16 @@ pub struct Chat {
     /// screen and all its task screens.
     #[serde(default)]
     pub plan_id: Option<PlanId>,
-    /// The pull request the chat's agent last opened (`https://github.com/<owner>/<repo>/pull/<n>`),
-    /// detected by the daemon when a turn settles. None until one has.
+    /// The chat's pull requests, at most one per repository (OT plan a2a61f62): the ones opened
+    /// from the changes view, and the one a turn's agent opened, which the daemon detects when the
+    /// turn settles. Oldest first; empty until one exists.
     #[serde(default)]
-    pub pr_url: Option<String>,
+    pub pull_requests: Vec<ChatPullRequest>,
+    /// Repositories added to the chat's thread that wait for its next turn (OT plan a2a61f62,
+    /// decision 11): each gets its worktree, or joins the targets, when that turn starts. Oldest
+    /// first; empty when none are queued.
+    #[serde(default)]
+    pub pending_repository_ids: Vec<RepositoryId>,
     /// The sidebar group the chat sits in. Never set together with `pinned`. Changing it does not
     /// move `updated_at`.
     #[serde(default)]
@@ -293,6 +317,15 @@ pub struct Chat {
     pub created_at: UnixMillis,
     /// Moves only when a turn starts or ends.
     pub updated_at: UnixMillis,
+}
+
+impl Chat {
+    /// The address of the chat's first (oldest) pull request: what the apps show where they have
+    /// room for one link, until they list every repository's.
+    #[must_use]
+    pub fn first_pull_request_url(&self) -> Option<&str> {
+        self.pull_requests.first().map(|pr| pr.url.as_str())
+    }
 }
 
 /// The longest a chat group's name may be, in characters.
@@ -582,6 +615,43 @@ pub struct ChatSubject {
     pub task_id: Option<TaskId>,
 }
 
+/// What a stored turn is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChatTurnKind {
+    /// A prompt and its run.
+    #[default]
+    Prompt,
+    /// Added by `chat.rewind` (OT plan a2a61f62, decision 17): settled at once, no job, no run.
+    /// Its `prompt` says what the rewind did; the turns before it are as they were.
+    RewindMarker,
+}
+
+impl ChatTurnKind {
+    /// The stored form.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Prompt => "prompt",
+            Self::RewindMarker => "rewind_marker",
+        }
+    }
+}
+
+impl FromStr for ChatTurnKind {
+    type Err = ChatParseError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        [Self::Prompt, Self::RewindMarker]
+            .into_iter()
+            .find(|kind| kind.as_str() == s)
+            .ok_or_else(|| ChatParseError {
+                what: "turn kind",
+                value: s.to_owned(),
+            })
+    }
+}
+
 /// One prompt and its run.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -614,6 +684,9 @@ pub struct ChatTurn {
     /// The plan (and task) the turn was sent about; none for an ordinary turn.
     #[serde(default)]
     pub subject: Option<ChatSubject>,
+    /// A user's turn, or the marker a rewind added.
+    #[serde(default)]
+    pub kind: ChatTurnKind,
 }
 
 /// A turn to append. `enqueue` also writes its `chat_turn` job, in the same transaction; leave it
@@ -855,6 +928,7 @@ impl PermissionRequest {
 /// | `toolCall` | `id`, `name`, `input` (JSON) |
 /// | `toolResult` | `id`, `output`, `isError` |
 /// | `permissionDenied` | `tool`, `message` |
+/// | `warning` | `message`, `unapprovedCreate?` (the repository whose worktree create command was not approved) |
 /// | `permissionRequested` | `requestId`, `tool`, `input` (JSON), `description?`, `blockedPath?` |
 /// | `permissionResolved` | `requestId`, `decision` (`{behavior: allow}` or `{behavior: deny, message?}`), `by` (`user`, `cancel` or `interrupted`) |
 /// | `questionAsked` | `requestId`, `questions` (`[{question, header?, options: [{label, description?}], multiSelect}]`) |
@@ -896,6 +970,11 @@ pub enum ChatAgentEvent {
     /// turn because it could not be set up (OT plan c95247a4). The turn went on.
     Warning {
         message: String,
+        /// Set when the warning is that this repository's own worktree `create` command is not
+        /// approved, so it was not used (OT plan a2a61f62): a client offers to review it, with no
+        /// need to read `message`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unapproved_create: Option<RepositoryId>,
     },
     /// The agent paused the turn to ask before using `tool`. It stays pending until a
     /// [`ChatAgentEvent::PermissionResolved`] with the same `request_id` follows.
@@ -1028,7 +1107,7 @@ mod tests {
     }
 
     #[test]
-    fn a_chat_without_pr_url_reads_back_with_none() -> serde_json::Result<()> {
+    fn a_chat_without_pull_requests_reads_back_with_none() -> serde_json::Result<()> {
         let chat: Chat = serde_json::from_value(serde_json::json!({
             "id": "01a23586-0000-7000-8000-000000000001",
             "title": "old",
@@ -1044,7 +1123,7 @@ mod tests {
             "createdAt": 1,
             "updatedAt": 1
         }))?;
-        assert_eq!(chat.pr_url, None);
+        assert!(chat.pull_requests.is_empty());
         assert_eq!(chat.group_id, None);
         Ok(())
     }

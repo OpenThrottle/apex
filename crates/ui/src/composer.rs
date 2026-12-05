@@ -22,6 +22,7 @@ use ot_app_core::{
 use crate::common::{Icon, send};
 use crate::file_icon::FileIcon;
 use crate::target_picker::Targets;
+use crate::worktree_picker::WorktreePicker;
 
 const ICON_SEND: &str = "M12 19V5M5 12l7-7 7 7";
 const ICON_QUEUE: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM12 7v5l3 2";
@@ -622,6 +623,7 @@ pub fn Composer(
                     }
                 }
                 Targets { composer: composer.clone(), disabled: !editable }
+                WorktreePicker { picker: composer.worktree.clone() }
                 }
                 div { class: "composer-actions",
                 if composer.can_remember_access && !compact {

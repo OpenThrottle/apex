@@ -605,6 +605,26 @@ impl Forge for BitbucketForge {
         })
     }
 
+    fn update_pull_request_body<'a>(
+        &'a self,
+        _dir: &'a Path,
+        number: i64,
+        body: &'a str,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<(), ForgeError>> {
+        Box::pin(async move {
+            let update = serde_json::json!({ "description": body });
+            self.call(
+                reqwest::Method::PUT,
+                self.url(Some(number))?,
+                Some(&update),
+                cancel,
+            )
+            .await
+            .map(|_| ())
+        })
+    }
+
     fn squash_pr_number(&self, subject: &str) -> Option<i64> {
         Self::parse_squash_subject(subject)
     }

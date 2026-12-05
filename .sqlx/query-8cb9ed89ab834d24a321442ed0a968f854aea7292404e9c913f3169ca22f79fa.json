@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE repository_checkouts SET missing_since = ?2 WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "8cb9ed89ab834d24a321442ed0a968f854aea7292404e9c913f3169ca22f79fa"
+}

@@ -42,6 +42,11 @@ pub mod codes {
     /// A repository's checkout cannot be used (missing, not a git repository, or another
     /// repository's): `data` is a [`Conflict::CheckoutUnusable`].
     pub const CHECKOUT_UNUSABLE: i32 = -32025;
+    /// A project already holds as many folders or repositories as it may: `data` is a
+    /// [`Conflict`] naming which.
+    pub const PROJECT_CAP_REACHED: i32 = -32026;
+    /// A turn of the chat is queued or running, so it cannot be rewound (OT plan a2a61f62).
+    pub const CHAT_BUSY: i32 = -32027;
     pub const INVALID: i32 = -32602;
     pub const INTERNAL: i32 = -32603;
 }
@@ -148,6 +153,10 @@ pub enum Conflict {
         path: Option<String>,
         problem: CheckoutProblem,
     },
+    /// A turn of the chat is queued or running, so its repositories cannot be rewound.
+    #[error("chat {chat_id} has a turn queued or running: wait for it or cancel it first")]
+    #[serde(rename_all = "camelCase")]
+    ChatBusy { chat_id: ChatId },
     /// The repository holds as many actions as it may.
     #[error("a repository may have at most {max} actions; delete one first")]
     ActionCapReached { max: u32 },
@@ -157,6 +166,12 @@ pub enum Conflict {
     /// Another action of the repository already uses this shortcut.
     #[error("the shortcut {shortcut} is already used by the action {action:?}")]
     ActionShortcutTaken { shortcut: String, action: String },
+    /// The project holds as many folders as it may.
+    #[error("a project may have at most {max} folders; remove one first")]
+    ProjectFolderCapReached { max: u32 },
+    /// The project has as many repositories linked as it may.
+    #[error("a project may have at most {max} repositories; unlink one first")]
+    ProjectRepositoryCapReached { max: u32 },
 }
 
 /// Why a primary checkout cannot be used.
@@ -233,12 +248,16 @@ impl Conflict {
             Self::PermissionTurnSettled { .. } => codes::PERMISSION_TURN_SETTLED,
             Self::AppUnavailable { .. } => codes::APP_UNAVAILABLE,
             Self::ChildrenRunning { .. } => codes::CHILDREN_RUNNING,
+            Self::ChatBusy { .. } => codes::CHAT_BUSY,
             Self::NotARepository { .. } => codes::NOT_A_REPOSITORY,
             Self::PublishIncomplete { .. } => codes::PUBLISH_INCOMPLETE,
             Self::CheckoutUnusable { .. } => codes::CHECKOUT_UNUSABLE,
             Self::ActionCapReached { .. }
             | Self::ActionNameTaken { .. }
             | Self::ActionShortcutTaken { .. } => codes::ACTION_REFUSED,
+            Self::ProjectFolderCapReached { .. } | Self::ProjectRepositoryCapReached { .. } => {
+                codes::PROJECT_CAP_REACHED
+            }
         }
     }
 

@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT kind AS \"kind!\", command_hash AS \"command_hash!\", command AS \"command!\",\n                      approved_at AS \"approved_at!\"\n               FROM worktree_command_approvals WHERE repository_id = ?1 ORDER BY kind",
+  "describe": {
+    "columns": [
+      {
+        "name": "kind!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worktree_command_approvals",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "command_hash!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worktree_command_approvals",
+            "name": "command_hash"
+          }
+        }
+      },
+      {
+        "name": "command!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worktree_command_approvals",
+            "name": "command"
+          }
+        }
+      },
+      {
+        "name": "approved_at!",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worktree_command_approvals",
+            "name": "approved_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "18f8fc82bdd5fdd20c609d6deb646f7c2d6a00876a27b02f56cee5bcb73915ab"
+}

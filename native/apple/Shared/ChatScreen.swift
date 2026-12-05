@@ -26,6 +26,15 @@ struct ChatScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             ChatThread(view: view, send: send)
+                // On its own node: the drawer's sheet below sits on the stack, and two sheets on
+                // one view fight over presentation.
+                .sheet(isPresented: Binding(
+                    get: { view.rewind != nil },
+                    set: { if !$0 && view.rewind != nil { send(.rewind(input: .cancel)) } }
+                )) {
+                    if let rewind = view.rewind { RewindSheet(view: rewind, send: send) }
+                }
+            ChangesPanel(view: view.changes, send: send)
             if readOnly {
                 Divider()
                 Label("You are offline. Cached threads are read-only.", systemImage: "icloud.slash")
@@ -41,6 +50,8 @@ struct ChatScreen: View {
                     QueueStrip(view: view, send: send)
                 }
                 Divider()
+                WorktreePromptsStrip(prompts: view.worktreePrompts, send: send)
+                ThreadRepositoriesBar(view: view.threadRepositories, send: send)
                 if !view.linkedIssues.isEmpty {
                     LinkedIssueChips(chips: view.linkedIssues, hint: view.linkedIssuesHint, send: send)
                 }
@@ -271,6 +282,14 @@ private struct TurnBlock: View, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.turn == rhs.turn }
 
     var body: some View {
+        if turn.isRewindMarker {
+            RewindMarkerRow(turn: turn, send: send)
+        } else {
+            content
+        }
+    }
+
+    private var content: some View {
         OTVStack(alignment: .leading, spacing: .md) {
             HStack {
                 OTSpacer(minLength: .xl)
@@ -300,6 +319,7 @@ private struct TurnBlock: View, Equatable {
                     }
                 }
             }
+            RewindActionButton(turn: turn, send: send)
             footer
         }
     }

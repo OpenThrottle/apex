@@ -11,8 +11,10 @@ mod mcp_register;
 mod pair;
 mod path;
 mod phone_access;
+mod project;
 mod repo;
 mod thread;
+mod thread_changes;
 mod triage;
 mod uninstall;
 mod worktree_deregister;
@@ -90,9 +92,16 @@ enum Command {
         #[command(subcommand)]
         action: repo::Action,
     },
-    /// Drive chats from a shell or script: list, read, start, send and wait (plan 01a23a7f). A
-    /// wait's exit code says how the turn ended.
-    #[command(after_long_help = thread::EXIT_CODES)]
+    /// A project's folders: list, add, remove, rescan, or import a `.code-workspace` file (OT plan
+    /// a2a61f62).
+    Project {
+        #[command(subcommand)]
+        action: project::Action,
+    },
+    /// Drive chats from a shell or script: list, read, start, send and wait (plan 01a23a7f), and
+    /// see a chat's per-repository changes or rewind them (OT plan a2a61f62). A wait's exit code
+    /// says how the turn ended. Also reachable as `ot chat`.
+    #[command(alias = "chat", after_long_help = thread::EXIT_CODES)]
     Thread {
         #[command(subcommand)]
         action: thread::Action,
@@ -184,6 +193,7 @@ fn main() -> anyhow::Result<()> {
         Command::Path { action } => path::run(action),
         Command::Cli { action } => cli_tools::run(action),
         Command::Repo { action } => repo::run(action),
+        Command::Project { action } => project::run(action),
         Command::Thread { action } => match thread::run(action)? {
             0 => Ok(()),
             code => std::process::exit(i32::from(code)),

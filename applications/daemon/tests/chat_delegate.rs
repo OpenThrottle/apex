@@ -209,6 +209,7 @@ async fn a_new_chat_or_a_child_can_start_in_a_new_worktree() -> anyhow::Result<(
                 repository_id: repository,
                 base: None,
                 branch: branch.map(str::to_owned),
+                additional_repositories: Vec::new(),
             }),
             ..TurnSettings::default()
         })

@@ -8,20 +8,21 @@ use ot_api::domain::{
     Activity, AddedFolder, AgentSessionEnd, AgentStatus, ArtifactKind, Chat, ChatAccess,
     ChatAgentEvent, ChatAttention, ChatChild, ChatGroup, ChatGroupId, ChatId, ChatIssueLink,
     ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, CloneEvent, CloneStart,
-    CloneStatus, CreatedRepository, Device, DeviceId, DriverCapabilities, ForgeKind, IdQuery,
-    Issue, IssueComment, IssueFilter, IssueSummary, IssueTrackerKind, IssueTransition, JiraProject,
-    JobId, LastActivity, LinearTeam, McpField, McpScope, MessageKind, MessageStatus, NewArtifact,
-    NewChat, NewChatTurn, NewCheckout, NewIssue, NewNote, NewPlan, NewProject, NewProjectAction,
-    NewProjectRemote, NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk,
-    PermissionAnswer, PermissionChoice, PermissionResolvedBy, Plan, PlanDraft, PlanId, PlanMessage,
-    PlanPatch, PlanRun, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectId,
-    ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository,
-    RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedSetting, RunId, RunMcpServer,
-    RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger,
-    ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, Task,
-    TaskDraft, TaskId, TaskPatch, TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact,
-    WorkSession, WorkStatus, WorktreeRequest, WorktreeSettingsPatch, activity_window, derive_title,
-    describe_in_zone,
+    CloneStatus, CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities,
+    ForgeKind, IdQuery, Issue, IssueComment, IssueFilter, IssueSummary, IssueTrackerKind,
+    IssueTransition, JiraProject, JobId, LastActivity, LinearTeam, McpField, McpScope, MessageKind,
+    MessageStatus, NewArtifact, NewChat, NewChatTurn, NewCheckout, NewIssue, NewNote, NewPlan,
+    NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask, Note,
+    NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice, PermissionResolvedBy, Plan,
+    PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectAction, ProjectActionId,
+    ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectFolderKind, ProjectId, ProjectPatch,
+    PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId,
+    RepositoryPatch, ResolvedCheckout, ResolvedSetting, RunId, RunMcpServer, RunSkill, RunStatus,
+    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger, ScheduleSpec,
+    SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, Task, TaskDraft, TaskId,
+    TaskPatch, TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
+    WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch,
+    activity_window, derive_title, describe_in_zone,
 };
 use ot_api::{
     AgentSessionChange, ApiError, Base64Bytes, CHILD_STARTED_EVENT, Change, ChatAppResource,
@@ -163,6 +164,16 @@ fn refusal_error(refusal: StoreRefusal) -> ApiError {
                 Conflict::ActionShortcutTaken { shortcut, action }
             }
         }),
+        StoreRefusal::ProjectFolderCap { max } => {
+            ApiError::Conflict(Conflict::ProjectFolderCapReached {
+                max: u32::try_from(max).unwrap_or(u32::MAX),
+            })
+        }
+        StoreRefusal::ProjectRepositoryCap { max } => {
+            ApiError::Conflict(Conflict::ProjectRepositoryCapReached {
+                max: u32::try_from(max).unwrap_or(u32::MAX),
+            })
+        }
         StoreRefusal::Schedule(err) => crate::scheduling::schedule_error(err),
         StoreRefusal::ScheduleGuard(guard) => match guard {
             ScheduleGuard::KeyRequired => ApiError::Invalid(guard.to_string()),
@@ -326,6 +337,8 @@ struct PendingWorktree {
     repository_id: RepositoryId,
     base: Option<String>,
     branch: Option<String>,
+    /// The rest of a multi-repository set, checked the same way.
+    additional: Vec<ot_api::domain::WorktreeRepository>,
 }
 
 impl PendingWorktree {
@@ -339,6 +352,7 @@ impl PendingWorktree {
             repository_id: self.repository_id,
             base: self.base,
             branch,
+            additional_repositories: self.additional,
         }
     }
 }
@@ -444,7 +458,10 @@ impl Service {
     /// Store a warning in `turn`'s chat events: something the user should know that the agent
     /// will not say. Not being able to store it never fails the send.
     async fn chat_warning(&self, turn: &ChatTurn, message: String) {
-        let event = ChatAgentEvent::Warning { message };
+        let event = ChatAgentEvent::Warning {
+            message,
+            unapproved_create: None,
+        };
         let stored = match serde_json::to_value(&event) {
             Ok(payload) => self
                 .store
@@ -521,41 +538,55 @@ impl Service {
     /// A new-worktree request checked against the store: the repository is registered and has a
     /// primary checkout to branch from, and a named branch is not blank.
     async fn check_new_worktree(&self, wanted: &NewWorktree) -> RpcResult<PendingWorktree> {
-        let repository = self
-            .store
-            .get_repository(wanted.repository_id)
-            .await
-            .map_err(store_error)?
-            .ok_or_else(|| {
-                ApiError::Invalid(format!("unknown repository {}", wanted.repository_id))
-            })?;
-        let has_primary = self
-            .store
-            .list_checkouts(Some(repository.id))
-            .await
-            .map_err(store_error)?
-            .iter()
-            .any(|checkout| checkout.kind == CheckoutKind::Primary);
-        if !has_primary {
-            return invalid(&format!(
-                "repository {} has no primary checkout to branch from",
-                repository.name
-            ));
+        let clean = |base: &Option<String>| {
+            base.as_deref()
+                .map(str::trim)
+                .filter(|base| !base.is_empty())
+                .map(str::to_owned)
+        };
+        let mut checked = Vec::new();
+        let named = std::iter::once((wanted.repository_id, &wanted.base)).chain(
+            wanted
+                .additional_repositories
+                .iter()
+                .map(|more| (more.repository_id, &more.base)),
+        );
+        for (repository_id, base) in named {
+            let repository = self
+                .store
+                .get_repository(repository_id)
+                .await
+                .map_err(store_error)?
+                .ok_or_else(|| ApiError::Invalid(format!("unknown repository {repository_id}")))?;
+            let has_primary = self
+                .store
+                .list_checkouts(Some(repository.id))
+                .await
+                .map_err(store_error)?
+                .iter()
+                .any(|checkout| checkout.kind == CheckoutKind::Primary);
+            if !has_primary {
+                return invalid(&format!(
+                    "repository {} has no primary checkout to branch from",
+                    repository.name
+                ));
+            }
+            checked.push(ot_api::domain::WorktreeRepository {
+                repository_id: repository.id,
+                base: clean(base),
+            });
         }
         let branch = match wanted.branch.as_deref().map(str::trim) {
             Some("") => return invalid("a worktree branch name cannot be blank"),
             Some(branch) => Some(branch.to_owned()),
             None => None,
         };
+        let first = checked.remove(0);
         Ok(PendingWorktree {
-            repository_id: repository.id,
-            base: wanted
-                .base
-                .as_deref()
-                .map(str::trim)
-                .filter(|base| !base.is_empty())
-                .map(str::to_owned),
+            repository_id: first.repository_id,
+            base: first.base,
             branch,
+            additional: checked,
         })
     }
 
@@ -1643,7 +1674,9 @@ impl OtApiServer for Service {
     }
 
     async fn project_delete(&self, id: ProjectId) -> RpcResult<()> {
-        self.store.delete_project(id).await.map_err(store_error)
+        self.store.delete_project(id).await.map_err(store_error)?;
+        self.discovery.sync_watchers(&self.store).await;
+        Ok(())
     }
 
     async fn project_link_repository(
@@ -1655,6 +1688,75 @@ impl OtApiServer for Service {
             .link_repository(project_id, repository_id)
             .await
             .map_err(store_error)
+    }
+
+    async fn project_add_folder(
+        &self,
+        project_id: ProjectId,
+        path: String,
+    ) -> RpcResult<ProjectFolder> {
+        let folder =
+            crate::folders::add_project_folder(&self.store, &Git::new("git"), project_id, &path)
+                .await?;
+        if folder.kind == ProjectFolderKind::Root {
+            // A scan never fails the add: what it could not do is in its report, and the log.
+            let report = self.discovery.scan(&self.store, &folder).await;
+            for warning in &report.warnings {
+                tracing::warn!(path = folder.path, "discovery: {warning}");
+            }
+        }
+        self.discovery.sync_watchers(&self.store).await;
+        Ok(folder)
+    }
+
+    async fn project_import_workspace(
+        &self,
+        project_id: ProjectId,
+        path: String,
+    ) -> RpcResult<WorkspaceImport> {
+        let import =
+            crate::folders::import_workspace(&self.store, &Git::new("git"), project_id, &path)
+                .await?;
+        self.discovery.sync_watchers(&self.store).await;
+        Ok(import)
+    }
+
+    async fn project_list_folders(&self, project_id: ProjectId) -> RpcResult<Vec<ProjectFolder>> {
+        self.store
+            .list_project_folders(project_id)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn project_remove_folder(
+        &self,
+        project_id: ProjectId,
+        folder_id: ProjectFolderId,
+    ) -> RpcResult<ProjectSummary> {
+        let summary = self
+            .store
+            .remove_project_folder(project_id, folder_id)
+            .await
+            .map_err(store_error)?;
+        self.discovery.sync_watchers(&self.store).await;
+        Ok(summary)
+    }
+
+    async fn project_rescan_folders(
+        &self,
+        project_id: ProjectId,
+    ) -> RpcResult<Vec<DiscoveryReport>> {
+        let folders = self
+            .store
+            .list_project_folders(project_id)
+            .await
+            .map_err(store_error)?;
+        let mut reports = Vec::with_capacity(folders.len());
+        for folder in &folders {
+            reports.push(self.discovery.scan(&self.store, folder).await);
+        }
+        self.discovery.sync_watchers(&self.store).await;
+        Ok(reports)
     }
 
     async fn project_unlink_repository(
@@ -2391,6 +2493,7 @@ impl OtApiServer for Service {
                     repository_id: checkout.repository_id,
                     base: base.clone(),
                     branch: branch.clone(),
+                    additional_repositories: Vec::new(),
                 };
                 (Vec::new(), Some(wanted))
             }
@@ -2671,6 +2774,89 @@ impl OtApiServer for Service {
 
     async fn chat_issue_links(&self, chat_id: ChatId) -> RpcResult<Vec<ChatIssueLink>> {
         Self::chat_issue_links(self, chat_id).await
+    }
+
+    async fn chat_changes(
+        &self,
+        chat_id: ChatId,
+        base: Option<ot_api::ChangesBase>,
+    ) -> RpcResult<ot_api::ChatChanges> {
+        Self::chat_changes(self, chat_id, base).await
+    }
+
+    async fn chat_commit(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        message: Option<String>,
+        all: Option<bool>,
+    ) -> RpcResult<ot_api::RepoActionResult> {
+        Self::chat_commit(self, chat_id, checkout_id, message, all).await
+    }
+
+    async fn chat_rewind_preview(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+    ) -> RpcResult<ot_api::RewindPreview> {
+        Self::chat_rewind_preview(self, chat_id, turn_id).await
+    }
+
+    async fn chat_rewind(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        confirm: ot_api::RewindConfirm,
+    ) -> RpcResult<ot_api::RewindResult> {
+        Self::chat_rewind(self, chat_id, turn_id, confirm).await
+    }
+
+    async fn chat_add_repositories(
+        &self,
+        chat_id: ChatId,
+        repository_ids: Vec<RepositoryId>,
+        base: Option<String>,
+    ) -> RpcResult<Chat> {
+        Self::chat_add_repositories(self, chat_id, repository_ids, base).await
+    }
+
+    async fn chat_remove_pending_repository(
+        &self,
+        chat_id: ChatId,
+        repository_id: RepositoryId,
+    ) -> RpcResult<Chat> {
+        self.store
+            .remove_chat_pending_repository(chat_id, repository_id)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn chat_push(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+    ) -> RpcResult<ot_api::RepoActionResult> {
+        Self::chat_push(self, chat_id, checkout_id).await
+    }
+
+    async fn chat_open_pull_request(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        title: Option<String>,
+        body: Option<String>,
+        draft: Option<bool>,
+    ) -> RpcResult<ot_api::RepoActionResult> {
+        Self::chat_open_pull_request(self, chat_id, checkout_id, title, body, draft).await
+    }
+
+    async fn chat_ship_all(
+        &self,
+        chat_id: ChatId,
+        messages: Option<ot_api::ShipMessages>,
+        draft: Option<bool>,
+    ) -> RpcResult<Vec<ot_api::RepoActionResult>> {
+        Self::chat_ship_all(self, chat_id, messages, draft).await
     }
 
     async fn chat_queue_send_now(&self, turn_id: ChatTurnId) -> RpcResult<ChatTurn> {
@@ -3105,6 +3291,28 @@ impl OtApiServer for Service {
             .await
             .map_err(store_error)?;
         self.worktree_settings_state(scope).await
+    }
+
+    async fn worktree_commands(&self, repository_id: RepositoryId) -> RpcResult<WorktreeCommands> {
+        self.worktree_commands_impl(repository_id).await
+    }
+
+    async fn worktree_approve_command(
+        &self,
+        repository_id: RepositoryId,
+        kind: WorktreeCommandKind,
+        hash: String,
+    ) -> RpcResult<WorktreeCommands> {
+        self.worktree_approve_command_impl(repository_id, kind, hash)
+            .await
+    }
+
+    async fn worktree_revoke_command(
+        &self,
+        repository_id: RepositoryId,
+        kind: WorktreeCommandKind,
+    ) -> RpcResult<WorktreeCommands> {
+        self.worktree_revoke_command_impl(repository_id, kind).await
     }
 
     async fn worktrees_cleanup_preview(

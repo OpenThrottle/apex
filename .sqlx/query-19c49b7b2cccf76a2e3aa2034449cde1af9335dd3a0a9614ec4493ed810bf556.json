@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO project_folders (id, project_id, path, kind, created_at)\n             VALUES (?1, ?2, ?3, ?4, ?5)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "19c49b7b2cccf76a2e3aa2034449cde1af9335dd3a0a9614ec4493ed810bf556"
+}

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT missing_since FROM repository_checkouts WHERE id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "missing_since",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "repository_checkouts",
+            "name": "missing_since"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "f1aea04b64df82d930dfb3cfa3d7cd40ec1a6e2d54e97f6d34ad920625cfd47c"
+}

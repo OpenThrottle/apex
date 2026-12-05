@@ -17,7 +17,7 @@ use std::time::Duration;
 use ot_client::domain::{
     AgentAccountRecord, AgentSession, CHILD_REQUEST_EVENT, Chat, ChatAgentEvent, ChatChild,
     ChatEvent, ChatId, ChatIssueLink, ChatListItem, ChatRunOutcome, ChatTurn, ChatTurnId,
-    ChildRequest, PermissionAnswer, PermissionChoice, PermissionResolvedBy, Question,
+    ChatTurnKind, ChildRequest, PermissionAnswer, PermissionChoice, PermissionResolvedBy, Question,
     QuestionAnswers, RepositoryId, TurnStatus, Visual, is_visual_tool, mcp_tool_parts,
 };
 use ot_client::{
@@ -29,8 +29,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use self::apps::{AppAskView, AppDecidedView, AppSurfaceView, OpenLinkView};
+use crate::catalog::Catalog;
+use crate::chat_changes::{self, ChangesView, ChatChangesModel};
 use crate::chat_ref::{self, CopyActionView};
 use crate::client::ClientFailure;
+use crate::rewind::{self, RewindModel, RewindView};
+use crate::thread_repositories::{self, ThreadRepositories, ThreadRepositoriesView};
 
 mod apps;
 use crate::common::{Clock, OFFLINE_REASON, Tone, clip};
@@ -310,6 +314,32 @@ pub enum Event {
     SessionCommandDone {
         change: Option<AgentSessionChange>,
     },
+    /// The changes panel (OT plan a2a61f62). `chat_id` is the chat an answer is for (`None` for
+    /// the user's own input): an answer for another chat is dropped.
+    Changes {
+        chat_id: Option<ChatId>,
+        event: chat_changes::Event,
+    },
+    /// The rewind picker.
+    Rewind {
+        chat_id: Option<ChatId>,
+        event: rewind::Event,
+    },
+    /// The repositories of the thread: adding more, and the queued ones.
+    ThreadRepositories {
+        chat_id: Option<ChatId>,
+        event: thread_repositories::Event,
+    },
+    /// "Not now" on a worktree approval prompt.
+    DismissWorktreePrompt {
+        repository_id: RepositoryId,
+    },
+    /// A repository's create command was approved (`true`) or its approval withdrawn (`false`):
+    /// its prompt goes away, or comes back.
+    WorktreeApprovalChanged {
+        repository_id: RepositoryId,
+        approved: bool,
+    },
 }
 
 /// A tool call with its result, ready to draw.
@@ -546,6 +576,15 @@ pub struct TurnView {
     pub billed_account: Option<String>,
     /// A new agent session begins with this turn: draw this line above it.
     pub divider: Option<SessionDividerView>,
+    /// A rewind's marker (OT plan a2a61f62), not a prompt: draw it as its own row, not as a
+    /// message to the agent. `prompt` holds its text ("Rewound to before turn 3"), `items` is
+    /// empty, and `rewind_label` is "Undo this rewind".
+    pub is_rewind_marker: bool,
+    /// The turn's Rewind action: "Rewind to before this message", or "Undo this rewind" on a
+    /// marker. Send `RewindInput::Start { turn_id: id }` through `Intent::Rewind`.
+    pub rewind_label: String,
+    pub can_rewind: bool,
+    pub rewind_disabled_reason: Option<String>,
 }
 
 /// A follow-up waiting behind the running turn.
@@ -628,6 +667,31 @@ pub struct ChatView {
     pub linked_issues: Vec<LinkedIssueChipView>,
     /// Shown with the chips while any of them is not sent yet: the next message carries it.
     pub linked_issues_hint: Option<String>,
+    /// What the chat changed in each repository, with Commit, Push and Open pull request
+    /// (OT plan a2a61f62). Send `Intent::Changes`.
+    pub changes: ChangesView,
+    /// The rewind picker, while one is under way. Send `Intent::Rewind`.
+    pub rewind: Option<RewindView>,
+    /// The thread's repositories: add more, and the queued ones. Send
+    /// `Intent::ThreadRepositories`.
+    pub thread_repositories: ThreadRepositoriesView,
+    /// A repository the thread's worktree could not make because its create command is not
+    /// approved yet: offer the approval (`Intent::OpenWorktreeApproval`).
+    pub worktree_prompts: Vec<WorktreePromptView>,
+}
+
+/// A worktree create command waiting for approval, as the thread reported it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorktreePromptView {
+    pub repository_id: String,
+    /// The repository's name, when the app knows it.
+    pub repository_name: String,
+    /// The daemon's sentence.
+    pub message: String,
+    /// "Review and approve": send `Intent::OpenWorktreeApproval { repository_id }`.
+    pub action_label: String,
+    /// "Not now": send `Intent::DismissWorktreePrompt { repository_id }`.
+    pub dismiss_label: String,
 }
 
 /// A tool call's details, owned, so the apps can change while they are read.
@@ -669,6 +733,8 @@ enum Item {
     Warning {
         event_id: i64,
         message: String,
+        /// The repository whose own worktree `create` command was not used for want of approval.
+        unapproved_create: Option<RepositoryId>,
     },
     Permission {
         event_id: i64,
@@ -888,8 +954,18 @@ impl TurnState {
                     message,
                 },
             ),
-            ChatAgentEvent::Warning { message } => {
-                self.items.insert(at, Item::Warning { event_id, message });
+            ChatAgentEvent::Warning {
+                message,
+                unapproved_create,
+            } => {
+                self.items.insert(
+                    at,
+                    Item::Warning {
+                        event_id,
+                        message,
+                        unapproved_create,
+                    },
+                );
             }
             ChatAgentEvent::PermissionRequested {
                 request_id,
@@ -1157,6 +1233,14 @@ pub struct ConversationScreen {
     children_stale: bool,
     /// The chat's linked issues, as last read.
     issue_links: Vec<ChatIssueLink>,
+    /// The changes panel, the rewind picker and the thread's repositories (OT plan a2a61f62).
+    changes: ChatChangesModel,
+    rewind: RewindModel,
+    thread_repositories: ThreadRepositories,
+    /// Repositories whose create command is approved since the warning, and ones the user said
+    /// "Not now" to: no prompt for them.
+    approved: HashSet<RepositoryId>,
+    dismissed: HashSet<RepositoryId>,
 }
 
 /// Put `session` in its place by `seq`, replacing an older copy.
@@ -1212,6 +1296,11 @@ impl ConversationScreen {
             children: Vec::new(),
             children_stale: false,
             issue_links: Vec::new(),
+            changes: ChatChangesModel::new(chat_id),
+            rewind: RewindModel::new(chat_id),
+            thread_repositories: ThreadRepositories::new(chat_id),
+            approved: HashSet::new(),
+            dismissed: HashSet::new(),
         }
     }
 
@@ -1319,6 +1408,9 @@ impl ConversationScreen {
             self.stream_up = false;
             self.retrying = false;
         }
+        self.changes.set_online(online);
+        self.rewind.set_online(online);
+        self.thread_repositories.set_online(online);
     }
 
     /// The turns running or about to.
@@ -1479,8 +1571,38 @@ impl ConversationScreen {
     }
 
     pub fn update(&mut self, event: Event) -> Vec<Effect> {
+        let open_before = self.open_turn_ids();
+        let reads_again = matches!(event, Event::Opened | Event::Refresh);
         let mut effects = self.apply(event);
         effects.extend(self.resolve_apps());
+        effects.extend(self.update_repositories(&open_before, reads_again));
+        effects
+    }
+
+    /// Keep the changes panel, the rewind picker and the thread's repositories in step: bind them
+    /// to the chat once it exists, read the changes when the conversation opens or a turn ends, and
+    /// read the thread again after a rewind.
+    fn update_repositories(
+        &mut self,
+        open_before: &[ChatTurnId],
+        reads_again: bool,
+    ) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        if let Some(chat_id) = self.chat_id {
+            self.changes.set_chat(chat_id);
+            self.rewind.set_chat(chat_id);
+            self.thread_repositories.set_chat(chat_id);
+        }
+        if reads_again {
+            effects.extend(self.changes.update(chat_changes::Event::Opened));
+        } else if !open_before.is_empty() && self.any_settled(open_before) {
+            effects.extend(self.changes.update(chat_changes::Event::TurnSettled));
+        }
+        if self.rewind.take_applied() {
+            // The marker turn is new, and the repositories moved.
+            effects.extend(self.load());
+            effects.extend(self.changes.update(chat_changes::Event::TurnSettled));
+        }
         effects
     }
 
@@ -1533,8 +1655,61 @@ impl ConversationScreen {
         })
     }
 
+    /// Whether an answer addressed to `chat_id` is for this conversation's chat.
+    fn is_mine(&self, chat_id: Option<ChatId>) -> bool {
+        chat_id.is_none_or(|id| Some(id) == self.chat_id)
+    }
+
     fn apply(&mut self, event: Event) -> Vec<Effect> {
         match event {
+            Event::Changes { chat_id, event } => {
+                if self.is_mine(chat_id) {
+                    self.changes.update(event)
+                } else {
+                    Vec::new()
+                }
+            }
+            Event::Rewind { chat_id, event } => {
+                if self.is_mine(chat_id) {
+                    self.rewind.update(event)
+                } else {
+                    Vec::new()
+                }
+            }
+            Event::ThreadRepositories { chat_id, event } => {
+                if !self.is_mine(chat_id) {
+                    return Vec::new();
+                }
+                let effects = self
+                    .thread_repositories
+                    .update(event.clone(), self.chat.as_ref());
+                match event {
+                    thread_repositories::Event::Added {
+                        outcome: Ok(chat), ..
+                    }
+                    | thread_repositories::Event::PendingRemoved {
+                        outcome: Ok(chat), ..
+                    } => self.chat = Some(chat),
+                    _ => {}
+                }
+                effects
+            }
+            Event::DismissWorktreePrompt { repository_id } => {
+                self.dismissed.insert(repository_id);
+                Vec::new()
+            }
+            Event::WorktreeApprovalChanged {
+                repository_id,
+                approved,
+            } => {
+                if approved {
+                    self.approved.insert(repository_id);
+                } else {
+                    self.approved.remove(&repository_id);
+                    self.dismissed.remove(&repository_id);
+                }
+                Vec::new()
+            }
             Event::AppResolved {
                 generation,
                 call_id,
@@ -2551,6 +2726,14 @@ impl ConversationScreen {
             _ => None,
         });
         let can_retry = self.can_retry(state);
+        let marker = turn.kind == ChatTurnKind::RewindMarker;
+        let rewind_block = if !self.online {
+            Some(OFFLINE_REASON.to_owned())
+        } else if self.has_open_turn() || self.turns.iter().any(TurnState::is_waiting) {
+            Some("Wait for the running turn to finish, or stop it".to_owned())
+        } else {
+            None
+        };
         let prompt = if self.is_compaction_turn(turn.seq) {
             format!("/{}", SessionCommand::Compact.slash_name())
         } else {
@@ -2582,6 +2765,15 @@ impl ConversationScreen {
                 .then(|| OFFLINE_REASON.to_owned()),
             created_at_ms: turn.created_at.0,
             divider: None,
+            is_rewind_marker: marker,
+            rewind_label: if marker {
+                "Undo this rewind"
+            } else {
+                "Rewind to before this message"
+            }
+            .to_owned(),
+            can_rewind: rewind_block.is_none(),
+            rewind_disabled_reason: rewind_block,
         }
     }
 
@@ -2590,7 +2782,11 @@ impl ConversationScreen {
     /// messages, newest turn first.
     #[must_use]
     pub fn pr_url(&self) -> Option<String> {
-        if let Some(url) = self.chat.as_ref().and_then(|chat| chat.pr_url.clone()) {
+        if let Some(url) = self
+            .chat
+            .as_ref()
+            .and_then(|chat| chat.first_pull_request_url().map(str::to_owned))
+        {
             return Some(url);
         }
         self.turns.iter().rev().find_map(|turn| {
@@ -2689,7 +2885,62 @@ impl ConversationScreen {
             session_actions: self.session_actions(),
             linked_issues_hint: linked_issues_hint(&linked_issues),
             linked_issues,
+            changes: self.changes.view(),
+            rewind: self.rewind.view(),
+            thread_repositories: self.thread_repositories_view(&Catalog::default(), &[], None),
+            worktree_prompts: self.worktree_prompts(),
         }
+    }
+
+    /// The thread's repositories, with what the app knows of repositories and checkouts. `chat`
+    /// is the sidebar's row when it is fresher than this conversation's.
+    pub(crate) fn thread_repositories_view(
+        &self,
+        catalog: &Catalog,
+        checkouts: &[ot_client::domain::Checkout],
+        chat: Option<&Chat>,
+    ) -> ThreadRepositoriesView {
+        self.thread_repositories
+            .view(&thread_repositories::Context {
+                chat: chat.or(self.chat.as_ref()),
+                catalog,
+                checkouts,
+            })
+    }
+
+    /// The worktree create commands the thread said are not approved, newest warning per
+    /// repository, minus the approved and dismissed ones. The warning carries the repository as
+    /// data (`unapproved_create`), so nothing here reads the message.
+    fn worktree_prompts(&self) -> Vec<WorktreePromptView> {
+        let mut prompts: Vec<WorktreePromptView> = Vec::new();
+        for item in self.turns.iter().flat_map(|t| &t.items) {
+            let Item::Warning {
+                message,
+                unapproved_create: Some(repository_id),
+                ..
+            } = item
+            else {
+                continue;
+            };
+            if self.approved.contains(repository_id) || self.dismissed.contains(repository_id) {
+                continue;
+            }
+            let prompt = WorktreePromptView {
+                repository_id: repository_id.to_string(),
+                repository_name: String::new(),
+                message: message.clone(),
+                action_label: "Review and approve".to_owned(),
+                dismiss_label: "Not now".to_owned(),
+            };
+            match prompts
+                .iter_mut()
+                .find(|p| p.repository_id == prompt.repository_id)
+            {
+                Some(existing) => *existing = prompt,
+                None => prompts.push(prompt),
+            }
+        }
+        prompts
     }
 }
 
@@ -2914,6 +3165,7 @@ pub(crate) mod tests {
             finished_at: None,
             cancel_requested_at: None,
             agent_account: None,
+            kind: Default::default(),
         }
     }
 
@@ -3001,8 +3253,13 @@ pub(crate) mod tests {
     fn it_loads_the_newest_turns_then_follows_the_stream_from_the_last_event_id() {
         let chat = chat("c", 1, false);
         let mut screen = online(&chat);
+        let opened = screen.update(Event::Opened);
+        assert!(
+            matches!(opened.last(), Some(Effect::LoadChatChanges { .. })),
+            "the changes are read with the thread"
+        );
         assert_eq!(
-            screen.update(Event::Opened),
+            opened[..1],
             [Effect::LoadConversation {
                 chat_id: chat.id,
                 before: None,
@@ -4602,7 +4859,11 @@ pub(crate) mod tests {
         assert_eq!(screen.update(Event::StopTapped), []);
         assert_eq!(screen.update(Event::Refresh), []);
         screen.set_online(true);
-        assert_eq!(screen.update(Event::Refresh).len(), 1);
+        assert_eq!(
+            screen.update(Event::Refresh).len(),
+            2,
+            "the thread and its changes"
+        );
     }
 
     #[test]
@@ -5242,5 +5503,202 @@ pub(crate) mod tests {
         assert_eq!(v.drawer, before);
         // No timer runs offline.
         assert_eq!(screen.update(Event::Ticked { generation }), []);
+    }
+
+    fn warning(
+        id: i64,
+        turn: &ChatTurn,
+        message: &str,
+        repository: Option<RepositoryId>,
+    ) -> ChatEvent {
+        event(
+            id,
+            turn,
+            "warning",
+            match repository {
+                Some(repository) => json!({
+                    "kind": "warning",
+                    "message": message,
+                    "unapprovedCreate": repository.to_string(),
+                }),
+                None => json!({"kind": "warning", "message": message}),
+            },
+        )
+    }
+
+    #[test]
+    fn an_unapproved_create_command_is_a_prompt_from_the_structured_signal_not_the_text() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let t = turn(chat.id, 1, TurnStatus::Completed, "go");
+        let (apex, web) = (RepositoryId::new_v7(), RepositoryId::new_v7());
+        open(
+            &mut screen,
+            page(
+                vec![(
+                    t.clone(),
+                    vec![
+                        // The same words, with no repository: nothing to approve.
+                        warning(1, &t, "The create command is not approved", None),
+                        warning(
+                            2,
+                            &t,
+                            "apex has a create command that is not approved",
+                            Some(apex),
+                        ),
+                        warning(
+                            3,
+                            &t,
+                            "web has a create command that is not approved",
+                            Some(web),
+                        ),
+                    ],
+                )],
+                None,
+                3,
+            ),
+        );
+        let prompts = view(&screen).worktree_prompts;
+        assert_eq!(
+            prompts
+                .iter()
+                .map(|p| p.repository_id.clone())
+                .collect::<Vec<_>>(),
+            [apex.to_string(), web.to_string()]
+        );
+        assert_eq!(prompts[0].action_label, "Review and approve");
+        assert_eq!(prompts[0].dismiss_label, "Not now");
+        assert_eq!(
+            prompts[0].message,
+            "apex has a create command that is not approved"
+        );
+        // "Not now" hides one; approving the other settles it; revoking brings it back.
+        screen.update(Event::DismissWorktreePrompt {
+            repository_id: apex,
+        });
+        screen.update(Event::WorktreeApprovalChanged {
+            repository_id: web,
+            approved: true,
+        });
+        assert!(view(&screen).worktree_prompts.is_empty());
+        screen.update(Event::WorktreeApprovalChanged {
+            repository_id: web,
+            approved: false,
+        });
+        assert_eq!(view(&screen).worktree_prompts.len(), 1);
+    }
+
+    #[test]
+    fn a_rewind_marker_is_its_own_row_and_the_other_turns_can_be_rewound_while_idle() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let first = turn(chat.id, 1, TurnStatus::Completed, "first");
+        let mut marker = turn(
+            chat.id,
+            2,
+            TurnStatus::Completed,
+            "Rewound to before turn 1",
+        );
+        marker.kind = ChatTurnKind::RewindMarker;
+        marker.job_id = None;
+        open(
+            &mut screen,
+            page(
+                vec![(first.clone(), vec![]), (marker.clone(), vec![])],
+                None,
+                0,
+            ),
+        );
+        let turns = view(&screen).turns;
+        assert!(!turns[0].is_rewind_marker && turns[0].can_rewind);
+        assert_eq!(turns[0].rewind_label, "Rewind to before this message");
+        assert!(turns[1].is_rewind_marker);
+        assert_eq!(turns[1].prompt, "Rewound to before turn 1");
+        assert!(turns[1].items.is_empty());
+        assert_eq!(turns[1].rewind_label, "Undo this rewind");
+        // While a turn runs, no turn can be rewound.
+        let running = turn(chat.id, 3, TurnStatus::Running, "busy");
+        screen.update(Event::TurnChanged { turn: running });
+        let turns = view(&screen).turns;
+        assert!(turns.iter().all(|t| !t.can_rewind));
+        assert_eq!(
+            turns[0].rewind_disabled_reason.as_deref(),
+            Some("Wait for the running turn to finish, or stop it")
+        );
+    }
+
+    #[test]
+    fn the_changes_are_read_when_a_turn_ends_and_after_a_rewind_and_an_answer_for_another_chat_is_dropped()
+     {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let running = turn(chat.id, 1, TurnStatus::Running, "go");
+        open(&mut screen, page(vec![(running.clone(), vec![])], None, 0));
+        let mut done = running.clone();
+        done.status = TurnStatus::Completed;
+        let effects = screen.update(Event::TurnChanged { turn: done });
+        assert!(
+            effects.iter().any(
+                |e| matches!(e, Effect::LoadChatChanges { chat_id, .. } if *chat_id == chat.id)
+            ),
+            "{effects:?}"
+        );
+        // Nothing ended: nothing is read.
+        assert!(
+            !screen
+                .update(Event::StopTapped)
+                .iter()
+                .any(|e| matches!(e, Effect::LoadChatChanges { .. }))
+        );
+        // An answer for another chat does not reach this one.
+        let changes_before = view(&screen).changes;
+        screen.update(Event::Changes {
+            chat_id: Some(ChatId::new_v7()),
+            event: chat_changes::Event::Loaded {
+                generation: 99,
+                outcome: Ok(ot_client::ChatChanges { groups: Vec::new() }),
+            },
+        });
+        assert_eq!(view(&screen).changes, changes_before);
+    }
+
+    #[test]
+    fn rewinding_reads_the_thread_and_its_changes_again() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let t = turn(chat.id, 1, TurnStatus::Completed, "go");
+        open(&mut screen, page(vec![(t.clone(), vec![])], None, 0));
+        let effects = screen.update(Event::Rewind {
+            chat_id: None,
+            event: rewind::Event::Input(rewind::RewindInput::Start {
+                turn_id: t.id.to_string(),
+            }),
+        });
+        assert_eq!(
+            effects,
+            [Effect::PreviewRewind {
+                chat_id: chat.id,
+                turn_id: t.id
+            }]
+        );
+        screen.update(Event::Rewind {
+            chat_id: Some(chat.id),
+            event: rewind::Event::Previewed {
+                turn_id: t.id,
+                outcome: Ok(ot_client::RewindPreview {
+                    turn_id: t.id,
+                    repos: vec![],
+                    blocked: None,
+                    note: None,
+                }),
+            },
+        });
+        // Nothing to restore: confirm is disabled.
+        let rewind_view = view(&screen).rewind.expect("rewind");
+        assert!(!rewind_view.can_confirm);
+        assert_eq!(
+            rewind_view.confirm_disabled_reason.as_deref(),
+            Some("This turn has nothing to restore")
+        );
     }
 }

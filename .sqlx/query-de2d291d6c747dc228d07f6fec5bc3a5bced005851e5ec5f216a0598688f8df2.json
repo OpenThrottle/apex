@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT chat_id AS \"chat_id!\", repository_id AS \"repository_id!\"\n           FROM chat_pending_repositories\n           WHERE chat_id IN (SELECT value FROM json_each(?1))\n           ORDER BY created_at, repository_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "chat_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_pending_repositories",
+            "name": "chat_id"
+          }
+        }
+      },
+      {
+        "name": "repository_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_pending_repositories",
+            "name": "repository_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "de2d291d6c747dc228d07f6fec5bc3a5bced005851e5ec5f216a0598688f8df2"
+}

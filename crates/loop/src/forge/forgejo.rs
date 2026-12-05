@@ -617,6 +617,39 @@ impl Forge for ForgejoForge {
         })
     }
 
+    fn update_pull_request_body<'a>(
+        &'a self,
+        dir: &'a Path,
+        number: i64,
+        body: &'a str,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<(), ForgeError>> {
+        Box::pin(async move {
+            // The owner and repository come from the pull request's own address
+            // (`https://host/owner/repo/pulls/N`), so no remote is read.
+            let view = self.view(dir, number, cancel).await?;
+            let url = text(&view, "html_url")
+                .or_else(|| text(&view, "url"))
+                .unwrap_or_default();
+            let slug = normalize_remote_url(&url)
+                .and_then(|url| {
+                    let path = url.strip_prefix("https://")?.split_once('/')?.1;
+                    let (slug, _) = path.rsplit_once("/pulls/")?;
+                    Some(slug.to_owned())
+                })
+                .ok_or_else(|| failed(format!("{url:?} is not a Forgejo pull request address")))?;
+            let data = json!({ "body": body }).to_string();
+            let endpoint = format!("/repos/{slug}/pulls/{number}");
+            self.api(
+                &["--method", "PATCH", "--data", data.as_str()],
+                &endpoint,
+                cancel,
+            )
+            .await
+            .map(|_| ())
+        })
+    }
+
     fn squash_pr_number(&self, subject: &str) -> Option<i64> {
         Self::parse_squash_subject(subject)
     }

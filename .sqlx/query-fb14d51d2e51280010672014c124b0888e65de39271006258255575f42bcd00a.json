@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT fr.repository_id AS \"repository_id!\"\n               FROM project_folder_repositories fr\n               JOIN project_repositories pr\n                 ON pr.project_id = ?1 AND pr.repository_id = fr.repository_id\n               WHERE fr.folder_id = ?2 AND pr.manual = 0\n                 AND NOT EXISTS (\n                     SELECT 1 FROM project_folder_repositories other\n                     JOIN project_folders f ON f.id = other.folder_id\n                     WHERE f.project_id = ?1 AND other.repository_id = fr.repository_id\n                       AND other.folder_id <> ?2)",
+  "describe": {
+    "columns": [
+      {
+        "name": "repository_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_folder_repositories",
+            "name": "repository_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "fb14d51d2e51280010672014c124b0888e65de39271006258255575f42bcd00a"
+}

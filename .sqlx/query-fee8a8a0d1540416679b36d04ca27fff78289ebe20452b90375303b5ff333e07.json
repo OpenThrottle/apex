@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO chat_pull_requests (chat_id, repository_id, url, number, created_at, updated_at)\n         VALUES (?1, ?2, ?3, ?4, ?5, ?5)\n         ON CONFLICT (chat_id, repository_id) DO UPDATE SET\n             url = excluded.url,\n             number = excluded.number,\n             updated_at = excluded.updated_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "fee8a8a0d1540416679b36d04ca27fff78289ebe20452b90375303b5ff333e07"
+}

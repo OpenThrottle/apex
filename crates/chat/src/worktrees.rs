@@ -1,15 +1,50 @@
-//! Worktrees for scheduled chat turns (plan 9be2c046, D5): creating the one a turn runs in.
-//! Keeping a schedule's old ones in check is [`crate::scheduled_worktrees`].
+//! Worktrees for chat turns (plan 9be2c046, D5; OT plan a2a61f62 for several repositories):
+//! creating the ones a turn runs in. Keeping a schedule's old ones in check is
+//! [`crate::scheduled_worktrees`].
 //!
-//! A turn that carries a worktree request (`chat_turns.worktree`) gets a new git worktree when it
-//! starts, before the agent runs: from `origin/<default branch>` after a fetch, or from a named
-//! local branch. It is registered as a `worktree` checkout, written into the turn's targets and
-//! the schedule run's snapshot, and becomes the agent's working directory.
+//! A turn that carries a worktree request (`chat_turns.worktree`) gets a new git worktree per
+//! selected repository when it starts, before the agent runs: from `origin/<default branch>`
+//! after a fetch, or from a named local branch. Each is registered as a `worktree` checkout and
+//! written into the turn's (and its chat's) targets, in selection order.
+//!
+//! **One repository** keeps its layout: `<root>/<repo>-<branch slug>`, the agent's working
+//! directory. **Two or more** (OT plan a2a61f62, decisions 7, 8 and 10) share one branch name and
+//! one thread folder, `<root>/<thread slug>/<repo name>/`, recorded on the chat and used as the
+//! agent's working directory:
+//!
+//! - The branch is the request's branch, named once (the first selected repository's settings do
+//!   not change it; chats name branches in the service, not from `worktree_settings`). If any
+//!   selected repository already has it, as a local branch or checked out in a worktree, the
+//!   whole set moves to the first `-2`, `-3`... free in every repository.
+//! - The root is the first selected repository's effective worktree location (the runner's root
+//!   when that is unset). The thread slug comes from the branch name, with a suffix when the
+//!   folder is taken.
+//! - A repository that is a submodule of another selected one is dropped: the parent's worktree
+//!   holds it.
+//! - It is all or nothing: a failure removes the worktrees, branches, checkout rows and the empty
+//!   thread folder this call made, and returns the error naming the repository.
+//!
+//! **A repository's own layout** (OT plan a2a61f62, decisions 14 and 15): when the primary
+//! checkout's `.openthrottle/worktree.json` has a `create` command and the user approved exactly
+//! that text, [`create_repo_worktree`] runs it in place of `git worktree add`, then checks the
+//! result is a git working tree on the branch. Without approval git is used and the turn gets a
+//! notice. A rollback (and every other removal) runs an approved `remove` command the same way.
 
 use std::path::{Path, PathBuf};
 
-use ot_git::{Git, GitError, Placement, base_ref, prepare, resolves, slug, valid_branch};
-use ot_store::domain::{ChatTurnId, Checkout, CheckoutKind, NewCheckout, WorktreeRequest};
+use ot_api::domain::{WorktreeSettings, expand_home};
+use ot_git::custom_worktree::{
+    CommandContext, CommandError, CommandKind, CommandRunner, Decision, RemoveTarget,
+    clean_failed_create, decide, read_config, remove_with_custom, verify_worktree,
+};
+use ot_git::{
+    Git, GitError, Placement, base_ref, delete_branch, prepare, resolves, slug, submodule_paths,
+    valid_branch,
+};
+use ot_store::domain::{
+    ChatTurnId, Checkout, CheckoutKind, NewCheckout, Repository, RepositoryId, WorktreeCommandKind,
+    WorktreeRequest,
+};
 use ot_store::{Store, StoreError};
 use tokio_util::sync::CancellationToken;
 
@@ -23,6 +58,8 @@ const MAX_COLLISIONS: u32 = 99;
 pub enum WorktreeError {
     /// The lease was lost while git ran.
     Cancelled,
+    /// No branch name from the request's own to `-<tried>` is free in every selected repository.
+    BranchesTaken { branch: String, tried: u32 },
     /// Refused or failed; the text is shown on the failed turn.
     Failed(String),
 }
@@ -31,6 +68,10 @@ impl std::fmt::Display for WorktreeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Cancelled => f.write_str("cancelled"),
+            Self::BranchesTaken { branch, tried } => write!(
+                f,
+                "every branch name from {branch:?} to -{tried} is taken in the selected repositories"
+            ),
             Self::Failed(message) => f.write_str(message),
         }
     }
@@ -53,137 +94,794 @@ impl From<StoreError> for WorktreeError {
     }
 }
 
-/// Create the worktree `request` asks for under `root`, register it, and record it as the turn's
-/// target (and on the turn's schedule run). Returns the new checkout.
+/// A line for a turn to show as a warning. `unapproved_create` names the repository when the line
+/// is that its own `create` command was not used because it is not approved, so the warning event
+/// carries it as a field instead of leaving clients to read the text (OT plan a2a61f62).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    pub text: String,
+    pub unapproved_create: Option<RepositoryId>,
+}
+
+impl Notice {
+    /// A plain line.
+    #[must_use]
+    pub const fn text(text: String) -> Self {
+        Self {
+            text,
+            unapproved_create: None,
+        }
+    }
+}
+
+impl std::ops::Deref for Notice {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.text
+    }
+}
+
+/// The worktrees a turn got.
+#[derive(Clone, Debug)]
+pub struct ThreadWorktrees {
+    /// One checkout per repository, in selection order (submodules covered by a selected parent
+    /// are not among them).
+    pub checkouts: Vec<Checkout>,
+    /// The folder holding them, for two or more; `None` for one, which is its own folder.
+    pub thread_folder: Option<PathBuf>,
+    /// The branch every worktree is on.
+    pub branch: String,
+    /// Lines for the turn to show as warnings, each naming its repository: a command of the
+    /// repository's own that was not used because it is not approved, or a config file problem.
+    pub notices: Vec<Notice>,
+}
+
+/// Where and how one repository's worktree is made: the single step both a new thread and a
+/// repository added to an existing one go through (OT plan a2a61f62).
+#[derive(Clone, Copy, Debug)]
+pub struct RepoWorktree<'a> {
+    pub repository: &'a Repository,
+    /// The repository's primary checkout, where `git worktree add` runs.
+    pub primary: &'a Path,
+    /// The branch or ref to start from; `None` is `origin/<default branch>`, fetched first.
+    pub base: Option<&'a str>,
+    /// The new branch; the caller has made sure no selected repository has it.
+    pub branch: &'a str,
+    /// The folder the worktree's own folder goes in: the runner's root, or a thread folder.
+    pub root: &'a Path,
+    /// The worktree's folder name under `root`.
+    pub folder: &'a str,
+}
+
+/// A worktree [`create_repo_worktree`] made.
+#[derive(Clone, Debug)]
+pub struct MadeWorktree {
+    pub checkout: Checkout,
+    /// The primary checkout it was made from.
+    pub primary: PathBuf,
+    /// Whether this call created the branch (it did not exist in the repository before).
+    pub branch_created: bool,
+    /// Whether the repository's own approved `create` command made it.
+    pub custom: bool,
+    /// Lines for the turn to show as warnings (see [`ThreadWorktrees::notices`]).
+    pub notices: Vec<Notice>,
+}
+
+/// Make one repository's worktree and register it as a managed `worktree` checkout.
 ///
-/// The base is the request's branch (a local branch, or its `origin/` copy), or with none the
+/// The base is the given branch or ref (a local branch, or its `origin/` copy), or with none the
 /// repository's default branch from `origin`, fetched first: a failed fetch is logged and the
-/// last-fetched ref is used. A taken branch name gets `-2`, `-3`... appended.
-pub async fn create_turn_worktree(
+/// last-fetched ref is used. Nothing is written to a turn or chat here. On a failure after the
+/// worktree was made, it is removed again (and the branch, if this call created it).
+///
+/// The repository's own approved `create` command, if it has one, makes the worktree instead of
+/// git (see the module docs).
+pub async fn create_repo_worktree(
     store: &Store,
     git: &Git,
-    root: &Path,
-    turn_id: ChatTurnId,
-    request: &WorktreeRequest,
+    spec: RepoWorktree<'_>,
     cancel: &CancellationToken,
-) -> Result<Checkout, WorktreeError> {
-    let repository = store
-        .get_repository(request.repository_id)
-        .await?
-        .ok_or_else(|| WorktreeError::Failed("the repository is gone".to_owned()))?;
-    let primary = primary_checkout(store, repository.id)
-        .await?
-        .ok_or_else(|| {
-            WorktreeError::Failed(format!(
-                "repository {} has no primary checkout to branch from",
-                repository.name
-            ))
-        })?;
-    let primary_path = PathBuf::from(&primary.path);
-    if !valid_branch(git, &primary_path, &request.branch, cancel).await? {
+) -> Result<MadeWorktree, WorktreeError> {
+    let runner = CommandRunner::new(ot_agents::search_path::host_env());
+    create_repo_worktree_with(store, git, &runner, spec, cancel).await
+}
+
+/// [`create_repo_worktree`] with the given command environment and timeout.
+pub async fn create_repo_worktree_with(
+    store: &Store,
+    git: &Git,
+    runner: &CommandRunner,
+    spec: RepoWorktree<'_>,
+    cancel: &CancellationToken,
+) -> Result<MadeWorktree, WorktreeError> {
+    let RepoWorktree {
+        repository,
+        primary,
+        base,
+        branch,
+        root,
+        folder,
+    } = spec;
+    if !valid_branch(git, primary, branch, cancel).await? {
         return Err(WorktreeError::Failed(format!(
-            "{:?} is not a valid branch name",
-            request.branch
+            "{branch:?} is not a valid branch name"
         )));
     }
+    let base = resolve_base(git, repository, primary, base, cancel).await?;
+    let existed = resolves(git, primary, &format!("refs/heads/{branch}"), cancel).await;
 
-    let base = match request
-        .base
-        .as_deref()
-        .map(str::trim)
-        .filter(|b| !b.is_empty())
-    {
-        Some(named) => base_ref(git, &primary_path, Some(named), REMOTE, false, cancel).await?,
-        None => {
-            let default = match repository.default_branch.as_deref().map(str::trim) {
-                Some(branch) if !branch.is_empty() => branch.to_owned(),
-                _ => git
-                    .run(&primary_path, &["symbolic-ref", "--short", "HEAD"], cancel)
-                    .await?
-                    .trim()
-                    .to_owned(),
-            };
-            if default.starts_with('-') {
-                return Err(WorktreeError::Failed(format!(
-                    "{default:?} is not a branch name"
-                )));
-            }
-            match git
-                .run(&primary_path, &["fetch", REMOTE, &default], cancel)
-                .await
-            {
-                Ok(_) => {}
-                Err(GitError::Cancelled) => return Err(WorktreeError::Cancelled),
-                Err(err) => tracing::warn!(
-                    %err,
-                    repository = %repository.name,
-                    "could not fetch {REMOTE}/{default}; using the last-fetched ref"
+    // The file is read from the primary checkout now, and a command runs only when an approval
+    // holds the hash of exactly the text just read.
+    let config = read_config(primary);
+    let mut notices: Vec<Notice> = config
+        .warnings
+        .iter()
+        .map(|warning| Notice::text(format!("{}: {warning}", repository.name)))
+        .collect();
+    let approved = store
+        .worktree_command_approved_hash(repository.id, WorktreeCommandKind::Create)
+        .await?;
+    let custom = match decide(&config, CommandKind::Create, approved.as_deref()) {
+        Decision::Approved { command } => Some(command),
+        Decision::Unapproved { .. } => {
+            notices.push(Notice {
+                text: format!(
+                    "{}: .openthrottle/worktree.json has a create command that is not approved; used git worktree. Approve it in the repository's worktree settings.",
+                    repository.name
                 ),
-            }
-            let remote_ref = format!("{REMOTE}/{default}");
-            if resolves(git, &primary_path, &remote_ref, cancel).await {
-                remote_ref
-            } else {
-                base_ref(git, &primary_path, Some(&default), REMOTE, false, cancel).await?
-            }
+                unapproved_create: Some(repository.id),
+            });
+            None
         }
+        Decision::Absent => None,
     };
 
-    let repo_slug = slug(&repository.name, 40);
-    let mut chosen = None;
-    for attempt in 1..=MAX_COLLISIONS {
-        let branch = if attempt == 1 {
-            request.branch.clone()
-        } else {
-            format!("{}-{attempt}", request.branch)
-        };
-        let folder = format!("{repo_slug}-{}", slug(&branch, 80));
-        let local = format!("refs/heads/{branch}");
-        if !resolves(git, &primary_path, &local, cancel).await && !root.join(&folder).exists() {
-            chosen = Some((branch, folder));
-            break;
+    let (path, created, custom_made) = match custom {
+        Some(command) => {
+            let (path, created) = custom_create(
+                git,
+                runner,
+                &command,
+                Placement {
+                    primary,
+                    root,
+                    folder,
+                    existing: None,
+                    branch,
+                    base: &base,
+                },
+                existed,
+                cancel,
+            )
+            .await?;
+            (path, created, true)
         }
-    }
-    let (branch, folder) = chosen.ok_or_else(|| {
-        WorktreeError::Failed(format!(
-            "every branch name from {:?} to -{MAX_COLLISIONS} is taken",
-            request.branch
-        ))
-    })?;
-
-    let (path, _created) = prepare(
-        git,
-        Placement {
-            primary: &primary_path,
-            root,
-            folder: &folder,
-            existing: None,
-            branch: &branch,
-            base: &base,
-        },
-        cancel,
-    )
-    .await?;
-    let path_text = path.to_string_lossy().into_owned();
-    let checkout = store
+        None => {
+            let (path, created) = prepare(
+                git,
+                Placement {
+                    primary,
+                    root,
+                    folder,
+                    existing: None,
+                    branch,
+                    base: &base,
+                },
+                cancel,
+            )
+            .await?;
+            (path, created, false)
+        }
+    };
+    let branch_created = created && !existed;
+    let registered = store
         .register_checkout(NewCheckout {
             repository_id: repository.id,
             kind: CheckoutKind::Worktree,
-            path: path_text,
-            branch: Some(branch),
+            path: path.to_string_lossy().into_owned(),
+            branch: Some(branch.to_owned()),
             display_name: None,
             foreign_skill_injection_enabled: false,
             // The daemon made it, so worktree cleanup may consider it.
             managed: true,
         })
-        .await?;
-    store.set_turn_targets(turn_id, &[checkout.id]).await?;
-    if let Some(run) = store.schedule_run_for_turn(turn_id).await? {
-        store
-            .set_schedule_run_checkout(run.id, checkout.id, &checkout.path)
-            .await?;
+        .await;
+    match registered {
+        Ok(checkout) => Ok(MadeWorktree {
+            checkout,
+            primary: primary.to_path_buf(),
+            branch_created,
+            custom: custom_made,
+            notices,
+        }),
+        Err(err) => {
+            if created {
+                let mut gone = path_only(&path, primary, branch, branch_created);
+                gone.remove_hash = store
+                    .worktree_command_approved_hash(repository.id, WorktreeCommandKind::Remove)
+                    .await
+                    .ok()
+                    .flatten();
+                undo_git(git, runner, &gone).await;
+            }
+            Err(err.into())
+        }
     }
-    Ok(checkout)
+}
+
+/// Make the worktree with the repository's approved `create` command. Returns the path and
+/// whether this call made it (a folder that already is a worktree on the branch is reused, as the
+/// built-in path does). A command that fails, times out, or leaves anything but a git working
+/// tree on the branch at the path fails with its output, after taking back what it left.
+async fn custom_create(
+    git: &Git,
+    runner: &CommandRunner,
+    command: &str,
+    placement: Placement<'_>,
+    branch_existed: bool,
+    cancel: &CancellationToken,
+) -> Result<(PathBuf, bool), WorktreeError> {
+    let Placement {
+        primary,
+        root,
+        folder,
+        branch,
+        base,
+        ..
+    } = placement;
+    let path = root.join(folder);
+    if path.exists() {
+        return match verify_worktree(git, &path, branch, cancel).await {
+            Ok(()) => Ok((path, false)),
+            Err(why) => Err(WorktreeError::Failed(format!(
+                "{} exists but is not a worktree on {branch}: {why}",
+                path.display()
+            ))),
+        };
+    }
+    std::fs::create_dir_all(root).map_err(|err| {
+        WorktreeError::Failed(format!("could not create {}: {err}", root.display()))
+    })?;
+    let ctx = CommandContext {
+        repo: primary,
+        worktree: &path,
+        branch,
+        base_ref: base,
+    };
+    let output = match runner.run(command, ctx, cancel).await {
+        Ok(output) => output,
+        Err(err) => {
+            take_back_failed_create(git, primary, &path, branch, branch_existed).await;
+            return Err(match err {
+                CommandError::Cancelled => WorktreeError::Cancelled,
+                other => WorktreeError::Failed(format!(
+                    "the repository's create command failed: {other}"
+                )),
+            });
+        }
+    };
+    if let Err(why) = verify_worktree(git, &path, branch, cancel).await {
+        take_back_failed_create(git, primary, &path, branch, branch_existed).await;
+        let output = output.trim();
+        let shown = if output.is_empty() {
+            String::new()
+        } else {
+            format!("\ncommand output:\n{output}")
+        };
+        return Err(WorktreeError::Failed(format!(
+            "the repository's create command did not make a worktree on {branch}: {why}{shown}"
+        )));
+    }
+    Ok((path, true))
+}
+
+/// Built-in cleanup after a create command that failed or made the wrong thing: a worktree of the
+/// repository at the path goes, and a branch the command made that was not there before.
+async fn take_back_failed_create(
+    git: &Git,
+    primary: &Path,
+    path: &Path,
+    branch: &str,
+    branch_existed: bool,
+) {
+    clean_failed_create(git, primary, path).await;
+    let cancel = CancellationToken::new();
+    if !branch_existed
+        && resolves(git, primary, &format!("refs/heads/{branch}"), &cancel).await
+        && let Err(err) = delete_branch(git, primary, branch, true, &cancel).await
+    {
+        tracing::warn!(%err, branch, "could not delete a branch a failed create command made");
+    }
+}
+
+/// The ref a new worktree starts from.
+async fn resolve_base(
+    git: &Git,
+    repository: &Repository,
+    primary: &Path,
+    base: Option<&str>,
+    cancel: &CancellationToken,
+) -> Result<String, WorktreeError> {
+    if let Some(named) = base.map(str::trim).filter(|b| !b.is_empty()) {
+        return Ok(base_ref(git, primary, Some(named), REMOTE, false, cancel).await?);
+    }
+    let default = match repository.default_branch.as_deref().map(str::trim) {
+        Some(branch) if !branch.is_empty() => branch.to_owned(),
+        _ => git
+            .run(primary, &["symbolic-ref", "--short", "HEAD"], cancel)
+            .await?
+            .trim()
+            .to_owned(),
+    };
+    if default.starts_with('-') {
+        return Err(WorktreeError::Failed(format!(
+            "{default:?} is not a branch name"
+        )));
+    }
+    match git.run(primary, &["fetch", REMOTE, &default], cancel).await {
+        Ok(_) => {}
+        Err(GitError::Cancelled) => return Err(WorktreeError::Cancelled),
+        Err(err) => tracing::warn!(
+            %err,
+            repository = %repository.name,
+            "could not fetch {REMOTE}/{default}; using the last-fetched ref"
+        ),
+    }
+    let remote_ref = format!("{REMOTE}/{default}");
+    if resolves(git, primary, &remote_ref, cancel).await {
+        Ok(remote_ref)
+    } else {
+        Ok(base_ref(git, primary, Some(&default), REMOTE, false, cancel).await?)
+    }
+}
+
+/// What it takes to take one made worktree back.
+struct Undo {
+    primary: PathBuf,
+    path: PathBuf,
+    branch: String,
+    delete_branch: bool,
+    /// The hash of the approved `remove` command, if the repository has one.
+    remove_hash: Option<String>,
+}
+
+fn path_only(path: &Path, primary: &Path, branch: &str, delete_branch: bool) -> Undo {
+    Undo {
+        primary: primary.to_path_buf(),
+        path: path.to_path_buf(),
+        branch: branch.to_owned(),
+        delete_branch,
+        remove_hash: None,
+    }
+}
+
+/// Remove a worktree this call made and the branch it created: with the repository's approved
+/// `remove` command when it has one, else git. Best effort: a failure is logged, since the caller
+/// is already returning the error that started the rollback.
+async fn undo_git(git: &Git, runner: &CommandRunner, undo: &Undo) {
+    let cancel = CancellationToken::new();
+    let path = undo.path.to_string_lossy();
+    let target = RemoveTarget {
+        primary: &undo.primary,
+        path: &path,
+        branch: &undo.branch,
+        force: true,
+    };
+    if let Err(err) =
+        remove_with_custom(git, runner, target, undo.remove_hash.as_deref(), &cancel).await
+    {
+        tracing::warn!(%err, path = %path, "could not remove a worktree while rolling back");
+    }
+    if let Err(err) = git
+        .run(&undo.primary, &["worktree", "prune"], &cancel)
+        .await
+    {
+        tracing::warn!(%err, "could not prune worktrees while rolling back");
+    }
+    if undo.delete_branch
+        && let Err(err) = delete_branch(git, &undo.primary, &undo.branch, true, &cancel).await
+    {
+        tracing::warn!(%err, branch = %undo.branch, "could not delete a branch while rolling back");
+    }
+}
+
+/// Take back everything a failed set made: worktrees, branches, checkout rows, the empty thread
+/// folder.
+async fn roll_back(
+    store: &Store,
+    git: &Git,
+    runner: &CommandRunner,
+    made: &[MadeWorktree],
+    thread_folder: Option<&Path>,
+) {
+    for one in made.iter().rev() {
+        let mut undo = path_only(
+            Path::new(&one.checkout.path),
+            &one.primary,
+            one.checkout.branch.as_deref().unwrap_or_default(),
+            one.branch_created,
+        );
+        undo.remove_hash = store
+            .worktree_command_approved_hash(one.checkout.repository_id, WorktreeCommandKind::Remove)
+            .await
+            .ok()
+            .flatten();
+        undo_git(git, runner, &undo).await;
+        if let Err(err) = store.deregister_checkout(&one.checkout.path).await {
+            tracing::warn!(%err, path = %one.checkout.path, "could not deregister a checkout while rolling back");
+        }
+    }
+    if let Some(folder) = thread_folder {
+        // Only an empty folder goes; anything left in it is not ours to delete.
+        let _ = std::fs::remove_dir(folder);
+    }
+}
+
+/// A repository of the request, found in the store.
+struct Selected {
+    repository: Repository,
+    primary: PathBuf,
+    base: Option<String>,
+}
+
+async fn select(
+    store: &Store,
+    git: &Git,
+    request: &WorktreeRequest,
+    cancel: &CancellationToken,
+) -> Result<Vec<Selected>, WorktreeError> {
+    let mut selected = Vec::new();
+    for wanted in request.repositories() {
+        let repository = store
+            .get_repository(wanted.repository_id)
+            .await?
+            .ok_or_else(|| WorktreeError::Failed("the repository is gone".to_owned()))?;
+        let primary = primary_checkout(store, repository.id)
+            .await?
+            .ok_or_else(|| {
+                WorktreeError::Failed(format!(
+                    "repository {} has no primary checkout to branch from",
+                    repository.name
+                ))
+            })?;
+        selected.push(Selected {
+            repository,
+            primary: PathBuf::from(primary.path),
+            base: wanted.base,
+        });
+    }
+    Ok(without_covered_submodules(git, selected, cancel).await)
+}
+
+/// Drop each repository that is a submodule of another selected one (OT plan a2a61f62, decision
+/// 10): its primary checkout lies inside the parent's and the parent's `git submodule status`
+/// lists that path. The parent's worktree holds it.
+async fn without_covered_submodules(
+    git: &Git,
+    selected: Vec<Selected>,
+    cancel: &CancellationToken,
+) -> Vec<Selected> {
+    if selected.len() < 2 {
+        return selected;
+    }
+    let mut listed: Vec<Option<Vec<PathBuf>>> = vec![None; selected.len()];
+    let mut covered = vec![false; selected.len()];
+    for (i, child) in selected.iter().enumerate() {
+        for (j, parent) in selected.iter().enumerate() {
+            let Ok(relative) = child.primary.strip_prefix(&parent.primary) else {
+                continue;
+            };
+            if i == j || relative.as_os_str().is_empty() {
+                continue;
+            }
+            if listed[j].is_none() {
+                listed[j] = Some(
+                    submodule_paths(git, &parent.primary, cancel)
+                        .await
+                        .unwrap_or_default(),
+                );
+            }
+            if listed[j]
+                .as_deref()
+                .is_some_and(|paths| paths.iter().any(|path| path == relative))
+            {
+                covered[i] = true;
+                break;
+            }
+        }
+    }
+    selected
+        .into_iter()
+        .zip(covered)
+        .filter_map(|(one, covered)| (!covered).then_some(one))
+        .collect()
+}
+
+/// Whether the repository whose primary checkout is `child` is a submodule of one of the
+/// repositories whose primary checkouts are `parents` (OT plan a2a61f62, decision 10), by the
+/// rule [`create_turn_worktrees`] drops covered submodules with. A parent's own path never covers
+/// itself.
+pub async fn is_submodule_of_any(
+    git: &Git,
+    child: &Path,
+    parents: &[PathBuf],
+    cancel: &CancellationToken,
+) -> bool {
+    for parent in parents {
+        let Ok(relative) = child.strip_prefix(parent) else {
+            continue;
+        };
+        if relative.as_os_str().is_empty() {
+            continue;
+        }
+        let listed = submodule_paths(git, parent, cancel)
+            .await
+            .unwrap_or_default();
+        if listed.iter().any(|path| path == relative) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether `branch` exists in the repository: a local branch, or checked out in a worktree.
+pub(crate) async fn branch_taken(
+    git: &Git,
+    primary: &Path,
+    branch: &str,
+    cancel: &CancellationToken,
+) -> Result<bool, GitError> {
+    let local = format!("refs/heads/{branch}");
+    if git
+        .output(
+            primary,
+            &["show-ref", "--verify", "--quiet", &local],
+            cancel,
+        )
+        .await?
+        .success
+    {
+        return Ok(true);
+    }
+    let listing = git
+        .run(primary, &["worktree", "list", "--porcelain"], cancel)
+        .await?;
+    Ok(listing
+        .lines()
+        .any(|line| line.strip_prefix("branch ") == Some(local.as_str())))
+}
+
+/// A folder name for a repository: its name with anything but letters, digits, `.`, `_` and `-`
+/// turned into `-`; `repo` when nothing is left.
+pub(crate) fn folder_name(name: &str) -> String {
+    let clean: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let clean = clean.trim_matches(['.', '-']);
+    if clean.is_empty() {
+        "repo".to_owned()
+    } else {
+        clean.to_owned()
+    }
+}
+
+/// One folder name per repository, equal names told apart with `-2`, `-3`...
+fn repo_folders(selected: &[Selected]) -> Vec<String> {
+    let mut used: Vec<String> = Vec::new();
+    selected
+        .iter()
+        .map(|one| {
+            let base = folder_name(&one.repository.name);
+            let mut name = base.clone();
+            let mut n = 1;
+            while used.iter().any(|u| u.eq_ignore_ascii_case(&name)) {
+                n += 1;
+                name = format!("{base}-{n}");
+            }
+            used.push(name.clone());
+            name
+        })
+        .collect()
+}
+
+/// Where a set of worktrees goes, once its branch is chosen.
+enum Layout {
+    /// One repository: `<root>/<folder>`.
+    Single { folder: String },
+    /// Several: `<root>/<thread>/<repo folder>`.
+    Thread { folder: PathBuf, repos: Vec<String> },
+}
+
+/// Create the worktrees `request` asks for under `root`, register them, and record them as the
+/// turn's targets (and its chat's, with the thread folder, and on the turn's schedule run).
+/// See the module docs for the rules. `defaults` are the built-in worktree settings the first
+/// repository's location resolves against.
+pub async fn create_turn_worktrees(
+    store: &Store,
+    git: &Git,
+    root: &Path,
+    defaults: &WorktreeSettings,
+    turn_id: ChatTurnId,
+    request: &WorktreeRequest,
+    cancel: &CancellationToken,
+) -> Result<ThreadWorktrees, WorktreeError> {
+    let selected = select(store, git, request, cancel).await?;
+    let Some(first) = selected.first() else {
+        return Err(WorktreeError::Failed(
+            "the request names no repository".to_owned(),
+        ));
+    };
+    if !valid_branch(git, &first.primary, &request.branch, cancel).await? {
+        return Err(WorktreeError::Failed(format!(
+            "{:?} is not a valid branch name",
+            request.branch
+        )));
+    }
+    let several = selected.len() > 1;
+    let root = if several {
+        thread_root(store, first.repository.id, root, defaults).await?
+    } else {
+        root.to_path_buf()
+    };
+    let names = repo_folders(&selected);
+
+    let (branch, layout) =
+        choose_branch(git, &selected, &names, &root, &request.branch, cancel).await?;
+    let thread_folder = match &layout {
+        Layout::Thread { folder, .. } => Some(folder.clone()),
+        Layout::Single { .. } => None,
+    };
+
+    let runner = CommandRunner::new(ot_agents::search_path::host_env());
+    let mut made: Vec<MadeWorktree> = Vec::new();
+    for (index, one) in selected.iter().enumerate() {
+        let (spec_root, folder) = match &layout {
+            Layout::Single { folder } => (root.clone(), folder.clone()),
+            Layout::Thread { folder, repos } => (folder.clone(), repos[index].clone()),
+        };
+        let result = create_repo_worktree_with(
+            store,
+            git,
+            &runner,
+            RepoWorktree {
+                repository: &one.repository,
+                primary: &one.primary,
+                base: one.base.as_deref(),
+                branch: &branch,
+                root: &spec_root,
+                folder: &folder,
+            },
+            cancel,
+        )
+        .await;
+        match result {
+            Ok(done) => made.push(done),
+            Err(err) => {
+                roll_back(store, git, &runner, &made, thread_folder.as_deref()).await;
+                return Err(name_repository(err, several, &one.repository.name));
+            }
+        }
+    }
+
+    let checkouts: Vec<Checkout> = made.iter().map(|m| m.checkout.clone()).collect();
+    let ids: Vec<_> = checkouts.iter().map(|c| c.id).collect();
+    let folder_text = thread_folder
+        .as_deref()
+        .map(|folder| folder.to_string_lossy().into_owned());
+    let recorded = async {
+        store
+            .set_turn_targets_in_folder(turn_id, &ids, folder_text.as_deref())
+            .await?;
+        if let Some(run) = store.schedule_run_for_turn(turn_id).await? {
+            store
+                .set_schedule_run_checkout(run.id, checkouts[0].id, &checkouts[0].path)
+                .await?;
+        }
+        Ok::<(), StoreError>(())
+    }
+    .await;
+    if let Err(err) = recorded {
+        roll_back(store, git, &runner, &made, thread_folder.as_deref()).await;
+        return Err(err.into());
+    }
+    let notices = made.into_iter().flat_map(|one| one.notices).collect();
+    Ok(ThreadWorktrees {
+        checkouts,
+        thread_folder,
+        branch,
+        notices,
+    })
+}
+
+/// A single failure inside a set names its repository.
+fn name_repository(err: WorktreeError, several: bool, repository: &str) -> WorktreeError {
+    match err {
+        WorktreeError::Failed(message) if several => {
+            WorktreeError::Failed(format!("{repository}: {message}"))
+        }
+        other => other,
+    }
+}
+
+/// The root a thread folder goes under: the first repository's effective worktree location, or
+/// the runner's root when it has none.
+async fn thread_root(
+    store: &Store,
+    first: RepositoryId,
+    fallback: &Path,
+    defaults: &WorktreeSettings,
+) -> Result<PathBuf, WorktreeError> {
+    let settings = store
+        .resolve_worktree_settings(Some(first), defaults)
+        .await?
+        .settings;
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    Ok(match settings.location.as_deref().map(str::trim) {
+        Some(location) if !location.is_empty() => expand_home(location, home.as_deref()),
+        _ => fallback.to_path_buf(),
+    })
+}
+
+/// The first of `branch`, `branch-2`... that is free in every selected repository and whose
+/// folder is free on disk, with the layout it gets.
+async fn choose_branch(
+    git: &Git,
+    selected: &[Selected],
+    names: &[String],
+    root: &Path,
+    branch: &str,
+    cancel: &CancellationToken,
+) -> Result<(String, Layout), WorktreeError> {
+    'attempts: for attempt in 1..=MAX_COLLISIONS {
+        let candidate = if attempt == 1 {
+            branch.to_owned()
+        } else {
+            format!("{branch}-{attempt}")
+        };
+        for one in selected {
+            if branch_taken(git, &one.primary, &candidate, cancel).await? {
+                continue 'attempts;
+            }
+        }
+        let layout = if selected.len() > 1 {
+            let mut thread = slug(&candidate, 80);
+            if thread.is_empty() {
+                thread = "thread".to_owned();
+            }
+            Layout::Thread {
+                folder: root.join(thread),
+                repos: names.to_vec(),
+            }
+        } else {
+            Layout::Single {
+                folder: format!(
+                    "{}-{}",
+                    slug(&selected[0].repository.name, 40),
+                    slug(&candidate, 80)
+                ),
+            }
+        };
+        let path = match &layout {
+            Layout::Single { folder } => root.join(folder),
+            Layout::Thread { folder, .. } => folder.clone(),
+        };
+        if path.exists() {
+            continue;
+        }
+        return Ok((candidate, layout));
+    }
+    Err(WorktreeError::BranchesTaken {
+        branch: branch.to_owned(),
+        tried: MAX_COLLISIONS,
+    })
 }
 
 pub(crate) async fn primary_checkout(

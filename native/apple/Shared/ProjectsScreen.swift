@@ -58,6 +58,7 @@ struct ProjectDetailScreen: View {
             OTVStack(alignment: .leading, spacing: .lg) {
                 if let banner = view.banner { Banner(text: banner, tone: view.bannerTone) }
                 header
+                ProjectFoldersSection(view: view.folders, send: send)
                 repositories
                 plans
             }
@@ -107,7 +108,8 @@ struct ProjectDetailScreen: View {
                                     NavRow(
                                         title: repo.name,
                                         subtitles: [repo.remoteUrl].compactMap { $0 },
-                                        tag: repo.archived ? "Archived" : nil
+                                        tag: repo.archived ? "Archived" : nil,
+                                        warning: repo.missingLabel
                                     ) { EmptyView() }
                                 }
                                 .buttonStyle(.plain)
