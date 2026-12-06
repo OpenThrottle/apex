@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO chat_rules (id, chat_id, tool, kind, value, created_at)\n             SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE EXISTS (SELECT 1 FROM chats WHERE id = ?2)\n             ON CONFLICT (chat_id, tool, kind, value) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "1d60f75169669e01b6ef09310a15e7bce2e8305bddb24507ee2cd46e9852e6e7"
+}

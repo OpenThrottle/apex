@@ -15,7 +15,6 @@ struct PropertyRows: View {
                 Text(title)
                     .otFont(.caption, weight: .semibold)
                     .foregroundStyle(Tokens.Colors.textMuted)
-                    .textCase(.uppercase)
                     .accessibilityAddTraits(.isHeader)
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                     PropertyRow(row: row, send: send)

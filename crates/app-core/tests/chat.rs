@@ -9,7 +9,7 @@ use std::time::Duration;
 use common::Frames;
 use ot_app_core::chat_list::{ChatDropTarget, ChatListView, ChatSectionKind, RowAction};
 use ot_app_core::client::AppClient;
-use ot_app_core::conversation::{ChatPhase, ChatView, TurnItemView};
+use ot_app_core::conversation::{ActivityKind, ChatPhase, ChatView, TurnItemView};
 use ot_app_core::driver::{self, Controller, Demo, Options, ViewSink};
 use ot_app_core::memory::MemoryDaemon;
 use ot_app_core::{AppConfig, AppView, Intent, ScreenView, Tab};
@@ -90,13 +90,14 @@ async fn the_sidebar_groups_pages_and_shows_a_running_badge() -> anyhow::Result<
             ChatSectionKind::Settled
         ]
     );
-    assert_eq!(sidebar.running_count, 1);
+    // The running chat, and the two that wait on the user (a tool prompt and a question).
+    assert_eq!(sidebar.running_count, 3);
     assert!(sidebar.has_more && sidebar.can_load_more);
 
     controller.intent(Intent::LoadMoreChats);
     let view = frames
         .until("the second page", |v| {
-            list(v).is_some_and(|l| l.row_count == 65)
+            list(v).is_some_and(|l| l.row_count == 68)
         })
         .await?;
     assert!(list(&view).is_some_and(|l| !l.has_more));
@@ -125,7 +126,7 @@ async fn a_conversation_shows_thinking_tool_groups_and_markdown() -> anyhow::Res
     assert!(
         items
             .iter()
-            .any(|i| matches!(i, TurnItemView::Thinking { .. }))
+            .any(|i| matches!(i, TurnItemView::Activity { group } if group.counts.iter().any(|c| c.kind == ActivityKind::Thought)))
     );
     assert!(
         items
@@ -135,7 +136,7 @@ async fn a_conversation_shows_thinking_tool_groups_and_markdown() -> anyhow::Res
     assert!(
         items
             .iter()
-            .any(|i| matches!(i, TurnItemView::Tools { calls, .. } if calls.len() == 1))
+            .any(|i| matches!(i, TurnItemView::Activity { group } if group.counts.iter().any(|c| c.kind == ActivityKind::Command || c.kind == ActivityKind::Read || c.kind == ActivityKind::Search)))
     );
     assert!(
         items
@@ -188,10 +189,11 @@ async fn a_running_chat_streams_to_the_end_and_then_runs_its_queued_follow_up() 
             .iter()
             .any(|i| matches!(i, TurnItemView::Text { .. }))
     );
-    // The sidebar badge cleared as the stream said so.
+    // The sidebar badge cleared as the stream said so: only the two threads waiting on the user
+    // (a tool prompt and a question) are still running.
     frames
         .until("the badge to clear", |v| {
-            list(v).is_some_and(|l| l.running_count == 0)
+            list(v).is_some_and(|l| l.running_count == 2)
         })
         .await?;
     Ok(())

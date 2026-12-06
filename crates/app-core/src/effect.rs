@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use ot_client::domain::{
-    ChatGroupId, ChatId, ChatTurnId, CheckoutId, DeviceId, ForgeKind, IssueFilter,
+    ChatGroupId, ChatId, ChatRuleId, ChatTurnId, CheckoutId, DeviceId, ForgeKind, IssueFilter,
     IssueTrackerKind, JobId, McpField, McpInstanceId, McpScope, McpTransport, NewIssue,
     NewProjectRemote, PermissionChoice, PlanId, PlanSort, ProjectActionId, ProjectFolderId,
     ProjectId, QuestionAnswers, RepositoryId, RunId, RunStatus, ScheduleId, ScheduleRunId,
@@ -57,6 +57,12 @@ pub enum Effect {
     /// The plans the sidebar lists as live (`IN_PROGRESS` and `BLOCKED`, newest first), whatever
     /// the Plans list shows. `generation` is echoed back, so an answer that was overtaken is dropped.
     LoadLivePlans {
+        generation: u64,
+    },
+    /// The threads the sidebar lists as live: those that need the user and those working
+    /// (`chat.list` once per state), whatever the Threads list shows. `generation` is echoed back,
+    /// so an answer that was overtaken is dropped.
+    LoadLiveThreads {
         generation: u64,
     },
     /// `loopQueue.get`, for the Loop queue panel. `generation` is echoed back, so an answer that
@@ -408,6 +414,13 @@ pub enum Effect {
         repository_id: RepositoryId,
         filter: IssueFilter,
     },
+    /// The new thread page's open issues of a repository (`issues.list`, at most `limit`).
+    /// `token` is echoed back, so an answer for another repository is dropped.
+    LoadNewThreadIssues {
+        token: u64,
+        repository_id: RepositoryId,
+        limit: usize,
+    },
     /// One issue with its body and comments (`issues.get`).
     LoadIssue {
         token: u64,
@@ -642,6 +655,17 @@ pub enum Effect {
         /// The list to read: the chat list, the settled chats or the archived ones. A settled
         /// page is answered as `chat_list::Event::SettledLoaded`, the others as `Loaded`.
         view: ot_client::domain::ChatListView,
+        /// The tab's state, the title and project filters and the sort: the daemon applies them
+        /// (`chat.list`), so a page of a filtered list is the filtered page.
+        filter: ot_client::domain::ChatListFilter,
+    },
+    /// `chat.counts`: how many chats each status tab holds under the title and project filters,
+    /// answered as `chat_list::Event::StateCountsLoaded` with the same `token`. A failure is
+    /// dropped: the tabs show no counts.
+    CountChatStates {
+        token: u64,
+        title: Option<String>,
+        project_id: Option<ProjectId>,
     },
     /// `chat.count`: how many chats the default list holds, answered as
     /// `chat_list::Event::Counted` with the same `token`. A failure is dropped: the tab shows no
@@ -782,6 +806,12 @@ pub enum Effect {
     CancelChat {
         chat_id: ChatId,
     },
+    /// Read the newest turn of a thread that needs the user, for the Needs-you panel (`chat.turns`
+    /// with a window of one). `token` is echoed back, so an older read is dropped.
+    LoadNeedsYou {
+        chat_id: ChatId,
+        token: u64,
+    },
     /// Answer a pending permission prompt (`chat.permission.respond`). `message` is the deny
     /// message, already trimmed, and only ever set with a deny.
     RespondPermission {
@@ -790,6 +820,12 @@ pub enum Effect {
         request_id: String,
         choice: PermissionChoice,
         message: Option<String>,
+    },
+    /// Revoke one of a thread's "always allow" rules (`chat.rules.revoke`). The thread's session
+    /// arrives again without it.
+    RevokeChatRule {
+        chat_id: ChatId,
+        rule_id: ChatRuleId,
     },
     /// Answer a clarifying question (`chat.question.answer`); `answers` `None` declines it.
     AnswerQuestion {
@@ -928,7 +964,7 @@ pub enum Effect {
     },
     // ----- scheduled runs (plan 9be2c046) -----
     /// Tell the user a scheduled run settled: the shell posts a local notification (or the driver
-    /// logs it) and, when it is tapped, sends `Intent::SelectChat` with `chat_id`. `run_id` names
+    /// logs it) and, when it is tapped, sends `Intent::OpenChat` with `chat_id`. `run_id` names
     /// the notification, so posting it again replaces it.
     Notify {
         run_id: ScheduleRunId,
@@ -1076,6 +1112,19 @@ pub enum Effect {
         chat_id: ChatId,
         base: ChangesBase,
         generation: u64,
+    },
+    /// `chat.changes.mark`: the file looked at, at the version `fingerprint` names.
+    MarkChatFile {
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: String,
+        fingerprint: String,
+    },
+    /// `chat.changes.unmark`.
+    UnmarkChatFile {
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: String,
     },
     /// `chat.commit` for one checkout; no message lets otd write it.
     CommitChat {

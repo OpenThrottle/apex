@@ -1,0 +1,86 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!\", chat_id AS \"chat_id!\", tool AS \"tool!\", kind AS \"kind!\",\n                  value AS \"value!\", created_at AS \"created_at!\"\n           FROM chat_rules WHERE chat_id = ?1 ORDER BY created_at, id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_rules",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "chat_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_rules",
+            "name": "chat_id"
+          }
+        }
+      },
+      {
+        "name": "tool!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_rules",
+            "name": "tool"
+          }
+        }
+      },
+      {
+        "name": "kind!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_rules",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "value!",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_rules",
+            "name": "value"
+          }
+        }
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_rules",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "d7b5908df5461e9948324ca623a206b7599da25c913b3ac9073f4c2d9e53040b"
+}

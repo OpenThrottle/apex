@@ -1,7 +1,7 @@
 //! Wire types of the `chat.*` methods (ADR-24).
 
 use ot_domain::{
-    AgentSession, Chat, ChatAccess, ChatEvent, ChatId, ChatSubject, ChatTurn, ChatTurnId,
+    AgentSession, Chat, ChatAccess, ChatEvent, ChatId, ChatRule, ChatSubject, ChatTurn, ChatTurnId,
     CheckoutId, CheckoutKind, PlanId, RepositoryId, TokenUsage, UnixMillis,
 };
 use serde::{Deserialize, Serialize};
@@ -193,6 +193,9 @@ pub struct ChatSent {
 }
 
 /// One message of `chat.subscribe`.
+// A `ChatSession` is sent a few times per turn, never held in bulk: boxing it would ripple
+// through every client for no gain.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
@@ -237,6 +240,10 @@ pub struct ChatSession {
     pub context: Option<SessionContext>,
     pub cost: SessionCost,
     pub activity: SessionActivity,
+    /// What the user chose to always allow in this chat ("Allowed in this thread"), oldest first.
+    /// A rule applies to this chat only.
+    #[serde(default)]
+    pub allowed: Vec<ChatRule>,
 }
 
 /// One checkout a chat works in.

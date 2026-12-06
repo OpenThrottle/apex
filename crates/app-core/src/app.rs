@@ -49,6 +49,7 @@ use crate::issues::{self, IssuesInput, IssuesScreen, IssuesView};
 use crate::loop_queue::{self, LoopModel, LoopQueueInput};
 use crate::mcp_settings::{self, McpInput};
 use crate::model_fetch::{self, ModelFetch};
+use crate::needs_you;
 use crate::notifications::NotifyPrefs;
 use crate::plans::{self, PlanFilter, PlansScreen, PlansView};
 use crate::problem::ScreenProblem;
@@ -70,11 +71,12 @@ use crate::scheduled_worktrees;
 use crate::search::{self, DEBOUNCE, SearchScreen, SearchView};
 use crate::session_commands::SessionCommand;
 use crate::settings::{self, SettingsPage, SettingsPageEntry, SettingsScreen, SettingsView};
-use crate::sidebar::{self, LivePlanView, LivePlans};
+use crate::sidebar::{self, LivePlanView, LivePlans, LiveThreadView, LiveThreads};
 use crate::source_control::{self, SourceControlInput};
 use crate::task::{self, StepDirection, TaskDetailView};
 use crate::task_panel::{self, TaskPanel, TaskTab};
 use crate::terminal::{self, TerminalBuffers, TerminalPanelView, Terminals};
+use crate::thread_chrome::{self, PlanLink};
 use crate::thread_repositories::ThreadRepositoriesInput;
 use crate::toasts::ToastView;
 use crate::usage::{self, UsageBreakdown, UsageMetric, UsageScreen, UsageScreenView};
@@ -121,13 +123,16 @@ impl Tab {
 }
 
 /// One tab to list in the tab bar.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TabEntry {
     pub tab: Tab,
     /// How many items the tab's list holds: Threads, Plans, Scheduled, Projects and
     /// Repositories only. `None` when it is zero or not known yet (nothing is drawn), and for
     /// the other tabs.
     pub count: Option<u32>,
+    /// "2 need you" on the Threads row while any thread does: drawn in the warning tone in place
+    /// of the count. `None` for every other tab.
+    pub alert: Option<String>,
 }
 
 /// What the user can do. Ids are the strings the views carry; one that does not parse is ignored.
@@ -155,6 +160,13 @@ pub enum Intent {
     LinkPastedIssue {
         url: String,
     },
+    /// The new thread page's "Start from an issue": stage the listed issue `key` (a chip above
+    /// the field, a draft to edit, the field focused). The send that creates the thread links it.
+    StartThreadFromIssue {
+        key: String,
+    },
+    /// The staged issue chip's remove button: the thread will not be linked to it.
+    ClearThreadIssue,
     /// A linked issue chip's remove button (`ChatView::linked_issues`).
     UnlinkChatIssue {
         repository_id: String,
@@ -526,6 +538,10 @@ pub enum Intent {
     OpenChat {
         chat_id: Option<String>,
     },
+    /// Open a conversation with its changes review open (a To review row's Review).
+    ReviewChat {
+        chat_id: String,
+    },
     /// Show a conversation beside the list (the wide layout): the route stays where it is. `None`
     /// is a new chat.
     SelectChat {
@@ -548,6 +564,27 @@ pub enum Intent {
     LoadMoreChats,
     /// Switch the list between the chats and the archived chats (the view's `archived` says which).
     ToggleArchivedChats,
+    /// Show a status tab of the thread list (`ChatListView::tabs`, in `ChatTab::ALL` order).
+    SetChatTab {
+        tab: chat_list::ChatTab,
+    },
+    /// Sort the thread list (`ChatListView::sort_options`).
+    SetChatSort {
+        sort: ot_client::domain::ChatSort,
+    },
+    /// The thread list's title filter changed (empty clears it). The daemon filters, so every
+    /// page matches, not only the loaded ones.
+    SetChatTitleFilter {
+        title: String,
+    },
+    /// Limit the thread list to one project's threads, or all with no id.
+    SetChatProjectFilter {
+        project_id: Option<String>,
+    },
+    /// Lay the thread list out by status or by the user's groups (`ChatListView::grouping_options`).
+    SetChatGrouping {
+        grouping: chat_list::ChatGrouping,
+    },
     /// Open or close the Settled section; opening it loads its first page.
     ToggleSettledChats,
     /// Load the next page of the Settled section (`ChatSectionView::can_load_more`).
@@ -569,6 +606,35 @@ pub enum Intent {
     },
     /// A letter typed while the list has focus and no text field is editing: acts on the selected
     /// row. Case-insensitive; only the first character counts.
+    /// Show the previous or next thread that needs you in the list's panel (`N` is the next one,
+    /// by `ChatShortcut`); it wraps.
+    NeedsYouStep {
+        direction: StepDirection,
+    },
+    /// Allow the permission request the panel shows once (`NeedsYouPermissionView::request_id`).
+    NeedsYouAllow {
+        request_id: String,
+    },
+    /// Allow it, and every later request of its thread the rule shown on its card covers
+    /// (`NeedsYouPermissionView::always_label`).
+    NeedsYouAlwaysAllow {
+        request_id: String,
+    },
+    /// Deny it.
+    NeedsYouDeny {
+        request_id: String,
+    },
+    /// Pick option `index` of the question the panel shows (`NeedsYouOptionView::index`).
+    NeedsYouPick {
+        request_id: String,
+        index: u32,
+    },
+    /// Send the panel's free-text reply: a question's answer in the user's own words, or the
+    /// message a denied permission request tells the agent. Blank is ignored.
+    NeedsYouReply {
+        request_id: String,
+        text: String,
+    },
     ChatShortcut {
         key: String,
     },
@@ -626,6 +692,11 @@ pub enum Intent {
         request_id: String,
         choice: PermissionChoice,
         message: Option<String>,
+    },
+    /// Revoke the "always allow" rule `rule_id` of the thread on screen
+    /// (`AllowedRuleView::rule_id`): its next request asks again.
+    RevokeAllowedRule {
+        rule_id: String,
     },
     /// Allow or deny a delegated chat's tool prompt shown in its parent's thread (a `ChildAsk`
     /// item, plan 01a2344c). The answer goes to the child.
@@ -793,6 +864,21 @@ pub enum Intent {
     OpenWorktreeApproval {
         repository_id: String,
     },
+    /// Open or close one activity group of the conversation on screen.
+    ToggleActivityGroup {
+        group_id: String,
+    },
+    /// Open or close one step's detail inside an activity group.
+    ToggleActivityStep {
+        group_id: String,
+        step_id: String,
+    },
+    /// Open every activity group of the thread, or close them all when every one is open.
+    ToggleAllActivityGroups,
+    /// Open or close a resolved question's or permission request's full card (its `id`).
+    ToggleResolvedCard {
+        card_id: String,
+    },
     /// "Not now" on a worktree approval prompt of the conversation on screen.
     DismissWorktreePrompt {
         repository_id: String,
@@ -936,6 +1022,9 @@ pub enum Intent {
     CopyRunOutput,
     /// Open a terminal in the run's worktree.
     OpenRunWorktree,
+    /// Open a terminal in the thread on screen's working checkout (its worktree, or its primary
+    /// checkout when it has no worktree).
+    OpenThreadWorktree,
     /// Open a web link (the run's pull request) in the browser. Only links
     /// `markdown::is_safe_link` accepts are opened.
     OpenUrl {
@@ -1094,6 +1183,8 @@ pub enum Event {
     Plans(plans::Event),
     /// The sidebar's live plans (see [`crate::sidebar`]).
     LivePlans(sidebar::Event),
+    /// The sidebar's live threads (see [`crate::sidebar`]).
+    LiveThreads(sidebar::ThreadEvent),
     /// The Loop queue panel (see [`crate::loop_queue`]).
     LoopQueue(loop_queue::Event),
     Detail(detail::Event),
@@ -1104,6 +1195,12 @@ pub enum Event {
     Settings(settings::Event),
     /// An issues call answered (see [`crate::issues`]).
     Issues(issues::Event),
+    /// `issues.list` answered for the new thread page's "Start from an issue".
+    NewThreadIssues {
+        token: u64,
+        repository_id: RepositoryId,
+        result: Result<Vec<ot_client::domain::IssueSummary>, ClientFailure>,
+    },
     ChatList(chat_list::Event),
     Conversation(conversation::Event),
     Composer(composer::Event),
@@ -1431,6 +1528,8 @@ pub struct AppView {
     /// The plans to list under Plans in the sidebar: up to [`crate::LIVE_PLANS_SHOWN`] that are
     /// running, blocked or out of contact, plans that need you first.
     pub live_plans: Vec<LivePlanView>,
+    /// The threads that need you or are working, nested under Threads.
+    pub live_threads: Vec<LiveThreadView>,
     /// `Intent::Back` does something: a screen is stacked on the tab's root. It drives the
     /// navigation bar's back button, which goes up the stack, never across tabs.
     pub can_go_back: bool,
@@ -1474,6 +1573,8 @@ pub struct AppView {
 #[derive(Debug)]
 pub struct App {
     config: AppConfig,
+    /// The local time zone as seconds east of UTC (`Intent::SetUtcOffset`).
+    utc_offset_secs: i32,
     link: Connection,
     stack: Vec<Route>,
     /// Earlier stacks, newest last, for `Intent::HistoryBack`; see [`History`].
@@ -1481,6 +1582,8 @@ pub struct App {
     plans: PlansScreen,
     /// The plans under Plans in the sidebar: running, blocked or out of contact.
     live_plans: LivePlans,
+    /// The threads under Threads in the sidebar: those that need you or are working.
+    live_threads: LiveThreads,
     /// The Loop queue panel beside the plans list.
     loop_queue: LoopModel,
     detail: Option<PlanDetailScreen>,
@@ -1504,6 +1607,8 @@ pub struct App {
     repository: Option<RepositoryDetailScreen>,
     /// The Issues tab (OT plan 01a2344c).
     issues: IssuesScreen,
+    /// The new thread page: the open issues it offers and the one staged (see [`crate::new_thread`]).
+    new_thread: crate::new_thread::NewThread,
     /// The Add menu's flows, drawn as a sheet over the repositories list.
     add: AddRepository,
     project: Option<ProjectDetailScreen>,
@@ -1622,6 +1727,7 @@ impl App {
         settings.restore_worktrees(cache.worktree_settings.clone());
         settings.set_worktrees_clock(config.clock.clone());
         settings.set_catalog(&catalog);
+        let live_threads_clock = config.clock.clone();
         let mut chat_list = ChatListScreen::new(config.clock.clone());
         chat_list.restore(cache.chats.clone());
         let mut composer = ComposerScreen::new(config.chat_prefs.clone());
@@ -1651,6 +1757,7 @@ impl App {
                 issues.set_catalog(&catalog);
                 issues
             },
+            new_thread: crate::new_thread::NewThread::default(),
             cursor: cache.usable_cursor(now_ms),
             chat_list,
             conversation: None,
@@ -1687,11 +1794,13 @@ impl App {
             toasts: toasts::Toasts::new(&config.clock),
             watch: watch::Watch::default(),
             config,
+            utc_offset_secs: 0,
             link: Connection::new(config_starting_grace, restored),
             stack: vec![Route::Plans],
             history: History::default(),
             plans,
             live_plans: LivePlans::default(),
+            live_threads: LiveThreads::new(live_threads_clock),
             loop_queue: LoopModel::default(),
             detail: None,
             resume: None,
@@ -1767,6 +1876,7 @@ impl App {
     fn set_online(&mut self, online: bool) {
         self.plans.set_online(online);
         self.live_plans.set_online(online);
+        self.live_threads.set_online(online);
         self.loop_queue.set_online(online);
         if let Some(detail) = &mut self.detail {
             detail.set_online(online);
@@ -1820,6 +1930,7 @@ impl App {
         self.resolve_toasts(&mut effects);
         self.dock_after_event();
         effects.extend(self.actions_sync());
+        effects.extend(self.new_thread_sync());
         if !self.history.moved && self.stack != before {
             self.history.record(before.clone());
         }
@@ -1871,6 +1982,7 @@ impl App {
             }
             Event::Plans(event) => self.plans.update(event),
             Event::LivePlans(event) => self.live_plans.update(event),
+            Event::LiveThreads(event) => self.live_threads.update(event),
             Event::LoopQueue(event) => self.loop_queue.update(event),
             Event::Detail(event) => {
                 let mut effects = self
@@ -1939,6 +2051,14 @@ impl App {
             Event::Issues(issues::Event::LinkedToChat { token, result }) => {
                 self.issue_linked(token, result)
             }
+            Event::NewThreadIssues {
+                token,
+                repository_id,
+                result,
+            } => {
+                self.new_thread.listed(token, repository_id, result);
+                Vec::new()
+            }
             Event::Issues(event) => {
                 let written = matches!(event, issues::Event::Written { .. });
                 let was_open = written && self.issues.open_issue().is_some();
@@ -1971,7 +2091,14 @@ impl App {
                     | chat_list::Event::ChatUnsettled { chat, .. } => Some(chat.clone()),
                     _ => None,
                 };
-                let mut effects = self.chat_list.update(event);
+                // The sidebar's live threads follow the same feed.
+                let mut effects = match &event {
+                    chat_list::Event::Changed { item, .. } => self
+                        .live_threads
+                        .update(sidebar::ThreadEvent::Changed(Box::new(item.clone()))),
+                    _ => Vec::new(),
+                };
+                effects.extend(self.chat_list.update(event));
                 if let Some(chat) = fresh {
                     effects.extend(
                         self.conversation_intent(conversation::Event::ChatRowChanged {
@@ -2301,6 +2428,7 @@ impl App {
     fn reload(&mut self) -> Vec<Effect> {
         let mut effects = self.plans.update(plans::Event::Refresh);
         effects.extend(self.live_plans.update(sidebar::Event::Refresh));
+        effects.extend(self.live_threads.update(sidebar::ThreadEvent::Refresh));
         effects.extend(self.loop_queue.update(loop_queue::Event::Refresh));
         if let Some(detail) = self
             .detail
@@ -2458,6 +2586,18 @@ impl App {
                 let applies = self.conversation.as_ref().is_some_and(|c| {
                     c.chat_id() == Some(sent.chat.id) || (c.chat_id().is_none() && mine)
                 });
+                // The send that creates the thread links the issue staged on the new thread page.
+                let creates = mine
+                    && self
+                        .conversation
+                        .as_ref()
+                        .is_some_and(|c| c.chat_id().is_none());
+                if creates && let Some(staged) = self.new_thread.take_staged() {
+                    effects.push(Effect::LinkChatIssue {
+                        chat_id: sent.chat.id,
+                        reference: staged.reference,
+                    });
+                }
                 if mine {
                     effects.extend(self.composer.update(composer::Event::Sent {
                         token,
@@ -2527,9 +2667,13 @@ impl App {
             .cloned()
             .or(found);
         self.conversation_epoch += 1;
+        if chat_id.is_none() {
+            self.new_thread.reset();
+        }
         let mut conversation = ConversationScreen::new(chat_id, known.as_ref())
             .with_epoch(self.conversation_epoch)
-            .with_drawer_context(self.config.clock.clone(), self.config.home.clone());
+            .with_drawer_context(self.config.clock.clone(), self.config.home.clone())
+            .with_utc_offset(self.utc_offset_secs);
         if let Some(snapshot) =
             chat_id.and_then(|id| self.cache.conversations.iter().find(|s| s.chat.id == id))
         {
@@ -3088,6 +3232,11 @@ impl App {
             Intent::LinkPastedIssue { url } => {
                 self.conversation_intent(conversation::Event::LinkIssue { reference: url })
             }
+            Intent::StartThreadFromIssue { key } => self.stage_thread_issue(&key),
+            Intent::ClearThreadIssue => {
+                self.new_thread.clear_staged();
+                Vec::new()
+            }
             Intent::UnlinkChatIssue { repository_id, key } => {
                 match repository_id.parse::<RepositoryId>() {
                     Ok(repository_id) => {
@@ -3456,6 +3605,10 @@ impl App {
                 let checkout = self.run_on_top().and_then(RunScreen::checkout_id);
                 checkout.map_or_else(Vec::new, |id| self.terminals.open_shell(Some(id)))
             }
+            Intent::OpenThreadWorktree => {
+                let checkout = self.thread_targets().first().copied();
+                checkout.map_or_else(Vec::new, |id| self.terminals.open_shell(Some(id)))
+            }
             Intent::OpenUrl { url } => {
                 if crate::markdown::is_safe_link(&url) {
                     vec![Effect::OpenUrl { url }]
@@ -3524,6 +3677,16 @@ impl App {
                 Err(_) => Vec::new(),
             },
             Intent::OpenChat { chat_id } => self.open_chat_focused(chat_id, true),
+            Intent::ReviewChat { chat_id } => {
+                let mut effects = self.open_chat_focused(Some(chat_id), true);
+                effects.extend(self.conversation_intent(conversation::Event::Changes {
+                    chat_id: None,
+                    event: crate::chat_changes::Event::Input(
+                        crate::chat_changes::ChangesInput::SetOpen { open: true },
+                    ),
+                }));
+                effects
+            }
             Intent::SelectChat { chat_id } => self.open_chat_focused(chat_id, false),
             Intent::RenameChat { chat_id, title } => match chat_id.parse() {
                 Ok(chat_id) => self
@@ -3543,6 +3706,27 @@ impl App {
             },
             Intent::UndoDeleteChat => self.chat_list.update(chat_list::Event::UndoTapped),
             Intent::ToggleArchivedChats => self.chat_list.update(chat_list::Event::ArchivedToggled),
+            Intent::SetChatTab { tab } => self.chat_list.update(chat_list::Event::TabSelected(tab)),
+            Intent::SetChatSort { sort } => {
+                self.chat_list.update(chat_list::Event::SortChanged(sort))
+            }
+            Intent::SetChatTitleFilter { title } => self
+                .chat_list
+                .update(chat_list::Event::TitleFilterChanged(title)),
+            Intent::SetChatProjectFilter { project_id } => {
+                match project_id.as_deref().map(str::parse) {
+                    None => self
+                        .chat_list
+                        .update(chat_list::Event::ProjectFilterChanged(None)),
+                    Some(Ok(id)) => self
+                        .chat_list
+                        .update(chat_list::Event::ProjectFilterChanged(Some(id))),
+                    Some(Err(_)) => Vec::new(),
+                }
+            }
+            Intent::SetChatGrouping { grouping } => self
+                .chat_list
+                .update(chat_list::Event::GroupingChanged(grouping)),
             Intent::ToggleSettledChats => self.chat_list.update(chat_list::Event::SettledToggled),
             Intent::LoadMoreSettledChats => {
                 self.chat_list.update(chat_list::Event::LoadMoreSettled)
@@ -3566,6 +3750,47 @@ impl App {
                     .update(chat_list::Event::ActionTapped { chat_id, action }),
                 Err(_) => Vec::new(),
             },
+            Intent::NeedsYouStep { direction } => {
+                self.chat_list
+                    .update(chat_list::Event::NeedsYou(needs_you::Event::Step(
+                        direction,
+                    )))
+            }
+            Intent::NeedsYouAllow { request_id } => {
+                self.chat_list
+                    .update(chat_list::Event::NeedsYou(needs_you::Event::Permission {
+                        request_id,
+                        choice: PermissionChoice::Allow,
+                    }))
+            }
+            Intent::NeedsYouAlwaysAllow { request_id } => {
+                self.chat_list
+                    .update(chat_list::Event::NeedsYou(needs_you::Event::Permission {
+                        request_id,
+                        choice: PermissionChoice::AlwaysAllow,
+                    }))
+            }
+            Intent::NeedsYouDeny { request_id } => {
+                self.chat_list
+                    .update(chat_list::Event::NeedsYou(needs_you::Event::Permission {
+                        request_id,
+                        choice: PermissionChoice::Deny,
+                    }))
+            }
+            Intent::NeedsYouPick { request_id, index } => {
+                self.chat_list
+                    .update(chat_list::Event::NeedsYou(needs_you::Event::Pick {
+                        request_id,
+                        index: index as usize,
+                    }))
+            }
+            Intent::NeedsYouReply { request_id, text } => {
+                self.chat_list
+                    .update(chat_list::Event::NeedsYou(needs_you::Event::Reply {
+                        request_id,
+                        text,
+                    }))
+            }
             Intent::ChatShortcut { key } => match key.chars().next() {
                 Some(key) => self.chat_list.update(chat_list::Event::ShortcutPressed {
                     key,
@@ -3645,9 +3870,14 @@ impl App {
                 _ => Vec::new(),
             },
             Intent::LoadMoreChats => self.chat_list.update(chat_list::Event::LoadMore),
-            Intent::SetUtcOffset { seconds } => self
-                .chat_list
-                .update(chat_list::Event::SetUtcOffset(seconds)),
+            Intent::SetUtcOffset { seconds } => {
+                self.utc_offset_secs = seconds;
+                if let Some(conversation) = self.conversation.as_mut() {
+                    conversation.set_utc_offset(seconds);
+                }
+                self.chat_list
+                    .update(chat_list::Event::SetUtcOffset(seconds))
+            }
             Intent::StopChat => self.conversation_intent(conversation::Event::StopTapped),
             Intent::LoadEarlierTurns => self.conversation_intent(conversation::Event::LoadEarlier),
             Intent::SurfaceMessage {
@@ -3681,6 +3911,12 @@ impl App {
                         choice,
                         message,
                     })
+                }
+                Err(_) => Vec::new(),
+            },
+            Intent::RevokeAllowedRule { rule_id } => match rule_id.parse() {
+                Ok(rule_id) => {
+                    self.conversation_intent(conversation::Event::RevokeRuleTapped { rule_id })
                 }
                 Err(_) => Vec::new(),
             },
@@ -3830,6 +4066,9 @@ impl App {
             Intent::ProjectFolders { input } => self.project_intent(projects::Event::Folders(
                 project_folders::Event::Input(input),
             )),
+            Intent::Changes {
+                input: crate::chat_changes::ChangesInput::SubmitComment,
+            } => self.submit_review_comment(),
             Intent::Changes { input } => self.conversation_intent(conversation::Event::Changes {
                 chat_id: None,
                 event: crate::chat_changes::Event::Input(input),
@@ -3871,6 +4110,17 @@ impl App {
                     }),
                 )));
                 effects
+            }
+            Intent::ToggleActivityGroup { group_id } => {
+                self.conversation_intent(conversation::Event::ToggleActivityGroup { group_id })
+            }
+            Intent::ToggleActivityStep { group_id, step_id } => self
+                .conversation_intent(conversation::Event::ToggleActivityStep { group_id, step_id }),
+            Intent::ToggleAllActivityGroups => {
+                self.conversation_intent(conversation::Event::ToggleAllActivityGroups)
+            }
+            Intent::ToggleResolvedCard { card_id } => {
+                self.conversation_intent(conversation::Event::ToggleResolvedCard { card_id })
             }
             Intent::DismissWorktreePrompt { repository_id } => {
                 match repository_id.parse::<RepositoryId>() {
@@ -4242,6 +4492,20 @@ impl App {
         effects
     }
 
+    /// The review's line comment goes to the end of the message being written, with the file and
+    /// line it is about quoted above it, so the agent reads where it points.
+    fn submit_review_comment(&mut self) -> Vec<Effect> {
+        let Some(block) = self
+            .conversation
+            .as_mut()
+            .and_then(ConversationScreen::take_review_comment)
+        else {
+            return Vec::new();
+        };
+        let draft = crate::chat_changes::append_to_draft(self.composer.draft(), &block);
+        self.composer.update(composer::Event::DraftChanged(draft))
+    }
+
     fn conversation_intent(&mut self, event: conversation::Event) -> Vec<Effect> {
         self.conversation
             .as_mut()
@@ -4508,11 +4772,150 @@ impl App {
                 listed,
             );
         }
+        self.thread_chrome(&mut view);
+        if view.is_new && self.conversation_plan.is_none() {
+            view.new_thread = Some(self.new_thread.view(
+                &view.composer,
+                self.online(),
+                self.chat_list.rows(),
+                self.config.clock.now_ms(),
+            ));
+        }
         view
+    }
+
+    /// The thread screen's toolbar, properties column and strip, from what the app knows.
+    fn thread_chrome(&self, view: &mut ChatView) {
+        let conversation = self.conversation.as_ref();
+        let listed = conversation
+            .and_then(ConversationScreen::chat_id)
+            .and_then(|id| self.chat_list.chat(id));
+        let chat = listed
+            .map(|item| &item.chat)
+            .or_else(|| conversation.and_then(ConversationScreen::chat));
+        let started = view.chat_id.is_some();
+        let worktree_block = if !started {
+            Some("Send a message first")
+        } else if !self.online() {
+            Some(crate::common::OFFLINE_REASON)
+        } else if self.thread_targets().is_empty() {
+            Some("This thread has no checkout yet")
+        } else {
+            None
+        };
+        let running = matches!(
+            view.phase,
+            crate::conversation::ChatPhase::Thinking
+                | crate::conversation::ChatPhase::RunningTool
+                | crate::conversation::ChatPhase::Writing
+        );
+        // The review is the wide layout's; a narrow window keeps the panel above the composer.
+        if self.width != WidthClass::Wide {
+            view.changes.review = None;
+        }
+        // The open review takes the drawer's side of the window; the drawer returns on close.
+        if view.changes.review.is_some() {
+            view.drawer_open = false;
+        }
+        view.strip_visible =
+            thread_chrome::strip_visible(&view.thread_repositories, view.linked_issues.len());
+        view.toolbar = thread_chrome::toolbar(&thread_chrome::ToolbarInput {
+            title: &view.title,
+            chat_id: view.chat_id.as_deref(),
+            status: view.status.as_ref(),
+            changes: &view.changes,
+            pull_requests: chat.map_or(&[][..], |c| c.pull_requests.as_slice()),
+            terminals_running: self.terminal_panel_view().running_count,
+            stop_visible: running || view.can_stop,
+            can_stop: view.can_stop,
+            stop_disabled_reason: view.stop_disabled_reason.as_deref(),
+            worktree_block,
+            session_actions: &view.session_actions,
+            repositories: &view.thread_repositories,
+            archived: view.archived.is_some(),
+        });
+        let (Some(drawer), true) = (view.drawer.as_mut(), started) else {
+            return;
+        };
+        let plan = chat.and_then(|c| c.plan_id).map(|plan_id| PlanLink {
+            plan_id: plan_id.to_string(),
+            title: self
+                .known_plan_title(plan_id)
+                .unwrap_or_else(|| "Plan".to_owned()),
+            progress: self
+                .plans
+                .plan_progress(plan_id)
+                .filter(|(_, total)| *total > 0),
+        });
+        let branch = drawer
+            .environment
+            .as_ref()
+            .and_then(|rows| rows.first())
+            .and_then(|row| row.branch.clone());
+        drawer.properties = Some(thread_chrome::properties(&thread_chrome::PropertiesInput {
+            status: view.status.as_ref(),
+            project: listed
+                .and_then(|item| item.detail.place.as_ref())
+                .and_then(|place| place.project.as_deref()),
+            session: drawer.session.as_ref(),
+            context: drawer.context.as_ref(),
+            started_at_ms: chat.map(|c| c.created_at.0),
+            branch: branch.as_deref(),
+            plan: plan.as_ref(),
+            pull_requests: chat.map_or(&[][..], |c| c.pull_requests.as_slice()),
+            changes: &view.changes,
+            can_stop: view.can_stop,
+            allowed: conversation
+                .and_then(ConversationScreen::session)
+                .map_or(&[][..], |session| session.allowed.as_slice()),
+        }));
     }
 
     /// [`Self::open_chat`], and for a new thread (`chat_id` of `None`) ask the UI to focus its
     /// composer, even when that new thread is already the one showing.
+    /// Whether the conversation on show is the new thread page's: a thread not started, on the
+    /// Threads tab (the plan dock has its own).
+    fn on_new_thread(&self) -> bool {
+        self.conversation_plan.is_none()
+            && matches!(self.stack.last(), Some(Route::Chats | Route::Chat))
+            && self
+                .conversation
+                .as_ref()
+                .is_some_and(|c| c.chat_id().is_none())
+    }
+
+    /// Read the open issues of the repository the new thread starts in, when it changed.
+    fn new_thread_sync(&mut self) -> Vec<Effect> {
+        let wanted = if self.on_new_thread() && self.composer.setup_loaded() {
+            self.composer.start_repository()
+        } else {
+            None
+        };
+        if wanted.is_none() && !self.on_new_thread() {
+            // Left the page: the next one starts clean (`show_conversation_in` resets too).
+            return self.new_thread.sync(None, self.online());
+        }
+        self.new_thread.sync(wanted, self.online())
+    }
+
+    /// `Intent::StartThreadFromIssue`.
+    fn stage_thread_issue(&mut self, key: &str) -> Vec<Effect> {
+        if !self.on_new_thread() {
+            return Vec::new();
+        }
+        let Some(prefill) = self.new_thread.stage(key) else {
+            return Vec::new();
+        };
+        let mut effects = Vec::new();
+        // The issue's own words only fill an empty field: what is typed is kept.
+        if self.composer.draft().trim().is_empty() {
+            effects.extend(self.composer.update(composer::Event::DraftChanged(prefill)));
+        }
+        self.composer_focus += 1;
+        self.composer_focus_epoch = self.conversation_epoch;
+        effects
+    }
+
     fn open_chat_focused(&mut self, chat_id: Option<String>, push: bool) -> Vec<Effect> {
         let new = chat_id.is_none();
         let effects = self.open_chat(chat_id, push);
@@ -4572,6 +4975,7 @@ impl App {
             toasts,
             toast_overflow,
             live_plans: self.live_plans.view(),
+            live_threads: self.live_threads.view(self.selected_chat()),
             settings_pages: if tab == Tab::Settings {
                 SettingsPage::entries(self.settings.page())
             } else {
@@ -4585,6 +4989,11 @@ impl App {
                 .map(|tab| TabEntry {
                     tab,
                     count: self.tab_count(tab),
+                    alert: if tab == Tab::Chats {
+                        self.live_threads.needs_you_note()
+                    } else {
+                        None
+                    },
                 })
                 .collect(),
             can_go_back: self.stack.len() > 1,
@@ -4993,6 +5402,124 @@ mod tests {
         let mut effects = app.update(Event::Intent(intent));
         effects.retain(|e| !matches!(e, Effect::SaveCommanderPrefs { .. }));
         effects
+    }
+
+    #[test]
+    fn review_opens_the_changes_and_a_line_comment_joins_the_draft_with_its_file_and_line() {
+        use ot_client::domain::{ChatId, CheckoutId, RepositoryId};
+        use ot_client::{
+            ChatChanges, DiffHunk, DiffLine, DiffLineKind, FileChangeKind, FileDiff, RepoChanges,
+            RepoDiff,
+        };
+
+        let mut app = app();
+        let chat = ChatId::new_v7();
+        intent(
+            &mut app,
+            Intent::ReviewChat {
+                chat_id: chat.to_string(),
+            },
+        );
+        let ScreenView::Chat { view, .. } = app.view().screen else {
+            panic!("expected the chat screen");
+        };
+        assert!(view.changes.open, "Review opens the changes review");
+
+        let file = FileDiff {
+            path: "src/lib.rs".to_owned(),
+            original_path: None,
+            kind: FileChangeKind::Modified,
+            binary: false,
+            additions: 1,
+            deletions: 0,
+            hunks: vec![DiffHunk {
+                old_start: 40,
+                old_lines: 1,
+                new_start: 40,
+                new_lines: 2,
+                header: "@@ -40 +40,2 @@".to_owned(),
+                lines: vec![
+                    DiffLine {
+                        kind: DiffLineKind::Context,
+                        text: "fn run() {".to_owned(),
+                        no_newline_at_eof: false,
+                    },
+                    DiffLine {
+                        kind: DiffLineKind::Added,
+                        text: "    start();".to_owned(),
+                        no_newline_at_eof: false,
+                    },
+                ],
+            }],
+            submodule: false,
+            fingerprint: "fp".to_owned(),
+            looked_at: false,
+        };
+        let group = RepoChanges {
+            repository_id: RepositoryId::new_v7(),
+            checkout_id: Some(CheckoutId::new_v7()),
+            path: "/w".to_owned(),
+            name: "apex".to_owned(),
+            branch: Some("main".to_owned()),
+            upstream: None,
+            ahead: 0,
+            behind: 0,
+            is_submodule: false,
+            parent_checkout_id: None,
+            diff: RepoDiff {
+                base_ref: "abc".to_owned(),
+                files: vec![file],
+                truncated: false,
+                note: None,
+            },
+            pull_request: None,
+            error: None,
+        };
+        let generation = 1;
+        app.update(Event::Conversation(conversation::Event::Changes {
+            chat_id: Some(chat),
+            event: crate::chat_changes::Event::Loaded {
+                generation,
+                outcome: Ok(ChatChanges {
+                    groups: vec![group],
+                }),
+            },
+        }));
+        let ScreenView::Chat { view, .. } = app.view().screen else {
+            panic!("expected the chat screen");
+        };
+        assert!(
+            view.changes.review.is_some() && !view.drawer_open,
+            "the open review takes the drawer's side of the window"
+        );
+        app.update(Event::Composer(composer::Event::DraftChanged(
+            "Fix this please".to_owned(),
+        )));
+        intent(
+            &mut app,
+            Intent::Changes {
+                input: crate::chat_changes::ChangesInput::PickCommentLine { hunk: 0, line: 1 },
+            },
+        );
+        intent(
+            &mut app,
+            Intent::Changes {
+                input: crate::chat_changes::ChangesInput::SetCommentText {
+                    text: "Why start here?".to_owned(),
+                },
+            },
+        );
+        intent(
+            &mut app,
+            Intent::Changes {
+                input: crate::chat_changes::ChangesInput::SubmitComment,
+            },
+        );
+        // The sent text carries the file and line, then the comment.
+        assert_eq!(
+            app.composer.draft(),
+            "Fix this please\n\n> src/lib.rs:41\n>     start();\nWhy start here?\n"
+        );
     }
 
     #[test]
@@ -5860,6 +6387,31 @@ mod tests {
     }
 
     #[test]
+    fn the_sidebars_live_threads_follow_the_thread_feed_and_label_the_threads_row() {
+        let mut app = App::new(AppConfig::default(), None, 0);
+        app.update(Event::Connection(ConnectionEvent::Connected));
+        let effects = app.update(Event::StatusSubscribed);
+        assert!(effects.contains(&Effect::LoadLiveThreads { generation: 1 }));
+        app.update(Event::Intent(Intent::OpenTab { tab: Tab::Usage }));
+        app.update(Event::LiveThreads(sidebar::ThreadEvent::Loaded {
+            generation: 1,
+            items: Vec::new(),
+        }));
+        let mut waiting = chat_list::tests::item("Needs an answer", 1, false, true);
+        waiting.attention = ot_client::domain::ChatAttention::NeedsApproval;
+        let effects = app.update(Event::ChatList(chat_list::Event::Changed {
+            generation: 0,
+            item: waiting,
+        }));
+        assert!(effects.contains(&Effect::LoadLiveThreads { generation: 2 }));
+        let view = app.view();
+        assert_eq!(view.live_threads.len(), 1);
+        assert_eq!(view.live_threads[0].note, "Approve");
+        let threads = view.tabs.iter().find(|e| e.tab == Tab::Chats);
+        assert_eq!(threads.and_then(|e| e.alert.as_deref()), Some("1 need you"));
+    }
+
+    #[test]
     fn connecting_subscribes_from_the_cursor_and_the_stream_triggers_the_reload() {
         let mut app = App::new(AppConfig::default(), None, 0);
         assert_eq!(app.view().connection.status, ConnectionStatus::Connecting);
@@ -6503,6 +7055,22 @@ mod tests {
         // The same chat pushed over the list (compact): Back returns to the list, keeping it.
         intent(&mut app, Intent::OpenChat { chat_id: None });
         assert_eq!(screen_name(&app), "chat");
+        // A thread not started yet has only its breadcrumb, and no worktree to open.
+        let ScreenView::Chat { view, .. } = app.view().screen else {
+            panic!("expected the chat screen");
+        };
+        assert_eq!(
+            view.toolbar
+                .breadcrumb
+                .as_ref()
+                .map(|b| b.text())
+                .as_deref(),
+            Some("Threads / New thread")
+        );
+        assert!(
+            view.toolbar.secondary.is_empty() && view.drawer.is_none_or(|d| d.properties.is_none())
+        );
+        assert_eq!(intent(&mut app, Intent::OpenThreadWorktree), []);
         assert!(app.view().can_go_back);
         assert_eq!(app.view().title, "New thread");
         assert_eq!(app.view().tab, Tab::Chats);
@@ -6593,6 +7161,7 @@ mod tests {
         let open = crate::chat_list::tests::chat("Open", 2, false);
         let other = crate::chat_list::tests::chat("Other", 1, false);
         let row = |chat: &ot_client::domain::Chat| ot_client::domain::ChatListItem {
+            detail: Default::default(),
             chat: chat.clone(),
             running: false,
             attention: ot_client::domain::ChatAttention::Idle,
@@ -6714,6 +7283,7 @@ mod tests {
         let fix = crate::chat_list::tests::chat("Fix flaky test", 2, false);
         let other = crate::chat_list::tests::chat("Other", 1, false);
         let item = |chat: &ot_client::domain::Chat, attention| ot_client::domain::ChatListItem {
+            detail: Default::default(),
             chat: chat.clone(),
             running: true,
             attention,
@@ -6771,6 +7341,7 @@ mod tests {
             generation,
             before: None,
             chat: Some(ot_client::domain::ChatListItem {
+                detail: Default::default(),
                 chat: chat.clone(),
                 running: false,
                 attention: ot_client::domain::ChatAttention::Idle,
@@ -6910,6 +7481,7 @@ mod tests {
             more: false,
             page: ot_client::Page {
                 items: vec![ot_client::domain::ChatListItem {
+                    detail: Default::default(),
                     chat: chat.clone(),
                     running: true,
                     attention: ot_client::domain::ChatAttention::Working,
@@ -6969,6 +7541,21 @@ mod tests {
         assert_eq!(view.title, "Cached");
         assert_eq!(view.turns.len(), 1);
         assert_eq!(view.turns[0].prompt, "hi");
+        // The thread's own toolbar: breadcrumb, Changes, Terminal and Open worktree (not
+        // reachable offline), no Stop without a turn, and the strip hidden for one repository.
+        let bar = &view.toolbar;
+        assert_eq!(
+            bar.breadcrumb.as_ref().map(|b| b.text()).as_deref(),
+            Some("Threads / Cached")
+        );
+        let labels: Vec<&str> = bar.secondary.iter().map(|a| a.label.as_str()).collect();
+        assert_eq!(labels, ["Changes", "Terminal", "Open worktree"]);
+        assert_eq!(
+            bar.secondary[2].disabled_reason.as_deref(),
+            Some(crate::common::OFFLINE_REASON)
+        );
+        assert!(bar.primary.is_none() && !view.strip_visible);
+        assert_eq!(bar.more.last().map(|a| a.label.as_str()), Some("Archive"));
         intent(&mut second, Intent::Back);
         let ScreenView::ChatList { view, .. } = second.view().screen else {
             panic!("expected the chat list");

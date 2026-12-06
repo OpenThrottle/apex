@@ -105,7 +105,7 @@ pub struct PlanPageRows {
 
 /// `needle` as a `LIKE` pattern matching any title that contains it (`\` escapes `%` and `_`);
 /// `None` for a blank needle.
-fn title_pattern(needle: Option<&str>) -> Option<String> {
+pub(crate) fn title_pattern(needle: Option<&str>) -> Option<String> {
     let needle = needle?.trim();
     if needle.is_empty() {
         return None;

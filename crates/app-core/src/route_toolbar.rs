@@ -57,6 +57,21 @@ impl BreadcrumbView {
     }
 }
 
+/// Lines added and removed, as the toolbar draws them beside a label (`+88 −41`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToolbarStatView {
+    pub additions: u32,
+    pub deletions: u32,
+}
+
+/// A status pill in the title bar, after the breadcrumb ("Working · 4m"): the text is final and
+/// the tone colours it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolbarStatusView {
+    pub label: String,
+    pub tone: Tone,
+}
+
 /// One button, or one entry in a primary action's menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolbarActionView {
@@ -64,6 +79,10 @@ pub struct ToolbarActionView {
     pub intent: Intent,
     /// Why it cannot be used now; `None` when it can. Shown as the tooltip.
     pub disabled_reason: Option<String>,
+    /// A diff stat drawn after the label (the thread's Changes: `+88 −41`).
+    pub stat: Option<ToolbarStatView>,
+    /// A count drawn as a small badge after the label (the running terminals); `None` draws none.
+    pub count: Option<u32>,
 }
 
 impl ToolbarActionView {
@@ -73,7 +92,24 @@ impl ToolbarActionView {
             label: label.into(),
             intent,
             disabled_reason: None,
+            stat: None,
+            count: None,
         }
+    }
+
+    #[must_use]
+    pub const fn with_stat(mut self, additions: u32, deletions: u32) -> Self {
+        self.stat = Some(ToolbarStatView {
+            additions,
+            deletions,
+        });
+        self
+    }
+
+    #[must_use]
+    pub const fn with_count(mut self, count: u32) -> Self {
+        self.count = Some(count);
+        self
     }
 
     #[must_use]
@@ -149,6 +185,8 @@ pub struct RouteToolbarView {
     pub stepper: Option<ToolbarStepperView>,
     /// Choice menus, drawn after the secondary actions and before the more menu.
     pub menus: Vec<ToolbarMenuView>,
+    /// A status pill drawn right after the breadcrumb.
+    pub status: Option<ToolbarStatusView>,
 }
 
 impl RouteToolbarView {
@@ -161,6 +199,7 @@ impl RouteToolbarView {
             && self.primary.is_none()
             && self.stepper.is_none()
             && self.menus.is_empty()
+            && self.status.is_none()
     }
 }
 

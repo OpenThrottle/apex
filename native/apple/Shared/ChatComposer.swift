@@ -1,7 +1,8 @@
-// The chat composer: a growing text field, a toolbar of system menus (model, effort, access) and a
-// popover for the targets, the full-access warning, a "Remember" toggle, the dictation mic and the
-// send button. Return sends and Shift+Return adds a newline on the Mac; Shift+Command+M dictates.
-// Everything the controls offer, and whether they are enabled, comes from `ComposerView`.
+// The chat composer: one container holding a growing text field and a single bar: `@` (mention a
+// file), the agent, model and effort as one button, Access, the targets and worktree pickers, the
+// dictation mic and Send, which says what app-core says (Send, Queue, Queue for after). Return
+// sends and Shift+Return adds a newline on the Mac; Shift+Command+M dictates. Everything the
+// controls offer, the placeholder and whether they are enabled comes from `ComposerView`.
 
 import SwiftUI
 
@@ -24,11 +25,20 @@ struct ChatComposer: View {
     var dock: DockComposerStyle?
     /// Mirrors whether the text field has focus, so a screen can stand its ← / → / Esc shortcuts down.
     var fieldFocus: Binding<Bool>?
+    /// The changes review's conversation column: the field and Send in one row, as the dock's
+    /// collapsed row draws it, still sending to the thread.
+    var compact = false
+    /// The new thread page's setup strip (app-core's `NewThreadView.setup`): Works in, Worktree,
+    /// Agent and Access under the bar, which then leaves those pickers out.
+    var setup: [SetupCellView]?
 
     /// The text being typed. The model's draft only feeds it when it is cleared (after a send) or
     /// restored into an empty field, so a late echo of the draft never overwrites fresh typing.
     @State private var text: String
     @State private var showTargets = false
+    @State private var showAgent = false
+    /// Added to the model's focus request: the `@` button focuses the field with it.
+    @State private var focusBump: UInt64 = 0
     @FocusState private var focused: Bool
     /// The caret's UTF-16 offset in the live field; nil until it reports one (the plain field has no
     /// selection API on the deployment target, so app-core's caret-at-end default holds there).
@@ -40,19 +50,25 @@ struct ChatComposer: View {
 
     init(
         composer: ComposerView, send: @escaping (Intent) -> Void, focusRequest: UInt64 = 0,
-        dock: DockComposerStyle? = nil, fieldFocus: Binding<Bool>? = nil
+        dock: DockComposerStyle? = nil, fieldFocus: Binding<Bool>? = nil, compact: Bool = false,
+        setup: [SetupCellView]? = nil
     ) {
         self.composer = composer
         self.send = send
         self.focusRequest = focusRequest
         self.dock = dock
         self.fieldFocus = fieldFocus
+        self.compact = compact
+        self.setup = setup
         _text = State(initialValue: composer.draft)
     }
 
     var body: some View {
-        if dock == .row { rowBody } else { fullBody }
+        if rowStyle { rowBody } else { fullBody }
     }
+
+    /// One row: the field and Send (the dock collapsed, or the review's narrow column).
+    private var rowStyle: Bool { dock == .row || compact }
 
     /// The collapsed dock: the field fills the row and Send follows it.
     private var rowBody: some View {
@@ -64,7 +80,7 @@ struct ChatComposer: View {
                     .lineLimit(1)
             }
             OTHStack(spacing: .sm) {
-                plainField
+                plainField(surface: true)
                 Button(action: submit) {
                     Label(composer.sendLabel, systemImage: composer.willQueue ? "text.append" : "arrow.up")
                         .labelStyle(.iconOnly)
@@ -91,8 +107,14 @@ struct ChatComposer: View {
             DictationStrip(dictation: composer.dictation, send: send)
             if !composer.slashCommands.isEmpty { slashMenu }
             if mentionsShown { mentionMenu }
-            field
-            toolbar
+            // One container: the field, then the bar of settings and actions under it.
+            OTVStack(alignment: .leading, spacing: .sm) {
+                field
+                bar
+                if let setup { setupStrip(setup) }
+            }
+            .otPadding(.md)
+            .otFieldSurface(focused: focused || liveFocused, radius: Tokens.Radius.md)
             if let warning = composer.driverWarning {
                 Label(warning, systemImage: "exclamationmark.triangle.fill")
                     .otFont(.caption)
@@ -120,35 +142,34 @@ struct ChatComposer: View {
 
     @State private var liveFocused = false
 
+    /// The field inside the container (no surface of its own); the collapsed dock's row draws its
+    /// own through `plainField(surface:)`.
     @ViewBuilder
     private var field: some View {
         if composer.liveMarkdown {
             LiveMarkdownField(
-                text: $text, placeholder: "Message \(composer.driverName)", chatRefs: composer.chatRefs,
-                enabled: composer.canEdit, focusRequest: focusRequest, focused: $liveFocused,
+                text: $text, placeholder: composer.placeholder, chatRefs: composer.chatRefs,
+                enabled: composer.canEdit, focusRequest: focusRequest &+ focusBump, focused: $liveFocused,
                 submit: submit, mentionKey: mentionsOpen ? sendMentionKey : nil,
                 caretRequest: caretRequest, onCaret: caretMoved,
                 canLinkIssues: composer.canLinkPastedIssues,
                 linkIssue: { send(.linkPastedIssue(url: $0)) }
             )
-            .otPadding(.md)
-            .otFieldSurface(focused: liveFocused, radius: Tokens.Radius.md)
             .onChange(of: text) { _, new in draftChanged(new) }
         } else {
-            plainField
+            plainField(surface: false)
         }
     }
 
-    private var plainField: some View {
-        TextField("Message \(composer.driverName)", text: $text, axis: .vertical)
+    private func plainField(surface: Bool) -> some View {
+        TextField(composer.placeholder, text: $text, axis: .vertical)
             .otFont(.body)
             .textFieldStyle(.plain)
             .lineLimit(1...8)
             .focused($focused)
-            .task(id: focusRequest) { if focusRequest != 0 { focused = true } }
+            .task(id: focusRequest &+ focusBump) { if focusRequest &+ focusBump != 0 { focused = true } }
             .disabled(!composer.canEdit)
-            .otPadding(.md)
-            .otFieldSurface(focused: focused, radius: Tokens.Radius.md)
+            .modifier(FieldSurface(enabled: surface, focused: focused))
             .onChange(of: text) { _, new in draftChanged(new) }
             // While the `@` menu is open it takes these keys, and Return must not send.
             .onKeyPress(.upArrow, phases: .down) { _ in mentionKeyPress(.up) }
@@ -170,9 +191,9 @@ struct ChatComposer: View {
     // MARK: The `@` menu
 
     /// The menu has rows to pick from (and the full composer, which draws it, is showing).
-    private var mentionsOpen: Bool { dock != .row && !composer.fileMentions.isEmpty }
+    private var mentionsOpen: Bool { !rowStyle && !composer.fileMentions.isEmpty }
     private var mentionsShown: Bool {
-        dock != .row && (!composer.fileMentions.isEmpty || composer.mentionIndexing)
+        !rowStyle && (!composer.fileMentions.isEmpty || composer.mentionIndexing)
     }
 
     private func sendMentionKey(_ key: MentionKey) {
@@ -311,22 +332,23 @@ struct ChatComposer: View {
         text = ""
     }
 
-    /// On the Mac one row holds everything. A phone has no room for that, so the settings scroll
-    /// sideways on their own row and Send, which must always be in reach, gets the row below.
-    private var toolbar: some View {
+    /// The one bar under the field. On the Mac one row holds everything. A phone has no room for
+    /// that, so the settings scroll sideways on their own row and Send, which must always be in
+    /// reach, gets the row below.
+    private var bar: some View {
         #if os(iOS)
-        stackedToolbar
+        stackedBar
         #else
         // One row when it fits; in a narrow column (the dock beside an inspector) the settings
         // scroll sideways on their own row and Send keeps the row below, as on a phone.
         ViewThatFits(in: .horizontal) {
-            OTHStack(spacing: .sm) {
+            OTHStack(spacing: .md) {
                 settings
                 OTSpacer(minLength: .sm)
                 actions
             }
             .fixedSize(horizontal: true, vertical: false)
-            stackedToolbar
+            stackedBar
         }
         // A borderless-button menu is an AppKit pop-up that draws its label in the fixed system
         // font, so it ignored the user's text size while the targets button and Send followed it.
@@ -338,7 +360,7 @@ struct ChatComposer: View {
         #endif
     }
 
-    private var stackedToolbar: some View {
+    private var stackedBar: some View {
         OTVStack(alignment: .leading, spacing: .sm) {
             ScrollView(.horizontal, showsIndicators: false) {
                 OTHStack(spacing: .md) { settings }
@@ -352,21 +374,78 @@ struct ChatComposer: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    /// What the next turn runs with: agent, model, effort, access and where it works.
+    /// What the next turn runs with: the `@` button, the agent (with model and effort), access and
+    /// where it works.
     @ViewBuilder
     private var settings: some View {
-        driverMenu
-        ChoiceMenu(
-            icon: "cpu", title: "Model", choices: composer.models,
-            select: { send(.setChatModel(model: $0)) }
-        )
-        ChoiceMenu(
-            icon: "gauge.with.dots.needle.50percent", title: "Effort", choices: composer.efforts,
-            select: { send(.setChatEffort(effort: $0)) }
-        )
-        accessMenu
-        targetsButton
-        WorktreePickerButton(picker: composer.worktree, send: send)
+        mentionButton
+        if setup == nil {
+            agentButton()
+            accessMenu
+            targetsButton()
+            WorktreePickerButton(picker: composer.worktree, send: send)
+        }
+    }
+
+    // MARK: The new thread page's setup strip
+
+    /// Four labelled cells under the bar, each the composer's own picker showing the value a send
+    /// will use. A cell app-core disables says why; one it flags draws its value as a warning.
+    private func setupStrip(_ cells: [SetupCellView]) -> some View {
+        OTVStack(alignment: .leading, spacing: .sm) {
+            Divider().overlay(Tokens.Colors.border)
+            #if os(macOS)
+            OTHStack(alignment: .top, spacing: .md) {
+                ForEach(cells, id: \.label) { cell in
+                    setupCell(cell).frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            #else
+            LazyVGrid(
+                columns: [GridItem(.flexible(), alignment: .topLeading), GridItem(.flexible(), alignment: .topLeading)],
+                alignment: .leading, spacing: OTScale()(.md)
+            ) {
+                ForEach(cells, id: \.label) { setupCell($0) }
+            }
+            #endif
+        }
+        #if os(macOS)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        #endif
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Where and how the agent works")
+    }
+
+    private func setupCell(_ cell: SetupCellView) -> some View {
+        OTVStack(alignment: .leading, spacing: .xxs) {
+            Text(cell.label).otFont(.caption, weight: .semibold).foregroundStyle(Tokens.Colors.textMuted)
+            setupControl(cell)
+        }
+        .disabled(cell.disabledReason != nil)
+        .help(cell.disabledReason ?? "")
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(cell.label)
+        .accessibilityHint(cell.disabledReason ?? "")
+    }
+
+    @ViewBuilder
+    private func setupControl(_ cell: SetupCellView) -> some View {
+        switch cell.cell {
+        case .worksIn:
+            targetsButton(title: cell.value, warn: cell.warn)
+        case .worktree:
+            if composer.worktree.visible {
+                WorktreePickerButton(picker: composer.worktree, send: send)
+            } else {
+                Text(cell.value).otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
+            }
+        case .agent:
+            agentButton(summary: cell.value)
+        case .access:
+            accessMenu
+        }
     }
 
     /// Remember, dictation and Send.
@@ -390,6 +469,71 @@ struct ChatComposer: View {
         .tint(OTTheme.toneActive)
         .disabled(!composer.canSend)
         .help(composer.sendDisabledReason ?? composer.sendLabel)
+    }
+
+    /// `@`: puts an at sign at the end of the draft (after a space when it follows a word), so the
+    /// file menu opens, and focuses the field.
+    private var mentionButton: some View {
+        Button {
+            let lead = text.last.map { $0.isWhitespace ? "" : " " } ?? ""
+            text += lead + "@"
+            caretRequests += 1
+            caretRequest = CaretRequest(id: caretRequests, offset: text.utf16.count)
+            focusBump += 1
+        } label: {
+            Text("@").otFont(.body, weight: .semibold, design: .monospaced)
+        }
+        .buttonStyle(.plain)
+        .disabled(!composer.canEdit)
+        .help("Mention a file (@)")
+        .accessibilityLabel("Mention a file")
+    }
+
+    /// The agent, model and effort as one button (app-core's `agentSummary`) that opens a popover
+    /// with the three pickers.
+    private func agentButton(summary: String? = nil) -> some View {
+        let summary = summary ?? composer.agentSummary
+        return Button { showAgent.toggle() } label: {
+            MenuLabel(
+                summary.isEmpty ? "Agent" : summary,
+                icon: "sparkles", chevron: "chevron.up.chevron.down", truncates: true
+            )
+            .foregroundStyle(composer.driverWarning == nil ? Tokens.Colors.text : Tokens.Colors.toneDanger)
+        }
+        .buttonStyle(.plain)
+        .help("Agent, model and effort")
+        .popover(isPresented: $showAgent, arrowEdge: .top) {
+            OTVStack(alignment: .leading, spacing: .md) {
+                agentRow("Agent") { driverMenu }
+                agentRow("Model") {
+                    ChoiceMenu(
+                        icon: "cpu", title: "Model", choices: composer.models,
+                        select: { send(.setChatModel(model: $0)) }
+                    )
+                }
+                agentRow("Effort") {
+                    ChoiceMenu(
+                        icon: "gauge.with.dots.needle.50percent", title: "Effort", choices: composer.efforts,
+                        select: { send(.setChatEffort(effort: $0)) }
+                    )
+                }
+            }
+            #if os(macOS)
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            #endif
+            .otPadding(.md)
+            .frame(minWidth: 280)
+        }
+    }
+
+    private func agentRow<Control: View>(_ label: String, @ViewBuilder control: () -> Control) -> some View {
+        OTHStack(spacing: .md) {
+            Text(label).otFont(.caption, weight: .semibold).foregroundStyle(Tokens.Colors.textMuted)
+            OTSpacer(minLength: .sm)
+            control()
+        }
     }
 
     /// The agent driver: a menu on a new chat, a fixed label once the chat has started. A driver
@@ -456,10 +600,10 @@ struct ChatComposer: View {
         .disabled(!composer.canEdit)
     }
 
-    private var targetsButton: some View {
-        let title = composer.targetSummary
-        let missing = composer.targetRequired
-            && !composer.targetGroups.contains { $0.selectedCount > 0 }
+    private func targetsButton(title: String? = nil, warn: Bool? = nil) -> some View {
+        let title = title ?? composer.targetSummary
+        let missing = warn ?? (composer.targetRequired
+            && !composer.targetGroups.contains { $0.selectedCount > 0 })
         return Button { showTargets.toggle() } label: {
             MenuLabel(title, icon: "folder", chevron: "chevron.up.chevron.down", truncates: true)
             .foregroundStyle(missing ? Tokens.Colors.toneWarning : Tokens.Colors.text)
@@ -469,6 +613,20 @@ struct ChatComposer: View {
         .help("Where the agent works")
         .popover(isPresented: $showTargets, arrowEdge: .top) {
             TargetsPopover(composer: composer, send: send, close: { showTargets = false })
+        }
+    }
+}
+
+/// The composer field's own surface (the collapsed dock row); inside the container there is none.
+private struct FieldSurface: ViewModifier {
+    let enabled: Bool
+    let focused: Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.otPadding(.md).otFieldSurface(focused: focused, radius: Tokens.Radius.md)
+        } else {
+            content
         }
     }
 }

@@ -116,8 +116,10 @@ private struct RepositoryChoiceLabel: View {
 
 // MARK: - A running thread's repositories
 
-/// The thread's repositories above the composer: chips for the ones in it, queued ones marked
-/// "applies next turn", and the add button that opens the picker sheet.
+/// The thread's repositories in the strip under the toolbar: chips (with their branch) for the ones
+/// in it, queued ones marked "applies next turn", and the add button that opens the picker sheet.
+/// The sheet itself is `threadRepositoryPicker`, always present: the toolbar's more menu opens it
+/// while the strip is hidden.
 struct ThreadRepositoriesBar: View {
     let view: ThreadRepositoriesView
     let send: (Intent) -> Void
@@ -129,6 +131,9 @@ struct ThreadRepositoriesBar: View {
         if view.visible {
             OTVStack(alignment: .leading, spacing: .xs) {
                 WrapLayout(spacing: scale(.sm)) {
+                    Text("Works in")
+                        .otFont(.caption, weight: .semibold)
+                        .foregroundStyle(Tokens.Colors.textMuted)
                     ForEach(view.inThread, id: \.repositoryId) { chip in
                         RepositoryChip(chip: chip, remove: {})
                     }
@@ -152,15 +157,24 @@ struct ThreadRepositoriesBar: View {
             .otPadding(.top, .sm)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Thread repositories")
-            .sheet(isPresented: Binding(
-                get: { view.picker != nil },
-                set: { if !$0 && view.picker != nil { input(.closePicker) } }
-            )) {
-                if let picker = view.picker { RepositoryPickerSheet(picker: picker, input: input) }
+        }
+    }
+}
+
+extension View {
+    /// The add-repositories sheet, whenever app-core has it open.
+    func threadRepositoryPicker(
+        _ view: ThreadRepositoriesView, send: @escaping (Intent) -> Void
+    ) -> some View {
+        sheet(isPresented: Binding(
+            get: { view.picker != nil },
+            set: { if !$0 && view.picker != nil { send(.threadRepositories(input: .closePicker)) } }
+        )) {
+            if let picker = view.picker {
+                RepositoryPickerSheet(picker: picker) { send(.threadRepositories(input: $0)) }
             }
         }
     }
-
 }
 
 /// A repository of the thread: muted while it is in the thread, accented while it is queued.
@@ -174,6 +188,9 @@ private struct RepositoryChip: View {
         OTHStack(spacing: .xs) {
             Image(systemName: "arrow.triangle.branch").otFont(.caption)
             Text(chip.name).otFont(.caption).lineLimit(1).truncationMode(.tail)
+            if let branch = chip.branch {
+                Text(branch).otFont(.caption, design: .monospaced).lineLimit(1).truncationMode(.middle)
+            }
             if let status = chip.statusLabel {
                 Text(status).otFont(.caption)
             }

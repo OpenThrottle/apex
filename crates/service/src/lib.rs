@@ -33,6 +33,7 @@ mod phone;
 mod power;
 mod pr_watch;
 mod publish;
+mod review_watch;
 mod rpc;
 mod scheduler;
 mod scheduling;
@@ -955,6 +956,8 @@ impl Service {
         let pr_watch_service = self.clone();
         let settle_shutdown = shutdown.clone();
         let settle_service = self.clone();
+        let review_shutdown = shutdown.clone();
+        let review_service = self.clone();
         let mut usage_stop_watch = shutdown.clone();
         let loop_queue_shutdown = shutdown.clone();
         let loop_queue_service = self.clone();
@@ -981,6 +984,7 @@ impl Service {
                 exhausted_service.exhausted_lease_loop(exhausted_shutdown),
                 service.sweep_loop(sweep_shutdown),
                 settle_service.auto_settle_loop(settle_shutdown),
+                review_service.review_watch_loop(review_shutdown),
                 wake_service.search_wake_loop(wake_shutdown),
                 loop_queue_service.loop_queue_loop(loop_queue_shutdown),
                 async move {

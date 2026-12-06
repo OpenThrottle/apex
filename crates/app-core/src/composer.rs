@@ -270,6 +270,12 @@ pub struct ComposerView {
     /// "Send", or "Queue" while a turn runs.
     pub send_label: String,
     pub will_queue: bool,
+    /// The text field's hint: it changes while a turn runs or waits on a request, so it says
+    /// what a send will do.
+    pub placeholder: String,
+    /// The closed agent picker's label: "Claude Code · Opus · medium" (the agent, then the model
+    /// and effort that are set, when there are any).
+    pub agent_summary: String,
     pub sending: bool,
     pub error: Option<String>,
     /// The dictation control: speak into the draft.
@@ -299,6 +305,48 @@ pub struct ComposerView {
     /// The new chat's worktree picker (OT plan a2a61f62): choose the repositories to start the
     /// thread in. The app fills in the project's repositories first.
     pub worktree: WorktreePickerView,
+}
+
+impl ComposerView {
+    /// The agent is waiting on the user's answer to a permission request or a question: a send
+    /// still queues, for after, and the hint says so. The conversation calls this, as it alone
+    /// knows a request is pending.
+    pub fn mark_waiting_on_request(&mut self) {
+        self.send_label = "Queue for after".to_owned();
+        self.will_queue = true;
+        self.placeholder = placeholder(&self.driver_name, true, true);
+    }
+}
+
+/// The text field's hint. While the agent waits on a request the message queues; it is not the
+/// answer.
+fn placeholder(driver_name: &str, busy: bool, waiting_on_request: bool) -> String {
+    match (busy, waiting_on_request) {
+        (_, true) => "Answer the request above, or queue a message for after".to_owned(),
+        (true, false) => {
+            "Queue a message for after this turn, or type @ to mention a file".to_owned()
+        }
+        (false, false) if driver_name.is_empty() => {
+            "Message, or type @ to mention a file".to_owned()
+        }
+        (false, false) => format!("Message {driver_name}, or type @ to mention a file"),
+    }
+}
+
+/// "Claude Code · Opus · medium": the agent, then the chosen model and effort.
+fn agent_summary(driver_name: &str, models: &[ChoiceView], efforts: &[ChoiceView]) -> String {
+    let chosen = |choices: &[ChoiceView]| {
+        choices
+            .iter()
+            .find(|c| c.selected)
+            .map(|c| c.label.clone())
+            .filter(|label| !label.is_empty())
+    };
+    std::iter::once((!driver_name.is_empty()).then(|| driver_name.to_owned()))
+        .chain([chosen(models), chosen(efforts)])
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 /// A repository of the worktree picker.
@@ -1753,6 +1801,31 @@ impl ComposerScreen {
                 .collect::<Vec<_>>()
         };
         let new_chat = self.chat_id.is_none();
+        let driver_name = caps.map_or_else(
+            || {
+                if self.read_only() {
+                    self.driver.clone()
+                } else {
+                    String::new()
+                }
+            },
+            |c| c.name.clone(),
+        );
+        let models = caps.map_or_else(Vec::new, |c| {
+            choices(
+                c.models
+                    .iter()
+                    .map(|m| (m.id.clone(), m.name.clone()))
+                    .collect(),
+                self.model.as_ref(),
+            )
+        });
+        let efforts = caps.map_or_else(Vec::new, |c| {
+            choices(
+                c.efforts.iter().map(|e| (e.clone(), e.clone())).collect(),
+                self.effort.as_ref(),
+            )
+        });
         ComposerView {
             driver_id: caps.map_or_else(|| self.driver.clone(), |c| c.id.clone()),
             drivers: agents::driver_choices(
@@ -1769,32 +1842,10 @@ impl ComposerScreen {
                 None
             },
             driver_warning: self.driver_warning(),
-            driver_name: caps.map_or_else(
-                || {
-                    if self.read_only() {
-                        self.driver.clone()
-                    } else {
-                        String::new()
-                    }
-                },
-                |c| c.name.clone(),
-            ),
+            driver_name: driver_name.clone(),
             draft: self.draft.clone(),
-            models: caps.map_or_else(Vec::new, |c| {
-                choices(
-                    c.models
-                        .iter()
-                        .map(|m| (m.id.clone(), m.name.clone()))
-                        .collect(),
-                    self.model.as_ref(),
-                )
-            }),
-            efforts: caps.map_or_else(Vec::new, |c| {
-                choices(
-                    c.efforts.iter().map(|e| (e.clone(), e.clone())).collect(),
-                    self.effort.as_ref(),
-                )
-            }),
+            models: models.clone(),
+            efforts: efforts.clone(),
             access_modes: caps.map_or_else(Vec::new, |c| {
                 c.access_modes
                     .iter()
@@ -1828,6 +1879,8 @@ impl ComposerScreen {
             },
             send_label: if busy { "Queue" } else { "Send" }.to_owned(),
             will_queue: busy,
+            placeholder: placeholder(&driver_name, busy, false),
+            agent_summary: agent_summary(&driver_name, &models, &efforts),
             sending: self.sending.is_some(),
             error: self.error.clone(),
             dictation: self
@@ -1976,6 +2029,18 @@ impl ComposerScreen {
     /// The registered checkouts, as last read with the setup.
     pub(crate) fn checkouts(&self) -> &[Checkout] {
         &self.checkouts
+    }
+
+    /// The repository a new thread starts in: the worktree's first, else the first target's.
+    pub(crate) fn start_repository(&self) -> Option<RepositoryId> {
+        self.worktree_repositories.first().copied().or_else(|| {
+            self.targets.iter().find_map(|id| {
+                self.checkouts
+                    .iter()
+                    .find(|c| c.id == *id)
+                    .map(|c| c.repository_id)
+            })
+        })
     }
 
     /// The capabilities and checkouts have been read.
@@ -2858,6 +2923,44 @@ mod tests {
             plan_id: None,
         });
         assert_eq!(screen.view(false).draft, "half a thought");
+    }
+
+    #[test]
+    fn the_send_hint_and_label_follow_the_turn_and_a_waiting_request() {
+        let (mut screen, checkouts) = ready(ChatPrefs::default());
+        screen.update(Event::TargetToggled(id_of(&checkouts, "main")));
+        screen.update(Event::DraftChanged("go".to_owned()));
+        let idle = screen.view(false);
+        assert_eq!(idle.send_label, "Send");
+        assert!(idle.placeholder.starts_with("Message "));
+        assert!(idle.placeholder.contains('@'));
+        let busy = screen.view(true);
+        assert_eq!(busy.send_label, "Queue");
+        assert!(busy.placeholder.contains("Queue a message"));
+        // A pending request: the send still queues, for after, and no steering is offered.
+        let mut waiting = busy;
+        waiting.mark_waiting_on_request();
+        assert_eq!(waiting.send_label, "Queue for after");
+        assert!(waiting.will_queue && waiting.can_send);
+        assert!(waiting.placeholder.contains("request"));
+    }
+
+    #[test]
+    fn the_agent_summary_joins_the_agent_model_and_effort_that_are_set() {
+        let choice = |label: &str, selected: bool| ChoiceView {
+            id: label.to_lowercase(),
+            label: label.to_owned(),
+            selected,
+        };
+        let models = [choice("Opus", true), choice("Sonnet", false)];
+        let efforts = [choice("medium", true)];
+        assert_eq!(
+            agent_summary("Claude Code", &models, &efforts),
+            "Claude Code \u{b7} Opus \u{b7} medium"
+        );
+        assert_eq!(agent_summary("Claude Code", &[], &[]), "Claude Code");
+        assert_eq!(agent_summary("", &models, &[]), "Opus");
+        assert_eq!(agent_summary("", &[], &[]), "");
     }
 
     #[test]

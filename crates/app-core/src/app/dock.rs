@@ -407,6 +407,7 @@ mod tests {
         app.update(Event::PlanChatLoaded {
             plan_id,
             outcome: Ok(chat.map(|chat| ChatListItem {
+                detail: Default::default(),
                 chat: chat.clone(),
                 running: false,
                 attention: ChatAttention::Idle,

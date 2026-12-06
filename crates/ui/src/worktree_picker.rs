@@ -20,12 +20,18 @@ fn thread_repositories(input: ThreadRepositoriesInput) {
 
 /// The new chat's worktree button and its popover: tick the repositories, make one the primary.
 #[component]
-pub fn WorktreePicker(picker: WorktreePickerView) -> Element {
+pub fn WorktreePicker(
+    picker: WorktreePickerView,
+    /// The button's text when the page says it; else the picker's `summary`.
+    #[props(default)]
+    summary: Option<String>,
+) -> Element {
     let start = try_use_context::<crate::changes::ChangesOpen>().is_some_and(|open| open.0);
     let mut open = use_signal(|| start);
     if !picker.visible {
         return rsx! {};
     }
+    let shown = summary.unwrap_or_else(|| picker.summary.clone());
     let tip = if picker.can_edit {
         "Repositories the new worktree is made of".to_owned()
     } else {
@@ -41,7 +47,7 @@ pub fn WorktreePicker(picker: WorktreePickerView) -> Element {
                 aria_expanded: "{open()}",
                 onclick: move |_| open.toggle(),
                 Icon { d: ICON_BRANCH }
-                span { class: "targets-title", "{picker.summary}" }
+                span { class: "targets-title", "{shown}" }
             }
             if open() && picker.can_edit {
                 div { class: "menu-backdrop", onclick: move |_| open.set(false) }
@@ -111,10 +117,11 @@ pub fn WorktreePicker(picker: WorktreePickerView) -> Element {
     }
 }
 
-/// A running thread's repositories above the composer: chips for the ones in it, queued ones
-/// marked "applies next turn", and the add button that opens the picker dialog.
+/// A running thread's repositories in the strip under the toolbar: a chip (repository and
+/// branch) for each one in it, queued ones marked "applies next turn", and the add button that
+/// opens the picker dialog.
 #[component]
-pub fn ThreadRepositories(view: ThreadRepositoriesView) -> Element {
+pub fn RepositoryChips(view: ThreadRepositoriesView) -> Element {
     if !view.visible {
         return rsx! {};
     }
@@ -124,7 +131,8 @@ pub fn ThreadRepositories(view: ThreadRepositoriesView) -> Element {
         view.add_disabled_reason.clone().unwrap_or_default()
     };
     rsx! {
-        div { class: "issue-chips thread-repos", role: "group", aria_label: "Thread repositories",
+        div { class: "thread-repos", role: "group", aria_label: "Thread repositories",
+            span { class: "strip-label", "Works in" }
             for chip in view.in_thread.iter().cloned() {
                 RepositoryChip { key: "{chip.repository_id}", chip }
             }
@@ -142,9 +150,16 @@ pub fn ThreadRepositories(view: ThreadRepositoriesView) -> Element {
                 span { class: "issue-chips-hint", "{note}" }
             }
         }
-        if let Some(picker) = &view.picker {
-            RepositoryPicker { picker: picker.clone() }
-        }
+    }
+}
+
+/// The add-repositories dialog, whenever app-core has it open: the strip may be hidden (one
+/// repository), and the more menu's Add a repository opens it all the same.
+#[component]
+pub fn RepositoryPickerDialog(view: ThreadRepositoriesView) -> Element {
+    match view.picker {
+        Some(picker) => rsx! { RepositoryPicker { picker } },
+        None => rsx! {},
     }
 }
 
@@ -163,6 +178,9 @@ fn RepositoryChip(chip: ThreadRepositoryChipView) -> Element {
             span { class: "issue-chip-open",
                 Icon { d: ICON_BRANCH }
                 span { class: "issue-chip-title", "{chip.name}" }
+                if let Some(branch) = &chip.branch {
+                    span { class: "strip-branch mono", "{branch}" }
+                }
                 if let Some(status) = &chip.status_label {
                     span { class: "caption", "{status}" }
                 }

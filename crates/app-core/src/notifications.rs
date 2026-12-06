@@ -5,7 +5,7 @@
 //! [`crate::scheduled::ScheduledScreen`] as the daemon's schedule stream reports a run settling)
 //! and emits [`crate::effect::Effect::Notify`]; the shell posts it through its platform
 //! (`UNUserNotificationCenter` in the Apple apps) through a [`Notifier`], and sends
-//! `Intent::SelectChat` when the user taps one. Nothing is sent to the daemon: the setting is this
+//! `Intent::OpenChat` when the user taps one. Nothing is sent to the daemon: the setting is this
 //! device's, kept in a small file in the cache folder (like the composer's), so a phone and a Mac
 //! can differ.
 //!
@@ -98,7 +98,7 @@ pub struct Notification {
     pub id: String,
     pub title: String,
     pub body: String,
-    /// The chat to open when the notification is tapped: send `Intent::SelectChat` with it.
+    /// The chat to open when the notification is tapped: send `Intent::OpenChat` with it.
     pub chat_id: Option<String>,
 }
 

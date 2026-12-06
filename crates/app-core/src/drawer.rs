@@ -98,6 +98,9 @@ pub struct DrawerView {
     /// 69db36ec), each with a run button; the app fills it in. None when the thread's repository
     /// has no actions, or the thread has no repository the app knows.
     pub actions: Option<Vec<ActionRunRowView>>,
+    /// The properties column's top (Status … Keys); the app fills it in with what only it knows
+    /// (the project, the plan). None for a chat not started yet.
+    pub properties: Option<crate::thread_chrome::ThreadPropertiesView>,
 }
 
 /// One chat this chat's agent delegated, as the drawer's Agents section lists it. Selecting it
@@ -173,6 +176,7 @@ pub fn build(session: &ChatSession, now_ms: i64, home: Option<&str>) -> DrawerVi
         activity: activity_view(&session.activity, now_ms),
         agents: None,
         actions: None,
+        properties: None,
     }
 }
 
@@ -400,6 +404,7 @@ pub(crate) mod tests {
     pub(crate) fn session() -> ChatSession {
         ChatSession {
             chat_id: ChatId::new_v7(),
+            allowed: Vec::new(),
             targets: vec![
                 SessionTarget {
                     checkout_id: CheckoutId::new_v7(),

@@ -6,24 +6,24 @@ use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::{SubscriptionResult, async_trait};
 use ot_api::domain::{
     Activity, AddedFolder, AgentClient, AgentClientId, AgentSessionEnd, AgentStatus, AgentTier,
-    ArtifactKind, Chat, ChatAccess, ChatAgentEvent, ChatAttention, ChatChild, ChatGroup,
-    ChatGroupId, ChatId, ChatIssueLink, ChatListItem, ChatListView, ChatSettledBy, ChatTurn,
-    ChatTurnId, Checkout, CheckoutId, CheckoutKind, CloneEvent, CloneStart, CloneStatus,
-    CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities, ForgeKind,
-    HideReason, IdQuery, Issue, IssueComment, IssueFilter, IssueLabel, IssueMilestone,
-    IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser,
-    JiraProject, JobId, LastActivity, LinearTeam, McpField, McpScope, McpTransport, MessageKind,
-    MessageStatus, NewArtifact, NewChat, NewChatTurn, NewCheckout, NewIssue, NewNote, NewPlan,
-    NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask, Note,
-    NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice, PermissionResolvedBy, Plan,
-    PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction,
-    ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectFolderKind,
-    ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository,
-    Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedSetting, RunId,
-    RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId,
-    ScheduleRunTrigger, ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey,
-    SettingsScope, SkillName, SkillScope, SkillVisibility, Task, TaskDraft, TaskId, TaskPatch,
-    TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
+    ArtifactKind, Chat, ChatAccess, ChatAgentEvent, ChatChild, ChatCounts, ChatGroup, ChatGroupId,
+    ChatId, ChatIssueLink, ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSettledBy,
+    ChatSort, ChatState, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, CloneEvent,
+    CloneStart, CloneStatus, CreatedRepository, Device, DeviceId, DiscoveryReport,
+    DriverCapabilities, ForgeKind, HideReason, IdQuery, Issue, IssueComment, IssueFilter,
+    IssueLabel, IssueMilestone, IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition,
+    IssueType, IssueUser, JiraProject, JobId, LastActivity, LinearTeam, McpField, McpScope,
+    McpTransport, MessageKind, MessageStatus, NewArtifact, NewChat, NewChatTurn, NewCheckout,
+    NewIssue, NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository,
+    NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice,
+    PermissionResolvedBy, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanSort,
+    PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId,
+    ProjectFolderKind, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
+    RemoteRepository, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedSetting,
+    RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun,
+    ScheduleRunId, ScheduleRunTrigger, ScheduleSpec, SearchResults, SearchSource, SessionId,
+    SettingKey, SettingsScope, SkillName, SkillScope, SkillVisibility, Task, TaskDraft, TaskId,
+    TaskPatch, TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
     WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch,
     activity_window, derive_title, describe_in_zone,
 };
@@ -52,8 +52,8 @@ use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
 use ot_loop::{LoopError, ReapError, ReapMode, SearchError, StartOptions};
 use ot_store::{
-    ChatStreamItem, FeedFilter, PlanKey, PlanPageQuery, ProjectActionRefusal,
-    Refusal as StoreRefusal, ScheduleGuard, StoreError,
+    ChatPageKey, ChatPageQuery, ChatStreamItem, FeedFilter, PlanKey, PlanPageQuery,
+    ProjectActionRefusal, Refusal as StoreRefusal, ScheduleGuard, StoreError,
 };
 use tokio::sync::broadcast::error::RecvError;
 
@@ -695,6 +695,11 @@ impl Service {
             .chat_session_rows(chat.id)
             .await
             .map_err(store_error)?;
+        let allowed = self
+            .store
+            .list_chat_rules(chat.id)
+            .await
+            .map_err(store_error)?;
         let window = rows
             .usage
             .and_then(|row| row.context_window)
@@ -706,6 +711,7 @@ impl Service {
         });
         Ok(ChatSession {
             chat_id: chat.id,
+            allowed,
             targets,
             settings,
             context,
@@ -2165,38 +2171,58 @@ impl OtApiServer for Service {
         after: Option<Cursor>,
         limit: Option<u32>,
         view: Option<ChatListView>,
+        state: Option<ChatState>,
+        title: Option<String>,
+        project_id: Option<ProjectId>,
+        sort: Option<ChatSort>,
     ) -> RpcResult<Page<ChatListItem>> {
+        let sort = sort.unwrap_or_default();
         let after = after
-            .map(|cursor| cursor.decode_chat::<ChatId>())
+            .map(|cursor| match sort {
+                ChatSort::Title => cursor
+                    .decode_chat_title::<ChatId>()
+                    .map(|(pinned, title, id)| ChatPageKey::Title(pinned, title, id)),
+                ChatSort::Updated | ChatSort::Created => cursor
+                    .decode_chat::<ChatId>()
+                    .map(|(pinned, at, id)| ChatPageKey::At(pinned, at, id)),
+            })
             .transpose()?;
         let rows = self
             .store
-            .page_chats(after, chat_page_limit(limit), view.unwrap_or_default())
+            .query_chats(ChatPageQuery {
+                after,
+                limit: chat_page_limit(limit),
+                view: view.unwrap_or_default(),
+                state,
+                title,
+                project_id,
+                sort,
+            })
             .await
             .map_err(store_error)?;
-        let ids: Vec<ChatId> = rows.items.iter().map(|chat| chat.id).collect();
-        let attention = self
+        let items = self
             .store
-            .chat_attentions(&ids)
+            .chat_items(rows.items)
             .await
             .map_err(store_error)?;
         Ok(Page {
-            items: rows
-                .items
-                .into_iter()
-                .map(|chat| {
-                    let attention = attention.get(&chat.id).copied().unwrap_or_default();
-                    ChatListItem {
-                        running: attention != ChatAttention::Idle,
-                        attention,
-                        chat,
-                    }
-                })
-                .collect(),
-            next: rows
-                .next
-                .map(|(pinned, at, id)| Cursor::for_chat(pinned, at, id)),
+            items,
+            next: rows.next.map(|key| match key {
+                ChatPageKey::At(pinned, at, id) => Cursor::for_chat(pinned, at, id),
+                ChatPageKey::Title(pinned, title, id) => Cursor::for_chat_title(pinned, &title, id),
+            }),
         })
+    }
+
+    async fn chat_counts(
+        &self,
+        title: Option<String>,
+        project_id: Option<ProjectId>,
+    ) -> RpcResult<ChatCounts> {
+        self.store
+            .count_chat_states(title.as_deref(), project_id)
+            .await
+            .map_err(store_error)
     }
 
     async fn chat_count(&self) -> RpcResult<u32> {
@@ -2844,6 +2870,31 @@ impl OtApiServer for Service {
             .map_err(store_error)?
             .filter(|turn| turn.chat_id == chat_id)
             .ok_or_else(|| ApiError::NotFound("turn".to_owned()))?;
+        // "Always allow" forms its rule from the request the daemon stored, never from anything the
+        // client sent, and only for a pending prompt: a refusal here answers nothing.
+        let rule = if decision == PermissionChoice::AlwaysAllow {
+            let request = self
+                .store
+                .get_permission_request(turn.id, &request_id)
+                .await
+                .map_err(store_error)?
+                .ok_or_else(|| ApiError::NotFound("permission request".to_owned()))?;
+            let spec = (!request.is_question())
+                .then(|| {
+                    RuleSpec::for_request(
+                        &request.tool,
+                        &request.input,
+                        request.blocked_path.as_deref(),
+                    )
+                })
+                .flatten();
+            let Some(spec) = spec else {
+                return invalid("no safe rule can be formed for this request; allow it once");
+            };
+            Some(spec)
+        } else {
+            None
+        };
         // The store records the answer and appends and publishes the `permissionResolved` event in
         // one transaction; the runner, which polls the table, picks the answer up from there.
         self.store
@@ -2853,6 +2904,29 @@ impl OtApiServer for Service {
                 PermissionAnswer::from_choice(decision, message),
                 PermissionResolvedBy::User,
             )
+            .await
+            .map_err(store_error)?;
+        if let Some(spec) = rule {
+            self.store
+                .add_chat_rule(chat_id, &spec)
+                .await
+                .map_err(store_error)?;
+        }
+        Ok(())
+    }
+
+    async fn chat_rules_list(&self, chat_id: ChatId) -> RpcResult<Vec<ChatRule>> {
+        self.require_chat(chat_id).await?;
+        self.store
+            .list_chat_rules(chat_id)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn chat_rules_revoke(&self, chat_id: ChatId, rule_id: ChatRuleId) -> RpcResult<()> {
+        self.require_chat(chat_id).await?;
+        self.store
+            .revoke_chat_rule(chat_id, rule_id)
             .await
             .map_err(store_error)?;
         Ok(())
@@ -2985,6 +3059,25 @@ impl OtApiServer for Service {
         base: Option<ot_api::ChangesBase>,
     ) -> RpcResult<ot_api::ChatChanges> {
         Self::chat_changes(self, chat_id, base).await
+    }
+
+    async fn chat_changes_mark(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: String,
+        fingerprint: String,
+    ) -> RpcResult<()> {
+        Self::chat_changes_mark(self, chat_id, checkout_id, &path, &fingerprint).await
+    }
+
+    async fn chat_changes_unmark(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: String,
+    ) -> RpcResult<()> {
+        Self::chat_changes_unmark(self, chat_id, checkout_id, &path).await
     }
 
     async fn chat_commit(

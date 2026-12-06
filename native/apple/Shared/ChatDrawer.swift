@@ -1,24 +1,34 @@
-// The session drawer (OT plan 180bae08): the chat's environment, session, context, cost and
-// activity as quiet labelled rows. Every string arrives formatted in the `DrawerView`; this file
-// only draws.
+// The thread's properties column (OT plan 180bae08, then the threads UX round): the Share actions,
+// the properties (status, project, agent, access, context, started, branch with Copy branch), the
+// work in OpenThrottle, the changed files, child agents, keys, environment, cost, activity and
+// project actions, as quiet labelled rows. Every string arrives formatted in the `DrawerView`;
+// this file only draws.
 
 import SwiftUI
 
 /// The drawer's sections in a column; the macOS inspector and the iOS sheet both host it.
 struct ChatDrawer: View {
     let view: DrawerView
+    /// The chat's "Copy …" actions, a first section when there are any.
+    var copy: [CopyActionView] = []
     /// Where a row's action goes: an Agents row opens its chat.
     var send: (Intent) -> Void = { _ in }
 
     var body: some View {
         ScrollView {
             OTVStack(alignment: .leading, spacing: .xl) {
+                if !copy.isEmpty { ShareSection(actions: copy, send: send) }
+                if let properties = view.properties { ThreadPropertiesSection(properties: properties, send: send) }
+                if let agents = view.agents { AgentsSection(rows: agents, send: send) }
+                if let keys = view.properties?.keys, !keys.isEmpty {
+                    PropertyRows(title: "Keys", rows: keys, send: send)
+                }
                 if let rows = view.environment { EnvironmentSection(rows: rows) }
-                if let session = view.session { SessionSection(session: session) }
+                // The properties' Agent and Access rows say what the session section does.
+                if view.properties == nil, let session = view.session { SessionSection(session: session) }
                 if let context = view.context { ContextSection(context: context) }
                 if let cost = view.cost { CostSection(cost: cost) }
                 if let activity = view.activity { ActivitySection(activity: activity) }
-                if let agents = view.agents { AgentsSection(rows: agents, send: send) }
                 #if os(macOS)
                 if let actions = view.actions { ActionsSection(rows: actions, send: send) }
                 #endif
@@ -30,13 +40,105 @@ struct ChatDrawer: View {
     }
 }
 
+/// The chat's copy actions (a link to the thread, its id, ...).
+private struct ShareSection: View {
+    let actions: [CopyActionView]
+    let send: (Intent) -> Void
+
+    var body: some View {
+        DrawerSection(title: "Share") {
+            WrapLayout(spacing: OTScale()(.sm)) {
+                ForEach(actions, id: \.label) { action in
+                    Button(action.label) { send(.copyText(text: action.text, label: action.toastLabel)) }
+                        .buttonStyle(.bordered)
+                        .help(action.text)
+                }
+            }
+        }
+    }
+}
+
+/// The properties column's top: the thread's rows, its branch, the work in OpenThrottle and the
+/// changed files, each file opening the changes at it.
+private struct ThreadPropertiesSection: View {
+    let properties: ThreadPropertiesView
+    let send: (Intent) -> Void
+
+    var body: some View {
+        OTVStack(alignment: .leading, spacing: .md) {
+            PropertyRows(title: "Properties", rows: properties.rows, send: send)
+            if let warning = properties.warning { Banner(text: warning, tone: .warning) }
+            if let branch = properties.branch {
+                OTHStack(spacing: .sm) {
+                    Label(branch.branch, systemImage: "arrow.triangle.branch")
+                        .otFont(.caption, design: .monospaced)
+                        .foregroundStyle(Tokens.Colors.textMuted)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(branch.branch)
+                    OTSpacer(minLength: .sm)
+                    Button(branch.copy.label) { send(branch.copy.intent) }
+                        .otLinkButton()
+                        .otFont(.caption)
+                }
+            }
+        }
+        PropertyRows(title: "Work in OpenThrottle", rows: properties.work, send: send)
+        if !properties.files.isEmpty {
+            DrawerSection(title: "Changed files") {
+                ForEach(properties.files, id: \.path) { file in
+                    Button { send(file.intent) } label: {
+                        OTHStack(spacing: .sm) {
+                            Text(file.path)
+                                .otFont(.mono)
+                                .foregroundStyle(Tokens.Colors.text)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            OTSpacer(minLength: .sm)
+                            Text("+\(file.additions)").otFont(.caption).foregroundStyle(Tokens.Colors.toneSuccess)
+                            Text("\u{2212}\(file.deletions)").otFont(.caption).foregroundStyle(Tokens.Colors.toneDanger)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Review \(file.path)")
+                }
+                if let review = properties.review {
+                    Button(review.label) { send(review.intent) }
+                        .otLinkButton()
+                        .otFont(.caption)
+                }
+            }
+        }
+        if !properties.allowed.isEmpty {
+            DrawerSection(title: "Allowed in this thread") {
+                ForEach(properties.allowed, id: \.ruleId) { rule in
+                    OTHStack(spacing: .sm) {
+                        Text(rule.label)
+                            .otFont(.mono)
+                            .foregroundStyle(Tokens.Colors.text)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(rule.label)
+                        OTSpacer(minLength: .sm)
+                        Button(rule.revoke.label) { send(rule.revoke.intent) }
+                            .otLinkButton()
+                            .otFont(.caption)
+                            .accessibilityLabel("Revoke \(rule.label)")
+                    }
+                }
+            }
+        }
+    }
+}
+
 private struct DrawerSection<Content: View>: View {
     let title: String
     @ViewBuilder var content: Content
 
     var body: some View {
         OTVStack(alignment: .leading, spacing: .sm) {
-            Text(title.uppercased())
+            Text(title)
                 .otFont(.caption, weight: .semibold)
                 .foregroundStyle(Tokens.Colors.textMuted)
                 .accessibilityAddTraits(.isHeader)

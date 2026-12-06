@@ -501,6 +501,14 @@ impl PlansScreen {
         self.next = None;
     }
 
+    /// Tasks done and in all, of a loaded plan row.
+    pub(crate) fn plan_progress(&self, plan_id: PlanId) -> Option<(usize, usize)> {
+        self.rows
+            .iter()
+            .find(|r| r.plan.id == plan_id)
+            .map(|r| (done(r), r.tasks.len()))
+    }
+
     /// The title of a loaded plan row.
     pub(crate) fn plan_title(&self, plan_id: PlanId) -> Option<&str> {
         self.rows

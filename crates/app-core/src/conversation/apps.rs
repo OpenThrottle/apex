@@ -437,7 +437,7 @@ impl Apps {
         };
         let ask = surface.asks.remove(at);
         let outcome = match choice {
-            PermissionChoice::Allow => PermissionOutcome::Allowed,
+            PermissionChoice::Allow | PermissionChoice::AlwaysAllow => PermissionOutcome::Allowed,
             PermissionChoice::Deny => PermissionOutcome::Denied,
         };
         surface.decided.push(AppDecidedView {

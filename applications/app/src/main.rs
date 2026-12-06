@@ -19,7 +19,7 @@
 //!   milestone|new-issue|new-issue-labels|duplicate` then stages that state (with `OT_APP_STEP_DELAY_MS`).
 //! - `OT_APP_USAGE_PROVIDER=<provider>` filters the Usage tab to one provider, such as `codex`
 //!   (screenshots, demos).
-//! - `OT_APP_OPEN_CHAT=<chat id>` (or `new`) also opens a chat beside the chat list (screenshots,
+//! - `OT_APP_OPEN_CHAT=<chat id>` (or `new`) opens a chat as its own screen (screenshots,
 //!   demos; the demo's seeded ids run `00000000-0000-7000-8000-0000000103e9` upward).
 //! - `OT_APP_OPEN_SCHEDULE=<id>` opens a schedule and `OT_APP_OPEN_SCHEDULE_EDITOR=<id>|new` its editor
 //!   (screenshots; the demo's schedules are `00000000-0000-7000-8000-000000001770` upward).
@@ -225,7 +225,7 @@ fn start_intents() -> Vec<Intent> {
         }
     }
     if let Some(chat) = var("OT_APP_OPEN_CHAT") {
-        intents.push(Intent::SelectChat {
+        intents.push(Intent::OpenChat {
             chat_id: (chat != "new").then_some(chat),
         });
     }

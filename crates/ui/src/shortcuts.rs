@@ -9,10 +9,21 @@
 //! may not consume the key before the page sees it), so each shortcut ignores a second call in
 //! quick succession, as the commander's toggle does.
 //!
+//! N (no modifier) steps the threads list's Needs-you panel to the next thread that needs the user,
+//! while that panel is on the page; it stays out of text fields and the terminal like the keys
+//! below.
+//!
+//! E (no modifier) opens or folds every activity group in the thread; it stays out of text fields,
+//! the terminal, permission and question cards and the chat list.
+//!
 //! The terminal's keys (plan 74423800): Ctrl+Shift+` opens a new terminal from anywhere (also a
 //! View menu item); Cmd+W closes the focused terminal's tab while a terminal has the keyboard (the
 //! Window menu's Close asks [`terminal_has_focus`] first, else closes the window); Cmd+Shift+[ and
 //! Cmd+Shift+] move between terminal tabs while the panel has the focus.
+//!
+//! A number key (no modifier) presses the button of the newest permission or question card that
+//! carries it as `data-key` (app-core words the keys: 1 allows once, 2 always allows in the thread, 3 denies, an option is its
+//! number), and stays out of text fields and the terminal.
 //!
 //! The text fields here are plain (`input`, `textarea`): Cmd+B and Cmd+I are not bold or italic
 //! in any of them.
@@ -61,17 +72,54 @@ window.addEventListener('keydown', (event) => {
     if (!event.repeat) claim(event, 'new-terminal');
     return;
   }
-  // The slash key focuses the plans list title filter, unless a field already has the keyboard.
+  // The slash key focuses the plans or threads list title filter, unless a field already has the keyboard.
   if (event.key === '/' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.repeat) {
     const active = document.activeElement;
     const typing = active && active.closest
       && active.closest('input, textarea, select, [contenteditable]:not([contenteditable=false])');
-    const field = document.getElementById('plans-filter');
+    const field = document.getElementById('plans-filter') || document.getElementById('chat-filter');
     if (!typing && field) {
       event.preventDefault();
       event.stopPropagation();
       field.focus();
       field.select();
+    }
+    return;
+  }
+  // E folds or opens every activity group in the thread, unless a field, the terminal, a card
+  // waiting on an answer or the chat list (its own letter keys) has the keyboard.
+  if (event.key.toLowerCase() === 'e' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+    if (!event.repeat && document.querySelector('.thread .act-group')
+        && !within('input, textarea, select, [contenteditable]:not([contenteditable=false]), .term-host, .perm-card, .chat-list-scroll')) {
+      claim(event, 'toggle-activity');
+    }
+    return;
+  }
+  // N steps the threads list's Needs-you panel to the next thread, while it is on the page and
+  // no field, the terminal or a card's reason field has the keyboard.
+  if (event.key.toLowerCase() === 'n' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+    if (!event.repeat && document.querySelector('.ny-panel')
+        && !within('input, textarea, select, [contenteditable]:not([contenteditable=false]), .term-host')) {
+      claim(event, 'needs-you-next');
+    }
+    return;
+  }
+  // A number key presses the button of the card waiting on an answer that carries it
+  // (`data-key`: the permission card's Allow once, Always allow and Deny, a question's numbered options), unless
+  // a field or the terminal has the keyboard. The newest card with that key wins.
+  if (/^[1-9]$/.test(event.key) && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+    if (!event.repeat
+        && !within('input, textarea, select, [contenteditable]:not([contenteditable=false]), .term-host')) {
+      const cards = document.querySelectorAll('.perm-card');
+      for (let i = cards.length - 1; i >= 0; i--) {
+        const button = cards[i].querySelector(`[data-key='${event.key}']:not(:disabled)`);
+        if (button) {
+          event.preventDefault();
+          event.stopPropagation();
+          button.click();
+          break;
+        }
+      }
     }
     return;
   }
@@ -167,6 +215,23 @@ pub fn toggle_terminal() {
     send_once("terminal", Intent::ToggleTerminalPanel);
 }
 
+/// Opens every activity group in the thread, or folds them all (E). Safe to call twice for one
+/// press, like [`toggle_sidebar`].
+fn toggle_activity_groups() {
+    send_once("toggle-activity", Intent::ToggleAllActivityGroups);
+}
+
+/// Steps the threads list's Needs-you panel to the next thread (N). Safe to call twice for one
+/// press, like [`toggle_sidebar`].
+fn next_needs_you() {
+    send_once(
+        "needs-you-next",
+        Intent::NeedsYouStep {
+            direction: ot_app_core::StepDirection::Next,
+        },
+    );
+}
+
 /// Opens a new terminal (Ctrl+Shift+`). Safe to call twice for one press, like [`toggle_sidebar`].
 pub fn new_terminal() {
     send_once("new-terminal", Intent::NewTerminal);
@@ -203,6 +268,8 @@ pub(crate) fn ShortcutKeys(chords: Vec<String>) -> Element {
                 "details" => toggle_session_details(),
                 "terminal" => toggle_terminal(),
                 "new-terminal" => new_terminal(),
+                "toggle-activity" => toggle_activity_groups(),
+                "needs-you-next" => next_needs_you(),
                 "close-terminal" => close_focused_terminal(),
                 "terminal-previous" => send_outside(Intent::StepTerminal {
                     direction: ot_app_core::StepDirection::Previous,

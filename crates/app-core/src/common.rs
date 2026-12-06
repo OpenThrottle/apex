@@ -160,6 +160,45 @@ pub(crate) fn clip(text: &str, max: usize) -> String {
     format!("{kept}… ({} more characters)", count - max)
 }
 
+/// `11:40 AM` for `at_ms` (Unix milliseconds) in the zone `offset_secs` east of UTC.
+pub(crate) fn clock_label(at_ms: i64, offset_secs: i32) -> String {
+    let local = at_ms.div_euclid(1000) + i64::from(offset_secs);
+    let minutes = local.rem_euclid(86_400) / 60;
+    let (hour, minute) = (minutes / 60, minutes % 60);
+    let twelve = match hour % 12 {
+        0 => 12,
+        other => other,
+    };
+    let half = if hour < 12 { "AM" } else { "PM" };
+    format!("{twelve}:{minute:02} {half}")
+}
+
+/// `11:40 AM` for a time on `now_ms`'s local day, else `Dec 5, 11:40 AM`.
+pub(crate) fn when_label(now_ms: i64, at_ms: i64, offset_secs: i32) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let day = |ms: i64| (ms.div_euclid(1000) + i64::from(offset_secs)).div_euclid(86_400);
+    let clock = clock_label(at_ms, offset_secs);
+    if day(now_ms) == day(at_ms) {
+        return clock;
+    }
+    // Civil-from-days (Howard Hinnant).
+    let z = day(at_ms) + 719_468;
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let date = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let name = usize::try_from(month - 1)
+        .ok()
+        .and_then(|index| MONTHS.get(index))
+        .copied()
+        .unwrap_or("");
+    format!("{name} {date}, {clock}")
+}
+
 /// "1 plan", "3 plans".
 pub(crate) fn count_of(n: u32, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
@@ -318,6 +357,27 @@ mod tests {
     use ot_client::domain::{ProjectId, RepositoryId};
 
     use super::*;
+
+    const AT: i64 = 1_800_000_000_000; // 2027-01-15 08:00 UTC
+    const HOUR: i64 = 3_600_000;
+
+    #[test]
+    fn times_read_in_the_local_zone_on_a_twelve_hour_clock() {
+        assert_eq!(clock_label(AT, 0), "8:00 AM");
+        assert_eq!(clock_label(AT, -5 * 3600), "3:00 AM");
+        assert_eq!(clock_label(AT + 4 * HOUR, 0), "12:00 PM");
+        assert_eq!(clock_label(AT + 5 * HOUR + 60_000, 0), "1:01 PM");
+        assert_eq!(clock_label(AT - 8 * HOUR + 5 * 60_000, 0), "12:05 AM");
+    }
+
+    #[test]
+    fn a_time_on_another_day_names_the_day() {
+        assert_eq!(when_label(AT + HOUR, AT, 0), "8:00 AM");
+        assert_eq!(when_label(AT + 24 * HOUR, AT, 0), "Jan 15, 8:00 AM");
+        // 8:00 UTC is 22:00 at +14h: an hour on it is the same day, three hours on it is not.
+        assert_eq!(when_label(AT + HOUR, AT, 14 * 3600), "10:00 PM");
+        assert_eq!(when_label(AT + 3 * HOUR, AT, 14 * 3600), "Jan 15, 10:00 PM");
+    }
 
     #[test]
     fn conflicts_read_as_plain_sentences() {

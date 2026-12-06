@@ -142,13 +142,10 @@ extension Tab {
 private struct MacShell: View {
     @ObservedObject var model: AppModel
 
-    /// The chat list and the conversation beside it, when the Chats tab is showing.
-    private var chats: (list: ChatListView, selected: ChatView?)? {
-        switch model.view?.screen {
-        case let .chatList(list, selected): (list, selected)
-        case let .chat(view, list): (list, view)
-        default: nil
-        }
+    /// The open conversation, on its own screen. The thread list is a full page like Plans, drawn
+    /// by `ScreenContainer`; Back returns to it.
+    private var chats: (list: ChatListView, selected: ChatView)? {
+        if case let .chat(view, list) = model.view?.screen { (list, view) } else { nil }
     }
 
     /// The selected row: the page on show while Settings is selected, the tab otherwise.
@@ -176,6 +173,7 @@ private struct MacShell: View {
         // not on every push (a streaming reply pushes many times a second).
         SidebarTabs(
             tabs: model.view?.tabs ?? [], livePlans: model.view?.livePlans ?? [],
+            liveThreads: model.view?.liveThreads ?? [],
             settingsPages: model.view?.settingsPages ?? [], connection: model.view?.connection,
             selected: selection.wrappedValue, select: { selection.wrappedValue = $0 },
             send: model.send
@@ -266,15 +264,9 @@ private struct MacShell: View {
                 }
             }
         } else if let chats {
-            // Threads get a column of their own: tabs, then the thread list, then the conversation.
-            NavigationSplitView(columnVisibility: columns(hidden: .doubleColumn)) {
+            // A thread opens on its own screen: tabs, then the conversation.
+            NavigationSplitView(columnVisibility: columns(hidden: .detailOnly)) {
                 tabs
-            } content: {
-                ChatListScreen(view: chats.list, send: model.send, wide: true)
-                    .navigationSplitViewColumnWidth(min: 240, ideal: 290, max: 400)
-                    // The palette's surface, like Settings, not the column's system grey.
-                    .scrollContentBackground(.hidden)
-                    .background(Tokens.Colors.surface)
             } detail: {
                 ChatDetail(model: model, list: chats.list, chat: chats.selected)
                     .terminalPanel(model)
@@ -303,6 +295,7 @@ private enum SidebarItem: Hashable {
 private struct SidebarTabs: View, Equatable {
     let tabs: [TabEntry]
     let livePlans: [LivePlanView]
+    let liveThreads: [LiveThreadView]
     let settingsPages: [SettingsPageEntry]
     let connection: ConnectionView?
     let selected: SidebarItem?
@@ -310,7 +303,8 @@ private struct SidebarTabs: View, Equatable {
     let send: (Intent) -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.tabs == rhs.tabs && lhs.livePlans == rhs.livePlans && lhs.settingsPages == rhs.settingsPages
+        lhs.tabs == rhs.tabs && lhs.livePlans == rhs.livePlans && lhs.liveThreads == rhs.liveThreads
+            && lhs.settingsPages == rhs.settingsPages
             && lhs.connection == rhs.connection && lhs.selected == rhs.selected
     }
 
@@ -325,7 +319,10 @@ private struct SidebarTabs: View, Equatable {
                     OTVStack(alignment: .leading, spacing: .xxs) {
                         row(.plans)
                         ForEach(livePlans, id: \.id) { plan in
-                            LivePlanRow(plan: plan) {
+                            LiveRow(
+                                title: plan.title, tone: plan.tone, note: plan.note, detail: plan.detail,
+                                needsYou: plan.needsYou, selected: false
+                            ) {
                                 if plan.opensRun {
                                     send(.openRun(planId: plan.id, runId: nil))
                                 } else {
@@ -370,19 +367,38 @@ private struct SidebarTabs: View, Equatable {
                 .otFont(.caption, weight: .medium)
                 .foregroundStyle(Tokens.Colors.textMuted)
                 .otPadding(.horizontal, .sm)
-            ForEach(list, id: \.self) { row($0) }
+            ForEach(list, id: \.self) { tab in
+                row(tab)
+                if tab == .chats {
+                    ForEach(liveThreads, id: \.id) { thread in
+                        LiveRow(
+                            title: thread.title, tone: thread.tone, note: thread.note, detail: thread.detail,
+                            needsYou: thread.needsYou, selected: thread.selected
+                        ) { send(.openChat(chatId: thread.id)) }
+                    }
+                }
+            }
         }
     }
 
     private func row(_ tab: Tab) -> some View {
-        let count = tabs.first(where: { $0.tab == tab })?.count
+        let entry = tabs.first(where: { $0.tab == tab })
+        let count = entry?.count
+        // "N need you" replaces the count, in the warning tone (app-core's `alert`).
+        let alert = entry?.alert
         return SidebarRow(selected: selected == .tab(tab)) {
             select(.tab(tab))
         } content: {
             OTHStack(spacing: .sm) {
                 Image(systemName: tab.icon)
                 Text(tab.label)
-                if let count {
+                if let alert {
+                    Spacer(minLength: 0)
+                    Text(alert)
+                        .otFont(.caption)
+                        .foregroundStyle(Tokens.Colors.toneWarning)
+                        .lineLimit(1)
+                } else if let count {
                     Spacer(minLength: 0)
                     Text("\(count)")
                         .otFont(.caption)
@@ -446,29 +462,39 @@ private struct SidebarRow<Content: View>: View {
     }
 }
 
-/// One live plan under Plans: a tone dot, the title and a short note (amber when it needs you).
-private struct LivePlanRow: View {
-    let plan: LivePlanView
+/// One live plan under Plans or live thread under Threads: a tone dot, the title and a short note
+/// (amber when it needs you). The open thread carries the selection wash.
+private struct LiveRow: View {
+    let title: String
+    let tone: Tone
+    let note: String
+    let detail: String
+    let needsYou: Bool
+    let selected: Bool
     let open: () -> Void
 
     var body: some View {
         Button(action: open) {
             OTHStack(spacing: .sm) {
-                Circle().fill(plan.tone.color).frame(width: Tokens.Layout.dot, height: Tokens.Layout.dot)
-                Text(plan.title).otFont(.caption).lineLimit(1)
+                Circle().fill(tone.color).frame(width: Tokens.Layout.dot, height: Tokens.Layout.dot)
+                Text(title).otFont(.caption).lineLimit(1)
                 Spacer(minLength: 0)
-                Text(plan.note)
+                Text(note)
                     .otFont(.caption)
-                    .foregroundStyle(plan.needsYou ? Tokens.Colors.toneWarning : Tokens.Colors.textMuted)
+                    .foregroundStyle(needsYou ? Tokens.Colors.toneWarning : Tokens.Colors.textMuted)
                     .lineLimit(1)
             }
             .otPadding(.leading, .md)
             .otPadding(.horizontal, .sm)
             .otPadding(.vertical, .xxs)
+            .background(
+                selected ? OTTheme.selection : Color.clear,
+                in: RoundedRectangle(cornerRadius: Tokens.Radius.md))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("\(plan.title): \(plan.detail)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .help("\(title): \(detail)")
     }
 }
 
@@ -488,15 +514,29 @@ private struct SidebarToggle: View {
     }
 }
 
+/// Hides the toolbar's title (macOS 15 and later) while the thread's breadcrumb is there; the window
+/// title itself stays for the Dock and Mission Control.
+private struct HidesWindowTitle: ViewModifier {
+    let hides: Bool
+
+    func body(content: Content) -> some View {
+        if hides, #available(macOS 15, *) {
+            content.toolbar(removing: .title)
+        } else {
+            content
+        }
+    }
+}
+
 /// The conversation column: the open chat, or a prompt to pick or start one.
 private struct ChatDetail: View {
     @ObservedObject var model: AppModel
     @ByReference var list: ChatListView
-    @ByReference var chat: ChatView?
+    @ByReference var chat: ChatView
 
     /// Open only when a chat with a drawer is shown; the setter toggles only on a real change.
     private var drawerOpen: Binding<Bool> {
-        guard let chat, chat.drawer != nil else { return .constant(false) }
+        guard chat.drawer != nil else { return .constant(false) }
         return chat.drawerBinding(send: model.send)
     }
 
@@ -506,36 +546,46 @@ private struct ChatDetail: View {
                 ConnectionBannerView(problem: nil, connection: connection, send: model.send)
                     .otPadding([.horizontal, .top], .lg)
             }
-            if let chat {
-                ChatScreen(view: chat, send: model.send, online: model.view?.connection.online ?? true)
-            } else {
-                EmptyState(icon: "bubble.left", text: "Select a thread, or start a new one.")
-                    .frame(maxHeight: .infinity)
-            }
+            // A thread not started draws the new thread page (`ChatView.newThread`).
+            ChatScreen(view: chat, send: model.send, online: model.view?.connection.online ?? true)
         }
         // The Mac's window title is this one: what the chat in focus needs and its title
         // (app-core's `windowTitle`), so a waiting agent shows in the Dock and Mission Control.
-        .navigationTitle(chat == nil ? "Threads" : model.view?.windowTitle ?? "Threads")
+        .navigationTitle(model.view?.windowTitle ?? "Threads")
+        // The thread's toolbar carries its breadcrumb; the title beside it would repeat it.
+        .modifier(HidesWindowTitle(hides: chat.toolbar.breadcrumb != nil))
         .inspector(isPresented: drawerOpen) {
-            if let drawer = chat?.drawer {
-                ChatDrawer(view: drawer, send: model.send)
+            if let drawer = chat.drawer {
+                ChatDrawer(view: drawer, copy: chat.copyActions, send: model.send)
                     .inspectorColumnWidth(min: 260, ideal: 300, max: 420)
             }
         }
         .toolbar {
-            if let chat, chat.drawer != nil {
+            if model.view?.canGoBack == true {
+                ToolbarItem(placement: .navigation) {
+                    Button { model.send(.back) } label: { Label("Back", systemImage: "chevron.backward") }
+                }
+            }
+            if chat.drawer != nil {
                 ToolbarItem(placement: .primaryAction) {
                     ChatDrawerToggle(open: chat.drawerOpen) { model.send(.toggleChatDrawer) }
                 }
             }
-            ToolbarItem(placement: .primaryAction) {
-                if let panel = model.view?.terminalPanel {
-                    TerminalToggle(panel: panel) { model.send(.toggleTerminalPanel) }
+            // A thread's toolbar has its own Terminal button, with the running count.
+            if !terminalInToolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    if let panel = model.view?.terminalPanel {
+                        TerminalToggle(panel: panel) { model.send(.toggleTerminalPanel) }
+                    }
                 }
             }
             ConnectionToolbarItem(connection: model.view?.connection)
         }
         .background(Tokens.Colors.surface)
+    }
+
+    private var terminalInToolbar: Bool {
+        chat.toolbar.secondary.contains { $0.intent == .toggleTerminalPanel }
     }
 }
 #else
@@ -692,8 +742,7 @@ struct ScreenContent: View {
         case let .search(view): SearchScreen(view: view, send: send)
         case let .usage(view): UsageScreen(view: view, send: send)
         case let .settings(view): SettingsScreen(view: view, send: send)
-        // The compact layout: the list, and a conversation pushed over it. The Mac shows both side
-        // by side in `MacShell`, so these cases serve iOS.
+        // The list is a page of its own and a thread opens on its own screen (Back returns).
         case let .chatList(view, _): ChatListScreen(view: view, send: send)
         case let .chat(view, _): ChatScreen(view: view, send: send, online: online)
         // The compact layout: the list, a detail pushed over it, and the editor full screen. The Mac

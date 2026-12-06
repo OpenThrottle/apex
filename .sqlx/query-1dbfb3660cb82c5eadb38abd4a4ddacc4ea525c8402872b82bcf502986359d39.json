@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chat_permission_requests\n                 SET decision = ?3, decided_by = ?4, decided_at = ?5\n                 WHERE turn_id = ?1 AND request_id = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "1dbfb3660cb82c5eadb38abd4a4ddacc4ea525c8402872b82bcf502986359d39"
+}

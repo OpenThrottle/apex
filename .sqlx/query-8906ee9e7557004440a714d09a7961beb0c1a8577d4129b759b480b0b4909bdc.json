@@ -1,0 +1,33 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT chat_id AS \"chat_id!\", COUNT(*) AS \"n!: i64\"\n               FROM chat_unreviewed_files\n               WHERE chat_id IN (SELECT value FROM json_each(?1))\n               GROUP BY chat_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "chat_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_review_files",
+            "name": "chat_id"
+          }
+        }
+      },
+      {
+        "name": "n!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "8906ee9e7557004440a714d09a7961beb0c1a8577d4129b759b480b0b4909bdc"
+}

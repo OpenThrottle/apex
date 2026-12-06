@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id!\", title AS \"title!\",\n                          title_set_by_user AS \"title_set_by_user!: bool\",\n                          pinned AS \"pinned!: bool\", driver AS \"driver!\", model, effort,\n                          access AS \"access!\", targets AS \"targets!\", thread_folder,\n                          (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id\n                           ORDER BY s.seq DESC LIMIT 1) AS \"resume_session_id?: String\",\n                          schedule_id,\n                          deleted_at, archived_at, settled_at, settled_by, auto_settle AS \"auto_settle!: bool\", unread AS \"unread!: bool\", forked_from_chat_id, parent_chat_id, plan_id, group_id,\n                          created_at AS \"created_at!\", updated_at AS \"updated_at!\"\n                   FROM chats\n                       WHERE deleted_at IS NULL AND archived_at IS NULL AND settled_at IS NULL\n                         AND (pinned, updated_at, id) < (?1, ?2, ?3)\n                       ORDER BY pinned DESC, updated_at DESC, id DESC\n                       LIMIT ?4",
+  "query": "SELECT id AS \"id!\", title AS \"title!\",\n                          title_set_by_user AS \"title_set_by_user!: bool\",\n                          pinned AS \"pinned!: bool\", driver AS \"driver!\", model, effort,\n                          access AS \"access!\", targets AS \"targets!\", thread_folder,\n                          (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id\n                           ORDER BY s.seq DESC LIMIT 1) AS \"resume_session_id?: String\",\n                          schedule_id,\n                          deleted_at, archived_at, settled_at, settled_by, auto_settle AS \"auto_settle!: bool\", unread AS \"unread!: bool\", forked_from_chat_id, parent_chat_id, plan_id, group_id,\n                          created_at AS \"created_at!\", updated_at AS \"updated_at!\"\n                   FROM chats\n                       WHERE deleted_at IS NULL\n                         AND (CASE ?5\n                                WHEN 'archived' THEN archived_at IS NOT NULL\n                                WHEN 'settled' THEN archived_at IS NULL AND settled_at IS NOT NULL\n                                ELSE archived_at IS NULL AND settled_at IS NULL END)\n                         AND (?6 IS NULL OR id IN (SELECT chat_id FROM chat_states WHERE state = ?6))\n                         AND (?7 IS NULL OR title LIKE ?7 ESCAPE '\\')\n                         AND (?8 IS NULL OR EXISTS (\n                               SELECT 1 FROM json_each(chats.targets) j\n                               JOIN repository_checkouts k ON k.id = j.value\n                               JOIN project_repositories pr ON pr.repository_id = k.repository_id\n                               WHERE pr.project_id = ?8))\n                         AND ((CASE WHEN ?5 = 'active' THEN pinned ELSE 0 END), created_at, id) < (?1, ?2, ?3)\n                       ORDER BY (CASE WHEN ?5 = 'active' THEN pinned ELSE 0 END) DESC, created_at DESC, id DESC\n                       LIMIT ?4",
   "describe": {
     "columns": [
       {
@@ -269,7 +269,7 @@
       }
     ],
     "parameters": {
-      "Right": 4
+      "Right": 8
     },
     "nullable": [
       false,
@@ -298,5 +298,5 @@
       false
     ]
   },
-  "hash": "1df67f03194ffe44782ac7b2b5f3327b47edd1a94075a7cf57bcc0b4a5fb3603"
+  "hash": "3e15c2ec5cf4354b0658a96a7c49a47e2803b9babdad856f4396f5f9f8fbb8c1"
 }

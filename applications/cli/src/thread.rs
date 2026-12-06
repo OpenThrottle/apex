@@ -298,7 +298,9 @@ async fn list(args: &ListArgs) -> anyhow::Result<u8> {
     } else {
         ChatListView::Active
     };
-    let page = client.chat_list(None, Some(args.limit), Some(view)).await?;
+    let page = client
+        .chat_list(None, Some(args.limit), Some(view), None, None, None, None)
+        .await?;
     if args.json {
         print_json(&json!({
             "chats": page.items.iter().map(chat_summary).collect::<Vec<_>>(),

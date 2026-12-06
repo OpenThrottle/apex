@@ -7,6 +7,7 @@ mod activity;
 mod agent;
 mod agent_client;
 mod chat;
+mod chat_rule;
 mod clone;
 mod cron;
 mod data_dir;
@@ -61,13 +62,15 @@ pub use agent_client::{
 };
 pub use chat::{
     AgentSession, AgentSessionEnd, CHAT_GROUP_NAME_MAX, CHILD_REQUEST_EVENT, Chat, ChatAccess,
-    ChatAgentEvent, ChatAttention, ChatChild, ChatEvent, ChatGroup, ChatListItem, ChatListView,
-    ChatParseError, ChatPullRequest, ChatRunOutcome, ChatSettledBy, ChatSubject, ChatTurn,
-    ChatTurnKind, ChildRequest, ChildState, DERIVED_TITLE_MAX, DriverCapabilities, ModelOption,
-    NewChat, NewChatTurn, PermissionAnswer, PermissionChoice, PermissionRequest,
-    PermissionResolvedBy, QUESTION_TOOL, Question, QuestionAnswers, QuestionOption, TokenUsage,
-    TurnEdit, TurnStatus, derive_title,
+    ChatActivity, ChatActivityKind, ChatAgentEvent, ChatAttention, ChatChild, ChatCounts,
+    ChatEvent, ChatGroup, ChatListFilter, ChatListItem, ChatListView, ChatParseError, ChatPlace,
+    ChatPullRequest, ChatRowDetail, ChatRunOutcome, ChatSettledBy, ChatSort, ChatState,
+    ChatSubject, ChatTurn, ChatTurnKind, ChildRequest, ChildState, DERIVED_TITLE_MAX,
+    DriverCapabilities, ModelOption, NewChat, NewChatTurn, PermissionAnswer, PermissionChoice,
+    PermissionRequest, PermissionResolvedBy, QUESTION_TOOL, Question, QuestionAnswers,
+    QuestionOption, TokenUsage, TurnEdit, TurnStatus, derive_title,
 };
+pub use chat_rule::{ChatRule, RuleKind, RuleSpec};
 pub use clone::{
     CloneEvent, CloneStart, CloneState, CloneStatus, clone_owner_and_name, clone_url_host,
     https_fallback_url, is_ssh_url, normalize_clone_url, remote_project_path,
@@ -78,9 +81,10 @@ pub use device::Device;
 pub use forge::{ForgeKind, ForgeKindParseError, forge_kind_for_host};
 pub use id_query::{ID_FRAGMENT_MIN, IdQuery, IdRange, fragment_range};
 pub use ids::{
-    AgentAccountId, AgentClientId, ArtifactId, ChatGroupId, ChatId, ChatTurnId, CheckoutId,
-    DeviceId, IdParseError, JobId, McpInstanceId, MessageId, NoteId, PlanId, ProjectActionId,
-    ProjectFolderId, ProjectId, RepositoryId, RunId, ScheduleId, ScheduleRunId, SessionId, TaskId,
+    AgentAccountId, AgentClientId, ArtifactId, ChatGroupId, ChatId, ChatRuleId, ChatTurnId,
+    CheckoutId, DeviceId, IdParseError, JobId, McpInstanceId, MessageId, NoteId, PlanId,
+    ProjectActionId, ProjectFolderId, ProjectId, RepositoryId, RunId, ScheduleId, ScheduleRunId,
+    SessionId, TaskId,
 };
 pub use issue::{
     ChatIssueLink, HideReason, ISSUE_LIST_LIMIT_DEFAULT, ISSUE_LIST_LIMIT_MAX, Issue,

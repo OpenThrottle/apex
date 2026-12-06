@@ -33,6 +33,7 @@ use crate::forge_picker::{ForgeEvent, ForgeFlow};
 use crate::local_models_settings;
 use crate::mcp_settings as mcp;
 use crate::model_fetch;
+use crate::needs_you;
 use crate::plans;
 use crate::project_editor::{self, AvatarChange, ProjectSave};
 use crate::projects::{self, ProjectWrite};
@@ -118,6 +119,35 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::LivePlans(event));
+        }
+        Effect::LoadLiveThreads { generation } => {
+            let read = |state| {
+                client.chat_list(
+                    None,
+                    Some(crate::sidebar::LIVE_THREADS_PAGE),
+                    ot_client::domain::ChatListView::Active,
+                    ot_client::domain::ChatListFilter {
+                        state: Some(state),
+                        ..Default::default()
+                    },
+                )
+            };
+            let (needs_you, working) = tokio::join!(
+                read(ot_client::domain::ChatState::NeedsYou),
+                read(ot_client::domain::ChatState::Working)
+            );
+            let event = match (needs_you, working) {
+                (Ok(needs_you), Ok(working)) => {
+                    let mut items = needs_you.items;
+                    items.extend(working.items);
+                    crate::sidebar::ThreadEvent::Loaded { generation, items }
+                }
+                (Err(failure), _) | (_, Err(failure)) => {
+                    out.failed(&failure);
+                    crate::sidebar::ThreadEvent::LoadFailed { generation }
+                }
+            };
+            out.send(Event::LiveThreads(event));
         }
         Effect::LoadLoopQueue { generation } => {
             let event = match client.loop_queue_get().await {
@@ -1252,10 +1282,11 @@ pub(crate) async fn perform<C: AppClient>(
             after,
             generation,
             view,
+            filter,
         } => {
             let more = after.is_some();
             let settled = view == ot_client::domain::ChatListView::Settled;
-            let event = match (client.chat_list(after, None, view).await, settled) {
+            let event = match (client.chat_list(after, None, view, filter).await, settled) {
                 (Ok(page), false) => chat_list::Event::Loaded {
                     generation,
                     more,
@@ -1284,6 +1315,18 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::ChatList(event));
+        }
+        Effect::CountChatStates {
+            token,
+            title,
+            project_id,
+        } => {
+            if let Ok(counts) = client.chat_counts(title, project_id).await {
+                out.send(Event::ChatList(chat_list::Event::StateCountsLoaded {
+                    token,
+                    counts,
+                }));
+            }
         }
         Effect::CountChats { token } => {
             if let Ok(total) = client.chat_count().await {
@@ -1523,6 +1566,17 @@ pub(crate) async fn perform<C: AppClient>(
             Ok(None) => {}
             Err(failure) => out.send(conversation_failed(out, &failure)),
         },
+        Effect::LoadNeedsYou { chat_id, token } => {
+            let event = match client.chat_turns(chat_id, None, Some(1)).await {
+                Ok(page) => needs_you::Event::Loaded {
+                    chat_id,
+                    token,
+                    page,
+                },
+                Err(_) => needs_you::Event::LoadFailed { chat_id, token },
+            };
+            out.send(Event::ChatList(chat_list::Event::NeedsYou(event)));
+        }
         Effect::RespondPermission {
             chat_id,
             turn_id,
@@ -1537,6 +1591,13 @@ pub(crate) async fn perform<C: AppClient>(
                 .await
             {
                 out.failed(&failure);
+                // The Needs-you panel offers the request again, as the thread does.
+                out.send(Event::ChatList(chat_list::Event::NeedsYou(
+                    needs_you::Event::AnswerFailed {
+                        chat_id,
+                        request_id: request_id.clone(),
+                    },
+                )));
                 out.send(Event::Conversation(
                     conversation::Event::PermissionAnswerFailed {
                         turn_id,
@@ -1544,6 +1605,12 @@ pub(crate) async fn perform<C: AppClient>(
                         message: failure.display(),
                     },
                 ));
+            }
+        }
+        Effect::RevokeChatRule { chat_id, rule_id } => {
+            // On success the thread's session arrives again without the rule.
+            if let Err(failure) = client.chat_rules_revoke(chat_id, rule_id).await {
+                out.failed(&failure);
             }
         }
         Effect::AnswerQuestion {
@@ -1558,6 +1625,13 @@ pub(crate) async fn perform<C: AppClient>(
                 .await
             {
                 out.failed(&failure);
+                // The Needs-you panel offers the request again, as the thread does.
+                out.send(Event::ChatList(chat_list::Event::NeedsYou(
+                    needs_you::Event::AnswerFailed {
+                        chat_id,
+                        request_id: request_id.clone(),
+                    },
+                )));
                 out.send(Event::Conversation(
                     conversation::Event::PermissionAnswerFailed {
                         turn_id,
@@ -2193,6 +2267,8 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::RemoveProjectFolder { .. }
         | Effect::RescanProjectFolders { .. }
         | Effect::LoadChatChanges { .. }
+        | Effect::MarkChatFile { .. }
+        | Effect::UnmarkChatFile { .. }
         | Effect::CommitChat { .. }
         | Effect::PushChat { .. }
         | Effect::OpenChatPullRequest { .. }
@@ -2205,6 +2281,7 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::ApproveWorktreeCommand { .. }
         | Effect::RevokeWorktreeCommand { .. }) => multi_repo::perform(client, effect, out).await,
         effect @ (Effect::LoadIssues { .. }
+        | Effect::LoadNewThreadIssues { .. }
         | Effect::LoadIssue { .. }
         | Effect::LoadIssueTransitions { .. }
         | Effect::CommentOnIssue { .. }

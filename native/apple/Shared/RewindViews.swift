@@ -17,8 +17,7 @@ struct RewindActionButton: View {
                     .buttonStyle(.borderless)
                     .otFont(.caption)
                     .disabled(!turn.canRewind)
-                    .otDisabledHelp(
-                        enabled: turn.canRewind, reason: turn.rewindDisabledReason)
+                    .help(turn.canRewind ? turn.rewindHint : turn.rewindDisabledReason ?? "")
                 if !turn.canRewind { TouchReasons(reasons: [turn.rewindDisabledReason]) }
             }
         }
@@ -63,10 +62,17 @@ struct RewindMarkerRow: View {
     }
 }
 
-/// The confirmation, while a rewind is under way.
+/// The confirmation, while a rewind is under way: the title ("Rewind to 11:40 AM"), the message it
+/// goes back to, the one way to rewind as a selected radio row, "What this undoes" (the conversation
+/// and one row per repository, "Nothing to undo" ones included), the note and the boxes a risky
+/// rewind needs ticked, then Cancel and Rewind. The scope row has the keyboard first; Return rewinds
+/// when Rewind is allowed and Esc cancels, and Close takes the keyboard once the result shows.
 struct RewindSheet: View {
     let view: RewindView
     let send: (Intent) -> Void
+    @FocusState private var focus: Field?
+
+    private enum Field: Hashable { case scope, close }
 
     private func rewind(_ input: RewindInput) { send(.rewind(input: input)) }
 
@@ -78,16 +84,34 @@ struct RewindSheet: View {
             if let result = view.result {
                 RewindResultBlock(result: result)
             } else {
+                Text(view.intro).otFont(.body).foregroundStyle(Tokens.Colors.text)
+                    .fixedSize(horizontal: false, vertical: true)
                 if let blocked = view.blocked { Banner(text: blocked, tone: .warning) }
                 if let error = view.error { Banner(text: error, tone: .danger) }
-                Card {
-                    VStack(spacing: 0) {
-                        ForEach(Array(view.repos.enumerated()), id: \.element.path) { index, repo in
-                            if index > 0 { Divider().overlay(Tokens.Colors.border) }
-                            RewindRepoRow(repo: repo)
+                OTVStack(alignment: .leading, spacing: .xs) {
+                    ForEach(view.scopes, id: \.id) { scope in
+                        RewindScopeRow(scope: scope)
+                            .focusable()
+                            .focused($focus, equals: .scope)
+                    }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(view.scopesLabel)
+                OTVStack(alignment: .leading, spacing: .xs) {
+                    Text(view.undoHeading).otFont(.caption, weight: .semibold)
+                        .foregroundStyle(Tokens.Colors.textMuted)
+                        .accessibilityAddTraits(.isHeader)
+                    Card {
+                        VStack(spacing: 0) {
+                            ForEach(Array(view.undo.enumerated()), id: \.offset) { index, row in
+                                if index > 0 { Divider().overlay(Tokens.Colors.border) }
+                                RewindUndoRow(row: row)
+                            }
                         }
                     }
                 }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(view.undoHeading)
                 if let note = view.note {
                     Text(note).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
                         .fixedSize(horizontal: false, vertical: true)
@@ -112,17 +136,21 @@ struct RewindSheet: View {
             case .confirm, .done: EmptyView()
             }
             Spacer(minLength: 0)
-            Button(done ? "Close" : "Cancel") { rewind(.cancel) }
+            Button(done ? "Close" : view.cancelLabel) { rewind(.cancel) }
                 .buttonStyle(.bordered)
                 .disabled(view.stage == .working)
                 .keyboardShortcut(.cancelAction)
+                .focused($focus, equals: .close)
             if !done {
-                Button("Rewind") { rewind(.confirm) }
+                Button(view.confirmLabel) { rewind(.confirm) }
                     .buttonStyle(.borderedProminent).tint(OTTheme.toneActive)
+                    .keyboardShortcut(.defaultAction)
                     .disabled(!view.canConfirm || busy)
                     .otDisabledHelp(enabled: view.canConfirm, reason: view.confirmDisabledReason)
             }
         }
+        .onAppear { focus = done ? .close : .scope }
+        .onChange(of: done) { _, now in if now { focus = .close } }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             #if os(iOS)
             if !done, !view.canConfirm, let reason = view.confirmDisabledReason {
@@ -146,24 +174,59 @@ struct RewindSheet: View {
     }
 }
 
-private struct RewindRepoRow: View {
-    let repo: RewindRepoView
+/// One way to rewind, as a radio row with its one-line consequence.
+private struct RewindScopeRow: View {
+    let scope: RewindScopeView
+
+    var body: some View {
+        OTHStack(alignment: .top, spacing: .sm) {
+            Image(systemName: scope.selected ? "largecircle.fill.circle" : "circle")
+                .foregroundStyle(scope.selected ? OTTheme.toneActive : Tokens.Colors.textMuted)
+                .accessibilityHidden(true)
+            OTVStack(alignment: .leading, spacing: .xxs) {
+                Text(scope.label).otFont(.body, weight: .semibold).foregroundStyle(Tokens.Colors.text)
+                Text(scope.consequence).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            OTSpacer(minLength: .sm)
+        }
+        .otPadding(.vertical, .sm)
+        .otPadding(.horizontal, .md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            scope.selected ? OTTheme.toneActive.opacity(Tokens.Opacity.selection) : .clear,
+            in: RoundedRectangle(cornerRadius: Tokens.Radius.sm)
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(scope.selected ? .isSelected : [])
+    }
+}
+
+/// One line of "What this undoes": the conversation, or a repository, with what is lost there.
+private struct RewindUndoRow: View {
+    let row: RewindUndoRowView
 
     var body: some View {
         OTVStack(alignment: .leading, spacing: .xxs) {
-            Text(repo.name).otFont(.body, weight: .semibold).foregroundStyle(Tokens.Colors.text)
-                .help(repo.path)
-            Text("\(repo.filesLabel) · \(repo.commitsLabel)")
-                .otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
-            ForEach(Array(repo.warnings.enumerated()), id: \.offset) { _, warning in
+            OTHStack(alignment: .firstTextBaseline, spacing: .sm) {
+                Text(row.name).otFont(row.mono ? .mono : .body, weight: .semibold)
+                    .foregroundStyle(Tokens.Colors.text).lineLimit(1).truncationMode(.head)
+                    .help(row.path)
+                Text("\u{b7} \(row.summary)").otFont(.body)
+                    .foregroundStyle(row.nothingToUndo ? Tokens.Colors.textMuted : Tokens.Colors.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                OTSpacer(minLength: .sm)
+                Text(row.tag).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+            }
+            ForEach(Array(row.warnings.enumerated()), id: \.offset) { _, warning in
                 Text(warning).otFont(.caption).foregroundStyle(Tokens.Colors.toneWarning)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            ForEach(Array(repo.outsideChanges.enumerated()), id: \.offset) { _, path in
+            ForEach(Array(row.outsideChanges.enumerated()), id: \.offset) { _, path in
                 Text(path).otFont(.mono).foregroundStyle(Tokens.Colors.textMuted).lineLimit(1)
                     .truncationMode(.head)
             }
-            if let problem = repo.problem {
+            if let problem = row.problem {
                 Text(problem).otFont(.caption).foregroundStyle(Tokens.Colors.toneDanger)
                     .fixedSize(horizontal: false, vertical: true)
             }

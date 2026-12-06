@@ -550,6 +550,277 @@ pub struct ChatListItem {
     /// What the chat needs from the user (`chat.list`, `chat.get`, the `chatChanged` stream).
     #[serde(default)]
     pub attention: ChatAttention,
+    /// What the list row says beyond the chat itself: the latest turn's end, the
+    /// line about what the agent is doing or asking, and where the chat works. Derived by the
+    /// daemon on read, never stored; empty where the daemon did not look (`chat.children`).
+    #[serde(default, skip_serializing_if = "ChatRowDetail::is_empty")]
+    pub detail: ChatRowDetail,
+}
+
+/// How `chat.list` orders chats. Pinned chats still come first in the active list, whatever the
+/// sort.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChatSort {
+    /// Most recent activity first (the settled list: most recently settled first).
+    #[default]
+    Updated,
+    /// Newest created first.
+    Created,
+    /// Title A to Z, ignoring case.
+    Title,
+}
+
+/// The state a thread is in, derived from what the daemon already has (no stored status):
+/// `chat.list` filters by it and `chat.counts` counts it. Archived and deleted chats have none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChatState {
+    /// An open question or permission request (its own turn's, or a chat it delegated), or a
+    /// turn that failed or was lost and has not been looked at since (the chat is still unread).
+    NeedsYou,
+    /// A turn is in flight and needs nothing.
+    Working,
+    /// Nothing needs you and nothing runs; the latest turn finished, the chat is not settled and
+    /// it changed files the user has not looked at (or that changed again since).
+    ToReview,
+    /// Nothing pending: settled chats are idle too.
+    Idle,
+}
+
+impl ChatState {
+    /// The name `chat_states.state` stores in its view.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NeedsYou => "needs_you",
+            Self::Working => "working",
+            Self::ToReview => "to_review",
+            Self::Idle => "idle",
+        }
+    }
+}
+
+/// What narrows and orders a `chat.list` page, besides the list (`view`) it reads.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatListFilter {
+    /// Only chats in this derived state.
+    #[serde(default)]
+    pub state: Option<ChatState>,
+    /// Only chats whose title contains this, ignoring case; blank keeps every chat.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// Only chats working in a repository of this project.
+    #[serde(default)]
+    pub project_id: Option<crate::ProjectId>,
+    #[serde(default)]
+    pub sort: ChatSort,
+}
+
+/// How many chats each tab of the thread list holds (`chat.counts`), under the same title and
+/// project filter as `chat.list` but whatever its state filter. Deleted chats are never counted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatCounts {
+    /// Everything not archived: settled chats included.
+    pub active: u32,
+    pub needs_you: u32,
+    pub working: u32,
+    pub to_review: u32,
+    pub idle: u32,
+    pub archived: u32,
+}
+
+/// What kind of line a row's [`ChatActivity`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChatActivityKind {
+    /// The tool the running turn called last.
+    Tool,
+    /// A tool-permission prompt waits: `tool` and its command or target.
+    Approval,
+    /// A clarifying question waits: `text` is its first question.
+    Question,
+    /// The latest turn finished: `text` is the start of what it said.
+    Outcome,
+    /// The latest turn failed, or the daemon died mid-turn (`lost`).
+    Failure,
+}
+
+/// One line about what a thread's agent is doing or asking, for its list row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatActivity {
+    pub kind: ChatActivityKind,
+    /// The tool, for [`ChatActivityKind::Tool`] and [`ChatActivityKind::Approval`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    /// The tool's target or command, the question, or the outcome: one line, already trimmed.
+    pub text: String,
+    /// The turn was lost (the daemon died mid-turn), for [`ChatActivityKind::Failure`].
+    #[serde(default)]
+    pub lost: bool,
+}
+
+/// The longest a row's one line runs, in characters.
+const ACTIVITY_MAX: usize = 140;
+
+/// The first non-blank line of `text`, trimmed and cut to [`ACTIVITY_MAX`] characters.
+fn one_line(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    if line.chars().count() > ACTIVITY_MAX {
+        let cut: String = line.chars().take(ACTIVITY_MAX - 1).collect();
+        format!("{}…", cut.trim_end())
+    } else {
+        line.to_owned()
+    }
+}
+
+/// What a tool call acts on, from its input: the first of its command, file, pattern, address,
+/// query or description the input names.
+fn tool_target(input: &serde_json::Value) -> String {
+    [
+        "command",
+        "file_path",
+        "path",
+        "notebook_path",
+        "pattern",
+        "url",
+        "query",
+        "description",
+        "prompt",
+    ]
+    .iter()
+    .find_map(|key| input.get(key).and_then(serde_json::Value::as_str))
+    .map(one_line)
+    .unwrap_or_default()
+}
+
+impl ChatActivity {
+    /// The line of a running turn: `tool` and what its input acts on.
+    #[must_use]
+    pub fn tool(tool: &str, input: &serde_json::Value) -> Self {
+        Self {
+            kind: ChatActivityKind::Tool,
+            tool: Some(tool.to_owned()),
+            text: tool_target(input),
+            lost: false,
+        }
+    }
+
+    /// The line of a chat waiting on a tool prompt: the tool and its target, else the blocked
+    /// path, else the agent's own description of the call.
+    #[must_use]
+    pub fn approval(
+        tool: &str,
+        input: &serde_json::Value,
+        description: Option<&str>,
+        blocked_path: Option<&str>,
+    ) -> Self {
+        let text = Some(tool_target(input))
+            .filter(|target| !target.is_empty())
+            .or_else(|| blocked_path.map(one_line))
+            .or_else(|| description.map(one_line))
+            .unwrap_or_default();
+        Self {
+            kind: ChatActivityKind::Approval,
+            tool: Some(tool.to_owned()),
+            text,
+            lost: false,
+        }
+    }
+
+    /// The line of a chat that waits on a delegated chat's prompt or question.
+    #[must_use]
+    pub fn waiting_on_a_child() -> Self {
+        Self {
+            kind: ChatActivityKind::Approval,
+            tool: None,
+            text: "An agent it delegated to is waiting for you".to_owned(),
+            lost: false,
+        }
+    }
+
+    /// The line of a chat waiting on a question.
+    #[must_use]
+    pub fn question(question: &str) -> Self {
+        Self {
+            kind: ChatActivityKind::Question,
+            tool: None,
+            text: one_line(question),
+            lost: false,
+        }
+    }
+
+    /// The line of an idle chat: how its latest turn ended, with the turn's outcome text. `None`
+    /// before the first turn.
+    #[must_use]
+    pub fn outcome(latest: Option<TurnStatus>, outcome: Option<&str>) -> Option<Self> {
+        let text = outcome.map(one_line).unwrap_or_default();
+        match latest? {
+            status @ (TurnStatus::Completed | TurnStatus::Cancelled) => Some(Self {
+                kind: ChatActivityKind::Outcome,
+                tool: None,
+                text: if text.is_empty() && status == TurnStatus::Cancelled {
+                    "Stopped".to_owned()
+                } else {
+                    text
+                },
+                lost: false,
+            }),
+            status @ (TurnStatus::Failed | TurnStatus::Interrupted) => Some(Self {
+                kind: ChatActivityKind::Failure,
+                tool: None,
+                text,
+                lost: status == TurnStatus::Interrupted,
+            }),
+            TurnStatus::Queued | TurnStatus::Running => None,
+        }
+    }
+}
+
+/// Where a thread works: the project of its first checkout's repository (the repository's own
+/// name when no project holds it) and that checkout's branch.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatPlace {
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+}
+
+/// The derived extras of a list row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatRowDetail {
+    /// How the chat's latest turn stands; none before its first turn.
+    #[serde(default)]
+    pub latest_turn: Option<TurnStatus>,
+    #[serde(default)]
+    pub activity: Option<ChatActivity>,
+    #[serde(default)]
+    pub place: Option<ChatPlace>,
+    /// How many changed files the daemon last saw the chat make that the user has not looked at
+    /// (no mark, or a mark of an older version of the file). Zero for a chat with none.
+    #[serde(default)]
+    pub unreviewed_files: u32,
+}
+
+impl ChatRowDetail {
+    /// Whether it says nothing.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.latest_turn.is_none()
+            && self.activity.is_none()
+            && self.place.is_none()
+            && self.unreviewed_files == 0
+    }
 }
 
 /// Where a delegated child stands, as the parent's Agents list and child card show it (plan
@@ -848,6 +1119,9 @@ pub enum ChatRunOutcome {
 #[serde(rename_all = "camelCase")]
 pub enum PermissionChoice {
     Allow,
+    /// Allow this one, and every later request of the thread that the rule formed from it covers
+    /// ([`crate::RuleSpec`]). Refused when no safe rule can be formed.
+    AlwaysAllow,
     Deny,
 }
 
@@ -874,7 +1148,7 @@ impl PermissionAnswer {
     #[must_use]
     pub fn from_choice(choice: PermissionChoice, message: Option<String>) -> Self {
         match choice {
-            PermissionChoice::Allow => Self::Allow,
+            PermissionChoice::Allow | PermissionChoice::AlwaysAllow => Self::Allow,
             PermissionChoice::Deny => Self::Deny {
                 message: message.filter(|m| !m.trim().is_empty()),
             },
@@ -903,6 +1177,8 @@ pub enum PermissionResolvedBy {
     /// The turn was cancelled while the request was pending.
     Cancel,
     Interrupted,
+    /// An "always allow in this thread" rule covered it: nobody was asked.
+    Rule,
 }
 
 impl PermissionResolvedBy {
@@ -912,6 +1188,7 @@ impl PermissionResolvedBy {
             Self::User => "user",
             Self::Cancel => "cancel",
             Self::Interrupted => "interrupted",
+            Self::Rule => "rule",
         }
     }
 }
@@ -924,6 +1201,7 @@ impl FromStr for PermissionResolvedBy {
             "user" => Ok(Self::User),
             "cancel" => Ok(Self::Cancel),
             "interrupted" => Ok(Self::Interrupted),
+            "rule" => Ok(Self::Rule),
             _ => Err(ChatParseError {
                 what: "permission resolver",
                 value: s.to_owned(),

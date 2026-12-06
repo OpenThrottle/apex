@@ -11,6 +11,15 @@
 //! **Messages.** An empty commit message lets otd write one. Ship all sends the messages typed so
 //! far, by checkout.
 //!
+//! **Looked at.** The review marks files the user has looked at (`chat.changes.mark`): a check beside
+//! each file, a "Looked at 3 of 9 files" bar, and Mark looked at on the selected file (key V). The
+//! daemon owns the marks and answers each file's `looked_at`; a file that changed since its mark
+//! comes back not looked at. A mark or unmark shows at once and is sent to the daemon.
+//!
+//! **Line comments.** Picking a diff line and typing a comment makes a quoted block (`> path:line`,
+//! `> <the line>`, then the comment) that the app puts in the composer's draft
+//! ([`ChatChangesModel::take_comment`]); the agent gets it with the next message.
+//!
 //! **Base.** "Branch" compares against the merge base with the repository's default branch (what
 //! the branch holds), "Uncommitted" against `HEAD` (what is not committed yet).
 
@@ -18,14 +27,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ot_client::domain::{ChatId, CheckoutId, RepositoryId};
 use ot_client::{
-    ChangesBase, ChatChanges, DiffLineKind, FileChangeKind, GitActionStep, RepoActionResult,
-    RepoChanges,
+    ChangesBase, ChatChanges, DiffLineKind, FileChangeKind, FileDiff, GitActionStep,
+    RepoActionResult, RepoChanges,
 };
 
 use crate::chat_ref::pr_label;
 use crate::client::ClientFailure;
 use crate::common::{OFFLINE_REASON, count_of};
 use crate::effect::Effect;
+use crate::stepper::StepDirection;
 use crate::toasts::{Toast, ToastAction};
 
 /// What the changes are measured against.
@@ -52,6 +62,16 @@ impl ChangesBaseChoice {
             Self::Head => "Uncommitted",
         }
     }
+
+    /// The review's tab for this base. There is no "Last turn" tab: the daemon reads a chat's
+    /// changes against the branch's merge base or against `HEAD`, never against where a turn
+    /// began, so what a single turn changed cannot be told from the data.
+    const fn tab_label(self) -> &'static str {
+        match self {
+            Self::MergeBase => "All",
+            Self::Head => "Uncommitted",
+        }
+    }
 }
 
 /// What the user can do in the changes panel. A UI sends these through `Intent::Changes`.
@@ -70,6 +90,25 @@ pub enum ChangesInput {
     ToggleFile {
         key: String,
         path: String,
+    },
+    /// Show or fold the changes panel (the toolbar's Changes button and the panel's own bar).
+    SetOpen {
+        open: bool,
+    },
+    /// Open the panel at a file: its repository's group unfolded and its hunks open (the
+    /// properties column's changed files). `key` is `ChangeGroupView::key`.
+    Reveal {
+        key: String,
+        path: String,
+    },
+    /// Pick the file the review shows (`ChangeGroupView::key` and the file's path).
+    SelectFile {
+        key: String,
+        path: String,
+    },
+    /// Move the review to the previous or next file, in the order the list shows (no wrapping).
+    StepFile {
+        direction: StepDirection,
     },
     /// The commit message box of a repository changed. Empty lets otd write the message.
     SetCommitMessage {
@@ -95,6 +134,26 @@ pub enum ChangesInput {
     DismissResult {
         key: String,
     },
+    /// Mark a file looked at, or take the mark off (`ChangeGroupView::key` and the path).
+    ToggleLookedAt {
+        key: String,
+        path: String,
+    },
+    /// Mark the file the review shows looked at, or take the mark off (key V).
+    ToggleSelectedLookedAt,
+    /// Pick a line of the file the review shows to comment on: its hunk and its place in the
+    /// hunk, as the view lists them. Picking the picked line again lets it go.
+    PickCommentLine {
+        hunk: u32,
+        line: u32,
+    },
+    /// The comment box changed.
+    SetCommentText {
+        text: String,
+    },
+    /// Add the comment to the message being written. The app does this one
+    /// ([`ChatChangesModel::take_comment`]); the model itself does nothing.
+    SubmitComment,
 }
 
 /// One repository action.
@@ -135,6 +194,10 @@ pub enum Event {
     ShipDone {
         outcome: Result<Vec<RepoActionResult>, ClientFailure>,
     },
+    /// A mark or unmark was answered.
+    MarkDone {
+        outcome: Result<(), ClientFailure>,
+    },
 }
 
 /// One changed line of a hunk: drawn as is.
@@ -145,6 +208,12 @@ pub struct DiffLineView {
     pub text: String,
     /// git marked it "No newline at end of file".
     pub no_newline_at_eof: bool,
+    /// The line's number in the old file: none for an added line.
+    pub old_line: Option<u32>,
+    /// The line's number in the new file: none for a removed line.
+    pub new_line: Option<u32>,
+    /// The line the comment box is about (review only).
+    pub picked: bool,
 }
 
 /// What a diff line is.
@@ -164,7 +233,7 @@ pub struct DiffHunkView {
 }
 
 /// One changed file.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ChangedFileView {
     pub path: String,
     /// For a rename or copy, where it came from.
@@ -180,6 +249,10 @@ pub struct ChangedFileView {
     pub expanded: bool,
     pub has_hunks: bool,
     pub hunks: Vec<DiffHunkView>,
+    /// The user has looked at this version of the file.
+    pub looked_at: bool,
+    /// The file can be marked: it is in a checkout and the daemon is reachable.
+    pub can_mark: bool,
 }
 
 /// A pull request of the chat in one repository.
@@ -204,7 +277,7 @@ pub struct GroupResultView {
 }
 
 /// One repository of the chat, ready to draw.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ChangeGroupView {
     /// What every action of the group takes: its checkout's id (a submodule that is not a
     /// checkout is keyed by its path, and has no actions).
@@ -258,7 +331,7 @@ pub struct ChangesBaseOptionView {
 }
 
 /// The changes panel, ready to draw.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ChangesView {
     /// The chat has started: a chat not started yet has no changes.
     pub visible: bool,
@@ -281,6 +354,249 @@ pub struct ChangesView {
     pub ship_all_disabled_reason: Option<String>,
     /// Ship all is running.
     pub shipping: bool,
+    /// The panel is open. It is the app's state, so the toolbar and a changed file can open it.
+    pub open: bool,
+    /// The wide layout's review: tabs, the file list by repository and directory, and the
+    /// selected file's diff. Present while the panel is open; the app drops it on a narrow
+    /// window, which keeps the panel above the composer.
+    pub review: Option<ChangesReviewView>,
+    /// How many of the changed files the user has looked at.
+    pub progress: ReviewProgressView,
+}
+
+/// "Looked at 3 of 9 files", with the bar's fill.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReviewProgressView {
+    pub looked: u32,
+    pub total: u32,
+    /// "Looked at".
+    pub label: String,
+    /// "3 of 9 files", or "No files" with nothing to look at.
+    pub count_label: String,
+    /// 0 to 100: how much of the bar is filled.
+    pub percent: u32,
+}
+
+/// One tab over the review's file list. Only the bases the daemon can read are tabs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewTabView {
+    pub label: String,
+    /// The base the tab compares against (`ChangesInput::SetBase`).
+    pub base: ChangesBaseChoice,
+    /// How many files, known only for the tab on screen.
+    pub count: Option<u32>,
+    pub selected: bool,
+}
+
+/// One file in the review's list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewFileView {
+    /// The repository's `ChangeGroupView::key`.
+    pub key: String,
+    pub path: String,
+    /// The file's name, without its directory.
+    pub name: String,
+    pub kind_label: String,
+    pub additions: u32,
+    pub deletions: u32,
+    pub binary: bool,
+    pub selected: bool,
+    /// The user has looked at this version of the file: the check beside it is drawn.
+    pub looked_at: bool,
+    /// "Looked at" or "Not looked at", for the check.
+    pub check_label: String,
+    /// The check can be pressed.
+    pub can_mark: bool,
+}
+
+/// The files of one directory, in the order git lists them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewDirView {
+    /// The directory's path, or "Repository root".
+    pub label: String,
+    pub files: Vec<ReviewFileView>,
+}
+
+/// One repository of the review's list. A thread with several repositories heads each one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewRepositoryView {
+    /// The repository's `ChangeGroupView::key`: its actions are that group's.
+    pub key: String,
+    pub name: String,
+    pub branch_label: String,
+    pub files_label: String,
+    pub additions: u32,
+    pub deletions: u32,
+    /// Draw the name above the directories (more than one repository).
+    pub show_heading: bool,
+    pub dirs: Vec<ReviewDirView>,
+}
+
+/// The file the review shows: its header and its diff. Only this file's hunks are in the view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewSelectedView {
+    pub key: String,
+    pub path: String,
+    pub original_path: Option<String>,
+    pub repository_name: String,
+    pub kind_label: String,
+    pub additions: u32,
+    pub deletions: u32,
+    pub binary: bool,
+    pub submodule: bool,
+    pub hunks: Vec<DiffHunkView>,
+    /// "4 of 9".
+    pub position_label: String,
+    pub can_previous: bool,
+    pub can_next: bool,
+    pub looked_at: bool,
+    /// "Mark looked at", or "Looked at" once it is (pressing it again takes the mark off).
+    pub mark_label: String,
+    /// The key that does it: "V".
+    pub mark_shortcut: String,
+    pub can_mark: bool,
+    /// The line comment box under the diff.
+    pub comment: ReviewCommentView,
+}
+
+/// The comment box under the diff: the line it is about, the text and what adding does.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReviewCommentView {
+    /// The picked line as the agent will read it: "src/lib.rs:12". None until a line is picked.
+    pub target: Option<String>,
+    /// The picked line's text.
+    pub line_text: Option<String>,
+    pub text: String,
+    pub placeholder: String,
+    /// "Add to message".
+    pub submit_label: String,
+    pub can_submit: bool,
+    /// Why it cannot be added yet.
+    pub submit_disabled_reason: Option<String>,
+}
+
+/// The three-pane review beside the conversation (wide windows).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChangesReviewView {
+    pub tabs: Vec<ReviewTabView>,
+    pub repositories: Vec<ReviewRepositoryView>,
+    pub selected: Option<ReviewSelectedView>,
+    pub progress: ReviewProgressView,
+}
+
+/// `paths` grouped by directory, in the order each directory first appears; each directory lists
+/// indices into `paths` in their order.
+fn by_directory(paths: &[&str]) -> Vec<(String, Vec<usize>)> {
+    let mut dirs: Vec<(String, Vec<usize>)> = Vec::new();
+    for (index, path) in paths.iter().enumerate() {
+        let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+        match dirs.iter_mut().find(|(name, _)| name == dir) {
+            Some((_, files)) => files.push(index),
+            None => dirs.push((dir.to_owned(), vec![index])),
+        }
+    }
+    dirs
+}
+
+/// The hunks of `file` as lines with their numbers. `picked` is the (hunk, line) the comment box is
+/// about, when it is in this file.
+fn hunk_views(file: &FileDiff, picked: Option<(usize, usize)>) -> Vec<DiffHunkView> {
+    file.hunks
+        .iter()
+        .enumerate()
+        .map(|(h, hunk)| {
+            let (mut old, mut new) = (hunk.old_start, hunk.new_start);
+            DiffHunkView {
+                header: hunk.header.clone(),
+                lines: hunk
+                    .lines
+                    .iter()
+                    .enumerate()
+                    .map(|(l, line)| {
+                        let (old_line, new_line) = match line.kind {
+                            DiffLineKind::Context => {
+                                let numbers = (Some(old), Some(new));
+                                old += 1;
+                                new += 1;
+                                numbers
+                            }
+                            DiffLineKind::Added => {
+                                let numbers = (None, Some(new));
+                                new += 1;
+                                numbers
+                            }
+                            DiffLineKind::Removed => {
+                                let numbers = (Some(old), None);
+                                old += 1;
+                                numbers
+                            }
+                        };
+                        DiffLineView {
+                            kind: match line.kind {
+                                DiffLineKind::Context => DiffLineKindView::Context,
+                                DiffLineKind::Added => DiffLineKindView::Added,
+                                DiffLineKind::Removed => DiffLineKindView::Removed,
+                            },
+                            text: line.text.clone(),
+                            no_newline_at_eof: line.no_newline_at_eof,
+                            old_line,
+                            new_line,
+                            picked: picked == Some((h, l)),
+                        }
+                    })
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+/// The line a comment is about: where it is in the diff.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CommentLine {
+    key: String,
+    path: String,
+    hunk: usize,
+    line: usize,
+}
+
+/// A comment ready to go in a message: the text, with the file and line it is about quoted above.
+///
+/// ```text
+/// > src/lib.rs:12
+/// > log("started");
+/// What does this log for?
+/// ```
+///
+/// A removed line has the old file's number and "(removed)" after it; with several repositories the
+/// repository's name follows ("(in apex)"), since the same path can be in each.
+#[must_use]
+pub fn comment_block(
+    path: &str,
+    line: u32,
+    removed: bool,
+    repository: Option<&str>,
+    line_text: &str,
+    comment: &str,
+) -> String {
+    let mut place = format!("{path}:{line}");
+    match (removed, repository) {
+        (true, Some(name)) => place.push_str(&format!(" (removed line, in {name})")),
+        (true, None) => place.push_str(" (removed line)"),
+        (false, Some(name)) => place.push_str(&format!(" (in {name})")),
+        (false, None) => {}
+    }
+    format!("> {place}\n> {line_text}\n{}", comment.trim())
+}
+
+/// `block` after what is already written in `draft`, a blank line between, a line break after.
+#[must_use]
+pub fn append_to_draft(draft: &str, block: &str) -> String {
+    let before = draft.trim_end();
+    if before.is_empty() {
+        format!("{block}\n")
+    } else {
+        format!("{before}\n\n{block}\n")
+    }
 }
 
 /// The changes panel's model.
@@ -300,6 +616,12 @@ pub struct ChatChangesModel {
     busy: BTreeMap<CheckoutId, GroupAction>,
     shipping: bool,
     results: BTreeMap<String, GroupResultView>,
+    open: bool,
+    /// The file the review shows, as (group key, path); the first file while unset or gone.
+    selected: Option<(String, String)>,
+    /// The diff line the comment box is about.
+    comment_line: Option<CommentLine>,
+    comment_text: String,
 }
 
 fn group_key(group: &RepoChanges) -> String {
@@ -452,6 +774,170 @@ impl ChatChangesModel {
                 outcome,
             } => self.action_done(checkout_id, action, outcome),
             Event::ShipDone { outcome } => self.ship_done(outcome),
+            Event::MarkDone { outcome } => match outcome {
+                Ok(()) => Vec::new(),
+                Err(failure) => {
+                    // The mark shown never reached the daemon: read what it holds.
+                    let mut effects = Toast::action_failed("Could not save the mark", &failure);
+                    effects.extend(self.load());
+                    effects
+                }
+            },
+        }
+    }
+
+    /// Whether `file` of `group` can be marked: the group is a checkout git could read, the file
+    /// has the fingerprint a mark is made at, and the daemon is reachable.
+    fn markable(&self, group: &RepoChanges, file: &FileDiff) -> bool {
+        self.online
+            && group.checkout_id.is_some()
+            && group.error.is_none()
+            && !file.fingerprint.is_empty()
+    }
+
+    /// Mark the file looked at, or take its mark off, and tell the daemon.
+    fn toggle_looked_at(&mut self, key: &str, path: &str) -> Vec<Effect> {
+        let Some(chat_id) = self.chat_id else {
+            return Vec::new();
+        };
+        let Some(group) = self.group(key) else {
+            return Vec::new();
+        };
+        let (Some(checkout_id), Some(file)) = (
+            group.checkout_id,
+            group.diff.files.iter().find(|f| f.path == path),
+        ) else {
+            return Vec::new();
+        };
+        if !self.markable(group, file) {
+            return Vec::new();
+        }
+        let looked = !file.looked_at;
+        let (path, fingerprint) = (file.path.clone(), file.fingerprint.clone());
+        if let Some(file) = self
+            .changes
+            .as_mut()
+            .and_then(|c| c.groups.iter_mut().find(|g| group_key(g) == key))
+            .and_then(|g| g.diff.files.iter_mut().find(|f| f.path == path))
+        {
+            file.looked_at = looked;
+        }
+        vec![if looked {
+            Effect::MarkChatFile {
+                chat_id,
+                checkout_id,
+                path,
+                fingerprint,
+            }
+        } else {
+            Effect::UnmarkChatFile {
+                chat_id,
+                checkout_id,
+                path,
+            }
+        }]
+    }
+
+    /// How many of the files that can be marked have been looked at.
+    fn progress(&self) -> ReviewProgressView {
+        let (mut looked, mut total) = (0_u32, 0_u32);
+        for group in self.changes.iter().flat_map(|c| &c.groups) {
+            if group.checkout_id.is_none() || group.error.is_some() {
+                continue;
+            }
+            for file in &group.diff.files {
+                total += 1;
+                looked += u32::from(file.looked_at);
+            }
+        }
+        ReviewProgressView {
+            looked,
+            total,
+            label: "Looked at".to_owned(),
+            count_label: if total == 0 {
+                "No files".to_owned()
+            } else {
+                format!("{looked} of {}", count_of(total, "file", "files"))
+            },
+            percent: (looked * 100).checked_div(total).unwrap_or(0),
+        }
+    }
+
+    /// The (hunk, line) of the picked comment line when it is in the file (`key`, `path`).
+    fn picked_in(&self, key: &str, path: &str) -> Option<(usize, usize)> {
+        self.comment_line
+            .as_ref()
+            .filter(|c| c.key == key && c.path == path)
+            .map(|c| (c.hunk, c.line))
+    }
+
+    /// The picked line with its file, as the comment block quotes it: (path, number, removed,
+    /// repository when several, the line's text).
+    fn comment_target(&self) -> Option<(String, u32, bool, Option<String>, String)> {
+        let pick = self.comment_line.as_ref()?;
+        let group = self.group(&pick.key)?;
+        let file = group.diff.files.iter().find(|f| f.path == pick.path)?;
+        let hunk = file.hunks.get(pick.hunk)?;
+        let line = hunk.lines.get(pick.line)?;
+        let views = hunk_views(file, None);
+        let view = views.get(pick.hunk)?.lines.get(pick.line)?;
+        let removed = line.kind == DiffLineKind::Removed;
+        let number = if removed {
+            view.old_line
+        } else {
+            view.new_line
+        }?;
+        let several = self.changes.as_ref().is_some_and(|c| c.groups.len() > 1);
+        Some((
+            file.path.clone(),
+            number,
+            removed,
+            several.then(|| group.name.clone()),
+            line.text.clone(),
+        ))
+    }
+
+    /// The comment as a block for the message, once there is a picked line and a text; the box is
+    /// empty and the line let go. None while it cannot be added.
+    pub fn take_comment(&mut self) -> Option<String> {
+        if self.comment_text.trim().is_empty() {
+            return None;
+        }
+        let (path, line, removed, repository, text) = self.comment_target()?;
+        let block = comment_block(
+            &path,
+            line,
+            removed,
+            repository.as_deref(),
+            &text,
+            &self.comment_text,
+        );
+        self.comment_text.clear();
+        self.comment_line = None;
+        Some(block)
+    }
+
+    fn comment_view(&self, key: &str, path: &str) -> ReviewCommentView {
+        let target = self
+            .comment_target()
+            .filter(|_| self.picked_in(key, path).is_some());
+        let has_text = !self.comment_text.trim().is_empty();
+        ReviewCommentView {
+            target: target
+                .as_ref()
+                .map(|(path, line, ..)| format!("{path}:{line}")),
+            line_text: target.as_ref().map(|(.., text)| text.clone()),
+            text: self.comment_text.clone(),
+            placeholder: "Comment on a line, and the agent takes it as the next message".to_owned(),
+            submit_label: "Add to message".to_owned(),
+            can_submit: target.is_some() && has_text,
+            submit_disabled_reason: if target.is_none() {
+                Some("Pick a line first".to_owned())
+            } else if !has_text {
+                Some("Write a comment first".to_owned())
+            } else {
+                None
+            },
         }
     }
 
@@ -702,6 +1188,42 @@ impl ChatChangesModel {
                 }
                 Vec::new()
             }
+            ChangesInput::SetOpen { open } => {
+                self.open = open && self.chat_id.is_some();
+                Vec::new()
+            }
+            ChangesInput::Reveal { key, path } => {
+                if self.chat_id.is_none() {
+                    return Vec::new();
+                }
+                self.open = true;
+                self.collapsed.remove(&key);
+                self.open_files.insert((key.clone(), path.clone()));
+                self.selected = Some((key, path));
+                Vec::new()
+            }
+            ChangesInput::SelectFile { key, path } => {
+                self.selected = Some((key, path));
+                Vec::new()
+            }
+            ChangesInput::StepFile { direction } => {
+                if !self.open {
+                    return Vec::new();
+                }
+                let order = self.review_order();
+                let at = self
+                    .selection(&order)
+                    .and_then(|sel| order.iter().position(|e| *e == sel));
+                let to = match (at, direction) {
+                    (Some(at), StepDirection::Next) => at.checked_add(1),
+                    (Some(at), StepDirection::Previous) => at.checked_sub(1),
+                    (None, _) => None,
+                };
+                if let Some(entry) = to.and_then(|to| order.get(to)) {
+                    self.selected = Some(entry.clone());
+                }
+                Vec::new()
+            }
             ChangesInput::SetCommitMessage { key, text } => {
                 if text.is_empty() {
                     self.messages.remove(&key);
@@ -718,6 +1240,49 @@ impl ChatChangesModel {
                 self.results.remove(&key);
                 Vec::new()
             }
+            ChangesInput::ToggleLookedAt { key, path } => self.toggle_looked_at(&key, &path),
+            ChangesInput::ToggleSelectedLookedAt => {
+                if !self.open {
+                    return Vec::new();
+                }
+                let order = self.review_order();
+                match self.selection(&order) {
+                    Some((key, path)) => self.toggle_looked_at(&key, &path),
+                    None => Vec::new(),
+                }
+            }
+            ChangesInput::PickCommentLine { hunk, line } => {
+                let order = self.review_order();
+                let Some((key, path)) = self.selection(&order) else {
+                    return Vec::new();
+                };
+                let (hunk, line) = (hunk as usize, line as usize);
+                let exists = self
+                    .group(&key)
+                    .and_then(|g| g.diff.files.iter().find(|f| f.path == path))
+                    .and_then(|f| f.hunks.get(hunk))
+                    .is_some_and(|h| line < h.lines.len());
+                if exists {
+                    let pick = CommentLine {
+                        key,
+                        path,
+                        hunk,
+                        line,
+                    };
+                    self.comment_line = if self.comment_line.as_ref() == Some(&pick) {
+                        None
+                    } else {
+                        Some(pick)
+                    };
+                }
+                Vec::new()
+            }
+            ChangesInput::SetCommentText { text } => {
+                self.comment_text = text;
+                Vec::new()
+            }
+            // The app adds the comment to the message: see `take_comment`.
+            ChangesInput::SubmitComment => Vec::new(),
             ChangesInput::Commit { key } => self.run(&key, GroupAction::Commit),
             ChangesInput::Push { key } => self.run(&key, GroupAction::Push),
             ChangesInput::OpenPullRequest { key } => self.run(&key, GroupAction::PullRequest),
@@ -828,6 +1393,7 @@ impl ChatChangesModel {
             )
         };
         let ship_block = self.ship_block();
+        let review = self.review_view(&groups, files_changed);
         ChangesView {
             visible: self.chat_id.is_some(),
             loading: self.loading,
@@ -862,7 +1428,150 @@ impl ChatChangesModel {
             can_ship_all: ship_block.is_none(),
             ship_all_disabled_reason: ship_block,
             shipping: self.shipping,
+            open: self.open,
+            review,
+            progress: self.progress(),
         }
+    }
+
+    /// Every file in the order the review lists them: by repository, then directory.
+    fn review_order(&self) -> Vec<(String, String)> {
+        let mut order = Vec::new();
+        for group in self.changes.iter().flat_map(|c| &c.groups) {
+            let key = group_key(group);
+            let paths: Vec<&str> = group.diff.files.iter().map(|f| f.path.as_str()).collect();
+            for (_, files) in by_directory(&paths) {
+                order.extend(
+                    files
+                        .into_iter()
+                        .map(|i| (key.clone(), paths[i].to_owned())),
+                );
+            }
+        }
+        order
+    }
+
+    /// The file the review shows: the one picked while it is still listed, else the first.
+    fn selection(&self, order: &[(String, String)]) -> Option<(String, String)> {
+        self.selected
+            .as_ref()
+            .filter(|entry| order.contains(entry))
+            .or_else(|| order.first())
+            .cloned()
+    }
+
+    fn review_view(
+        &self,
+        groups: &[ChangeGroupView],
+        files_changed: u32,
+    ) -> Option<ChangesReviewView> {
+        if !self.open || self.chat_id.is_none() {
+            return None;
+        }
+        let order = self.review_order();
+        let selection = self.selection(&order);
+        let tabs = [ChangesBaseChoice::MergeBase, ChangesBaseChoice::Head]
+            .into_iter()
+            .map(|base| ReviewTabView {
+                label: base.tab_label().to_owned(),
+                base,
+                count: (base == self.base && self.changes.is_some()).then_some(files_changed),
+                selected: base == self.base,
+            })
+            .collect();
+        let multiple = groups.len() > 1;
+        let repositories = groups
+            .iter()
+            .map(|group| {
+                let paths: Vec<&str> = group.files.iter().map(|f| f.path.as_str()).collect();
+                let dirs = by_directory(&paths)
+                    .into_iter()
+                    .map(|(dir, files)| ReviewDirView {
+                        label: if dir.is_empty() {
+                            "Repository root".to_owned()
+                        } else {
+                            dir
+                        },
+                        files: files
+                            .into_iter()
+                            .map(|i| {
+                                let file = &group.files[i];
+                                ReviewFileView {
+                                    key: group.key.clone(),
+                                    path: file.path.clone(),
+                                    name: file
+                                        .path
+                                        .rsplit_once('/')
+                                        .map_or(file.path.as_str(), |(_, name)| name)
+                                        .to_owned(),
+                                    kind_label: file.kind_label.clone(),
+                                    additions: file.additions,
+                                    deletions: file.deletions,
+                                    binary: file.binary,
+                                    selected: selection
+                                        .as_ref()
+                                        .is_some_and(|(k, p)| *k == group.key && *p == file.path),
+                                    looked_at: file.looked_at,
+                                    check_label: if file.looked_at {
+                                        "Looked at"
+                                    } else {
+                                        "Not looked at"
+                                    }
+                                    .to_owned(),
+                                    can_mark: file.can_mark,
+                                }
+                            })
+                            .collect(),
+                    })
+                    .collect();
+                ReviewRepositoryView {
+                    key: group.key.clone(),
+                    name: group.name.clone(),
+                    branch_label: group.branch_label.clone(),
+                    files_label: group.files_label.clone(),
+                    additions: group.additions,
+                    deletions: group.deletions,
+                    show_heading: multiple,
+                    dirs,
+                }
+            })
+            .collect();
+        let selected = selection.as_ref().and_then(|(key, path)| {
+            let group = self.group(key)?;
+            let file = group.diff.files.iter().find(|f| f.path == *path)?;
+            let at = order.iter().position(|e| e.0 == *key && e.1 == *path)?;
+            Some(ReviewSelectedView {
+                key: key.clone(),
+                path: path.clone(),
+                original_path: file.original_path.clone(),
+                repository_name: group.name.clone(),
+                kind_label: file_kind_label(file.kind).to_owned(),
+                additions: file.additions,
+                deletions: file.deletions,
+                binary: file.binary,
+                submodule: file.submodule,
+                hunks: hunk_views(file, self.picked_in(key, path)),
+                position_label: format!("{} of {}", at + 1, order.len()),
+                can_previous: at > 0,
+                can_next: at + 1 < order.len(),
+                looked_at: file.looked_at,
+                mark_label: if file.looked_at {
+                    "Looked at"
+                } else {
+                    "Mark looked at"
+                }
+                .to_owned(),
+                mark_shortcut: "V".to_owned(),
+                can_mark: self.markable(group, file),
+                comment: self.comment_view(key, path),
+            })
+        });
+        Some(ChangesReviewView {
+            tabs,
+            repositories,
+            selected,
+            progress: self.progress(),
+        })
     }
 
     fn group_view(&self, group: &RepoChanges) -> ChangeGroupView {
@@ -884,28 +1593,12 @@ impl ChatChangesModel {
                     expanded,
                     has_hunks: !file.hunks.is_empty(),
                     hunks: if expanded {
-                        file.hunks
-                            .iter()
-                            .map(|hunk| DiffHunkView {
-                                header: hunk.header.clone(),
-                                lines: hunk
-                                    .lines
-                                    .iter()
-                                    .map(|line| DiffLineView {
-                                        kind: match line.kind {
-                                            DiffLineKind::Context => DiffLineKindView::Context,
-                                            DiffLineKind::Added => DiffLineKindView::Added,
-                                            DiffLineKind::Removed => DiffLineKindView::Removed,
-                                        },
-                                        text: line.text.clone(),
-                                        no_newline_at_eof: line.no_newline_at_eof,
-                                    })
-                                    .collect(),
-                            })
-                            .collect()
+                        hunk_views(file, None)
                     } else {
                         Vec::new()
                     },
+                    looked_at: file.looked_at,
+                    can_mark: self.markable(group, file),
                 }
             })
             .collect();
@@ -1024,6 +1717,8 @@ mod tests {
                 ],
             }],
             submodule: false,
+            fingerprint: format!("fp-{path}"),
+            looked_at: false,
         }
     }
 
@@ -1135,6 +1830,41 @@ mod tests {
         assert_eq!(file.hunks[0].lines[1].text, "    b();");
         model.update(Event::Input(ChangesInput::ToggleGroup { key: k }));
         assert!(!model.view().groups[0].expanded);
+    }
+
+    #[test]
+    fn the_panel_opens_from_outside_and_a_file_reveals_its_hunks() {
+        let chat = ChatId::new_v7();
+        let a = group("apex", &["src/a.rs", "README.md"]);
+        let k = key(&a);
+        let mut model = open(chat, vec![a]);
+        assert!(!model.view().open, "the panel starts folded");
+        model.update(Event::Input(ChangesInput::SetOpen { open: true }));
+        assert!(model.view().open);
+        model.update(Event::Input(ChangesInput::SetOpen { open: false }));
+        assert!(!model.view().open);
+
+        // Revealing a file opens the panel, unfolds its group and opens just that file.
+        model.update(Event::Input(ChangesInput::ToggleGroup { key: k.clone() }));
+        assert!(!model.view().groups[0].expanded);
+        model.update(Event::Input(ChangesInput::Reveal {
+            key: k.clone(),
+            path: "README.md".to_owned(),
+        }));
+        let view = model.view();
+        assert!(view.open && view.groups[0].expanded);
+        assert!(view.groups[0].files[1].expanded && !view.groups[0].files[0].expanded);
+        // Revealing it again keeps it open (it is not a toggle).
+        model.update(Event::Input(ChangesInput::Reveal {
+            key: k,
+            path: "README.md".to_owned(),
+        }));
+        assert!(model.view().groups[0].files[1].expanded);
+
+        // A thread not started yet has no panel to open.
+        let mut fresh = ChatChangesModel::new(None);
+        fresh.update(Event::Input(ChangesInput::SetOpen { open: true }));
+        assert!(!fresh.view().open);
     }
 
     #[test]
@@ -1429,5 +2159,358 @@ mod tests {
         let view = model.view();
         assert_eq!(view.error.as_deref(), Some("git is busy"));
         assert_eq!(view.groups.len(), 1);
+    }
+
+    fn review(model: &ChatChangesModel) -> ChangesReviewView {
+        model.view().review.expect("the review is open")
+    }
+
+    fn paths(review: &ChangesReviewView) -> Vec<String> {
+        review
+            .repositories
+            .iter()
+            .flat_map(|r| &r.dirs)
+            .flat_map(|d| &d.files)
+            .map(|f| f.path.clone())
+            .collect()
+    }
+
+    #[test]
+    fn the_review_exists_only_while_the_panel_is_open_and_lists_every_file() {
+        let chat = ChatId::new_v7();
+        let a = group(
+            "apex",
+            &[
+                "crates/a/x.rs",
+                "README.md",
+                "crates/a/y.rs",
+                "crates/b/z.rs",
+            ],
+        );
+        let mut model = open(chat, vec![a]);
+        assert!(model.view().review.is_none());
+        model.update(Event::Input(ChangesInput::SetOpen { open: true }));
+        let review = review(&model);
+        // Every file the panel lists is in the review, grouped by directory in first-seen order.
+        assert_eq!(
+            paths(&review),
+            [
+                "crates/a/x.rs",
+                "crates/a/y.rs",
+                "README.md",
+                "crates/b/z.rs"
+            ]
+        );
+        let labels: Vec<&str> = review.repositories[0]
+            .dirs
+            .iter()
+            .map(|d| d.label.as_str())
+            .collect();
+        assert_eq!(labels, ["crates/a", "Repository root", "crates/b"]);
+        let first = &review.repositories[0].dirs[0].files[0];
+        assert_eq!(
+            (first.name.as_str(), first.additions, first.deletions),
+            ("x.rs", 3, 1)
+        );
+        // One repository: no heading.
+        assert!(!review.repositories[0].show_heading);
+    }
+
+    #[test]
+    fn several_repositories_are_grouped_by_repository_first() {
+        let chat = ChatId::new_v7();
+        let (a, b) = (
+            group("apex", &["src/a.rs"]),
+            group("web", &["src/b.ts", "x.ts"]),
+        );
+        let (ka, kb) = (key(&a), key(&b));
+        let mut model = open(chat, vec![a, b]);
+        model.update(Event::Input(ChangesInput::SetOpen { open: true }));
+        let review = review(&model);
+        assert_eq!(review.repositories.len(), 2);
+        assert!(review.repositories.iter().all(|r| r.show_heading));
+        assert_eq!(review.repositories[0].name, "apex");
+        assert_eq!(review.repositories[1].key, kb);
+        assert_eq!(review.repositories[0].key, ka);
+        assert_eq!(review.repositories[1].dirs.len(), 2);
+        assert_eq!(paths(&review), ["src/a.rs", "src/b.ts", "x.ts"]);
+    }
+
+    #[test]
+    fn the_tabs_are_all_and_uncommitted_with_no_last_turn() {
+        let chat = ChatId::new_v7();
+        let mut model = open(chat, vec![group("apex", &["a", "b"])]);
+        model.update(Event::Input(ChangesInput::SetOpen { open: true }));
+        let tabs = review(&model).tabs;
+        let names: Vec<&str> = tabs.iter().map(|t| t.label.as_str()).collect();
+        assert_eq!(
+            names,
+            ["All", "Uncommitted"],
+            "a turn's own diff is not in the data"
+        );
+        assert_eq!(
+            tabs.iter()
+                .map(|t| (t.selected, t.count))
+                .collect::<Vec<_>>(),
+            [(true, Some(2)), (false, None)]
+        );
+        let effects = model.update(Event::Input(ChangesInput::SetBase { base: tabs[1].base }));
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::LoadChatChanges {
+                base: ChangesBase::Head,
+                ..
+            }]
+        ));
+        let tabs = review(&model).tabs;
+        assert_eq!(
+            tabs.iter().map(|t| t.selected).collect::<Vec<_>>(),
+            [false, true]
+        );
+    }
+
+    #[test]
+    fn selection_defaults_to_the_first_file_and_steps_in_list_order_without_wrapping() {
+        let chat = ChatId::new_v7();
+        let a = group("apex", &["b/1.rs", "a.rs", "b/2.rs"]);
+        let k = key(&a);
+        let mut model = open(chat, vec![a]);
+        // Stepping with the panel closed does nothing.
+        model.update(Event::Input(ChangesInput::StepFile {
+            direction: StepDirection::Next,
+        }));
+        model.update(Event::Input(ChangesInput::SetOpen { open: true }));
+        let selected = review(&model).selected.expect("first file");
+        assert_eq!(selected.path, "b/1.rs");
+        assert_eq!(selected.position_label, "1 of 3");
+        assert!(!selected.can_previous && selected.can_next);
+        // Only the selected file carries hunks.
+        assert!(!selected.hunks.is_empty());
+        let step = |model: &mut ChatChangesModel, direction| {
+            model.update(Event::Input(ChangesInput::StepFile { direction }));
+            review(model).selected.expect("selected").path
+        };
+        // List order is by directory: b/1.rs, b/2.rs, a.rs.
+        assert_eq!(step(&mut model, StepDirection::Next), "b/2.rs");
+        assert_eq!(step(&mut model, StepDirection::Next), "a.rs");
+        assert_eq!(step(&mut model, StepDirection::Next), "a.rs", "no wrapping");
+        assert!(!review(&model).selected.expect("last").can_next);
+        assert_eq!(step(&mut model, StepDirection::Previous), "b/2.rs");
+        model.update(Event::Input(ChangesInput::SelectFile {
+            key: k.clone(),
+            path: "b/1.rs".to_owned(),
+        }));
+        assert_eq!(
+            step(&mut model, StepDirection::Previous),
+            "b/1.rs",
+            "no wrapping"
+        );
+        // A selection that is gone falls back to the first file.
+        model.update(Event::Input(ChangesInput::SelectFile {
+            key: k,
+            path: "gone.rs".to_owned(),
+        }));
+        assert_eq!(review(&model).selected.expect("first").path, "b/1.rs");
+        // Revealing a file selects it.
+        let a = &model.view().groups[0];
+        let key = a.key.clone();
+        model.update(Event::Input(ChangesInput::Reveal {
+            key,
+            path: "a.rs".to_owned(),
+        }));
+        assert_eq!(review(&model).selected.expect("revealed").path, "a.rs");
+    }
+
+    #[test]
+    fn closing_the_panel_drops_the_review_and_an_empty_thread_has_no_selection() {
+        let chat = ChatId::new_v7();
+        let mut model = open(chat, vec![group("apex", &[])]);
+        model.update(Event::Input(ChangesInput::SetOpen { open: true }));
+        let empty = review(&model);
+        assert!(empty.selected.is_none() && paths(&empty).is_empty());
+        assert_eq!(
+            empty.tabs.len(),
+            2,
+            "the tabs stay so the base can be switched back"
+        );
+        model.update(Event::Input(ChangesInput::SetOpen { open: false }));
+        assert!(model.view().review.is_none());
+    }
+
+    fn input(model: &mut ChatChangesModel, input: ChangesInput) -> Vec<Effect> {
+        model.update(Event::Input(input))
+    }
+
+    #[test]
+    fn looked_at_marks_show_in_the_check_the_bar_and_toggle_with_v() {
+        let chat = ChatId::new_v7();
+        let a = group("apex", &["a.rs", "b.rs", "c.rs"]);
+        let checkout = a.checkout_id.expect("checkout");
+        let mut model = open(chat, vec![a]);
+        input(&mut model, ChangesInput::SetOpen { open: true });
+        let progress = review(&model).progress;
+        assert_eq!((progress.looked, progress.total), (0, 3));
+        assert_eq!(progress.count_label, "0 of 3 files");
+        assert!(
+            review(&model).repositories[0].dirs[0]
+                .files
+                .iter()
+                .all(|f| !f.looked_at && f.can_mark)
+        );
+
+        // V marks the shown (first) file: the check, the bar and the daemon's call.
+        let effects = input(&mut model, ChangesInput::ToggleSelectedLookedAt);
+        assert_eq!(
+            effects,
+            [Effect::MarkChatFile {
+                chat_id: chat,
+                checkout_id: checkout,
+                path: "a.rs".to_owned(),
+                fingerprint: "fp-a.rs".to_owned(),
+            }]
+        );
+        let shown = review(&model);
+        assert_eq!(shown.progress.count_label, "1 of 3 files");
+        assert_eq!(shown.progress.percent, 33);
+        let first = &shown.repositories[0].dirs[0].files[0];
+        assert!(first.looked_at);
+        assert_eq!(first.check_label, "Looked at");
+        let selected = shown.selected.expect("selected");
+        assert_eq!(
+            (
+                selected.looked_at,
+                selected.mark_label.as_str(),
+                selected.mark_shortcut.as_str()
+            ),
+            (true, "Looked at", "V")
+        );
+
+        // V again takes it off.
+        let effects = input(&mut model, ChangesInput::ToggleSelectedLookedAt);
+        assert_eq!(
+            effects,
+            [Effect::UnmarkChatFile {
+                chat_id: chat,
+                checkout_id: checkout,
+                path: "a.rs".to_owned(),
+            }]
+        );
+        assert_eq!(review(&model).progress.looked, 0);
+        // The check of another file marks that one.
+        let key = model.view().groups[0].key.clone();
+        let effects = input(
+            &mut model,
+            ChangesInput::ToggleLookedAt {
+                key,
+                path: "c.rs".to_owned(),
+            },
+        );
+        assert!(
+            matches!(effects.as_slice(), [Effect::MarkChatFile { path, .. }] if path == "c.rs")
+        );
+    }
+
+    #[test]
+    fn a_file_the_daemon_says_changed_again_is_not_looked_at_and_a_failed_mark_reloads() {
+        let chat = ChatId::new_v7();
+        let mut a = group("apex", &["a.rs"]);
+        a.diff.files[0].looked_at = true;
+        let mut model = open(chat, vec![a.clone()]);
+        input(&mut model, ChangesInput::SetOpen { open: true });
+        assert_eq!(review(&model).progress.looked, 1);
+        // The next read comes back with a new fingerprint and no `looked_at`.
+        let effects = model.update(Event::TurnSettled);
+        let Some(Effect::LoadChatChanges { generation, .. }) = effects.first() else {
+            panic!("no load");
+        };
+        a.diff.files[0].fingerprint = "fp-changed".to_owned();
+        a.diff.files[0].looked_at = false;
+        model.update(Event::Loaded {
+            generation: *generation,
+            outcome: Ok(ChatChanges { groups: vec![a] }),
+        });
+        assert_eq!(review(&model).progress.looked, 0);
+        assert!(!review(&model).selected.expect("selected").looked_at);
+        // A mark the daemon refused reads the changes again.
+        let failure = ClientFailure::new(FailureKind::Other, "no");
+        let effects = model.update(Event::MarkDone {
+            outcome: Err(failure),
+        });
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::LoadChatChanges { .. }))
+        );
+    }
+
+    #[test]
+    fn a_line_comment_becomes_a_quoted_block_with_the_file_and_line() {
+        let chat = ChatId::new_v7();
+        let mut model = open(chat, vec![group("apex", &["a.rs"])]);
+        input(&mut model, ChangesInput::SetOpen { open: true });
+        // Nothing picked: it cannot be added.
+        let comment = review(&model).selected.expect("selected").comment;
+        assert!(!comment.can_submit && comment.target.is_none());
+        input(
+            &mut model,
+            ChangesInput::SetCommentText {
+                text: "why?".to_owned(),
+            },
+        );
+        assert_eq!(model.take_comment(), None);
+
+        // Line 1 of the hunk is the added `    b();` at new line 2.
+        input(
+            &mut model,
+            ChangesInput::PickCommentLine { hunk: 0, line: 1 },
+        );
+        let shown = review(&model).selected.expect("selected");
+        assert!(shown.hunks[0].lines[1].picked);
+        assert_eq!(shown.hunks[0].lines[1].new_line, Some(2));
+        assert_eq!(shown.comment.target.as_deref(), Some("a.rs:2"));
+        assert!(shown.comment.can_submit);
+        let block = model.take_comment().expect("a comment");
+        assert_eq!(block, "> a.rs:2\n>     b();\nwhy?");
+        // It is taken: the box is empty and the line let go.
+        assert_eq!(model.take_comment(), None);
+        assert!(
+            review(&model)
+                .selected
+                .expect("selected")
+                .comment
+                .target
+                .is_none()
+        );
+
+        // Picking the same line twice lets it go.
+        input(
+            &mut model,
+            ChangesInput::PickCommentLine { hunk: 0, line: 0 },
+        );
+        input(
+            &mut model,
+            ChangesInput::PickCommentLine { hunk: 0, line: 0 },
+        );
+        assert!(
+            review(&model)
+                .selected
+                .expect("selected")
+                .comment
+                .target
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn the_block_names_removed_lines_and_repositories_and_goes_after_the_draft() {
+        assert_eq!(
+            comment_block("src/lib.rs", 11, true, Some("apex"), "old();", " no "),
+            "> src/lib.rs:11 (removed line, in apex)\n> old();\nno"
+        );
+        assert_eq!(append_to_draft("", "> a:1\n> x\nhi"), "> a:1\n> x\nhi\n");
+        assert_eq!(
+            append_to_draft("Please look \n", "> a:1\n> x\nhi"),
+            "Please look\n\n> a:1\n> x\nhi\n"
+        );
     }
 }

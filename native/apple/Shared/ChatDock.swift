@@ -141,8 +141,8 @@ private struct ChatDock: View {
         header
         if let thread = dock.thread {
             Group {
-                if let height { ChatThread(view: thread, send: send).frame(height: height) }
-                else { ChatThread(view: thread, send: send) }
+                if let height { ChatThread(view: thread, send: send, composerFocused: focused).frame(height: height) }
+                else { ChatThread(view: thread, send: send, composerFocused: focused) }
             }
             if thread.phase != .idle || thread.canStop {
                 PhaseStrip(view: thread, send: send, escapeStops: false)

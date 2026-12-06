@@ -16,13 +16,14 @@ use ot_client::domain::{
     WorktreeCommands, WorktreeSettingsPatch,
 };
 use ot_client::domain::{
-    AgentClient, AgentClientId, AgentStatus, AgentTier, AvatarMime, Chat, ChatChild, ChatGroup,
-    ChatGroupId, ChatId, ChatIssueLink, ChatListItem, ChatListView as ChatListKind, ChatTurn,
-    ChatTurnId, Checkout, CheckoutId, Device, DeviceId, DriverCapabilities, NewProject,
-    NewSchedule, OutputChunk, PermissionChoice, Plan, PlanId, PlanMessage, PlanPatch, PlanRun,
-    PlanSort, ProjectId, ProjectPatch, QuestionAnswers, Repository, RepositoryId, RepositoryPatch,
-    RunId, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchResults, Task,
-    TaskId, TaskPatch, TurnEdit, UsageRange, WorkStatus,
+    AgentClient, AgentClientId, AgentStatus, AgentTier, AvatarMime, Chat, ChatChild, ChatCounts,
+    ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListFilter, ChatListItem,
+    ChatListView as ChatListKind, ChatRuleId, ChatTurn, ChatTurnId, Checkout, CheckoutId, Device,
+    DeviceId, DriverCapabilities, NewProject, NewSchedule, OutputChunk, PermissionChoice, Plan,
+    PlanId, PlanMessage, PlanPatch, PlanRun, PlanSort, ProjectId, ProjectPatch, QuestionAnswers,
+    Repository, RepositoryId, RepositoryPatch, RunId, RunStatus, ScheduleDraft, ScheduleId,
+    ScheduleRun, ScheduleSpec, SearchResults, Task, TaskId, TaskPatch, TurnEdit, UsageRange,
+    WorkStatus,
 };
 use ot_client::{
     AgentSessionChange, Base64Bytes, ChangesBase, ChatAppResource, ChatChanges, ChatSent,
@@ -890,15 +891,23 @@ pub trait AppClient: Send + Sync + 'static {
     /// Only a local client may.
     fn path_set(&self, update: PathUpdate) -> impl Future<Output = Fallible<PathInfo>> + Send;
     /// One page of the sidebar (`chat.list`).
-    /// `view` picks the active, the settled or the archived list.
+    /// `view` picks the active, the settled or the archived list; `filter` narrows and orders it
+    /// (the daemon does, not the client: the list pages).
     fn chat_list(
         &self,
         after: Option<Cursor>,
         limit: Option<u32>,
         view: ChatListKind,
+        filter: ChatListFilter,
     ) -> impl Future<Output = Fallible<Page<ChatListItem>>> + Send;
     /// How many chats the default list holds (`chat.count`).
     fn chat_count(&self) -> impl Future<Output = Fallible<u32>> + Send;
+    /// How many chats each thread-list tab holds under a title and project filter (`chat.counts`).
+    fn chat_counts(
+        &self,
+        title: Option<String>,
+        project_id: Option<ProjectId>,
+    ) -> impl Future<Output = Fallible<ChatCounts>> + Send;
     fn chat_get(&self, id: ChatId) -> impl Future<Output = Fallible<Option<ChatListItem>>> + Send;
     /// A plan's chat: its newest chat that is not deleted, or none (`chat.forPlan`).
     fn chat_for_plan(
@@ -1013,6 +1022,12 @@ pub trait AppClient: Send + Sync + 'static {
         request_id: String,
         decision: PermissionChoice,
         message: Option<String>,
+    ) -> impl Future<Output = Fallible<()>> + Send;
+    /// Revoke one of the thread's "always allow" rules (`chat.rules.revoke`).
+    fn chat_rules_revoke(
+        &self,
+        chat_id: ChatId,
+        rule_id: ChatRuleId,
     ) -> impl Future<Output = Fallible<()>> + Send;
     /// Answer a clarifying question (`chat.question.answer`); `None` declines it.
     fn chat_question_answer(
@@ -1217,6 +1232,21 @@ pub trait AppClient: Send + Sync + 'static {
         chat_id: ChatId,
         base: Option<ChangesBase>,
     ) -> impl Future<Output = Fallible<ChatChanges>> + Send;
+    /// Mark a changed file looked at, at the version `fingerprint` names (`chat.changes.mark`).
+    fn chat_mark_file(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: String,
+        fingerprint: String,
+    ) -> impl Future<Output = Fallible<()>> + Send;
+    /// Take a file's looked-at mark off (`chat.changes.unmark`).
+    fn chat_unmark_file(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: String,
+    ) -> impl Future<Output = Fallible<()>> + Send;
     /// Commit one checkout's changes (`chat.commit`).
     fn chat_commit(
         &self,
@@ -2479,8 +2509,28 @@ impl AppClient for ot_client::Client {
         after: Option<Cursor>,
         limit: Option<u32>,
         view: ChatListKind,
+        filter: ChatListFilter,
     ) -> Fallible<Page<ChatListItem>> {
-        OtApiClient::chat_list(self, after, limit, Some(view))
+        OtApiClient::chat_list(
+            self,
+            after,
+            limit,
+            Some(view),
+            filter.state,
+            filter.title,
+            filter.project_id,
+            Some(filter.sort),
+        )
+        .await
+        .map_err(failure)
+    }
+
+    async fn chat_counts(
+        &self,
+        title: Option<String>,
+        project_id: Option<ProjectId>,
+    ) -> Fallible<ChatCounts> {
+        OtApiClient::chat_counts(self, title, project_id)
             .await
             .map_err(failure)
     }
@@ -2686,6 +2736,12 @@ impl AppClient for ot_client::Client {
         message: Option<String>,
     ) -> Fallible<()> {
         OtApiClient::chat_permission_respond(self, chat_id, turn_id, request_id, decision, message)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_rules_revoke(&self, chat_id: ChatId, rule_id: ChatRuleId) -> Fallible<()> {
+        OtApiClient::chat_rules_revoke(self, chat_id, rule_id)
             .await
             .map_err(failure)
     }
@@ -3054,6 +3110,29 @@ impl AppClient for ot_client::Client {
         base: Option<ChangesBase>,
     ) -> Fallible<ChatChanges> {
         OtApiClient::chat_changes(self, chat_id, base)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_mark_file(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: String,
+        fingerprint: String,
+    ) -> Fallible<()> {
+        OtApiClient::chat_changes_mark(self, chat_id, checkout_id, path, fingerprint)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_unmark_file(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: String,
+    ) -> Fallible<()> {
+        OtApiClient::chat_changes_unmark(self, chat_id, checkout_id, path)
             .await
             .map_err(failure)
     }

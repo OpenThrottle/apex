@@ -395,7 +395,7 @@ fn RunRow(run: ScheduleRunRowView, wide: bool) -> Element {
         (true, Some(chat_id)) => rsx! {
             button {
                 class: "row",
-                onclick: move |_| open_chat(wide, Some(chat_id.clone())),
+                onclick: move |_| open_chat(Some(chat_id.clone())),
                 {body}
             }
         },

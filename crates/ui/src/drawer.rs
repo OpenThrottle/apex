@@ -6,10 +6,13 @@ use dioxus::prelude::*;
 use ot_app_core::drawer::{
     ActivityView, ChildAgentRowView, ContextView, CostView, DrawerView, EnvironmentRow, SessionView,
 };
-use ot_app_core::{ActionRunRowView, ActionRunState, CopyActionView, Intent, Tone};
+use ot_app_core::{
+    ActionRunRowView, ActionRunState, CopyActionView, Intent, ThreadPropertiesView, Tone,
+};
 
 use crate::chat_list::open_chat;
-use crate::common::{Banner, Dot, Icon, Wide, send};
+use crate::common::{Banner, Dot, Icon, send};
+use crate::properties::Properties;
 
 const ICON_BRANCH: &str = "M6 3v12M18 9a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9";
 const ICON_CLOSE: &str = "M6 6l12 12M18 6L6 18";
@@ -47,10 +50,22 @@ pub fn Drawer(view: DrawerView, sheet: bool, copy: Vec<CopyActionView>) -> Eleme
                     }
                 }
             }
+            if let Some(properties) = &view.properties {
+                ThreadProperties { properties: properties.clone() }
+            }
+            if let Some(agents) = &view.agents {
+                Agents { rows: agents.clone() }
+            }
+            if let Some(properties) = &view.properties {
+                if !properties.keys.is_empty() {
+                    Properties { title: "Keys", rows: properties.keys.clone() }
+                }
+            }
             if let Some(rows) = &view.environment {
                 Environment { rows: rows.clone() }
             }
-            if let Some(session) = &view.session {
+            // The properties' Agent and Access rows say what the session section does.
+            if view.properties.is_none() && let Some(session) = &view.session {
                 Session { session: session.clone() }
             }
             if let Some(context) = &view.context {
@@ -62,11 +77,100 @@ pub fn Drawer(view: DrawerView, sheet: bool, copy: Vec<CopyActionView>) -> Eleme
             if let Some(activity) = &view.activity {
                 Activity { activity: activity.clone() }
             }
-            if let Some(agents) = &view.agents {
-                Agents { rows: agents.clone() }
-            }
             if let Some(rows) = &view.actions {
                 Actions { rows: rows.clone() }
+            }
+        }
+    }
+}
+
+/// The properties column's top: the thread's properties, its branch, the work in OpenThrottle and
+/// the changed files, each file opening the changes at it. Every string is app-core's.
+#[component]
+fn ThreadProperties(properties: ThreadPropertiesView) -> Element {
+    rsx! {
+        div { class: "drawer-section thread-props",
+            Properties { title: "Properties", rows: properties.rows.clone() }
+            if let Some(warning) = &properties.warning {
+                Banner { text: warning.clone(), tone: Tone::Warning }
+            }
+            if let Some(branch) = &properties.branch {
+                {
+                    let copy = branch.copy.clone();
+                    rsx! {
+                        div { class: "props-branch",
+                            span { class: "drawer-branch", title: "{branch.branch}",
+                                Icon { d: ICON_BRANCH }
+                                span { class: "props-branch-name", "{branch.branch}" }
+                            }
+                            button {
+                                class: "link",
+                                onclick: {
+                                    let intent = copy.intent.clone();
+                                    move |_| send(intent.clone())
+                                },
+                                "{copy.label}"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !properties.work.is_empty() {
+            div { class: "drawer-section thread-props",
+                Properties { title: "Work in OpenThrottle", rows: properties.work.clone() }
+            }
+        }
+        if !properties.files.is_empty() {
+            Section { title: "Changed files",
+                for file in properties.files.iter().cloned() {
+                    {
+                        let intent = file.intent.clone();
+                        rsx! {
+                            button {
+                                key: "{file.path}",
+                                class: "changed-file",
+                                title: "Review {file.path}",
+                                onclick: move |_| send(intent.clone()),
+                                span { class: "changed-file-path mono", "{file.path}" }
+                                span { class: "diff-add", "+{file.additions}" }
+                                span { class: "diff-del", "\u{2212}{file.deletions}" }
+                            }
+                        }
+                    }
+                }
+                if let Some(review) = &properties.review {
+                    {
+                        let intent = review.intent.clone();
+                        rsx! {
+                            button {
+                                class: "link changed-file-review",
+                                onclick: move |_| send(intent.clone()),
+                                "{review.label}"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !properties.allowed.is_empty() {
+            Section { title: "Allowed in this thread",
+                for rule in properties.allowed.iter().cloned() {
+                    {
+                        let intent = rule.revoke.intent.clone();
+                        rsx! {
+                            div { key: "{rule.rule_id}", class: "allowed-rule",
+                                span { class: "allowed-rule-label mono", title: "{rule.label}", "{rule.label}" }
+                                button {
+                                    class: "link",
+                                    aria_label: "Revoke {rule.label}",
+                                    onclick: move |_| send(intent.clone()),
+                                    "{rule.revoke.label}"
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -75,15 +179,14 @@ pub fn Drawer(view: DrawerView, sheet: bool, copy: Vec<CopyActionView>) -> Eleme
 /// The chats this chat's agent delegated (plan 01a2344c), each opening its thread.
 #[component]
 fn Agents(rows: Vec<ChildAgentRowView>) -> Element {
-    let wide: Wide = use_context();
     rsx! {
-        Section { title: "Agents",
+        Section { title: "Sub-agents",
             for row in rows.iter().cloned() {
                 button {
                     key: "{row.chat_id}",
                     class: "drawer-agent",
                     title: "Open {row.title}",
-                    onclick: move |_| open_chat(wide.0(), Some(row.chat_id.clone())),
+                    onclick: move |_| open_chat(Some(row.chat_id.clone())),
                     div { class: "drawer-row",
                         span { class: "drawer-label strong drawer-agent-title", "{row.title}" }
                         span { class: "drawer-value drawer-call",

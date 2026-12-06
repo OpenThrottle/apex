@@ -390,13 +390,13 @@ impl MemoryDaemon {
             .collect()
     }
 
-    fn demo_files(repo: &str) -> Vec<FileDiff> {
+    pub(super) fn demo_files(repo: &str) -> Vec<FileDiff> {
         let line = |kind, text: &str| DiffLine {
             kind,
             text: text.to_owned(),
             no_newline_at_eof: false,
         };
-        vec![
+        let mut files = vec![
             FileDiff {
                 path: "src/lib.rs".to_owned(),
                 original_path: None,
@@ -423,6 +423,8 @@ impl MemoryDaemon {
                     ],
                 }],
                 submodule: false,
+                fingerprint: String::new(),
+                looked_at: false,
             },
             FileDiff {
                 path: "NOTES.md".to_owned(),
@@ -443,8 +445,14 @@ impl MemoryDaemon {
                     ],
                 }],
                 submodule: false,
+                fingerprint: String::new(),
+                looked_at: false,
             },
-        ]
+        ];
+        for file in &mut files {
+            file.fingerprint = file.compute_fingerprint();
+        }
+        files
     }
 
     pub(super) fn chat_changes_now(
@@ -474,11 +482,14 @@ impl MemoryDaemon {
                     .iter()
                     .find(|r| r.id == checkout.repository_id);
                 let name = repo.map_or_else(|| checkout.display_name.clone(), |r| r.name.clone());
-                let files = match base {
+                let mut files = match base {
                     ChangesBase::MergeBase => Self::demo_files(&name),
                     ChangesBase::Head if git.committed => Vec::new(),
                     ChangesBase::Head => Self::demo_files(&name),
                 };
+                for file in &mut files {
+                    file.looked_at = state.chat.is_marked(chat_id, checkout.id, file);
+                }
                 let branch = checkout.branch.clone();
                 RepoChanges {
                     repository_id: checkout.repository_id,
@@ -512,6 +523,21 @@ impl MemoryDaemon {
             })
             .collect();
         Ok(ChatChanges { groups })
+    }
+
+    /// `chat.changes.mark` and `.unmark` (`fingerprint` none): the demo keeps the marks and tells the
+    /// list's followers the chat changed.
+    pub(super) fn chat_mark_file_now(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: &str,
+        fingerprint: Option<String>,
+    ) -> Fallible<()> {
+        let mut state = self.state();
+        Self::action_target(&state, chat_id, checkout_id)?;
+        state.chat.set_mark(chat_id, checkout_id, path, fingerprint);
+        Ok(())
     }
 
     /// The checkout, when it is one of the chat's targets; else `Invalid`.

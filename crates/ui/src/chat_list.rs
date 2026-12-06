@@ -1,6 +1,12 @@
-//! The chats sidebar (ADR-24): sections, rows with a running indicator and a pin, inline rename,
-//! a row menu, an undo toast and "Load more". Every decision (what can be renamed, when undo
-//! ends) comes from the `ChatListView`; this file draws it and sends intents.
+//! The threads list page (ADR-24): a toolbar (title filter, Group, Sort, New thread), status tabs
+//! with counts and one row per thread under group headers. A row has a status dot, the title over
+//! its project and branch, the lead word and line in the row's tone, the last activity and the
+//! inline Reply or Approve; the menu, inline rename, groups with drag between them, the undo toast
+//! and "Load more" stay. Every decision (what can be renamed, when undo ends, what a tab holds)
+//! comes from the `ChatListView`; this file draws it and sends intents.
+//!
+//! The page is `.chat-list` inside a row (`.chats`), so a right-hand panel can sit beside it
+//! later. A thread opens on its own screen (`ScreenView::Chat`) and Back returns here.
 //!
 //! Groups are sections of kind `Group`: a collapsible header with rename and delete, drawn between
 //! Pinned and the date buckets. Drag a row onto a group to move it there, onto the date area to
@@ -9,22 +15,21 @@
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    ChatDropTarget, ChatListView, ChatRowView, ChatSectionKind, ChatSectionView, GroupTargetKind,
-    GroupTargetView, Intent, UndoView,
+    ChatDropTarget, ChatGrouping, ChatListView, ChatRowView, ChatSectionKind, ChatSectionView,
+    GroupTargetKind, GroupTargetView, Intent, UndoView,
 };
 use ot_app_core::{CopyActionView, RowAction, RowActionView};
 
-use crate::common::{Banner, Dot, Empty, Icon, control_tooltip, now_ms, relative_time, send};
-use ot_app_core::{Control, Tone};
+use crate::common::{Banner, Dot, Empty, Icon, Wide, control_tooltip, send, tone};
+use crate::needs_you::NeedsYouPanel;
+use crate::popover_list::UnderlineTabs;
+use ot_app_core::{ChatInlineAction, ChatTab, Control};
 
 pub(crate) const ICON_PIN: &str = "M12 17v5M9 3h6l-1 6 3 3v2H7v-2l3-3z";
 const ICON_NEW: &str = "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z";
 const ICON_PLAN: &str = "M4 6h16M4 12h16M4 18h10";
-const ICON_BACK: &str = "M15 18l-6-6 6-6";
 pub(crate) const ICON_MORE: &str = "M5 12h.01M12 12h.01M19 12h.01";
 const ICON_CHEVRON: &str = "M9 18l6-6-6-6";
-const ICON_NEW_GROUP: &str =
-    "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM12 11v6M9 14h6";
 const ICON_TRASH: &str = "M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14";
 
 /// What the pointer holds while a drag is under way. Ids are the view's string ids.
@@ -45,17 +50,13 @@ type DragState = Signal<Option<Drag>>;
 /// The drop target the drag hovers: a group id or [`UNGROUPED`].
 type OverState = Signal<Option<String>>;
 
-/// Opens a conversation: beside the list on a wide window, over it on a narrow one.
-pub(crate) fn open_chat(wide: bool, chat_id: Option<String>) {
-    send(if wide {
-        Intent::SelectChat { chat_id }
-    } else {
-        Intent::OpenChat { chat_id }
-    });
+/// Opens a conversation on its own screen; Back returns to the list.
+pub(crate) fn open_chat(chat_id: Option<String>) {
+    send(Intent::OpenChat { chat_id });
 }
 
 #[component]
-pub fn ChatListScreen(view: ChatListView, wide: bool) -> Element {
+pub fn ChatListScreen(view: ChatListView) -> Element {
     let menu = use_signal(|| None::<String>);
     let drag: DragState = use_signal(|| None);
     let over: OverState = use_signal(|| None);
@@ -65,127 +66,202 @@ pub fn ChatListScreen(view: ChatListView, wide: bool) -> Element {
     let can_edit = can_write && !archived;
     let renaming_id = view.renaming_id.clone();
     let renaming_group_id = view.renaming_group_id.clone();
+    let your_groups = view.grouping == ChatGrouping::YourGroups;
+    let tabs = view.tabs.clone();
+    let tab_order = ChatTab::ALL;
+    let write_reason = view.write_disabled_reason.clone();
+    // The Needs-you panel is a column beside the list on a wide window (folded from its header)
+    // and a sheet from the toolbar button on a narrow one.
+    let wide: Wide = use_context();
+    let wide = wide.0();
+    let mut ny_collapsed = use_signal(|| false);
+    let mut ny_sheet = use_signal(|| false);
+    let needs_you = view.needs_you.clone();
+    let sheet_label = needs_you
+        .as_ref()
+        .map(|panel| panel.title.clone())
+        .unwrap_or_default();
     rsx! {
-        div {
-            class: "chat-list",
-            tabindex: "0",
-            onkeydown: move |event| {
-                // Text fields inside the list stop their own key events, so only list focus gets here.
-                let mods = event.modifiers();
-                if mods.ctrl() || mods.alt() || mods.meta() {
-                    return;
-                }
-                if let Key::Character(key) = event.key()
-                    && key.chars().count() == 1
-                    && key.chars().all(char::is_alphabetic)
-                {
-                    send(Intent::ChatShortcut { key });
-                }
-            },
-            if archived {
-                div { class: "chat-list-top archived-head",
-                    button {
-                        class: "icon-btn",
-                        aria_label: "Back to threads",
-                        title: "Back to threads",
-                        onclick: move |_| send(Intent::ToggleArchivedChats),
-                        Icon { d: ICON_BACK }
+        div { class: "chat-list",
+            div {
+                class: "chat-list-scroll",
+                tabindex: "0",
+                onkeydown: move |event| {
+                    // Text fields inside the list stop their own key events, so only list focus gets here.
+                    let mods = event.modifiers();
+                    if mods.ctrl() || mods.alt() || mods.meta() {
+                        return;
                     }
-                    h2 { class: "archived-title", "Archived" }
-                }
-            } else {
-                div { class: "chat-list-top",
-                div { class: "chat-list-controls",
-                    if view.can_filter {
-                        FilterField { initial: view.filter.clone(), searching: view.filter_searching }
-                    } else {
-                        div { class: "chat-list-controls-gap" }
+                    if let Key::Character(key) = event.key()
+                        && key.chars().count() == 1
+                        && key.chars().all(char::is_alphabetic)
+                    {
+                        send(Intent::ChatShortcut { key });
                     }
-                    button {
-                        class: "icon-btn new-chat",
-                        disabled: !can_write,
-                        aria_label: Control::NewThread.label(),
-                        title: view.write_disabled_reason.clone().unwrap_or_else(|| control_tooltip(Control::NewThread)),
-                        onclick: move |_| open_chat(wide, None),
-                        Icon { d: ICON_NEW }
+                },
+                div { class: "plans-toolbar",
+                    TitleFilter {
+                        initial_title: view.title_filter.clone(),
+                        initial_search: view.filter.clone(),
                     }
-                    if !archived {
-                        button {
-                            class: "icon-btn new-group",
-                            disabled: !can_write,
-                            aria_label: Control::NewGroup.label(),
-                            title: view.write_disabled_reason.clone().unwrap_or_else(|| control_tooltip(Control::NewGroup)),
-                            onclick: move |_| send(Intent::StartNewChatGroup { chat_id: None }),
-                            Icon { d: ICON_NEW_GROUP }
+                    div { class: "plans-toolbar-actions",
+                        ChoiceButton {
+                            label: "Group",
+                            options: view
+                                .grouping_options
+                                .iter()
+                                .map(|o| (o.label.clone(), o.selected))
+                                .collect::<Vec<_>>(),
+                            onpick: {
+                                let options = view.grouping_options.clone();
+                                move |index: usize| {
+                                    if let Some(option) = options.get(index) {
+                                        send(Intent::SetChatGrouping {
+                                            grouping: option.grouping,
+                                        });
+                                    }
+                                }
+                            },
                         }
+                        ChoiceButton {
+                            label: "Sort",
+                            options: view
+                                .sort_options
+                                .iter()
+                                .map(|o| (o.label.clone(), o.selected))
+                                .collect::<Vec<_>>(),
+                            onpick: {
+                                let options = view.sort_options.clone();
+                                move |index: usize| {
+                                    if let Some(option) = options.get(index) {
+                                        send(Intent::SetChatSort { sort: option.sort });
+                                    }
+                                }
+                            },
+                        }
+                        // The open column hides itself from its header, so the button shows only
+                        // while it is folded or on a narrow window, where it opens the sheet.
+                        if let Some(panel) = view.needs_you.as_ref().filter(|_| !wide || ny_collapsed()) {
+                            button {
+                                class: "btn toolbar-btn",
+                                aria_haspopup: if wide { "false" } else { "dialog" },
+                                aria_expanded: if wide { !ny_collapsed() } else { ny_sheet() },
+                                title: if wide && !ny_collapsed() { "Hide the Needs you panel" } else { "Show the Needs you panel" },
+                                onclick: move |_| {
+                                    if wide {
+                                        ny_collapsed.toggle();
+                                    } else {
+                                        ny_sheet.toggle();
+                                    }
+                                },
+                                "{panel.badge_label}"
+                            }
+                        }
+                        if your_groups && !archived {
+                            button {
+                                class: "btn toolbar-btn",
+                                disabled: !can_write,
+                                aria_label: Control::NewGroup.label(),
+                                title: write_reason.clone().unwrap_or_else(|| control_tooltip(Control::NewGroup)),
+                                onclick: move |_| send(Intent::StartNewChatGroup { chat_id: None }),
+                                "New group"
+                            }
+                        }
+                        button {
+                            class: "btn primary toolbar-btn",
+                            disabled: !can_write,
+                            aria_label: Control::NewThread.label(),
+                            title: write_reason.clone().unwrap_or_else(|| control_tooltip(Control::NewThread)),
+                            onclick: move |_| open_chat(None),
+                            Icon { d: ICON_NEW }
+                            "New thread"
+                        }
+                    }
+                }
+                div { class: "plans-tabs",
+                    UnderlineTabs {
+                        label: "Thread status",
+                        tabs,
+                        onpick: move |index: usize| {
+                            if let Some(tab) = tab_order.get(index) {
+                                send(Intent::SetChatTab { tab: *tab });
+                            }
+                        },
                     }
                 }
                 if !can_write && let Some(reason) = &view.write_disabled_reason {
-                    div { class: "caption", "{reason}" }
+                    div { class: "caption chat-list-note", "{reason}" }
                 }
+                if let Some(banner) = &view.banner {
+                    div { class: "chat-list-banner", Banner { text: banner.clone(), tone: view.banner_tone } }
                 }
-            }
-            if let Some(banner) = &view.banner {
-                div { class: "chat-list-banner", Banner { text: banner.clone(), tone: view.banner_tone } }
-            }
-            div { class: "chat-list-body",
-                if view.new_group.is_some() {
-                    NewGroupField {}
-                }
-                if let Some(note) = &view.filter_note {
-                    div { class: "caption", "{note}" }
-                }
-                if view.sections.is_empty() {
-                    if view.loading {
-                        div { class: "empty", "Loading…" }
+                div { class: "chat-list-body",
+                    if view.new_group.is_some() {
+                        NewGroupField {}
+                    }
+                    if let Some(note) = &view.filter_note {
+                        div { class: "caption chat-list-note", "{note}" }
+                    }
+                    if view.sections.is_empty() {
+                        if view.loading {
+                            div { class: "empty", "Loading…" }
+                        } else {
+                            Empty { text: view.empty_message.clone().unwrap_or_else(|| "No threads yet.".to_owned()) }
+                        }
                     } else {
-                        Empty { text: view.empty_message.clone().unwrap_or_else(|| "No threads yet.".to_owned()) }
-                    }
-                } else {
-                    for section in view.sections.iter().filter(|s| s.kind == ChatSectionKind::Pinned) {
-                        SectionRows {
-                            key: "{section.title}",
-                            section: section.clone(),
-                            wide,
-                            renaming_id: renaming_id.clone(),
-                            can_write: can_edit,
-                            menu,
-                            drag,
-                            over,
-                        }
-                    }
-                    for section in view.sections.iter().filter(|s| s.kind == ChatSectionKind::Group) {
-                        GroupSection {
-                            key: "{section.group_id.clone().unwrap_or_default()}",
-                            section: section.clone(),
-                            wide,
-                            renaming_id: renaming_id.clone(),
-                            renaming: section.group_id.is_some() && section.group_id == renaming_group_id,
-                            can_write: can_edit,
-                            menu,
-                            drag,
-                            over,
-                        }
-                    }
-                    div {
-                        class: if over.read().as_deref() == Some(UNGROUPED) { "chat-ungrouped drop-over" } else { "chat-ungrouped" },
-                        ondragover: move |event| {
-                            if matches!(*drag.read(), Some(Drag::Chat(_))) {
-                                event.prevent_default();
-                                set_over(over, UNGROUPED);
-                            }
-                        },
-                        ondragleave: move |_| clear_over(over, UNGROUPED),
-                        ondrop: move |event| {
-                            event.prevent_default();
-                            drop_on(drag, over, None);
-                        },
-                        // The Active header (no rows) and the date buckets after it.
-                        for section in view.sections.iter().filter(|s| !matches!(s.kind, ChatSectionKind::Group | ChatSectionKind::Pinned | ChatSectionKind::Settled)) {
+                        for section in view.sections.iter().filter(|s| s.kind == ChatSectionKind::Pinned) {
                             SectionRows {
                                 key: "{section.title}",
                                 section: section.clone(),
-                                wide,
+                                renaming_id: renaming_id.clone(),
+                                can_write: can_edit,
+                                menu,
+                                drag,
+                                over,
+                            }
+                        }
+                        for section in view.sections.iter().filter(|s| s.kind == ChatSectionKind::Group) {
+                            GroupSection {
+                                key: "{section.group_id.clone().unwrap_or_default()}",
+                                section: section.clone(),
+                                renaming_id: renaming_id.clone(),
+                                renaming: section.group_id.is_some() && section.group_id == renaming_group_id,
+                                can_write: can_edit,
+                                menu,
+                                drag,
+                                over,
+                            }
+                        }
+                        div {
+                            class: if over.read().as_deref() == Some(UNGROUPED) { "chat-ungrouped drop-over" } else { "chat-ungrouped" },
+                            ondragover: move |event| {
+                                if matches!(*drag.read(), Some(Drag::Chat(_))) {
+                                    event.prevent_default();
+                                    set_over(over, UNGROUPED);
+                                }
+                            },
+                            ondragleave: move |_| clear_over(over, UNGROUPED),
+                            ondrop: move |event| {
+                                event.prevent_default();
+                                drop_on(drag, over, None);
+                            },
+                            // The Active header (no rows) and the date buckets after it, or the status sections.
+                            for section in view.sections.iter().filter(|s| !matches!(s.kind, ChatSectionKind::Group | ChatSectionKind::Pinned | ChatSectionKind::Settled)) {
+                                SectionRows {
+                                    key: "{section.title}",
+                                    section: section.clone(),
+                                    renaming_id: renaming_id.clone(),
+                                    can_write: can_edit,
+                                    menu,
+                                    drag,
+                                    over,
+                                }
+                            }
+                        }
+                        for section in view.sections.iter().filter(|s| s.kind == ChatSectionKind::Settled) {
+                            SettledSection {
+                                key: "{section.title}",
+                                section: section.clone(),
                                 renaming_id: renaming_id.clone(),
                                 can_write: can_edit,
                                 menu,
@@ -194,39 +270,18 @@ pub fn ChatListScreen(view: ChatListView, wide: bool) -> Element {
                             }
                         }
                     }
-                    for section in view.sections.iter().filter(|s| s.kind == ChatSectionKind::Settled) {
-                        SettledSection {
-                            key: "{section.title}",
-                            section: section.clone(),
-                            wide,
-                            renaming_id: renaming_id.clone(),
-                            can_write: can_edit,
-                            menu,
-                            drag,
-                            over,
-                        }
-                    }
-                }
-                if !view.sections.is_empty() {
-                    if view.loading_more {
-                        div { class: "list-footer", span { class: "spinner", "Loading more threads…" } }
-                    } else if view.has_more {
-                        div { class: "list-footer",
-                            button {
-                                class: "btn",
-                                disabled: !view.can_load_more,
-                                onclick: move |_| send(Intent::LoadMoreChats),
-                                "Load more"
+                    if !view.sections.is_empty() {
+                        if view.loading_more {
+                            div { class: "list-footer", span { class: "spinner", "Loading more threads…" } }
+                        } else if view.has_more {
+                            div { class: "list-footer",
+                                button {
+                                    class: "btn",
+                                    disabled: !view.can_load_more,
+                                    onclick: move |_| send(Intent::LoadMoreChats),
+                                    "Load more"
+                                }
                             }
-                        }
-                    }
-                }
-                if !archived {
-                    div { class: "list-footer",
-                        button {
-                            class: "btn archived-entry",
-                            onclick: move |_| send(Intent::ToggleArchivedChats),
-                            "Archived"
                         }
                     }
                 }
@@ -234,6 +289,155 @@ pub fn ChatListScreen(view: ChatListView, wide: bool) -> Element {
             if let Some(undo) = &view.undo {
                 UndoToast { undo: undo.clone() }
             }
+        }
+        if let Some(panel) = needs_you {
+            if wide && !ny_collapsed() {
+                aside { class: "ny-pane",
+                    NeedsYouPanel {
+                        panel,
+                        sheet: false,
+                        onhide: move |()| ny_collapsed.set(true),
+                    }
+                }
+            } else if !wide && ny_sheet() {
+                div { class: "drawer-backdrop", onclick: move |_| ny_sheet.set(false) }
+                aside {
+                    class: "drawer sheet ny-sheet",
+                    role: "dialog",
+                    aria_label: "{sheet_label}",
+                    div { class: "drawer-body",
+                        NeedsYouPanel {
+                            panel,
+                            sheet: true,
+                            onhide: move |()| ny_sheet.set(false),
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A toolbar button that opens a menu of single choices (Group, Sort): its label, the chosen
+/// option, and a radio menu. Closes on a pick, a click outside and Escape.
+#[component]
+fn ChoiceButton(
+    label: &'static str,
+    /// Each choice's text and whether it is the chosen one.
+    options: Vec<(String, bool)>,
+    onpick: EventHandler<usize>,
+) -> Element {
+    let mut open = use_signal(|| false);
+    let current = options
+        .iter()
+        .find(|(_, selected)| *selected)
+        .map_or_else(String::new, |(text, _)| text.clone());
+    rsx! {
+        div { class: "plans-sort",
+            button {
+                class: "btn toolbar-btn",
+                aria_haspopup: "menu",
+                aria_expanded: "{open()}",
+                onclick: move |_| open.toggle(),
+                span { class: "plans-key-label", "{label}" }
+                " {current}"
+            }
+            if open() {
+                div { class: "menu-backdrop", onclick: move |_| open.set(false) }
+                div {
+                    class: "menu plans-sort-menu",
+                    role: "menu",
+                    onkeydown: move |event| {
+                        if event.key() == Key::Escape {
+                            open.set(false);
+                        }
+                    },
+                    for (index , (text , selected)) in options.iter().enumerate() {
+                        button {
+                            key: "{text}",
+                            role: "menuitemradio",
+                            aria_checked: "{selected}",
+                            onclick: move |_| {
+                                open.set(false);
+                                onpick.call(index);
+                            },
+                            span { class: "menu-label", "{text}" }
+                            if *selected {
+                                span { class: "menu-check", aria_hidden: "true", "\u{2713}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The filter field. By default every keystroke is `SetChatTitleFilter` (the daemon filters, so
+/// every page matches). The "Messages" toggle beside it switches the same field to a full-text
+/// search of the threads' messages (`SetChatFilter`), which shows the matches with their snippets;
+/// switching moves the text to the other filter and clears the one it leaves. `/` and Cmd+F /
+/// Ctrl+F focus the field (`shortcuts.rs`, by its id); Escape clears it, then leaves it. Its keys
+/// never reach the list's one-letter shortcuts.
+#[component]
+fn TitleFilter(initial_title: String, initial_search: String) -> Element {
+    // Local text, so the caret stays where it is while the view catches up a frame later.
+    let mut messages = use_signal(|| !initial_search.is_empty());
+    let mut draft = use_signal(|| {
+        if initial_search.is_empty() {
+            initial_title.clone()
+        } else {
+            initial_search.clone()
+        }
+    });
+    let set = move |text: String, messages: bool| {
+        if messages {
+            send(Intent::SetChatFilter { query: text });
+        } else {
+            send(Intent::SetChatTitleFilter { title: text });
+        }
+    };
+    rsx! {
+        label { class: "plans-filter",
+            input {
+                id: CHAT_FILTER_ID,
+                r#type: "search",
+                aria_label: if messages() { "Search thread messages" } else { "Filter threads" },
+                aria_keyshortcuts: "/",
+                placeholder: if messages() { "Search messages in threads" } else { "Filter threads by title" },
+                value: "{draft}",
+                oninput: move |event| {
+                    draft.set(event.value());
+                    set(event.value(), messages());
+                },
+                onkeydown: move |event| {
+                    event.stop_propagation();
+                    if event.key() == Key::Escape {
+                        if draft.peek().is_empty() {
+                            document::eval("document.getElementById('chat-filter')?.blur();");
+                        } else {
+                            draft.set(String::new());
+                            set(String::new(), messages());
+                        }
+                    }
+                },
+            }
+            kbd { class: "plans-key", aria_hidden: "true", "/" }
+        }
+        button {
+            class: "btn toolbar-btn",
+            aria_pressed: "{messages()}",
+            title: if messages() { "Searching message text; switch back to titles" } else { "Search the text of every message instead of titles" },
+            onclick: move |_| {
+                let text = draft.peek().clone();
+                let was = messages();
+                if !text.is_empty() {
+                    set(String::new(), was);
+                    set(text, !was);
+                }
+                messages.set(!was);
+            },
+            "Messages"
         }
     }
 }
@@ -281,7 +485,6 @@ fn drop_on(mut drag: DragState, mut over: OverState, group: Option<&str>) {
 #[component]
 fn SectionRows(
     section: ChatSectionView,
-    wide: bool,
     renaming_id: Option<String>,
     can_write: bool,
     menu: Signal<Option<String>>,
@@ -290,6 +493,12 @@ fn SectionRows(
 ) -> Element {
     let pinned = section.kind == ChatSectionKind::Pinned;
     let hovered = pinned && over.read().as_deref() == Some(PINNED);
+    let head_tone = match section.kind {
+        ChatSectionKind::NeedsYou => "t-warning",
+        ChatSectionKind::Working => "t-active",
+        ChatSectionKind::ToReview => "t-success",
+        _ => "t-neutral",
+    };
     rsx! {
         section {
             class: if hovered { "chat-pinned drop-over" } else { "chat-pinned" },
@@ -308,14 +517,18 @@ fn SectionRows(
                     drop_chat(drag, over, ChatDropTarget::Pinned);
                 }
             },
-            h3 { class: "chat-section", "{section.title}" }
+            h3 { class: "chat-section {head_tone}",
+                span { class: "chat-section-label", "{section.title}" }
+                if !section.rows.is_empty() {
+                    span { class: "chat-group-count", "{section.rows.len()}" }
+                }
+            }
             if !section.rows.is_empty() {
                 ul { class: "chat-rows",
                     for row in section.rows.iter() {
                         ChatRow {
                             key: "{row.id}",
                             row: row.clone(),
-                            wide,
                             renaming: renaming_id.as_deref() == Some(row.id.as_str()),
                             draggable: can_write,
                             menu,
@@ -343,7 +556,6 @@ fn drop_chat(mut drag: DragState, mut over: OverState, target: ChatDropTarget) {
 #[component]
 fn SettledSection(
     section: ChatSectionView,
-    wide: bool,
     renaming_id: Option<String>,
     can_write: bool,
     menu: Signal<Option<String>>,
@@ -399,8 +611,7 @@ fn SettledSection(
                             ChatRow {
                                 key: "{row.id}",
                                 row: row.clone(),
-                                wide,
-                                renaming: renaming_id.as_deref() == Some(row.id.as_str()),
+                                    renaming: renaming_id.as_deref() == Some(row.id.as_str()),
                                 draggable: can_write,
                                 hide_badge: true,
                                 menu,
@@ -431,7 +642,6 @@ fn SettledSection(
 #[component]
 fn GroupSection(
     section: ChatSectionView,
-    wide: bool,
     renaming_id: Option<String>,
     renaming: bool,
     can_write: bool,
@@ -541,8 +751,7 @@ fn GroupSection(
                             ChatRow {
                                 key: "{row.id}",
                                 row: row.clone(),
-                                wide,
-                                renaming: renaming_id.as_deref() == Some(row.id.as_str()),
+                                    renaming: renaming_id.as_deref() == Some(row.id.as_str()),
                                 draggable: can_write,
                                 menu,
                                 drag,
@@ -604,7 +813,6 @@ requestAnimationFrame(() => {
 #[component]
 fn ChatRow(
     row: ChatRowView,
-    wide: bool,
     renaming: bool,
     draggable: bool,
     #[props(default)] hide_badge: bool,
@@ -620,12 +828,18 @@ fn ChatRow(
     if menu_open {
         class.push_str(" menu-open");
     }
-    let now = now_ms();
     use_effect(use_reactive!(|menu_open| {
         if menu_open {
             document::eval(FIT_MENU);
         }
     }));
+    let note_class = tone(row.tone);
+    let meta = [row.project.as_deref(), row.branch.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ");
+    let has_note = !row.lead.is_empty() || !row.line.is_empty();
     rsx! {
         li {
             class: "{class}",
@@ -635,31 +849,38 @@ fn ChatRow(
                 move |_| drag.set(Some(Drag::Chat(id.clone())))
             },
             ondragend: move |_| drag.set(None),
+            onclick: {
+                let id = id.clone();
+                move |_| {
+                    if !renaming {
+                        open_chat(Some(id.clone()));
+                    }
+                }
+            },
+            oncontextmenu: {
+                let id = id.clone();
+                move |event| {
+                    event.prevent_default();
+                    menu.set(Some(id.clone()));
+                }
+            },
+            Dot { tone: row.tone, active: row.running }
             if renaming {
-                NameField {
-                    initial: row.title.clone(),
-                    label: "Thread title",
-                    on_save: {
-                        let id = id.clone();
-                        move |title| send(Intent::RenameChat { chat_id: id.clone(), title })
-                    },
-                    on_cancel: move |()| send(Intent::CancelRenameChat),
+                div { class: "chat-row-edit",
+                    NameField {
+                        initial: row.title.clone(),
+                        label: "Thread title",
+                        on_save: {
+                            let id = id.clone();
+                            move |title| send(Intent::RenameChat { chat_id: id.clone(), title })
+                        },
+                        on_cancel: move |()| send(Intent::CancelRenameChat),
+                    }
                 }
             } else {
-                button {
-                    class: "chat-row-main",
-                    onclick: {
-                        let id = id.clone();
-                        move |_| open_chat(wide, Some(id.clone()))
-                    },
-                    oncontextmenu: {
-                        let id = id.clone();
-                        move |event| {
-                            event.prevent_default();
-                            menu.set(Some(id.clone()));
-                        }
-                    },
-                    span { class: "chat-row-title",
+                div { class: "chat-row-main",
+                    // The click bubbles to the row; this is the keyboard's way in.
+                    button { class: "chat-row-title",
                         if row.unread {
                             span { class: "unread-dot", role: "img", aria_label: "Unread" }
                         }
@@ -668,14 +889,9 @@ fn ChatRow(
                         }
                         span { class: "chat-row-text", "{row.title}" }
                     }
-                    if let Some(snippet) = &row.snippet {
-                        span { class: "chat-row-snippet", "{snippet}" }
-                    }
                     span { class: "chat-row-sub",
-                        if row.running {
-                            Dot { tone: Tone::Active, active: true }
-                            span { class: "running", "Running" }
-                            span { "·" }
+                        if !meta.is_empty() {
+                            span { class: "chat-row-meta", "{meta}" }
                         }
                         if row.scheduled {
                             span {
@@ -687,42 +903,83 @@ fn ChatRow(
                                     None => "Scheduled".to_owned(),
                                 }
                             }
-                            span { "·" }
                         }
                         if let Some(plan) = &row.plan_title {
                             span { class: "sched-mark", title: "{plan}",
                                 Icon { d: ICON_PLAN }
                                 "{plan}"
                             }
-                            span { "·" }
                         }
                         if row.settled && row.caption.is_none() && !hide_badge {
                             span { class: "settled-badge", "Settled" }
-                            span { "·" }
                         }
-                        // 0: a search hit for a chat the list has not loaded, so no time is known.
-                        if row.updated_at_ms > 0 {
-                            "{relative_time(row.updated_at_ms, now)}"
+                        if let Some(caption) = &row.caption {
+                            span { class: "settled-caption", "{caption}" }
                         }
-                    }
-                    if let Some(caption) = &row.caption {
-                        span { class: "chat-row-sub settled-caption", "{caption}" }
+                        if let Some(snippet) = &row.snippet {
+                            span { class: "chat-row-snippet", "{snippet}" }
+                        }
                     }
                 }
-                button {
-                    class: "icon-btn chat-row-more",
-                    aria_label: "Thread actions",
-                    title: "Thread actions",
-                    onclick: {
-                        let id = id.clone();
-                        move |_| menu.set(Some(id.clone()))
-                    },
-                    Icon { d: ICON_MORE }
+                span { class: "chat-row-note {note_class}",
+                    if has_note {
+                        if !row.lead.is_empty() {
+                            span { class: "chat-row-lead", "{row.lead}" }
+                        }
+                        if !row.line.is_empty() {
+                            span { class: "chat-row-line", " {row.line}" }
+                        }
+                    }
+                }
+                // Empty when the time is not known (a search hit for a thread the list has not loaded).
+                span { class: "chat-row-time", "{row.last_activity}" }
+                div { class: "chat-row-action",
+                    if let Some(action) = &row.inline_action {
+                        button {
+                            class: "btn toolbar-btn",
+                            aria_label: "{action.label} {row.title}",
+                            onclick: {
+                                let chat_id = action.chat_id.clone();
+                                let review = action.action == ChatInlineAction::Review;
+                                move |event: MouseEvent| {
+                                    event.stop_propagation();
+                                    if review {
+                                        send(Intent::ReviewChat { chat_id: chat_id.clone() });
+                                    } else {
+                                        open_chat(Some(chat_id.clone()));
+                                    }
+                                }
+                            },
+                            "{action.label}"
+                        }
+                    }
+                    button {
+                        class: "icon-btn chat-row-more",
+                        aria_label: "Thread actions",
+                        title: "Thread actions",
+                        onclick: {
+                            let id = id.clone();
+                            move |event: MouseEvent| {
+                                event.stop_propagation();
+                                menu.set(Some(id.clone()));
+                            }
+                        },
+                        Icon { d: ICON_MORE }
+                    }
                 }
             }
             if menu_open {
-                div { class: "menu-backdrop", onclick: move |_| menu.set(None) }
-                div { class: "menu", role: "menu",
+                div {
+                    class: "menu-backdrop",
+                    onclick: move |event: MouseEvent| {
+                        event.stop_propagation();
+                        menu.set(None);
+                    },
+                }
+                div {
+                    class: "menu",
+                    role: "menu",
+                    onclick: move |event: MouseEvent| event.stop_propagation(),
                     for action in row.actions.iter().cloned() {
                         MenuItem { key: "{action.label}", chat_id: id.clone(), action, menu }
                     }
@@ -825,36 +1082,6 @@ fn CopyItem(copy: CopyActionView, menu: Signal<Option<String>>) -> Element {
                 crate::common::copy(&copy.text, &copy.toast_label);
             },
             span { class: "menu-label", "{copy.label}" }
-        }
-    }
-}
-
-/// The filter above the list: every keystroke is an intent, Escape clears it. Its keys never reach
-/// the list's one-letter shortcuts. Cmd+F / Ctrl+F focuses it (`shortcuts.rs`, by its id).
-#[component]
-fn FilterField(initial: String, searching: bool) -> Element {
-    // Local text, so the caret stays where it is while the view catches up a frame later.
-    let mut draft = use_signal(|| initial.clone());
-    rsx! {
-        input {
-            id: CHAT_FILTER_ID,
-            class: "field chat-filter",
-            r#type: "search",
-            aria_label: "Filter threads",
-            aria_busy: "{searching}",
-            placeholder: "Filter threads",
-            value: "{draft}",
-            oninput: move |event| {
-                draft.set(event.value());
-                send(Intent::SetChatFilter { query: event.value() });
-            },
-            onkeydown: move |event| {
-                event.stop_propagation();
-                if event.key() == Key::Escape && !draft.peek().is_empty() {
-                    draft.set(String::new());
-                    send(Intent::SetChatFilter { query: String::new() });
-                }
-            },
         }
     }
 }

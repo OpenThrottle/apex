@@ -1,28 +1,64 @@
-//! Rewinding a conversation to before one of its messages (OT plan a2a61f62): the confirmation
-//! dialog with what each repository would lose and the two boxes a risky rewind needs ticked, its
-//! result, and the quiet row a rewind leaves in the thread. The `RewindView` says what is shown and
-//! whether Rewind is allowed; this file draws it.
+//! Rewinding a conversation to before one of its messages (OT plan a2a61f62): the quiet footer
+//! under each message (time, "Rewind to here", "Copy"), the confirmation dialog with the one
+//! scope the daemon runs and what it undoes in each repository, its result, and the quiet row a
+//! rewind leaves in the thread. The `RewindView` says what is shown and whether Rewind is allowed;
+//! this file draws it.
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    Intent, RewindInput, RewindRepoView, RewindResultView, RewindStage, RewindView, Tone, TurnView,
+    Intent, RewindInput, RewindResultView, RewindScopeView, RewindStage, RewindUndoRowView,
+    RewindView, Tone, TurnView,
 };
 
-use crate::common::{Banner, Modal, send};
+use crate::common::{Banner, Modal, copy, send};
 
 fn rewind(input: RewindInput) {
     send(Intent::Rewind { input });
 }
 
-/// A turn's Rewind (or Undo this rewind) action, quiet, under the turn.
+/// The footer under a message: when it was sent, "Rewind to here" and "Copy". Quiet until the
+/// message is hovered or something in it has the keyboard (`.msg-footer` in `app.css`).
 #[component]
-pub fn RewindAction(turn: TurnView) -> Element {
+pub fn MessageFooter(turn: TurnView) -> Element {
+    let id = turn.id.clone();
+    let prompt = turn.prompt.clone();
+    let can_rewind_here = !turn.rewind_label.is_empty() && !turn.is_running;
+    let tip = if turn.can_rewind {
+        turn.rewind_hint.clone()
+    } else {
+        turn.rewind_disabled_reason.clone().unwrap_or_default()
+    };
+    rsx! {
+        div { class: "msg-footer",
+            span { class: "msg-time", "{turn.time_label}" }
+            if can_rewind_here {
+                button {
+                    class: "msg-action",
+                    "data-rewind-turn": "{turn.id}",
+                    disabled: !turn.can_rewind,
+                    title: "{tip}",
+                    onclick: move |_| rewind(RewindInput::Start { turn_id: id.clone() }),
+                    "{turn.rewind_label}"
+                }
+            }
+            button {
+                class: "msg-action",
+                onclick: move |_| copy(&prompt, "message"),
+                "{turn.copy_label}"
+            }
+        }
+    }
+}
+
+/// A marker's Undo this rewind action, beside its rule.
+#[component]
+fn MarkerUndo(turn: TurnView) -> Element {
     if turn.rewind_label.is_empty() || turn.is_running {
         return rsx! {};
     }
     let id = turn.id.clone();
     let tip = if turn.can_rewind {
-        turn.rewind_label.clone()
+        turn.rewind_hint.clone()
     } else {
         turn.rewind_disabled_reason.clone().unwrap_or_default()
     };
@@ -30,6 +66,7 @@ pub fn RewindAction(turn: TurnView) -> Element {
         div { class: "turn-actions",
             button {
                 class: "link",
+                "data-rewind-turn": "{turn.id}",
                 disabled: !turn.can_rewind,
                 title: "{tip}",
                 onclick: move |_| rewind(RewindInput::Start { turn_id: id.clone() }),
@@ -56,20 +93,30 @@ pub fn RewindMarker(turn: TurnView) -> Element {
             span { class: "rewind-marker-line" }
             span { class: "rewind-marker-label", "{text}" }
             span { class: "rewind-marker-line" }
-            RewindAction { turn }
+            MarkerUndo { turn }
         }
     }
 }
 
-/// The confirmation, while a rewind is under way.
+/// The confirmation, while a rewind is under way. Escape and Cancel close it; the radio takes the
+/// keyboard first, Enter anywhere in the body rewinds when Rewind is allowed, and closing it gives
+/// the keyboard back to the message's Rewind link.
 #[component]
 pub fn RewindDialog(view: RewindView) -> Element {
     let busy = matches!(view.stage, RewindStage::Loading | RewindStage::Working);
     let done = view.stage == RewindStage::Done;
     let confirm_tip = view.confirm_disabled_reason.clone().unwrap_or_default();
+    let can_enter = view.can_confirm && !busy;
+    let opener = view.turn_id.clone();
+    use_drop(move || {
+        document::eval(&format!(
+            "document.querySelector('[data-rewind-turn=\"{opener}\"]')?.focus();"
+        ));
+    });
     rsx! {
         Modal {
             title: view.title.clone(),
+            focus: if done { None } else { Some(".rewind-scope input".to_owned()) },
             onclose: move |()| rewind(RewindInput::Cancel),
             footer: rsx! {
                 match view.stage {
@@ -78,11 +125,21 @@ pub fn RewindDialog(view: RewindView) -> Element {
                     _ => rsx! {},
                 }
                 span { class: "spacer" }
-                button {
-                    class: "btn",
-                    disabled: view.stage == RewindStage::Working,
-                    onclick: move |_| rewind(RewindInput::Cancel),
-                    if done { "Close" } else { "Cancel" }
+                // Keyed by `done`, so the Close button is a new element and takes the keyboard the
+                // radio held while the result is drawn.
+                for closing in [done] {
+                    button {
+                        key: "{closing}",
+                        class: "btn",
+                        disabled: view.stage == RewindStage::Working,
+                        onmounted: move |event| async move {
+                            if closing {
+                                let _ = event.set_focus(true).await;
+                            }
+                        },
+                        onclick: move |_| rewind(RewindInput::Cancel),
+                        if closing { "Close" } else { "{view.cancel_label}" }
+                    }
                 }
                 if !done {
                     button {
@@ -90,23 +147,42 @@ pub fn RewindDialog(view: RewindView) -> Element {
                         disabled: !view.can_confirm || busy,
                         title: "{confirm_tip}",
                         onclick: move |_| rewind(RewindInput::Confirm),
-                        "Rewind"
+                        "{view.confirm_label}"
                     }
                 }
             },
             if let Some(result) = &view.result {
                 RewindResult { result: result.clone() }
             } else {
-                div { class: "form",
+                div {
+                    class: "form rewind-body",
+                    onkeydown: move |event| {
+                        if event.key() == Key::Enter && can_enter {
+                            event.prevent_default();
+                            rewind(RewindInput::Confirm);
+                        }
+                    },
+                    p { class: "rewind-intro", "{view.intro}" }
                     if let Some(blocked) = &view.blocked {
                         Banner { text: blocked.clone(), tone: Tone::Warning }
                     }
                     if let Some(error) = &view.error {
                         Banner { text: error.clone(), tone: Tone::Danger }
                     }
-                    ul { class: "card list rewind-repos",
-                        for repo in view.repos.iter().cloned() {
-                            RepoRow { key: "{repo.path}", repo }
+                    div {
+                        class: "rewind-scopes",
+                        role: "radiogroup",
+                        aria_label: "{view.scopes_label}",
+                        for scope in view.scopes.iter().cloned() {
+                            ScopeRow { key: "{scope.id}", scope }
+                        }
+                    }
+                    section { class: "rewind-undo", aria_label: "{view.undo_heading}",
+                        h3 { class: "rewind-undo-heading", "{view.undo_heading}" }
+                        ul { class: "rewind-undo-list",
+                            for row in view.undo.iter().cloned() {
+                                UndoRow { key: "{row.tag}-{row.path}", row }
+                            }
                         }
                     }
                     if let Some(note) = &view.note {
@@ -138,26 +214,56 @@ pub fn RewindDialog(view: RewindView) -> Element {
     }
 }
 
+/// One way to rewind, as a radio row with its one-line consequence.
 #[component]
-fn RepoRow(repo: RewindRepoView) -> Element {
+fn ScopeRow(scope: RewindScopeView) -> Element {
     rsx! {
-        li { class: "row compact",
-            div { class: "row-main",
-                div { class: "row-title", title: "{repo.path}", "{repo.name}" }
-                div { class: "row-sub", "{repo.files_label} · {repo.commits_label}" }
-                for warning in repo.warnings.iter() {
-                    div { class: "caption warn", "{warning}" }
-                }
-                if !repo.outside_changes.is_empty() {
-                    ul { class: "folder-refused",
-                        for path in repo.outside_changes.iter() {
-                            li { key: "{path}", class: "mono caption", "{path}" }
-                        }
+        label { class: if scope.selected { "rewind-scope selected" } else { "rewind-scope" },
+            input {
+                r#type: "radio",
+                name: "rewind-scope",
+                value: "{scope.id}",
+                checked: scope.selected,
+            }
+            span { class: "rewind-scope-text",
+                span { class: "rewind-scope-label", "{scope.label}" }
+                span { class: "rewind-scope-hint", "{scope.consequence}" }
+            }
+        }
+    }
+}
+
+/// One line of "What this undoes": the conversation, or a repository, with what is lost there.
+#[component]
+fn UndoRow(row: RewindUndoRowView) -> Element {
+    rsx! {
+        li { class: "rewind-undo-row",
+            div { class: "rewind-undo-line",
+                span { class: "rewind-undo-text",
+                    span {
+                        class: if row.mono { "rewind-undo-name mono" } else { "rewind-undo-name" },
+                        title: "{row.path}",
+                        "{row.name}"
+                    }
+                    span {
+                        class: if row.nothing_to_undo { "rewind-undo-summary quiet" } else { "rewind-undo-summary" },
+                        " · {row.summary}"
                     }
                 }
-                if let Some(problem) = &repo.problem {
-                    div { class: "caption danger", "{problem}" }
+                span { class: "rewind-undo-tag", "{row.tag}" }
+            }
+            for warning in row.warnings.iter() {
+                div { class: "caption warn", "{warning}" }
+            }
+            if !row.outside_changes.is_empty() {
+                ul { class: "folder-refused",
+                    for path in row.outside_changes.iter() {
+                        li { key: "{path}", class: "mono caption", "{path}" }
+                    }
                 }
+            }
+            if let Some(problem) = &row.problem {
+                div { class: "caption danger", "{problem}" }
             }
         }
     }

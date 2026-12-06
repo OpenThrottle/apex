@@ -16,7 +16,7 @@ use ot_app_core::composer_editor::{
 };
 use ot_app_core::{
     ChoiceView, ComposerView, DictationModelStatus, DictationPhase, DictationView,
-    DriverChoiceView, FileMentionView, Intent, MentionKey,
+    DriverChoiceView, FileMentionView, Intent, MentionKey, SetupCellView,
 };
 
 use crate::common::{Icon, send};
@@ -313,6 +313,10 @@ pub fn Composer(
     /// One row: the field and Send, without the pickers, remember box and mic (the collapsed dock).
     #[props(default)]
     compact: bool,
+    /// The new thread page's setup cells: with them the bar leaves out the pickers the strip
+    /// under it draws (Works in, Worktree, Agent, Access), so nothing is shown twice.
+    #[props(default)]
+    setup: Vec<SetupCellView>,
 ) -> Element {
     // What is typed. The model's draft only feeds it when it is cleared (after a send) or restored
     // into an empty field, so a late echo of the draft never overwrites fresh typing.
@@ -412,13 +416,7 @@ pub fn Composer(
     } else {
         "You are offline".to_owned()
     };
-    let access_modes = composer.access_modes.clone();
-    let current_access = access_modes.iter().find(|mode| mode.selected).cloned();
-    let access_class = if current_access.as_ref().is_some_and(|mode| mode.elevated) {
-        "select elevated"
-    } else {
-        "select"
-    };
+    let in_strip = !setup.is_empty();
     rsx! {
         div { class: if compact { "composer compact" } else { "composer" },
             if let Some(error) = composer.setup_error.as_ref().or(composer.error.as_ref()) {
@@ -453,6 +451,7 @@ pub fn Composer(
                     },
                 }
             }
+            div { class: "composer-box",
             div { class: if live { "composer-field live" } else { "composer-field" },
                 if live {
                     Mirror { runs: composer_editor::highlight(&text.read()) }
@@ -541,7 +540,7 @@ pub fn Composer(
                             }
                         });
                     },
-                    placeholder: "Message {composer.driver_name}",
+                    placeholder: "{composer.placeholder}",
                     value: "{text}",
                     disabled: !editable,
                     oninput: move |event| {
@@ -579,75 +578,53 @@ pub fn Composer(
             }
             div { class: "composer-bar",
                 if !compact {
-                DriverPicker {
-                    name: composer.driver_name.clone(),
-                    drivers: composer.drivers.clone(),
-                    can_pick: composer.can_pick_driver,
-                    reason: composer.driver_disabled_reason.clone(),
-                    warned: composer.driver_warning.is_some(),
-                    onselect: move |driver| send(Intent::SetChatDriver { driver }),
-                }
-                Picker {
-                    title: "Model",
-                    choices: composer.models.clone(),
-                    disabled: !editable,
-                    onselect: move |model| send(Intent::SetChatModel { model }),
-                }
-                Picker {
-                    title: "Effort",
-                    choices: composer.efforts.clone(),
-                    disabled: !editable,
-                    onselect: move |effort| send(Intent::SetChatEffort { effort }),
-                }
-                select {
-                    class: "{access_class}",
-                    aria_label: "Access",
-                    title: current_access.as_ref().map(|mode| mode.description.clone()).unwrap_or_default(),
-                    disabled: !editable,
-                    onchange: {
-                        let modes = access_modes.clone();
-                        move |event| {
-                            if let Some(mode) = event.value().parse::<usize>().ok().and_then(|n| modes.get(n)) {
-                                send(Intent::SetChatAccess { access: mode.access });
-                            }
-                        }
-                    },
-                    for (n, mode) in access_modes.iter().enumerate() {
-                        option {
-                            key: "{n}",
-                            value: "{n}",
-                            selected: mode.selected,
-                            title: "{mode.description}",
-                            "{mode.label}"
-                        }
+                    button {
+                        class: "bar-btn mention-btn",
+                        aria_label: "Mention a file",
+                        title: "Mention a file (@)",
+                        disabled: !editable,
+                        // Keep the textarea focused through the click.
+                        onmousedown: move |event| event.prevent_default(),
+                        onclick: move |_| insert_mention_at(),
+                        "@"
                     }
-                }
-                Targets { composer: composer.clone(), disabled: !editable }
-                WorktreePicker { picker: composer.worktree.clone() }
+                    if !in_strip {
+                        AgentPicker { composer: composer.clone(), disabled: !editable }
+                        label { class: "bar-access", title: access_title(&composer),
+                            span { class: "bar-label", "Access" }
+                            AccessSelect { composer: composer.clone(), disabled: !editable }
+                        }
+                        Targets { composer: composer.clone(), disabled: !editable }
+                        WorktreePicker { picker: composer.worktree.clone() }
+                    }
                 }
                 div { class: "composer-actions",
-                if composer.can_remember_access && !compact {
-                    label { class: "remember", title: "Keep this access level for new threads",
-                        input {
-                            r#type: "checkbox",
-                            checked: composer.remember_access,
-                            disabled: !editable,
-                            onchange: move |event| send(Intent::SetChatRemember { remember: event.checked() }),
+                    if composer.can_remember_access && !compact {
+                        label { class: "remember", title: "Keep this access level for new threads",
+                            input {
+                                r#type: "checkbox",
+                                checked: composer.remember_access,
+                                disabled: !editable,
+                                onchange: move |event| send(Intent::SetChatRemember { remember: event.checked() }),
+                            }
+                            "Remember"
                         }
-                        "Remember"
+                    }
+                    if !compact {
+                        DictationButton { dictation: composer.dictation.clone() }
+                    }
+                    button {
+                        class: "btn primary send",
+                        disabled: !can_send,
+                        title: "{send_title}",
+                        onclick: move |_| submit(),
+                        Icon { d: if composer.will_queue { ICON_QUEUE } else { ICON_SEND } }
+                        "{composer.send_label}"
                     }
                 }
-                if !compact {
-                    DictationButton { dictation: composer.dictation.clone() }
-                }
-                button {
-                    class: "btn primary send",
-                    disabled: !can_send,
-                    title: "{send_title}",
-                    onclick: move |_| submit(),
-                    Icon { d: if composer.will_queue { ICON_QUEUE } else { ICON_SEND } }
-                    "{composer.send_label}"
-                }
+            }
+                if in_strip {
+                    crate::new_thread::SetupStrip { composer: composer.clone(), cells: setup.clone(), disabled: !editable }
                 }
             }
             if let Some(warning) = &composer.driver_warning {
@@ -657,6 +634,132 @@ pub fn Composer(
                 div { class: "composer-warning",
                     Icon { d: ICON_WARN }
                     "{warning}"
+                }
+            }
+        }
+    }
+}
+
+/// What the access select's title says: the selected mode's description.
+fn access_title(composer: &ComposerView) -> String {
+    composer
+        .access_modes
+        .iter()
+        .find(|mode| mode.selected)
+        .map(|mode| mode.description.clone())
+        .unwrap_or_default()
+}
+
+/// The access select: one option per mode of the agent, the elevated ones warned.
+#[component]
+pub(crate) fn AccessSelect(composer: ComposerView, disabled: bool) -> Element {
+    let modes = composer.access_modes.clone();
+    let elevated = modes.iter().any(|mode| mode.selected && mode.elevated);
+    rsx! {
+        select {
+            class: if elevated { "select elevated" } else { "select" },
+            aria_label: "Access",
+            disabled,
+            onchange: {
+                let modes = modes.clone();
+                move |event| {
+                    if let Some(mode) = event.value().parse::<usize>().ok().and_then(|n| modes.get(n)) {
+                        send(Intent::SetChatAccess { access: mode.access });
+                    }
+                }
+            },
+            for (n, mode) in modes.iter().enumerate() {
+                option {
+                    key: "{n}",
+                    value: "{n}",
+                    selected: mode.selected,
+                    title: "{mode.description}",
+                    "{mode.label}"
+                }
+            }
+        }
+    }
+}
+
+/// Puts an `@` at the caret (after a space when it follows a word), so the file menu opens. The
+/// page does it as typing would, so the draft, the caret and the menu follow from the input event.
+fn insert_mention_at() {
+    document::eval(
+        "const el = document.getElementById('composer-input'); if (el && !el.disabled) { el.focus(); \
+         const before = el.value.slice(0, el.selectionStart); \
+         const lead = before.length > 0 && !/\\s$/.test(before) ? ' ' : ''; \
+         document.execCommand('insertText', false, lead + '@'); }",
+    );
+}
+
+/// The agent, model and effort as one button (`agent_summary`, or `summary` when the page says
+/// it) that opens a popover with the three pickers. Only whether the popover is open is local.
+#[component]
+pub(crate) fn AgentPicker(
+    composer: ComposerView,
+    disabled: bool,
+    #[props(default)] summary: Option<String>,
+) -> Element {
+    let mut open = use_signal(|| false);
+    let summary = if let Some(summary) = summary {
+        summary
+    } else if composer.agent_summary.is_empty() {
+        "Agent".to_owned()
+    } else {
+        composer.agent_summary.clone()
+    };
+    rsx! {
+        div { class: "targets",
+            button {
+                class: if composer.driver_warning.is_some() { "bar-btn elevated" } else { "bar-btn" },
+                title: "Agent, model and effort",
+                aria_haspopup: "dialog",
+                aria_expanded: "{open()}",
+                onclick: move |_| open.toggle(),
+                span { class: "targets-title", "{summary}" }
+            }
+            if open() {
+                div { class: "menu-backdrop", onclick: move |_| open.set(false) }
+                div {
+                    class: "popover agent-popover",
+                    role: "dialog",
+                    aria_label: "Agent, model and effort",
+                    onkeydown: move |event| {
+                        if event.key() == Key::Escape {
+                            event.prevent_default();
+                            event.stop_propagation();
+                            open.set(false);
+                        }
+                    },
+                    div { class: "agent-row",
+                        span { class: "bar-label", "Agent" }
+                        DriverPicker {
+                            name: composer.driver_name.clone(),
+                            drivers: composer.drivers.clone(),
+                            can_pick: composer.can_pick_driver,
+                            reason: composer.driver_disabled_reason.clone(),
+                            warned: composer.driver_warning.is_some(),
+                            onselect: move |driver| send(Intent::SetChatDriver { driver }),
+                        }
+                    }
+                    div { class: "agent-row",
+                        span { class: "bar-label", "Model" }
+                        Picker {
+                            title: "Model",
+                            choices: composer.models.clone(),
+                            disabled,
+                            onselect: move |model| send(Intent::SetChatModel { model }),
+                        }
+                    }
+                    div { class: "agent-row",
+                        span { class: "bar-label", "Effort" }
+                        Picker {
+                            title: "Effort",
+                            choices: composer.efforts.clone(),
+                            disabled,
+                            onselect: move |effort| send(Intent::SetChatEffort { effort }),
+                        }
+                    }
                 }
             }
         }
