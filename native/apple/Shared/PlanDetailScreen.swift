@@ -26,6 +26,7 @@ struct PlanDetailScreen: View {
             .otPadding(.lg)
             .otMaxWidth(.reading, alignment: .leading)
             .frame(maxWidth: .infinity)
+            .panToScroll()
         }
         .chatDock(view.dock, focused: $dockFocused, send: send)
         .detailInspector(open: view.inspectorOpen, send: send) {
@@ -44,12 +45,15 @@ struct PlanDetailScreen: View {
     /// The title and status, the meta line and one progress segment per task.
     private var header: some View {
         OTVStack(alignment: .leading, spacing: .sm) {
-            OTHStack(alignment: .firstTextBaseline, spacing: .sm) {
-                Text(view.title).otFont(.title).foregroundStyle(Tokens.Colors.text)
-                if !view.pillLabel.isEmpty { Pill(text: view.pillLabel, tone: view.pillTone) }
-            }
-            if !view.meta.isEmpty || view.updatedAtMs > 0 {
+            Text(view.title)
+                .otFont(.headline)
+                .foregroundStyle(Tokens.Colors.text)
+                .lineLimit(2)
+                .truncationMode(.tail)
+                .help(view.title)
+            if !view.pillLabel.isEmpty || !view.meta.isEmpty || view.updatedAtMs > 0 {
                 OTHStack(spacing: .sm) {
+                    if !view.pillLabel.isEmpty { Pill(text: view.pillLabel, tone: view.pillTone) }
                     ForEach(Array(view.meta.enumerated()), id: \.offset) { _, item in
                         Text(item)
                     }
@@ -465,6 +469,7 @@ private struct ProjectPicker: View {
 private struct RunConfigSection: View {
     let config: RunConfigView
     let send: (Intent) -> Void
+    private let scale = OTScale()
 
     var body: some View {
         OTVStack(alignment: .leading, spacing: .sm) {
@@ -495,8 +500,8 @@ private struct RunConfigSection: View {
         VStack(spacing: 0) {
             HStack(alignment: .center) {
                 Text(label).otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
-                OTSpacer(minLength: .lg)
-                content()
+                    .frame(width: scale(72), alignment: .leading)
+                content().frame(maxWidth: .infinity)
             }
             .otPadding(.vertical, .sm)
             .otPadding(.horizontal, .md)
@@ -505,46 +510,24 @@ private struct RunConfigSection: View {
     }
 
     private var driverMenu: some View {
-        let current = config.drivers.first(where: \.selected)
-        return Menu {
-            ForEach(config.drivers, id: \.id) { driver in
-                Button {
-                    send(.setPlanRunDriver(driver: driver.id))
-                } label: {
-                    if driver.selected {
-                        Label(driver.name, systemImage: "checkmark")
-                    } else {
-                        Text(driver.name)
-                    }
-                }
-                .disabled(!driver.canSelect)
-            }
-            if config.drivers.contains(where: { $0.disabledReason != nil }) {
-                Divider()
-                ForEach(config.drivers.filter { $0.disabledReason != nil }, id: \.id) { driver in
-                    Text(driver.disabledReason ?? "")
-                }
-            }
-        } label: {
-            Text(current?.name ?? config.driverId).otFont(.body)
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
+        OTDropdown(
+            selection: Binding(
+                get: { config.drivers.first(where: \.selected)?.id ?? config.driverId },
+                set: { send(.setPlanRunDriver(driver: $0)) }
+            ),
+            options: config.drivers.map {
+                OTChoice(id: $0.id, label: $0.disabledReason ?? $0.name, enabled: $0.canSelect)
+            },
+            placeholder: config.driverId
+        )
         .disabled(!config.canEdit)
     }
 
     private func choiceMenu(_ choices: [ChoiceView], select: @escaping (String) -> Void) -> some View {
-        let current = choices.first(where: \.selected)
-        return Menu {
-            Picker("", selection: Binding(get: { current?.id ?? "" }, set: select)) {
-                ForEach(choices, id: \.id) { Text($0.label).tag($0.id) }
-            }
-            .pickerStyle(.inline)
-        } label: {
-            Text(current?.label ?? "Automatic").otFont(.body)
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
+        OTDropdown(
+            selection: Binding(get: { choices.first(where: \.selected)?.id ?? "" }, set: select),
+            options: choices.map { OTChoice(id: $0.id, label: $0.label) }
+        )
         .disabled(!config.canEdit)
     }
 }

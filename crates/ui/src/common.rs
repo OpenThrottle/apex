@@ -201,6 +201,113 @@ pub fn Switch(
     }
 }
 
+/// The shared checkbox: a large box in a padded row that washes on hover and toggles on a click
+/// anywhere in the row. A disabled one says why in its tooltip.
+#[component]
+pub fn Checkbox(
+    label: String,
+    checked: bool,
+    enabled: bool,
+    reason: Option<String>,
+    onchange: EventHandler<bool>,
+) -> Element {
+    let tip = if enabled {
+        String::new()
+    } else {
+        reason.unwrap_or_default()
+    };
+    rsx! {
+        label { class: if enabled { "ot-check-row" } else { "ot-check-row disabled" }, title: "{tip}",
+            input {
+                r#type: "checkbox",
+                checked,
+                disabled: !enabled,
+                onchange: move |event| onchange.call(event.checked()),
+            }
+            span { "{label}" }
+        }
+    }
+}
+
+/// Press-and-drag panning for the main route body. One idempotent script (`window.__otPan`), run
+/// once at app start, delegates `pointerdown` on `document` to the nearest `[data-pan]` ancestor
+/// and scrolls that element when it scrolls (a `fill` content area does not, so only the marked
+/// element that really overflows pans). It never starts when:
+/// - the input is not a left mouse button;
+/// - the press is on, or inside, a draggable, an interactive control (button, link, input,
+///   textarea, select, label, summary, `[contenteditable]`, `[role=button|link|...]`, `[tabindex]`)
+///   so HTML5 drag-and-drop and clicks are untouched;
+/// - a nested scroller sits between the press and the marked element (code blocks, run output);
+/// - the press lands on selectable text. The heuristic: when the target's computed `user-select`
+///   is not `none`, take the caret position under the pointer; if it is in a text node with
+///   non-whitespace text and one of that node's line boxes contains the pointer, the press is on
+///   text and the browser keeps the selection gesture. Blank space around text pans.
+///
+/// A pan begins after the pointer moves `PAN_THRESHOLD` px; the click that ends it is swallowed
+/// once, in the capture phase.
+pub(crate) const PAN_SCRIPT: &str = r#"
+if (!window.__otPan) {
+  window.__otPan = true;
+  const THRESHOLD = 5;
+  const SKIP = 'button, a, input, textarea, select, label, summary, option, [draggable=true], [contenteditable], [role=button], [role=link], [role=menuitem], [role=tab], [role=slider], [role=switch], [role=checkbox], [role=textbox], [tabindex]';
+  const scrolls = (el) => {
+    const oy = getComputedStyle(el).overflowY;
+    return (oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight + 1;
+  };
+  const onText = (target, x, y) => {
+    if (getComputedStyle(target).userSelect === 'none') return false;
+    let node = null;
+    if (document.caretPositionFromPoint) {
+      node = document.caretPositionFromPoint(x, y)?.offsetNode;
+    } else if (document.caretRangeFromPoint) {
+      node = document.caretRangeFromPoint(x, y)?.startContainer;
+    }
+    if (!node || node.nodeType !== Node.TEXT_NODE || !node.textContent.trim()) return false;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    return [...range.getClientRects()].some((r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom);
+  };
+  document.addEventListener('pointerdown', (down) => {
+    if (down.pointerType !== 'mouse' || down.button !== 0 || !(down.target instanceof Element)) return;
+    const zone = down.target.closest('[data-pan]');
+    if (!zone) return;
+    const control = down.target.closest(SKIP);
+    if (control && control !== zone && zone.contains(control)) return;
+    for (let el = down.target; el && el !== zone; el = el.parentElement) {
+      if (scrolls(el)) return;
+    }
+    if (!scrolls(zone) || onText(down.target, down.clientX, down.clientY)) return;
+    const startX = down.clientX, startY = down.clientY, startTop = zone.scrollTop;
+    let panning = false;
+    const move = (e) => {
+      if (!panning) {
+        if (Math.hypot(e.clientX - startX, e.clientY - startY) < THRESHOLD) return;
+        panning = true;
+        document.body.style.cursor = 'grabbing';
+        document.body.style.userSelect = 'none';
+        getSelection()?.removeAllRanges();
+      }
+      zone.scrollTop = startTop - (e.clientY - startY);
+      e.preventDefault();
+    };
+    const end = () => {
+      document.removeEventListener('pointermove', move, true);
+      document.removeEventListener('pointerup', end, true);
+      document.removeEventListener('pointercancel', end, true);
+      if (!panning) return;
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      const swallow = (c) => { c.stopPropagation(); c.preventDefault(); };
+      document.addEventListener('click', swallow, { capture: true, once: true });
+      setTimeout(() => document.removeEventListener('click', swallow, true), 0);
+    };
+    document.addEventListener('pointermove', move, true);
+    document.addEventListener('pointerup', end, true);
+    document.addEventListener('pointercancel', end, true);
+  });
+}
+"#;
+
 /// Keeps Tab and Shift+Tab inside the topmost dialog and moves the keyboard to `selector` when
 /// there is one. Runs once per dialog (`data-trapped`).
 const MODAL_KEYS: &str = r#"

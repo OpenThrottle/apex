@@ -58,12 +58,12 @@ fn PlanHeader(view: PlanDetailView) -> Element {
     rsx! {
         section { class: "plan-head",
             div { class: "title-row",
-                h2 { class: "h2", "{view.title}" }
+                h2 { class: "h2 plan-title", title: "{view.title}", "{view.title}" }
+            }
+            div { class: "plan-meta",
                 if !view.pill_label.is_empty() {
                     Pill { label: view.pill_label.clone(), tone: view.pill_tone }
                 }
-            }
-            div { class: "plan-meta",
                 for (at , item) in view.meta.iter().enumerate() {
                     span { key: "{at}", "{item}" }
                 }
@@ -425,9 +425,9 @@ fn RunConfig(config: RunConfigView) -> Element {
     rsx! {
         h3 { class: "section", "Next run" }
         section { class: "card pad",
-            div { class: "fields",
-                label { class: "field",
-                    div { class: "field-label", "Agent" }
+            div { class: "run-config",
+                label { class: "lq-setting",
+                    span { class: "field-label", "Agent" }
                     select {
                         class: "select",
                         aria_label: "Agent",
@@ -449,8 +449,8 @@ fn RunConfig(config: RunConfigView) -> Element {
                         }
                     }
                 }
-                label { class: "field",
-                    div { class: "field-label", "Model" }
+                label { class: "lq-setting",
+                    span { class: "field-label", "Model" }
                     Picker {
                         title: "Model",
                         choices: config.models.clone(),
@@ -460,8 +460,8 @@ fn RunConfig(config: RunConfigView) -> Element {
                         },
                     }
                 }
-                label { class: "field",
-                    div { class: "field-label", "Effort" }
+                label { class: "lq-setting",
+                    span { class: "field-label", "Effort" }
                     Picker {
                         title: "Effort",
                         choices: config.efforts.clone(),

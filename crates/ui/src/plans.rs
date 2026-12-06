@@ -43,7 +43,7 @@ pub fn PlansScreen(view: PlansView) -> Element {
         !view.title.trim().is_empty() || view.project_filter.is_some() || view.no_project_filter;
     rsx! {
         div { class: "plans-layout",
-            div { class: "plans-main",
+            div { class: "plans-main", "data-pan": "",
                 div { class: "plans-toolbar",
                     label { class: "plans-filter",
                         input {

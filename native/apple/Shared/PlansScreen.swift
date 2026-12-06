@@ -29,7 +29,7 @@ struct PlansScreen: View {
                     LoopQueuePanelContent(
                         panel: view.loopQueue, send: send, sheet: false, onHide: { queueOpen = false }
                     )
-                    .frame(width: scale(.list))
+                    .frame(width: scale(320))
                     .background(Tokens.Colors.surface)
                 }
             }
@@ -38,7 +38,7 @@ struct PlansScreen: View {
                     panel: view.loopQueue, send: send, sheet: true, onHide: { queueSheet = false }
                 )
                 #if os(macOS)
-                .frame(minWidth: scale(.list), minHeight: scale(.list) * 2)
+                .frame(minWidth: scale(320), minHeight: scale(320) * 2)
                 #endif
                 .presentationDetents([.large])
             }
@@ -138,6 +138,7 @@ private struct PlansList: View {
                     LoadMoreFooter(view: view, send: send)
                 }
                 .otPadding(.bottom, .lg)
+                .panToScroll()
             }
             .refreshable { send(.refresh) }
         }
@@ -304,6 +305,8 @@ private struct PlanGroupSection: View {
                 Text(group.label).otFont(.caption, weight: .semibold)
                 Text("\(group.rows.count)").otFont(.caption).monospacedDigit()
             }
+            .otPadding(.top, .lg)
+            .otPadding(.bottom, .sm)
             .foregroundStyle(tone.color)
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
@@ -322,7 +325,15 @@ private struct PlanListRow: View {
     let row: PlanRowView
     let send: (Intent) -> Void
     @State private var hovering = false
+    @State private var narrow = false
+    /// Narrower still (a small window beside the Loop queue): the bar and count drop under the
+    /// note too, so the title keeps its width, as in the Dioxus list (520).
+    @State private var compact = false
     private let scale = OTScale()
+
+    /// Below this row width the note drops under the title and the columns shrink, as in the
+    /// Dioxus list (760 at the default text size).
+    private var narrowBelow: CGFloat { scale(760) }
 
     var body: some View {
         OTHStack(spacing: .sm) {
@@ -336,25 +347,36 @@ private struct PlanListRow: View {
                 .foregroundStyle(Tokens.Colors.text)
                 Text(row.meta)
                     .otFont(.caption).foregroundStyle(Tokens.Colors.textMuted).lineLimit(1)
+                if narrow {
+                    Text(row.state.note)
+                        .otFont(.caption).foregroundStyle(row.state.tone.color).lineLimit(1)
+                }
+                if compact {
+                    progress.frame(maxWidth: scale(160), alignment: .leading)
+                }
             }
-            .layoutPriority(2)
-            OTSpacer(minLength: .xs)
-            Text(row.state.note)
-                .otFont(.caption).foregroundStyle(row.state.tone.color).lineLimit(1)
-                .layoutPriority(0)
-            progress
-            menu
-            if let action = row.action {
-                Button(action.label) { send(planRowActionIntent(action: action, planId: row.id)) }
-                    .disabled(action.disabledReason != nil)
-                    .help(action.disabledReason ?? "")
-                    .accessibilityLabel("\(action.label) \(row.title)")
-                    .accessibilityHint(action.disabledReason ?? "")
-                    .layoutPriority(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if !narrow {
+                Text(row.state.note)
+                    .otFont(.caption).foregroundStyle(row.state.tone.color).lineLimit(1)
+                    .frame(width: scale(140), alignment: .leading)
             }
+            if !compact {
+                progress
+                    .frame(width: scale(narrow ? 112 : 136), alignment: .leading)
+            }
+            trailing
+                .fixedSize(horizontal: compact, vertical: false)
+                .frame(width: compact ? nil : scale(136), alignment: .trailing)
         }
-        .otPadding(.vertical, .xs)
+        .otPadding(.vertical, .md)
         .otPadding(.horizontal, .sm)
+        .background(
+            GeometryReader { geometry in
+                Color.clear.onAppear { measure(geometry.size.width) }
+                    .onChange(of: geometry.size.width) { _, width in measure(width) }
+            }
+        )
         .background(
             hovering ? Tokens.Colors.border.opacity(Tokens.Opacity.wash) : .clear,
             in: RoundedRectangle(cornerRadius: Tokens.Radius.sm)
@@ -366,6 +388,26 @@ private struct PlanListRow: View {
         .accessibilityElement(children: .contain)
     }
 
+    private func measure(_ width: CGFloat) {
+        narrow = width < narrowBelow
+        compact = width < scale(520)
+    }
+
+    /// The action and the menu share one fixed column, kept even when the row has no action.
+    private var trailing: some View {
+        OTHStack(spacing: .sm) {
+            Spacer(minLength: 0)
+            if let action = row.action {
+                Button(action.label) { send(planRowActionIntent(action: action, planId: row.id)) }
+                    .disabled(action.disabledReason != nil)
+                    .help(action.disabledReason ?? "")
+                    .accessibilityLabel("\(action.label) \(row.title)")
+                    .accessibilityHint(action.disabledReason ?? "")
+            }
+            menu
+        }
+    }
+
     private var progress: some View {
         Group {
             if row.total == 0 {
@@ -373,15 +415,14 @@ private struct PlanListRow: View {
             } else {
                 OTHStack(spacing: .xs) {
                     ProgressBar(value: row.progress, tone: row.state.tone == .neutral ? .active : row.state.tone)
-                        .frame(width: scale(48))
+                        .frame(maxWidth: .infinity)
                     Text("\(row.done)/\(row.total)")
                         .otFont(.caption).foregroundStyle(Tokens.Colors.textMuted).monospacedDigit()
+                        .frame(width: scale(36), alignment: .trailing)
                 }
             }
         }
         .lineLimit(1)
-        .fixedSize()
-        .layoutPriority(1)
     }
 
     private var menu: some View {
@@ -411,7 +452,7 @@ private struct PlanDrag: ViewModifier {
 
     func body(content: Content) -> some View {
         if row.canQueue && row.loopQueueNumber == nil {
-            content.draggable(LoopDrag.payload(plan: row.id))
+            content.draggable(LoopDrag.payload(plan: row.id)).panExcluded()
         } else {
             content
         }

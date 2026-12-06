@@ -63,12 +63,18 @@ struct BreadcrumbBar: View {
             ForEach(Array(breadcrumb.ancestors.enumerated()), id: \.offset) { _, crumb in
                 Button(crumb.label) { send(crumb.intent) }
                     .buttonStyle(.plain)
+                    .otFont(.body)
                     .foregroundStyle(Tokens.Colors.textMuted)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                 Text("/").foregroundStyle(Tokens.Colors.textMuted).accessibilityHidden(true)
             }
             Text(breadcrumb.current)
-                .otFont(.body, weight: .semibold)
+                .otFont(.body)
+                .foregroundStyle(Tokens.Colors.text)
                 .lineLimit(1)
+                .truncationMode(.tail)
+                .layoutPriority(1)
                 .accessibilityAddTraits(.isHeader)
         }
         .accessibilityElement(children: .contain)
@@ -116,7 +122,9 @@ private struct ToolbarActionButton: View {
     let send: (Intent) -> Void
 
     var body: some View {
-        Button { send(action.intent) } label: { ToolbarActionLabel(action: action) }
+        Button { send(action.intent) } label: {
+            ToolbarActionLabel(action: action).otPadding(.horizontal, .lg)
+        }
             .disabled(!action.isEnabled)
             .help(action.disabledReason ?? "")
             .accessibilityHint(action.disabledReason ?? "")
@@ -170,6 +178,7 @@ private struct ChoiceMenu: View {
                 Circle().fill(menu.tone.color).frame(width: Tokens.Layout.dot, height: Tokens.Layout.dot)
                 Text(menu.label)
             }
+            .otPadding(.horizontal, .md)
         }
         .disabled(menu.disabledReason != nil)
         .help(menu.disabledReason ?? "")
@@ -189,7 +198,9 @@ private struct PrimaryActionControl: View {
 
     var body: some View {
         if primary.menu.isEmpty {
-            Button { send(action.intent) } label: { ToolbarActionLabel(action: action) }
+            Button { send(action.intent) } label: {
+                ToolbarActionLabel(action: action).otPadding(.horizontal, .md)
+            }
                 .buttonStyle(.borderedProminent)
                 .tint(OTTheme.toneActive)
                 // Esc stops a running turn (the thread's Stop is this button).
@@ -201,7 +212,7 @@ private struct PrimaryActionControl: View {
             Menu {
                 ActionEntries(entries: primary.menu, send: send)
             } label: {
-                Text(action.label)
+                Text(action.label).otPadding(.horizontal, .md)
             } primaryAction: {
                 if action.isEnabled { send(action.intent) }
             }

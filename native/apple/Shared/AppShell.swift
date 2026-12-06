@@ -174,7 +174,8 @@ private struct MacShell: View {
         SidebarTabs(
             tabs: model.view?.tabs ?? [], livePlans: model.view?.livePlans ?? [],
             liveThreads: model.view?.liveThreads ?? [],
-            settingsPages: model.view?.settingsPages ?? [], connection: model.view?.connection,
+            settingsPages: model.view?.settingsPages ?? [],
+            settingsExpanded: model.view?.settingsExpanded ?? false, connection: model.view?.connection,
             selected: selection.wrappedValue, select: { selection.wrappedValue = $0 },
             send: model.send
         )
@@ -297,6 +298,8 @@ private struct SidebarTabs: View, Equatable {
     let livePlans: [LivePlanView]
     let liveThreads: [LiveThreadView]
     let settingsPages: [SettingsPageEntry]
+    /// The Settings group is open (app-core's `settingsExpanded`): its pages sit under the row.
+    let settingsExpanded: Bool
     let connection: ConnectionView?
     let selected: SidebarItem?
     let select: (SidebarItem?) -> Void
@@ -304,9 +307,11 @@ private struct SidebarTabs: View, Equatable {
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.tabs == rhs.tabs && lhs.livePlans == rhs.livePlans && lhs.liveThreads == rhs.liveThreads
-            && lhs.settingsPages == rhs.settingsPages
+            && lhs.settingsPages == rhs.settingsPages && lhs.settingsExpanded == rhs.settingsExpanded
             && lhs.connection == rhs.connection && lhs.selected == rhs.selected
     }
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let work: [Tab] = [.chats, .scheduled, .issues]
     private static let library: [Tab] = [.projects, .repositories, .search, .usage]
@@ -316,13 +321,10 @@ private struct SidebarTabs: View, Equatable {
             jumpField
             ScrollView {
                 OTVStack(alignment: .leading, spacing: .md) {
-                    OTVStack(alignment: .leading, spacing: .xxs) {
+                    OTVStack(alignment: .leading, spacing: .xs) {
                         row(.plans)
                         ForEach(livePlans, id: \.id) { plan in
-                            LiveRow(
-                                title: plan.title, tone: plan.tone, note: plan.note, detail: plan.detail,
-                                needsYou: plan.needsYou, selected: false
-                            ) {
+                            LivePlanRow(plan: plan) {
                                 if plan.opensRun {
                                     send(.openRun(planId: plan.id, runId: nil))
                                 } else {
@@ -411,17 +413,46 @@ private struct SidebarTabs: View, Equatable {
         }
     }
 
+    /// The Settings group, anchored to the foot: the Settings row heads it and its pages open
+    /// beneath it, so expanding moves the row up and collapsing slides it back down.
     private var foot: some View {
-        OTVStack(alignment: .leading, spacing: .xxs) {
-            // Empty unless Settings is selected (app-core's `settingsPages`).
-            ForEach(settingsPages, id: \.page) { entry in
-                SidebarRow(selected: selected == .settingsPage(entry.page)) {
-                    select(.settingsPage(entry.page))
-                } content: {
-                    Text(entry.label).otFont(.body).otPadding(.leading, .xl)
+        let onSettings = selected == .tab(.settings)
+            || { if case .settingsPage = selected { return true } else { return false } }()
+        return OTVStack(alignment: .leading, spacing: .xxs) {
+            // The row itself reads as selected only while its pages are hidden.
+            SidebarRow(selected: onSettings && !settingsExpanded) {
+                if onSettings {
+                    send(.toggleSettingsGroup)
+                } else {
+                    select(.tab(.settings))
                 }
+            } content: {
+                OTHStack(spacing: .sm) {
+                    Image(systemName: Tab.settings.icon)
+                    Text(Tab.settings.label)
+                    Spacer(minLength: 0)
+                    Image(systemName: settingsExpanded ? "chevron.down" : "chevron.right")
+                        .otFont(.caption)
+                        .foregroundStyle(Tokens.Colors.textMuted)
+                }
+                .otFont(.body)
+                .accessibilityElement(children: .combine)
+                .accessibilityValue(settingsExpanded ? "Expanded" : "Collapsed")
             }
-            row(.settings)
+            if settingsExpanded {
+                OTVStack(alignment: .leading, spacing: .xxs) {
+                    ForEach(settingsPages, id: \.page) { entry in
+                        SidebarRow(selected: selected == .settingsPage(entry.page)) {
+                            select(.settingsPage(entry.page))
+                        } content: {
+                            Text(entry.label).otFont(.body).otPadding(.leading, .xl)
+                        }
+                    }
+                }
+                .transition(
+                    reduceMotion
+                        ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            }
             if let connection {
                 OTHStack(spacing: .sm) {
                     Circle().fill(connection.tone.color)
@@ -437,6 +468,8 @@ private struct SidebarTabs: View, Equatable {
                 .accessibilityElement(children: .combine)
             }
         }
+        .clipped()
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: settingsExpanded)
     }
 }
 
@@ -462,7 +495,51 @@ private struct SidebarRow<Content: View>: View {
     }
 }
 
-/// One live plan under Plans or live thread under Threads: a tone dot, the title and a short note
+/// One live plan under Plans, two lines: the tone dot and title, then (caption, indented under the
+/// title) the status in its tone colour, the done/total count and a small progress bar. The count
+/// and the bar sit in fixed columns; the bar's column stays reserved when the plan has no tasks.
+private struct LivePlanRow: View {
+    let plan: LivePlanView
+    let open: () -> Void
+    private let scale = OTScale()
+
+    var body: some View {
+        Button(action: open) {
+            OTVStack(alignment: .leading, spacing: .xxs) {
+                OTHStack(spacing: .sm) {
+                    Circle().fill(plan.tone.color).frame(width: Tokens.Layout.dot, height: Tokens.Layout.dot)
+                    Text(plan.title).otFont(.body).lineLimit(1).truncationMode(.tail)
+                    Spacer(minLength: 0)
+                }
+                OTHStack(spacing: .sm) {
+                    Text(plan.status)
+                        .foregroundStyle(plan.needsYou ? Tokens.Colors.toneWarning : plan.tone.color)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 0)
+                    Text(plan.total == 0 ? "" : "\(plan.done)/\(plan.total)")
+                        .foregroundStyle(Tokens.Colors.textMuted)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .frame(width: scale(36), alignment: .trailing)
+                    ProgressBar(value: Float(plan.progress), tone: plan.tone == .neutral ? .active : plan.tone)
+                        .frame(width: scale(32))
+                        .opacity(plan.total == 0 ? 0 : 1)
+                }
+                .otFont(.caption)
+                .otPadding(.leading, .md)
+            }
+            .otPadding(.horizontal, .md)
+            .otPadding(.vertical, .sm)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("\(plan.title): \(plan.detail)")
+    }
+}
+
+/// One live thread under Threads: a tone dot, the title and a short note
 /// (amber when it needs you). The open thread carries the selection wash.
 private struct LiveRow: View {
     let title: String

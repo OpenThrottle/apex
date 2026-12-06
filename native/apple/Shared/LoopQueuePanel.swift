@@ -37,9 +37,6 @@ struct LoopQueuePanelContent: View {
                         LoopSegments(segments: panel.segments)
                     }
                     stack
-                    if let hint = panel.emptyHint {
-                        Text(hint).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
-                    }
                     if panel.canClearFinished {
                         Button("Clear finished") { queue(.clearFinished) }
                     }
@@ -95,7 +92,8 @@ struct LoopQueuePanelContent: View {
             ForEach(panel.cards, id: \.planId) { card in
                 LoopCard(card: card, queue: queue, send: send)
             }
-            LoopDropTarget(label: panel.dropLabel, canAdd: panel.canAdd, queue: queue)
+            LoopDropTarget(label: panel.dropLabel, hint: panel.emptyHint, canAdd: panel.canAdd, queue: queue)
+            Divider().otPadding(.top, .xs)
         }
     }
 
@@ -134,22 +132,27 @@ private struct LoopButton: View {
 
     var body: some View {
         OTVStack(alignment: .leading, spacing: .xxs) {
+            // Every action spans the panel (or its share of a row), as in the Dioxus panel.
             switch style {
             case .primary where action.enabled:
-                Button(action.label, action: run).buttonStyle(.borderedProminent).tint(OTTheme.toneActive)
+                Button(action: run) { wide }.buttonStyle(.borderedProminent).tint(OTTheme.toneActive)
             case .primary:
                 // A tinted prominent button still reads as live when disabled in a key window.
-                Button(action.label, action: run).buttonStyle(.bordered)
+                Button(action: run) { wide }.buttonStyle(.bordered)
             case .plain:
-                Button(action.label, action: run).buttonStyle(.bordered)
+                Button(action: run) { wide }.buttonStyle(.bordered)
             case .danger:
-                Button(action.label, role: .destructive, action: run).buttonStyle(.bordered)
+                Button(role: .destructive, action: run) { wide }.buttonStyle(.bordered)
             }
             if !action.enabled { Reason(text: action.reason) }
         }
         .disabled(!action.enabled)
         .help(action.reason ?? "")
         .accessibilityHint(action.reason ?? "")
+    }
+
+    private var wide: some View {
+        Text(action.label).frame(maxWidth: .infinity)
     }
 }
 
@@ -348,7 +351,7 @@ private struct CardDrag: ViewModifier {
 
     func body(content: Content) -> some View {
         if card.reorderable {
-            content.draggable(LoopDrag.payload(card: card.planId))
+            content.draggable(LoopDrag.payload(card: card.planId)).panExcluded()
         } else {
             content
         }
@@ -360,24 +363,36 @@ private struct CardDrag: ViewModifier {
 /// The end of the stack: a plan dropped here joins the queue, a card dropped here moves last.
 private struct LoopDropTarget: View {
     let label: String
+    let hint: String?
     let canAdd: Bool
     let queue: (LoopQueueInput) -> Void
     @State private var targeted = false
 
+    private let scale = OTScale()
+
     var body: some View {
-        Text(label)
-            .otFont(.caption)
-            .foregroundStyle(targeted ? OTTheme.toneActive : Tokens.Colors.textMuted)
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity)
-            .otPadding(.md)
-            .overlay {
-                RoundedRectangle(cornerRadius: Tokens.Radius.md)
-                    .strokeBorder(
-                        targeted ? OTTheme.toneActive : Tokens.Colors.border,
-                        style: StrokeStyle(lineWidth: 1, dash: [4, 3])
-                    )
+        OTVStack(spacing: .xs) {
+            Image(systemName: "plus").font(.system(size: scale(20), weight: .semibold))
+            Text(label).otFont(.body, weight: .semibold)
+            if let hint {
+                Text(hint).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
             }
+        }
+        .foregroundStyle(OTTheme.toneActive)
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity, minHeight: scale(96))
+        .otPadding(.lg)
+        .background(
+            OTTheme.toneActive.opacity(targeted ? Tokens.Opacity.hover : Tokens.Opacity.selection),
+            in: RoundedRectangle(cornerRadius: Tokens.Radius.md)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: Tokens.Radius.md)
+                .strokeBorder(
+                    OTTheme.toneActive,
+                    style: targeted ? StrokeStyle(lineWidth: 1) : StrokeStyle(lineWidth: 1, dash: [4, 3])
+                )
+        }
             .dropDestination(for: String.self) { items, _ in
                 for item in items {
                     if let id = LoopDrag.plan(item), canAdd {
@@ -401,6 +416,7 @@ private struct LoopDropTarget: View {
 private struct LoopSettings: View {
     let settings: LoopSettingsView
     let queue: (LoopQueueInput) -> Void
+    private let scale = OTScale()
 
     var body: some View {
         OTVStack(alignment: .leading, spacing: .sm) {
@@ -410,32 +426,36 @@ private struct LoopSettings: View {
                 }
                 Text(keepAwake).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
             } else {
+                labelled("On failure") {
+                    OTDropdown(
+                        selection: Binding(
+                            get: { settings.skipOnFailure ? "skip" : "stop" },
+                            set: { queue(.setSkipOnFailure(skip: $0 == "skip")) }
+                        ),
+                        options: [
+                            OTChoice(id: "stop", label: "Stop the loop"),
+                            OTChoice(id: "skip", label: "Skip the plan and go on"),
+                        ]
+                    )
+                }
+                labelled("Run with") {
+                    OTDropdown(
+                        selection: Binding(
+                            get: { settings.drivers.first(where: \.selected)?.id ?? "" },
+                            set: { queue(.setDriver(driver: $0)) }
+                        ),
+                        options: settings.drivers.map {
+                            OTChoice(id: $0.id, label: $0.disabledReason ?? $0.name, enabled: $0.canSelect)
+                        },
+                        placeholder: ""
+                    )
+                }
+                labelled("Model") { choiceDropdown(settings.models) { queue(.setModel(model: $0)) } }
+                labelled("Effort") { choiceDropdown(settings.efforts) { queue(.setEffort(effort: $0)) } }
                 Toggle("Stack each plan on the one before", isOn: Binding(
                     get: { settings.stack }, set: { queue(.setStack(stack: $0)) }
                 ))
-                .otFont(.body)
-                labelled("On failure") {
-                    Picker("On failure", selection: Binding(
-                        get: { settings.skipOnFailure }, set: { queue(.setSkipOnFailure(skip: $0)) }
-                    )) {
-                        Text("Stop the loop").tag(false)
-                        Text("Skip the plan and go on").tag(true)
-                    }
-                }
-                labelled("Run with") {
-                    Picker("Agent", selection: Binding(
-                        get: { settings.drivers.first(where: \.selected)?.id ?? "" },
-                        set: { queue(.setDriver(driver: $0)) }
-                    )) {
-                        ForEach(settings.drivers, id: \.id) { driver in
-                            Text(driver.disabledReason ?? driver.name)
-                                .tag(driver.id)
-                                .disabled(!driver.canSelect)
-                        }
-                    }
-                }
-                labelled("Model") { choicePicker("Model", settings.models) { queue(.setModel(model: $0)) } }
-                labelled("Effort") { choicePicker("Effort", settings.efforts) { queue(.setEffort(effort: $0)) } }
+                .toggleStyle(OTCheckboxToggleStyle())
                 if let reason = settings.disabledReason {
                     Text(reason).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
                 }
@@ -445,24 +465,26 @@ private struct LoopSettings: View {
         .help(settings.disabledReason ?? "")
     }
 
+    /// One label column and one control width, so the four dropdowns line up.
     private func labelled<Control: View>(_ label: String, @ViewBuilder control: () -> Control) -> some View {
         OTHStack(spacing: .sm) {
             Text(label).otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
-                .lineLimit(1).fixedSize().layoutPriority(1)
-            OTSpacer(minLength: .sm)
-            control().labelsHidden()
+                .lineLimit(1)
+                .frame(width: scale(72), alignment: .leading)
+            control().frame(maxWidth: .infinity)
         }
     }
 
     /// The empty id is "Automatic" (no override).
-    private func choicePicker(
-        _ title: String, _ choices: [ChoiceView], pick: @escaping (String?) -> Void
+    private func choiceDropdown(
+        _ choices: [ChoiceView], pick: @escaping (String?) -> Void
     ) -> some View {
-        Picker(title, selection: Binding(
-            get: { choices.first(where: \.selected)?.id ?? "" },
-            set: { pick($0.isEmpty ? nil : $0) }
-        )) {
-            ForEach(choices, id: \.id) { Text($0.label).tag($0.id) }
-        }
+        OTDropdown(
+            selection: Binding(
+                get: { choices.first(where: \.selected)?.id ?? "" },
+                set: { pick($0.isEmpty ? nil : $0) }
+            ),
+            options: choices.map { OTChoice(id: $0.id, label: $0.label) }
+        )
     }
 }

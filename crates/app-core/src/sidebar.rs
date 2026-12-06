@@ -48,6 +48,15 @@ pub struct LivePlanView {
     pub note: String,
     /// The plan's full state line ("Stalled on task 3"), for a tooltip.
     pub detail: String,
+    /// The short status line the link's second line leads with, drawn in the tone: "Lost",
+    /// "Blocked on task 9", "Task 14 of 23".
+    pub status: String,
+    /// How many of the plan's tasks are resolved (done, skipped, canceled or promoted).
+    pub done: u32,
+    /// How many tasks the plan has.
+    pub total: u32,
+    /// `done / total`, from 0 to 1; 0 for a plan with no tasks.
+    pub progress: f64,
     /// The plan needs a person (blocked or out of contact): the note is drawn in its tone.
     pub needs_you: bool,
     /// Open the plan's run (out of contact: the run is what to look at) rather than the plan.
@@ -163,16 +172,28 @@ impl LivePlans {
             .map(|(row, state)| {
                 let needs_you = state.group == PlanGroup::NeedsYou;
                 let stalled = state.kind == crate::plan_state::PlanStateKind::Stalled;
+                let done = row.tasks.iter().filter(|(_, s)| s.is_resolved()).count() as u32;
+                let total = row.tasks.len() as u32;
                 let note = if stalled {
                     "Lost".to_owned()
                 } else if needs_you {
                     "Blocked".to_owned()
                 } else {
-                    format!(
-                        "{}/{}",
-                        row.tasks.iter().filter(|(_, s)| s.is_resolved()).count(),
-                        row.tasks.len()
-                    )
+                    format!("{done}/{total}")
+                };
+                let status = if stalled {
+                    "Lost".to_owned()
+                } else if needs_you {
+                    state.note.clone()
+                } else {
+                    state
+                        .task_position
+                        .map_or_else(|| "Running".to_owned(), |n| format!("Task {n} of {total}"))
+                };
+                let progress = if total == 0 {
+                    0.0
+                } else {
+                    f64::from(done) / f64::from(total)
                 };
                 LivePlanView {
                     id: row.plan.id.to_string(),
@@ -180,6 +201,10 @@ impl LivePlans {
                     tone: state.tone,
                     note,
                     detail: state.note,
+                    status,
+                    done,
+                    total,
+                    progress,
                     needs_you,
                     opens_run: stalled,
                 }
@@ -501,6 +526,58 @@ mod tests {
         );
         assert_eq!(view[2].tone, Tone::Active);
         assert_eq!(view[1].tone, Tone::Warning);
+    }
+
+    #[test]
+    fn every_live_link_carries_its_status_count_and_progress() {
+        let mut live = online();
+        load(
+            &mut live,
+            vec![
+                snapshot(
+                    "run",
+                    W::InProgress,
+                    9,
+                    Some(RunStatus::InProgress),
+                    &[W::Completed, W::Skipped, W::InProgress, W::Pending],
+                ),
+                snapshot(
+                    "lost",
+                    W::InProgress,
+                    3,
+                    Some(RunStatus::Stale),
+                    &[W::Completed, W::InProgress],
+                ),
+                snapshot(
+                    "blocked",
+                    W::Blocked,
+                    4,
+                    None,
+                    &[W::Completed, W::Completed, W::Blocked],
+                ),
+                snapshot("empty", W::InProgress, 1, None, &[]),
+            ],
+        );
+        let shown: Vec<_> = live
+            .view()
+            .into_iter()
+            .map(|v| (v.title, v.status, v.done, v.total, v.progress))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (
+                    "blocked".to_owned(),
+                    "Blocked on task 3".to_owned(),
+                    2,
+                    3,
+                    2.0 / 3.0
+                ),
+                ("lost".to_owned(), "Lost".to_owned(), 1, 2, 0.5),
+                ("run".to_owned(), "Task 3 of 4".to_owned(), 2, 4, 0.5),
+                ("empty".to_owned(), "Running".to_owned(), 0, 0, 0.0),
+            ]
+        );
     }
 
     #[test]

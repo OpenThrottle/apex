@@ -264,6 +264,9 @@ pub fn Shell(view: AppView) -> Element {
     );
     let mut wide = use_signal(|| true);
     use_context_provider(|| Wide(wide));
+    use_effect(|| {
+        document::eval(crate::common::PAN_SCRIPT);
+    });
     use_future(move || async move {
         let mut listener = document::eval(WIDE_LISTENER);
         while let Ok(now) = listener.recv::<bool>().await {
@@ -363,6 +366,7 @@ pub fn Shell(view: AppView) -> Element {
                 live_threads: view.live_threads.clone(),
                 connection: view.connection.clone(),
                 settings_pages: view.settings_pages.clone(),
+                settings_expanded: view.settings_expanded,
             }
             div { class: "main",
                 Header {
@@ -377,7 +381,7 @@ pub fn Shell(view: AppView) -> Element {
                     toolbar,
                 }
                 ConnectionRow { problem: view.problem.clone(), connection: view.connection.clone() }
-                div { class: "{content_class}",
+                div { class: "{content_class}", "data-pan": "",
                     match view.screen {
                         ScreenView::Plans { view } => rsx! { plans::PlansScreen { view } },
                         ScreenView::PlanDetail { view } => rsx! { detail::DetailScreen { view, online } },
@@ -815,6 +819,7 @@ fn TabBar(
     live_threads: Vec<LiveThreadView>,
     connection: ConnectionView,
     settings_pages: Vec<SettingsPageEntry>,
+    settings_expanded: bool,
 ) -> Element {
     let button = |tab: Tab| {
         let entry = tabs.iter().find(|e| e.tab == tab);
@@ -851,39 +856,93 @@ fn TabBar(
                 span { class: "tab-jump-label", "Jump to…" }
                 span { class: "tab-jump-key mono", "{jump_hint()}" }
             }
-            div { class: "tab-section",
-                {button(Tab::Plans)}
-                if !live_plans.is_empty() {
-                    div { class: "live-plans", role: "group", aria_label: "Live plans",
-                        for plan in live_plans {
-                            LivePlanButton { key: "{plan.id}", plan }
-                        }
-                    }
-                }
-            }
-            div { class: "tab-section", role: "group", aria_label: "Work",
-                div { class: "tab-heading", "Work" }
-                for tab in WORK_TABS {
-                    {button(tab)}
-                    if tab == Tab::Chats && !live_threads.is_empty() {
-                        div { class: "live-plans", role: "group", aria_label: "Live threads",
-                            for thread in live_threads.clone() {
-                                LiveThreadButton { key: "{thread.id}", thread }
+            // The middle scrolls; the brand and jump field above and the foot below stay put.
+            div { class: "tab-scroll",
+                div { class: "tab-section",
+                    {button(Tab::Plans)}
+                    if !live_plans.is_empty() {
+                        div { class: "live-plans", role: "group", aria_label: "Live plans",
+                            for plan in live_plans {
+                                LivePlanButton { key: "{plan.id}", plan }
                             }
                         }
                     }
                 }
-            }
-            div { class: "tab-section", role: "group", aria_label: "Library",
-                div { class: "tab-heading", "Library" }
-                for tab in LIBRARY_TABS {
-                    {button(tab)}
+                div { class: "tab-section", role: "group", aria_label: "Work",
+                    div { class: "tab-heading", "Work" }
+                    for tab in WORK_TABS {
+                        {button(tab)}
+                        if tab == Tab::Chats && !live_threads.is_empty() {
+                            div { class: "live-plans", role: "group", aria_label: "Live threads",
+                                for thread in live_threads.clone() {
+                                    LiveThreadButton { key: "{thread.id}", thread }
+                                }
+                            }
+                        }
+                    }
+                }
+                div { class: "tab-section", role: "group", aria_label: "Library",
+                    div { class: "tab-heading", "Library" }
+                    for tab in LIBRARY_TABS {
+                        {button(tab)}
+                    }
                 }
             }
             div { class: "tab-foot",
-                {button(Tab::Settings)}
-                // Settings' pages, only while it is selected (empty otherwise).
-                if !settings_pages.is_empty() {
+                // Settings heads its group and stays on top of its pages; the foot is anchored
+                // to the bottom, so opening the pages grows it upward. While the pages show they
+                // carry the selection, not this row (a narrow bar still marks it).
+                {
+                    let on_settings = selected == Tab::Settings;
+                    let class = match (on_settings, settings_expanded) {
+                        (true, true) => "tab selected group-open",
+                        (true, false) => "tab selected",
+                        _ => "tab",
+                    };
+                    let entry = tabs.iter().find(|e| e.tab == Tab::Settings);
+                    let expanded = if settings_expanded { "true" } else { "false" };
+                    rsx! {
+                        button {
+                            class: "{class}",
+                            aria_expanded: "{expanded}",
+                            onclick: move |_| {
+                                if on_settings {
+                                    send(Intent::ToggleSettingsGroup);
+                                } else {
+                                    send(Intent::OpenTab { tab: Tab::Settings });
+                                }
+                            },
+                            svg {
+                                class: "tab-icon",
+                                view_box: "0 0 24 24",
+                                fill: "none",
+                                stroke: "currentColor",
+                                stroke_width: "2",
+                                stroke_linecap: "round",
+                                stroke_linejoin: "round",
+                                path { d: "{tab_icon(Tab::Settings)}" }
+                            }
+                            span { class: "tab-label", "{tab_label(Tab::Settings)}" }
+                            if let Some(count) = entry.and_then(|e| e.count) {
+                                span { class: "tab-count", "{count}" }
+                            }
+                            // Right while collapsed, down while open: the same in both apps.
+                            svg {
+                                class: if settings_expanded { "tab-chevron open" } else { "tab-chevron" },
+                                view_box: "0 0 24 24",
+                                fill: "none",
+                                stroke: "currentColor",
+                                stroke_width: "2",
+                                stroke_linecap: "round",
+                                stroke_linejoin: "round",
+                                path { d: "m9 6 6 6-6 6" }
+                            }
+                        }
+                    }
+                }
+                // Settings' pages, always drawn so the group can slide; hidden while collapsed.
+                div {
+                    class: if settings_expanded { "tab-subitems-wrap open" } else { "tab-subitems-wrap" },
                     div { class: "tab-subitems", role: "group", aria_label: "Settings pages",
                         for entry in settings_pages {
                             {
@@ -910,19 +969,22 @@ fn TabBar(
     }
 }
 
-/// One live plan under Plans: a tone dot, the title and a short note. It opens the plan, or its
-/// run when contact was lost.
+/// One live plan under Plans, on two lines. Line one is a tone dot and the title; line two is the
+/// status in the plan's tone, the done/total count and a small progress bar, the count and bar in
+/// fixed columns so their right edge holds between rows. It opens the plan, or its run when
+/// contact was lost.
 #[component]
 fn LivePlanButton(plan: LivePlanView) -> Element {
-    let note_class = if plan.needs_you {
-        "live-note needs-you"
-    } else {
-        "live-note"
-    };
+    let tone_class = crate::common::tone(plan.tone);
     let (id, opens_run) = (plan.id.clone(), plan.opens_run);
+    let count = if plan.total > 0 {
+        format!("{}/{}", plan.done, plan.total)
+    } else {
+        String::new()
+    };
     rsx! {
         button {
-            class: "live-plan",
+            class: "live-plan two-line {tone_class}",
             title: "{plan.title}: {plan.detail}",
             onclick: move |_| {
                 if opens_run {
@@ -931,9 +993,19 @@ fn LivePlanButton(plan: LivePlanView) -> Element {
                     send(Intent::OpenPlan { plan_id: id.clone() });
                 }
             },
-            Dot { tone: plan.tone, active: false }
-            span { class: "live-title", "{plan.title}" }
-            span { class: "{note_class}", "{plan.note}" }
+            span { class: "live-line",
+                Dot { tone: plan.tone, active: false }
+                span { class: "live-title", "{plan.title}" }
+            }
+            span { class: "live-line live-meta",
+                span { class: "live-status", "{plan.status}" }
+                span { class: "live-count", "{count}" }
+                span { class: "live-bar",
+                    if plan.total > 0 {
+                        crate::common::Progress { value: plan.progress as f32, tone: Some(plan.tone) }
+                    }
+                }
+            }
         }
     }
 }

@@ -450,6 +450,10 @@ pub struct LivePlanView {
     pub tone: Tone,
     pub note: String,
     pub detail: String,
+    pub status: String,
+    pub done: u32,
+    pub total: u32,
+    pub progress: f64,
     pub needs_you: bool,
     pub opens_run: bool,
 }
@@ -1585,6 +1589,7 @@ pub enum Intent {
     ClearDockSubject,
     OpenDockChat,
     ToggleSidebar,
+    ToggleSettingsGroup,
     SetSidebarHidden {
         hidden: bool,
     },
@@ -6476,6 +6481,7 @@ pub struct AppView {
     pub problem: Option<ScreenProblem>,
     pub commander: Option<CommanderView>,
     pub settings_pages: Vec<SettingsPageEntry>,
+    pub settings_expanded: bool,
     pub sidebar_hidden: bool,
     pub window_title: String,
     pub terminal_panel: TerminalPanelView,
