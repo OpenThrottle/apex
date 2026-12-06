@@ -104,7 +104,7 @@ async fn a_run_whose_job_failed_or_completed_goes_stale_but_a_live_job_is_left_a
     // Settled for good: a second sweep finds nothing and the settle stays STALE.
     assert!(store.sweep_stale_runs(TIMEOUT).await?.is_empty());
     let again = store
-        .settle_run(failed.id, RunStatus::Completed, None, None, None)
+        .settle_run(failed.id, RunStatus::Completed, None, None, None, None)
         .await?;
     assert_eq!(again.status, RunStatus::Stale);
     Ok(())
@@ -166,13 +166,20 @@ async fn settled_runs_are_never_swept() -> anyhow::Result<()> {
     let plan = plan(&store).await?;
     let done = job_run(&store, plan.id, "COMPLETED", 0).await?;
     store
-        .settle_run(done.id, RunStatus::Completed, None, None, None)
+        .settle_run(done.id, RunStatus::Completed, None, None, None, None)
         .await?;
     let interactive = store
         .register_run(plan.id, "claude".into(), "m".to_owned(), "b".to_owned())
         .await?;
     store
-        .settle_run(interactive.id, RunStatus::Failed, None, None, Some("x"))
+        .settle_run(
+            interactive.id,
+            RunStatus::Failed,
+            None,
+            None,
+            None,
+            Some("x"),
+        )
         .await?;
     assert!(
         store

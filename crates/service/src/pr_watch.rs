@@ -115,7 +115,7 @@ mod tests {
             .register_run(plan.id, "claude".to_owned(), "m".to_owned(), "b".to_owned())
             .await?;
         store
-            .settle_run(run.id, RunStatus::Completed, None, Some(7), None)
+            .settle_run(run.id, RunStatus::Completed, None, Some(7), None, None)
             .await?;
         let fake = service
             .forges

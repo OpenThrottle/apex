@@ -275,7 +275,7 @@ async fn a_deleted_plan_frees_its_worktree_but_a_live_one_does_not() -> anyhow::
     let wt = fx.worktree("plan", true).await?;
     let (plan_id, run_id) = fx.run_in(&wt).await?;
     fx.store
-        .settle_run(run_id, RunStatus::Completed, None, None, None)
+        .settle_run(run_id, RunStatus::Completed, None, None, None, None)
         .await?;
 
     // The plan and its run still exist.
@@ -487,7 +487,7 @@ async fn an_inactive_worktree_goes_after_n_days() -> anyhow::Result<()> {
     let busy = fx.worktree("busy", true).await?;
     let (_, run_id) = fx.run_in(&busy).await?;
     fx.store
-        .settle_run(run_id, RunStatus::Completed, None, None, None)
+        .settle_run(run_id, RunStatus::Completed, None, None, None, None)
         .await?;
 
     // Six days in: nothing is old enough.
@@ -657,7 +657,7 @@ async fn a_worktree_an_unsettled_run_uses_is_refused() -> anyhow::Result<()> {
 
     // The same guard holds when only the path names the checkout.
     fx.store
-        .settle_run(run_id, RunStatus::Completed, None, None, None)
+        .settle_run(run_id, RunStatus::Completed, None, None, None, None)
         .await?;
     assert_eq!(
         only(&fx.apply_at(30 * DAY).await?)?.action,

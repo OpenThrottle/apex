@@ -585,12 +585,13 @@ impl Inner {
         ctx: &Ctx<'_>,
         status: RunStatus,
         head_sha: Option<&str>,
-        pr_number: Option<i64>,
+        pr: Option<(i64, Option<&str>)>,
         reason: &str,
     ) -> Result<(), StoreError> {
         let reason = (!reason.is_empty()).then_some(reason);
+        let (pr_number, pr_url) = pr.map_or((None, None), |(number, url)| (Some(number), url));
         self.store
-            .settle_run(ctx.run.id, status, head_sha, pr_number, reason)
+            .settle_run(ctx.run.id, status, head_sha, pr_number, pr_url, reason)
             .await?;
         ctx.out
             .line(
@@ -1552,12 +1553,39 @@ impl Inner {
         }
         match resolved.forge.open_pull_request(&request, ctx.cancel).await {
             Ok(number) => {
+                // The address is the forge's (GitHub, GitLab and Gerrit differ), so read it back
+                // rather than build it. Best-effort: the PR is open either way, and the PR watch
+                // fills a missing address in when it merges.
+                let url = match resolved
+                    .forge
+                    .pull_request(&request.worktree, number, ctx.cancel)
+                    .await
+                {
+                    Ok(found) if !found.url.trim().is_empty() => Some(found.url),
+                    Ok(_) => None,
+                    Err(err) => {
+                        tracing::warn!(run_id = %ctx.run.id, number, %err, "could not read back an opened pull request");
+                        None
+                    }
+                };
                 ctx.out
-                    .line(None, &format!("[loop] opened pull request #{number}"))
+                    .line(
+                        None,
+                        &format!(
+                            "[loop] opened pull request #{number}{}",
+                            url.as_deref().map(|u| format!(" {u}")).unwrap_or_default()
+                        ),
+                    )
                     .await;
                 self.complete_plan(ctx).await?;
-                self.settle(ctx, RunStatus::Completed, Some(&head), Some(number), "")
-                    .await?;
+                self.settle(
+                    ctx,
+                    RunStatus::Completed,
+                    Some(&head),
+                    Some((number, url.as_deref())),
+                    "",
+                )
+                .await?;
                 Ok(())
             }
             Err(ForgeError::Cancelled) => Err(Stop::LeaseLost),
@@ -1628,7 +1656,14 @@ impl Handler for PlanRunner {
             // No further attempt will settle the run, so do it here.
             if let Err(err) = inner
                 .store
-                .settle_run(payload.run_id, RunStatus::Failed, None, None, Some(&reason))
+                .settle_run(
+                    payload.run_id,
+                    RunStatus::Failed,
+                    None,
+                    None,
+                    None,
+                    Some(&reason),
+                )
                 .await
             {
                 tracing::error!(run_id = %payload.run_id, %err, "could not settle a failed run");

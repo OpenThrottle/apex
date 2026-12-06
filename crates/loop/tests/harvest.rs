@@ -178,7 +178,14 @@ async fn a_squash_commit_links_to_the_run_that_opened_its_pull_request() -> anyh
         .set_run_checkout(run.id, &dir.to_string_lossy())
         .await?;
     fx.store
-        .settle_run(run.id, RunStatus::Completed, Some(HEAD_SHA), Some(9), None)
+        .settle_run(
+            run.id,
+            RunStatus::Completed,
+            Some(HEAD_SHA),
+            Some(9),
+            None,
+            None,
+        )
         .await?;
 
     let wrong_pr = commit(dir, &format!("feat: other (#10)\n\nPlan-Id: {plan_id}"))?;
@@ -254,7 +261,14 @@ async fn plan_with_run_for_pr_12(
         .set_run_checkout(run.id, &fx.repo_dir.path().to_string_lossy())
         .await?;
     fx.store
-        .settle_run(run.id, RunStatus::Completed, Some(HEAD_SHA), Some(12), None)
+        .settle_run(
+            run.id,
+            RunStatus::Completed,
+            Some(HEAD_SHA),
+            Some(12),
+            None,
+            None,
+        )
         .await?;
     Ok((plan_id, run.id))
 }

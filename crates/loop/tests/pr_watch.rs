@@ -87,7 +87,14 @@ impl Fixture {
             .register_run(plan.id, "claude".to_owned(), "m".to_owned(), "b".to_owned())
             .await?;
         self.store
-            .settle_run(run.id, RunStatus::Completed, None, Some(pr_number), None)
+            .settle_run(
+                run.id,
+                RunStatus::Completed,
+                None,
+                Some(pr_number),
+                None,
+                None,
+            )
             .await?;
         Ok((plan.id, run.id))
     }

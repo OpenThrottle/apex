@@ -1381,6 +1381,7 @@ impl OtApiServer for Service {
                 status,
                 head_sha.as_deref(),
                 pr_number,
+                None,
                 reason.as_deref(),
             )
             .await

@@ -462,6 +462,13 @@ async fn generated_text_names_the_branch_the_squash_and_the_pull_request() -> an
         let [pr] = opened.as_slice() else {
             anyhow::bail!("expected one pull request: {opened:?}");
         };
+        // The run records the pull request it opened, number and the forge's address, as it
+        // settles, so a draft PR can be linked before it merges.
+        assert_eq!(run.pr_number, Some(pr.number));
+        assert_eq!(
+            run.pr_url,
+            Some(format!("https://fake.invalid/pull/{}", pr.number))
+        );
         let worktree = pr.request.worktree.clone();
         let out = Command::new("git")
             .args(["log", "-1", "--format=%B"])

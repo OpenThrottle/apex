@@ -420,12 +420,17 @@ impl Store {
 
     /// End an open run. One statement, so of two racing settles exactly one wins and the other
     /// finds the run settled: it changes nothing and gets the run back as it is.
+    ///
+    /// `pr_url` is the address the forge gave for the pull request the run opened, stored beside
+    /// its number so clients can link a draft PR before it merges. `None` when the run opened no
+    /// pull request or the forge gave no address; the PR watch fills it in on merge.
     pub async fn settle_run(
         &self,
         id: RunId,
         status: RunStatus,
         head_sha: Option<&str>,
         pr_number: Option<i64>,
+        pr_url: Option<&str>,
         reason: Option<&str>,
     ) -> Result<PlanRun, StoreError> {
         if !status.is_settled() {
@@ -441,13 +446,14 @@ impl Store {
         let done = sqlx::query!(
             "UPDATE plan_runs
              SET status = ?2, settled_at = ?3, updated_at = ?3, head_sha = ?4, pr_number = ?5,
-                 settled_reason = ?6
+                 pr_url = ?6, settled_reason = ?7
              WHERE id = ?1 AND status IN ('QUEUED', 'IN_PROGRESS')",
             id_text,
             status,
             now,
             head_sha,
             pr_number,
+            pr_url,
             reason,
         )
         .execute(&mut *tx)

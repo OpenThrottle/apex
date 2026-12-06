@@ -304,8 +304,11 @@ mod tests {
         let linked = facts("x", Some(&r), None, NOW);
         assert_eq!(linked[3].value, "#41");
         assert_eq!(linked[3].url.as_deref(), Some("https://example.com/pr/41"));
+        // An older run settled with a number and no address: the number, unlinked.
         r.pr_url = None;
-        assert_eq!(facts("x", Some(&r), None, NOW)[3].url, None);
+        let unlinked = facts("x", Some(&r), None, NOW);
+        assert_eq!(unlinked[3].value, "#41");
+        assert_eq!(unlinked[3].url, None);
     }
 
     #[test]
