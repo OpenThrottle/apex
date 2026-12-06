@@ -202,7 +202,7 @@ async fn a_runs_merge_is_recorded_once_and_the_read_skips_it() -> anyhow::Result
 
     // One without a pull request never is.
     store
-        .settle_run(no_pr.id, RunStatus::Completed, None, None, None)
+        .settle_run(no_pr.id, RunStatus::Completed, None, None, None, None)
         .await?;
     assert!(
         store
@@ -218,7 +218,7 @@ async fn a_runs_merge_is_recorded_once_and_the_read_skips_it() -> anyhow::Result
     );
 
     store
-        .settle_run(run.id, RunStatus::Completed, None, Some(7), None)
+        .settle_run(run.id, RunStatus::Completed, None, Some(7), None, None)
         .await?;
     let unmerged = store.unmerged_run_pull_requests(UnixMillis(0)).await?;
     assert_eq!(unmerged.len(), 1);
@@ -267,5 +267,54 @@ async fn a_runs_merge_is_recorded_once_and_the_read_skips_it() -> anyhow::Result
             .collect::<Vec<_>>(),
         [Change::PlanRunsChanged(plan_id)]
     );
+    Ok(())
+}
+
+/// A run that opened a pull request keeps the forge's address from the moment it settles, so its
+/// draft PR can be linked before it merges; one that opened none keeps no address.
+#[tokio::test]
+async fn a_settled_run_keeps_the_address_of_the_pull_request_it_opened() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let plan_id = plan(&store).await?;
+    let opened = store
+        .register_run(plan_id, "claude".to_owned(), "m".to_owned(), "b".to_owned())
+        .await?;
+    let none = store
+        .register_run(plan_id, "claude".to_owned(), "m".to_owned(), "c".to_owned())
+        .await?;
+
+    let settled = store
+        .settle_run(
+            opened.id,
+            RunStatus::Completed,
+            Some("abc"),
+            Some(1),
+            Some(APP_PR),
+            None,
+        )
+        .await?;
+    assert_eq!(
+        (settled.pr_number, settled.pr_url.as_deref()),
+        (Some(1), Some(APP_PR))
+    );
+    assert_eq!(settled.pr_merged_at, None);
+    let read = store
+        .get_run(opened.id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("run gone"))?;
+    assert_eq!(read.pr_url.as_deref(), Some(APP_PR));
+
+    let settled = store
+        .settle_run(none.id, RunStatus::Failed, None, None, None, Some("boom"))
+        .await?;
+    assert_eq!((settled.pr_number, settled.pr_url), (None, None));
+
+    // The merge still records its time; the address is the same one.
+    let merged = store
+        .set_run_pr_merged(opened.id, APP_PR, UnixMillis(5))
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("not recorded"))?;
+    assert_eq!(merged.pr_url.as_deref(), Some(APP_PR));
+    assert_eq!(merged.pr_merged_at, Some(UnixMillis(5)));
     Ok(())
 }

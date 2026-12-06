@@ -94,7 +94,7 @@ impl StubPlanRunner {
     ) -> Result<(), StoreError> {
         let reason = (!reason.is_empty()).then_some(reason);
         self.store
-            .settle_run(run_id, status, None, None, reason)
+            .settle_run(run_id, status, None, None, None, reason)
             .await?;
         Ok(())
     }
@@ -150,6 +150,7 @@ impl Handler for StubPlanRunner {
                 .settle_run(
                     payload.run_id,
                     RunStatus::Failed,
+                    None,
                     None,
                     None,
                     Some(&error.to_string()),

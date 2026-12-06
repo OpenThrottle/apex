@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE plan_runs\n             SET status = ?2, settled_at = ?3, updated_at = ?3, head_sha = ?4, pr_number = ?5,\n                 pr_url = ?6, settled_reason = ?7\n             WHERE id = ?1 AND status IN ('QUEUED', 'IN_PROGRESS')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "12416c8e139954c5e94ecbcc60ecda13fc105c1d1ca624cdb87133964c3e978e"
+}

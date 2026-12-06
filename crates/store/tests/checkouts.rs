@@ -223,7 +223,7 @@ async fn a_checkout_is_busy_exactly_while_an_unsettled_run_works_in_it() -> anyh
     );
 
     store
-        .settle_run(run.id, RunStatus::Completed, None, None, None)
+        .settle_run(run.id, RunStatus::Completed, None, None, None, None)
         .await?;
     assert!(store.list_checkouts(None).await?.iter().all(|c| !c.busy));
 
@@ -236,7 +236,7 @@ async fn a_checkout_is_busy_exactly_while_an_unsettled_run_works_in_it() -> anyh
     let late = checkout(&store, &repo, CheckoutKind::Worktree, "/w/late").await?;
     assert!(late.busy, "matched by path");
     store
-        .settle_run(early.id, RunStatus::Cancelled, None, None, None)
+        .settle_run(early.id, RunStatus::Cancelled, None, None, None, None)
         .await?;
     assert!(
         !store
@@ -287,7 +287,7 @@ async fn deregistering_refuses_primary_and_busy_checkouts() -> anyhow::Result<()
     );
 
     store
-        .settle_run(run.id, RunStatus::Failed, None, None, Some("boom"))
+        .settle_run(run.id, RunStatus::Failed, None, None, None, Some("boom"))
         .await?;
     let removed = store.deregister_checkout("/w/app/.wt/feat").await?;
     assert_eq!(removed.id, wt.id);
@@ -410,7 +410,7 @@ async fn a_merge_keeps_the_survivors_primary_when_both_are_on_disk() -> anyhow::
         .await?;
     store.set_run_checkout(run.id, &local_path).await?;
     store
-        .settle_run(run.id, RunStatus::Completed, None, None, None)
+        .settle_run(run.id, RunStatus::Completed, None, None, None, None)
         .await?;
 
     let set = store.set_repository_remote(local.id, REMOTE, None).await?;

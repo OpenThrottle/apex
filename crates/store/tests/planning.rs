@@ -325,6 +325,7 @@ async fn settling_a_run_twice_changes_nothing_the_second_time() -> anyhow::Resul
             RunStatus::Completed,
             Some("abc123"),
             Some(7),
+            None,
             Some("ok"),
         )
         .await?;
@@ -341,6 +342,7 @@ async fn settling_a_run_twice_changes_nothing_the_second_time() -> anyhow::Resul
             RunStatus::Failed,
             Some("zzz"),
             Some(9),
+            None,
             Some("late"),
         )
         .await?;
@@ -351,11 +353,18 @@ async fn settling_a_run_twice_changes_nothing_the_second_time() -> anyhow::Resul
     assert_eq!(store.request_run_cancel(run.id).await?, first);
 
     let open = store
-        .settle_run(run.id, RunStatus::InProgress, None, None, None)
+        .settle_run(run.id, RunStatus::InProgress, None, None, None, None)
         .await;
     assert!(matches!(open, Err(StoreError::Invalid(_))), "{open:?}");
     let missing = store
-        .settle_run(RunId::new_v7(), RunStatus::Completed, None, None, None)
+        .settle_run(
+            RunId::new_v7(),
+            RunStatus::Completed,
+            None,
+            None,
+            None,
+            None,
+        )
         .await;
     assert!(
         matches!(missing, Err(StoreError::NotFound("run"))),
@@ -380,7 +389,11 @@ async fn racing_settles_have_one_winner() -> anyhow::Result<()> {
     let mut set = tokio::task::JoinSet::new();
     for status in attempts {
         let store = store.clone();
-        set.spawn(async move { store.settle_run(run.id, status, None, None, None).await });
+        set.spawn(async move {
+            store
+                .settle_run(run.id, status, None, None, None, None)
+                .await
+        });
     }
     let mut seen = Vec::new();
     while let Some(done) = set.join_next().await {
@@ -690,7 +703,7 @@ async fn a_run_lists_the_models_its_task_sessions_ran_once_each_in_first_use_ord
     // Once settled, a later session is not the run's.
     tick().await;
     store
-        .settle_run(run.id, RunStatus::Completed, None, None, None)
+        .settle_run(run.id, RunStatus::Completed, None, None, None, None)
         .await?;
     tick().await;
     store

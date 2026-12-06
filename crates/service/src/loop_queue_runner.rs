@@ -118,6 +118,7 @@ impl Service {
                     RunStatus::Failed,
                     None,
                     None,
+                    None,
                     Some(INTERRUPTED_REASON),
                 )
                 .await?;
@@ -356,6 +357,7 @@ impl Service {
                 .settle_run(
                     run.id,
                     RunStatus::Cancelled,
+                    None,
                     None,
                     None,
                     Some("the loop queue changed before the run began"),

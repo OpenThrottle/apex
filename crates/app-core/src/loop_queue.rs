@@ -193,7 +193,9 @@ pub struct LoopCardView {
     pub progress: Option<f32>,
     /// Why it failed or was skipped.
     pub failure: Option<String>,
-    /// "Draft PR #12" and its link, once there is one.
+    /// "Draft PR #12" once the entry's run opened one, and its link when the forge gave an
+    /// address. An entry from before runs kept the address at settle has a number and no link:
+    /// draw the label as plain text then.
     pub pr_label: Option<String>,
     pub pr_url: Option<String>,
     /// The run to open ("View run"), once there is one.
@@ -410,11 +412,11 @@ fn card(queue: &LoopQueue, index: usize, queued: &[PlanId]) -> LoopCardView {
         progress: (state == LoopCardState::Running)
             .then(|| fraction(item.tasks_done, item.tasks_total)),
         failure: item.entry.failure_reason.clone(),
-        pr_label: item.entry.pr_url.as_ref().map(|_| {
-            item.entry
-                .pr_number
-                .map_or_else(|| "Draft PR".to_owned(), |n| format!("Draft PR #{n}"))
-        }),
+        pr_label: match (item.entry.pr_number, &item.entry.pr_url) {
+            (Some(n), _) => Some(format!("Draft PR #{n}")),
+            (None, Some(_)) => Some("Draft PR".to_owned()),
+            (None, None) => None,
+        },
         pr_url: item.entry.pr_url.clone(),
         run_id: item.entry.run_id.map(|id| id.to_string()),
         reorderable: is_queued,
@@ -1210,6 +1212,22 @@ mod tests {
         assert!(panel.empty_hint.is_some());
     }
 
+    /// An entry from before runs kept their PR address at settle has a number and no URL: the
+    /// card still names its draft PR, unlinked.
+    #[test]
+    fn a_done_entry_with_a_number_and_no_address_names_its_pr_unlinked() {
+        let p = ids(1);
+        let mut done = item(p[0], "One", QueueEntryState::Done, 2, 2, None);
+        done.entry.pr_number = Some(4);
+        let panel = model(queue(LoopQueueState::Idle, vec![done])).panel();
+        assert_eq!(panel.cards[0].pr_label.as_deref(), Some("Draft PR #4"));
+        assert_eq!(panel.cards[0].pr_url, None);
+
+        let none = item(p[0], "One", QueueEntryState::Done, 2, 2, None);
+        let panel = model(queue(LoopQueueState::Idle, vec![none])).panel();
+        assert_eq!(panel.cards[0].pr_label, None);
+    }
+
     #[test]
     fn mid_run_the_panel_shows_progress_links_and_the_running_position() {
         let p = ids(3);
@@ -1222,6 +1240,10 @@ mod tests {
         assert_eq!(panel.status_label.as_deref(), Some("Running"));
         assert_eq!(panel.summary, "Plan 2 of 3 · 6 of 14 tasks done");
         assert_eq!(panel.cards[0].pr_label.as_deref(), Some("Draft PR #9"));
+        assert_eq!(
+            panel.cards[0].pr_url.as_deref(),
+            Some("https://example.com/pr/9")
+        );
         assert_eq!(panel.cards[0].status, "Done · 5 of 5 tasks");
         assert_eq!(panel.cards[1].status, "Running · task 2 of 5");
         assert_eq!(panel.cards[1].progress, Some(0.2));

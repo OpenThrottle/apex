@@ -222,7 +222,7 @@ async fn settling_writes_the_commit_and_pull_request_once() -> anyhow::Result<()
     store.set_run_checkout(run.id, "/w/app/.wt/feat").await?;
 
     let done = store
-        .settle_run(run.id, RunStatus::Completed, Some(SHA), Some(7), None)
+        .settle_run(run.id, RunStatus::Completed, Some(SHA), Some(7), None, None)
         .await?;
     assert_eq!(done.status, RunStatus::Completed);
     let artifacts = store.list_artifacts(plan_id).await?;
@@ -242,7 +242,7 @@ async fn settling_writes_the_commit_and_pull_request_once() -> anyhow::Result<()
 
     // A second settle changes nothing, and neither does recording by hand.
     store
-        .settle_run(run.id, RunStatus::Completed, Some(SHA), Some(7), None)
+        .settle_run(run.id, RunStatus::Completed, Some(SHA), Some(7), None, None)
         .await?;
     store.record_artifact(commit(plan_id, &repo, SHA)).await?;
     assert_eq!(store.list_artifacts(plan_id).await?.len(), 2);
@@ -259,7 +259,7 @@ async fn settling_without_a_repository_still_settles_and_records_nothing() -> an
     // A folder no registered checkout contains.
     store.set_run_checkout(run.id, "/nowhere").await?;
     let done = store
-        .settle_run(run.id, RunStatus::Completed, Some(SHA), Some(7), None)
+        .settle_run(run.id, RunStatus::Completed, Some(SHA), Some(7), None, None)
         .await?;
     assert_eq!(done.status, RunStatus::Completed);
     assert_eq!(done.head_sha.as_deref(), Some(SHA));
@@ -283,7 +283,14 @@ async fn settling_without_a_repository_still_settles_and_records_nothing() -> an
         .await?;
     store.set_run_checkout(failed.id, "/w/app").await?;
     store
-        .settle_run(failed.id, RunStatus::Failed, Some(SHA), None, Some("boom"))
+        .settle_run(
+            failed.id,
+            RunStatus::Failed,
+            Some(SHA),
+            None,
+            None,
+            Some("boom"),
+        )
         .await?;
     assert_eq!(store.list_artifacts(plan_id).await?, []);
     Ok(())

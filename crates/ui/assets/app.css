@@ -1727,6 +1727,7 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .lq-card-status { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: var(--ot-space-xs); font-size: var(--ot-font-size-caption); }
 .lq-card-state { font-weight: 600; color: var(--tone); }
 .lq-card-state.t-neutral { color: var(--ot-color-text-muted); font-weight: 400; }
+.lq-card-pr { color: var(--ot-color-text-muted); }
 .lq-card-note { font-size: var(--ot-font-size-caption); color: var(--tone); }
 .lq-card-stack { font-family: var(--ot-font-mono); font-size: var(--ot-font-size-mono); color: var(--ot-color-text-muted); }
 .lq-card-actions { flex: none; display: flex; align-items: center; }

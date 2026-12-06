@@ -302,8 +302,12 @@ fn Card(card: LoopCardView) -> Element {
                     span { class: "lq-card-title", "{card.title}" }
                     span { class: "lq-card-status",
                         span { class: "lq-card-state {tone_class}", "{card.status}" }
-                        if let (Some(label), Some(url)) = (card.pr_label.clone(), card.pr_url.clone()) {
-                            button { class: "link", onclick: move |_| open_url(&url), "{label}" }
+                        if let Some(label) = card.pr_label.clone() {
+                            if let Some(url) = card.pr_url.clone() {
+                                button { class: "link", onclick: move |_| open_url(&url), "{label}" }
+                            } else {
+                                span { class: "lq-card-pr", "{label}" }
+                            }
                         }
                         if card.state == LoopCardState::Running && card.run_id.is_some() {
                             button {

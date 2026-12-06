@@ -265,8 +265,12 @@ private struct LoopCard: View {
                         .lineLimit(2)
                     OTHStack(spacing: .sm) {
                         Text(card.status).otFont(.caption).foregroundStyle(card.tone.color)
-                        if let label = card.prLabel, let link = card.prUrl, let url = URL(string: link) {
-                            Button(label) { openURL(url) }.buttonStyle(.borderless).help(link)
+                        if let label = card.prLabel {
+                            if let link = card.prUrl, let url = URL(string: link) {
+                                Button(label) { openURL(url) }.buttonStyle(.borderless).help(link)
+                            } else {
+                                Text(label).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                            }
                         }
                         if card.state == .running, let runId = card.runId {
                             Button("View run") { send(.openRun(planId: card.planId, runId: runId)) }

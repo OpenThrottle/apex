@@ -323,6 +323,12 @@ async fn stacked_plans_branch_and_target_the_previous_completed_entry() -> anyho
         assert_eq!(item.entry.state, QueueEntryState::Done, "{item:#?}");
         assert!(item.entry.run_id.is_some());
         assert_eq!(item.entry.pr_number, Some(number));
+        // The run's draft PR address reaches the entry as the run settles, so the panel can link
+        // it (the fake forge's addresses).
+        assert_eq!(
+            item.entry.pr_url,
+            Some(format!("https://fake.invalid/pull/{number}"))
+        );
         assert_eq!(item.entry.base_plan_id, base_plan);
         assert_eq!(item.entry.base_branch.as_deref(), Some(base_branch));
         assert_eq!(item.run_status, Some(RunStatus::Completed));
@@ -519,7 +525,14 @@ async fn a_stale_run_stops_the_loop() -> anyhow::Result<()> {
         .await?;
     let run_id = entry(&queue, a)?.entry.run_id.context("no run")?;
     store
-        .settle_run(run_id, RunStatus::Stale, None, None, Some("no heartbeat"))
+        .settle_run(
+            run_id,
+            RunStatus::Stale,
+            None,
+            None,
+            None,
+            Some("no heartbeat"),
+        )
         .await?;
     let queue = rig
         .wait_until("the loop to stop", |q| q.state == LoopQueueState::Stopped)

@@ -129,11 +129,18 @@ async fn every_kind_is_recorded_once_in_order() -> anyhow::Result<()> {
         .register_run(plan, "claude".into(), "m".to_owned(), "b".to_owned())
         .await?;
     store
-        .settle_run(run.id, RunStatus::Completed, Some("abc"), Some(9), None)
+        .settle_run(
+            run.id,
+            RunStatus::Completed,
+            Some("abc"),
+            Some(9),
+            None,
+            None,
+        )
         .await?;
     // Settling again is a no-op, and records nothing.
     store
-        .settle_run(run.id, RunStatus::Failed, None, None, None)
+        .settle_run(run.id, RunStatus::Failed, None, None, None, None)
         .await?;
 
     let all = read(&store, 0, &FeedFilter::default()).await?;

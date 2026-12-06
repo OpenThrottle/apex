@@ -98,7 +98,7 @@ async fn a_window_holds_every_kind_newest_first_and_only_its_own() -> anyhow::Re
         .register_run(plan_id, "claude".to_owned(), "opus".to_owned(), None)
         .await?;
     store
-        .settle_run(run.id, RunStatus::Completed, None, None, None)
+        .settle_run(run.id, RunStatus::Completed, None, None, None, None)
         .await?;
 
     // Put everything on D0 + 10h, except the second task (the day before) and one commit (after).

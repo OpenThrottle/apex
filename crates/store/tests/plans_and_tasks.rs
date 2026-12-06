@@ -770,7 +770,7 @@ async fn a_row_carries_its_task_titles_and_newest_run() -> anyhow::Result<()> {
         .register_run(plan.id, "claude".into(), None, "plan/old".to_owned())
         .await?;
     store
-        .settle_run(old.id, RunStatus::Failed, None, None, None)
+        .settle_run(old.id, RunStatus::Failed, None, None, None, None)
         .await?;
     tokio::time::sleep(std::time::Duration::from_millis(3)).await;
     store
