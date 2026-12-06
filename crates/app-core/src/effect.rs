@@ -667,7 +667,7 @@ pub enum Effect {
         title: Option<String>,
         project_id: Option<ProjectId>,
     },
-    /// `chat.count`: how many chats the default list holds, answered as
+    /// `chat.count`: how many chats the unfiltered Active tab holds, answered as
     /// `chat_list::Event::Counted` with the same `token`. A failure is dropped: the tab shows no
     /// count.
     CountChats {

@@ -6157,10 +6157,21 @@ mod tests {
         assert_eq!(count_of(&app, Tab::Projects), Some(1));
         assert_eq!(count_of(&app, Tab::Repositories), Some(1));
 
-        // Threads: every page loaded, so the rows are the count, live from the stream.
+        // Threads: the count is always the daemon's (the unfiltered Active tab, settled threads
+        // included), never the loaded rows, and it is asked again as threads come and go.
+        let answer = |app: &mut App, effects: &[Effect], total: u32| {
+            let token = effects
+                .iter()
+                .find_map(|e| match e {
+                    Effect::CountChats { token } => Some(*token),
+                    _ => None,
+                })
+                .expect("the count is asked for");
+            app.update(Event::ChatList(chat_list::Event::Counted { token, total }));
+        };
         let first = chat_list::tests::item("one", 1, false, false);
         let second = chat_list::tests::item("two", 2, false, false);
-        app.update(Event::ChatList(chat_list::Event::Loaded {
+        let effects = app.update(Event::ChatList(chat_list::Event::Loaded {
             generation: chats,
             more: false,
             page: ot_client::Page {
@@ -6168,7 +6179,10 @@ mod tests {
                 next: None,
             },
         }));
-        assert_eq!(count_of(&app, Tab::Chats), Some(2));
+        assert_eq!(count_of(&app, Tab::Chats), None, "unknown until answered");
+        // Every page is loaded, but a settled thread is not among the rows: it still counts.
+        answer(&mut app, &effects, 3);
+        assert_eq!(count_of(&app, Tab::Chats), Some(3));
         let third = chat_list::tests::item("three", 3, false, false);
         let changed = |app: &mut App, item| {
             app.update(Event::ChatList(chat_list::Event::Changed {
@@ -6176,16 +6190,19 @@ mod tests {
                 item,
             }))
         };
-        assert_eq!(changed(&mut app, third.clone()), []);
-        assert_eq!(count_of(&app, Tab::Chats), Some(3));
+        let effects = changed(&mut app, third.clone());
+        answer(&mut app, &effects, 4);
+        assert_eq!(count_of(&app, Tab::Chats), Some(4));
         let mut deleted = third;
         deleted.chat.deleted_at = Some(ot_client::domain::UnixMillis(9));
-        changed(&mut app, deleted);
-        assert_eq!(count_of(&app, Tab::Chats), Some(2));
+        let effects = changed(&mut app, deleted);
+        answer(&mut app, &effects, 3);
+        assert_eq!(count_of(&app, Tab::Chats), Some(3));
         let mut archived = first;
         archived.chat.archived_at = Some(ot_client::domain::UnixMillis(9));
-        changed(&mut app, archived);
-        assert_eq!(count_of(&app, Tab::Chats), Some(1));
+        let effects = changed(&mut app, archived);
+        answer(&mut app, &effects, 2);
+        assert_eq!(count_of(&app, Tab::Chats), Some(2));
 
         // Scheduled: a deleted schedule leaves the count.
         let (one, two) = (

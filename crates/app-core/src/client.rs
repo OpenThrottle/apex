@@ -900,7 +900,7 @@ pub trait AppClient: Send + Sync + 'static {
         view: ChatListKind,
         filter: ChatListFilter,
     ) -> impl Future<Output = Fallible<Page<ChatListItem>>> + Send;
-    /// How many chats the default list holds (`chat.count`).
+    /// How many chats the unfiltered Active tab holds, settled included (`chat.count`).
     fn chat_count(&self) -> impl Future<Output = Fallible<u32>> + Send;
     /// How many chats each thread-list tab holds under a title and project filter (`chat.counts`).
     fn chat_counts(

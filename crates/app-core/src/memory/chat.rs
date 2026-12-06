@@ -1717,14 +1717,14 @@ impl MemoryDaemon {
         self.state().chat.checkouts.clone()
     }
 
-    /// How many chats the default list holds (not settled, not archived, not deleted).
+    /// How many chats the unfiltered Active tab holds (not archived, not deleted; settled included).
     pub(super) fn chat_default_count(&self) -> u32 {
         let count = self
             .state()
             .chat
             .chats
             .iter()
-            .filter(|c| in_view(c, ChatListKind::Active))
+            .filter(|c| c.deleted_at.is_none() && c.archived_at.is_none())
             .count();
         u32::try_from(count).unwrap_or(u32::MAX)
     }

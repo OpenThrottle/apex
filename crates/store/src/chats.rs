@@ -856,11 +856,12 @@ impl Store {
         get_chat_in(&mut conn, &id.to_string()).await
     }
 
-    /// How many chats the active list holds: not deleted, not settled, not archived.
+    /// How many chats the thread list's Active tab holds with no filter: not deleted and not
+    /// archived, settled ones included (as [`Store::count_chat_states`] counts `active`).
     pub async fn count_chats(&self) -> Result<u32, StoreError> {
         let count = sqlx::query_scalar!(
             r#"SELECT COUNT(*) AS "count!: i64" FROM chats
-               WHERE deleted_at IS NULL AND archived_at IS NULL AND settled_at IS NULL"#
+               WHERE deleted_at IS NULL AND archived_at IS NULL"#
         )
         .fetch_one(&self.pool)
         .await?;

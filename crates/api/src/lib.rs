@@ -1111,8 +1111,8 @@ pub trait OtApi {
         project_id: Option<ProjectId>,
     ) -> RpcResult<ChatCounts>;
 
-    /// How many chats `chat.list` lists by default (active: not settled, not archived, not deleted): the sidebar's
-    /// count, without paging for it.
+    /// How many chats the Active tab holds with no filter (not archived, not deleted, settled
+    /// ones included, as `chat.counts` counts `active`): the sidebar's count, without paging.
     #[method(name = "chat.count")]
     async fn chat_count(&self) -> RpcResult<u32>;
 
