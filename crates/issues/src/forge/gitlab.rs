@@ -422,6 +422,11 @@ impl RawIssue {
             labels: self.labels.iter().cloned().map(IssueLabel::named).collect(),
             url: self.web_url.clone(),
             updated_at: self.updated_at.clone(),
+            priority: None,
+            project: None,
+            cycle: None,
+            estimate: None,
+            parent: None,
         }
     }
 }
@@ -557,6 +562,7 @@ mod tests {
             labels: vec!["bug".to_owned(), "needs triage".to_owned()],
             query: " crash & burn ".to_owned(),
             limit: 500,
+            ..IssueFilter::default()
         };
         assert_eq!(
             list_endpoint(&filter, filter.assignee()),
@@ -582,6 +588,7 @@ mod tests {
             labels: vec!["bug".to_owned(), "ui".to_owned()],
             query: "crash".to_owned(),
             limit: 10,
+            ..IssueFilter::default()
         };
         assert!(
             tracker

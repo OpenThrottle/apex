@@ -1,0 +1,48 @@
+{
+  "data": {
+    "repository": {
+      "issue": {
+        "timelineItems": {
+          "nodes": [
+            {
+              "__typename": "ReopenedEvent",
+              "actor": {
+                "login": "BagToad"
+              },
+              "createdAt": "2026-12-05T09:00:00Z"
+            },
+            {
+              "__typename": "AssignedEvent",
+              "actor": {
+                "login": "BagToad"
+              },
+              "createdAt": "2026-12-05T09:01:00Z",
+              "assignee": {
+                "login": "williammartin"
+              }
+            },
+            {
+              "__typename": "UnassignedEvent",
+              "actor": {
+                "login": "BagToad"
+              },
+              "createdAt": "2026-12-05T09:02:00Z",
+              "assignee": {
+                "login": "copilot-swe-agent"
+              }
+            },
+            {
+              "__typename": "ClosedEvent",
+              "actor": null,
+              "createdAt": "2026-12-05T10:00:00Z"
+            }
+          ],
+          "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": "TL2"
+          }
+        }
+      }
+    }
+  }
+}

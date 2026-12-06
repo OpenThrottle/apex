@@ -47,20 +47,21 @@ use ot_domain::{
     ChatAccess, ChatChild, ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem,
     ChatListView, ChatRule, ChatRuleId, ChatSort, ChatState, ChatTurn, ChatTurnId, Checkout,
     CheckoutId, CloneEvent, CloneStart, CloneStatus, CreatedRepository, Device, DeviceId,
-    DiscoveryReport, DriverCapabilities, ForgeKind, HideReason, Issue, IssueComment, IssueFilter,
-    IssueLabel, IssueMilestone, IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition,
-    IssueType, IssueUser, JiraProject, JobId, LastActivity, LinearTeam, McpField, McpScope,
-    McpTransport, MessageKind, MessageStatus, NewCheckout, NewIssue, NewNote, NewPlan, NewProject,
-    NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask, Note, NoteId,
-    NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch,
-    PlanRun, PlanSort, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder,
-    ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
-    RemoteRepository, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedSetting,
-    RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun,
-    ScheduleRunId, ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey, SettingsScope,
-    SkillName, SkillScope, SkillVisibility, Task, TaskDraft, TaskId, TaskPatch, TurnEdit,
-    UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport,
-    WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
+    DiscoveryReport, DriverCapabilities, ForgeKind, HideReason, Issue, IssueComment, IssueCounts,
+    IssueFilter, IssueLabel, IssueMilestone, IssuePriority, IssueStateReason, IssueSummary,
+    IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity,
+    LinearTeam, LinkedWork, McpField, McpScope, McpTransport, MessageKind, MessageStatus,
+    NewCheckout, NewIssue, NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote,
+    NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionChoice,
+    Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction,
+    ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch,
+    PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId,
+    RepositoryPatch, ResolvedCheckout, ResolvedSetting, RunId, RunMcpServer, RunSkill, RunStatus,
+    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec, SearchResults,
+    SearchSource, SessionId, SettingKey, SettingsScope, SkillName, SkillScope, SkillVisibility,
+    Task, TaskDraft, TaskId, TaskPatch, TurnEdit, UnixMillis, UsageRange, WorkArtifact,
+    WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
+    WorktreeSettingsPatch,
 };
 
 pub use actions::{
@@ -1964,6 +1965,42 @@ pub trait OtApi {
         key: String,
         milestone_id: Option<String>,
     ) -> RpcResult<Issue>;
+
+    /// The priorities the repository's tracker offers, for the priority picker. `refresh` as
+    /// `issues.labels`. A read.
+    #[method(name = "issues.priorities", param_kind = map)]
+    async fn issues_priorities(
+        &self,
+        repository_id: RepositoryId,
+        refresh: Option<bool>,
+    ) -> RpcResult<Vec<IssuePriority>>;
+
+    /// Set an issue's priority (an `IssuePriority.id` from `issues.priorities`), or clear it with
+    /// `null`. Returns the issue afterwards.
+    #[method(name = "issues.setPriority", param_kind = map)]
+    async fn issues_set_priority(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        priority_id: Option<String>,
+    ) -> RpcResult<Issue>;
+
+    /// How many issues each tab of a repository's list holds: open, assigned to the signed-in
+    /// account, closed and all. A tab the tracker cannot count is `null`, and a count it stopped
+    /// at carries `atLeast`. A read.
+    #[method(name = "issues.counts", param_kind = map)]
+    async fn issues_counts(&self, repository_id: RepositoryId) -> RpcResult<IssueCounts>;
+
+    /// The OpenThrottle work linked to each of up to 100 issue keys of a repository, in one
+    /// call: one entry per key given (in that order, duplicates once), each listing every thread
+    /// the issue is linked to with its title, run state and first pull request. A key nothing is
+    /// linked to has no entries. More than 100 keys is `INVALID`. A read.
+    #[method(name = "issues.linkedWork", param_kind = map)]
+    async fn issues_linked_work(
+        &self,
+        repository_id: RepositoryId,
+        keys: Vec<String>,
+    ) -> RpcResult<Vec<LinkedWork>>;
 
     /// File an issue in the repository's tracker; returns it as filed. An empty title, an unknown
     /// label or assignee is `INVALID`.

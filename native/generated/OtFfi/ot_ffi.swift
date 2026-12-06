@@ -34848,6 +34848,8 @@ public indirect enum Block: Equatable, Hashable {
     )
     case table(alignments: [ColumnAlignment], header: TableRow, rows: [TableRow]
     )
+    case collapsible(summary: [Inline], children: [Block]
+    )
     case rule
 
 
@@ -34888,7 +34890,10 @@ public struct FfiConverterTypeBlock: FfiConverterRustBuffer {
         case 6: return .table(alignments: try FfiConverterSequenceTypeColumnAlignment.read(from: &buf), header: try FfiConverterTypeTableRow.read(from: &buf), rows: try FfiConverterSequenceTypeTableRow.read(from: &buf)
         )
         
-        case 7: return .rule
+        case 7: return .collapsible(summary: try FfiConverterSequenceTypeInline.read(from: &buf), children: try FfiConverterSequenceTypeBlock.read(from: &buf)
+        )
+        
+        case 8: return .rule
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -34934,8 +34939,14 @@ public struct FfiConverterTypeBlock: FfiConverterRustBuffer {
             FfiConverterSequenceTypeTableRow.write(rows, into: &buf)
             
         
-        case .rule:
+        case let .collapsible(summary,children):
             writeInt(&buf, Int32(7))
+            FfiConverterSequenceTypeInline.write(summary, into: &buf)
+            FfiConverterSequenceTypeBlock.write(children, into: &buf)
+            
+        
+        case .rule:
+            writeInt(&buf, Int32(8))
         
         }
     }

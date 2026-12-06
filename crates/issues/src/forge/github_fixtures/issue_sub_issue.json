@@ -1,0 +1,80 @@
+{
+  "data": {
+    "repository": {
+      "viewerPermission": "WRITE",
+      "issue": {
+        "number": 12,
+        "title": "Wire the sub task",
+        "state": "OPEN",
+        "stateReason": null,
+        "url": "https://github.com/o/r/issues/12",
+        "updatedAt": "2026-12-03T00:00:00Z",
+        "createdAt": "2026-12-02T00:00:00Z",
+        "body": "Child.",
+        "author": {
+          "login": "alice"
+        },
+        "parent": {
+          "number": 3,
+          "title": "Epic: sub-issues",
+          "url": "https://github.com/o/r/issues/3"
+        },
+        "closedByPullRequestsReferences": {
+          "nodes": [
+            {
+              "number": 20,
+              "title": "Wire it",
+              "url": "https://github.com/o/r/pull/20",
+              "state": "OPEN"
+            },
+            {
+              "number": 19,
+              "title": "First try",
+              "url": "https://github.com/o/r/pull/19",
+              "state": "CLOSED"
+            }
+          ]
+        },
+        "timelineItems": {
+          "nodes": [
+            {
+              "__typename": "AssignedEvent",
+              "actor": {
+                "login": "alice"
+              },
+              "createdAt": "2026-12-02T00:01:00Z",
+              "assignee": {
+                "login": "alice"
+              }
+            }
+          ],
+          "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": null
+          }
+        },
+        "labels": {
+          "nodes": [],
+          "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": null
+          }
+        },
+        "assignees": {
+          "nodes": [],
+          "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": null
+          }
+        },
+        "comments": {
+          "nodes": [],
+          "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": null
+          }
+        }
+      }
+    }
+  }
+}

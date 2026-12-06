@@ -13,6 +13,7 @@ use pulldown_cmark::{
 };
 
 use crate::ast::{Block, ColumnAlignment, Document, Inline, ListItem, TableCell, TableRow};
+use crate::collapsible;
 use crate::linkify::linkify_document;
 
 /// The deepest quotes and lists nest. Real descriptions stay under 5.
@@ -22,15 +23,48 @@ pub const MAX_INLINE_DEPTH: usize = 8;
 
 /// Parses Markdown into a [`Document`]. Never fails: anything unsupported degrades to text.
 pub fn parse(markdown: &str) -> Document {
+    let mut doc = Document {
+        blocks: parse_blocks(markdown, 0),
+    };
+    linkify_document(&mut doc);
+    doc
+}
+
+/// Blocks of `markdown`, with collapsible sections (see [`crate::collapsible`]) cut out and their
+/// content parsed in turn, `depth` sections deep.
+fn parse_blocks(markdown: &str, depth: usize) -> Vec<Block> {
+    if depth >= collapsible::MAX_DEPTH || !markdown.contains("+++") && !markdown.contains('<') {
+        return parse_plain(markdown);
+    }
+    let mut blocks = Vec::new();
+    for piece in collapsible::split(markdown) {
+        match piece {
+            collapsible::Piece::Text(text) => blocks.extend(parse_plain(text)),
+            collapsible::Piece::Section { title, body } => {
+                let summary = collapsible::title_inlines(&title, |t| {
+                    match parse_plain(t).into_iter().next() {
+                        Some(Block::Paragraph { content }) => content,
+                        _ => vec![Inline::Text { text: t.to_owned() }],
+                    }
+                });
+                blocks.push(Block::Collapsible {
+                    summary,
+                    children: parse_blocks(&body, depth + 1),
+                });
+            }
+        }
+    }
+    blocks
+}
+
+fn parse_plain(markdown: &str) -> Vec<Block> {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH;
     let mut builder = Builder::default();
     for event in Parser::new_ext(markdown, options) {
         builder.event(event);
     }
-    let mut doc = builder.finish();
-    linkify_document(&mut doc);
-    doc
+    builder.finish().blocks
 }
 
 /// Blocks, plus inline content that arrived directly in the container (a tight list item's text

@@ -718,6 +718,11 @@ fn summary_from_item(
             percent_encode(item_project)
         ),
         updated_at: text("System.ChangedDate").map(str::to_owned),
+        priority: None,
+        project: None,
+        cycle: None,
+        estimate: None,
+        parent: None,
     })
 }
 
@@ -793,6 +798,7 @@ esac"#
             labels: vec!["bug".to_owned(), "it's".to_owned()],
             query: "can't".to_owned(),
             limit: 10,
+            ..IssueFilter::default()
         };
         let wiql = build_wiql("Issue", &filter);
         assert!(wiql.starts_with(

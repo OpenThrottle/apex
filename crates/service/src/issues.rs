@@ -10,10 +10,11 @@ use std::sync::{Arc, Mutex};
 
 use ot_agents::SecretError;
 use ot_api::domain::{
-    ChatId, ChatIssueLink, HideReason, Issue, IssueComment, IssueFilter, IssueLabel,
-    IssueMilestone, IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType,
-    IssueUser, JiraProject, LinearTeam, NewIssue, RepositoryId, SettingKey, SettingsScope,
-    UnixMillis, issue_key_from_url, jira_site_host, mask_secret,
+    ChatId, ChatIssueLink, HideReason, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel,
+    IssueMilestone, IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind,
+    IssueTransition, IssueType, IssueUser, JiraProject, LINKED_WORK_KEYS_MAX, LinearTeam,
+    LinkedWork, NewIssue, RepositoryId, SettingKey, SettingsScope, UnixMillis, issue_key_from_url,
+    jira_site_host, mask_secret,
 };
 use ot_api::{
     ApiError, IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuesStatus, Resolved,
@@ -41,6 +42,7 @@ pub(crate) enum CandidateList {
     Users,
     Milestones,
     Types,
+    Priorities,
 }
 
 type CandidateKey = (RepositoryId, CandidateList);
@@ -399,10 +401,26 @@ impl Service {
     ) -> RpcResult<IssueList> {
         let tracker = self.tracker_for(repository_id).await?;
         let filter = filter.unwrap_or_default();
-        let issues = tracker
+        let mut issues = tracker
             .list(&filter, &CancellationToken::new())
             .await
             .map_err(issue_error)?;
+        if let Some(wanted) = filter.has_thread {
+            // Trackers cannot know which issues have a thread, so this narrows the page they
+            // returned, with one lookup for all its keys.
+            let keys: Vec<String> = issues.iter().map(|issue| issue.key.clone()).collect();
+            let linked = self
+                .store
+                .linked_work(repository_id, &keys)
+                .await
+                .map_err(store_error)?;
+            let has_thread = |key: &str| {
+                linked
+                    .iter()
+                    .any(|work| work.key == key && !work.entries.is_empty())
+            };
+            issues.retain(|issue| has_thread(&issue.key) == wanted);
+        }
         Ok(IssueList {
             tracker: tracker.kind(),
             issues,
@@ -547,6 +565,62 @@ impl Service {
             |tracker| async move { tracker.types(&CancellationToken::new()).await },
         )
         .await
+    }
+
+    pub(crate) async fn issues_priorities(
+        &self,
+        repository_id: RepositoryId,
+        refresh: Option<bool>,
+    ) -> RpcResult<Vec<IssuePriority>> {
+        self.candidates(
+            repository_id,
+            CandidateList::Priorities,
+            refresh,
+            |tracker| async move { tracker.priorities(&CancellationToken::new()).await },
+        )
+        .await
+    }
+
+    pub(crate) async fn issues_set_priority(
+        &self,
+        repository_id: RepositoryId,
+        key: &str,
+        priority_id: Option<&str>,
+    ) -> RpcResult<Issue> {
+        self.tracker_for(repository_id)
+            .await?
+            .set_priority(key, priority_id, &CancellationToken::new())
+            .await
+            .map_err(issue_error)
+    }
+
+    /// `issues.linkedWork`: what OpenThrottle has linked to each of `keys`, in one query.
+    pub(crate) async fn issues_linked_work(
+        &self,
+        repository_id: RepositoryId,
+        keys: Vec<String>,
+    ) -> RpcResult<Vec<LinkedWork>> {
+        if keys.len() > LINKED_WORK_KEYS_MAX {
+            return invalid(format!(
+                "ask for at most {LINKED_WORK_KEYS_MAX} issues at a time, not {}",
+                keys.len()
+            ));
+        }
+        self.store
+            .linked_work(repository_id, &keys)
+            .await
+            .map_err(store_error)
+    }
+
+    pub(crate) async fn issues_counts(
+        &self,
+        repository_id: RepositoryId,
+    ) -> RpcResult<IssueCounts> {
+        self.tracker_for(repository_id)
+            .await?
+            .counts(&CancellationToken::new())
+            .await
+            .map_err(issue_error)
     }
 
     pub(crate) async fn issues_update(
@@ -1581,6 +1655,118 @@ mod tests {
                 ..
             }
         )));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn has_thread_narrows_a_listing_and_linked_work_takes_at_most_a_hundred_keys()
+    -> anyhow::Result<()> {
+        use ot_api::domain::{ChatAccess, IssueSummary, NewChat, RepositoryId};
+
+        let h = harness(FakeTracker::new(IssueTrackerKind::GitHub)).await?;
+        let (m, id) = (&h.module, &h.repo);
+        for title in ["Crash", "Docs"] {
+            call(
+                m,
+                "issues.create",
+                json!({ "repositoryId": id, "issue": { "title": title } }),
+            )
+            .await?;
+        }
+        let listed = call(m, "issues.list", json!({ "repositoryId": id })).await?;
+        let keys: Vec<String> = listed["issues"]
+            .as_array()
+            .map(|issues| {
+                issues
+                    .iter()
+                    .filter_map(|i| i["key"].as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(keys.len(), 2);
+        let linked_key = keys[0].clone();
+        let summary: IssueSummary = serde_json::from_value(listed["issues"][0].clone())?;
+        let repository: RepositoryId = serde_json::from_value(id.clone())?;
+        let chat = h
+            .service
+            .store
+            .create_chat(NewChat {
+                id: None,
+                title: "Fix the crash".to_owned(),
+                title_set_by_user: false,
+                driver: "claude".to_owned(),
+                model: None,
+                effort: None,
+                access: ChatAccess::default(),
+                targets: Vec::new(),
+            })
+            .await?;
+        h.service
+            .store
+            .link_chat_issue(chat.id, repository, &summary)
+            .await?;
+
+        let keys_of = |list: &Value| -> Vec<String> {
+            list["issues"]
+                .as_array()
+                .map(|issues| {
+                    issues
+                        .iter()
+                        .filter_map(|i| i["key"].as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let with = call(
+            m,
+            "issues.list",
+            json!({ "repositoryId": id, "filter": { "hasThread": true } }),
+        )
+        .await?;
+        assert_eq!(keys_of(&with), vec![linked_key.clone()]);
+        let without = call(
+            m,
+            "issues.list",
+            json!({ "repositoryId": id, "filter": { "hasThread": false } }),
+        )
+        .await?;
+        assert_eq!(keys_of(&without), vec![keys[1].clone()]);
+        let all = call(m, "issues.list", json!({ "repositoryId": id })).await?;
+        assert_eq!(keys_of(&all).len(), 2, "no filter keeps both");
+
+        let work = call(
+            m,
+            "issues.linkedWork",
+            json!({ "repositoryId": id, "keys": keys }),
+        )
+        .await?;
+        assert_eq!(work[0]["key"], json!(linked_key));
+        assert_eq!(work[0]["entries"][0]["kind"], json!("thread"));
+        assert_eq!(work[0]["entries"][0]["title"], json!("Fix the crash"));
+        assert_eq!(work[0]["entries"][0]["state"], json!("idle"));
+        assert_eq!(work[1]["entries"], json!([]));
+
+        let many: Vec<String> = (0..100).map(|n| n.to_string()).collect();
+        call(
+            m,
+            "issues.linkedWork",
+            json!({ "repositoryId": id, "keys": many }),
+        )
+        .await?;
+        let too_many: Vec<String> = (0..101).map(|n| n.to_string()).collect();
+        let err = call(
+            m,
+            "issues.linkedWork",
+            json!({ "repositoryId": id, "keys": too_many }),
+        )
+        .await
+        .err()
+        .map(|e| e.to_string());
+        assert!(
+            err.as_deref()
+                .is_some_and(|text| text.contains("at most 100")),
+            "{err:?}"
+        );
         Ok(())
     }
 

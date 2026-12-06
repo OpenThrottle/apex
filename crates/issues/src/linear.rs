@@ -7,9 +7,10 @@ use std::sync::Arc;
 
 use ot_agents::secrets::SecretStore;
 use ot_store::domain::{
-    Issue, IssueCapabilities, IssueComment, IssueFilter, IssueLabel, IssuePermissions, IssueState,
-    IssueStateCategory, IssueStateFilter, IssueSummary, IssueTrackerKind, IssueTransition,
-    IssueUser, LinearTeam, NewIssue, RepositoryId,
+    Issue, IssueActivity, IssueCapabilities, IssueChange, IssueComment, IssueCount, IssueCounts,
+    IssueCycle, IssueEstimate, IssueFilter, IssueLabel, IssueParent, IssuePermissions,
+    IssuePriority, IssuePriorityRank, IssueSort, IssueState, IssueStateCategory, IssueStateFilter,
+    IssueSummary, IssueTrackerKind, IssueTransition, IssueUser, LinearTeam, NewIssue, RepositoryId,
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -27,12 +28,39 @@ pub const LINEAR_API_URL: &str = "https://api.linear.app/graphql";
 /// The fields every listed issue is read with.
 const SUMMARY_FIELDS: &str = "id identifier title url updatedAt \
      state { id name type } assignee { id displayName name avatarUrl } \
-     labels { nodes { name color description } }";
+     labels { nodes { name color description } } \
+     priority priorityLabel project { name } cycle { name number endsAt } estimate \
+     parent { identifier title url }";
+
+/// What an opened issue is read with on top of [`SUMMARY_FIELDS`]: the branch Linear suggests and
+/// the history (state, label and assignee changes, and the few others [`describe_other`] words).
+const DETAIL_FIELDS: &str = "description createdAt branchName creator { displayName } \
+     history(first: 100) { nodes { createdAt actor { displayName name } \
+     fromState { name } toState { name } addedLabels { name } removedLabels { name } \
+     fromAssignee { displayName name } toAssignee { displayName name } \
+     fromPriority toPriority fromTitle toTitle fromEstimate toEstimate \
+     fromCycle { name number } toCycle { name number } \
+     fromProject { name } toProject { name } fromParent { identifier } toParent { identifier } \
+     updatedDescription relationChanges { identifier type } attachment { title } \
+     archived trashed } }";
+
+/// Issues read to sort a listing by priority, which Linear's `orderBy` cannot do.
+const PRIORITY_SORT_WINDOW: usize = 300;
+
+/// The most issues a count reads before it stops and reports "this many or more".
+const COUNT_CAP: usize = 1000;
+
+/// Nodes per page of a count (ids only, so Linear's largest page is cheap).
+const COUNT_PAGE: u32 = 250;
+
+/// The message a rate-limited request fails with, so a count can tell it from other failures.
+const RATE_LIMITED: &str = "Linear is rate limiting requests: try again shortly";
 
 /// Nodes per page of a label or member listing (Linear's largest page is 250).
 const PAGE: u32 = 100;
 
-/// What the Linear adapter can do beyond reading, commenting, moving and filing: the two pickers.
+/// What the Linear adapter can do beyond reading, commenting, moving and filing: the pickers,
+/// priority, and the read-only extras (project, cycle, estimate, parent, history, counts).
 const CAPABILITIES: IssueCapabilities = IssueCapabilities {
     edit_issue: false,
     edit_comment: false,
@@ -46,6 +74,14 @@ const CAPABILITIES: IssueCapabilities = IssueCapabilities {
     close_reasons: false,
     issue_types: false,
     milestones: false,
+    priority: true,
+    set_priority: true,
+    project: true,
+    cycle: true,
+    estimate: true,
+    parent: true,
+    activity: true,
+    counts: true,
 };
 
 /// Linear does not report what the viewer may do: its pickers are offered and a refusal surfaces
@@ -110,11 +146,108 @@ fn issue_filter(team: &str, filter: &IssueFilter) -> Value {
             and.push(json!({ "labels": { "some": { "name": { "eqIgnoreCase": label } } } }));
         }
     }
+    if let Some(rank) = filter.priority {
+        and.push(json!({ "priority": { "eq": priority_number(rank) } }));
+    }
     let query = filter.query.trim();
     if !query.is_empty() {
         and.push(json!({ "title": { "containsIgnoreCase": query } }));
     }
     json!({ "and": and })
+}
+
+/// Linear's number for a rank: 0 none, 1 urgent, 2 high, 3 medium, 4 low.
+const fn priority_number(rank: IssuePriorityRank) -> u8 {
+    match rank {
+        IssuePriorityRank::None => 0,
+        IssuePriorityRank::Urgent => 1,
+        IssuePriorityRank::High => 2,
+        IssuePriorityRank::Medium => 3,
+        IssuePriorityRank::Low => 4,
+    }
+}
+
+/// The rank of Linear's priority number; anything unknown ranks as none.
+const fn priority_rank(number: i64) -> IssuePriorityRank {
+    match number {
+        1 => IssuePriorityRank::Urgent,
+        2 => IssuePriorityRank::High,
+        3 => IssuePriorityRank::Medium,
+        4 => IssuePriorityRank::Low,
+        _ => IssuePriorityRank::None,
+    }
+}
+
+/// Linear's fixed priorities, most urgent first and "No priority" last (Linear's API lists no
+/// others).
+fn priorities() -> Vec<IssuePriority> {
+    [
+        (1_u8, "Urgent"),
+        (2, "High"),
+        (3, "Medium"),
+        (4, "Low"),
+        (0, "No priority"),
+    ]
+    .into_iter()
+    .map(|(number, name)| IssuePriority {
+        id: number.to_string(),
+        name: name.to_owned(),
+        rank: priority_rank(i64::from(number)),
+    })
+    .collect()
+}
+
+/// The priority an issue node carries; none for "No priority" (0) or a node without the field.
+fn priority_of(node: &Value) -> Option<IssuePriority> {
+    // Linear sends the number as a float (`2.0`).
+    let number = node.get("priority").and_then(Value::as_f64)?;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "Linear's priority is 0 to 4; anything else ranks as none"
+    )]
+    let number = number as i64;
+    let rank = priority_rank(number);
+    if rank == IssuePriorityRank::None {
+        return None;
+    }
+    let fallback = priorities()
+        .into_iter()
+        .find(|priority| priority.rank == rank)
+        .map(|priority| priority.name)
+        .unwrap_or_default();
+    Some(IssuePriority {
+        id: number.to_string(),
+        name: owned(node, "/priorityLabel")
+            .filter(|label| !label.is_empty())
+            .unwrap_or(fallback),
+        rank,
+    })
+}
+
+/// The cycle an issue node is planned in, named "Cycle 12" when it has no name of its own.
+fn cycle_of(node: &Value) -> Option<IssueCycle> {
+    let cycle = node.get("cycle").filter(|cycle| !cycle.is_null())?;
+    let name = owned(cycle, "/name")
+        .filter(|name| !name.is_empty())
+        .or_else(|| {
+            cycle
+                .get("number")
+                .and_then(Value::as_f64)
+                .map(|number| format!("Cycle {number}"))
+        })?;
+    Some(IssueCycle {
+        name,
+        ends_at: owned(cycle, "/endsAt"),
+    })
+}
+
+fn parent_of(node: &Value) -> Option<IssueParent> {
+    let parent = node.get("parent").filter(|parent| !parent.is_null())?;
+    Some(IssueParent {
+        key: owned(parent, "/identifier")?,
+        title: owned(parent, "/title").unwrap_or_default(),
+        url: owned(parent, "/url").unwrap_or_default(),
+    })
 }
 
 fn text<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
@@ -182,6 +315,17 @@ fn summary(node: &Value) -> Result<IssueSummary, IssueError> {
             .collect(),
         url: owned(node, "/url").unwrap_or_default(),
         updated_at: owned(node, "/updatedAt"),
+        priority: priority_of(node),
+        project: owned(node, "/project/name").filter(|name| !name.is_empty()),
+        cycle: cycle_of(node),
+        estimate: node
+            .get("estimate")
+            .and_then(Value::as_f64)
+            .map(|value| IssueEstimate {
+                value,
+                unit: Some("points".to_owned()),
+            }),
+        parent: parent_of(node),
     })
 }
 
@@ -192,6 +336,204 @@ fn comment(node: &Value) -> IssueComment {
         created_at: owned(node, "/createdAt"),
         ..IssueComment::default()
     }
+}
+
+/// Who made a history change: the display name, else the name.
+fn actor_of(node: &Value) -> Option<String> {
+    owned(node, "/actor/displayName")
+        .or_else(|| owned(node, "/actor/name"))
+        .filter(|name| !name.is_empty())
+}
+
+/// The name of a user node of a history entry.
+fn person(node: &Value) -> Option<String> {
+    user(node).map(|user| user.login)
+}
+
+/// The names in a history entry's label list.
+fn names(node: &Value, pointer: &str) -> Vec<String> {
+    node.pointer(pointer)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|label| owned(label, "/name"))
+        .collect()
+}
+
+/// A change `describe_other` words, or none when the entry did not carry one.
+fn describe_other(node: &Value) -> Vec<String> {
+    let set = |pointer: &str| node.pointer(pointer).filter(|value| !value.is_null());
+    let mut out = Vec::new();
+    if set("/toPriority").is_some() || set("/fromPriority").is_some() {
+        let name = |pointer: &str| {
+            let number = node.pointer(pointer).and_then(Value::as_f64).unwrap_or(0.0);
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "Linear's priority is 0 to 4"
+            )]
+            let number = number as i64;
+            priorities()
+                .into_iter()
+                .find(|priority| priority.id == number.to_string())
+                .map_or_else(|| "No priority".to_owned(), |priority| priority.name)
+        };
+        out.push(format!(
+            "Priority changed from {} to {}",
+            name("/fromPriority"),
+            name("/toPriority")
+        ));
+    }
+    if let Some(to) = owned(node, "/toTitle") {
+        out.push(format!("Renamed to {to}"));
+    }
+    if set("/toEstimate").is_some() || set("/fromEstimate").is_some() {
+        let show = |pointer: &str| {
+            node.pointer(pointer)
+                .and_then(Value::as_f64)
+                .map_or_else(|| "none".to_owned(), |value| value.to_string())
+        };
+        out.push(format!(
+            "Estimate changed from {} to {}",
+            show("/fromEstimate"),
+            show("/toEstimate")
+        ));
+    }
+    for (kind, pointer) in [
+        ("Cycle", "/name"),
+        ("Project", "/name"),
+        ("Parent", "/identifier"),
+    ] {
+        let lower = kind.to_lowercase();
+        let side = |which: &str| owned(node, &format!("/{which}{kind}{pointer}"));
+        let (from, to) = (side("from"), side("to"));
+        let text = match (from, to) {
+            (Some(from), Some(to)) => format!("{kind} changed from {from} to {to}"),
+            (None, Some(to)) => format!("Added to {lower} {to}"),
+            (Some(from), None) => format!("Removed from {lower} {from}"),
+            (None, None) => continue,
+        };
+        out.push(text);
+    }
+    if node.get("updatedDescription").and_then(Value::as_bool) == Some(true) {
+        out.push("Edited the description".to_owned());
+    }
+    for change in node
+        .get("relationChanges")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let (Some(other), Some(code)) = (owned(change, "/identifier"), owned(change, "/type")) {
+            out.push(describe_relation(&code, &other));
+        }
+    }
+    if let Some(title) = owned(node, "/attachment/title") {
+        out.push(format!("Attached {title}"));
+    }
+    if node.get("archived").and_then(Value::as_bool) == Some(true) {
+        out.push("Archived".to_owned());
+    }
+    if node.get("trashed").and_then(Value::as_bool) == Some(true) {
+        out.push("Moved to the trash".to_owned());
+    }
+    out
+}
+
+/// A relation change in words, from Linear's two-letter code (`IssueRelationHistoryPayload.type`).
+fn describe_relation(code: &str, other: &str) -> String {
+    match code {
+        "ab" => format!("Marked as blocked by {other}"),
+        "rb" => format!("No longer blocked by {other}"),
+        "ax" => format!("Marked as blocking {other}"),
+        "rx" => format!("No longer blocking {other}"),
+        "ar" => format!("Related to {other}"),
+        "rr" => format!("No longer related to {other}"),
+        "ad" => format!("Marked as a duplicate of {other}"),
+        "rd" => format!("No longer a duplicate of {other}"),
+        "am" => format!("{other} marked as a duplicate of this issue"),
+        "rm" => format!("{other} no longer a duplicate of this issue"),
+        "br" => format!("Blocker {other} resolved"),
+        "bo" => format!("Blocker {other} reopened"),
+        _ => format!("Relation with {other} changed"),
+    }
+}
+
+/// One history node as the changes it made, in the order state, labels, assignee, others. A node
+/// of a kind this adapter does not know becomes one [`IssueChange::Other`], never an error.
+fn activity_of(node: &Value) -> Vec<IssueActivity> {
+    let (actor, at) = (actor_of(node), owned(node, "/createdAt"));
+    let mut changes = Vec::new();
+    if let Some(to) = owned(node, "/toState/name") {
+        changes.push(IssueChange::StateChanged {
+            from: owned(node, "/fromState/name"),
+            to,
+        });
+    }
+    changes.extend(
+        names(node, "/addedLabels")
+            .into_iter()
+            .map(|label| IssueChange::LabelAdded { label }),
+    );
+    changes.extend(
+        names(node, "/removedLabels")
+            .into_iter()
+            .map(|label| IssueChange::LabelRemoved { label }),
+    );
+    if let Some(assignee) = node.get("toAssignee").and_then(person) {
+        changes.push(IssueChange::AssigneeAdded { assignee });
+    }
+    if let Some(assignee) = node.get("fromAssignee").and_then(person) {
+        changes.push(IssueChange::AssigneeRemoved { assignee });
+    }
+    changes.extend(
+        describe_other(node)
+            .into_iter()
+            .map(|text| IssueChange::Other { text }),
+    );
+    if changes.is_empty() {
+        changes.push(IssueChange::Other {
+            text: "Updated the issue".to_owned(),
+        });
+    }
+    changes
+        .into_iter()
+        .map(|change| IssueActivity {
+            actor: actor.clone(),
+            at: at.clone(),
+            change,
+        })
+        .collect()
+}
+
+/// An issue's history, oldest first, opened by the issue's creation (history has no entry for it).
+fn history(node: &Value) -> Vec<IssueActivity> {
+    let mut entries: Vec<IssueActivity> = node
+        .pointer("/history/nodes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .flat_map(activity_of)
+        .collect();
+    // RFC 3339 timestamps in one zone sort as text; the sort is stable, so the changes of one
+    // entry keep their order.
+    entries.sort_by(|a, b| a.at.cmp(&b.at));
+    // A burst of edits ("Edited the description" five times in a minute) reads as one.
+    entries.dedup_by(|later, earlier| {
+        later.actor == earlier.actor
+            && later.change == earlier.change
+            && matches!(later.change, IssueChange::Other { .. })
+    });
+    if let Some(at) = owned(node, "/createdAt") {
+        entries.insert(
+            0,
+            IssueActivity {
+                actor: owned(node, "/creator/displayName"),
+                at: Some(at),
+                change: IssueChange::Opened,
+            },
+        );
+    }
+    entries
 }
 
 /// An issue node read in full.
@@ -210,6 +552,8 @@ fn issue(node: &Value) -> Result<Issue, IssueError> {
         author: owned(node, "/creator/displayName"),
         created_at: owned(node, "/createdAt"),
         comments,
+        branch_name: owned(node, "/branchName").filter(|name| !name.is_empty()),
+        activity: history(node),
         ..Issue::new(summary(node)?)
     })
 }
@@ -392,6 +736,21 @@ impl LinearTracker {
         pointer: &str,
         cancel: &CancellationToken,
     ) -> Result<Vec<Value>, IssueError> {
+        self.paged_up_to(query, variables, pointer, usize::MAX, cancel)
+            .await
+            .map(|(nodes, _)| nodes)
+    }
+
+    /// [`Self::paged`], stopping once `max` nodes are read: the nodes (at most `max`) and whether
+    /// the connection held more.
+    async fn paged_up_to(
+        &self,
+        query: &str,
+        variables: Value,
+        pointer: &str,
+        max: usize,
+        cancel: &CancellationToken,
+    ) -> Result<(Vec<Value>, bool), IssueError> {
         let mut nodes = Vec::new();
         let mut after = Value::Null;
         loop {
@@ -417,9 +776,15 @@ impl LinearTracker {
                 .pointer("/pageInfo/hasNextPage")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            match text(connection, "/pageInfo/endCursor") {
+            let cursor = text(connection, "/pageInfo/endCursor");
+            if nodes.len() >= max {
+                let beyond = nodes.len() > max || (more && cursor.is_some());
+                nodes.truncate(max);
+                return Ok((nodes, beyond));
+            }
+            match cursor {
                 Some(cursor) if more => after = json!(cursor),
-                _ => return Ok(nodes),
+                _ => return Ok((nodes, false)),
             }
         }
     }
@@ -471,6 +836,31 @@ impl LinearTracker {
             }
         }
         Ok(ids)
+    }
+
+    /// How many issues `filter` admits, reading ids only, to [`COUNT_CAP`].
+    async fn count(
+        &self,
+        filter: &IssueFilter,
+        cancel: &CancellationToken,
+    ) -> Result<IssueCount, IssueError> {
+        let (nodes, more) = self
+            .paged_up_to(
+                &format!(
+                    "query Count($filter: IssueFilter, $after: String) {{ issues(filter: \
+                     $filter, first: {COUNT_PAGE}, after: $after) {{ nodes {{ id }} \
+                     pageInfo {{ hasNextPage endCursor }} }} }}"
+                ),
+                json!({ "filter": issue_filter(&self.team, filter) }),
+                "/issues",
+                COUNT_CAP,
+                cancel,
+            )
+            .await?;
+        Ok(IssueCount {
+            count: nodes.len() as u64,
+            at_least: more,
+        })
     }
 
     /// `issueUpdate` on issue `key` with `input`, then the issue as it reads afterwards.
@@ -540,6 +930,11 @@ async fn query_linear(
         .header(reqwest::header::ACCEPT, "application/json")
         .json(&json!({ "query": query, "variables": variables }));
     let (status, body) = http::send("Linear", request, cancel).await?;
+    if status == StatusCode::TOO_MANY_REQUESTS
+        || text(&body, "/errors/0/extensions/code") == Some("RATELIMITED")
+    {
+        return Err(IssueError::Failed(RATE_LIMITED.to_owned()));
+    }
     if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
         return Err(IssueError::Unavailable(
             "Linear refused the API key: update it in Issues settings".to_owned(),
@@ -577,26 +972,43 @@ impl IssueTracker for LinearTracker {
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<Vec<IssueSummary>, IssueError>> {
         Box::pin(async move {
-            let data = self
-                .graphql(
+            let order = match filter.sort {
+                IssueSort::Created => "createdAt",
+                // Linear's `orderBy` has only updatedAt and createdAt, so a priority sort reads a
+                // window of the most recently updated issues and orders it here (urgent first,
+                // unprioritised last, ties keep their most-recently-updated order).
+                IssueSort::Updated | IssueSort::Priority => "updatedAt",
+            };
+            let by_priority = filter.sort == IssueSort::Priority;
+            let want = if by_priority {
+                PRIORITY_SORT_WINDOW
+            } else {
+                filter.capped_limit()
+            };
+            let (nodes, _) = self
+                .paged_up_to(
                     &format!(
-                        "query Issues($filter: IssueFilter, $first: Int) {{ issues(filter: \
-                         $filter, first: $first, orderBy: updatedAt) {{ nodes {{ \
-                         {SUMMARY_FIELDS} }} }} }}"
+                        "query Issues($filter: IssueFilter, $after: String) {{ issues(filter: \
+                         $filter, first: {PAGE}, after: $after, orderBy: {order}) {{ nodes {{ \
+                         {SUMMARY_FIELDS} }} pageInfo {{ hasNextPage endCursor }} }} }}"
                     ),
-                    json!({
-                        "filter": issue_filter(&self.team, filter),
-                        "first": filter.capped_limit(),
-                    }),
+                    json!({ "filter": issue_filter(&self.team, filter) }),
+                    "/issues",
+                    want,
                     cancel,
                 )
                 .await?;
-            data.pointer("/issues/nodes")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .map(summary)
-                .collect()
+            let mut issues = nodes.iter().map(summary).collect::<Result<Vec<_>, _>>()?;
+            if by_priority {
+                issues.sort_by_key(|issue| {
+                    issue
+                        .priority
+                        .as_ref()
+                        .map_or(IssuePriorityRank::None, |priority| priority.rank)
+                });
+            }
+            issues.truncate(filter.capped_limit());
+            Ok(issues)
         })
     }
 
@@ -610,7 +1022,7 @@ impl IssueTracker for LinearTracker {
                 .issue_node(
                     key,
                     &format!(
-                        "{SUMMARY_FIELDS} description createdAt creator {{ displayName }} \
+                        "{SUMMARY_FIELDS} {DETAIL_FIELDS} \
                          comments(first: 100) {{ nodes {{ body createdAt user {{ displayName }} \
                          }} }}"
                     ),
@@ -666,6 +1078,59 @@ impl IssueTracker for LinearTracker {
             let mut users: Vec<IssueUser> = nodes.iter().filter_map(user).collect();
             users.sort_by_key(|user| user.login.to_lowercase());
             Ok(users)
+        })
+    }
+
+    fn priorities<'a>(
+        &'a self,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<IssuePriority>, IssueError>> {
+        Box::pin(async move { Ok(priorities()) })
+    }
+
+    fn set_priority<'a>(
+        &'a self,
+        key: &'a str,
+        priority_id: Option<&'a str>,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Issue, IssueError>> {
+        Box::pin(async move {
+            // Clearing is Linear's priority 0, "No priority".
+            let number = match priority_id.map(str::trim) {
+                None | Some("") => 0,
+                Some(id) => id
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|number| *number <= 4)
+                    .ok_or_else(|| IssueError::Invalid(format!("Linear has no priority {id:?}")))?,
+            };
+            self.update(key, json!({ "priority": number }), cancel)
+                .await
+        })
+    }
+
+    fn counts<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<IssueCounts, IssueError>> {
+        Box::pin(async move {
+            let mut counts = IssueCounts::default();
+            // Linear has no total on a connection, so Open and Assigned to me are counted by
+            // paging ids; Closed and All could be huge, so they stay unanswered.
+            let open = IssueFilter::default();
+            let assigned = IssueFilter {
+                assignee: Some("@me".to_owned()),
+                ..IssueFilter::default()
+            };
+            for (filter, slot) in [(&open, &mut counts.open), (&assigned, &mut counts.assigned)] {
+                match self.count(filter, cancel).await {
+                    Ok(count) => *slot = Some(count),
+                    // Rate limited: answer what is known, never fail the listing over a badge.
+                    Err(IssueError::Failed(why)) if why == RATE_LIMITED => break,
+                    Err(err) => return Err(err),
+                }
+            }
+            Ok(counts)
         })
     }
 
@@ -947,7 +1412,8 @@ mod tests {
             (seen[0].method.as_str(), seen[0].target.as_str()),
             ("POST", "/")
         );
-        assert_eq!(seen[0].json()["variables"]["first"], json!(50));
+        assert!(query_of(&seen[0]).contains("first: 100"));
+        assert!(query_of(&seen[0]).contains("orderBy: updatedAt"));
         assert_eq!(
             seen[0].json()["variables"]["filter"]["and"][0],
             json!({ "team": { "key": { "eq": "ENG" } } })
@@ -1183,14 +1649,24 @@ mod tests {
     }
 
     #[test]
-    fn capabilities_are_the_two_pickers_with_one_assignee() -> TestResult {
+    fn capabilities_are_the_pickers_priority_and_the_read_only_extras() -> TestResult {
         let tracker = LinearTracker::new(Arc::new(MemorySecretStore::new()), None, "ENG");
         let caps = tracker.capabilities();
         assert!(caps.set_labels && caps.set_assignees && !caps.multiple_assignees);
+        assert!(caps.priority && caps.set_priority && caps.project && caps.cycle);
+        assert!(caps.estimate && caps.parent && caps.activity && caps.counts);
         assert_eq!(
             IssueCapabilities {
                 set_labels: false,
                 set_assignees: false,
+                priority: false,
+                set_priority: false,
+                project: false,
+                cycle: false,
+                estimate: false,
+                parent: false,
+                activity: false,
+                counts: false,
                 ..caps
             },
             IssueCapabilities::default()
@@ -1423,5 +1899,410 @@ mod tests {
         let keys: Vec<_> = teams.iter().map(|t| t.key.as_str()).collect();
         assert_eq!(keys, ["ENG", "OPS"]);
         Ok(())
+    }
+
+    /// An issue node with every new field set, as Linear answers it.
+    fn full_node() -> Value {
+        let mut issue = node("ENG-7", ("s-prog", "In Progress", "started"));
+        issue["priority"] = json!(2.0);
+        issue["priorityLabel"] = json!("High");
+        issue["project"] = json!({ "name": "Launch" });
+        issue["cycle"] =
+            json!({ "name": "Sprint A", "number": 12.0, "endsAt": "2026-12-14T00:00:00.000Z" });
+        issue["estimate"] = json!(3.0);
+        issue["parent"] = json!({ "identifier": "ENG-1", "title": "Epic", "url": "https://linear.app/acme/issue/ENG-1" });
+        issue["branchName"] = json!("alice/eng-7-crash");
+        issue["description"] = json!("It crashes.");
+        issue["createdAt"] = json!("2026-11-01T00:00:00.000Z");
+        issue["creator"] = json!({ "displayName": "bob" });
+        issue["history"] = json!({ "nodes": [
+            { "createdAt": "2026-11-03T00:00:00.000Z", "actor": { "displayName": "alice" },
+              "fromState": { "name": "Todo" }, "toState": { "name": "In Progress" } },
+            { "createdAt": "2026-11-02T00:00:00.000Z", "actor": { "name": "Bob B" },
+              "addedLabels": [{ "name": "Bug" }], "removedLabels": [{ "name": "Triage" }],
+              "toAssignee": { "displayName": "alice" } },
+            { "createdAt": "2026-11-04T00:00:00.000Z", "actor": null,
+              "fromAssignee": { "displayName": "alice" }, "fromPriority": 0.0, "toPriority": 2.0 },
+            { "createdAt": "2026-11-05T00:00:00.000Z", "somethingNew": true },
+        ] });
+        issue
+    }
+
+    #[tokio::test]
+    async fn an_issue_with_every_field_set() -> TestResult {
+        let mock = Mock::start(|_| data(json!({ "issue": full_node() }))).await?;
+        let issue = tracker(&mock)?
+            .get("ENG-7", &CancellationToken::new())
+            .await?;
+        let summary = &issue.summary;
+        assert_eq!(
+            summary.priority,
+            Some(IssuePriority {
+                id: "2".to_owned(),
+                name: "High".to_owned(),
+                rank: IssuePriorityRank::High
+            })
+        );
+        assert_eq!(summary.project.as_deref(), Some("Launch"));
+        assert_eq!(
+            summary.cycle,
+            Some(IssueCycle {
+                name: "Sprint A".to_owned(),
+                ends_at: Some("2026-12-14T00:00:00.000Z".to_owned())
+            })
+        );
+        assert_eq!(
+            summary.estimate,
+            Some(IssueEstimate {
+                value: 3.0,
+                unit: Some("points".to_owned())
+            })
+        );
+        assert_eq!(
+            summary.parent,
+            Some(IssueParent {
+                key: "ENG-1".to_owned(),
+                title: "Epic".to_owned(),
+                url: "https://linear.app/acme/issue/ENG-1".to_owned()
+            })
+        );
+        assert_eq!(issue.branch_name.as_deref(), Some("alice/eng-7-crash"));
+        assert!(issue.capabilities.priority && issue.capabilities.counts);
+        let changes: Vec<_> = issue
+            .activity
+            .iter()
+            .map(|entry| {
+                (
+                    entry.actor.as_deref(),
+                    entry.at.as_deref(),
+                    entry.change.clone(),
+                )
+            })
+            .collect();
+        let other = |text: &str| IssueChange::Other {
+            text: text.to_owned(),
+        };
+        assert_eq!(
+            changes,
+            vec![
+                (
+                    Some("bob"),
+                    Some("2026-11-01T00:00:00.000Z"),
+                    IssueChange::Opened
+                ),
+                (
+                    Some("Bob B"),
+                    Some("2026-11-02T00:00:00.000Z"),
+                    IssueChange::LabelAdded {
+                        label: "Bug".to_owned()
+                    }
+                ),
+                (
+                    Some("Bob B"),
+                    Some("2026-11-02T00:00:00.000Z"),
+                    IssueChange::LabelRemoved {
+                        label: "Triage".to_owned()
+                    }
+                ),
+                (
+                    Some("Bob B"),
+                    Some("2026-11-02T00:00:00.000Z"),
+                    IssueChange::AssigneeAdded {
+                        assignee: "alice".to_owned()
+                    }
+                ),
+                (
+                    Some("alice"),
+                    Some("2026-11-03T00:00:00.000Z"),
+                    IssueChange::StateChanged {
+                        from: Some("Todo".to_owned()),
+                        to: "In Progress".to_owned()
+                    }
+                ),
+                (
+                    None,
+                    Some("2026-11-04T00:00:00.000Z"),
+                    IssueChange::AssigneeRemoved {
+                        assignee: "alice".to_owned()
+                    }
+                ),
+                (
+                    None,
+                    Some("2026-11-04T00:00:00.000Z"),
+                    other("Priority changed from No priority to High")
+                ),
+                (
+                    None,
+                    Some("2026-11-05T00:00:00.000Z"),
+                    other("Updated the issue")
+                ),
+            ]
+        );
+        let query = query_of(&mock.seen()[0]);
+        for field in [
+            "priorityLabel",
+            "project { name }",
+            "cycle { name number endsAt }",
+            "estimate",
+            "parent { identifier title url }",
+            "branchName",
+            "history(first: 100)",
+        ] {
+            assert!(query.contains(field), "{field}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_issue_with_no_new_field_set() -> TestResult {
+        let mock = Mock::start(|_| {
+            let mut issue = node("ENG-8", ("s-todo", "Todo", "unstarted"));
+            issue["priority"] = json!(0.0);
+            issue["priorityLabel"] = json!("No priority");
+            for field in [
+                "project",
+                "cycle",
+                "estimate",
+                "parent",
+                "branchName",
+                "createdAt",
+            ] {
+                issue[field] = Value::Null;
+            }
+            issue["history"] = json!({ "nodes": [] });
+            data(json!({ "issue": issue }))
+        })
+        .await?;
+        let issue = tracker(&mock)?
+            .get("ENG-8", &CancellationToken::new())
+            .await?;
+        let summary = &issue.summary;
+        assert!(summary.priority.is_none() && summary.project.is_none());
+        assert!(summary.cycle.is_none() && summary.estimate.is_none() && summary.parent.is_none());
+        assert!(issue.branch_name.is_none() && issue.activity.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn an_unnamed_cycle_is_named_by_its_number() {
+        let node = json!({ "cycle": { "name": null, "number": 5.0 } });
+        assert_eq!(
+            cycle_of(&node).map(|cycle| cycle.name),
+            Some("Cycle 5".to_owned())
+        );
+    }
+
+    #[test]
+    fn priority_filters_become_graphql() {
+        for (rank, number) in [
+            (IssuePriorityRank::None, 0),
+            (IssuePriorityRank::Urgent, 1),
+            (IssuePriorityRank::Low, 4),
+        ] {
+            let filter = IssueFilter {
+                priority: Some(rank),
+                state: IssueStateFilter::All,
+                ..IssueFilter::default()
+            };
+            assert_eq!(
+                issue_filter("ENG", &filter)["and"][1],
+                json!({ "priority": { "eq": number } })
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn sorts_by_created_on_the_server_and_by_priority_here() -> TestResult {
+        let mock = Mock::start(|_| {
+            let with = |key: &str, priority: f64| {
+                let mut issue = node(key, ("s-todo", "Todo", "unstarted"));
+                issue["priority"] = json!(priority);
+                issue
+            };
+            data(json!({ "issues": { "nodes": [
+                with("ENG-1", 0.0), with("ENG-2", 3.0), with("ENG-3", 1.0), with("ENG-4", 3.0),
+            ], "pageInfo": { "hasNextPage": false, "endCursor": null } } }))
+        })
+        .await?;
+        let t = tracker(&mock)?;
+        let cancel = CancellationToken::new();
+        let created = IssueFilter {
+            sort: IssueSort::Created,
+            ..IssueFilter::default()
+        };
+        t.list(&created, &cancel).await?;
+        assert!(query_of(&mock.seen()[0]).contains("orderBy: createdAt"));
+        let by_priority = IssueFilter {
+            sort: IssueSort::Priority,
+            limit: 3,
+            ..IssueFilter::default()
+        };
+        let keys: Vec<_> = t
+            .list(&by_priority, &cancel)
+            .await?
+            .into_iter()
+            .map(|i| i.key)
+            .collect();
+        // Urgent first, medium ties in listed order, unprioritised cut by the limit.
+        assert_eq!(keys, ["ENG-3", "ENG-2", "ENG-4"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn priorities_are_the_fixed_five_and_set_priority_sends_the_number() -> TestResult {
+        let mock = Mock::start(|seen| {
+            let query = query_of(seen);
+            if query.contains("issueUpdate") {
+                data(json!({ "issueUpdate": { "success": true } }))
+            } else {
+                data(json!({ "issue": full_node() }))
+            }
+        })
+        .await?;
+        let t = tracker(&mock)?;
+        let cancel = CancellationToken::new();
+        let list = t.priorities(&cancel).await?;
+        let named: Vec<_> = list
+            .iter()
+            .map(|p| (p.id.as_str(), p.name.as_str()))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("1", "Urgent"),
+                ("2", "High"),
+                ("3", "Medium"),
+                ("4", "Low"),
+                ("0", "No priority")
+            ]
+        );
+        t.set_priority("ENG-7", Some("1"), &cancel).await?;
+        t.set_priority("ENG-7", None, &cancel).await?;
+        let sent: Vec<Value> = mock
+            .seen()
+            .iter()
+            .filter(|seen| query_of(seen).contains("issueUpdate"))
+            .map(|seen| seen.json()["variables"]["input"].clone())
+            .collect();
+        assert_eq!(sent, [json!({ "priority": 1 }), json!({ "priority": 0 })]);
+        let bad = t.set_priority("ENG-7", Some("9"), &cancel).await;
+        assert!(matches!(bad, Err(IssueError::Invalid(_))));
+        Ok(())
+    }
+
+    fn ids(count: usize) -> Vec<Value> {
+        (0..count)
+            .map(|n| json!({ "id": format!("i{n}") }))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn counts_page_ids_and_stop_at_a_thousand() -> TestResult {
+        let mock = Mock::start(|seen| {
+            let filter = seen.json()["variables"]["filter"].to_string();
+            let after = seen.json()["variables"]["after"]
+                .as_str()
+                .map(str::to_owned);
+            // Open: 300 in two pages. Assigned: endless pages of 250.
+            if filter.contains("isMe") {
+                return data(json!({ "issues": { "nodes": ids(250),
+                    "pageInfo": { "hasNextPage": true, "endCursor": "more" } } }));
+            }
+            match after.as_deref() {
+                None => data(json!({ "issues": { "nodes": ids(250),
+                    "pageInfo": { "hasNextPage": true, "endCursor": "c1" } } })),
+                _ => data(json!({ "issues": { "nodes": ids(50),
+                    "pageInfo": { "hasNextPage": false, "endCursor": null } } })),
+            }
+        })
+        .await?;
+        let counts = tracker(&mock)?.counts(&CancellationToken::new()).await?;
+        assert_eq!(counts.open, Some(IssueCount::exact(300)));
+        assert_eq!(
+            counts.assigned,
+            Some(IssueCount {
+                count: 1000,
+                at_least: true
+            })
+        );
+        assert!(counts.closed.is_none() && counts.all.is_none());
+        let seen = mock.seen();
+        let first = &seen[0];
+        assert!(query_of(first).contains("first: 250") && !query_of(first).contains("identifier"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_rate_limit_leaves_the_counts_out_instead_of_failing() -> TestResult {
+        for (status, body) in [
+            (429_u16, json!({}).to_string()),
+            (
+                400,
+                json!({ "errors": [{ "message": "slow down", "extensions": { "code": "RATELIMITED" } }] })
+                    .to_string(),
+            ),
+        ] {
+            let mock = Mock::start(move |_| (status, body.clone())).await?;
+            let counts = tracker(&mock)?.counts(&CancellationToken::new()).await?;
+            assert_eq!(counts, IssueCounts::default());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_history_kinds_become_other() {
+        let entries = activity_of(
+            &json!({ "createdAt": "2026-01-01T00:00:00Z", "toTitle": "New", "archived": true }),
+        );
+        let texts: Vec<_> = entries.iter().map(|entry| entry.change.clone()).collect();
+        assert_eq!(
+            texts,
+            [
+                IssueChange::Other {
+                    text: "Renamed to New".to_owned()
+                },
+                IssueChange::Other {
+                    text: "Archived".to_owned()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn description_edits_relations_and_attachments_are_worded_and_bursts_fold() {
+        let other = |text: &str| IssueChange::Other {
+            text: text.to_owned(),
+        };
+        let node = json!({
+            "createdAt": "2026-01-01T00:00:00Z",
+            "creator": { "displayName": "ana" },
+            "history": { "nodes": [
+                { "createdAt": "2026-01-01T00:01:00Z", "actor": { "displayName": "ana" },
+                  "relationChanges": [
+                      { "identifier": "PLA-2", "type": "ab" },
+                      { "identifier": "PLA-3", "type": "zz" }
+                  ] },
+                { "createdAt": "2026-01-01T00:02:00Z", "actor": { "displayName": "ana" },
+                  "updatedDescription": true },
+                { "createdAt": "2026-01-01T00:03:00Z", "actor": { "displayName": "ana" },
+                  "updatedDescription": true },
+                { "createdAt": "2026-01-01T00:04:00Z", "actor": { "displayName": "ana" },
+                  "attachment": { "title": "PR #7" } }
+            ] }
+        });
+        let changes: Vec<_> = history(&node)
+            .into_iter()
+            .map(|entry| entry.change)
+            .collect();
+        assert_eq!(
+            changes,
+            [
+                IssueChange::Opened,
+                other("Marked as blocked by PLA-2"),
+                other("Relation with PLA-3 changed"),
+                other("Edited the description"),
+                other("Attached PR #7"),
+            ]
+        );
     }
 }

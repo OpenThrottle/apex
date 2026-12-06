@@ -6,9 +6,10 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use ot_store::domain::{
-    HideReason, Issue, IssueCapabilities, IssueComment, IssueFilter, IssueLabel, IssueMilestone,
-    IssuePermissions, IssueState, IssueStateFilter, IssueStateReason, IssueSummary,
-    IssueTrackerKind, IssueTransition, IssueType, IssueUser, NewIssue,
+    HideReason, Issue, IssueActivity, IssueCapabilities, IssueChange, IssueComment, IssueCount,
+    IssueCounts, IssueFilter, IssueLabel, IssueMilestone, IssueParent, IssuePermissions, IssueSort,
+    IssueState, IssueStateFilter, IssueStateReason, IssueSummary, IssueTrackerKind,
+    IssueTransition, IssueType, IssueUser, LinkedPullRequest, LinkedPullRequestState, NewIssue,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -31,6 +32,32 @@ const SUMMARY_FIELDS: &str = "number,title,state,stateReason,assignees,labels,ur
 /// The most pages one paged GraphQL read follows, so a misbehaving host cannot loop forever.
 const MAX_PAGES: usize = 100;
 
+/// The timeline events an issue's activity is read from, and the fields of each. A macro so
+/// the issue query and the follow-up page query share one text. `assignee` is a union, so each
+/// member that has a `login` is named.
+macro_rules! timeline_types {
+    () => {
+        "[CLOSED_EVENT, REOPENED_EVENT, LABELED_EVENT, UNLABELED_EVENT, ASSIGNED_EVENT, UNASSIGNED_EVENT]"
+    };
+}
+macro_rules! timeline_nodes {
+    () => {
+        concat!(
+            "nodes { __typename ",
+            "... on ClosedEvent { actor { login } createdAt } ",
+            "... on ReopenedEvent { actor { login } createdAt } ",
+            "... on LabeledEvent { actor { login } createdAt label { name } } ",
+            "... on UnlabeledEvent { actor { login } createdAt label { name } } ",
+            "... on AssignedEvent { actor { login } createdAt assignee { ",
+            "... on User { login } ... on Bot { login } ... on Mannequin { login } ",
+            "... on Organization { login } } } ",
+            "... on UnassignedEvent { actor { login } createdAt assignee { ",
+            "... on User { login } ... on Bot { login } ... on Mannequin { login } ",
+            "... on Organization { login } } } }"
+        )
+    };
+}
+
 /// The issue `gh issue view --json` cannot give in full: permissions, comment ids, pinned, type,
 /// milestone, label colours. Comments page by `$after`; labels and assignees take one page of
 /// 100, more than GitHub allows on an issue (assignees are capped at 10).
@@ -48,12 +75,44 @@ const ISSUE_QUERY: &str = concat!(
     "author { login } ",
     "issueType { id name description color } ",
     "milestone { number title description dueOn } ",
+    "parent { number title url } ",
+    "closedByPullRequestsReferences(first: 20) { nodes { number title url state } } ",
+    "timelineItems(first: 100, itemTypes: ",
+    timeline_types!(),
+    ") { ",
+    timeline_nodes!(),
+    " pageInfo { hasNextPage endCursor } } ",
     "labels(first: 100) { nodes { name color description } } ",
     "assignees(first: 100) { nodes { login name avatarUrl } } ",
     "comments(first: 100, after: $after) { ",
     "nodes { id databaseId url body createdAt isMinimized minimizedReason ",
     "viewerCanUpdate viewerCanDelete viewerCanMinimize author { login } } ",
     "pageInfo { hasNextPage endCursor } } } } }"
+);
+
+/// The rest of an issue's timeline when it runs past the first 100 events, `$after` paging.
+const TIMELINE_QUERY: &str = concat!(
+    "query($owner: String!, $name: String!, $number: Int!, $after: String) { ",
+    "repository(owner: $owner, name: $name) { issue(number: $number) { ",
+    "timelineItems(first: 100, after: $after, itemTypes: ",
+    timeline_types!(),
+    ") { ",
+    timeline_nodes!(),
+    " pageInfo { hasNextPage endCursor } } } } }"
+);
+
+/// The signed-in account, for counting the issues assigned to it.
+const VIEWER_QUERY: &str = "query { viewer { login } }";
+
+/// Exact issue counts in one query: `totalCount` of the open, the closed and the open assigned to
+/// `$login`. All is open plus closed. Costs one rate-limit point (unlike `search { issueCount }`,
+/// which draws on the stricter search limit).
+const COUNTS_QUERY: &str = concat!(
+    "query($owner: String!, $name: String!, $login: String!) { ",
+    "repository(owner: $owner, name: $name) { hasIssuesEnabled ",
+    "open: issues(states: OPEN) { totalCount } ",
+    "closed: issues(states: CLOSED) { totalCount } ",
+    "assigned: issues(states: OPEN, filterBy: {assignee: $login}) { totalCount } } }"
 );
 
 /// An issue's node id, which GitHub's GraphQL mutations (pin, unpin, delete, update) take; the
@@ -233,10 +292,15 @@ impl GhTracker {
         filter: &IssueFilter,
         cancel: &CancellationToken,
     ) -> Result<Vec<IssueSummary>, IssueError> {
-        let args = list_args(filter);
-        let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-        let out = self.gh(&argv, None, cancel).await?;
-        let mut issues = parse_list(&out)?;
+        let mut issues = if filter.query.trim().is_empty() {
+            self.list_graphql(filter, cancel).await?
+        } else {
+            // Free text needs GitHub's search; a `sort:` qualifier orders it.
+            let args = list_args(filter);
+            let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+            let out = self.gh(&argv, None, cancel).await?;
+            parse_list(&out)?
+        };
         issues.retain(|issue| filter.admits(issue));
         issues.truncate(filter.capped_limit());
         Ok(issues)
@@ -252,6 +316,18 @@ impl GhTracker {
         query: &str,
         number: Option<u64>,
         after: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> Result<String, IssueError> {
+        self.graphql_with(query, number, after, &[], cancel).await
+    }
+
+    /// [`Self::graphql`] with more string variables, each a `-f name=value`.
+    async fn graphql_with(
+        &self,
+        query: &str,
+        number: Option<u64>,
+        after: Option<&str>,
+        extra: &[(&str, &str)],
         cancel: &CancellationToken,
     ) -> Result<String, IssueError> {
         let host = self.gh_host();
@@ -278,6 +354,9 @@ impl GhTracker {
         }
         if let Some(after) = after {
             args.extend(["-f".to_owned(), format!("after={after}")]);
+        }
+        for (name, value) in extra {
+            args.extend(["-f".to_owned(), format!("{name}={value}")]);
         }
         let argv: Vec<&str> = args.iter().map(String::as_str).collect();
         let call = Call {
@@ -345,6 +424,8 @@ impl GhTracker {
             };
             if issue.is_none() {
                 viewer_permission = repository.viewer_permission;
+                // The timeline, parent and pull requests come with the first page; later pages
+                // only carry more comments.
                 issue = Some(page);
             }
             match next {
@@ -352,8 +433,124 @@ impl GhTracker {
                 None => break,
             }
         }
-        let issue = issue.ok_or_else(|| IssueError::NotFound(key.to_owned()))?;
-        Ok(issue.into_issue(viewer_permission.as_deref(), comments))
+        let mut issue = issue.ok_or_else(|| IssueError::NotFound(key.to_owned()))?;
+        let mut timeline: Vec<GqlTimelineItem> = Vec::new();
+        let mut first = issue.timeline_items.take().unwrap_or_default();
+        timeline.extend(first.nodes.drain(..).flatten());
+        let mut next = next_cursor(first.page_info);
+        for _ in 0..MAX_PAGES {
+            let Some(cursor) = next.take() else { break };
+            let out = self
+                .graphql(TIMELINE_QUERY, Some(number), Some(&cursor), cancel)
+                .await?;
+            let Some(mut page) = parse_repository(&out)?
+                .and_then(|repository| repository.issue)
+                .and_then(|issue| issue.timeline_items)
+            else {
+                break;
+            };
+            timeline.extend(page.nodes.drain(..).flatten());
+            next = next_cursor(page.page_info);
+        }
+        Ok(issue.into_issue(viewer_permission.as_deref(), comments, timeline))
+    }
+
+    /// The refusal `gh issue list` gives a repository with issues turned off, so the listing reads
+    /// the same whichever path served it.
+    fn issues_disabled(&self) -> IssueError {
+        let repo = self.repo.as_deref().unwrap_or("this");
+        IssueError::Invalid(format!(
+            "gh issue list failed: the '{repo}' repository has disabled issues"
+        ))
+    }
+
+    /// The signed-in account's login.
+    async fn viewer_login(&self, cancel: &CancellationToken) -> Result<String, IssueError> {
+        let out = self.graphql(VIEWER_QUERY, None, None, cancel).await?;
+        let viewer: ViewerEnvelope = parse_json("gh", &out)?;
+        viewer
+            .data
+            .and_then(|data| data.viewer)
+            .and_then(|viewer| viewer.login)
+            .ok_or_else(|| IssueError::Unavailable("Not signed in: run `gh auth login`".to_owned()))
+    }
+
+    /// A listing without free text, straight from `repository.issues`: the database's own
+    /// `orderBy` (no search index, so a just-created issue is there, and the ordinary rate
+    /// limit). Pages of at most 100 until `filter`'s limit.
+    async fn list_graphql(
+        &self,
+        filter: &IssueFilter,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<IssueSummary>, IssueError> {
+        let assignee = match filter.assignee() {
+            Some("@me") => Some(self.viewer_login(cancel).await?),
+            Some(login) => Some(login.to_owned()),
+            None => None,
+        };
+        let limit = filter.capped_limit();
+        let mut issues: Vec<IssueSummary> = Vec::new();
+        let mut after: Option<String> = None;
+        for _ in 0..MAX_PAGES {
+            let want = (limit - issues.len()).clamp(1, 100);
+            let query = list_query(filter, assignee.as_deref(), want);
+            let out = self.graphql(&query, None, after.as_deref(), cancel).await?;
+            let repository = parse_repository(&out)?;
+            if repository
+                .as_ref()
+                .and_then(|repository| repository.has_issues_enabled)
+                == Some(false)
+            {
+                return Err(self.issues_disabled());
+            }
+            let Some(page) = repository.and_then(|repository| repository.issues) else {
+                break;
+            };
+            issues.extend(
+                page.nodes
+                    .into_iter()
+                    .flatten()
+                    .map(|mut issue| issue.take_summary()),
+            );
+            match next_cursor(page.page_info) {
+                Some(cursor) if issues.len() < limit => after = Some(cursor),
+                _ => break,
+            }
+        }
+        Ok(issues)
+    }
+
+    /// The tabs' exact counts: the signed-in login first, then one counts query.
+    async fn do_counts(&self, cancel: &CancellationToken) -> Result<IssueCounts, IssueError> {
+        let out = self.graphql(VIEWER_QUERY, None, None, cancel).await?;
+        let login: ViewerEnvelope = parse_json("gh", &out)?;
+        let login = login
+            .data
+            .and_then(|data| data.viewer)
+            .and_then(|viewer| viewer.login)
+            .ok_or_else(|| {
+                IssueError::Unavailable("Not signed in: run `gh auth login`".to_owned())
+            })?;
+        let out = self
+            .graphql_with(COUNTS_QUERY, None, None, &[("login", &login)], cancel)
+            .await?;
+        let repository = parse_repository(&out)?
+            .ok_or_else(|| IssueError::Failed("gh did not return the repository".to_owned()))?;
+        // Issues turned off: no tab has a number, rather than a misleading zero.
+        if repository.has_issues_enabled == Some(false) {
+            return Ok(IssueCounts::default());
+        }
+        let total = |connection: Option<TotalCount>| connection.map(|c| c.total_count);
+        let open = total(repository.open);
+        let closed = total(repository.closed);
+        Ok(IssueCounts {
+            open: open.map(IssueCount::exact),
+            assigned: total(repository.assigned).map(IssueCount::exact),
+            closed: closed.map(IssueCount::exact),
+            all: open
+                .zip(closed)
+                .map(|(open, closed)| IssueCount::exact(open + closed)),
+        })
     }
 
     async fn do_labels(&self, cancel: &CancellationToken) -> Result<Vec<IssueLabel>, IssueError> {
@@ -952,7 +1149,14 @@ impl IssueTracker for GhTracker {
     }
 
     fn capabilities(&self) -> IssueCapabilities {
-        all_capabilities()
+        capabilities()
+    }
+
+    fn counts<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<IssueCounts, IssueError>> {
+        Box::pin(self.do_counts(cancel))
     }
 
     fn labels<'a>(
@@ -1156,7 +1360,69 @@ impl IssueTracker for GhTracker {
     }
 }
 
-/// The argv of `gh issue list` for `filter`.
+/// What GitHub supports: everything but priority, cycle, estimate and project (GitHub's
+/// Projects hang off the repository, not the issue's fields this adapter reads).
+fn capabilities() -> IssueCapabilities {
+    IssueCapabilities {
+        priority: false,
+        set_priority: false,
+        project: false,
+        cycle: false,
+        estimate: false,
+        ..all_capabilities()
+    }
+}
+
+/// The cursor of the next page, if there is one.
+fn next_cursor(page_info: Option<PageInfo>) -> Option<String> {
+    match page_info {
+        Some(PageInfo {
+            has_next_page: true,
+            end_cursor: Some(cursor),
+        }) => Some(cursor),
+        _ => None,
+    }
+}
+
+/// The GraphQL listing of `filter` (no free text), `want` issues a page. Labels and the
+/// assignee are inlined as JSON strings, which are valid GraphQL strings; `$after` pages.
+fn list_query(filter: &IssueFilter, assignee: Option<&str>, want: usize) -> String {
+    let states = match filter.state {
+        IssueStateFilter::Open => "states: [OPEN], ",
+        IssueStateFilter::Closed => "states: [CLOSED], ",
+        IssueStateFilter::All => "",
+    };
+    let labels: Vec<&str> = filter
+        .labels
+        .iter()
+        .map(|label| label.trim())
+        .filter(|label| !label.is_empty())
+        .collect();
+    let labels = if labels.is_empty() {
+        String::new()
+    } else {
+        format!("labels: {}, ", json!(labels))
+    };
+    let by_assignee = assignee
+        .map(|login| format!("filterBy: {{assignee: {}}}, ", json!(login)))
+        .unwrap_or_default();
+    let field = match filter.sort {
+        IssueSort::Created => "CREATED_AT",
+        IssueSort::Updated | IssueSort::Priority => "UPDATED_AT",
+    };
+    format!(
+        "query($owner: String!, $name: String!, $after: String) {{ \
+         repository(owner: $owner, name: $name) {{ hasIssuesEnabled \
+         issues(first: {want}, after: $after, {states}{labels}{by_assignee}\
+         orderBy: {{field: {field}, direction: DESC}}) {{ \
+         nodes {{ number title state stateReason url updatedAt \
+         labels(first: 100) {{ nodes {{ name color description }} }} \
+         assignees(first: 100) {{ nodes {{ login name avatarUrl }} }} }} \
+         pageInfo {{ hasNextPage endCursor }} }} }} }}"
+    )
+}
+
+/// The argv of `gh issue list` for `filter`: a free-text search only.
 fn list_args(filter: &IssueFilter) -> Vec<String> {
     let state = match filter.state {
         IssueStateFilter::Open => "open",
@@ -1187,10 +1453,17 @@ fn list_args(filter: &IssueFilter) -> Vec<String> {
             args.push(label.to_owned());
         }
     }
+    // A search lists by relevance; a `sort:` qualifier orders it. Priority falls back to
+    // updated: GitHub has none.
     let query = filter.query.trim();
-    if !query.is_empty() {
+    let sort = match filter.sort {
+        IssueSort::Updated | IssueSort::Priority => "sort:updated-desc",
+        IssueSort::Created => "sort:created-desc",
+    };
+    let search = (!query.is_empty()).then(|| format!("{query} {sort}"));
+    if let Some(search) = search {
         args.push("--search".to_owned());
-        args.push(query.to_owned());
+        args.push(search);
     }
     args
 }
@@ -1392,6 +1665,11 @@ impl RawSummary {
                 .collect(),
             url: self.url.unwrap_or_default(),
             updated_at: self.updated_at,
+            priority: None,
+            project: None,
+            cycle: None,
+            estimate: None,
+            parent: None,
         }
     }
 }
@@ -1463,6 +1741,122 @@ struct GqlRepo {
     milestones: Option<Connection<GqlMilestone>>,
     #[serde(default)]
     issue_types: Option<Connection<GqlType>>,
+    #[serde(default)]
+    issues: Option<Connection<GqlIssue>>,
+    #[serde(default)]
+    open: Option<TotalCount>,
+    #[serde(default)]
+    closed: Option<TotalCount>,
+    #[serde(default)]
+    assigned: Option<TotalCount>,
+    /// False when the repository has turned issues off; a fixture that leaves it out means on.
+    #[serde(default)]
+    has_issues_enabled: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TotalCount {
+    #[serde(default)]
+    total_count: u64,
+}
+
+#[derive(Deserialize)]
+struct ViewerEnvelope {
+    #[serde(default)]
+    data: Option<ViewerData>,
+}
+
+#[derive(Deserialize)]
+struct ViewerData {
+    #[serde(default)]
+    viewer: Option<Login>,
+}
+
+/// One event of an issue's timeline, `__typename` telling which. Every field a type lacks is
+/// absent, so all default.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GqlTimelineItem {
+    #[serde(default, rename = "__typename")]
+    kind: String,
+    #[serde(default)]
+    actor: Option<Login>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    label: Option<Label>,
+    /// A union (user, bot, mannequin, organisation); each has a `login`.
+    #[serde(default)]
+    assignee: Option<Login>,
+}
+
+impl GqlTimelineItem {
+    /// The activity entry, or `None` for an event type this adapter does not show.
+    fn into_activity(self) -> Option<IssueActivity> {
+        let label = self.label.map(|label| label.name);
+        let assignee = self.assignee.and_then(|assignee| assignee.login);
+        let change = match self.kind.as_str() {
+            "ClosedEvent" => IssueChange::StateChanged {
+                from: Some("open".to_owned()),
+                to: "closed".to_owned(),
+            },
+            "ReopenedEvent" => IssueChange::StateChanged {
+                from: Some("closed".to_owned()),
+                to: "open".to_owned(),
+            },
+            "LabeledEvent" => IssueChange::LabelAdded { label: label? },
+            "UnlabeledEvent" => IssueChange::LabelRemoved { label: label? },
+            "AssignedEvent" => IssueChange::AssigneeAdded {
+                assignee: assignee?,
+            },
+            "UnassignedEvent" => IssueChange::AssigneeRemoved {
+                assignee: assignee?,
+            },
+            _ => return None,
+        };
+        Some(IssueActivity {
+            actor: self.actor.and_then(|actor| actor.login),
+            at: self.created_at,
+            change,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct GqlParent {
+    number: u64,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GqlLinkedPullRequest {
+    number: u64,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+}
+
+impl GqlLinkedPullRequest {
+    fn into_linked(self) -> LinkedPullRequest {
+        let state = match self.state.as_deref() {
+            Some("MERGED") => LinkedPullRequestState::Merged,
+            Some("CLOSED") => LinkedPullRequestState::Closed,
+            _ => LinkedPullRequestState::Open,
+        };
+        LinkedPullRequest {
+            number: self.number.to_string(),
+            title: self.title.unwrap_or_default(),
+            url: self.url.unwrap_or_default(),
+            state,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -1651,6 +2045,8 @@ fn hide_reason(reason: Option<&str>) -> HideReason {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct GqlIssue {
+    /// Absent from the follow-up timeline pages, which select only the timeline.
+    #[serde(default)]
     number: u64,
     #[serde(default)]
     title: Option<String>,
@@ -1688,33 +2084,32 @@ struct GqlIssue {
     assignees: Option<Connection<GqlUser>>,
     #[serde(default)]
     comments: Option<Connection<GqlComment>>,
+    #[serde(default)]
+    parent: Option<GqlParent>,
+    #[serde(default)]
+    closed_by_pull_requests_references: Option<Connection<GqlLinkedPullRequest>>,
+    #[serde(default)]
+    timeline_items: Option<Connection<GqlTimelineItem>>,
 }
 
 impl GqlIssue {
-    /// The issue, with `comments` (every page) and the repository permission the viewer holds.
-    ///
-    /// Pinning needs `MAINTAIN` or `ADMIN`: GitHub's GraphQL has no viewer flag for it and its
-    /// documentation does not name the role, so this is the conservative reading (a writer who may
-    /// pin is then offered nothing, never a refusal). Labels and assignees follow the issue's own
-    /// `viewerCanLabel` and `viewerCanAssign` (triage and above on an active repository).
-    fn into_issue(self, viewer_permission: Option<&str>, comments: Vec<GqlComment>) -> Issue {
-        let can_pin = viewer_permission.is_some_and(|permission| {
-            permission.eq_ignore_ascii_case("MAINTAIN") || permission.eq_ignore_ascii_case("ADMIN")
-        });
+    /// The summary fields (labels, assignees and parent included), leaving the rest in place.
+    fn take_summary(&mut self) -> IssueSummary {
         let summary = RawSummary {
             number: self.number,
-            title: self.title,
-            state: self.state,
-            state_reason: self.state_reason,
+            title: self.title.take(),
+            state: self.state.take(),
+            state_reason: self.state_reason.take(),
             assignees: None,
             labels: None,
-            url: self.url,
-            updated_at: self.updated_at,
+            url: self.url.take(),
+            updated_at: self.updated_at.take(),
         }
         .into_summary();
-        let summary = IssueSummary {
+        IssueSummary {
             assignees: self
                 .assignees
+                .take()
                 .unwrap_or_default()
                 .nodes
                 .into_iter()
@@ -1723,18 +2118,63 @@ impl GqlIssue {
                 .collect(),
             labels: self
                 .labels
+                .take()
                 .unwrap_or_default()
                 .nodes
                 .into_iter()
                 .flatten()
                 .map(Label::into_label)
                 .collect(),
+            parent: self.parent.take().map(|parent| IssueParent {
+                key: parent.number.to_string(),
+                title: parent.title.unwrap_or_default(),
+                url: parent.url.unwrap_or_default(),
+            }),
             ..summary
-        };
+        }
+    }
+
+    /// The issue, with `comments` (every page) and the repository permission the viewer holds.
+    ///
+    /// Pinning needs `MAINTAIN` or `ADMIN`: GitHub's GraphQL has no viewer flag for it and its
+    /// documentation does not name the role, so this is the conservative reading (a writer who may
+    /// pin is then offered nothing, never a refusal). Labels and assignees follow the issue's own
+    /// `viewerCanLabel` and `viewerCanAssign` (triage and above on an active repository).
+    fn into_issue(
+        mut self,
+        viewer_permission: Option<&str>,
+        comments: Vec<GqlComment>,
+        timeline: Vec<GqlTimelineItem>,
+    ) -> Issue {
+        let can_pin = viewer_permission.is_some_and(|permission| {
+            permission.eq_ignore_ascii_case("MAINTAIN") || permission.eq_ignore_ascii_case("ADMIN")
+        });
+        let summary = self.take_summary();
+        // Oldest first: the opening, then the events GitHub lists in order.
+        let author = self.author.and_then(|author| author.login);
+        let mut activity = vec![IssueActivity {
+            actor: author.clone(),
+            at: self.created_at.clone(),
+            change: IssueChange::Opened,
+        }];
+        activity.extend(
+            timeline
+                .into_iter()
+                .filter_map(GqlTimelineItem::into_activity),
+        );
         Issue {
             body: self.body.unwrap_or_default(),
-            author: self.author.and_then(|author| author.login),
+            author,
             created_at: self.created_at,
+            linked_pull_requests: self
+                .closed_by_pull_requests_references
+                .unwrap_or_default()
+                .nodes
+                .into_iter()
+                .flatten()
+                .map(GqlLinkedPullRequest::into_linked)
+                .collect(),
+            activity,
             comments: comments.into_iter().map(GqlComment::into_comment).collect(),
             pinned: self.is_pinned,
             issue_type: self.issue_type.map(GqlType::into_type),
@@ -1747,7 +2187,7 @@ impl GqlIssue {
                 can_set_labels: self.viewer_can_label,
                 can_set_assignees: self.viewer_can_assign,
             },
-            capabilities: all_capabilities(),
+            capabilities: capabilities(),
             ..Issue::new(summary)
         }
     }
@@ -1811,6 +2251,13 @@ mod tests {
     const ISSUE_CLOSED: &str = include_str!("github_fixtures/issue_closed.json");
     const ISSUE_PAGE1: &str = include_str!("github_fixtures/issue_rich_page1.json");
     const ISSUE_PAGE2: &str = include_str!("github_fixtures/issue_rich_page2.json");
+    const ISSUE_LINKED_PR: &str = include_str!("github_fixtures/issue_linked_pr_page1.json");
+    const TIMELINE_PAGE2: &str = include_str!("github_fixtures/timeline_page2.json");
+    const ISSUE_SUB_ISSUE: &str = include_str!("github_fixtures/issue_sub_issue.json");
+    const VIEWER: &str = include_str!("github_fixtures/viewer.json");
+    const COUNTS: &str = include_str!("github_fixtures/counts.json");
+    const LIST_PAGE1: &str = include_str!("github_fixtures/list_page1.json");
+    const LIST_PAGE2: &str = include_str!("github_fixtures/list_page2.json");
     const ISSUE_MISSING: &str = include_str!("github_fixtures/issue_missing.json");
     const LABELS_PAGE1: &str = include_str!("github_fixtures/labels_page1.json");
     const LABELS_PAGE2: &str = include_str!("github_fixtures/labels_page2.json");
@@ -1929,7 +2376,7 @@ mod tests {
             assert_eq!(call.get(at + 1).map(String::as_str), Some("o/r"));
             assert_eq!(at + 2, call.len(), "--repo comes last: {call:?}");
         }
-        assert_eq!(calls[0][..3], ["issue", "list", "--json"]);
+        assert_eq!(calls[0][..3], ["api", "graphql", "-f"]);
         Ok(())
     }
 
@@ -1952,6 +2399,7 @@ mod tests {
             labels: vec!["bug".to_owned(), "ui".to_owned()],
             query: " crash ".to_owned(),
             limit: 20,
+            ..IssueFilter::default()
         };
         let issues = gh.list(&filter, &CancellationToken::new()).await?;
         // The stub ignores filters; the safety net drops what the filter does not admit.
@@ -1974,35 +2422,126 @@ mod tests {
                 "--label",
                 "ui",
                 "--search",
-                "crash",
+                "crash sort:updated-desc",
             ]]
         );
         Ok(())
     }
 
     #[tokio::test]
-    async fn plain_list_returns_open_issues() -> TestResult {
+    async fn issues_turned_off_refuse_the_list_and_leave_the_counts_empty() -> TestResult {
+        // One answer serves both the viewer query and the repository ones.
+        let off = r#"{"data":{"viewer":{"login":"octocat"},"repository":{"hasIssuesEnabled":false,
+            "open":{"totalCount":0},"closed":{"totalCount":0},"assigned":{"totalCount":0},
+            "issues":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}"#;
         let bin = Bin::new()?;
-        let gh = tracker(&bin, stub_gh(&bin, VIEW)?);
-        let issues = gh
-            .list(&IssueFilter::default(), &CancellationToken::new())
-            .await?;
-        assert_eq!(issues.len(), 1);
-        assert_eq!(issues[0].key, "7");
-        assert_eq!(
-            bin.calls("gh")[0],
-            vec![
-                "issue",
-                "list",
-                "--json",
-                SUMMARY_FIELDS,
-                "--limit",
-                "50",
-                "--state",
-                "open"
-            ]
-        );
+        let program = stub_graphql(&bin, off, &[])?;
+        let gh = tracker(&bin, program).with_repo("o/r");
+        let cancel = CancellationToken::new();
+        assert!(matches!(
+            gh.list(&IssueFilter::default(), &cancel).await,
+            Err(IssueError::Invalid(why)) if why.contains("'o/r' repository has disabled issues")
+        ));
+        assert_eq!(gh.counts(&cancel).await?, IssueCounts::default());
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn plain_list_goes_through_graphql_not_search() -> TestResult {
+        let bin = Bin::new()?;
+        let program = stub_graphql(&bin, LIST_PAGE1, &[("LP1", LIST_PAGE2)])?;
+        let gh = tracker(&bin, program).with_repo("o/r");
+        let filter = IssueFilter {
+            state: IssueStateFilter::All,
+            ..IssueFilter::default()
+        };
+        let issues = gh.list(&filter, &CancellationToken::new()).await?;
+        let keys: Vec<_> = issues.iter().map(|issue| issue.key.as_str()).collect();
+        assert_eq!(keys, ["7", "3", "2"]);
+        assert_eq!(issues[0].labels[0].color.as_deref(), Some("d73a4a"));
+        assert_eq!(issues[0].assignees[0].login, "alice");
+        assert_eq!(
+            issues[1].state,
+            IssueState {
+                reason: Some(IssueStateReason::NotPlanned),
+                ..IssueState::closed()
+            }
+        );
+        let calls = bin.calls("gh");
+        assert_eq!(calls.len(), 2);
+        let query = calls[0][3].clone();
+        assert!(
+            query.contains("orderBy: {field: UPDATED_AT, direction: DESC}"),
+            "{query}"
+        );
+        assert!(!query.contains("states:"), "{query}");
+        assert!(calls.iter().all(|call| call[0] == "api"));
+        Ok(())
+    }
+
+    #[test]
+    fn list_query_carries_state_labels_assignee_and_sort() {
+        let filter = IssueFilter {
+            labels: vec!["bug".to_owned(), " \"x\" ".to_owned()],
+            sort: IssueSort::Created,
+            limit: 20,
+            ..IssueFilter::default()
+        };
+        let query = list_query(&filter, Some("alice"), 20);
+        assert!(query.contains("issues(first: 20, after: $after, states: [OPEN], labels: [\"bug\",\"\\\"x\\\"\"], filterBy: {assignee: \"alice\"}, orderBy: {field: CREATED_AT, direction: DESC})"), "{query}");
+        // Priority falls back to updated.
+        let by_priority = IssueFilter {
+            sort: IssueSort::Priority,
+            ..IssueFilter::default()
+        };
+        assert!(list_query(&by_priority, None, 5).contains("field: UPDATED_AT"));
+    }
+
+    #[tokio::test]
+    async fn at_me_lists_the_viewers_issues() -> TestResult {
+        let bin = Bin::new()?;
+        let script = format!(
+            "case \"$*\" in\n*viewer*) cat <<'JSON'\n{VIEWER}\nJSON\n;;\n*) cat <<'JSON'\n{LIST_PAGE2}\nJSON\n;;\nesac"
+        );
+        let gh = tracker(&bin, bin.stub("gh", &script)?).with_repo("o/r");
+        let filter = IssueFilter {
+            assignee: Some("@me".to_owned()),
+            ..IssueFilter::default()
+        };
+        gh.list(&filter, &CancellationToken::new()).await?;
+        let calls = bin.calls("gh");
+        assert!(calls[1][3].contains("filterBy: {assignee: \"octocat\"}"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_search_is_ordered_by_a_sort_qualifier() {
+        let sorted = |sort| {
+            let filter = IssueFilter {
+                sort,
+                query: "crash".to_owned(),
+                ..IssueFilter::default()
+            };
+            let args = list_args(&filter);
+            args.iter()
+                .position(|arg| arg == "--search")
+                .map(|at| args[at + 1].clone())
+        };
+        assert_eq!(
+            sorted(IssueSort::Updated).as_deref(),
+            Some("crash sort:updated-desc")
+        );
+        // GitHub has no priority: it falls back to updated.
+        assert_eq!(
+            sorted(IssueSort::Priority).as_deref(),
+            Some("crash sort:updated-desc")
+        );
+        assert_eq!(
+            sorted(IssueSort::Created).as_deref(),
+            Some("crash sort:created-desc")
+        );
+        // No free text: no search at all.
+        assert!(!list_args(&IssueFilter::default()).contains(&"--search".to_owned()));
     }
 
     /// A stub `gh` that answers a `gh api graphql` call carrying `after=<cursor>` with that
@@ -2066,7 +2605,7 @@ mod tests {
         );
         // ADMIN may pin; this recording predates viewerCanLabel, so labels and assignees are off.
         assert!(issue.permissions.can_pin && issue.permissions.can_update);
-        assert_eq!(issue.capabilities, all_capabilities());
+        assert_eq!(issue.capabilities, capabilities());
         let calls = bin.calls("gh");
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0][..3], ["api", "graphql", "-f"]);
@@ -2266,11 +2805,220 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn a_closed_by_pull_request_issue_has_its_timeline_and_links() -> TestResult {
+        let bin = Bin::new()?;
+        let program = stub_graphql(&bin, ISSUE_LINKED_PR, &[("TL1", TIMELINE_PAGE2)])?;
+        let gh = tracker(&bin, program).with_repo("cli/cli");
+        let issue = gh.get("15231", &CancellationToken::new()).await?;
+        assert_eq!(
+            issue.linked_pull_requests,
+            vec![LinkedPullRequest {
+                number: "15238".to_owned(),
+                title: "Add `--attach` to `gh pr review`".to_owned(),
+                url: "https://github.com/cli/cli/pull/15238".to_owned(),
+                state: LinkedPullRequestState::Merged,
+            }]
+        );
+        assert!(issue.summary.parent.is_none());
+        let at = |actor: &str, at: &str, change: IssueChange| IssueActivity {
+            actor: Some(actor.to_owned()),
+            at: Some(at.to_owned()),
+            change,
+        };
+        let state = |from: &str, to: &str| IssueChange::StateChanged {
+            from: Some(from.to_owned()),
+            to: to.to_owned(),
+        };
+        assert_eq!(
+            issue.activity,
+            vec![
+                at("connorads", "2026-12-04T13:33:19Z", IssueChange::Opened),
+                at(
+                    "github-actions",
+                    "2026-12-04T13:33:28Z",
+                    IssueChange::LabelAdded {
+                        label: "needs-triage".to_owned()
+                    }
+                ),
+                at(
+                    "cli-triage",
+                    "2026-12-04T13:40:59Z",
+                    IssueChange::LabelAdded {
+                        label: "enhancement".to_owned()
+                    }
+                ),
+                at(
+                    "cli-triage",
+                    "2026-12-04T13:40:59Z",
+                    IssueChange::LabelAdded {
+                        label: "gh-pr".to_owned()
+                    }
+                ),
+                at(
+                    "github-actions",
+                    "2026-12-04T13:41:09Z",
+                    IssueChange::LabelRemoved {
+                        label: "needs-triage".to_owned()
+                    }
+                ),
+                at("BagToad", "2026-12-04T16:53:45Z", state("open", "closed")),
+                // The second page: a reopen, an assignment, an unassignment, a close with no actor.
+                at("BagToad", "2026-12-05T09:00:00Z", state("closed", "open")),
+                at(
+                    "BagToad",
+                    "2026-12-05T09:01:00Z",
+                    IssueChange::AssigneeAdded {
+                        assignee: "williammartin".to_owned()
+                    }
+                ),
+                at(
+                    "BagToad",
+                    "2026-12-05T09:02:00Z",
+                    IssueChange::AssigneeRemoved {
+                        assignee: "copilot-swe-agent".to_owned()
+                    }
+                ),
+                IssueActivity {
+                    actor: None,
+                    at: Some("2026-12-05T10:00:00Z".to_owned()),
+                    change: state("open", "closed"),
+                },
+            ]
+        );
+        // One query for the issue, one for the timeline's second page, which carries the cursor.
+        let calls = bin.calls("gh");
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[1][3], format!("query={TIMELINE_QUERY}"));
+        assert!(variables(&calls[1]).contains(&"-f after=TL1".to_owned()));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_sub_issue_has_its_parent_and_every_linked_pull_request() -> TestResult {
+        let bin = Bin::new()?;
+        let gh = tracker(&bin, stub_graphql(&bin, ISSUE_SUB_ISSUE, &[])?).with_repo("o/r");
+        let issue = gh.get("12", &CancellationToken::new()).await?;
+        assert_eq!(
+            issue.summary.parent,
+            Some(IssueParent {
+                key: "3".to_owned(),
+                title: "Epic: sub-issues".to_owned(),
+                url: "https://github.com/o/r/issues/3".to_owned(),
+            })
+        );
+        let states: Vec<_> = issue
+            .linked_pull_requests
+            .iter()
+            .map(|pr| (pr.number.as_str(), pr.state))
+            .collect();
+        assert_eq!(
+            states,
+            [
+                ("20", LinkedPullRequestState::Open),
+                ("19", LinkedPullRequestState::Closed)
+            ]
+        );
+        assert_eq!(
+            issue.activity.iter().map(|a| &a.change).collect::<Vec<_>>(),
+            [
+                &IssueChange::Opened,
+                &IssueChange::AssigneeAdded {
+                    assignee: "alice".to_owned()
+                }
+            ]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn counts_are_exact_from_one_query_after_the_viewer_login() -> TestResult {
+        let bin = Bin::new()?;
+        let script = format!(
+            "case \"$*\" in\n*viewer*) cat <<'JSON'\n{VIEWER}\nJSON\n;;\n*) cat <<'JSON'\n{COUNTS}\nJSON\n;;\nesac"
+        );
+        let gh = tracker(&bin, bin.stub("gh", &script)?).with_repo("o/r");
+        let counts = gh.counts(&CancellationToken::new()).await?;
+        assert_eq!(
+            counts,
+            IssueCounts {
+                open: Some(IssueCount::exact(1094)),
+                assigned: Some(IssueCount::exact(7)),
+                closed: Some(IssueCount::exact(5720)),
+                all: Some(IssueCount::exact(6814)),
+            }
+        );
+        // Two calls: the login (the filter needs it as a value), then the one counts query.
+        let calls = bin.calls("gh");
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0][3], format!("query={VIEWER_QUERY}"));
+        assert_eq!(calls[1][3], format!("query={COUNTS_QUERY}"));
+        assert!(variables(&calls[1]).contains(&"-f login=octocat".to_owned()));
+        assert!(!COUNTS_QUERY.contains("search"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn gh_failures_in_counts_and_get_keep_their_errors() -> TestResult {
+        let cancel = CancellationToken::new();
+        let bin = Bin::new()?;
+        let program = bin.stub(
+            "gh",
+            "echo 'To get started with GitHub CLI, please run:  gh auth login' >&2; exit 1",
+        )?;
+        let gh = tracker(&bin, program).with_repo("o/r");
+        let Err(IssueError::Failed(why)) = gh.counts(&cancel).await else {
+            return Err("expected a failure".into());
+        };
+        assert!(why.contains("gh auth login"), "{why}");
+        let bin = Bin::new()?;
+        let program = bin.stub(
+            "gh",
+            "echo 'gh: API rate limit exceeded for user ID 1. (HTTP 403)' >&2; exit 1",
+        )?;
+        let gh = tracker(&bin, program).with_repo("o/r");
+        let Err(IssueError::Failed(why)) = gh.get("1", &cancel).await else {
+            return Err("expected a failure".into());
+        };
+        assert!(why.contains("rate limit"), "{why}");
+        // No `gh` at all is still the install hint.
+        let mut gh = GhTracker::new(PathBuf::from("/tmp"), None).with_repo("o/r");
+        gh.gh = "gh-that-does-not-exist".into();
+        assert!(matches!(
+            gh.counts(&cancel).await,
+            Err(IssueError::Unavailable(_))
+        ));
+        Ok(())
+    }
+
     #[test]
-    fn capabilities_are_all_on() {
+    fn other_forges_report_the_new_capabilities_off() -> TestResult {
+        use crate::{AzureTracker, ForgejoTracker, GlabTracker};
+        let dir = PathBuf::from("/tmp");
+        let off = |caps: IssueCapabilities| {
+            !(caps.priority
+                || caps.set_priority
+                || caps.project
+                || caps.cycle
+                || caps.estimate
+                || caps.parent
+                || caps.activity
+                || caps.counts)
+        };
+        assert!(off(GlabTracker::new(dir.clone(), None).capabilities()));
+        let azure = AzureTracker::for_remote(dir.clone(), "https://dev.azure.com/o/p/_git/r");
+        let forgejo = ForgejoTracker::for_remote(dir, "https://codeberg.org/o/r.git");
+        assert!(off(azure.ok_or("azure remote")?.capabilities()));
+        assert!(off(forgejo.ok_or("forgejo remote")?.capabilities()));
+        Ok(())
+    }
+
+    #[test]
+    fn capabilities_are_on_but_for_what_github_lacks() {
         let gh = GhTracker::new(PathBuf::from("/tmp"), None);
-        assert_eq!(gh.capabilities(), all_capabilities());
-        assert!(gh.capabilities().multiple_assignees);
+        let on = gh.capabilities();
+        assert!(on.multiple_assignees && on.parent && on.activity && on.counts);
+        assert!(!on.priority && !on.set_priority && !on.project && !on.cycle && !on.estimate);
     }
 
     #[tokio::test]
@@ -2554,13 +3302,13 @@ mod tests {
     fn pinning_needs_maintain_and_labels_follow_the_issue_flags() -> TestResult {
         let page = parse_repository(ISSUE_PAGE1)?.and_then(|repo| repo.issue);
         let page = page.ok_or("no issue")?;
-        let writer = page.into_issue(Some("WRITE"), Vec::new());
+        let writer = page.into_issue(Some("WRITE"), Vec::new(), Vec::new());
         assert!(!writer.permissions.can_pin);
         assert!(writer.permissions.can_set_labels && writer.permissions.can_set_assignees);
         let admin = parse_repository(ISSUE_PAGE1)?
             .and_then(|repo| repo.issue)
             .ok_or("no issue")?
-            .into_issue(Some("ADMIN"), Vec::new());
+            .into_issue(Some("ADMIN"), Vec::new(), Vec::new());
         assert!(admin.permissions.can_pin);
         Ok(())
     }

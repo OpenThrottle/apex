@@ -1,0 +1,54 @@
+{
+  "data": {
+    "repository": {
+      "issues": {
+        "nodes": [
+          {
+            "number": 7,
+            "title": "Crash on launch",
+            "state": "OPEN",
+            "stateReason": null,
+            "url": "https://github.com/o/r/issues/7",
+            "updatedAt": "2026-01-02T03:04:05Z",
+            "labels": {
+              "nodes": [
+                {
+                  "name": "bug",
+                  "color": "d73a4a",
+                  "description": "Broken"
+                }
+              ]
+            },
+            "assignees": {
+              "nodes": [
+                {
+                  "login": "alice",
+                  "name": "Alice A",
+                  "avatarUrl": "https://a/1"
+                }
+              ]
+            }
+          },
+          {
+            "number": 3,
+            "title": "Old",
+            "state": "CLOSED",
+            "stateReason": "NOT_PLANNED",
+            "url": "https://github.com/o/r/issues/3",
+            "updatedAt": "2025-01-01T00:00:00Z",
+            "labels": {
+              "nodes": []
+            },
+            "assignees": {
+              "nodes": []
+            }
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": true,
+          "endCursor": "LP1"
+        }
+      }
+    }
+  }
+}

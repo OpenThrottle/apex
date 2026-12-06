@@ -23,6 +23,11 @@ fn block_text(block: &Block, out: &mut String) {
             .flat_map(|item| item.blocks.iter())
             .for_each(|b| block_text(b, out)),
         Block::Quote { blocks } => blocks.iter().for_each(|b| block_text(b, out)),
+        Block::Collapsible { summary, children } => {
+            inlines_text(summary, out);
+            out.push('\n');
+            children.iter().for_each(|b| block_text(b, out));
+        }
         Block::Code { text, .. } => {
             out.push_str(text);
             out.push('\n');

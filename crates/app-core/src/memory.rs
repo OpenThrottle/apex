@@ -2033,6 +2033,42 @@ impl AppClient for MemoryDaemon {
         self.issues_set_milestone_now(repository_id, &key, milestone_id.as_deref())
     }
 
+    async fn issues_priorities(
+        &self,
+        repository_id: RepositoryId,
+        _refresh: bool,
+    ) -> Fallible<Vec<ot_client::domain::IssuePriority>> {
+        self.reach()?;
+        self.issues_priorities_now(repository_id)
+    }
+
+    async fn issues_set_priority(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        priority_id: Option<String>,
+    ) -> Fallible<ot_client::domain::Issue> {
+        self.reach()?;
+        self.issues_set_priority_now(repository_id, &key, priority_id.as_deref())
+    }
+
+    async fn issues_counts(
+        &self,
+        repository_id: RepositoryId,
+    ) -> Fallible<ot_client::domain::IssueCounts> {
+        self.reach()?;
+        self.issues_counts_now(repository_id)
+    }
+
+    async fn issues_linked_work(
+        &self,
+        repository_id: RepositoryId,
+        keys: Vec<String>,
+    ) -> Fallible<Vec<ot_client::domain::LinkedWork>> {
+        self.reach()?;
+        self.issues_linked_work_now(repository_id, &keys)
+    }
+
     async fn issues_create(
         &self,
         repository_id: RepositoryId,

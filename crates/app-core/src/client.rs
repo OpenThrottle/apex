@@ -7,13 +7,13 @@ use std::sync::Arc;
 use ot_client::PrunedBranch;
 use ot_client::domain::{
     AddedFolder, CloneEvent, CloneStart, CloneStatus, CreatedRepository, DiscoveryReport,
-    ForgeKind, HideReason, Issue, IssueComment, IssueFilter, IssueLabel, IssueMilestone,
-    IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser,
-    JiraProject, JobId, LinearTeam, McpField, McpScope, McpTransport, NewIssue, NewProjectAction,
-    NewProjectRemote, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder,
-    ProjectFolderId, PublishedRepository, RemoteOwner, RemoteRepository, SearchSource, SettingKey,
-    SettingsScope, SkillName, SkillScope, SkillVisibility, WorkspaceImport, WorktreeCommandKind,
-    WorktreeCommands, WorktreeSettingsPatch,
+    ForgeKind, HideReason, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel,
+    IssueMilestone, IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind,
+    IssueTransition, IssueType, IssueUser, JiraProject, JobId, LinearTeam, LinkedWork, McpField,
+    McpScope, McpTransport, NewIssue, NewProjectAction, NewProjectRemote, ProjectAction,
+    ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId, PublishedRepository,
+    RemoteOwner, RemoteRepository, SearchSource, SettingKey, SettingsScope, SkillName, SkillScope,
+    SkillVisibility, WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
 };
 use ot_client::domain::{
     AgentClient, AgentClientId, AgentStatus, AgentTier, AvatarMime, Chat, ChatChild, ChatCounts,
@@ -610,6 +610,30 @@ pub trait AppClient: Send + Sync + 'static {
         key: String,
         labels: Vec<String>,
     ) -> impl Future<Output = Fallible<Issue>> + Send;
+    /// The tracker's priorities (`issues.priorities`).
+    fn issues_priorities(
+        &self,
+        repository_id: RepositoryId,
+        refresh: bool,
+    ) -> impl Future<Output = Fallible<Vec<IssuePriority>>> + Send;
+    /// Set (or with `None` clear) an issue's priority (`issues.setPriority`).
+    fn issues_set_priority(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        priority_id: Option<String>,
+    ) -> impl Future<Output = Fallible<Issue>> + Send;
+    /// How many issues each tab of the repository's list holds (`issues.counts`).
+    fn issues_counts(
+        &self,
+        repository_id: RepositoryId,
+    ) -> impl Future<Output = Fallible<IssueCounts>> + Send;
+    /// What OpenThrottle has linked to each of up to 100 issue keys (`issues.linkedWork`).
+    fn issues_linked_work(
+        &self,
+        repository_id: RepositoryId,
+        keys: Vec<String>,
+    ) -> impl Future<Output = Fallible<Vec<LinkedWork>>> + Send;
     /// Set (or with `None` clear) an issue's type (`issues.setType`).
     fn issues_set_type(
         &self,
@@ -2114,6 +2138,43 @@ impl AppClient for ot_client::Client {
         refresh: bool,
     ) -> Fallible<Vec<IssueType>> {
         OtApiClient::issues_types(self, repository_id, Some(refresh))
+            .await
+            .map_err(failure)
+    }
+
+    async fn issues_priorities(
+        &self,
+        repository_id: RepositoryId,
+        refresh: bool,
+    ) -> Fallible<Vec<IssuePriority>> {
+        OtApiClient::issues_priorities(self, repository_id, Some(refresh))
+            .await
+            .map_err(failure)
+    }
+
+    async fn issues_set_priority(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        priority_id: Option<String>,
+    ) -> Fallible<Issue> {
+        OtApiClient::issues_set_priority(self, repository_id, key, priority_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn issues_counts(&self, repository_id: RepositoryId) -> Fallible<IssueCounts> {
+        OtApiClient::issues_counts(self, repository_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn issues_linked_work(
+        &self,
+        repository_id: RepositoryId,
+        keys: Vec<String>,
+    ) -> Fallible<Vec<LinkedWork>> {
+        OtApiClient::issues_linked_work(self, repository_id, keys)
             .await
             .map_err(failure)
     }

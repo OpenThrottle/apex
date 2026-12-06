@@ -215,6 +215,10 @@ pub enum Block {
         header: TableRow,
         rows: Vec<TableRow>,
     },
+    Collapsible {
+        summary: Vec<Inline>,
+        children: Vec<Block>,
+    },
     Rule,
 }
 

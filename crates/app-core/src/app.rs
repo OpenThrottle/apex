@@ -6014,6 +6014,11 @@ mod tests {
             labels: Vec::new(),
             url: "https://github.com/o/site/issues/7".to_owned(),
             updated_at: None,
+            priority: None,
+            project: None,
+            cycle: None,
+            estimate: None,
+            parent: None,
         };
         app.update(Event::Issues(issues::Event::Listed {
             token,

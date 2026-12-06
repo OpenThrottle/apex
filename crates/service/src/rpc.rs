@@ -10,20 +10,21 @@ use ot_api::domain::{
     ChatId, ChatIssueLink, ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSettledBy,
     ChatSort, ChatState, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, CloneEvent,
     CloneStart, CloneStatus, CreatedRepository, Device, DeviceId, DiscoveryReport,
-    DriverCapabilities, ForgeKind, HideReason, IdQuery, Issue, IssueComment, IssueFilter,
-    IssueLabel, IssueMilestone, IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition,
-    IssueType, IssueUser, JiraProject, JobId, LastActivity, LinearTeam, McpField, McpScope,
-    McpTransport, MessageKind, MessageStatus, NewArtifact, NewChat, NewChatTurn, NewCheckout,
-    NewIssue, NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository,
-    NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice,
-    PermissionResolvedBy, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanSort,
-    PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId,
-    ProjectFolderKind, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
-    RemoteRepository, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedSetting,
-    RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun,
-    ScheduleRunId, ScheduleRunTrigger, ScheduleSpec, SearchResults, SearchSource, SessionId,
-    SettingKey, SettingsScope, SkillName, SkillScope, SkillVisibility, Task, TaskDraft, TaskId,
-    TaskPatch, TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
+    DriverCapabilities, ForgeKind, HideReason, IdQuery, Issue, IssueComment, IssueCounts,
+    IssueFilter, IssueLabel, IssueMilestone, IssuePriority, IssueStateReason, IssueSummary,
+    IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity,
+    LinearTeam, LinkedWork, McpField, McpScope, McpTransport, MessageKind, MessageStatus,
+    NewArtifact, NewChat, NewChatTurn, NewCheckout, NewIssue, NewNote, NewPlan, NewProject,
+    NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask, Note, NoteId,
+    NotePatch, OutputChunk, PermissionAnswer, PermissionChoice, PermissionResolvedBy, Plan,
+    PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction,
+    ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectFolderKind,
+    ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository,
+    Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedSetting, RuleSpec, RunId,
+    RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId,
+    ScheduleRunTrigger, ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey,
+    SettingsScope, SkillName, SkillScope, SkillVisibility, Task, TaskDraft, TaskId, TaskPatch,
+    TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
     WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch,
     activity_window, derive_title, describe_in_zone,
 };
@@ -3585,6 +3586,35 @@ impl OtApiServer for Service {
         milestone_id: Option<String>,
     ) -> RpcResult<Issue> {
         Self::issues_set_milestone(self, repository_id, &key, milestone_id.as_deref()).await
+    }
+
+    async fn issues_priorities(
+        &self,
+        repository_id: RepositoryId,
+        refresh: Option<bool>,
+    ) -> RpcResult<Vec<IssuePriority>> {
+        Self::issues_priorities(self, repository_id, refresh).await
+    }
+
+    async fn issues_set_priority(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        priority_id: Option<String>,
+    ) -> RpcResult<Issue> {
+        Self::issues_set_priority(self, repository_id, &key, priority_id.as_deref()).await
+    }
+
+    async fn issues_counts(&self, repository_id: RepositoryId) -> RpcResult<IssueCounts> {
+        Self::issues_counts(self, repository_id).await
+    }
+
+    async fn issues_linked_work(
+        &self,
+        repository_id: RepositoryId,
+        keys: Vec<String>,
+    ) -> RpcResult<Vec<LinkedWork>> {
+        Self::issues_linked_work(self, repository_id, keys).await
     }
 
     async fn issues_create(

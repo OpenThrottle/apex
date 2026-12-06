@@ -486,6 +486,11 @@ fn parse_summary(value: &Value) -> Result<IssueSummary, IssueError> {
         labels,
         url: text(value, "html_url").unwrap_or_default(),
         updated_at: text(value, "updated_at"),
+        priority: None,
+        project: None,
+        cycle: None,
+        estimate: None,
+        parent: None,
     })
 }
 
@@ -664,6 +669,7 @@ esac
             labels: vec!["bug".to_owned(), "ui".to_owned()],
             query: "crash".to_owned(),
             limit: 5,
+            ..IssueFilter::default()
         };
         let issues = tracker.list(&filter, &CancellationToken::new()).await?;
         assert_eq!(issues.len(), 1);

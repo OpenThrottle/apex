@@ -416,6 +416,11 @@ mod tests {
             labels: Vec::new(),
             url: format!("https://github.com/o/apex/issues/{key}"),
             updated_at: None,
+            priority: None,
+            project: None,
+            cycle: None,
+            estimate: None,
+            parent: None,
         }
     }
 

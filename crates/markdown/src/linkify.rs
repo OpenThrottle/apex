@@ -28,6 +28,10 @@ fn linkify_block(block: &mut Block) {
             .chain(rows.iter_mut())
             .flat_map(|TableRow { cells }| cells.iter_mut())
             .for_each(|cell| linkify_inlines(&mut cell.content, 0)),
+        Block::Collapsible { summary, children } => {
+            linkify_inlines(summary, 0);
+            children.iter_mut().for_each(linkify_block);
+        }
         Block::Code { .. } | Block::Rule => {}
     }
 }
