@@ -287,7 +287,8 @@ pub use plan_state::{
     row_action,
 };
 pub use plans::{
-    FilterChipView, PlanFilter, PlanGroupView, PlanRowView, PlansSnapshot, PlansView, group_rows,
+    FilterChipView, PlanFilter, PlanGroupView, PlanRowView, PlansSnapshot, PlansView,
+    SortOptionView, group_rows,
 };
 /// The Markdown tree the views carry (`description_doc`), and `is_safe_link` for opening links.
 pub use popover_list::{

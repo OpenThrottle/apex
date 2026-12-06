@@ -3,7 +3,6 @@
 //! panel (`.plans-layout`), so the Loop queue can sit beside it without reshaping the list.
 
 use dioxus::prelude::*;
-use ot_app_core::domain::PlanSort;
 use ot_app_core::{
     Intent, NO_PROJECT_FOOTER, NO_PROJECT_LABEL, PlanGroupView, PlanRowView, PlansView,
     ProjectChoice, ProjectRefView, Tab, UnderlineTabView, project_items,
@@ -16,20 +15,6 @@ use crate::popover_list::{SearchPopover, UnderlineTabs};
 
 const ICON_MORE: &str = "M5 12h.01M12 12h.01M19 12h.01";
 
-/// The sort choices, in the menu's order.
-const SORTS: [(PlanSort, &str); 3] = [
-    (PlanSort::Updated, "Last updated"),
-    (PlanSort::Created, "Created"),
-    (PlanSort::Title, "Title"),
-];
-
-fn sort_label(sort: PlanSort) -> &'static str {
-    SORTS
-        .iter()
-        .find(|(s, _)| *s == sort)
-        .map_or("Last updated", |(_, label)| label)
-}
-
 #[component]
 pub fn PlansScreen(view: PlansView) -> Element {
     let tabs: Vec<UnderlineTabView> = view
@@ -40,6 +25,11 @@ pub fn PlansScreen(view: PlansView) -> Element {
     let filters: Vec<_> = view.filters.iter().map(|chip| chip.filter).collect();
     let mut text = use_signal(|| view.title.clone());
     let mut sort_open = use_signal(|| false);
+    let sort_label = view
+        .sort_options
+        .iter()
+        .find(|o| o.selected)
+        .map_or_else(String::new, |o| o.label.clone());
     let wide: Wide = use_context();
     let wide = wide.0();
     let drag = use_signal(|| None::<Drag>);
@@ -96,7 +86,7 @@ pub fn PlansScreen(view: PlansView) -> Element {
                                 aria_expanded: "{sort_open()}",
                                 onclick: move |_| sort_open.toggle(),
                                 span { class: "plans-key-label", "Sort" }
-                                " {sort_label(view.sort)}"
+                                " {sort_label}"
                             }
                             if sort_open() {
                                 div {
@@ -111,17 +101,17 @@ pub fn PlansScreen(view: PlansView) -> Element {
                                             sort_open.set(false);
                                         }
                                     },
-                                    for (sort , label) in SORTS {
+                                    for option in view.sort_options.clone() {
                                         button {
-                                            key: "{label}",
+                                            key: "{option.label}",
                                             role: "menuitemradio",
-                                            aria_checked: "{view.sort == sort}",
+                                            aria_checked: "{option.selected}",
                                             onclick: move |_| {
                                                 sort_open.set(false);
-                                                send(Intent::SetPlanSort { sort });
+                                                send(Intent::SetPlanSort { sort: option.sort });
                                             },
-                                            span { class: "menu-label", "{label}" }
-                                            if view.sort == sort {
+                                            span { class: "menu-label", "{option.label}" }
+                                            if option.selected {
                                                 span { class: "menu-check", aria_hidden: "true", "\u{2713}" }
                                             }
                                         }
@@ -342,24 +332,12 @@ fn PlanGroupSection(group: PlanGroupView) -> Element {
     }
 }
 
-/// Category, project, repository and branch, whichever the plan has, as one line.
-fn meta_line(row: &PlanRowView) -> String {
-    let mut parts: Vec<&str> = vec![row.category.as_str()];
-    if let Some(project) = &row.project {
-        parts.push(&project.name);
-    }
-    parts.extend(row.repository.as_deref());
-    parts.extend(row.branch.as_deref());
-    parts.retain(|p| !p.is_empty());
-    parts.join(" · ")
-}
-
 /// One plan in the list: a status dot, the title over its meta line, the state note in its tone,
 /// progress, and the inline Resume or Open when the plan needs you. The whole row opens the plan.
 #[component]
 fn PlanListRow(row: PlanRowView) -> Element {
     let id = row.id.clone();
-    let meta = meta_line(&row);
+    let meta = row.meta.clone();
     let note_class = tone(row.state.tone);
     let mut drag = use_context::<DragState>().0;
     let mut menu_open = use_signal(|| false);

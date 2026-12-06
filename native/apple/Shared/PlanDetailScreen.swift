@@ -11,15 +11,17 @@ struct PlanDetailScreen: View {
     var body: some View {
         ScrollView {
             OTVStack(alignment: .leading, spacing: .lg) {
-                header
                 if let banner = view.banner { Banner(text: banner, tone: view.bannerTone) }
-                if let doc = view.descriptionDoc {
-                    MarkdownView(doc: doc, references: view.references) { send(.openReference(id: $0)) }
-                } else if let summary = view.summary {
-                    Text(summary).otFont(.body).foregroundStyle(Tokens.Colors.text)
+                header
+                UnderlineTabs(label: "Plan sections", tabs: view.tabs) { index in
+                    if let tab = planTabAt(index: UInt32(index)) { send(.setPlanTab(tab: tab)) }
                 }
-                tasks
-                runs
+                switch view.tab {
+                case .tasks: tasksTab
+                case .brief: briefTab
+                case .runs: runsTab
+                case .output: outputTab
+                }
             }
             .otPadding(.lg)
             .otMaxWidth(.reading, alignment: .leading)
@@ -27,36 +29,171 @@ struct PlanDetailScreen: View {
         }
         .chatDock(view.dock, focused: $dockFocused, send: send)
         .detailInspector(open: view.inspectorOpen, send: send) {
-            fields
-            Button("Copy plan id") { send(.copyText(text: view.planId, label: "plan id")) }
-                .buttonStyle(.bordered)
-            ActionButton(
-                title: "Change project", enabled: view.canChangeProject && view.projectEdit == nil,
-                reason: view.changeProjectDisabledReason, prominent: false, destructive: false
-            ) { send(.changePlanProject) }
-            if let edit = view.projectEdit { ProjectPicker(edit: edit, send: send) }
             RunConfigSection(config: view.runConfig, send: send)
+            latestRun
+            OTVStack(alignment: .leading, spacing: .sm) {
+                SectionHeader(text: "Properties")
+                fields
+            }
+            if let edit = view.projectEdit { ProjectPicker(edit: edit, send: send) }
         }
     }
 
+    // MARK: Header
+
+    /// The title and status, the meta line and one progress segment per task.
     private var header: some View {
-        OTVStack(alignment: .leading, spacing: .md) {
+        OTVStack(alignment: .leading, spacing: .sm) {
             OTHStack(alignment: .firstTextBaseline, spacing: .sm) {
                 Text(view.title).otFont(.title).foregroundStyle(Tokens.Colors.text)
-                Pill(text: view.statusLabel, tone: view.tone)
+                if !view.pillLabel.isEmpty { Pill(text: view.pillLabel, tone: view.pillTone) }
             }
-            Text(view.subtitle).otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
-            ProgressBar(value: view.progress, tone: view.tone == .neutral ? .active : view.tone)
-            OTHStack(alignment: .top, spacing: .lg) {
-                ActionButton(
-                    title: "Run plan", enabled: view.canStartRun, reason: view.startDisabledReason,
-                    prominent: true
-                ) { send(.startRun) }
-                ActionButton(
-                    title: "Cancel run", enabled: view.canCancelRun, reason: view.cancelDisabledReason,
-                    prominent: false
-                ) { send(.cancelRun) }
-                Spacer(minLength: 0)
+            if !view.meta.isEmpty || view.updatedAtMs > 0 {
+                OTHStack(spacing: .sm) {
+                    ForEach(Array(view.meta.enumerated()), id: \.offset) { _, item in
+                        Text(item)
+                    }
+                    if view.updatedAtMs > 0 { Text("Updated \(formatDate(ms: view.updatedAtMs))") }
+                }
+                .otFont(.caption)
+                .foregroundStyle(Tokens.Colors.textMuted)
+            }
+            if !view.segments.isEmpty {
+                OTHStack(spacing: .sm) {
+                    OTHStack(spacing: .xxs) {
+                        ForEach(Array(view.segments.enumerated()), id: \.offset) { _, segment in
+                            Capsule()
+                                .fill(segment.filled ? segment.tone.color : Tokens.Colors.border)
+                                .frame(height: 6)
+                                .help(segment.label)
+                        }
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(view.progressLabel)
+                    Text(view.progressLabel)
+                        .otFont(.caption)
+                        .foregroundStyle(Tokens.Colors.textMuted)
+                        .fixedSize()
+                }
+            }
+        }
+    }
+
+    // MARK: Tabs
+
+    /// The tasks under their waves; a banner over them while a run is live or lost contact.
+    private var tasksTab: some View {
+        OTVStack(alignment: .leading, spacing: .md) {
+            if let banner = view.runBanner { RunBannerRow(banner: banner, planId: view.planId, send: send) }
+            if view.taskGroups.allSatisfy({ $0.rows.isEmpty }) {
+                Text("This plan has no tasks yet").otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
+            } else {
+                ForEach(Array(view.taskGroups.enumerated()), id: \.offset) { _, group in
+                    OTVStack(alignment: .leading, spacing: .xs) {
+                        if group.header != nil || group.note != nil {
+                            OTHStack(spacing: .sm) {
+                                Text(group.header ?? "").otFont(.caption, weight: .semibold)
+                                    .accessibilityAddTraits(.isHeader)
+                                OTSpacer(minLength: .sm)
+                                Text(group.note ?? "").otFont(.caption)
+                            }
+                            .foregroundStyle(Tokens.Colors.textMuted)
+                        }
+                        Card {
+                            VStack(spacing: 0) {
+                                ForEach(Array(group.rows.enumerated()), id: \.element.id) { index, task in
+                                    if index > 0 { Divider().overlay(Tokens.Colors.border) }
+                                    Button { send(.openTask(planId: view.planId, taskId: task.id)) } label: {
+                                        TaskDetailRow(task: task)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The plan's description, in Markdown.
+    @ViewBuilder private var briefTab: some View {
+        if view.summary == nil && view.descriptionDoc == nil {
+            Text("This plan has no description").otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
+        } else {
+            OTVStack(alignment: .leading, spacing: .md) {
+                if let summary = view.summary {
+                    Text(summary).otFont(.body).foregroundStyle(Tokens.Colors.text)
+                }
+                if let doc = view.descriptionDoc {
+                    MarkdownView(doc: doc, references: view.references) { send(.openReference(id: $0)) }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var runsTab: some View {
+        if view.runs.isEmpty {
+            Text("No runs yet").otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
+        } else {
+            Card {
+                VStack(spacing: 0) {
+                    ForEach(Array(view.runs.enumerated()), id: \.element.id) { index, run in
+                        if index > 0 { Divider().overlay(Tokens.Colors.border) }
+                        Button { send(.openRun(planId: view.planId, runId: run.id)) } label: {
+                            RunRow(run: run)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    /// A plan's output is each run's: this points at the newest run, where it streams.
+    @ViewBuilder private var outputTab: some View {
+        if let run = view.latestRun {
+            OTVStack(alignment: .leading, spacing: .md) {
+                Text("The agent's output is recorded per run. The newest one is \(run.statusLabel).")
+                    .otFont(.body).foregroundStyle(Tokens.Colors.text)
+                Button("Open output") { send(.openRun(planId: view.planId, runId: run.id)) }
+                    .buttonStyle(.bordered)
+            }
+        } else {
+            Text("No output yet: run the plan to see it here")
+                .otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
+        }
+    }
+
+    // MARK: Inspector
+
+    @ViewBuilder private var latestRun: some View {
+        if let run = view.latestRun {
+            OTVStack(alignment: .leading, spacing: .sm) {
+                SectionHeader(text: "Latest run")
+                Button { send(.openRun(planId: view.planId, runId: run.id)) } label: {
+                    Card {
+                        OTVStack(alignment: .leading, spacing: .xs) {
+                            OTHStack(spacing: .sm) {
+                                StatusDot(tone: run.tone, active: run.isActive)
+                                Text(run.statusLabel).otFont(.body, weight: .semibold)
+                                    .foregroundStyle(run.tone.color)
+                                Text(formatDate(ms: run.createdAtMs)).otFont(.caption)
+                                    .foregroundStyle(Tokens.Colors.textMuted)
+                            }
+                            Text([run.driver, run.model].compactMap { $0 }.joined(separator: " · "))
+                                .otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                            if let branch = run.branch {
+                                Text(branch).otFont(.caption, design: .monospaced)
+                                    .foregroundStyle(Tokens.Colors.textMuted)
+                            }
+                        }
+                        .otPadding(.md)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
         }
     }
@@ -83,7 +220,10 @@ struct PlanDetailScreen: View {
                 if let project = view.project {
                     ProjectLabel(project: project)
                 } else {
-                    Text("No project").otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
+                    ActionButton(
+                        title: "Add to a project", enabled: view.canChangeProject && view.projectEdit == nil,
+                        reason: view.changeProjectDisabledReason, prominent: false, destructive: false
+                    ) { send(.changePlanProject) }
                 }
             }
             .otPadding(.vertical, .sm)
@@ -91,43 +231,29 @@ struct PlanDetailScreen: View {
             Divider().overlay(Tokens.Colors.border)
         }
     }
+}
 
-    private var tasks: some View {
-        OTVStack(alignment: .leading, spacing: .sm) {
-            SectionHeader(text: "Tasks", count: view.tasks.count)
-            Card {
-                VStack(spacing: 0) {
-                    ForEach(Array(view.tasks.enumerated()), id: \.element.id) { index, task in
-                        if index > 0 { Divider().overlay(Tokens.Colors.border) }
-                        Button { send(.openTask(planId: view.planId, taskId: task.id)) } label: {
-                            TaskDetailRow(index: index + 1, task: task)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-        }
-    }
+/// The banner over the tasks while a run is live or lost contact, with its action.
+private struct RunBannerRow: View {
+    let banner: RunBannerView
+    let planId: String
+    let send: (Intent) -> Void
 
-    private var runs: some View {
-        OTVStack(alignment: .leading, spacing: .sm) {
-            SectionHeader(text: "Runs", count: view.runs.count)
-            if view.runs.isEmpty {
-                Text("No runs yet.").otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
-            } else {
-                Card {
-                    VStack(spacing: 0) {
-                        ForEach(Array(view.runs.enumerated()), id: \.element.id) { index, run in
-                            if index > 0 { Divider().overlay(Tokens.Colors.border) }
-                            Button { send(.openRun(planId: view.planId, runId: run.id)) } label: {
-                                RunRow(run: run)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
+    var body: some View {
+        OTHStack(spacing: .sm) {
+            StatusDot(tone: banner.tone)
+            OTVStack(alignment: .leading, spacing: .xxs) {
+                Text(banner.title).otFont(.body, weight: .semibold).foregroundStyle(Tokens.Colors.text)
+                Text(banner.message).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
             }
+            OTSpacer(minLength: .sm)
+            Button(banner.actionLabel) { send(.openRun(planId: planId, runId: banner.runId)) }
+                .buttonStyle(.bordered)
         }
+        .otPadding(.md)
+        .background(banner.tone.color.opacity(Tokens.Opacity.selection), in: RoundedRectangle(cornerRadius: Tokens.Radius.md))
+        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.md).stroke(banner.tone.color))
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -140,7 +266,7 @@ private struct ActionButton: View {
     let action: () -> Void
 
     var body: some View {
-        OTVStack(alignment: .leading, spacing: .xs) {
+        OTVStack(alignment: .trailing, spacing: .xs) {
             if prominent {
                 Button(title, action: action)
                     .buttonStyle(.borderedProminent)
@@ -155,7 +281,7 @@ private struct ActionButton: View {
                 Text(reason)
                     .otFont(.caption)
                     .foregroundStyle(Tokens.Colors.textMuted)
-                    .frame(maxWidth: 220, alignment: .leading)
+                    .frame(maxWidth: 220, alignment: .trailing)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -185,39 +311,30 @@ struct FieldRow: View {
 }
 
 private struct TaskDetailRow: View {
-    let index: Int
-    let task: TaskDetailRowView
+    let task: PlanTaskRowView
 
     var body: some View {
-        OTVStack(alignment: .leading, spacing: .sm) {
-            OTHStack(alignment: .firstTextBaseline, spacing: .sm) {
-                Text("\(index)")
-                    .otFont(.caption, weight: .semibold)
-                    .foregroundStyle(Tokens.Colors.textMuted)
-                    .frame(minWidth: 16, alignment: .trailing)
-                StatusDot(tone: task.tone, active: task.isActive)
-                Text(task.title).otFont(.body).foregroundStyle(Tokens.Colors.text)
-                OTSpacer(minLength: .sm)
-                Text(task.statusLabel)
-                    .otFont(.caption, weight: .semibold)
-                    .foregroundStyle(task.tone.color)
-                Image(systemName: "chevron.right")
-                    .otFont(.caption, weight: .semibold)
-                    .foregroundStyle(Tokens.Colors.textMuted)
+        OTHStack(alignment: .firstTextBaseline, spacing: .sm) {
+            StatusDot(tone: task.tone, active: task.isActive)
+            Text("\(task.number)")
+                .otFont(.caption, weight: .semibold)
+                .foregroundStyle(Tokens.Colors.textMuted)
+                .monospacedDigit()
+            OTVStack(alignment: .leading, spacing: .xxs) {
+                Text(task.title).otFont(.body).foregroundStyle(Tokens.Colors.text).lineLimit(1)
+                if let excerpt = task.excerpt {
+                    Text(excerpt).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted).lineLimit(1)
+                }
             }
-            if let excerpt = task.descriptionExcerpt {
-                Text(excerpt)
-                    .otFont(.caption)
-                    .foregroundStyle(Tokens.Colors.textMuted)
-                    .lineLimit(3)
-            }
-            OTHStack(spacing: .sm) {
-                if let category = task.category { SoftPill(text: category, tone: .neutral) }
-                if let wave = task.wave { SoftPill(text: "wave \(wave)", tone: .neutral) }
-            }
+            OTSpacer(minLength: .sm)
+            if let category = task.category { SoftPill(text: category, tone: .neutral) }
+            Text(task.statusLabel)
+                .otFont(.caption, weight: .semibold)
+                .foregroundStyle(task.tone.color)
         }
         .otPadding(.vertical, .sm)
         .otPadding(.horizontal, .md)
+        .background(task.stalled ? Tone.warning.color.opacity(Tokens.Opacity.selection) : .clear)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }
@@ -351,7 +468,7 @@ private struct RunConfigSection: View {
 
     var body: some View {
         OTVStack(alignment: .leading, spacing: .sm) {
-            SectionHeader(text: "Run configuration")
+            SectionHeader(text: "Next run")
             Card {
                 VStack(spacing: 0) {
                     row("Agent") { driverMenu }

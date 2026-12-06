@@ -185,6 +185,8 @@ pub struct PlanRowView {
     pub repository: Option<String>,
     /// The newest run's branch.
     pub branch: Option<String>,
+    /// Category, project, repository and branch, whichever the plan has, as one line.
+    pub meta: String,
     /// The inline action (Resume or Open) a row that needs you carries.
     pub action: Option<PlanRowActionView>,
     /// Its place in the loop queue (1-based, the card's number) when it is in it, whatever its
@@ -234,6 +236,48 @@ pub struct FilterChipView {
     pub selected: bool,
 }
 
+/// One choice of the sort menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SortOptionView {
+    pub sort: PlanSort,
+    pub label: String,
+    pub selected: bool,
+}
+
+/// The sort choices, in the menu's order.
+const SORTS: [(PlanSort, &str); 3] = [
+    (PlanSort::Updated, "Last updated"),
+    (PlanSort::Created, "Created"),
+    (PlanSort::Title, "Title"),
+];
+
+/// The sort menu's choices, `sort` selected.
+fn sort_options(sort: PlanSort) -> Vec<SortOptionView> {
+    SORTS
+        .iter()
+        .map(|&(s, label)| SortOptionView {
+            sort: s,
+            label: label.to_owned(),
+            selected: s == sort,
+        })
+        .collect()
+}
+
+/// Category, project, repository and branch, whichever the plan has, joined by " · ".
+fn meta_line(
+    category: &str,
+    project: Option<&ProjectRefView>,
+    repository: Option<&str>,
+    branch: Option<&str>,
+) -> String {
+    let mut parts: Vec<&str> = vec![category];
+    parts.extend(project.map(|p| p.name.as_str()));
+    parts.extend(repository);
+    parts.extend(branch);
+    parts.retain(|p| !p.is_empty());
+    parts.join(" · ")
+}
+
 /// The plans list, ready to draw.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlansView {
@@ -246,6 +290,8 @@ pub struct PlansView {
     /// The title filter as typed; empty when there is none.
     pub title: String,
     pub sort: PlanSort,
+    /// The sort choices in the menu's order, the current one selected.
+    pub sort_options: Vec<SortOptionView>,
     /// Rows sit under group headers (the default); off, one flat list.
     pub grouped: bool,
     /// Every project, by name: the project filter's choices. Empty until some are loaded.
@@ -322,6 +368,14 @@ pub(crate) fn plan_row(r: &PlanSnapshot, catalog: &Catalog) -> PlanRowView {
         .project_id
         .and_then(|id| catalog.project(id))
         .map(|p| ProjectRefView::of(&p.project));
+    let repository = repository_name(r, catalog);
+    let branch = r.latest_run.as_ref().and_then(|run| run.branch.clone());
+    let meta = meta_line(
+        &r.plan.category,
+        project.as_ref(),
+        repository.as_deref(),
+        branch.as_deref(),
+    );
     PlanRowView {
         id: r.plan.id.to_string(),
         title: r.plan.title.clone(),
@@ -343,8 +397,9 @@ pub(crate) fn plan_row(r: &PlanSnapshot, catalog: &Catalog) -> PlanRowView {
             .as_ref()
             .map(|run| run_label(run.status).to_owned()),
         latest_run_tone: r.latest_run.as_ref().map(|run| Tone::of_run(run.status)),
-        repository: repository_name(r, catalog),
-        branch: r.latest_run.as_ref().and_then(|run| run.branch.clone()),
+        repository,
+        branch,
+        meta,
         loop_queue_number: None,
         can_queue: false,
     }
@@ -702,6 +757,7 @@ impl PlansScreen {
             filter: self.filter,
             title: self.title.clone(),
             sort: self.sort,
+            sort_options: sort_options(self.sort),
             projects: catalog
                 .projects()
                 .iter()
@@ -733,6 +789,35 @@ mod tests {
 
     use super::*;
     use crate::testing::plan;
+
+    #[test]
+    fn the_meta_line_joins_what_the_plan_has() {
+        let (catalog, _) = crate::testing::catalog_with_project(&["Apex"], 0);
+        let project = ProjectRefView::of(&catalog.projects()[0].project);
+        assert_eq!(meta_line("feature", None, None, None), "feature");
+        assert_eq!(
+            meta_line("feature", Some(&project), Some("apex"), Some("main")),
+            format!("feature · {} · apex · main", project.name)
+        );
+        assert_eq!(meta_line("", None, Some("apex"), None), "apex");
+        assert_eq!(meta_line("", None, None, None), "");
+    }
+
+    #[test]
+    fn the_sort_menu_selects_the_current_sort() {
+        let labels: Vec<_> = sort_options(PlanSort::Title)
+            .into_iter()
+            .map(|o| (o.label, o.selected))
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                ("Last updated".to_owned(), false),
+                ("Created".to_owned(), false),
+                ("Title".to_owned(), true),
+            ]
+        );
+    }
 
     /// A screen showing every plan, the default filter being Active.
     fn all_plans() -> PlansScreen {

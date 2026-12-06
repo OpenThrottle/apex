@@ -62,8 +62,8 @@ use ot_app_core::{
     ScheduledWorktreeInput, ScheduledWorktreeRowView, ScheduledWorktreesView, ScreenProblem,
     ScreenView, SearchGroupView, SearchHitView, SearchView, SegmentView, SessionActionView,
     SessionCommand, SessionDividerKind, SessionDividerView, SessionView, SettingsPage,
-    SettingsPageEntry, SettingsReveal, SettingsView, SlashCommandView, SourceKind, StepperView,
-    SwatchView, Tab, TabEntry, TargetChoiceView, TargetGroupView, TaskDetailRowView,
+    SettingsPageEntry, SettingsReveal, SettingsView, SlashCommandView, SortOptionView, SourceKind,
+    StepperView, SwatchView, Tab, TabEntry, TargetChoiceView, TargetGroupView, TaskDetailRowView,
     TaskDetailView, TaskGroupView, TaskMessageView, TaskPanelView, TaskRefView, TaskRowView,
     TaskTab, TerminalBytes, TerminalPanelView, TerminalTabView, TerminalView, TextGenChoiceView,
     TextGenInput, TextGenRowView, TextGenSettingsView, TextGenTestView, TextScale, ToastActionView,
@@ -138,6 +138,9 @@ use ot_app_core::{McpImportInput, McpImportRenameView, McpImportRowView, McpImpo
 use ot_app_core::{
     Notification as CoreNotification, NotificationsView, Notifier as CoreNotifier,
     Platform as CorePlatform,
+};
+use ot_app_core::{
+    PopoverGroupView, PopoverItem, PopoverList, PopoverListView, PopoverRowView, step_tab,
 };
 
 uniffi::setup_scaffolding!();
@@ -2730,6 +2733,7 @@ pub struct PlanRowView {
     pub latest_run_tone: Option<Tone>,
     pub repository: Option<String>,
     pub branch: Option<String>,
+    pub meta: String,
     pub action: Option<PlanRowActionView>,
     pub loop_queue_number: Option<u32>,
     pub can_queue: bool,
@@ -2836,6 +2840,13 @@ pub struct ProjectChoice {
 }
 
 #[uniffi::remote(Record)]
+pub struct SortOptionView {
+    pub sort: PlanSort,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
 pub struct PlansView {
     pub rows: Vec<PlanRowView>,
     pub groups: Vec<PlanGroupView>,
@@ -2843,6 +2854,7 @@ pub struct PlansView {
     pub filter: PlanFilter,
     pub title: String,
     pub sort: PlanSort,
+    pub sort_options: Vec<SortOptionView>,
     pub grouped: bool,
     pub projects: Vec<ProjectRefView>,
     pub project_filter: Option<ProjectRefView>,
@@ -3052,6 +3064,130 @@ pub struct RouteToolbarView {
     pub primary: Option<PrimaryActionView>,
     pub stepper: Option<ToolbarStepperView>,
     pub menus: Vec<ToolbarMenuView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct PopoverItem {
+    pub id: String,
+    pub title: String,
+    pub detail: Option<String>,
+    pub group: Option<String>,
+    pub disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct PopoverRowView {
+    pub id: String,
+    pub title: String,
+    pub title_highlights: Vec<HighlightRange>,
+    pub detail: Option<String>,
+    pub detail_highlights: Vec<HighlightRange>,
+    pub selected: bool,
+    pub highlighted: bool,
+    pub disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct PopoverGroupView {
+    pub label: Option<String>,
+    pub rows: Vec<PopoverRowView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct PopoverListView {
+    pub query: String,
+    pub groups: Vec<PopoverGroupView>,
+    pub empty_message: Option<String>,
+}
+
+/// The searchable popover list's query and keyboard place. Swift holds one per open popover and
+/// passes the candidate items on every call; app-core does the ranking, grouping and highlight.
+#[derive(Debug, Default, uniffi::Object)]
+pub struct PopoverListState {
+    inner: Mutex<PopoverList>,
+}
+
+#[uniffi::export]
+impl PopoverListState {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// The search box changed; the highlight goes back to the first row.
+    pub fn set_query(&self, query: String) {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .set_query(query);
+    }
+
+    /// Up or Down: move the highlight by `delta` rows, wrapping.
+    pub fn move_highlight(&self, items: Vec<PopoverItem>, delta: i32) {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .move_highlight(&items, delta);
+    }
+
+    /// Return: the highlighted row's id, unless it is disabled or there is none.
+    pub fn choose(&self, items: Vec<PopoverItem>) -> Option<String> {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .choose(&items)
+    }
+
+    /// The list as drawn; the row whose id is `selected` carries the check.
+    pub fn view(&self, items: Vec<PopoverItem>, selected: Option<String>) -> PopoverListView {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .view(&items, selected.as_deref())
+    }
+}
+
+/// The index of the tab after `current` in a row of `len`, wrapping; `delta` is -1 or +1.
+#[uniffi::export]
+pub fn underline_tab_step(current: u32, len: u32, delta: i32) -> Option<u32> {
+    step_tab(current as usize, len as usize, delta).and_then(|at| u32::try_from(at).ok())
+}
+
+/// The plan tab at `index` in the tab row, `None` past the end.
+#[uniffi::export]
+pub fn plan_tab_at(index: u32) -> Option<PlanTab> {
+    PlanTab::at(index as usize)
+}
+
+/// The task panel tab at `index` in the tab row, `None` past the end.
+#[uniffi::export]
+pub fn task_tab_at(index: u32) -> Option<TaskTab> {
+    TaskTab::ALL.get(index as usize).copied()
+}
+
+/// The project picker's rows: "All projects" (id `""`) first, a Recent group, then the projects
+/// under their repository's owner.
+#[uniffi::export]
+pub fn project_picker_items(choices: Vec<ProjectChoice>) -> Vec<PopoverItem> {
+    ot_app_core::project_items(&choices)
+}
+
+/// The project picker trigger's text while only plans with no project show.
+#[uniffi::export]
+pub fn no_project_label() -> String {
+    ot_app_core::NO_PROJECT_LABEL.to_owned()
+}
+
+/// The project picker's footer entry that selects the no-project filter.
+#[uniffi::export]
+pub fn no_project_footer() -> String {
+    ot_app_core::NO_PROJECT_FOOTER.to_owned()
+}
+
+/// The intent a click on a plan row's inline action (Resume or Open) sends for `plan_id`.
+#[uniffi::export]
+pub fn plan_row_action_intent(action: PlanRowActionView, plan_id: String) -> Intent {
+    action.intent(&plan_id)
 }
 
 #[uniffi::remote(Record)]

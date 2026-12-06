@@ -175,15 +175,17 @@ private struct MacShell: View {
         // Equatable: the list is diffed again only when a tab, a count or the selection changes,
         // not on every push (a streaming reply pushes many times a second).
         SidebarTabs(
-            tabs: model.view?.tabs ?? [], settingsPages: model.view?.settingsPages ?? [],
-            selected: selection.wrappedValue, select: { selection.wrappedValue = $0 }
+            tabs: model.view?.tabs ?? [], livePlans: model.view?.livePlans ?? [],
+            settingsPages: model.view?.settingsPages ?? [], connection: model.view?.connection,
+            selected: selection.wrappedValue, select: { selection.wrappedValue = $0 },
+            send: model.send
         )
         .equatable()
         // The system sidebar button belongs to this column and cannot carry a tooltip; `body` adds
         // our own in its place, which stays in the toolbar while the sidebar is hidden.
         .toolbar(removing: .sidebarToggle)
         // Last, so the split view reads it. Wide enough for "Repositories" beside its count.
-        .navigationSplitViewColumnWidth(min: 190, ideal: 200, max: 260)
+        .navigationSplitViewColumnWidth(min: Tokens.Layout.sidebar, ideal: 220, max: 300)
     }
 
     /// The split view's columns, from the model's `sidebarHidden` (⌘B). Hiding the sidebar leaves
@@ -295,70 +297,178 @@ private enum SidebarItem: Hashable {
     case settingsPage(SettingsPage)
 }
 
-/// Sends a click on the row that is already selected. `List(selection:)` calls its setter only
-/// when the selection changes, so without this, clicking Plans on a plan detail (which sits under
-/// Plans and keeps it selected) never reaches app-core, which pops back to the tab's root.
-private struct Reselect: ViewModifier {
-    let item: SidebarItem
+/// The sidebar, as the Dioxus `TabBar` lays it out: a jump field, Plans with its live plans, the
+/// Work and Library sections, and Settings with the connection state pinned to the foot. Labels,
+/// counts, order and notes come from app-core; this only draws them.
+private struct SidebarTabs: View, Equatable {
+    let tabs: [TabEntry]
+    let livePlans: [LivePlanView]
+    let settingsPages: [SettingsPageEntry]
+    let connection: ConnectionView?
     let selected: SidebarItem?
     let select: (SidebarItem?) -> Void
+    let send: (Intent) -> Void
 
-    func body(content: Content) -> some View {
-        content
-            .frame(maxWidth: .infinity, alignment: .leading)
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.tabs == rhs.tabs && lhs.livePlans == rhs.livePlans && lhs.settingsPages == rhs.settingsPages
+            && lhs.connection == rhs.connection && lhs.selected == rhs.selected
+    }
+
+    private static let work: [Tab] = [.chats, .scheduled, .issues]
+    private static let library: [Tab] = [.projects, .repositories, .search, .usage]
+
+    var body: some View {
+        OTVStack(alignment: .leading, spacing: .xxs) {
+            jumpField
+            ScrollView {
+                OTVStack(alignment: .leading, spacing: .md) {
+                    OTVStack(alignment: .leading, spacing: .xxs) {
+                        row(.plans)
+                        ForEach(livePlans, id: \.id) { plan in
+                            LivePlanRow(plan: plan) {
+                                if plan.opensRun {
+                                    send(.openRun(planId: plan.id, runId: nil))
+                                } else {
+                                    send(.openPlan(planId: plan.id))
+                                }
+                            }
+                        }
+                    }
+                    section("Work", Self.work)
+                    section("Library", Self.library)
+                }
+            }
+            foot
+        }
+        .otPadding(.horizontal, .sm)
+        .otPadding(.vertical, .sm)
+    }
+
+    private var jumpField: some View {
+        Button { send(.openCommander) } label: {
+            OTHStack(spacing: .sm) {
+                Image(systemName: Tab.search.icon)
+                Text("Jump to…")
+                Spacer(minLength: 0)
+                Text("⌘K").otFont(.mono)
+            }
+            .otFont(.body)
+            .foregroundStyle(Tokens.Colors.textMuted)
+            .otPadding(.horizontal, .sm)
+            .otPadding(.vertical, .xs)
+            .background(Tokens.Colors.surface, in: RoundedRectangle(cornerRadius: Tokens.Radius.md))
             .contentShape(Rectangle())
-            .simultaneousGesture(TapGesture().onEnded {
-                // A click on another row is the List's own selection change; sending it here too
-                // would open the tab twice.
-                if selected == item { select(item) }
-            })
+        }
+        .buttonStyle(.plain)
+        .help("Jump to a plan, a thread or a command")
+        .otPadding(.bottom, .sm)
+    }
+
+    private func section(_ title: String, _ list: [Tab]) -> some View {
+        OTVStack(alignment: .leading, spacing: .xxs) {
+            Text(title)
+                .otFont(.caption, weight: .medium)
+                .foregroundStyle(Tokens.Colors.textMuted)
+                .otPadding(.horizontal, .sm)
+            ForEach(list, id: \.self) { row($0) }
+        }
+    }
+
+    private func row(_ tab: Tab) -> some View {
+        let count = tabs.first(where: { $0.tab == tab })?.count
+        return SidebarRow(selected: selected == .tab(tab)) {
+            select(.tab(tab))
+        } content: {
+            OTHStack(spacing: .sm) {
+                Image(systemName: tab.icon)
+                Text(tab.label)
+                if let count {
+                    Spacer(minLength: 0)
+                    Text("\(count)")
+                        .otFont(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(Tokens.Colors.textMuted)
+                }
+            }
+            .otFont(.body)
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    private var foot: some View {
+        OTVStack(alignment: .leading, spacing: .xxs) {
+            // Empty unless Settings is selected (app-core's `settingsPages`).
+            ForEach(settingsPages, id: \.page) { entry in
+                SidebarRow(selected: selected == .settingsPage(entry.page)) {
+                    select(.settingsPage(entry.page))
+                } content: {
+                    Text(entry.label).otFont(.body).otPadding(.leading, .xl)
+                }
+            }
+            row(.settings)
+            if let connection {
+                OTHStack(spacing: .sm) {
+                    Circle().fill(connection.tone.color)
+                        .frame(width: Tokens.Layout.dot, height: Tokens.Layout.dot)
+                    Text(connection.label)
+                        .otFont(.caption)
+                        .foregroundStyle(Tokens.Colors.textMuted)
+                        .lineLimit(1)
+                }
+                .otPadding(.horizontal, .sm)
+                .otPadding(.vertical, .xs)
+                .help(connection.detail ?? connection.label)
+                .accessibilityElement(children: .combine)
+            }
+        }
     }
 }
 
-/// The sidebar: the tabs, with Settings' pages under it while it is selected.
-private struct SidebarTabs: View, Equatable {
-    let tabs: [TabEntry]
-    let settingsPages: [SettingsPageEntry]
-    let selected: SidebarItem?
-    let select: (SidebarItem?) -> Void
-
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.tabs == rhs.tabs && lhs.settingsPages == rhs.settingsPages && lhs.selected == rhs.selected
-    }
+/// One sidebar row. The selected row gets the selection wash, not a solid accent.
+private struct SidebarRow<Content: View>: View {
+    let selected: Bool
+    let action: () -> Void
+    @ViewBuilder let content: Content
 
     var body: some View {
-        List(selection: Binding(get: { selected }, set: select)) {
-            ForEach(tabs, id: \.tab) { entry in
-                let tab = entry.tab
-                // The sidebar's system font ignores the user's text size; the token font follows it,
-                // and the symbol follows the font. The system label spacing does not grow with it.
-                OTHStack(spacing: .sm) {
-                    Image(systemName: tab.icon)
-                    Text(tab.label)
-                    // Smaller than the label, so a row is as tall with a count as without.
-                    if let count = entry.count {
-                        Spacer(minLength: 0)
-                        Text("\(count)")
-                            .otFont(.caption)
-                            .monospacedDigit()
-                            .foregroundStyle(Tokens.Colors.textMuted)
-                    }
-                }
-                .otFont(.body)
-                .accessibilityElement(children: .combine)
-                .modifier(Reselect(item: .tab(tab), selected: selected, select: select))
-                .tag(SidebarItem.tab(tab))
-                if tab == .settings {
-                    // Empty unless Settings is selected (app-core's `settingsPages`).
-                    ForEach(settingsPages, id: \.page) { entry in
-                        Text(entry.label)
-                            .otFont(.body)
-                            .otPadding(.leading, .xl)
-                            .tag(SidebarItem.settingsPage(entry.page))
-                    }
-                }
-            }
+        Button(action: action) {
+            content
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .otPadding(.horizontal, .sm)
+                .otPadding(.vertical, .xs)
+                .background(
+                    selected ? OTTheme.selection : Color.clear,
+                    in: RoundedRectangle(cornerRadius: Tokens.Radius.md))
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// One live plan under Plans: a tone dot, the title and a short note (amber when it needs you).
+private struct LivePlanRow: View {
+    let plan: LivePlanView
+    let open: () -> Void
+
+    var body: some View {
+        Button(action: open) {
+            OTHStack(spacing: .sm) {
+                Circle().fill(plan.tone.color).frame(width: Tokens.Layout.dot, height: Tokens.Layout.dot)
+                Text(plan.title).otFont(.caption).lineLimit(1)
+                Spacer(minLength: 0)
+                Text(plan.note)
+                    .otFont(.caption)
+                    .foregroundStyle(plan.needsYou ? Tokens.Colors.toneWarning : Tokens.Colors.textMuted)
+                    .lineLimit(1)
+            }
+            .otPadding(.leading, .md)
+            .otPadding(.horizontal, .sm)
+            .otPadding(.vertical, .xxs)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("\(plan.title): \(plan.detail)")
     }
 }
 
@@ -473,7 +583,12 @@ struct ScreenContainer: View {
                         }
                         ScreenContent(screen: view.screen, send: model.send, online: view.connection.online)
                     }
-                    .navigationTitle(view.title)
+                    #if os(macOS)
+                    // The toolbar's breadcrumb already names the route; a title beside it repeats it.
+                    .navigationTitle(view.toolbar?.breadcrumb == nil ? view.title : "")
+                    #else
+                    .navigationTitle(view.toolbar?.breadcrumb?.current ?? view.title)
+                    #endif
                     #if os(iOS)
                     .navigationBarTitleDisplayMode(.inline)
                     #endif
@@ -484,6 +599,9 @@ struct ScreenContainer: View {
                                     Label("Back", systemImage: "chevron.backward")
                                 }
                             }
+                        }
+                        if let toolbar = view.toolbar {
+                            RouteToolbarContent(toolbar: toolbar, send: model.send)
                         }
                         #if os(iOS)
                         ToolbarItem(placement: .primaryAction) {

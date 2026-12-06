@@ -2657,6 +2657,200 @@ public func FfiConverterTypePlatform_lift(_ handle: UInt64) throws -> Platform {
 
 
 /**
+ * The searchable popover list's query and keyboard place. Swift holds one per open popover and
+ * passes the candidate items on every call; app-core does the ranking, grouping and highlight.
+ */
+public protocol PopoverListStateProtocol: AnyObject, Sendable {
+    
+    /**
+     * Return: the highlighted row's id, unless it is disabled or there is none.
+     */
+    func choose(items: [PopoverItem])  -> String?
+    
+    /**
+     * Up or Down: move the highlight by `delta` rows, wrapping.
+     */
+    func moveHighlight(items: [PopoverItem], delta: Int32) 
+    
+    /**
+     * The search box changed; the highlight goes back to the first row.
+     */
+    func setQuery(query: String) 
+    
+    /**
+     * The list as drawn; the row whose id is `selected` carries the check.
+     */
+    func view(items: [PopoverItem], selected: String?)  -> PopoverListView
+    
+}
+/**
+ * The searchable popover list's query and keyboard place. Swift holds one per open popover and
+ * passes the candidate items on every call; app-core does the ranking, grouping and highlight.
+ */
+open class PopoverListState: PopoverListStateProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_ot_ffi_fn_clone_popoverliststate(self.handle, $0) }
+    }
+public convenience init() {
+    let handle =
+        try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_constructor_popoverliststate_new(uniffiCallStatus
+    )
+}
+    self.init(unsafeFromHandle: handle)
+}
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_ot_ffi_fn_free_popoverliststate(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * Return: the highlighted row's id, unless it is disabled or there is none.
+     */
+open func choose(items: [PopoverItem]) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_method_popoverliststate_choose(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceTypePopoverItem.lower(items),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Up or Down: move the highlight by `delta` rows, wrapping.
+     */
+open func moveHighlight(items: [PopoverItem], delta: Int32)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_method_popoverliststate_move_highlight(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceTypePopoverItem.lower(items),
+        FfiConverterInt32.lower(delta),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The search box changed; the highlight goes back to the first row.
+     */
+open func setQuery(query: String)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_method_popoverliststate_set_query(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(query),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The list as drawn; the row whose id is `selected` carries the check.
+     */
+open func view(items: [PopoverItem], selected: String?) -> PopoverListView  {
+    return try!  FfiConverterTypePopoverListView_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_method_popoverliststate_view(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceTypePopoverItem.lower(items),
+        FfiConverterOptionString.lower(selected),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePopoverListState: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = PopoverListState
+
+    public static func lift(_ handle: UInt64) throws -> PopoverListState {
+        return PopoverListState(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: PopoverListState) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PopoverListState {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: PopoverListState, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePopoverListState_lift(_ handle: UInt64) throws -> PopoverListState {
+    return try FfiConverterTypePopoverListState.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePopoverListState_lower(_ value: PopoverListState) -> UInt64 {
+    return FfiConverterTypePopoverListState.lower(value)
+}
+
+
+
+
+
+
+/**
  * Implemented in Swift: told, on a Rust thread, when the focused terminal's buffer grew (plan
  * a80e5bd0). Terminal output alone does not render a view: hop to the main actor and pull with
  * `AppHandle.terminalBytes` from the `(epoch, end)` the widget last drew, as a render would have
@@ -17440,13 +17634,14 @@ public struct PlanRowView: Equatable, Hashable {
     public var latestRunTone: Tone?
     public var repository: String?
     public var branch: String?
+    public var meta: String
     public var action: PlanRowActionView?
     public var loopQueueNumber: UInt32?
     public var canQueue: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, title: String, statusLabel: String, tone: Tone, category: String, done: UInt32, total: UInt32, progressLabel: String, progress: Float, isActive: Bool, createdAtMs: Int64, updatedAtMs: Int64, project: ProjectRefView?, state: PlanState, latestRunLabel: String?, latestRunTone: Tone?, repository: String?, branch: String?, action: PlanRowActionView?, loopQueueNumber: UInt32?, canQueue: Bool) {
+    public init(id: String, title: String, statusLabel: String, tone: Tone, category: String, done: UInt32, total: UInt32, progressLabel: String, progress: Float, isActive: Bool, createdAtMs: Int64, updatedAtMs: Int64, project: ProjectRefView?, state: PlanState, latestRunLabel: String?, latestRunTone: Tone?, repository: String?, branch: String?, meta: String, action: PlanRowActionView?, loopQueueNumber: UInt32?, canQueue: Bool) {
         self.id = id
         self.title = title
         self.statusLabel = statusLabel
@@ -17465,6 +17660,7 @@ public struct PlanRowView: Equatable, Hashable {
         self.latestRunTone = latestRunTone
         self.repository = repository
         self.branch = branch
+        self.meta = meta
         self.action = action
         self.loopQueueNumber = loopQueueNumber
         self.canQueue = canQueue
@@ -17504,6 +17700,7 @@ public struct FfiConverterTypePlanRowView: FfiConverterRustBuffer {
                 latestRunTone: FfiConverterOptionTypeTone.read(from: &buf), 
                 repository: FfiConverterOptionString.read(from: &buf), 
                 branch: FfiConverterOptionString.read(from: &buf), 
+                meta: FfiConverterString.read(from: &buf), 
                 action: FfiConverterOptionTypePlanRowActionView.read(from: &buf), 
                 loopQueueNumber: FfiConverterOptionUInt32.read(from: &buf), 
                 canQueue: FfiConverterBool.read(from: &buf)
@@ -17529,6 +17726,7 @@ public struct FfiConverterTypePlanRowView: FfiConverterRustBuffer {
         FfiConverterOptionTypeTone.write(value.latestRunTone, into: &buf)
         FfiConverterOptionString.write(value.repository, into: &buf)
         FfiConverterOptionString.write(value.branch, into: &buf)
+        FfiConverterString.write(value.meta, into: &buf)
         FfiConverterOptionTypePlanRowActionView.write(value.action, into: &buf)
         FfiConverterOptionUInt32.write(value.loopQueueNumber, into: &buf)
         FfiConverterBool.write(value.canQueue, into: &buf)
@@ -17710,6 +17908,7 @@ public struct PlansView: Equatable, Hashable {
     public var filter: PlanFilter
     public var title: String
     public var sort: PlanSort
+    public var sortOptions: [SortOptionView]
     public var grouped: Bool
     public var projects: [ProjectRefView]
     public var projectFilter: ProjectRefView?
@@ -17726,13 +17925,14 @@ public struct PlansView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(rows: [PlanRowView], groups: [PlanGroupView], filters: [FilterChipView], filter: PlanFilter, title: String, sort: PlanSort, grouped: Bool, projects: [ProjectRefView], projectFilter: ProjectRefView?, noProjectFilter: Bool, projectChoices: [ProjectChoice], total: UInt32, loading: Bool, hasMore: Bool, canLoadMore: Bool, loadingMore: Bool, stale: Bool, emptyMessage: String?, loopQueue: LoopQueuePanelView) {
+    public init(rows: [PlanRowView], groups: [PlanGroupView], filters: [FilterChipView], filter: PlanFilter, title: String, sort: PlanSort, sortOptions: [SortOptionView], grouped: Bool, projects: [ProjectRefView], projectFilter: ProjectRefView?, noProjectFilter: Bool, projectChoices: [ProjectChoice], total: UInt32, loading: Bool, hasMore: Bool, canLoadMore: Bool, loadingMore: Bool, stale: Bool, emptyMessage: String?, loopQueue: LoopQueuePanelView) {
         self.rows = rows
         self.groups = groups
         self.filters = filters
         self.filter = filter
         self.title = title
         self.sort = sort
+        self.sortOptions = sortOptions
         self.grouped = grouped
         self.projects = projects
         self.projectFilter = projectFilter
@@ -17770,6 +17970,7 @@ public struct FfiConverterTypePlansView: FfiConverterRustBuffer {
                 filter: FfiConverterTypePlanFilter.read(from: &buf), 
                 title: FfiConverterString.read(from: &buf), 
                 sort: FfiConverterTypePlanSort.read(from: &buf), 
+                sortOptions: FfiConverterSequenceTypeSortOptionView.read(from: &buf), 
                 grouped: FfiConverterBool.read(from: &buf), 
                 projects: FfiConverterSequenceTypeProjectRefView.read(from: &buf), 
                 projectFilter: FfiConverterOptionTypeProjectRefView.read(from: &buf), 
@@ -17793,6 +17994,7 @@ public struct FfiConverterTypePlansView: FfiConverterRustBuffer {
         FfiConverterTypePlanFilter.write(value.filter, into: &buf)
         FfiConverterString.write(value.title, into: &buf)
         FfiConverterTypePlanSort.write(value.sort, into: &buf)
+        FfiConverterSequenceTypeSortOptionView.write(value.sortOptions, into: &buf)
         FfiConverterBool.write(value.grouped, into: &buf)
         FfiConverterSequenceTypeProjectRefView.write(value.projects, into: &buf)
         FfiConverterOptionTypeProjectRefView.write(value.projectFilter, into: &buf)
@@ -17822,6 +18024,262 @@ public func FfiConverterTypePlansView_lift(_ buf: RustBuffer) throws -> PlansVie
 #endif
 @Sendable public func FfiConverterTypePlansView_lower(_ value: PlansView) -> RustBuffer {
     return FfiConverterTypePlansView.lower(value)
+}
+
+
+public struct PopoverGroupView: Equatable, Hashable {
+    public var label: String?
+    public var rows: [PopoverRowView]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(label: String?, rows: [PopoverRowView]) {
+        self.label = label
+        self.rows = rows
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PopoverGroupView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePopoverGroupView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PopoverGroupView {
+        return
+            try PopoverGroupView(
+                label: FfiConverterOptionString.read(from: &buf), 
+                rows: FfiConverterSequenceTypePopoverRowView.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PopoverGroupView, into buf: inout [UInt8]) {
+        FfiConverterOptionString.write(value.label, into: &buf)
+        FfiConverterSequenceTypePopoverRowView.write(value.rows, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePopoverGroupView_lift(_ buf: RustBuffer) throws -> PopoverGroupView {
+    return try FfiConverterTypePopoverGroupView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePopoverGroupView_lower(_ value: PopoverGroupView) -> RustBuffer {
+    return FfiConverterTypePopoverGroupView.lower(value)
+}
+
+
+public struct PopoverItem: Equatable, Hashable {
+    public var id: String
+    public var title: String
+    public var detail: String?
+    public var group: String?
+    public var disabledReason: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, title: String, detail: String?, group: String?, disabledReason: String?) {
+        self.id = id
+        self.title = title
+        self.detail = detail
+        self.group = group
+        self.disabledReason = disabledReason
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PopoverItem: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePopoverItem: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PopoverItem {
+        return
+            try PopoverItem(
+                id: FfiConverterString.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                detail: FfiConverterOptionString.read(from: &buf), 
+                group: FfiConverterOptionString.read(from: &buf), 
+                disabledReason: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PopoverItem, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterOptionString.write(value.detail, into: &buf)
+        FfiConverterOptionString.write(value.group, into: &buf)
+        FfiConverterOptionString.write(value.disabledReason, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePopoverItem_lift(_ buf: RustBuffer) throws -> PopoverItem {
+    return try FfiConverterTypePopoverItem.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePopoverItem_lower(_ value: PopoverItem) -> RustBuffer {
+    return FfiConverterTypePopoverItem.lower(value)
+}
+
+
+public struct PopoverListView: Equatable, Hashable {
+    public var query: String
+    public var groups: [PopoverGroupView]
+    public var emptyMessage: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(query: String, groups: [PopoverGroupView], emptyMessage: String?) {
+        self.query = query
+        self.groups = groups
+        self.emptyMessage = emptyMessage
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PopoverListView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePopoverListView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PopoverListView {
+        return
+            try PopoverListView(
+                query: FfiConverterString.read(from: &buf), 
+                groups: FfiConverterSequenceTypePopoverGroupView.read(from: &buf), 
+                emptyMessage: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PopoverListView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.query, into: &buf)
+        FfiConverterSequenceTypePopoverGroupView.write(value.groups, into: &buf)
+        FfiConverterOptionString.write(value.emptyMessage, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePopoverListView_lift(_ buf: RustBuffer) throws -> PopoverListView {
+    return try FfiConverterTypePopoverListView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePopoverListView_lower(_ value: PopoverListView) -> RustBuffer {
+    return FfiConverterTypePopoverListView.lower(value)
+}
+
+
+public struct PopoverRowView: Equatable, Hashable {
+    public var id: String
+    public var title: String
+    public var titleHighlights: [HighlightRange]
+    public var detail: String?
+    public var detailHighlights: [HighlightRange]
+    public var selected: Bool
+    public var highlighted: Bool
+    public var disabledReason: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, title: String, titleHighlights: [HighlightRange], detail: String?, detailHighlights: [HighlightRange], selected: Bool, highlighted: Bool, disabledReason: String?) {
+        self.id = id
+        self.title = title
+        self.titleHighlights = titleHighlights
+        self.detail = detail
+        self.detailHighlights = detailHighlights
+        self.selected = selected
+        self.highlighted = highlighted
+        self.disabledReason = disabledReason
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PopoverRowView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePopoverRowView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PopoverRowView {
+        return
+            try PopoverRowView(
+                id: FfiConverterString.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                titleHighlights: FfiConverterSequenceTypeHighlightRange.read(from: &buf), 
+                detail: FfiConverterOptionString.read(from: &buf), 
+                detailHighlights: FfiConverterSequenceTypeHighlightRange.read(from: &buf), 
+                selected: FfiConverterBool.read(from: &buf), 
+                highlighted: FfiConverterBool.read(from: &buf), 
+                disabledReason: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PopoverRowView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterSequenceTypeHighlightRange.write(value.titleHighlights, into: &buf)
+        FfiConverterOptionString.write(value.detail, into: &buf)
+        FfiConverterSequenceTypeHighlightRange.write(value.detailHighlights, into: &buf)
+        FfiConverterBool.write(value.selected, into: &buf)
+        FfiConverterBool.write(value.highlighted, into: &buf)
+        FfiConverterOptionString.write(value.disabledReason, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePopoverRowView_lift(_ buf: RustBuffer) throws -> PopoverRowView {
+    return try FfiConverterTypePopoverRowView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePopoverRowView_lower(_ value: PopoverRowView) -> RustBuffer {
+    return FfiConverterTypePopoverRowView.lower(value)
 }
 
 
@@ -23829,6 +24287,64 @@ public func FfiConverterTypeSlashCommandView_lift(_ buf: RustBuffer) throws -> S
 #endif
 @Sendable public func FfiConverterTypeSlashCommandView_lower(_ value: SlashCommandView) -> RustBuffer {
     return FfiConverterTypeSlashCommandView.lower(value)
+}
+
+
+public struct SortOptionView: Equatable, Hashable {
+    public var sort: PlanSort
+    public var label: String
+    public var selected: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(sort: PlanSort, label: String, selected: Bool) {
+        self.sort = sort
+        self.label = label
+        self.selected = selected
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SortOptionView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSortOptionView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SortOptionView {
+        return
+            try SortOptionView(
+                sort: FfiConverterTypePlanSort.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                selected: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SortOptionView, into buf: inout [UInt8]) {
+        FfiConverterTypePlanSort.write(value.sort, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterBool.write(value.selected, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSortOptionView_lift(_ buf: RustBuffer) throws -> SortOptionView {
+    return try FfiConverterTypeSortOptionView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSortOptionView_lower(_ value: SortOptionView) -> RustBuffer {
+    return FfiConverterTypeSortOptionView.lower(value)
 }
 
 
@@ -45747,6 +46263,54 @@ fileprivate struct FfiConverterOptionTypeIntent: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypePlanTab: FfiConverterRustBuffer {
+    typealias SwiftType = PlanTab?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypePlanTab.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypePlanTab.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeTaskTab: FfiConverterRustBuffer {
+    typealias SwiftType = TaskTab?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeTaskTab.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeTaskTab.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeTone: FfiConverterRustBuffer {
     typealias SwiftType = Tone?
 
@@ -47967,6 +48531,81 @@ fileprivate struct FfiConverterSequenceTypePlanTaskRowView: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypePopoverGroupView: FfiConverterRustBuffer {
+    typealias SwiftType = [PopoverGroupView]
+
+    public static func write(_ value: [PopoverGroupView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePopoverGroupView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PopoverGroupView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PopoverGroupView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePopoverGroupView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypePopoverItem: FfiConverterRustBuffer {
+    typealias SwiftType = [PopoverItem]
+
+    public static func write(_ value: [PopoverItem], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePopoverItem.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PopoverItem] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PopoverItem]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePopoverItem.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypePopoverRowView: FfiConverterRustBuffer {
+    typealias SwiftType = [PopoverRowView]
+
+    public static func write(_ value: [PopoverRowView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePopoverRowView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PopoverRowView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PopoverRowView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePopoverRowView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypePreviewFireView: FfiConverterRustBuffer {
     typealias SwiftType = [PreviewFireView]
 
@@ -48959,6 +49598,31 @@ fileprivate struct FfiConverterSequenceTypeSlashCommandView: FfiConverterRustBuf
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeSlashCommandView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeSortOptionView: FfiConverterRustBuffer {
+    typealias SwiftType = [SortOptionView]
+
+    public static func write(_ value: [SortOptionView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSortOptionView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SortOptionView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SortOptionView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSortOptionView.read(from: &buf))
         }
         return seq
     }
@@ -50548,6 +51212,61 @@ public func mcpNameProblem(name: String, taken: [String]) -> String?  {
 })
 }
 /**
+ * The project picker's footer entry that selects the no-project filter.
+ */
+public func noProjectFooter() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_func_no_project_footer(uniffiCallStatus
+    )
+})
+}
+/**
+ * The project picker trigger's text while only plans with no project show.
+ */
+public func noProjectLabel() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_func_no_project_label(uniffiCallStatus
+    )
+})
+}
+/**
+ * The intent a click on a plan row's inline action (Resume or Open) sends for `plan_id`.
+ */
+public func planRowActionIntent(action: PlanRowActionView, planId: String) -> Intent  {
+    return try!  FfiConverterTypeIntent_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_func_plan_row_action_intent(
+        FfiConverterTypePlanRowActionView_lower(action),
+        FfiConverterString.lower(planId),uniffiCallStatus
+    )
+})
+}
+/**
+ * The plan tab at `index` in the tab row, `None` past the end.
+ */
+public func planTabAt(index: UInt32) -> PlanTab?  {
+    return try!  FfiConverterOptionTypePlanTab.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_func_plan_tab_at(
+        FfiConverterUInt32.lower(index),uniffiCallStatus
+    )
+})
+}
+/**
+ * The project picker's rows: "All projects" (id `""`) first, a Recent group, then the projects
+ * under their repository's owner.
+ */
+public func projectPickerItems(choices: [ProjectChoice]) -> [PopoverItem]  {
+    return try!  FfiConverterSequenceTypePopoverItem.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_func_project_picker_items(
+        FfiConverterSequenceTypeProjectChoice.lower(choices),uniffiCallStatus
+    )
+})
+}
+/**
  * The page a sandboxed HTML surface's `WKWebView` loads (plan 01a2344c): `content` (an agent's
  * visual or an MCP App) in a sandboxed frame, themed at `text_scale`, with the relay to the `ot`
  * message handler. The Dioxus app builds the same frame from the same document.
@@ -50581,6 +51300,17 @@ public func skillNameProblem(name: String) -> String?  {
         uniffiCallStatus in
     uniffi_ot_ffi_fn_func_skill_name_problem(
         FfiConverterString.lower(name),uniffiCallStatus
+    )
+})
+}
+/**
+ * The task panel tab at `index` in the tab row, `None` past the end.
+ */
+public func taskTabAt(index: UInt32) -> TaskTab?  {
+    return try!  FfiConverterOptionTypeTaskTab.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_func_task_tab_at(
+        FfiConverterUInt32.lower(index),uniffiCallStatus
     )
 })
 }
@@ -50696,6 +51426,19 @@ public func textScaleIncreased(scale: TextScale) -> TextScale  {
     )
 })
 }
+/**
+ * The index of the tab after `current` in a row of `len`, wrapping; `delta` is -1 or +1.
+ */
+public func underlineTabStep(current: UInt32, len: UInt32, delta: Int32) -> UInt32?  {
+    return try!  FfiConverterOptionUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_func_underline_tab_step(
+        FfiConverterUInt32.lower(current),
+        FfiConverterUInt32.lower(len),
+        FfiConverterInt32.lower(delta),uniffiCallStatus
+    )
+})
+}
 
 private enum InitializationResult {
     case ok
@@ -50799,6 +51542,21 @@ private let initializationResult: InitializationResult = {
     if (uniffi_ot_ffi_checksum_func_mcp_name_problem() != 8945) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_ot_ffi_checksum_func_no_project_footer() != 11580) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_func_no_project_label() != 59308) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_func_plan_row_action_intent() != 2066) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_func_plan_tab_at() != 28051) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_func_project_picker_items() != 5248) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_ot_ffi_checksum_func_sandbox_host_page() != 21313) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -50806,6 +51564,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ot_ffi_checksum_func_skill_name_problem() != 4471) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_func_task_tab_at() != 22150) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ot_ffi_checksum_func_terminal_chord() != 57202) {
@@ -50836,6 +51597,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ot_ffi_checksum_func_text_scale_increased() != 63512) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_func_underline_tab_step() != 64427) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ot_ffi_checksum_method_apphandle_avatar() != 36227) {
@@ -50919,6 +51683,18 @@ private let initializationResult: InitializationResult = {
     if (uniffi_ot_ffi_checksum_method_platform_open_url() != 64701) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_ot_ffi_checksum_method_popoverliststate_choose() != 25610) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_method_popoverliststate_move_highlight() != 8645) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_method_popoverliststate_set_query() != 61537) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_method_popoverliststate_view() != 16655) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_ot_ffi_checksum_method_terminalbyteslistener_bytes_ready() != 6186) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -50932,6 +51708,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ot_ffi_checksum_constructor_pairflow_new() != 5269) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_constructor_popoverliststate_new() != 58413) {
         return InitializationResult.apiChecksumMismatch
     }
 

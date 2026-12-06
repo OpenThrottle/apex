@@ -626,6 +626,42 @@ void uniffi_ot_ffi_fn_method_platform_copy_text(uint64_t ptr, RustBuffer text, R
 void uniffi_ot_ffi_fn_method_platform_open_url(uint64_t ptr, RustBuffer url, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_POPOVERLISTSTATE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_POPOVERLISTSTATE
+uint64_t uniffi_ot_ffi_fn_clone_popoverliststate(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FREE_POPOVERLISTSTATE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FREE_POPOVERLISTSTATE
+void uniffi_ot_ffi_fn_free_popoverliststate(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CONSTRUCTOR_POPOVERLISTSTATE_NEW
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CONSTRUCTOR_POPOVERLISTSTATE_NEW
+uint64_t uniffi_ot_ffi_fn_constructor_popoverliststate_new(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_POPOVERLISTSTATE_CHOOSE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_POPOVERLISTSTATE_CHOOSE
+RustBuffer uniffi_ot_ffi_fn_method_popoverliststate_choose(uint64_t ptr, RustBuffer items, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_POPOVERLISTSTATE_MOVE_HIGHLIGHT
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_POPOVERLISTSTATE_MOVE_HIGHLIGHT
+void uniffi_ot_ffi_fn_method_popoverliststate_move_highlight(uint64_t ptr, RustBuffer items, int32_t delta, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_POPOVERLISTSTATE_SET_QUERY
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_POPOVERLISTSTATE_SET_QUERY
+void uniffi_ot_ffi_fn_method_popoverliststate_set_query(uint64_t ptr, RustBuffer query, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_POPOVERLISTSTATE_VIEW
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_POPOVERLISTSTATE_VIEW
+RustBuffer uniffi_ot_ffi_fn_method_popoverliststate_view(uint64_t ptr, RustBuffer items, RustBuffer selected, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_TERMINALBYTESLISTENER
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_TERMINALBYTESLISTENER
 uint64_t uniffi_ot_ffi_fn_clone_terminalbyteslistener(uint64_t handle, RustCallStatus *_Nonnull out_status
@@ -794,6 +830,33 @@ RustBuffer uniffi_ot_ffi_fn_func_markdown_parse(RustBuffer markdown, RustCallSta
 RustBuffer uniffi_ot_ffi_fn_func_mcp_name_problem(RustBuffer name, RustBuffer taken, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_NO_PROJECT_FOOTER
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_NO_PROJECT_FOOTER
+RustBuffer uniffi_ot_ffi_fn_func_no_project_footer(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_NO_PROJECT_LABEL
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_NO_PROJECT_LABEL
+RustBuffer uniffi_ot_ffi_fn_func_no_project_label(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_PLAN_ROW_ACTION_INTENT
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_PLAN_ROW_ACTION_INTENT
+RustBuffer uniffi_ot_ffi_fn_func_plan_row_action_intent(RustBuffer action, RustBuffer plan_id, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_PLAN_TAB_AT
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_PLAN_TAB_AT
+RustBuffer uniffi_ot_ffi_fn_func_plan_tab_at(uint32_t index, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_PROJECT_PICKER_ITEMS
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_PROJECT_PICKER_ITEMS
+RustBuffer uniffi_ot_ffi_fn_func_project_picker_items(RustBuffer choices, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_SANDBOX_HOST_PAGE
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_SANDBOX_HOST_PAGE
 RustBuffer uniffi_ot_ffi_fn_func_sandbox_host_page(RustBuffer content, float text_scale, RustCallStatus *_Nonnull out_status
@@ -807,6 +870,11 @@ RustBuffer uniffi_ot_ffi_fn_func_sandbox_reported_height(RustBuffer message, Rus
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_SKILL_NAME_PROBLEM
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_SKILL_NAME_PROBLEM
 RustBuffer uniffi_ot_ffi_fn_func_skill_name_problem(RustBuffer name, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_TASK_TAB_AT
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_TASK_TAB_AT
+RustBuffer uniffi_ot_ffi_fn_func_task_tab_at(uint32_t index, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_TERMINAL_CHORD
@@ -858,6 +926,11 @@ RustBuffer uniffi_ot_ffi_fn_func_text_scale_from_percent(int64_t percent, RustCa
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_TEXT_SCALE_INCREASED
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_TEXT_SCALE_INCREASED
 RustBuffer uniffi_ot_ffi_fn_func_text_scale_increased(RustBuffer scale, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_UNDERLINE_TAB_STEP
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_UNDERLINE_TAB_STEP
+RustBuffer uniffi_ot_ffi_fn_func_underline_tab_step(uint32_t current, uint32_t len, int32_t delta, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_FFI_OT_FFI_RUSTBUFFER_ALLOC
@@ -1294,6 +1367,36 @@ uint16_t uniffi_ot_ffi_checksum_func_mcp_name_problem(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_NO_PROJECT_FOOTER
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_NO_PROJECT_FOOTER
+uint16_t uniffi_ot_ffi_checksum_func_no_project_footer(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_NO_PROJECT_LABEL
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_NO_PROJECT_LABEL
+uint16_t uniffi_ot_ffi_checksum_func_no_project_label(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_PLAN_ROW_ACTION_INTENT
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_PLAN_ROW_ACTION_INTENT
+uint16_t uniffi_ot_ffi_checksum_func_plan_row_action_intent(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_PLAN_TAB_AT
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_PLAN_TAB_AT
+uint16_t uniffi_ot_ffi_checksum_func_plan_tab_at(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_PROJECT_PICKER_ITEMS
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_PROJECT_PICKER_ITEMS
+uint16_t uniffi_ot_ffi_checksum_func_project_picker_items(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_SANDBOX_HOST_PAGE
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_SANDBOX_HOST_PAGE
 uint16_t uniffi_ot_ffi_checksum_func_sandbox_host_page(void
@@ -1309,6 +1412,12 @@ uint16_t uniffi_ot_ffi_checksum_func_sandbox_reported_height(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_SKILL_NAME_PROBLEM
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_SKILL_NAME_PROBLEM
 uint16_t uniffi_ot_ffi_checksum_func_skill_name_problem(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_TASK_TAB_AT
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_TASK_TAB_AT
+uint16_t uniffi_ot_ffi_checksum_func_task_tab_at(void
     
 );
 #endif
@@ -1369,6 +1478,12 @@ uint16_t uniffi_ot_ffi_checksum_func_text_scale_from_percent(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_TEXT_SCALE_INCREASED
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_TEXT_SCALE_INCREASED
 uint16_t uniffi_ot_ffi_checksum_func_text_scale_increased(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_UNDERLINE_TAB_STEP
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_UNDERLINE_TAB_STEP
+uint16_t uniffi_ot_ffi_checksum_func_underline_tab_step(void
     
 );
 #endif
@@ -1534,6 +1649,30 @@ uint16_t uniffi_ot_ffi_checksum_method_platform_open_url(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_POPOVERLISTSTATE_CHOOSE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_POPOVERLISTSTATE_CHOOSE
+uint16_t uniffi_ot_ffi_checksum_method_popoverliststate_choose(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_POPOVERLISTSTATE_MOVE_HIGHLIGHT
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_POPOVERLISTSTATE_MOVE_HIGHLIGHT
+uint16_t uniffi_ot_ffi_checksum_method_popoverliststate_move_highlight(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_POPOVERLISTSTATE_SET_QUERY
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_POPOVERLISTSTATE_SET_QUERY
+uint16_t uniffi_ot_ffi_checksum_method_popoverliststate_set_query(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_POPOVERLISTSTATE_VIEW
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_POPOVERLISTSTATE_VIEW
+uint16_t uniffi_ot_ffi_checksum_method_popoverliststate_view(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_TERMINALBYTESLISTENER_BYTES_READY
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_TERMINALBYTESLISTENER_BYTES_READY
 uint16_t uniffi_ot_ffi_checksum_method_terminalbyteslistener_bytes_ready(void
@@ -1561,6 +1700,12 @@ uint16_t uniffi_ot_ffi_checksum_constructor_apphandle_remote(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_CONSTRUCTOR_PAIRFLOW_NEW
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_CONSTRUCTOR_PAIRFLOW_NEW
 uint16_t uniffi_ot_ffi_checksum_constructor_pairflow_new(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_CONSTRUCTOR_POPOVERLISTSTATE_NEW
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_CONSTRUCTOR_POPOVERLISTSTATE_NEW
+uint16_t uniffi_ot_ffi_checksum_constructor_popoverliststate_new(void
     
 );
 #endif
