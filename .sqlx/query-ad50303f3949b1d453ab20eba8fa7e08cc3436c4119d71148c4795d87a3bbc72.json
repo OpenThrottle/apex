@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM chat_file_marks WHERE chat_id = ?1 AND checkout_id = ?2 AND path = ?3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "ad50303f3949b1d453ab20eba8fa7e08cc3436c4119d71148c4795d87a3bbc72"
+}

@@ -52,10 +52,10 @@
 //! | the embedding model's download | [`model_fetch::ModelFetch`], in the app | [`ModelDownloadView`] (`SettingsView::model`, and `model_download` on the palette's and Search's keyword-only notice) |
 //! | the ⌘K palette, over any screen | [`commander::CommanderScreen`] | [`CommanderView`] (`AppView::commander`) |
 //!
-//! Chat (ADR-24) has one tab: [`ScreenView::ChatList`] carries the sidebar and, for a wide layout,
-//! the selected conversation beside it (`Intent::SelectChat`); a compact layout pushes the
-//! conversation over the list (`Intent::OpenChat`, [`ScreenView::Chat`]). Both views carry the
-//! sidebar, so either layout can draw both. The sidebar groups by age against a [`Clock`] and the
+//! Chat (ADR-24) has one tab: [`ScreenView::ChatList`] is the Threads page, and a thread opens as
+//! its own screen over it (`Intent::OpenChat`, [`ScreenView::Chat`]) in every layout (plan
+//! 76fc0bb7). `Intent::SelectChat` still selects a conversation beside the list without pushing it,
+//! which no UI draws any more. Both views carry the sidebar. The sidebar groups by age against a [`Clock`] and the
 //! UI's time zone (`Intent::SetUtcOffset`).
 //!
 //! Projects and repositories (ADR-25) live in one shared [`catalog::Catalog`], so a project's
@@ -111,6 +111,8 @@ pub mod mcp_import;
 pub mod mcp_settings;
 pub mod memory;
 pub mod model_fetch;
+pub mod needs_you;
+pub mod new_thread;
 pub mod notifications;
 pub mod pairing;
 pub mod picker;
@@ -158,6 +160,7 @@ pub mod terminal_themes;
 mod testing;
 pub mod text_scale;
 pub mod textgen_settings;
+pub mod thread_chrome;
 pub mod thread_repositories;
 pub mod toasts;
 pub mod usage;
@@ -187,12 +190,15 @@ pub use avatars::{AvatarCache, AvatarImage};
 pub use badge::{AvatarRef, ProjectBadge, ProjectRefView};
 pub use chat_changes::{
     ChangeGroupView, ChangedFileView, ChangesBaseChoice, ChangesBaseOptionView, ChangesInput,
-    ChangesView, DiffHunkView, DiffLineKindView, DiffLineView, GroupResultView,
-    PullRequestLinkView,
+    ChangesReviewView, ChangesView, DiffHunkView, DiffLineKindView, DiffLineView, GroupResultView,
+    PullRequestLinkView, ReviewCommentView, ReviewDirView, ReviewFileView, ReviewProgressView,
+    ReviewRepositoryView, ReviewSelectedView, ReviewTabView,
 };
 pub use chat_list::{
-    ChatDropTarget, ChatListView, ChatRowView, ChatSectionKind, ChatSectionView, GroupTargetKind,
-    GroupTargetView, NewGroupView, RowAction, RowActionView, UndoView,
+    ChatDropTarget, ChatGrouping, ChatGroupingOptionView, ChatInlineAction, ChatInlineActionView,
+    ChatListView, ChatRowState, ChatRowView, ChatSectionKind, ChatSectionView, ChatSortOptionView,
+    ChatTab, GroupTargetKind, GroupTargetView, NewGroupView, RowAction, RowActionView, UndoView,
+    row_state,
 };
 pub use chat_prefs::{ChatPrefs, WidthClass};
 pub use chat_ref::{ChatRefView, CopyActionView};
@@ -216,10 +222,12 @@ pub use connection::{
 };
 pub use control_tip::{Control, shortcut_text};
 pub use conversation::{
-    AppAskView, AppDecidedView, AppSurfaceView, ArchivedBarView, ChatPhase, ChatView,
-    LinkedIssueChipView, OpenLinkView, PermissionOutcome, QuestionOptionView, QuestionOutcome,
-    QuestionReply, QuestionView, QueuedTurnView, ToolCallView, ToolCategory, TurnItemView,
-    TurnView, UsageView, WorktreePromptView,
+    ActivityCountView, ActivityDetailView, ActivityFailureView, ActivityGroupView, ActivityKind,
+    ActivityLiveView, ActivityStepView, AppAskView, AppDecidedView, AppSurfaceView,
+    ArchivedBarView, ChatPhase, ChatView, LinkedIssueChipView, OpenLinkView, PermissionCardView,
+    PermissionOutcome, QuestionCardView, QuestionOptionView, QuestionOutcome, QuestionReply,
+    QuestionView, QueueHeaderView, QueuedTurnView, ToolCallView, ToolCategory, TurnItemView,
+    TurnView, UsageView, WorktreePromptView, app_ask_card, permission_card,
 };
 pub use detail::{
     PlanDetailView, PlanProjectEditView, PlanTaskRowView, ProjectChoiceView, ReferenceKind,
@@ -271,6 +279,15 @@ pub use mcp_settings::{
     McpTransportOverrideView, OAUTH_REDIRECT_URL, name_problem as mcp_name_problem,
 };
 pub use model_fetch::{ModelDownloadState, ModelDownloadView};
+pub use needs_you::{
+    NEXT_KEY as NEEDS_YOU_NEXT_KEY, NeedsYouOptionView, NeedsYouPermissionView,
+    NeedsYouQuestionView, NeedsYouReplyView, NeedsYouRequestView, NeedsYouView,
+};
+pub use new_thread::{
+    ISSUES_MAX as NEW_THREAD_ISSUES_MAX, NewThreadIssueView, NewThreadIssuesView, NewThreadView,
+    RECENT_MAX as NEW_THREAD_RECENT_MAX, RecentThreadView, RecentThreadsView, SetupCell,
+    SetupCellView, StagedIssueView,
+};
 pub use notifications::{LogNotifier, Notification, Notifier, NotifyPrefs, NotifyScope};
 pub use ot_charts as charts;
 pub use ot_client::domain;
@@ -315,11 +332,13 @@ pub use repositories::{
     CheckoutRowView, RepositoriesView, RepositoryDetailView, RepositoryRowView,
 };
 pub use rewind::{
-    RewindInput, RewindRepoView, RewindResultView, RewindStage, RewindView, RewoundRepoView,
+    RewindInput, RewindRepoView, RewindResultView, RewindScopeView, RewindStage, RewindUndoRowView,
+    RewindView, RewoundRepoView,
 };
 pub use route_toolbar::{
     BreadcrumbView, CrumbView, PrimaryActionView, RouteToolbarView, ToolbarActionView,
-    ToolbarMenuView, ToolbarStepperView, UnderlineTabView, step_tab,
+    ToolbarMenuView, ToolbarStatView, ToolbarStatusView, ToolbarStepperView, UnderlineTabView,
+    step_tab,
 };
 pub use run_layout::FactView;
 pub use run_output::{
@@ -345,7 +364,7 @@ pub use settings::{
     DeviceRowView, ExtraPathView, NotificationsView, PairingView, PhoneAccessView, SettingsPage,
     SettingsPageEntry, SettingsReveal, SettingsView, WakeView,
 };
-pub use sidebar::{LIVE_PLANS_SHOWN, LivePlanView};
+pub use sidebar::{LIVE_PLANS_SHOWN, LIVE_THREADS_SHOWN, LivePlanView, LiveThreadView};
 pub use skills_settings::{
     HiddenSkillRowView, SkillChoiceView, SkillOverrideRowView, SkillsInput, SkillsRepositoryView,
     SkillsView, skill_name_problem,
@@ -374,6 +393,10 @@ pub use terminal_settings::{
 pub use text_scale::{TEXT_SCALE_STEPS, TextScale};
 pub use textgen_settings::{
     TextGenChoiceView, TextGenInput, TextGenRowView, TextGenSettingsView, TextGenTestView,
+};
+pub use thread_chrome::{
+    AllowedRuleView, BranchRowView, CHANGED_FILES_SHOWN, ChangedFileRowView, PlanLink,
+    ThreadPropertiesView, ThreadStatus, ThreadStatusView,
 };
 pub use thread_repositories::{
     ThreadRepositoriesInput, ThreadRepositoriesView, ThreadRepositoryChipView,

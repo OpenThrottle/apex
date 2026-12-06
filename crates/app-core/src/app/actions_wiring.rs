@@ -36,7 +36,7 @@ impl App {
 
     /// The checkouts the thread on screen works in, the working directory first; empty when no
     /// thread is on screen.
-    fn thread_targets(&self) -> Vec<CheckoutId> {
+    pub(super) fn thread_targets(&self) -> Vec<CheckoutId> {
         if !self.thread_on_screen() {
             return Vec::new();
         }

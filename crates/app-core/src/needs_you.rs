@@ -1,0 +1,921 @@
+//! The Needs-you panel of the threads list (OT plan "threads UX round"): one thread that waits on
+//! the user at a time, with its pending question or permission request, so it can be answered
+//! without opening the thread.
+//!
+//! Which threads need the user is the list's own knowledge: the loaded rows whose
+//! [`ChatAttention`] says a turn waits on a question or a tool prompt, oldest first (the longest
+//! wait leads, and the order does not move while the list is re-sorted). What the request says
+//! is not on a row (a row has one line), so the panel reads the thread's newest turn with
+//! `chat.turns` (a window of one) and finds the request its events leave unanswered. Nothing new
+//! is asked of the daemon.
+//!
+//! Answering sends the very effects the thread's cards send ([`Effect::RespondPermission`] and
+//! [`Effect::AnswerQuestion`]), so the daemon cannot tell the two apart, and the thread, which
+//! follows the chat's stored events, shows the answer at once. The row and the panel follow the
+//! list stream: the daemon publishes the chat again when a request is resolved, whoever resolved
+//! it, and the panel then drops the request, shows the next one the thread asks, or leaves with
+//! the thread. A request answered elsewhere is therefore never offered for long, and an answer
+//! the daemon refuses ("already answered") reloads the request instead of leaving it up.
+//!
+//! The free-text reply is the thread's own "answer in your own words" for a question that has
+//! exactly one single-choice question: the text is that question's answer. For a permission
+//! request there is no such thing as a free answer, so the reply denies it with the text as the
+//! deny message, which is what the agent is told (the thread's Deny with a message). A request
+//! the panel cannot answer faithfully (several questions, several choices, a delegated thread's
+//! ask) says so and offers only Open thread.
+//!
+//! Keys: `N` steps to the next thread that needs you ([`NEXT_KEY`]); the number keys are the
+//! request card's ([`crate::conversation::request_card`]).
+
+use std::collections::{HashMap, HashSet};
+
+use ot_client::ChatTurnsPage;
+use ot_client::domain::{
+    ChatActivity, ChatAgentEvent, ChatAttention, ChatEvent, ChatId, ChatListItem, ChatTurnId,
+    PermissionChoice, Question, QuestionAnswers, TurnStatus,
+};
+use serde_json::Value;
+
+use crate::common::OFFLINE_REASON;
+use crate::conversation::{
+    PermissionCardView, QuestionCardView, option_key, permission_card, permission_summary,
+    question_card,
+};
+use crate::effect::Effect;
+use crate::stepper::StepDirection;
+
+/// The key that steps to the next thread that needs you.
+pub const NEXT_KEY: &str = "N";
+
+/// What a panel with nothing to answer says it is for.
+const TITLE: &str = "Needs you";
+
+/// What the panel can do, from the model's side: events its owner (the list) forwards.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    /// Show the previous or next thread that needs you; it wraps.
+    Step(StepDirection),
+    /// The newest turn of `chat_id` arrived; `token` echoes [`Effect::LoadNeedsYou`].
+    Loaded {
+        chat_id: ChatId,
+        token: u64,
+        page: ChatTurnsPage,
+    },
+    /// The read failed.
+    LoadFailed { chat_id: ChatId, token: u64 },
+    /// Allow once, always allow in this thread, or deny, the permission request `request_id`.
+    Permission {
+        request_id: String,
+        choice: PermissionChoice,
+    },
+    /// Pick the `index`th option of the question `request_id`.
+    Pick { request_id: String, index: usize },
+    /// The free-text reply to `request_id`.
+    Reply { request_id: String, text: String },
+    /// The daemon refused an answer (or it never arrived): offer the request again.
+    AnswerFailed { chat_id: ChatId, request_id: String },
+}
+
+/// What a thread that needs the user asks, as read from its newest turn.
+#[derive(Clone, Debug, PartialEq)]
+enum Request {
+    Permission {
+        request_id: String,
+        tool: String,
+        input: Value,
+        description: Option<String>,
+        blocked_path: Option<String>,
+    },
+    Question {
+        request_id: String,
+        questions: Vec<Question>,
+    },
+    /// Nothing of its own is unanswered: the thread waits on a delegated thread, or the request
+    /// was answered a moment ago.
+    Elsewhere,
+}
+
+/// A thread's pending request and what led up to it.
+#[derive(Clone, Debug, PartialEq)]
+struct Pending {
+    turn_id: Option<ChatTurnId>,
+    request: Request,
+    /// When the request was made, in Unix milliseconds.
+    asked_at_ms: Option<i64>,
+    /// "Read 9 files, edited 3 files, ran 1 command": what the agent did before it asked.
+    before: Option<String>,
+    /// An answer was sent and the thread has not reported it yet.
+    in_flight: bool,
+}
+
+/// What the row said when the request was read: when it no longer says it, the read is old.
+#[derive(Clone, Debug, PartialEq)]
+struct Signature {
+    attention: ChatAttention,
+    activity: Option<ChatActivity>,
+    latest_turn: Option<TurnStatus>,
+}
+
+impl Signature {
+    fn of(item: &ChatListItem) -> Self {
+        Self {
+            attention: item.attention,
+            activity: item.detail.activity.clone(),
+            latest_turn: item.detail.latest_turn,
+        }
+    }
+}
+
+#[derive(Debug)]
+enum Load {
+    Loading(u64),
+    Ready(Pending),
+    Failed,
+}
+
+#[derive(Debug)]
+struct Entry {
+    signature: Signature,
+    load: Load,
+}
+
+/// The panel's model: which thread it shows and what it knows of each candidate's request.
+#[derive(Debug, Default)]
+pub(crate) struct NeedsYou {
+    current: Option<ChatId>,
+    /// Where the shown thread sat in the order, so a thread that leaves is followed by the one
+    /// that took its place.
+    position: usize,
+    entries: HashMap<ChatId, Entry>,
+    token: u64,
+}
+
+/// The threads that need the user among `rows`, longest wait first.
+pub(crate) fn candidates(rows: &[ChatListItem]) -> Vec<&ChatListItem> {
+    let mut found: Vec<&ChatListItem> = rows
+        .iter()
+        .filter(|item| item.chat.archived_at.is_none() && item.attention.is_waiting())
+        .collect();
+    found.sort_by_key(|item| (item.chat.updated_at.0, item.chat.id));
+    found
+}
+
+impl NeedsYou {
+    /// Settle which thread is shown after anything changed, forget what is no longer a
+    /// candidate or changed under the read, and ask for the request of the one shown.
+    pub(crate) fn sync(&mut self, candidates: &[&ChatListItem], online: bool) -> Vec<Effect> {
+        let ids: Vec<ChatId> = candidates.iter().map(|item| item.chat.id).collect();
+        self.entries.retain(|id, entry| {
+            candidates
+                .iter()
+                .find(|item| item.chat.id == *id)
+                .is_some_and(|item| entry.signature == Signature::of(item))
+        });
+        self.current = self.shown(&ids);
+        if let Some(index) = self
+            .current
+            .and_then(|id| ids.iter().position(|i| *i == id))
+        {
+            self.position = index;
+        }
+        let Some(chat_id) = self.current.filter(|_| online) else {
+            return Vec::new();
+        };
+        if self.entries.contains_key(&chat_id) {
+            return Vec::new();
+        }
+        let Some(item) = candidates.iter().find(|item| item.chat.id == chat_id) else {
+            return Vec::new();
+        };
+        self.token += 1;
+        self.entries.insert(
+            chat_id,
+            Entry {
+                signature: Signature::of(item),
+                load: Load::Loading(self.token),
+            },
+        );
+        vec![Effect::LoadNeedsYou {
+            chat_id,
+            token: self.token,
+        }]
+    }
+
+    /// The thread to show: the one shown while it still needs the user, else the one that took
+    /// its place in the order.
+    fn shown(&self, ids: &[ChatId]) -> Option<ChatId> {
+        self.current.filter(|id| ids.contains(id)).or_else(|| {
+            ids.get(self.position.min(ids.len().saturating_sub(1)))
+                .copied()
+        })
+    }
+
+    /// A chat was published again: a request sent from here is no longer in flight to the thread's
+    /// knowledge, so it is read again (the next request may look the same as the last).
+    pub(crate) fn touched(&mut self, chat_id: ChatId) {
+        if matches!(
+            self.entries.get(&chat_id),
+            Some(Entry {
+                load: Load::Ready(Pending {
+                    in_flight: true,
+                    ..
+                }),
+                ..
+            })
+        ) {
+            self.entries.remove(&chat_id);
+        }
+    }
+
+    pub(crate) fn event(
+        &mut self,
+        event: Event,
+        candidates: &[&ChatListItem],
+        online: bool,
+    ) -> Vec<Effect> {
+        match event {
+            Event::Step(direction) => {
+                self.step(candidates, direction);
+                Vec::new()
+            }
+            Event::Loaded {
+                chat_id,
+                token,
+                page,
+            } => {
+                if let Some(entry) = self.entries.get_mut(&chat_id)
+                    && matches!(entry.load, Load::Loading(t) if t == token)
+                {
+                    entry.load = Load::Ready(pending_of(&page));
+                }
+                Vec::new()
+            }
+            Event::LoadFailed { chat_id, token } => {
+                if let Some(entry) = self.entries.get_mut(&chat_id)
+                    && matches!(entry.load, Load::Loading(t) if t == token)
+                {
+                    entry.load = Load::Failed;
+                }
+                Vec::new()
+            }
+            Event::AnswerFailed {
+                chat_id,
+                request_id,
+            } => {
+                let sent_here = self.ready(chat_id).is_some_and(|p| {
+                    p.in_flight && request_id_of(&p.request) == Some(request_id.as_str())
+                });
+                if sent_here {
+                    // Maybe answered elsewhere meanwhile: read what the thread asks now.
+                    self.entries.remove(&chat_id);
+                }
+                Vec::new()
+            }
+            Event::Permission { request_id, choice } => {
+                self.answer(&request_id, online, |chat_id, pending, request| {
+                    let Request::Permission { request_id, .. } = request else {
+                        return None;
+                    };
+                    Some(Effect::RespondPermission {
+                        chat_id,
+                        turn_id: pending.turn_id?,
+                        request_id: request_id.clone(),
+                        choice,
+                        message: None,
+                    })
+                })
+            }
+            Event::Pick { request_id, index } => {
+                self.answer(&request_id, online, |chat_id, pending, request| {
+                    let (question, asked) = single_choice(request)?;
+                    let label = question.options.get(index)?.label.clone();
+                    Some(Effect::AnswerQuestion {
+                        chat_id,
+                        turn_id: pending.turn_id?,
+                        request_id: asked.to_owned(),
+                        answers: Some(answers(question, label)),
+                    })
+                })
+            }
+            Event::Reply { request_id, text } => {
+                let text = text.trim().to_owned();
+                if text.is_empty() {
+                    return Vec::new();
+                }
+                self.answer(
+                    &request_id,
+                    online,
+                    |chat_id, pending, request| match request {
+                        Request::Permission { request_id, .. } => Some(Effect::RespondPermission {
+                            chat_id,
+                            turn_id: pending.turn_id?,
+                            request_id: request_id.clone(),
+                            choice: PermissionChoice::Deny,
+                            message: Some(text.clone()),
+                        }),
+                        Request::Question { .. } => {
+                            let (question, request_id) = single_choice(request)?;
+                            Some(Effect::AnswerQuestion {
+                                chat_id,
+                                turn_id: pending.turn_id?,
+                                request_id: request_id.to_owned(),
+                                answers: Some(answers(question, text.clone())),
+                            })
+                        }
+                        Request::Elsewhere => None,
+                    },
+                )
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_entry(&self, id: ChatId) -> bool {
+        self.entries.contains_key(&id)
+    }
+
+    fn ready(&self, chat_id: ChatId) -> Option<&Pending> {
+        match &self.entries.get(&chat_id)?.load {
+            Load::Ready(pending) => Some(pending),
+            _ => None,
+        }
+    }
+
+    /// Run `build` for the shown thread's pending request when it is `request_id`, still open to
+    /// an answer and not already answered from here; mark it sent.
+    fn answer(
+        &mut self,
+        request_id: &str,
+        online: bool,
+        build: impl FnOnce(ChatId, &Pending, &Request) -> Option<Effect>,
+    ) -> Vec<Effect> {
+        let Some(chat_id) = self.current.filter(|_| online) else {
+            return Vec::new();
+        };
+        let Some(Entry {
+            load: Load::Ready(pending),
+            ..
+        }) = self.entries.get_mut(&chat_id)
+        else {
+            return Vec::new();
+        };
+        if pending.in_flight || request_id_of(&pending.request) != Some(request_id) {
+            return Vec::new();
+        }
+        let Some(effect) = build(chat_id, pending, &pending.request) else {
+            return Vec::new();
+        };
+        pending.in_flight = true;
+        vec![effect]
+    }
+
+    fn step(&mut self, candidates: &[&ChatListItem], direction: StepDirection) {
+        let count = candidates.len();
+        if count < 2 {
+            return;
+        }
+        let at = self
+            .current
+            .and_then(|id| candidates.iter().position(|item| item.chat.id == id))
+            .unwrap_or(0);
+        let to = match direction {
+            StepDirection::Next => (at + 1) % count,
+            StepDirection::Previous => (at + count - 1) % count,
+        };
+        self.current = Some(candidates[to].chat.id);
+        self.position = to;
+    }
+
+    /// The panel as drawn, or `None` when nothing needs the user.
+    pub(crate) fn view(
+        &self,
+        candidates: &[&ChatListItem],
+        agent_names: &HashMap<String, String>,
+        now_ms: i64,
+        online: bool,
+    ) -> Option<NeedsYouView> {
+        let ids: Vec<ChatId> = candidates.iter().map(|item| item.chat.id).collect();
+        let shown = self.shown(&ids)?;
+        let at = ids.iter().position(|id| *id == shown)?;
+        let item = candidates[at];
+        let count = u32::try_from(candidates.len()).unwrap_or(u32::MAX);
+        let (project, branch) = item
+            .detail
+            .place
+            .as_ref()
+            .map_or((None, None), |p| (p.project.clone(), p.branch.clone()));
+        let agent = agent_names
+            .get(&item.chat.driver)
+            .cloned()
+            .unwrap_or_else(|| item.chat.driver.clone());
+        let pending = match self.entries.get(&item.chat.id).map(|e| &e.load) {
+            Some(Load::Ready(pending)) => Some(pending),
+            _ => None,
+        };
+        let loading = !matches!(
+            self.entries.get(&item.chat.id).map(|e| &e.load),
+            Some(Load::Ready(_) | Load::Failed)
+        );
+        let (request, reply) = match pending {
+            Some(pending) => request_view(pending, now_ms, online),
+            None if loading => (NeedsYouRequestView::Loading, None),
+            None => (
+                NeedsYouRequestView::OpenToAnswer {
+                    text: row_line(item),
+                    reason: "Open the thread to see what it asks.".to_owned(),
+                },
+                None,
+            ),
+        };
+        Some(NeedsYouView {
+            title: TITLE.to_owned(),
+            count,
+            position: format!("{} of {count}", at + 1),
+            can_step: count > 1,
+            previous_label: "Previous thread that needs you".to_owned(),
+            next_label: "Next thread that needs you".to_owned(),
+            next_key: NEXT_KEY.to_owned(),
+            badge_label: if count == 1 {
+                "1 needs you".to_owned()
+            } else {
+                format!("{count} need you")
+            },
+            chat_id: item.chat.id.to_string(),
+            thread_title: if item.chat.title.trim().is_empty() {
+                "New thread".to_owned()
+            } else {
+                item.chat.title.clone()
+            },
+            project,
+            agent,
+            branch,
+            request,
+            before: pending.and_then(|p| p.before.clone()),
+            reply,
+            open_label: "Open thread".to_owned(),
+        })
+    }
+}
+
+/// The row's own line about what the thread asks (`Question: …`), for a thread whose request the
+/// panel cannot show.
+fn row_line(item: &ChatListItem) -> String {
+    item.detail
+        .activity
+        .as_ref()
+        .map(|a| match (&a.tool, a.text.is_empty()) {
+            (Some(tool), true) => tool.clone(),
+            (Some(tool), false) => format!("{tool} · {}", a.text),
+            (None, _) => a.text.clone(),
+        })
+        .unwrap_or_default()
+}
+
+fn request_id_of(request: &Request) -> Option<&str> {
+    match request {
+        Request::Permission { request_id, .. } | Request::Question { request_id, .. } => {
+            Some(request_id)
+        }
+        Request::Elsewhere => None,
+    }
+}
+
+/// The one question of a request the panel can answer faithfully: a single question that takes
+/// one option, or the user's own words. Several questions, or several choices, are the thread's.
+fn single_choice(request: &Request) -> Option<(&Question, &str)> {
+    match request {
+        Request::Question {
+            request_id,
+            questions,
+        } => match questions.as_slice() {
+            [question] if !question.multi_select => Some((question, request_id)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn answers(question: &Question, answer: String) -> QuestionAnswers {
+    std::iter::once((question.question.clone(), answer)).collect()
+}
+
+fn request_view(
+    pending: &Pending,
+    now_ms: i64,
+    online: bool,
+) -> (NeedsYouRequestView, Option<NeedsYouReplyView>) {
+    let waited = pending.asked_at_ms.map(|at| now_ms - at);
+    let disabled = if !online {
+        Some(OFFLINE_REASON.to_owned())
+    } else if pending.in_flight {
+        Some("Sending your answer…".to_owned())
+    } else {
+        None
+    };
+    match &pending.request {
+        Request::Permission {
+            request_id,
+            tool,
+            input,
+            description,
+            blocked_path,
+        } => {
+            let card: PermissionCardView = permission_card(
+                tool,
+                input,
+                description.as_deref(),
+                blocked_path.as_deref(),
+                waited,
+            );
+            let view = NeedsYouPermissionView {
+                request_id: request_id.clone(),
+                title: card.title,
+                command: permission_summary(tool, input, description.as_deref(), None),
+                why: card.why,
+                waiting_label: card.waiting_label,
+                allow_label: card.allow_label,
+                allow_key: card.allow_key,
+                always_label: card.always_label,
+                always_key: card.always_key,
+                deny_label: card.deny_label,
+                deny_key: card.deny_key,
+                in_flight: pending.in_flight,
+                can_answer: disabled.is_none(),
+                disabled_reason: disabled.clone(),
+            };
+            let reply = NeedsYouReplyView {
+                request_id: request_id.clone(),
+                label: "Or deny it and say what to do instead".to_owned(),
+                placeholder: "Tell the agent what to do instead".to_owned(),
+                send_label: "Deny with reply".to_owned(),
+                can_send: disabled.is_none(),
+                disabled_reason: disabled,
+            };
+            (NeedsYouRequestView::Permission { view }, Some(reply))
+        }
+        Request::Question {
+            request_id,
+            questions,
+        } => match single_choice(&pending.request) {
+            Some((question, _)) => {
+                let card: QuestionCardView = question_card(1, waited);
+                let view = NeedsYouQuestionView {
+                    request_id: request_id.clone(),
+                    title: card.title,
+                    waiting_label: card.waiting_label,
+                    key_hint: card.key_hint,
+                    header: question.header.clone(),
+                    question: question.question.clone(),
+                    options: question
+                        .options
+                        .iter()
+                        .enumerate()
+                        .map(|(index, option)| NeedsYouOptionView {
+                            index: u32::try_from(index).unwrap_or(u32::MAX),
+                            label: option.label.clone(),
+                            description: option.description.clone(),
+                            key_hint: option_key(index),
+                        })
+                        .collect(),
+                    in_flight: pending.in_flight,
+                    can_answer: disabled.is_none(),
+                    disabled_reason: disabled.clone(),
+                };
+                let reply = NeedsYouReplyView {
+                    request_id: request_id.clone(),
+                    label: "Or answer in your own words".to_owned(),
+                    placeholder: "Reply without opening the thread".to_owned(),
+                    send_label: "Send reply".to_owned(),
+                    can_send: disabled.is_none(),
+                    disabled_reason: disabled,
+                };
+                (NeedsYouRequestView::Question { view }, Some(reply))
+            }
+            None => {
+                let card = question_card(questions.len(), waited);
+                let first = questions
+                    .first()
+                    .map(|q| q.question.clone())
+                    .unwrap_or_default();
+                let reason = if questions.len() > 1 {
+                    "It asks several questions: answer them in the thread."
+                } else {
+                    "It takes more than one option: answer it in the thread."
+                };
+                (
+                    NeedsYouRequestView::OpenToAnswer {
+                        text: format!("{} {first}", card.title).trim().to_owned(),
+                        reason: reason.to_owned(),
+                    },
+                    None,
+                )
+            }
+        },
+        Request::Elsewhere => (
+            NeedsYouRequestView::OpenToAnswer {
+                text: String::new(),
+                reason: "It waits on a delegated thread: answer it in the thread.".to_owned(),
+            },
+            None,
+        ),
+    }
+}
+
+/// What the newest turn of a thread leaves unanswered, and what the agent did before it.
+fn pending_of(page: &ChatTurnsPage) -> Pending {
+    let Some(newest) = page.turns.last() else {
+        return Pending {
+            turn_id: None,
+            request: Request::Elsewhere,
+            asked_at_ms: None,
+            before: None,
+            in_flight: false,
+        };
+    };
+    let open = match newest.turn.status {
+        TurnStatus::Running => true,
+        TurnStatus::Queued => newest.turn.job_id.is_some(),
+        _ => false,
+    };
+    let mut events: Vec<&ChatEvent> = newest.events.iter().collect();
+    events.sort_by_key(|e| e.id);
+    let decoded: Vec<(i64, ChatAgentEvent)> = events
+        .iter()
+        .filter_map(|e| agent_event(e).map(|a| (e.at.0, a)))
+        .collect();
+    let resolved: HashSet<&str> = decoded
+        .iter()
+        .filter_map(|(_, event)| match event {
+            ChatAgentEvent::PermissionResolved { request_id, .. }
+            | ChatAgentEvent::QuestionAnswered { request_id, .. } => Some(request_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let mut tally = Tally::default();
+    let mut found: Option<(Request, i64, Option<String>)> = None;
+    if open {
+        for (at, event) in &decoded {
+            match event {
+                ChatAgentEvent::ToolCall { name, input, .. } => tally.add(name, input),
+                ChatAgentEvent::PermissionRequested {
+                    request_id,
+                    tool,
+                    input,
+                    description,
+                    blocked_path,
+                } if !resolved.contains(request_id.as_str()) => {
+                    found = Some((
+                        Request::Permission {
+                            request_id: request_id.clone(),
+                            tool: tool.clone(),
+                            input: input.clone(),
+                            description: description.clone(),
+                            blocked_path: blocked_path.clone(),
+                        },
+                        *at,
+                        tally.line(),
+                    ));
+                    break;
+                }
+                ChatAgentEvent::QuestionAsked {
+                    request_id,
+                    questions,
+                } if !resolved.contains(request_id.as_str()) => {
+                    found = Some((
+                        Request::Question {
+                            request_id: request_id.clone(),
+                            questions: questions.clone(),
+                        },
+                        *at,
+                        tally.line(),
+                    ));
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+    match found {
+        Some((request, at, before)) => Pending {
+            turn_id: Some(newest.turn.id),
+            request,
+            asked_at_ms: Some(at),
+            before,
+            in_flight: false,
+        },
+        None => Pending {
+            turn_id: Some(newest.turn.id),
+            request: Request::Elsewhere,
+            asked_at_ms: None,
+            before: tally.line(),
+            in_flight: false,
+        },
+    }
+}
+
+/// A stored event as the agent's, the way the thread decodes it.
+fn agent_event(event: &ChatEvent) -> Option<ChatAgentEvent> {
+    let mut payload = event.payload.clone();
+    if let Value::Object(map) = &mut payload {
+        map.entry("kind")
+            .or_insert_with(|| Value::String(event.kind.clone()));
+    }
+    serde_json::from_value(payload).ok()
+}
+
+/// What the agent did in a turn before it asked: files read, files edited, commands run.
+#[derive(Default)]
+struct Tally {
+    read: usize,
+    edited: HashSet<String>,
+    unnamed_edits: usize,
+    commands: usize,
+}
+
+impl Tally {
+    fn add(&mut self, tool: &str, input: &Value) {
+        match tool {
+            "Read" | "NotebookRead" => self.read += 1,
+            "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => {
+                let path = ["file_path", "notebook_path", "path"]
+                    .iter()
+                    .find_map(|key| input.get(key).and_then(Value::as_str));
+                match path {
+                    Some(path) => {
+                        self.edited.insert(path.to_owned());
+                    }
+                    None => self.unnamed_edits += 1,
+                }
+            }
+            "Bash" => self.commands += 1,
+            _ => {}
+        }
+    }
+
+    /// "Read 9 files, edited 3 files, ran 1 command"; none when the agent did none of them.
+    fn line(&self) -> Option<String> {
+        let plural =
+            |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        let edited = self.edited.len() + self.unnamed_edits;
+        let mut parts = Vec::new();
+        if self.read > 0 {
+            parts.push(format!("read {}", plural(self.read, "file", "files")));
+        }
+        if edited > 0 {
+            parts.push(format!("edited {}", plural(edited, "file", "files")));
+        }
+        if self.commands > 0 {
+            parts.push(format!(
+                "ran {}",
+                plural(self.commands, "command", "commands")
+            ));
+        }
+        let line = parts.join(", ");
+        let mut chars = line.chars();
+        chars
+            .next()
+            .map(|first| first.to_uppercase().chain(chars).collect())
+    }
+}
+
+/// The panel, ready to draw.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NeedsYouView {
+    /// "Needs you".
+    pub title: String,
+    /// How many threads need the user.
+    pub count: u32,
+    /// "1 of 2".
+    pub position: String,
+    /// Previous and next do something (more than one thread).
+    pub can_step: bool,
+    pub previous_label: String,
+    pub next_label: String,
+    /// The key that steps to the next one: "N".
+    pub next_key: String,
+    /// The label of the button that opens the panel as a sheet on a narrow window: "2 need you".
+    pub badge_label: String,
+    /// The thread shown; `Intent::OpenChat` opens it.
+    pub chat_id: String,
+    pub thread_title: String,
+    pub project: Option<String>,
+    /// The agent's name ("Claude Code").
+    pub agent: String,
+    pub branch: Option<String>,
+    pub request: NeedsYouRequestView,
+    /// What the agent did before it asked: "Read 9 files, edited 3 files, ran 1 command".
+    pub before: Option<String>,
+    /// The free-text reply; none when the request cannot be answered here.
+    pub reply: Option<NeedsYouReplyView>,
+    /// "Open thread".
+    pub open_label: String,
+}
+
+/// What the thread is waiting on.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NeedsYouRequestView {
+    /// The thread's newest turn is being read.
+    Loading,
+    Question {
+        view: NeedsYouQuestionView,
+    },
+    Permission {
+        view: NeedsYouPermissionView,
+    },
+    /// The request cannot be answered faithfully here: `text` is what the row says, `reason`
+    /// why. Only Open thread is offered.
+    OpenToAnswer {
+        text: String,
+        reason: String,
+    },
+}
+
+/// A question with its numbered options.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NeedsYouQuestionView {
+    /// Names the request in every intent (`NeedsYouPick`, `NeedsYouReply`).
+    pub request_id: String,
+    /// "The agent asks".
+    pub title: String,
+    /// "Waiting 6 minutes"; empty when it is not known.
+    pub waiting_label: String,
+    /// "Press a number to pick an option".
+    pub key_hint: String,
+    pub header: Option<String>,
+    pub question: String,
+    pub options: Vec<NeedsYouOptionView>,
+    pub in_flight: bool,
+    pub can_answer: bool,
+    pub disabled_reason: Option<String>,
+}
+
+/// One choice, numbered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NeedsYouOptionView {
+    /// Sent with `NeedsYouPick`.
+    pub index: u32,
+    pub label: String,
+    pub description: Option<String>,
+    /// The number key that picks it (`1` to `9`).
+    pub key_hint: Option<String>,
+}
+
+/// A permission request with its two buttons.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NeedsYouPermissionView {
+    /// Names the request in every intent (`NeedsYouAllow`, `NeedsYouDeny`, `NeedsYouReply`).
+    pub request_id: String,
+    /// "Wants to run a command".
+    pub title: String,
+    /// What it would do: the command, the file or the address.
+    pub command: String,
+    /// One line on why it waits.
+    pub why: String,
+    pub waiting_label: String,
+    pub allow_label: String,
+    pub allow_key: String,
+    /// "Always allow cargo test in this thread", and its key; both empty when no safe rule can be
+    /// formed (draw no button).
+    pub always_label: String,
+    pub always_key: String,
+    pub deny_label: String,
+    pub deny_key: String,
+    pub in_flight: bool,
+    pub can_answer: bool,
+    pub disabled_reason: Option<String>,
+}
+
+/// The free-text reply under a request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NeedsYouReplyView {
+    pub request_id: String,
+    /// "Or answer in your own words".
+    pub label: String,
+    pub placeholder: String,
+    /// "Send reply".
+    pub send_label: String,
+    pub can_send: bool,
+    pub disabled_reason: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tally_reads_in_words_and_counts_each_edited_file_once() {
+        let mut tally = Tally::default();
+        assert_eq!(tally.line(), None);
+        for _ in 0..9 {
+            tally.add("Read", &Value::Null);
+        }
+        let edit = serde_json::json!({ "file_path": "/a.rs" });
+        tally.add("Edit", &edit);
+        tally.add("Edit", &edit);
+        tally.add("Bash", &Value::Null);
+        assert_eq!(
+            tally.line().as_deref(),
+            Some("Read 9 files, edited 1 file, ran 1 command")
+        );
+    }
+}

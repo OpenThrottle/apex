@@ -512,6 +512,7 @@ const PR: &str = "https://github.com/OpenThrottle/apex/pull/35";
 
 fn chat_item(id: ChatId, pr_url: Option<&str>) -> ChatListItem {
     ChatListItem {
+        detail: Default::default(),
         chat: Chat {
             id,
             title: "Fix it".to_owned(),

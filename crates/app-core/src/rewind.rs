@@ -15,7 +15,7 @@ use ot_client::{RewindConfirm, RewindPreview, RewindRepo, RewindResult};
 use ot_toast::ToastDuration;
 
 use crate::client::ClientFailure;
-use crate::common::{OFFLINE_REASON, count_of};
+use crate::common::{OFFLINE_REASON, count_of, when_label};
 use crate::effect::Effect;
 use crate::toasts::Toast;
 
@@ -81,6 +81,62 @@ pub struct RewindRepoView {
     pub outside_changes: Vec<String>,
     /// Why this repository cannot be restored.
     pub problem: Option<String>,
+    /// What the rewind undoes there, in one line: "3 files changed, 1 commit dropped", or
+    /// "Nothing to undo".
+    pub summary: String,
+    /// No files differ and no commits are dropped: a repository the thread works in with nothing
+    /// to undo.
+    pub nothing_to_undo: bool,
+}
+
+/// One way to rewind, drawn as a radio row. Only what the daemon does is offered: a rewind puts
+/// the conversation and every repository of the thread back together.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RewindScopeView {
+    pub id: String,
+    /// "Conversation and files".
+    pub label: String,
+    /// One line on what picking it does.
+    pub consequence: String,
+    pub selected: bool,
+}
+
+/// One line of "What this undoes": the conversation, or a repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RewindUndoRowView {
+    /// "Conversation", or the repository's name.
+    pub name: String,
+    /// The repository's path (empty for the conversation).
+    pub path: String,
+    /// The name is a repository: drawn in the mono face.
+    pub mono: bool,
+    /// "2 turns, 1 queued message", "3 files changed, 1 commit dropped" or "Nothing to undo".
+    pub summary: String,
+    /// "conversation" or "files": which half of the rewind this line is.
+    pub tag: String,
+    pub nothing_to_undo: bool,
+    /// "Pushed commits will be dropped" and "Primary checkout", as they apply.
+    pub warnings: Vec<String>,
+    /// Paths changed outside the chat (primary checkouts), shown under the warning.
+    pub outside_changes: Vec<String>,
+    /// Why this repository cannot be restored.
+    pub problem: Option<String>,
+}
+
+/// What the rewind is about, read from the conversation by whoever builds the view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RewindSubject {
+    /// The message the thread goes back to before.
+    pub prompt: String,
+    /// The target is a rewind's marker: this rewind undoes that one.
+    pub is_marker: bool,
+    pub at_ms: i64,
+    /// Turns from the target on that ran or are running (not markers, not queued).
+    pub turns: u32,
+    /// Messages waiting behind a running turn.
+    pub queued: u32,
+    pub now_ms: i64,
+    pub utc_offset_secs: i32,
 }
 
 /// One repository after the rewind.
@@ -115,7 +171,20 @@ pub struct RewindResultView {
 pub struct RewindView {
     pub turn_id: String,
     pub stage: RewindStage,
+    /// "Rewind to 11:40 AM".
     pub title: String,
+    /// "Back to just before “Show a toast…”", the message cut short.
+    pub intro: String,
+    /// The group's accessible label.
+    pub scopes_label: String,
+    pub scopes: Vec<RewindScopeView>,
+    /// "What this undoes".
+    pub undo_heading: String,
+    /// The conversation first, then every repository of the thread, those with nothing to undo
+    /// included.
+    pub undo: Vec<RewindUndoRowView>,
+    pub confirm_label: String,
+    pub cancel_label: String,
     pub repos: Vec<RewindRepoView>,
     /// Why the rewind cannot run now (a turn is running, a repository is on another branch).
     /// Confirm is disabled while it is set.
@@ -165,7 +234,24 @@ fn repo_view(repo: &RewindRepo) -> RewindRepoView {
     if repo.is_primary_checkout {
         warnings.push("Primary checkout".to_owned());
     }
+    let nothing_to_undo = repo.files_changed == 0 && repo.commits_dropped == 0;
+    let mut parts = Vec::new();
+    if repo.files_changed > 0 {
+        parts.push(plural(repo.files_changed, "file changed", "files changed"));
+    }
+    if repo.commits_dropped > 0 {
+        parts.push(format!(
+            "{} dropped",
+            plural(repo.commits_dropped, "commit", "commits")
+        ));
+    }
     RewindRepoView {
+        summary: if nothing_to_undo {
+            "Nothing to undo".to_owned()
+        } else {
+            parts.join(", ")
+        },
+        nothing_to_undo,
         name: repo.name.clone(),
         path: repo.path.clone(),
         files_changed: repo.files_changed,
@@ -197,7 +283,63 @@ fn last_part(path: &str) -> String {
         .to_owned()
 }
 
+/// The message cut to `max` characters, on one line.
+fn quote(prompt: &str, max: usize) -> String {
+    let flat = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= max {
+        return flat;
+    }
+    let kept: String = flat.chars().take(max).collect();
+    format!("{}…", kept.trim_end())
+}
+
+fn conversation_row(subject: Option<&RewindSubject>) -> RewindUndoRowView {
+    let (turns, queued) = subject.map_or((0, 0), |s| (s.turns, s.queued));
+    let mut parts = Vec::new();
+    if turns > 0 {
+        parts.push(plural(turns, "turn", "turns"));
+    }
+    if queued > 0 {
+        parts.push(plural(queued, "queued message", "queued messages"));
+    }
+    let nothing_to_undo = parts.is_empty();
+    RewindUndoRowView {
+        name: "Conversation".to_owned(),
+        path: String::new(),
+        mono: false,
+        summary: if nothing_to_undo {
+            "Nothing to undo".to_owned()
+        } else {
+            parts.join(", ")
+        },
+        tag: "conversation".to_owned(),
+        nothing_to_undo,
+        warnings: Vec::new(),
+        outside_changes: Vec::new(),
+        problem: None,
+    }
+}
+
+fn repo_row(repo: &RewindRepoView) -> RewindUndoRowView {
+    RewindUndoRowView {
+        name: repo.name.clone(),
+        path: repo.path.clone(),
+        mono: true,
+        summary: repo.summary.clone(),
+        tag: "files".to_owned(),
+        nothing_to_undo: repo.nothing_to_undo,
+        warnings: repo.warnings.clone(),
+        outside_changes: repo.outside_changes.clone(),
+        problem: repo.problem.clone(),
+    }
+}
+
 impl RewindModel {
+    /// The turn the rewind is for, to read its message and times from the conversation.
+    pub(crate) fn turn_id(&self) -> Option<ChatTurnId> {
+        self.turn_id
+    }
+
     #[must_use]
     pub fn new(chat_id: Option<ChatId>) -> Self {
         Self {
@@ -416,9 +558,10 @@ impl RewindModel {
         }
     }
 
-    /// The picker as drawn, or none while no rewind is under way.
+    /// The picker as drawn, or none while no rewind is under way. `subject` is what the
+    /// conversation says about the turn rewound to.
     #[must_use]
-    pub fn view(&self) -> Option<RewindView> {
+    pub(crate) fn view(&self, subject: Option<&RewindSubject>) -> Option<RewindView> {
         let stage = self.stage?;
         let turn_id = self.turn_id?;
         let repos: Vec<RewindRepoView> = self
@@ -434,10 +577,49 @@ impl RewindModel {
         } else {
             Some("Working…".to_owned())
         };
+        let at = subject.map(|s| when_label(s.now_ms, s.at_ms, s.utc_offset_secs));
+        let is_marker = subject.is_some_and(|s| s.is_marker);
+        let title = match (&at, is_marker) {
+            (_, true) => "Undo this rewind".to_owned(),
+            (Some(at), false) => format!("Rewind to {at}"),
+            (None, false) => "Rewind to before this message".to_owned(),
+        };
+        let intro = match subject {
+            Some(s) if !s.is_marker && !s.prompt.trim().is_empty() => {
+                format!("Back to just before “{}”", quote(&s.prompt, 120))
+            }
+            Some(s) if s.is_marker => {
+                "Put the thread back to how it was before that rewind".to_owned()
+            }
+            _ => "Back to just before this message".to_owned(),
+        };
+        let back_to = at.map_or_else(String::new, |at| format!(" at {at}"));
+        let consequence = match self.preview.as_ref().map(|p| p.repos.len()) {
+            None => format!("The thread and its repositories go back to how they were{back_to}."),
+            Some(0) => format!("The thread goes back to how it was{back_to}."),
+            Some(1) => format!("The thread and its repository go back to how they were{back_to}."),
+            Some(n) => {
+                format!("The thread and its {n} repositories go back to how they were{back_to}.")
+            }
+        };
+        let mut undo = vec![conversation_row(subject)];
+        undo.extend(repos.iter().map(repo_row));
         Some(RewindView {
             turn_id: turn_id.to_string(),
             stage,
-            title: "Rewind this thread to before this message".to_owned(),
+            title,
+            intro,
+            scopes_label: "What to rewind".to_owned(),
+            scopes: vec![RewindScopeView {
+                id: "conversation-and-files".to_owned(),
+                label: "Conversation and files".to_owned(),
+                consequence,
+                selected: true,
+            }],
+            undo_heading: "What this undoes".to_owned(),
+            undo,
+            confirm_label: if is_marker { "Undo rewind" } else { "Rewind" }.to_owned(),
+            cancel_label: "Cancel".to_owned(),
             repos,
             blocked: self.preview.as_ref().and_then(|p| p.blocked.clone()),
             note: self.preview.as_ref().and_then(|p| p.note.clone()),
@@ -543,7 +725,10 @@ mod tests {
                 turn_id: turn
             }]
         );
-        assert_eq!(model.view().map(|v| v.stage), Some(RewindStage::Loading));
+        assert_eq!(
+            model.view(None).map(|v| v.stage),
+            Some(RewindStage::Loading)
+        );
         model.update(Event::Previewed {
             turn_id: turn,
             outcome: Ok(preview(turn, repos)),
@@ -554,7 +739,7 @@ mod tests {
     #[test]
     fn the_confirmation_lists_each_repository_and_a_plain_rewind_confirms_at_once() {
         let (mut model, chat, turn) = started(vec![repo("apex"), repo("web")]);
-        let view = model.view().expect("view");
+        let view = model.view(None).expect("view");
         assert_eq!(view.stage, RewindStage::Confirm);
         assert_eq!(view.repos.len(), 2);
         assert_eq!(view.repos[0].files_label, "3 files changed");
@@ -570,7 +755,10 @@ mod tests {
                 confirm: RewindConfirm::default()
             }]
         );
-        assert_eq!(model.view().map(|v| v.stage), Some(RewindStage::Working));
+        assert_eq!(
+            model.view(None).map(|v| v.stage),
+            Some(RewindStage::Working)
+        );
     }
 
     #[test]
@@ -582,7 +770,7 @@ mod tests {
         primary.is_primary_checkout = true;
         primary.outside_changes = vec!["scripts/local.sh".to_owned()];
         let (mut model, chat, turn) = started(vec![pushed, primary]);
-        let view = model.view().expect("view");
+        let view = model.view(None).expect("view");
         assert_eq!(view.repos[0].warnings, ["Pushed commits will be dropped"]);
         assert_eq!(view.repos[1].warnings, ["Primary checkout"]);
         assert_eq!(view.repos[1].outside_changes, ["scripts/local.sh"]);
@@ -592,14 +780,14 @@ mod tests {
         assert!(model.update(Event::Input(RewindInput::Confirm)).is_empty());
         model.update(Event::Input(RewindInput::SetDropPushed { value: true }));
         assert_eq!(
-            model.view().and_then(|v| v.confirm_disabled_reason),
+            model.view(None).and_then(|v| v.confirm_disabled_reason),
             Some("Tick that you want the primary checkouts rewound".to_owned())
         );
         assert!(model.update(Event::Input(RewindInput::Confirm)).is_empty());
         model.update(Event::Input(RewindInput::SetPrimaryCheckouts {
             value: true,
         }));
-        assert!(model.view().is_some_and(|v| v.can_confirm));
+        assert!(model.view(None).is_some_and(|v| v.can_confirm));
         assert_eq!(
             model.update(Event::Input(RewindInput::Confirm)),
             [Effect::RewindChat {
@@ -627,7 +815,7 @@ mod tests {
             turn_id: turn,
             outcome: Ok(blocked),
         });
-        let view = model.view().expect("view");
+        let view = model.view(None).expect("view");
         assert!(!view.can_confirm);
         assert_eq!(
             view.blocked.as_deref(),
@@ -640,7 +828,7 @@ mod tests {
         assert!(model.update(Event::Input(RewindInput::Confirm)).is_empty());
         // Close it.
         model.update(Event::Input(RewindInput::Cancel));
-        assert!(model.view().is_none());
+        assert!(model.view(None).is_none());
     }
 
     #[test]
@@ -678,7 +866,7 @@ mod tests {
             })
             .expect("toast");
         assert_eq!(toast.title, "Rewound 2 repositories");
-        let view = model.view().expect("view");
+        let view = model.view(None).expect("view");
         assert_eq!(view.stage, RewindStage::Done);
         let result = view.result.expect("result");
         assert_eq!(result.headline, "Rewound 2 repositories");
@@ -722,7 +910,7 @@ mod tests {
         assert_eq!(toast.title, "The rewind was only partly undone");
         assert_eq!(toast.duration, ToastDuration::Sticky);
         assert!(!model.take_applied());
-        let result = model.view().and_then(|v| v.result).expect("result");
+        let result = model.view(None).and_then(|v| v.result).expect("result");
         assert!(result.undo_failed && result.stays && !result.applied);
         assert_eq!(result.repos[1].error.as_deref(), Some("git failed"));
         // The toast offers Copy of the message.
@@ -746,7 +934,7 @@ mod tests {
             chat_id: chat,
             turn_id: turn
         }));
-        let view = model.view().expect("view");
+        let view = model.view(None).expect("view");
         assert_eq!(view.stage, RewindStage::Confirm);
         assert_eq!(view.error.as_deref(), Some("A turn is running"));
     }
@@ -762,12 +950,141 @@ mod tests {
                 })
                 .is_empty()
         );
-        assert_eq!(model.view().map(|v| v.repos.len()), Some(1));
+        assert_eq!(model.view(None).map(|v| v.repos.len()), Some(1));
         model.set_online(false);
         assert_eq!(
-            model.view().and_then(|v| v.confirm_disabled_reason),
+            model.view(None).and_then(|v| v.confirm_disabled_reason),
             Some(OFFLINE_REASON.to_owned())
         );
         assert!(model.update(Event::Input(RewindInput::Confirm)).is_empty());
+    }
+
+    const NOW: i64 = 1_800_000_000_000;
+
+    fn subject(turns: u32, queued: u32) -> RewindSubject {
+        RewindSubject {
+            prompt: "Show a toast when a thread’s pull request lands or merges, in both apps."
+                .to_owned(),
+            is_marker: false,
+            at_ms: NOW,
+            turns,
+            queued,
+            now_ms: NOW + 1000,
+            utc_offset_secs: 0,
+        }
+    }
+
+    #[test]
+    fn the_title_names_the_time_and_the_intro_quotes_the_message() {
+        let (model, _, _) = started(vec![repo("apex")]);
+        let view = model.view(Some(&subject(2, 0))).expect("view");
+        assert_eq!(view.title, "Rewind to 8:00 AM");
+        assert_eq!(
+            view.intro,
+            "Back to just before “Show a toast when a thread’s pull request lands or merges, in both apps.”"
+        );
+        assert_eq!(view.confirm_label, "Rewind");
+        let mut long = subject(1, 0);
+        long.prompt = format!("line one\n{}", "word ".repeat(60));
+        let view = model.view(Some(&long)).expect("view");
+        assert!(view.intro.starts_with("Back to just before “line one word"));
+        assert!(view.intro.ends_with("…”"));
+        assert!(!view.intro.contains('\n'));
+        // Without the conversation's facts the dialog still reads.
+        let view = model.view(None).expect("view");
+        assert_eq!(view.title, "Rewind to before this message");
+        assert_eq!(view.intro, "Back to just before this message");
+    }
+
+    #[test]
+    fn a_marker_is_undone_not_rewound_to() {
+        let (model, _, _) = started(vec![repo("apex")]);
+        let mut marker = subject(0, 0);
+        marker.is_marker = true;
+        let view = model.view(Some(&marker)).expect("view");
+        assert_eq!(view.title, "Undo this rewind");
+        assert_eq!(view.confirm_label, "Undo rewind");
+    }
+
+    #[test]
+    fn only_the_scope_the_daemon_runs_is_offered_and_says_what_it_does() {
+        let (model, _, _) = started(vec![repo("apex"), repo("web")]);
+        let view = model.view(Some(&subject(1, 0))).expect("view");
+        assert_eq!(view.scopes.len(), 1);
+        let scope = &view.scopes[0];
+        assert_eq!(scope.label, "Conversation and files");
+        assert!(scope.selected);
+        assert_eq!(
+            scope.consequence,
+            "The thread and its 2 repositories go back to how they were at 8:00 AM."
+        );
+        let (one, _, _) = started(vec![repo("apex")]);
+        assert_eq!(
+            one.view(Some(&subject(1, 0)))
+                .map(|v| v.scopes[0].consequence.clone()),
+            Some("The thread and its repository go back to how they were at 8:00 AM.".to_owned())
+        );
+    }
+
+    #[test]
+    fn what_this_undoes_lists_the_conversation_and_every_repository_even_an_empty_one() {
+        let mut quiet = repo("monorepo");
+        quiet.files_changed = 0;
+        quiet.commits_dropped = 0;
+        let mut busy = repo("apex");
+        busy.files_changed = 1;
+        busy.commits_dropped = 2;
+        let mut files_only = repo("web");
+        files_only.commits_dropped = 0;
+        let mut pushed = repo("api");
+        pushed.remote_has_dropped_commits = true;
+        pushed.is_primary_checkout = true;
+        let (model, _, _) = started(vec![busy, quiet, files_only, pushed]);
+        let view = model.view(Some(&subject(2, 1))).expect("view");
+        let rows: Vec<_> = view
+            .undo
+            .iter()
+            .map(|r| (r.name.as_str(), r.summary.as_str(), r.tag.as_str(), r.mono))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (
+                    "Conversation",
+                    "2 turns, 1 queued message",
+                    "conversation",
+                    false
+                ),
+                ("apex", "1 file changed, 2 commits dropped", "files", true),
+                ("monorepo", "Nothing to undo", "files", true),
+                ("web", "3 files changed", "files", true),
+                ("api", "3 files changed, 1 commit dropped", "files", true),
+            ]
+        );
+        assert!(view.undo[2].nothing_to_undo && !view.undo[1].nothing_to_undo);
+        assert_eq!(
+            view.undo[4].warnings,
+            ["Pushed commits will be dropped", "Primary checkout"]
+        );
+        // The repositories the old list drew are unchanged.
+        assert_eq!(view.repos.len(), 4);
+        assert_eq!(view.repos[1].summary, "Nothing to undo");
+    }
+
+    #[test]
+    fn a_conversation_with_nothing_after_the_message_says_so_and_a_failed_repository_keeps_its_problem()
+     {
+        let mut gone = repo("apex");
+        gone.has_snapshot = false;
+        gone.files_changed = 0;
+        gone.commits_dropped = 0;
+        let (model, _, _) = started(vec![gone]);
+        let view = model.view(Some(&subject(0, 0))).expect("view");
+        assert_eq!(view.undo[0].summary, "Nothing to undo");
+        assert!(view.undo[0].nothing_to_undo);
+        assert_eq!(
+            view.undo[1].problem.as_deref(),
+            Some("No snapshot of this repository was kept")
+        );
     }
 }

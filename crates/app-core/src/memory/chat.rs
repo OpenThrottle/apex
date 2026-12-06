@@ -9,10 +9,12 @@ use std::time::Duration;
 
 use ot_client::domain::{
     AgentAccount, AgentAccountIdentity, AgentInstall, AgentSession, AgentSessionEnd, AgentStatus,
-    Chat, ChatAccess, ChatAttention, ChatChild, ChatEvent, ChatGroup, ChatGroupId, ChatId,
-    ChatListItem, ChatListView as ChatListKind, ChatSettledBy, ChatTurn, ChatTurnId, Checkout,
-    CheckoutId, CheckoutKind, ChildState, CredentialKind, DriverCapabilities, JobId, LoginStatus,
-    ModelOption, PlanId, Repository, RepositoryId, ScheduleId, TokenUsage, TurnEdit, TurnStatus,
+    Chat, ChatAccess, ChatActivity, ChatAttention, ChatChild, ChatCounts, ChatEvent, ChatGroup,
+    ChatGroupId, ChatId, ChatListFilter, ChatListItem, ChatListView as ChatListKind, ChatPlace,
+    ChatRowDetail, ChatRule, ChatRuleId, ChatSettledBy, ChatSort, ChatState as ChatStateKind,
+    ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, ChildState, CredentialKind,
+    DriverCapabilities, JobId, LoginStatus, ModelOption, PermissionChoice, PlanId, ProjectId,
+    Repository, RepositoryId, RuleSpec, ScheduleId, TokenUsage, TurnEdit, TurnStatus,
     UnattributedReason, UnixMillis, derive_title,
 };
 use ot_client::{
@@ -74,17 +76,73 @@ pub(super) struct ChatState {
     apps: HashMap<String, ot_client::ChatAppResource>,
     /// Each chat's agent sessions, oldest first, once one has been cleared, restarted or compacted.
     sessions: HashMap<ChatId, Vec<AgentSession>>,
+    /// What each chat's running turn waits on, for the chats the demo has asking the user.
+    asks: HashMap<ChatId, DemoAsk>,
+    /// The seeded repositories' names, for a row's place.
+    repository_names: HashMap<RepositoryId, String>,
+    /// The chats the demo says changed files, so they can be to review.
+    reviewable: HashSet<ChatId>,
+    /// The looked-at marks: the fingerprint of the file's diff when it was marked.
+    marks: HashMap<(ChatId, CheckoutId, String), String>,
+    /// Each chat's "always allow in this thread" rules, oldest first.
+    rules: HashMap<ChatId, Vec<ChatRule>>,
 }
 
-/// A list's order: the active one pins first, then newest activity; the settled one is newest
-/// settled first; the archived one ignores pin. The cursor's time is the same one.
-fn sort_key(chat: &Chat, view: ChatListKind) -> (Reverse<bool>, Reverse<i64>, Reverse<ChatId>) {
-    let pinned = chat.pinned && view == ChatListKind::Active;
-    let at = match view {
-        ChatListKind::Settled => chat.settled_at.unwrap_or(chat.updated_at).0,
-        _ => chat.updated_at.0,
-    };
-    (Reverse(pinned), Reverse(at), Reverse(chat.id))
+/// An open tool prompt or question of a demo chat's running turn.
+#[derive(Clone, Debug)]
+pub(super) enum DemoAsk {
+    /// A tool prompt: the tool and its input.
+    Approval { tool: String, input: Value },
+    /// A clarifying question.
+    Question(String),
+}
+
+/// A cursor the demo daemon cannot read.
+fn invalid(err: impl std::fmt::Display) -> ClientFailure {
+    ClientFailure::new(FailureKind::Other, err.to_string())
+}
+
+/// The column a list is ordered by: a time, newest first, or the title, A to Z.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Column {
+    Time(Reverse<i64>),
+    Title(String),
+}
+
+/// The id, descending after a time and ascending after a title.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Tie {
+    Newest(Reverse<ChatId>),
+    Oldest(ChatId),
+}
+
+/// A list's order: the active one pins first; then by `sort` (the settled list's time is when the
+/// chat settled). The cursor holds the same key.
+fn sort_key(chat: &Chat, view: ChatListKind, sort: ChatSort) -> (Reverse<bool>, Column, Tie) {
+    let pinned = Reverse(chat.pinned && view == ChatListKind::Active);
+    match sort {
+        ChatSort::Updated => {
+            let at = match view {
+                ChatListKind::Settled => chat.settled_at.unwrap_or(chat.updated_at).0,
+                _ => chat.updated_at.0,
+            };
+            (
+                pinned,
+                Column::Time(Reverse(at)),
+                Tie::Newest(Reverse(chat.id)),
+            )
+        }
+        ChatSort::Created => (
+            pinned,
+            Column::Time(Reverse(chat.created_at.0)),
+            Tie::Newest(Reverse(chat.id)),
+        ),
+        ChatSort::Title => (
+            pinned,
+            Column::Title(chat.title.to_lowercase()),
+            Tie::Oldest(chat.id),
+        ),
+    }
 }
 
 /// Whether `chat` is in `view`'s list.
@@ -101,6 +159,60 @@ impl ChatState {
     /// The registered checkouts (the composer's, and a schedule's, targets).
     pub(super) fn checkouts(&self) -> &[Checkout] {
         &self.checkouts
+    }
+
+    /// Whether the user marked `file` of the checkout looked at, at its current version.
+    pub(super) fn is_marked(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        file: &ot_client::FileDiff,
+    ) -> bool {
+        self.marks
+            .get(&(chat_id, checkout_id, file.path.clone()))
+            .is_some_and(|marked| *marked == file.fingerprint)
+    }
+
+    /// Mark a file looked at (`Some(fingerprint)`) or take its mark off, and publish the chat.
+    pub(super) fn set_mark(
+        &mut self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: &str,
+        fingerprint: Option<String>,
+    ) {
+        let key = (chat_id, checkout_id, path.to_owned());
+        match fingerprint {
+            Some(fingerprint) => {
+                self.marks.insert(key, fingerprint);
+            }
+            None => {
+                self.marks.remove(&key);
+            }
+        }
+        self.publish_chat(chat_id);
+    }
+
+    /// How many files the demo's changes of `chat` the user has not looked at.
+    fn unreviewed_files(&self, chat: &Chat) -> u32 {
+        if !self.reviewable.contains(&chat.id) {
+            return 0;
+        }
+        let mut count = 0;
+        for checkout_id in &chat.targets {
+            let Some(checkout) = self.checkouts.iter().find(|c| c.id == *checkout_id) else {
+                continue;
+            };
+            let name = self
+                .repository_names
+                .get(&checkout.repository_id)
+                .cloned()
+                .unwrap_or_else(|| checkout.display_name.clone());
+            for file in super::MemoryDaemon::demo_files(&name) {
+                count += u32::from(!self.is_marked(chat.id, *checkout_id, &file));
+            }
+        }
+        count
     }
 
     /// Tell the chat list's followers `chat_id` changed (its linked issues, say).
@@ -435,13 +547,131 @@ impl ChatState {
 
     fn item(&self, chat_id: ChatId) -> Option<ChatListItem> {
         self.chats.iter().find(|c| c.id == chat_id).map(|chat| {
-            let running = self.running(chat_id);
+            let attention = self.attention(chat_id);
             ChatListItem {
                 chat: chat.clone(),
-                running,
-                attention: working_if(running),
+                running: attention != ChatAttention::Idle,
+                attention,
+                detail: self.detail(chat, attention),
             }
         })
+    }
+
+    /// What the chat needs: an open ask, else whether a turn is running.
+    fn attention(&self, chat_id: ChatId) -> ChatAttention {
+        match self.asks.get(&chat_id) {
+            Some(_) if !self.running(chat_id) => working_if(false),
+            Some(DemoAsk::Approval { .. }) => ChatAttention::NeedsApproval,
+            Some(DemoAsk::Question(_)) => ChatAttention::NeedsInput,
+            None => working_if(self.running(chat_id)),
+        }
+    }
+
+    /// The newest prompt turn of the chat.
+    fn latest_turn(&self, chat_id: ChatId) -> Option<&ChatTurn> {
+        self.turns
+            .iter()
+            .filter(|t| t.chat_id == chat_id && t.kind == ot_client::domain::ChatTurnKind::Prompt)
+            .max_by_key(|t| t.seq)
+    }
+
+    /// The row detail the daemon derives: the latest turn's end, the line about what the agent is
+    /// doing or asking, and where the chat works.
+    fn detail(&self, chat: &Chat, attention: ChatAttention) -> ChatRowDetail {
+        let latest = self.latest_turn(chat.id);
+        let activity = match (attention, self.asks.get(&chat.id)) {
+            (ChatAttention::NeedsApproval, Some(DemoAsk::Approval { tool, input })) => {
+                Some(ChatActivity::approval(tool, input, None, None))
+            }
+            (ChatAttention::NeedsInput, Some(DemoAsk::Question(question))) => {
+                Some(ChatActivity::question(question))
+            }
+            (ChatAttention::Working, _) => self
+                .events
+                .iter()
+                .rev()
+                .find(|e| e.chat_id == chat.id && e.kind == "toolCall")
+                .and_then(|e| {
+                    Some(ChatActivity::tool(
+                        e.payload.get("name")?.as_str()?,
+                        e.payload.get("input")?,
+                    ))
+                }),
+            (ChatAttention::Idle, _) => latest.and_then(|turn| {
+                let text = self
+                    .events
+                    .iter()
+                    .rev()
+                    .filter(|e| e.turn_id == Some(turn.id))
+                    .find_map(|e| match e.kind.as_str() {
+                        "text" => e.payload.get("text")?.as_str().map(str::to_owned),
+                        "finished" => e
+                            .payload
+                            .pointer("/outcome/message")?
+                            .as_str()
+                            .map(str::to_owned),
+                        _ => None,
+                    })
+                    .or_else(|| turn.outcome.clone());
+                ChatActivity::outcome(Some(turn.status), text.as_deref())
+            }),
+            _ => None,
+        };
+        let place = chat
+            .targets
+            .first()
+            .and_then(|id| self.checkouts.iter().find(|c| c.id == *id))
+            .map(|checkout| ChatPlace {
+                project: self.repository_names.get(&checkout.repository_id).cloned(),
+                branch: checkout.branch.clone(),
+            });
+        ChatRowDetail {
+            latest_turn: latest.map(|turn| turn.status),
+            activity,
+            place,
+            unreviewed_files: self.unreviewed_files(chat),
+        }
+    }
+
+    /// The derived state of a chat that is not archived, as `chat_states` derives it.
+    fn derived_state(&self, chat: &Chat) -> ChatStateKind {
+        match self.attention(chat.id) {
+            ChatAttention::NeedsApproval | ChatAttention::NeedsInput => ChatStateKind::NeedsYou,
+            ChatAttention::Working => ChatStateKind::Working,
+            ChatAttention::Idle => {
+                let failed = self.latest_turn(chat.id).is_some_and(|turn| {
+                    matches!(turn.status, TurnStatus::Failed | TurnStatus::Interrupted)
+                });
+                let finished = self.latest_turn(chat.id).is_some_and(|turn| {
+                    matches!(turn.status, TurnStatus::Completed | TurnStatus::Cancelled)
+                });
+                if chat.unread && failed {
+                    ChatStateKind::NeedsYou
+                } else if finished && chat.settled_at.is_none() && self.unreviewed_files(chat) > 0 {
+                    ChatStateKind::ToReview
+                } else {
+                    ChatStateKind::Idle
+                }
+            }
+        }
+    }
+
+    /// Always allow what `tool` called with `input` asks, as the daemon forms the rule. A request
+    /// no safe rule covers adds none, and a rule that exists is kept as it is.
+    fn add_rule(&mut self, chat_id: ChatId, tool: &str, input: &Value) {
+        let Some(spec) = RuleSpec::for_request(tool, input, None) else {
+            return;
+        };
+        let rules = self.rules.entry(chat_id).or_default();
+        if rules.iter().any(|rule| rule.spec == spec) {
+            return;
+        }
+        rules.push(ChatRule {
+            id: ChatRuleId::new_v7(),
+            chat_id,
+            spec,
+            created_at: UnixMillis::now(),
+        });
     }
 
     fn publish_chat(&mut self, chat_id: ChatId) {
@@ -674,7 +904,13 @@ impl MemoryDaemon {
                 });
             }
         }
+        let names: HashMap<RepositoryId, String> = state
+            .repositories
+            .iter()
+            .map(|r| (r.id, r.name.clone()))
+            .collect();
         let chat = &mut state.chat;
+        chat.repository_names = names;
         chat.checkouts = vec![
             checkout(1, 1, CheckoutKind::Primary, "apex", "main"),
             checkout(2, 1, CheckoutKind::Worktree, "apex-chat", "feat/chat"),
@@ -832,6 +1068,15 @@ impl MemoryDaemon {
             2 * hour,
             vec![worktree],
         );
+        // It edited files nobody has looked at: the demo's To review thread.
+        chat.reviewable.insert(fix.id);
+        // Two commands the user chose to always allow in it, for the properties column.
+        for command in [
+            "cargo check --workspace",
+            "cargo nextest run -p ot-app-core",
+        ] {
+            chat.add_rule(fix.id, "Bash", &json!({ "command": command }));
+        }
         let t = new_turn(
             chat,
             &fix,
@@ -841,6 +1086,7 @@ impl MemoryDaemon {
             2 * hour,
             false,
         );
+        let fix_from = chat.events.len();
         chat.agent(
             fix.id,
             t.id,
@@ -863,6 +1109,165 @@ impl MemoryDaemon {
         chat.agent(fix.id, t.id, "permissionDenied", json!({"tool": "Bash", "message": "Running commands needs approval in supervised mode"}));
         chat.agent(fix.id, t.id, "toolResult", json!({"id": "tc4", "output": "Permission to run this command was denied", "isError": true}));
         chat.agent(fix.id, t.id, "text", json!({"text": FIX_REPLY}));
+        // Every activity-group case follows in the same turn: thinking alone, an exploration,
+        // work that fails and is fixed, a resolved question and permission request, and a
+        // failure nothing fixed. Events carry times so the groups carry durations: the events
+        // above are spread over the turn's first seconds, and these continue from there.
+        let mut at = now - 2 * hour;
+        for event in &mut chat.events[fix_from..] {
+            at += 1_500;
+            event.at = UnixMillis(at);
+        }
+        let mut step = |chat: &mut ChatState, ms: i64, kind: &str, payload: Value| {
+            at += ms;
+            chat.agent(fix.id, t.id, kind, payload);
+            if let Some(event) = chat.events.last_mut() {
+                event.at = UnixMillis(at);
+            }
+        };
+        // Thinking alone.
+        step(
+            chat,
+            1_000,
+            "thinking",
+            json!({"text": "Let me see how the transcript groups things today.\nI will start with the conversation model."}),
+        );
+        step(
+            chat,
+            4_000,
+            "text",
+            json!({"text": "I will start by reading how the thread is built."}),
+        );
+        // An exploration: only reads and searches.
+        step(
+            chat,
+            1_000,
+            "thinking",
+            json!({"text": "The grouping probably lives in the conversation screen."}),
+        );
+        step(
+            chat,
+            2_000,
+            "toolCall",
+            json!({"id": "g1", "name": "Read", "input": {"file_path": "crates/app-core/src/conversation.rs"}}),
+        );
+        step(
+            chat,
+            1_500,
+            "toolResult",
+            json!({"id": "g1", "output": "pub enum TurnItemView {\n    ...\n}", "isError": false}),
+        );
+        step(
+            chat,
+            1_000,
+            "toolCall",
+            json!({"id": "g2", "name": "Grep", "input": {"pattern": "TurnItemView", "path": "crates"}}),
+        );
+        step(
+            chat,
+            800,
+            "toolResult",
+            json!({"id": "g2", "output": "conversation.rs:385\nchat.rs:373\nChatScreen.swift:378", "isError": false}),
+        );
+        step(
+            chat,
+            1_000,
+            "text",
+            json!({"text": "Thinking and tool calls render one by one. I will fold each stretch into a summary."}),
+        );
+        // Work that fails and is then fixed.
+        step(
+            chat,
+            1_000,
+            "toolCall",
+            json!({"id": "g3", "name": "Edit", "input": {"file_path": "crates/app-core/src/conversation.rs", "old_string": "Thinking {\n    text: String,\n}", "new_string": "Activity {\n    group: ActivityGroupView,\n}\n"}}),
+        );
+        step(
+            chat,
+            600,
+            "toolResult",
+            json!({"id": "g3", "output": "The file has been updated.", "isError": false}),
+        );
+        step(
+            chat,
+            500,
+            "toolCall",
+            json!({"id": "g4", "name": "Bash", "input": {"command": "cargo nextest run -p ot-app-core", "description": "Run the tests"}}),
+        );
+        step(
+            chat,
+            14_000,
+            "toolResult",
+            json!({"id": "g4", "output": "error[E0599]: no variant named `Tools`\n3 failed", "isError": true}),
+        );
+        step(
+            chat,
+            2_000,
+            "toolCall",
+            json!({"id": "g5", "name": "Edit", "input": {"file_path": "crates/app-core/tests/chat.rs", "old_string": "Tools { calls, .. }", "new_string": "Activity { group }"}}),
+        );
+        step(
+            chat,
+            400,
+            "toolResult",
+            json!({"id": "g5", "output": "The file has been updated.", "isError": false}),
+        );
+        step(
+            chat,
+            500,
+            "toolCall",
+            json!({"id": "g6", "name": "Bash", "input": {"command": "cargo nextest run -p ot-app-core", "description": "Run the tests"}}),
+        );
+        step(
+            chat,
+            21_000,
+            "toolResult",
+            json!({"id": "g6", "output": "Summary: 1160 tests run: 1160 passed", "isError": false}),
+        );
+        // A question and a permission request, both answered.
+        step(
+            chat,
+            1_000,
+            "questionAsked",
+            json!({"requestId": "gq", "questions": [{"question": "Should failed steps open their group on their own?", "header": "Failures", "multiSelect": false, "options": [{"label": "No, only flag it"}, {"label": "Yes, open it"}]}]}),
+        );
+        step(
+            chat,
+            9_000,
+            "questionAnswered",
+            json!({"requestId": "gq", "answers": {"Should failed steps open their group on their own?": "No, only flag it"}, "by": "user"}),
+        );
+        step(
+            chat,
+            1_000,
+            "permissionRequested",
+            json!({"requestId": "gp", "tool": "Bash", "input": {"command": "cargo xtask check-spacing"}, "description": "Check the spacing tokens"}),
+        );
+        step(
+            chat,
+            6_000,
+            "permissionResolved",
+            json!({"requestId": "gp", "decision": {"behavior": "allow"}, "by": "user"}),
+        );
+        // A failure nothing fixed.
+        step(
+            chat,
+            1_000,
+            "toolCall",
+            json!({"id": "g7", "name": "Bash", "input": {"command": "cargo xtask check-spacing", "description": "Check the spacing"}}),
+        );
+        step(
+            chat,
+            5_000,
+            "toolResult",
+            json!({"id": "g7", "output": "crates/ui/src/chat.rs:380 uses a raw gap", "isError": true}),
+        );
+        step(
+            chat,
+            1_000,
+            "text",
+            json!({"text": "The summary now folds each stretch of work. The spacing check still flags one raw gap in the placeholder."}),
+        );
         finished(chat, &t, 0.18, 6);
 
         // Running now, with a queued follow-up.
@@ -1005,6 +1410,88 @@ impl MemoryDaemon {
             false,
         );
         chat.agent(broken.id, t.id, "finished", json!({"outcome": {"status": "error", "message": "The agent CLI exited with status 1"}}));
+
+        // One thread of each state that needs the user or is at work: waiting on a tool prompt,
+        // waiting on a question, and a turn that failed while nobody looked.
+        let approval = new_chat(
+            chat,
+            "Run the sqlx migrations on the scratch database",
+            false,
+            8 * min,
+            vec![worktree],
+        );
+        let t = new_turn(
+            chat,
+            &approval,
+            1,
+            "Apply the new migration to the scratch database and check the schema.",
+            TurnStatus::Running,
+            8 * min,
+            false,
+        );
+        chat.agent(approval.id, t.id, "toolCall", json!({"id": "ask-a", "name": "Bash", "input": {"command": "cargo xtask sqlx-prepare", "description": "Rebuild the offline query data"}}));
+        chat.agent(approval.id, t.id, "permissionRequested", json!({"requestId": "ask-a", "tool": "Bash", "input": {"command": "cargo xtask sqlx-prepare"}, "description": "Rebuild the offline query data"}));
+        chat.asks.insert(
+            approval.id,
+            DemoAsk::Approval {
+                tool: "Bash".to_owned(),
+                input: json!({"command": "cargo xtask sqlx-prepare"}),
+            },
+        );
+        let question = new_chat(
+            chat,
+            "Which sign-in flow should the phone use?",
+            false,
+            14 * min,
+            vec![apex],
+        );
+        let t = new_turn(
+            chat,
+            &question,
+            1,
+            "Plan the phone's sign-in. Ask me if anything is unclear.",
+            TurnStatus::Running,
+            14 * min,
+            false,
+        );
+        chat.agent(
+            question.id,
+            t.id,
+            "toolCall",
+            json!({"id": "ask-q", "name": "Read", "input": {"file_path": "docs/remote-access.md"}}),
+        );
+        chat.agent(
+            question.id,
+            t.id,
+            "questionAsked",
+            json!({"requestId": "ask-q", "questions": [{"question": "Should the phone sign in with a device token or a pairing code?", "header": "Sign-in", "multiSelect": false, "options": [{"label": "Device token", "description": "Issued once from the Mac, kept in the keychain"}, {"label": "Pairing code", "description": "A six-digit code shown on the Mac each time"}]}]}),
+        );
+        chat.asks.insert(
+            question.id,
+            DemoAsk::Question(
+                "Should the phone sign in with a device token or a pairing code?".to_owned(),
+            ),
+        );
+        let failed = new_chat(
+            chat,
+            "Port the usage importer to the new transcript format",
+            false,
+            50 * min,
+            vec![worktree],
+        );
+        let t = new_turn(
+            chat,
+            &failed,
+            1,
+            "Port the usage importer to the new transcript format.",
+            TurnStatus::Failed,
+            50 * min,
+            false,
+        );
+        chat.agent(failed.id, t.id, "finished", json!({"outcome": {"status": "error", "message": "The agent CLI exited with status 1: the transcript folder moved"}}));
+        if let Some(record) = chat.chats.iter_mut().find(|c| c.id == failed.id) {
+            record.unread = true;
+        }
 
         for k in 0..ARCHIVE_CHATS {
             let age = (50 + k as i64) * day;
@@ -1242,47 +1729,155 @@ impl MemoryDaemon {
         u32::try_from(count).unwrap_or(u32::MAX)
     }
 
+    /// Whether a chat works in a repository of `project`, by its checkouts.
+    fn in_project(state: &super::State, chat: &Chat, project: ProjectId) -> bool {
+        chat.targets.iter().any(|target| {
+            state
+                .chat
+                .checkouts
+                .iter()
+                .find(|c| c.id == *target)
+                .is_some_and(|c| {
+                    state
+                        .links
+                        .iter()
+                        .any(|(p, r)| *p == project && *r == c.repository_id)
+                })
+        })
+    }
+
+    /// Whether `chat` passes the title and project filters (not the state one).
+    fn passes(
+        state: &super::State,
+        chat: &Chat,
+        title: Option<&str>,
+        project: Option<ProjectId>,
+    ) -> bool {
+        title.is_none_or(|needle| chat.title.to_lowercase().contains(needle))
+            && project.is_none_or(|project| Self::in_project(state, chat, project))
+    }
+
     pub(super) fn chat_page(
         &self,
         after: Option<Cursor>,
         limit: Option<u32>,
         view: ChatListKind,
+        filter: &ChatListFilter,
     ) -> Fallible<Page<ChatListItem>> {
+        let sort = filter.sort;
+        // The key a cursor holds, in the order's own shape.
         let after = after
-            .map(|cursor| cursor.decode_chat::<ChatId>())
+            .map(|cursor| match sort {
+                ChatSort::Title => {
+                    cursor
+                        .decode_chat_title::<ChatId>()
+                        .map(|(pinned, title, id)| {
+                            (
+                                Reverse(pinned),
+                                Column::Title(title.to_lowercase()),
+                                Tie::Oldest(id),
+                            )
+                        })
+                }
+                ChatSort::Updated | ChatSort::Created => {
+                    cursor.decode_chat::<ChatId>().map(|(pinned, at, id)| {
+                        (
+                            Reverse(pinned),
+                            Column::Time(Reverse(at.0)),
+                            Tie::Newest(Reverse(id)),
+                        )
+                    })
+                }
+            })
             .transpose()
-            .map_err(|err| ClientFailure::new(FailureKind::Other, err.to_string()))?;
+            .map_err(invalid)?;
         let limit = chat_page_limit(limit) as usize;
+        let title = filter
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_lowercase);
         let state = self.state();
         let mut chats: Vec<&Chat> = state
             .chat
             .chats
             .iter()
             .filter(|c| in_view(c, view))
+            .filter(|c| Self::passes(&state, c, title.as_deref(), filter.project_id))
             .filter(|c| {
-                after.is_none_or(|(pinned, at, chat_id)| {
-                    sort_key(c, view) > (Reverse(pinned), Reverse(at.0), Reverse(chat_id))
+                filter.state.is_none_or(|wanted| {
+                    // Settled chats are idle.
+                    let derived = if c.settled_at.is_some() {
+                        ChatStateKind::Idle
+                    } else {
+                        state.chat.derived_state(c)
+                    };
+                    derived == wanted
                 })
             })
+            .filter(|c| {
+                after
+                    .as_ref()
+                    .is_none_or(|after| sort_key(c, view, sort) > *after)
+            })
             .collect();
-        chats.sort_by_key(|c| sort_key(c, view));
+        chats.sort_by_key(|c| sort_key(c, view, sort));
         let next = (chats.len() > limit).then(|| chats[limit - 1]).map(|c| {
-            let (Reverse(pinned), Reverse(at), _) = sort_key(c, view);
-            Cursor::for_chat(pinned, UnixMillis(at), c.id)
+            let pinned = c.pinned && view == ChatListKind::Active;
+            match sort {
+                ChatSort::Title => Cursor::for_chat_title(pinned, &c.title, c.id),
+                ChatSort::Created => Cursor::for_chat(pinned, c.created_at, c.id),
+                ChatSort::Updated => {
+                    let at = if view == ChatListKind::Settled {
+                        c.settled_at.unwrap_or(c.updated_at)
+                    } else {
+                        c.updated_at
+                    };
+                    Cursor::for_chat(pinned, at, c.id)
+                }
+            }
         });
         chats.truncate(limit);
         let items = chats
             .into_iter()
-            .map(|c| {
-                let running = state.chat.running(c.id);
-                ChatListItem {
-                    chat: c.clone(),
-                    running,
-                    attention: working_if(running),
-                }
-            })
+            .filter_map(|c| state.chat.item(c.id))
             .collect();
         Ok(Page { items, next })
+    }
+
+    /// The per-tab counts under a title and project filter.
+    pub(super) fn chat_counts_now(
+        &self,
+        title: Option<&str>,
+        project: Option<ProjectId>,
+    ) -> ChatCounts {
+        let title = title
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_lowercase);
+        let state = self.state();
+        let mut counts = ChatCounts::default();
+        for chat in state
+            .chat
+            .chats
+            .iter()
+            .filter(|c| c.deleted_at.is_none())
+            .filter(|c| Self::passes(&state, c, title.as_deref(), project))
+        {
+            if chat.archived_at.is_some() {
+                counts.archived += 1;
+                continue;
+            }
+            counts.active += 1;
+            match state.chat.derived_state(chat) {
+                ChatStateKind::NeedsYou => counts.needs_you += 1,
+                ChatStateKind::Working => counts.working += 1,
+                ChatStateKind::ToReview => counts.to_review += 1,
+                ChatStateKind::Idle => counts.idle += 1,
+            }
+        }
+        counts
     }
 
     /// The drawer's data for a chat, read from what the demo holds: its targets, the settings of
@@ -1360,6 +1955,7 @@ impl MemoryDaemon {
         let usage = chat_state.usage.get(&chat_id);
         Ok(ChatSession {
             chat_id,
+            allowed: chat_state.rules.get(&chat_id).cloned().unwrap_or_default(),
             targets,
             settings: SessionSettings {
                 driver_id: caps.id.clone(),
@@ -2015,6 +2611,41 @@ impl MemoryDaemon {
         Ok(sent)
     }
 
+    /// `chat.permission.respond`: the demo agent never waits on the answer, but "always allow"
+    /// makes the rule its pending prompt would, so the thread's list shows it.
+    pub(super) fn chat_permission_respond_now(
+        &self,
+        chat_id: ChatId,
+        choice: PermissionChoice,
+    ) -> Fallible<()> {
+        if choice != PermissionChoice::AlwaysAllow {
+            return Ok(());
+        }
+        let mut state = self.state();
+        if let Some(DemoAsk::Approval { tool, input }) = state.chat.asks.get(&chat_id).cloned() {
+            state.chat.add_rule(chat_id, &tool, &input);
+            state.chat.publish_chat(chat_id);
+        }
+        Ok(())
+    }
+
+    /// `chat.rules.revoke`.
+    pub(super) fn chat_rules_revoke_now(
+        &self,
+        chat_id: ChatId,
+        rule_id: ChatRuleId,
+    ) -> Fallible<()> {
+        let mut state = self.state();
+        let rules = state.chat.rules.entry(chat_id).or_default();
+        let before = rules.len();
+        rules.retain(|rule| rule.id != rule_id);
+        if rules.len() == before {
+            return Err(ClientFailure::new(FailureKind::NotFound, "rule not found"));
+        }
+        state.chat.publish_chat(chat_id);
+        Ok(())
+    }
+
     pub(super) fn chat_cancel_now(&self, chat_id: ChatId) -> Fallible<Option<ChatTurn>> {
         let mut state = self.state();
         let Some(turn) = state
@@ -2373,7 +3004,7 @@ impl MemoryDaemon {
             .iter()
             .filter(|c| in_view(c, ChatListKind::Active))
             .collect();
-        chats.sort_by_key(|c| sort_key(c, ChatListKind::Active));
+        chats.sort_by_key(|c| sort_key(c, ChatListKind::Active, ChatSort::Updated));
         chats.iter().filter_map(|c| chat.item(c.id)).collect()
     }
 }
@@ -2414,6 +3045,51 @@ mod tests {
         assert!(!s.activity.running);
         assert!(s.activity.in_flight.is_empty());
         assert!(!s.settings.full_access_on_primary);
+        Ok(())
+    }
+
+    #[test]
+    fn the_demo_thread_has_rules_that_revoke_and_always_allow_adds_one() -> anyhow::Result<()> {
+        let daemon = MemoryDaemon::new(Demo::default());
+        let find = |title: &str| {
+            daemon
+                .state()
+                .chat
+                .chats
+                .iter()
+                .find(|c| c.title.starts_with(title))
+                .map(|c| c.id)
+                .ok_or_else(|| anyhow::anyhow!("no chat {title}"))
+        };
+        let fix = find("Fix the flaky run screen test")?;
+        let session = |id| {
+            daemon
+                .chat_session_now(id)
+                .map_err(|e| anyhow::anyhow!("{e:?}"))
+        };
+        let listed: Vec<String> = session(fix)?.allowed.iter().map(|r| r.subject()).collect();
+        assert_eq!(listed, ["cargo check", "cargo nextest"]);
+        // Another thread has none.
+        assert!(session(find("Why does keyset paging")?)?.allowed.is_empty());
+
+        let first = session(fix)?.allowed[0].id;
+        daemon
+            .chat_rules_revoke_now(fix, first)
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        assert_eq!(session(fix)?.allowed.len(), 1);
+        assert!(daemon.chat_rules_revoke_now(fix, first).is_err());
+
+        // The demo's waiting prompt makes the rule its card shows.
+        let asking = find("Run the sqlx migrations")?;
+        daemon
+            .chat_permission_respond_now(asking, PermissionChoice::AlwaysAllow)
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let rules: Vec<String> = session(asking)?
+            .allowed
+            .iter()
+            .map(|r| r.subject())
+            .collect();
+        assert_eq!(rules, ["cargo xtask"]);
         Ok(())
     }
 

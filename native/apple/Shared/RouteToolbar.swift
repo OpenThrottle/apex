@@ -1,7 +1,9 @@
 // The route toolbar (app-core's `RouteToolbarView`): a breadcrumb, secondary buttons, choice menus,
-// a ⋯ menu, the N of M stepper and a split primary button. Every label, enabled state and disabled
+// a ⋯ menu, the N of M stepper and a split primary button; a thread adds a status pill after the
+// breadcrumb, a diff stat and a count badge on its buttons. Every label, enabled state and disabled
 // reason comes from the view; a click sends the `Intent` it carries. On macOS these are window
-// toolbar items; on a compact iPhone width the secondary and more actions fold into one ⋯ menu.
+// toolbar items; on a compact iPhone width the secondary and more actions fold into one ⋯ menu
+// and the status pill is left to the properties sheet (its Status row).
 
 import SwiftUI
 
@@ -10,6 +12,9 @@ import SwiftUI
 struct RouteToolbarContent: ToolbarContent {
     let toolbar: RouteToolbarView
     let send: (Intent) -> Void
+    /// Whether Esc stops a running turn (the thread's Stop button). The changes review sets it
+    /// false: there Esc goes back to the conversation first.
+    var escapeStops = true
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     private var compact: Bool { sizeClass == .compact }
@@ -20,7 +25,12 @@ struct RouteToolbarContent: ToolbarContent {
     var body: some ToolbarContent {
         #if os(macOS)
         if let crumbs = toolbar.breadcrumb {
-            ToolbarItem(placement: .navigation) { BreadcrumbBar(breadcrumb: crumbs, send: send) }
+            ToolbarItem(placement: .navigation) {
+                OTHStack(spacing: .md) {
+                    BreadcrumbBar(breadcrumb: crumbs, send: send)
+                    if let status = toolbar.status { ToolbarStatusPill(status: status) }
+                }
+            }
         }
         #endif
         ToolbarItemGroup(placement: .primaryAction) {
@@ -36,7 +46,9 @@ struct RouteToolbarContent: ToolbarContent {
             ForEach(Array(toolbar.menus.enumerated()), id: \.offset) { _, menu in
                 ChoiceMenu(menu: menu, send: send)
             }
-            if let primary = toolbar.primary { PrimaryActionControl(primary: primary, send: send) }
+            if let primary = toolbar.primary {
+                PrimaryActionControl(primary: primary, send: send, escapeStops: escapeStops)
+            }
         }
     }
 }
@@ -64,12 +76,47 @@ struct BreadcrumbBar: View {
     }
 }
 
+/// The thread's status as a pill after the breadcrumb: its text is final and its tone colours it.
+struct ToolbarStatusPill: View {
+    let status: ToolbarStatusView
+
+    var body: some View {
+        SoftPill(text: status.label, tone: status.tone)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Status: \(status.label)")
+    }
+}
+
+/// An action's label with its diff stat (`+88 −41`) and count badge, when it carries them.
+private struct ToolbarActionLabel: View {
+    let action: ToolbarActionView
+
+    var body: some View {
+        OTHStack(spacing: .xs) {
+            Text(action.label)
+            if let stat = action.stat {
+                Text("+\(stat.additions)").foregroundStyle(Tokens.Colors.toneSuccess)
+                Text("\u{2212}\(stat.deletions)").foregroundStyle(Tokens.Colors.toneDanger)
+            }
+            if let count = action.count {
+                Text("\(count)")
+                    .otFont(.caption, weight: .semibold)
+                    .monospacedDigit()
+                    .foregroundStyle(Tokens.Colors.onAccent)
+                    .otPadding(.horizontal, .xs)
+                    .background(OTTheme.toneActive, in: Capsule())
+                    .accessibilityLabel("\(count) running")
+            }
+        }
+    }
+}
+
 private struct ToolbarActionButton: View {
     let action: ToolbarActionView
     let send: (Intent) -> Void
 
     var body: some View {
-        Button(action.label) { send(action.intent) }
+        Button { send(action.intent) } label: { ToolbarActionLabel(action: action) }
             .disabled(!action.isEnabled)
             .help(action.disabledReason ?? "")
             .accessibilityHint(action.disabledReason ?? "")
@@ -136,14 +183,17 @@ private struct ChoiceMenu: View {
 private struct PrimaryActionControl: View {
     let primary: PrimaryActionView
     let send: (Intent) -> Void
+    var escapeStops = true
 
     private var action: ToolbarActionView { primary.action }
 
     var body: some View {
         if primary.menu.isEmpty {
-            Button(action.label) { send(action.intent) }
+            Button { send(action.intent) } label: { ToolbarActionLabel(action: action) }
                 .buttonStyle(.borderedProminent)
                 .tint(OTTheme.toneActive)
+                // Esc stops a running turn (the thread's Stop is this button).
+                .keyboardShortcut(action.intent == .stopChat && escapeStops ? .cancelAction : nil)
                 .disabled(!action.isEnabled)
                 .help(action.disabledReason ?? "")
                 .accessibilityHint(action.disabledReason ?? "")

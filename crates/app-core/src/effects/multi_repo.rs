@@ -160,6 +160,31 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
                 },
             ));
         }
+        Effect::MarkChatFile {
+            chat_id,
+            checkout_id,
+            path,
+            fingerprint,
+        } => {
+            let outcome = settle(
+                out,
+                client
+                    .chat_mark_file(chat_id, checkout_id, path, fingerprint)
+                    .await,
+            );
+            out.send(changes(chat_id, chat_changes::Event::MarkDone { outcome }));
+        }
+        Effect::UnmarkChatFile {
+            chat_id,
+            checkout_id,
+            path,
+        } => {
+            let outcome = settle(
+                out,
+                client.chat_unmark_file(chat_id, checkout_id, path).await,
+            );
+            out.send(changes(chat_id, chat_changes::Event::MarkDone { outcome }));
+        }
         Effect::CommitChat {
             chat_id,
             checkout_id,

@@ -15,7 +15,15 @@ const ICON_FOLDER: &str =
 
 /// The targets button and its popover.
 #[component]
-pub fn Targets(composer: ComposerView, disabled: bool) -> Element {
+pub fn Targets(
+    composer: ComposerView,
+    disabled: bool,
+    /// The button's text when the page says it (the new thread's setup strip); else the
+    /// composer's `target_summary`.
+    #[props(default)]
+    summary: Option<String>,
+) -> Element {
+    let shown = summary.unwrap_or_else(|| composer.target_summary.clone());
     let mut open = use_signal(|| false);
     // The highlighted row (a checkout id); none until an arrow key moves it, and typing clears it.
     let mut highlight = use_signal(|| None::<String>);
@@ -43,7 +51,7 @@ pub fn Targets(composer: ComposerView, disabled: bool) -> Element {
                     open.toggle();
                 },
                 Icon { d: ICON_FOLDER }
-                span { class: "targets-title", "{composer.target_summary}" }
+                span { class: "targets-title", "{shown}" }
             }
             if open() && !disabled {
                 PickerShell {

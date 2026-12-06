@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO chat_review_files (chat_id, checkout_id, path, fingerprint)\n                 SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM chats WHERE id = ?1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "de8c3977179fc6283ba0485c72596d3e596a3ae70e7baefaea6aed5e2fc683fb"
+}

@@ -201,13 +201,39 @@ pub fn Switch(
     }
 }
 
+/// Keeps Tab and Shift+Tab inside the topmost dialog and moves the keyboard to `selector` when
+/// there is one. Runs once per dialog (`data-trapped`).
+const MODAL_KEYS: &str = r#"
+const overlays = document.querySelectorAll('.modal-overlay');
+const overlay = overlays[overlays.length - 1];
+if (overlay && !overlay.dataset.trapped) {
+  overlay.dataset.trapped = '1';
+  const target = selector && overlay.querySelector(selector);
+  if (target) target.focus();
+  overlay.addEventListener('keydown', (event) => {
+    if (event.key !== 'Tab') return;
+    const items = [...overlay.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+      .filter((el) => !el.disabled && el.offsetParent !== null);
+    if (!items.length) { event.preventDefault(); return; }
+    const first = items[0];
+    const last = items[items.length - 1];
+    const active = document.activeElement;
+    const inside = overlay.contains(active) && !active.classList.contains('modal');
+    if (event.shiftKey && (!inside || active === first)) { event.preventDefault(); last.focus(); }
+    else if (!event.shiftKey && (!inside || active === last)) { event.preventDefault(); first.focus(); }
+  });
+}
+"#;
+
 /// A dialog over the screen: a title, a scrolling body and a footer of buttons. Escape and a click
 /// on the backdrop call `onclose`. `small` sizes it for a question; otherwise it is a form, and a
-/// narrow window gives it the whole screen.
+/// narrow window gives it the whole screen. Tab stays inside it, and `focus` (a CSS selector inside
+/// the dialog) says what takes the keyboard when it opens, else the dialog itself does.
 #[component]
 pub fn Modal(
     title: String,
     small: Option<bool>,
+    focus: Option<String>,
     onclose: EventHandler<()>,
     footer: Element,
     children: Element,
@@ -232,8 +258,14 @@ pub fn Modal(
             div {
                 class: "{class}",
                 tabindex: "-1",
-                onmounted: move |event| async move {
-                    let _ = event.set_focus(true).await;
+                onmounted: move |event| {
+                    let focus = focus.clone();
+                    async move {
+                        let _ = event.set_focus(true).await;
+                        let selector = serde_json::to_string(&focus.unwrap_or_default())
+                            .unwrap_or_else(|_| "\"\"".to_owned());
+                        document::eval(&format!("const selector = {selector};{MODAL_KEYS}"));
+                    }
                 },
                 header { class: "modal-head", h2 { class: "h2", "{title}" } }
                 div { class: "modal-body", {children} }
@@ -317,7 +349,7 @@ pub fn Icon(d: &'static str, class: Option<&'static str>, filled: Option<bool>) 
 }
 
 /// Whether the window is wide enough for the sidebar layout (the `700px` breakpoint in
-/// `app.css`); the shell keeps it current and the chat screens pick `SelectChat` or `OpenChat` by it.
+/// `app.css`); the shell keeps it current and wide-only panels (the Needs-you column, the changes review) read it.
 #[derive(Clone, Copy)]
 pub(crate) struct Wide(pub Signal<bool>);
 

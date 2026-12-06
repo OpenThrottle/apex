@@ -123,6 +123,41 @@ impl Cursor {
     }
 }
 
+impl Cursor {
+    /// The cursor for the chat list page after the row keyed `(pinned, title, id)`, for a page
+    /// sorted by title.
+    #[must_use]
+    pub fn for_chat_title(pinned: bool, title: &str, id: impl Display) -> Self {
+        Self(to_hex(
+            format!("{}:{id}:{title}", u8::from(pinned)).as_bytes(),
+        ))
+    }
+
+    /// The `(pinned, title, id)` this title cursor holds. A cursor no title-sorted chat page
+    /// produced is [`ApiError::Invalid`].
+    pub fn decode_chat_title<Id: FromStr>(&self) -> Result<(bool, String, Id), ApiError> {
+        let malformed = || {
+            ApiError::Invalid(
+                "`after` is malformed: pass back a page's `next` as it came".to_owned(),
+            )
+        };
+        let text =
+            String::from_utf8(from_hex(&self.0).ok_or_else(malformed)?).map_err(|_| malformed())?;
+        let mut parts = text.splitn(3, ':');
+        let pinned = match parts.next() {
+            Some("0") => false,
+            Some("1") => true,
+            _ => return Err(malformed()),
+        };
+        let id = parts
+            .next()
+            .and_then(|id| id.parse().ok())
+            .ok_or_else(malformed)?;
+        let title = parts.next().ok_or_else(malformed)?.to_owned();
+        Ok((pinned, title, id))
+    }
+}
+
 fn from_hex(text: &str) -> Option<Vec<u8>> {
     if !text.len().is_multiple_of(2) {
         return None;

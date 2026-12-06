@@ -128,6 +128,53 @@ pub struct FileDiff {
     pub hunks: Vec<DiffHunk>,
     /// The path is a submodule; its hunks are the pointer move.
     pub submodule: bool,
+    /// A fingerprint of this file's diff ([`FileDiff::compute_fingerprint`]), set by the daemon:
+    /// the version of the file a "looked at" mark is made at. Empty from a daemon that predates it.
+    #[serde(default)]
+    pub fingerprint: String,
+    /// The user has looked at this version of the file: a mark exists and its fingerprint is this
+    /// one. A file that changed since its mark is not looked at.
+    #[serde(default)]
+    pub looked_at: bool,
+}
+
+impl FileDiff {
+    /// The fingerprint of this file's diff: a hash of its path, how it changed and every hunk line,
+    /// so any change to the file's content in the diff changes it. Not of `fingerprint` and
+    /// `looked_at` themselves. 32 hex digits.
+    #[must_use]
+    pub fn compute_fingerprint(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        let mut part = |bytes: &[u8]| {
+            // Length-prefixed, so two parts never run together.
+            hash.update((bytes.len() as u64).to_le_bytes());
+            hash.update(bytes);
+        };
+        part(self.path.as_bytes());
+        part(self.original_path.as_deref().unwrap_or_default().as_bytes());
+        part(format!("{:?}", self.kind).as_bytes());
+        part(&[u8::from(self.binary), u8::from(self.submodule)]);
+        part(&self.additions.to_le_bytes());
+        part(&self.deletions.to_le_bytes());
+        for hunk in &self.hunks {
+            part(hunk.header.as_bytes());
+            for line in &hunk.lines {
+                let marker = match line.kind {
+                    DiffLineKind::Context => b' ',
+                    DiffLineKind::Added => b'+',
+                    DiffLineKind::Removed => b'-',
+                };
+                part(&[marker, u8::from(line.no_newline_at_eof)]);
+                part(line.text.as_bytes());
+            }
+        }
+        let digest = hash.finalize();
+        digest[..16]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
 }
 
 /// A checkout's diff against a base.

@@ -120,6 +120,10 @@ id_type!(
     ChatTurnId
 );
 id_type!(
+    /// An "always allow in this thread" rule's id: a row of `chat_rules`.
+    ChatRuleId
+);
+id_type!(
     /// A paired phone's id (ADR-10).
     DeviceId
 );

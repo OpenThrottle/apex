@@ -682,6 +682,11 @@ void uniffi_ot_ffi_fn_init_callback_vtable_terminalbyteslistener(const UniffiVTa
 void uniffi_ot_ffi_fn_method_terminalbyteslistener_bytes_ready(uint64_t ptr, RustBuffer terminal_id, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APP_ASK_CARD
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APP_ASK_CARD
+RustBuffer uniffi_ot_ffi_fn_func_app_ask_card(RustBuffer action, RustBuffer asker, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_PAGE_VIEW
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_PAGE_VIEW
 RustBuffer uniffi_ot_ffi_fn_func_appearance_page_view(RustBuffer prefs, RustBuffer text_scale, RustCallStatus *_Nonnull out_status
@@ -756,6 +761,11 @@ RustBuffer uniffi_ot_ffi_fn_func_appearance_with_terminal_theme(RustBuffer prefs
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_WITH_UI_FONT
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_WITH_UI_FONT
 RustBuffer uniffi_ot_ffi_fn_func_appearance_with_ui_font(RustBuffer prefs, RustBuffer font, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_CHAT_TAB_AT
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_CHAT_TAB_AT
+RustBuffer uniffi_ot_ffi_fn_func_chat_tab_at(uint32_t index, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_COMPOSER_HANDLE_KEY
@@ -1193,6 +1203,12 @@ void ffi_ot_ffi_rust_future_free_void(uint64_t handle
 void ffi_ot_ffi_rust_future_complete_void(uint64_t handle, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APP_ASK_CARD
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APP_ASK_CARD
+uint16_t uniffi_ot_ffi_checksum_func_app_ask_card(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_PAGE_VIEW
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_PAGE_VIEW
 uint16_t uniffi_ot_ffi_checksum_func_appearance_page_view(void
@@ -1280,6 +1296,12 @@ uint16_t uniffi_ot_ffi_checksum_func_appearance_with_terminal_theme(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_WITH_UI_FONT
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_WITH_UI_FONT
 uint16_t uniffi_ot_ffi_checksum_func_appearance_with_ui_font(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_CHAT_TAB_AT
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_CHAT_TAB_AT
+uint16_t uniffi_ot_ffi_checksum_func_chat_tab_at(void
     
 );
 #endif

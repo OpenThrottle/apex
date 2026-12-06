@@ -9,18 +9,18 @@ use std::time::Duration;
 
 use ot_client::domain::{
     AddedFolder, AgentAccountId, AgentAccountRecord, AgentSessionEnd, AgentStatus, AvatarMime,
-    Chat, ChatChild, ChatGroup, ChatGroupId, ChatId, ChatListItem, ChatListView as ChatListKind,
-    ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, CloneStart, CloneStatus,
-    CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities, ForgeKind, IdQuery,
-    JobId, MAX_AVATAR_BYTES, McpField, McpScope, NewProject, NewProjectRemote, NewSchedule, Note,
-    NoteId, OutputChunk, Patch, PermissionChoice, Plan, PlanId, PlanLatestRun, PlanListItem,
-    PlanMessage, PlanPatch, PlanRun, PlanSort, Project, ProjectFolder, ProjectFolderId, ProjectId,
-    ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository,
-    RepositoryId, RepositoryPatch, RunId, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun,
-    ScheduleSpec, SearchHit, SearchMode, SearchResults, SearchSource, SettingsScope, Task, TaskId,
-    TurnEdit, UnixMillis, UsageEntry, UsageRange, WorkStatus, WorkspaceImport, WorktreeCommandKind,
-    WorktreeCommands, WorktreeOverrides, WorktreeSettings, WorktreeSettingsPatch,
-    project_color_for, resolve_worktree_settings,
+    Chat, ChatChild, ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatListFilter, ChatListItem,
+    ChatListView as ChatListKind, ChatRuleId, ChatTurn, ChatTurnId, Checkout, CheckoutId,
+    CheckoutKind, CloneStart, CloneStatus, CreatedRepository, Device, DeviceId, DiscoveryReport,
+    DriverCapabilities, ForgeKind, IdQuery, JobId, MAX_AVATAR_BYTES, McpField, McpScope,
+    NewProject, NewProjectRemote, NewSchedule, Note, NoteId, OutputChunk, Patch, PermissionChoice,
+    Plan, PlanId, PlanLatestRun, PlanListItem, PlanMessage, PlanPatch, PlanRun, PlanSort, Project,
+    ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers,
+    RemoteOwner, RemoteRepository, Repository, RepositoryId, RepositoryPatch, RunId, RunStatus,
+    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchHit, SearchMode, SearchResults,
+    SearchSource, SettingsScope, Task, TaskId, TurnEdit, UnixMillis, UsageEntry, UsageRange,
+    WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeOverrides,
+    WorktreeSettings, WorktreeSettingsPatch, project_color_for, resolve_worktree_settings,
 };
 use ot_client::{
     AgentSessionChange, Base64Bytes, Change, ChangesBase, ChatChanges, ChatSent, ChatSession,
@@ -3156,9 +3156,19 @@ impl AppClient for MemoryDaemon {
         after: Option<Cursor>,
         limit: Option<u32>,
         view: ChatListKind,
+        filter: ChatListFilter,
     ) -> Fallible<Page<ChatListItem>> {
         self.reach()?;
-        self.chat_page(after, limit, view)
+        self.chat_page(after, limit, view, &filter)
+    }
+
+    async fn chat_counts(
+        &self,
+        title: Option<String>,
+        project_id: Option<ProjectId>,
+    ) -> Fallible<ChatCounts> {
+        self.reach()?;
+        Ok(self.chat_counts_now(title.as_deref(), project_id))
     }
 
     async fn chat_count(&self) -> Fallible<u32> {
@@ -3348,14 +3358,20 @@ impl AppClient for MemoryDaemon {
 
     async fn chat_permission_respond(
         &self,
-        _chat_id: ChatId,
+        chat_id: ChatId,
         _turn_id: ChatTurnId,
         _request_id: String,
-        _decision: PermissionChoice,
+        decision: PermissionChoice,
         _message: Option<String>,
     ) -> Fallible<()> {
-        // The demo agent never asks, so there is nothing to answer.
-        self.reach()
+        // The demo agent never waits on an answer; only "always allow" has an effect to keep.
+        self.reach()?;
+        self.chat_permission_respond_now(chat_id, decision)
+    }
+
+    async fn chat_rules_revoke(&self, chat_id: ChatId, rule_id: ChatRuleId) -> Fallible<()> {
+        self.reach()?;
+        self.chat_rules_revoke_now(chat_id, rule_id)
     }
 
     async fn chat_question_answer(
@@ -3655,6 +3671,27 @@ impl AppClient for MemoryDaemon {
     ) -> Fallible<ChatChanges> {
         self.reach()?;
         self.chat_changes_now(chat_id, base)
+    }
+
+    async fn chat_mark_file(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: String,
+        fingerprint: String,
+    ) -> Fallible<()> {
+        self.reach()?;
+        self.chat_mark_file_now(chat_id, checkout_id, &path, Some(fingerprint))
+    }
+
+    async fn chat_unmark_file(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: String,
+    ) -> Fallible<()> {
+        self.reach()?;
+        self.chat_mark_file_now(chat_id, checkout_id, &path, None)
     }
 
     async fn chat_commit(

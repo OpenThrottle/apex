@@ -1592,6 +1592,47 @@ async fn an_allowed_request_reaches_the_agent_with_its_own_input() -> anyhow::Re
 }
 
 #[tokio::test]
+async fn a_request_a_rule_covers_reaches_the_agent_allowed_without_asking() -> anyhow::Result<()> {
+    let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    let worker = h.start_worker();
+    let chat = h.prompt_chat(ChatAccess::Supervised).await?;
+    let spec =
+        ot_api::domain::RuleSpec::for_request("Bash", &serde_json::json!({"command": "ls"}), None)
+            .ok_or_else(|| anyhow::anyhow!("no rule for ls"))?;
+    let rule = h.store.add_chat_rule(chat.id, &spec).await?;
+    let one = h.send(&chat, "list").await?;
+
+    // Nobody answers: the agent still gets its allow, and the transcript says a rule did it.
+    h.wait_status(one.id, TurnStatus::Completed).await?;
+    assert_eq!(
+        h.texts(chat.id).await?,
+        ["allow req-1 {\"command\":\"ls\"}"]
+    );
+    let request = h
+        .store
+        .get_permission_request(one.id, "req-1")
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("not recorded"))?;
+    assert_eq!(request.decided_by, Some(PermissionResolvedBy::Rule));
+
+    // Revoked, the next turn's request waits for the user again.
+    h.store.revoke_chat_rule(chat.id, rule.id).await?;
+    let two = h.send(&chat, "list again").await?;
+    let pending = h.wait_pending(two.id).await?;
+    assert_eq!(pending.request_id, "req-1");
+    h.store
+        .answer_permission_request(
+            two.id,
+            "req-1",
+            PermissionAnswer::Deny { message: None },
+            PermissionResolvedBy::User,
+        )
+        .await?;
+    h.wait_status(two.id, TurnStatus::Completed).await?;
+    h.stop(worker).await
+}
+
+#[tokio::test]
 async fn a_denied_request_reaches_the_agent_with_the_message() -> anyhow::Result<()> {
     let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
     let worker = h.start_worker();

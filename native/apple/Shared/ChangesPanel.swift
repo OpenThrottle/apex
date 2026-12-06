@@ -9,8 +9,8 @@ import SwiftUI
 struct ChangesPanel: View {
     let view: ChangesView
     let send: (Intent) -> Void
-    /// `OT_APP_CHANGES=open` opens the panel at launch, as the Dioxus app does (screenshots).
-    @State private var open = false
+
+    private func changes(_ input: ChangesInput) { send(.changes(input: input)) }
 
     var body: some View {
         content
@@ -18,42 +18,37 @@ struct ChangesPanel: View {
                 guard ProcessInfo.processInfo.environment["OT_APP_CHANGES"] == "open" else { return }
                 // A sheet asked for as the screen appears is dropped: wait for the push to settle.
                 try? await Task.sleep(nanoseconds: 2_500_000_000)
-                open = true
+                changes(.setOpen(open: true))
             }
     }
 
     @ViewBuilder private var content: some View {
         if view.visible {
             VStack(spacing: 0) {
+                #if os(macOS)
+                // The review (a wide window) is drawn beside the conversation instead of here.
+                if view.review == nil {
+                    Divider()
+                    bar
+                    if view.open {
+                        Divider()
+                        ScrollView {
+                            ChangesBody(view: view, send: send)
+                                .otPadding(.md)
+                        }
+                        .frame(maxHeight: scale(420))
+                    }
+                }
+                #else
                 Divider()
                 bar
-                #if os(macOS)
-                if open {
-                    Divider()
-                    ScrollView {
-                        ChangesBody(view: view, send: send)
-                            .otPadding(.md)
-                    }
-                    .frame(maxHeight: scale(420))
-                }
                 #endif
             }
             #if os(iOS)
-            .sheet(isPresented: $open) {
-                NavigationStack {
-                    ScrollView {
-                        ChangesBody(view: view, send: send)
-                            .otPadding(.md)
-                    }
-                    .background(Tokens.Colors.surface)
-                    .navigationTitle("Changes")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Done") { open = false }
-                        }
-                    }
-                }
+            .sheet(isPresented: Binding(
+                get: { view.open }, set: { changes(.setOpen(open: $0)) }
+            )) {
+                ChangesSheet(view: view, send: send)
             }
             #endif
         }
@@ -62,10 +57,10 @@ struct ChangesPanel: View {
     private let scale = OTScale()
 
     private var bar: some View {
-        Button { open.toggle() } label: {
+        Button { changes(.setOpen(open: !view.open)) } label: {
             OTHStack(spacing: .sm) {
                 #if os(macOS)
-                Image(systemName: open ? "chevron.down" : "chevron.right")
+                Image(systemName: view.open ? "chevron.down" : "chevron.right")
                     .otFont(.caption, weight: .semibold)
                     .foregroundStyle(Tokens.Colors.textMuted)
                     .accessibilityHidden(true)
@@ -95,9 +90,48 @@ struct ChangesPanel: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Changes, \(view.summary)")
         .accessibilityAddTraits(.isButton)
-        .accessibilityValue(open ? "Expanded" : "Collapsed")
+        .accessibilityValue(view.open ? "Expanded" : "Collapsed")
     }
 }
+
+#if os(iOS)
+/// The phone's and tablet's changes sheet. A tablet (regular width) has the review: the tabs and
+/// the file list, a file opening its diff with the previous and next buttons. A phone has none, so
+/// it keeps the panel's groups.
+private struct ChangesSheet: View {
+    let view: ChangesView
+    let send: (Intent) -> Void
+    @State private var showDiff = false
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let review = view.review {
+                    ReviewFileList(view: view, review: review, send: send, onSelect: { showDiff = true })
+                        .navigationDestination(isPresented: $showDiff) {
+                            ReviewDiffPane(review: review, groups: view.groups.count, send: send)
+                                .navigationTitle("Diff")
+                                .navigationBarTitleDisplayMode(.inline)
+                        }
+                } else {
+                    ScrollView {
+                        ChangesBody(view: view, send: send)
+                            .otPadding(.md)
+                    }
+                }
+            }
+            .background(Tokens.Colors.surface)
+            .navigationTitle("Changes")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { send(.changes(input: .setOpen(open: false))) }
+                }
+            }
+        }
+    }
+}
+#endif
 
 /// The controls, then a card per repository.
 private struct ChangesBody: View {
@@ -122,9 +156,23 @@ private struct ChangesBody: View {
     }
 
     private var controls: some View {
+        ChangesControls(view: view, send: send, showBase: true)
+    }
+}
+
+/// Compare against (the panel only: the review has tabs), refresh, the draft switch and Ship all.
+struct ChangesControls: View {
+    let view: ChangesView
+    let send: (Intent) -> Void
+    let showBase: Bool
+    private let scale = OTScale()
+
+    private func changes(_ input: ChangesInput) { send(.changes(input: input)) }
+
+    var body: some View {
         OTVStack(alignment: .leading, spacing: .sm) {
             WrapLayout(spacing: scale(.md)) {
-                if !view.baseOptions.isEmpty {
+                if showBase, !view.baseOptions.isEmpty {
                     Picker("Compare against", selection: Binding(
                         get: { view.baseOptions.first(where: \.selected)?.base ?? view.base },
                         set: { changes(.setBase(base: $0)) }
@@ -160,8 +208,6 @@ private struct ChangesBody: View {
 private struct ChangeGroupCard: View {
     let group: ChangeGroupView
     let send: (Intent) -> Void
-    @Environment(\.openURL) private var openURL
-    private let scale = OTScale()
 
     private func changes(_ input: ChangesInput) { send(.changes(input: input)) }
 
@@ -179,17 +225,7 @@ private struct ChangeGroupCard: View {
                         ForEach(group.files, id: \.path) { file in
                             ChangedFileRow(groupKey: group.key, file: file, send: send)
                         }
-                        if group.truncated {
-                            Text("Some of the diff is left out for size.")
-                                .otFont(.caption).foregroundStyle(Tokens.Colors.toneWarning)
-                        }
-                        if group.checkoutId != nil { actions }
-                        if let pr = group.pullRequest, let url = URL(string: pr.url) {
-                            Button(pr.label) { openURL(url) }
-                                .buttonStyle(.borderless)
-                                .help(pr.url)
-                        }
-                        if let result = group.result { resultBlock(result) }
+                        ChangeGroupTail(group: group, send: send)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .otPadding(.md)
@@ -225,6 +261,35 @@ private struct ChangeGroupCard: View {
         .buttonStyle(.plain)
         .accessibilityAddTraits(.isButton)
         .accessibilityValue(group.expanded ? "Expanded" : "Collapsed")
+    }
+}
+
+/// What follows a repository's files: the size note, the commit message with Commit, Push and Open
+/// pull request, the pull request link and the last result. The panel's card and the review's file
+/// list both draw it under a repository's files.
+struct ChangeGroupTail: View {
+    let group: ChangeGroupView
+    let send: (Intent) -> Void
+    @Environment(\.openURL) private var openURL
+    private let scale = OTScale()
+
+    private func changes(_ input: ChangesInput) { send(.changes(input: input)) }
+
+    var body: some View {
+        OTVStack(alignment: .leading, spacing: .sm) {
+            if group.truncated {
+                Text("Some of the diff is left out for size.")
+                    .otFont(.caption).foregroundStyle(Tokens.Colors.toneWarning)
+            }
+            if group.checkoutId != nil { actions }
+            if let pr = group.pullRequest, let url = URL(string: pr.url) {
+                Button(pr.label) { openURL(url) }
+                    .buttonStyle(.borderless)
+                    .help(pr.url)
+            }
+            if let result = group.result { resultBlock(result) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var actions: some View {
@@ -315,6 +380,11 @@ private struct ChangedFileRow: View {
                         .foregroundStyle(Tokens.Colors.textMuted)
                         .opacity(file.hasHunks ? 1 : 0)
                         .accessibilityHidden(true)
+                    if file.lookedAt {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(Tokens.Colors.toneSuccess)
+                            .accessibilityLabel("Looked at")
+                    }
                     SoftPill(text: file.kindLabel, tone: .neutral)
                     Text(file.path).otFont(.mono).foregroundStyle(Tokens.Colors.text)
                         .lineLimit(1).truncationMode(.head)
@@ -335,26 +405,31 @@ private struct ChangedFileRow: View {
             .disabled(!file.hasHunks)
             .help(file.path)
             .accessibilityValue(file.hasHunks ? (file.expanded ? "Expanded" : "Collapsed") : "")
-            if file.expanded { DiffView(file: file) }
+            if file.expanded { DiffView(hunks: file.hunks, label: file.path) }
         }
     }
 }
 
 /// A file's hunks. The lines keep their length and scroll sideways inside the container.
-private struct DiffView: View {
-    let file: ChangedFileView
+struct DiffView: View {
+    let hunks: [DiffHunkView]
+    let label: String
+    /// Set where a line can be picked for a comment (the review): the hunk and line indices.
+    var onPick: ((UInt32, UInt32) -> Void)?
 
     var body: some View {
         ScrollView(.horizontal) {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(file.hunks.enumerated()), id: \.offset) { _, hunk in
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(hunks.enumerated()), id: \.offset) { hunkIndex, hunk in
                     Text(hunk.header)
                         .otFont(.mono)
                         .foregroundStyle(Tokens.Colors.textMuted)
                         .fixedSize()
                         .otPadding(.horizontal, .sm)
-                    ForEach(Array(hunk.lines.enumerated()), id: \.offset) { _, line in
-                        DiffLine(line: line)
+                    ForEach(Array(hunk.lines.enumerated()), id: \.offset) { lineIndex, line in
+                        DiffLine(line: line, onPick: onPick.map { pick in
+                            { pick(UInt32(hunkIndex), UInt32(lineIndex)) }
+                        })
                     }
                 }
             }
@@ -362,12 +437,13 @@ private struct DiffView: View {
         }
         .background(Tokens.Colors.inputBackground, in: RoundedRectangle(cornerRadius: Tokens.Radius.sm))
         .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.sm).stroke(Tokens.Colors.border))
-        .accessibilityLabel("Diff of \(file.path)")
+        .accessibilityLabel("Diff of \(label)")
     }
 }
 
 private struct DiffLine: View {
     let line: DiffLineView
+    var onPick: (() -> Void)?
 
     private var marker: String {
         switch line.kind {
@@ -385,14 +461,32 @@ private struct DiffLine: View {
         }
     }
 
+    private var number: String {
+        (line.newLine ?? line.oldLine).map(String.init) ?? ""
+    }
+
     var body: some View {
-        Text("\(marker) \(line.text)")
-            .otFont(.mono)
-            .foregroundStyle(Tokens.Colors.text)
-            .fixedSize()
+        OTHStack(spacing: .sm) {
+            if let onPick {
+                Button(action: onPick) {
+                    Text(number).otFont(.mono).foregroundStyle(Tokens.Colors.textMuted)
+                        .frame(minWidth: 32, alignment: .trailing)
+                }
+                .buttonStyle(.plain)
+                .help("Comment on this line")
+                .accessibilityLabel("Comment on line \(number)")
+            }
+            Text("\(marker) \(line.text)")
+                .otFont(.mono)
+                .foregroundStyle(Tokens.Colors.text)
+                .fixedSize()
+        }
             .otPadding(.horizontal, .sm)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background((tint ?? .clear).opacity(0.16))
+            .overlay {
+                if line.picked { Rectangle().stroke(OTTheme.toneActive) }
+            }
             .accessibilityLabel("\(line.kind == .added ? "Added" : line.kind == .removed ? "Removed" : "Unchanged"): \(line.text)")
     }
 }

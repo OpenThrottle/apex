@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT checkout_id AS \"checkout_id!\", path AS \"path!\", fingerprint AS \"fingerprint!\",\n                      marked_at AS \"marked_at!: i64\"\n               FROM chat_file_marks WHERE chat_id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "checkout_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_file_marks",
+            "name": "checkout_id"
+          }
+        }
+      },
+      {
+        "name": "path!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_file_marks",
+            "name": "path"
+          }
+        }
+      },
+      {
+        "name": "fingerprint!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_file_marks",
+            "name": "fingerprint"
+          }
+        }
+      },
+      {
+        "name": "marked_at!: i64",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_file_marks",
+            "name": "marked_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "0c8d7aa94e92916faa88851a0f4543dc783890c1e773010bfbb75192a0773e69"
+}

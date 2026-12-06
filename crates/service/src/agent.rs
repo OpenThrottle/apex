@@ -40,6 +40,7 @@ pub(crate) const AGENT_READ: &[&str] = &[
     "activity.byDate",
     "activity.last",
     "chat.count",
+    "chat.counts",
     "chat.get",
     "chat.groups",
     "chat.list",
@@ -137,6 +138,9 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "agents.list",
     "agents.refresh",
     "chat.addRepositories",
+    // "Looked at" is the user's own mark; an agent never sets it.
+    "chat.changes.mark",
+    "chat.changes.unmark",
     "chat.app.callTool",
     "chat.app.resolve",
     "chat.archive",
@@ -171,6 +175,9 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "chat.restart",
     "chat.restore",
     "chat.rewind",
+    // "Always allow in this thread" is the user's own grant, and revoking it theirs.
+    "chat.rules.list",
+    "chat.rules.revoke",
     "chat.session",
     "chat.setAutoSettle",
     "chat.setGroup",

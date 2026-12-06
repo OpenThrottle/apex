@@ -11,6 +11,21 @@ struct UnderlineTabs: View {
     private var current: Int { tabs.firstIndex(where: \.selected) ?? 0 }
 
     var body: some View {
+        // Too narrow for every tab (a phone): the row scrolls sideways rather than wrap a label.
+        ViewThatFits(in: .horizontal) {
+            row
+            ScrollView(.horizontal, showsIndicators: false) { row }
+        }
+        .overlay(alignment: .bottom) { Rectangle().fill(Tokens.Colors.border).frame(height: 1) }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(label)
+        .focusable()
+        .focusEffectDisabled()
+        .onKeyPress(.rightArrow) { step(1) }
+        .onKeyPress(.leftArrow) { step(-1) }
+    }
+
+    private var row: some View {
         OTHStack(spacing: .md) {
             ForEach(Array(tabs.enumerated()), id: \.offset) { index, tab in
                 Button { pick(index) } label: { UnderlineTab(tab: tab) }
@@ -20,13 +35,6 @@ struct UnderlineTabs: View {
             }
             OTSpacer(minLength: .sm)
         }
-        .overlay(alignment: .bottom) { Rectangle().fill(Tokens.Colors.border).frame(height: 1) }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(label)
-        .focusable()
-        .focusEffectDisabled()
-        .onKeyPress(.rightArrow) { step(1) }
-        .onKeyPress(.leftArrow) { step(-1) }
     }
 
     private func step(_ delta: Int32) -> KeyPress.Result {
@@ -52,6 +60,8 @@ private struct UnderlineTab: View {
             }
         }
         .foregroundStyle(tab.selected ? Tokens.Colors.text : Tokens.Colors.textMuted)
+        .lineLimit(1)
+        .fixedSize()
         .otPadding(.vertical, .sm)
         .overlay(alignment: .bottom) {
             Rectangle()

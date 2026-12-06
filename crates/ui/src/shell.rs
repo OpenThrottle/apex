@@ -2,14 +2,15 @@
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    AppView, ConnectionAction, ConnectionView, Control, Intent, LivePlanView, PrimaryActionView,
-    RouteToolbarView, ScreenProblem, ScreenView, SessionActionView, SettingsPageEntry,
-    StepDirection, Tab, TabEntry, Tone, ToolbarActionView, ToolbarMenuView, WidthClass,
+    AppView, ChangesInput, ConnectionAction, ConnectionView, Control, Intent, LivePlanView,
+    LiveThreadView, PrimaryActionView, RouteToolbarView, ScreenProblem, ScreenView,
+    SettingsPageEntry, StepDirection, Tab, TabEntry, Tone, ToolbarActionView, ToolbarMenuView,
+    WidthClass,
 };
 
 use crate::chat::ChatScreen;
 use crate::chat_list::{ChatListScreen, open_chat};
-use crate::common::{Banner, Dot, Icon, Wide, control_tooltip, send};
+use crate::common::{Banner, Dot, Icon, Pill, Wide, control_tooltip, send};
 use crate::drawer::{Drawer, DrawerSheet};
 use crate::scheduled::ScheduledLayout;
 use crate::stepper::Stepper;
@@ -31,7 +32,9 @@ await new Promise(() => {});
 /// palette, where they move the caret, and when the history has nowhere to go (`window.otHistory`,
 /// which `Hotkeys` keeps current). The task screen's keys are plain presses outside any text field,
 /// with the commander closed; the screen's `data-step-*` attributes say whether an arrow has
-/// somewhere to go, so a key that does nothing keeps its default (scrolling).
+/// somewhere to go, so a key that does nothing keeps its default (scrolling). The changes review's
+/// K and J (and V, Mark looked at) follow the same rule (`data-review-keys`); Esc then closes the review before it would
+/// stop a turn.
 const KEY_LISTENER: &str = r"
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
 const editing = (target) => target && (target.isContentEditable ||
@@ -41,6 +44,9 @@ const typing = (target) => target && target.closest
 document.addEventListener('keydown', (event) => {
   // Keys typed into a terminal are the terminal's (Esc, the arrows, Cmd/Alt chords included).
   if (event.target.closest && event.target.closest('.xterm')) return;
+  // Esc in a dialog (the rewind dialog among them) closes that dialog, nothing else: not the
+  // changes review, the inspector, the dock, a turn. The dialog's own handler does the closing.
+  if (event.key === 'Escape' && document.querySelector('.modal-overlay')) return;
   // Esc on a toast's button dismisses that toast (the toast's own handler), nothing else.
   if (event.key === 'Escape' && event.target.closest && event.target.closest('.toasts')) return;
   const plain = !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
@@ -70,6 +76,22 @@ document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
       event.preventDefault();
       dioxus.send('back');
+      return;
+    }
+  }
+  // The changes review (wide): K and J step to the previous and next file, unless a field has the
+  // keyboard. `data-step-*` say whether there is a file that way.
+  const review = document.querySelector('[data-review-keys]');
+  if (review && plain && !typing(event.target) && !document.querySelector('.cmd-panel')) {
+    if (event.key.toLowerCase() === 'v' && review.dataset.canMark === 'true') {
+      event.preventDefault();
+      dioxus.send('file-mark');
+      return;
+    }
+    const step = { k: 'previous', j: 'next' }[event.key];
+    if (step && review.dataset['step' + step[0].toUpperCase() + step.slice(1)] === 'true') {
+      event.preventDefault();
+      dioxus.send('file-' + step);
       return;
     }
   }
@@ -115,6 +137,9 @@ struct HotkeyFlags {
     on_task: bool,
     /// Cmd/Ctrl+Shift+M starts or finishes dictation into the composer.
     can_dictate: bool,
+    /// The changes review is showing beside the conversation: K and J step through its files and
+    /// Esc closes it, before it would stop a running turn (the toolbar's Stop still does).
+    review_open: bool,
     /// The plan chat dock is expanded: Esc in it collapses it.
     dock_expanded: bool,
 }
@@ -130,9 +155,9 @@ fn Hotkeys(
     sheet_open: bool,
     on_task: bool,
     can_dictate: bool,
+    review_open: bool,
     dock_expanded: bool,
 ) -> Element {
-    let wide: Wide = use_context();
     let flags = use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(HotkeyFlags::default())));
     flags.replace(HotkeyFlags {
         can_history_back,
@@ -142,6 +167,7 @@ fn Hotkeys(
         sheet_open,
         on_task,
         can_dictate,
+        review_open,
         dock_expanded,
     });
     // The page only takes the history keys from the caret when they would do something.
@@ -161,9 +187,25 @@ fn Hotkeys(
                     "history-forward" if flags.can_history_forward => {
                         send(Intent::HistoryForward);
                     }
-                    "new" if flags.can_new => open_chat(*wide.0.peek(), None),
+                    "new" if flags.can_new => open_chat(None),
                     "stop" if flags.sheet_open => send(Intent::ToggleChatDrawer),
+                    "stop" if flags.review_open => send(Intent::Changes {
+                        input: ChangesInput::SetOpen { open: false },
+                    }),
                     "stop" if flags.can_stop => send(Intent::StopChat),
+                    "file-previous" if flags.review_open => send(Intent::Changes {
+                        input: ChangesInput::StepFile {
+                            direction: StepDirection::Previous,
+                        },
+                    }),
+                    "file-mark" if flags.review_open => send(Intent::Changes {
+                        input: ChangesInput::ToggleSelectedLookedAt,
+                    }),
+                    "file-next" if flags.review_open => send(Intent::Changes {
+                        input: ChangesInput::StepFile {
+                            direction: StepDirection::Next,
+                        },
+                    }),
                     "previous" if flags.on_task => send(Intent::StepTask {
                         direction: StepDirection::Previous,
                     }),
@@ -184,42 +226,28 @@ fn Hotkeys(
     rsx! {}
 }
 
-/// The Chats tab: the list as a column of its own beside the conversation on a wide window; the
-/// list, then the conversation over it, on a narrow one.
+/// The Chats tab: the list as a page of its own, or one conversation on its own screen (Back
+/// returns to the list). The row `.chats` leaves room for a right-hand panel beside either.
 #[component]
-fn ChatsLayout(list: ChatListView, chat: Option<ChatView>, open: bool, online: bool) -> Element {
+fn ChatsLayout(list: Option<ChatListView>, chat: Option<ChatView>, online: bool) -> Element {
     let wide: Wide = use_context();
-    if wide.0() {
-        rsx! {
-            div { class: "chats wide",
-                ChatListScreen { view: list, wide: true }
+    let wide = wide.0();
+    rsx! {
+        div { class: if wide { "chats wide" } else { "chats" },
+            if let Some(list) = list {
+                ChatListScreen { view: list }
+            } else if let Some(view) = chat {
                 div { class: "chat-pane",
-                    match &chat {
-                        Some(view) => rsx! { ChatScreen { view: view.clone(), online } },
-                        None => rsx! { div { class: "empty", "Select a thread, or start a new one." } },
-                    }
+                    ChatScreen { view: view.clone(), online }
                 }
-                if let Some(chat) = &chat
-                    && chat.drawer_open
-                    && let Some(drawer) = &chat.drawer
-                {
-                    aside { class: "drawer", aria_label: "Session details",
-                        Drawer { view: drawer.clone(), sheet: false, copy: chat.copy_actions.clone() }
-                    }
-                }
-            }
-        }
-    } else {
-        rsx! {
-            div { class: "chats",
-                match chat {
-                    Some(view) if open => rsx! {
-                        ChatScreen { view: view.clone(), online }
-                        if view.drawer_open && let Some(drawer) = view.drawer {
-                            DrawerSheet { view: drawer, copy: view.copy_actions.clone() }
+                if view.drawer_open && let Some(drawer) = view.drawer {
+                    if wide {
+                        aside { class: "drawer", aria_label: "Session details",
+                            Drawer { view: drawer, sheet: false, copy: view.copy_actions.clone() }
                         }
-                    },
-                    _ => rsx! { ChatListScreen { view: list, wide: false } },
+                    } else {
+                        DrawerSheet { view: drawer, copy: view.copy_actions.clone() }
+                    }
                 }
             }
         }
@@ -251,15 +279,11 @@ pub fn Shell(view: AppView) -> Element {
     });
     // The chat on screen, if any: a narrow window shows it only once opened.
     let shown = match &view.screen {
-        ScreenView::ChatList { selected, .. } if wide() => selected.as_ref(),
         ScreenView::Chat { view, .. } => Some(view),
         _ => None,
     };
     let (can_new, can_stop) = match &view.screen {
-        ScreenView::ChatList { view, selected } => (
-            view.can_write,
-            selected.as_ref().is_some_and(|chat| chat.can_stop),
-        ),
+        ScreenView::ChatList { view, .. } => (view.can_write, false),
         ScreenView::Chat { view, list } => (list.can_write, view.can_stop),
         _ => (false, false),
     };
@@ -269,10 +293,14 @@ pub fn Shell(view: AppView) -> Element {
         dictation.can_start || dictation.can_stop
     });
     let drawer_open = shown.is_some_and(|chat| chat.drawer_open);
-    let session_actions = shown
-        .filter(|_| view.connection.online)
-        .map(|chat| chat.session_actions.clone())
-        .filter(|actions| !actions.is_empty());
+    // A thread's toolbar rides on its chat view (the chat list and the other screens carry
+    // theirs on the app view).
+    let toolbar = view.toolbar.clone().or_else(|| {
+        shown
+            .map(|chat| chat.toolbar.clone())
+            .filter(|toolbar| !toolbar.is_empty())
+    });
+    let review_open = wide() && shown.is_some_and(|chat| chat.changes.review.is_some());
     let sheet_open = !wide() && shown.is_some_and(|chat| chat.drawer_open && chat.drawer.is_some());
     let on_chats = matches!(
         view.screen,
@@ -325,12 +353,14 @@ pub fn Shell(view: AppView) -> Element {
                 sheet_open,
                 on_task,
                 can_dictate,
+                review_open,
                 dock_expanded,
             }
             TabBar {
                 selected: view.tab,
                 tabs: view.tabs.clone(),
                 live_plans: view.live_plans.clone(),
+                live_threads: view.live_threads.clone(),
                 connection: view.connection.clone(),
                 settings_pages: view.settings_pages.clone(),
             }
@@ -342,10 +372,9 @@ pub fn Shell(view: AppView) -> Element {
                     connection: view.connection.clone(),
                     drawer: can_drawer.then_some(drawer_open),
                     inspector,
-                    session_actions,
                     terminal_open: view.terminal_panel.open,
                     terminal_running: view.terminal_panel.running_count,
-                    toolbar: view.toolbar.clone(),
+                    toolbar,
                 }
                 ConnectionRow { problem: view.problem.clone(), connection: view.connection.clone() }
                 div { class: "{content_class}",
@@ -363,11 +392,11 @@ pub fn Shell(view: AppView) -> Element {
                         ScreenView::Search { view } => rsx! { search::SearchScreen { view } },
                         ScreenView::Usage { view } => rsx! { usage::UsageScreen { view } },
                         ScreenView::Settings { view } => rsx! { settings::SettingsScreen { view } },
-                        ScreenView::ChatList { view, selected } => rsx! {
-                            ChatsLayout { list: view, chat: selected, open: false, online }
+                        ScreenView::ChatList { view, .. } => rsx! {
+                            ChatsLayout { list: Some(view), chat: None, online }
                         },
-                        ScreenView::Chat { view, list } => rsx! {
-                            ChatsLayout { list, chat: Some(view), open: true, online }
+                        ScreenView::Chat { view, .. } => rsx! {
+                            ChatsLayout { list: None, chat: Some(view), online }
                         },
                         ScreenView::Scheduled { view } => rsx! {
                             ScheduledLayout {
@@ -408,7 +437,6 @@ fn Header(
     connection: ConnectionView,
     drawer: Option<bool>,
     inspector: Option<bool>,
-    session_actions: Option<Vec<SessionActionView>>,
     terminal_open: bool,
     terminal_running: u32,
     /// A screen's route toolbar: breadcrumb, secondary actions and the primary action. The
@@ -420,6 +448,12 @@ fn Header(
     } else {
         Control::HideSidebar
     };
+    // A thread's toolbar has its own Terminal button, with the running count.
+    let terminal_in_toolbar = toolbar.as_ref().is_some_and(|t| {
+        t.secondary
+            .iter()
+            .any(|a| a.intent == Intent::ToggleTerminalPanel)
+    });
     let details = if drawer == Some(true) {
         Control::HideSessionDetails
     } else {
@@ -443,9 +477,6 @@ fn Header(
             } else {
                 h1 { class: "title", "{title}" }
             }
-            if let Some(actions) = session_actions {
-                crate::chat::SessionMenu { actions }
-            }
             if let Some(open) = drawer {
                 button {
                     class: if open { "icon-btn pressed" } else { "icon-btn" },
@@ -466,7 +497,8 @@ fn Header(
                     Icon { d: ICON_DRAWER }
                 }
             }
-            button {
+            if !terminal_in_toolbar {
+              button {
                 class: if terminal_open { "icon-btn pressed" } else { "icon-btn" },
                 aria_label: if terminal_open { "Hide terminal" } else { "Show terminal" },
                 aria_pressed: "{terminal_open}",
@@ -476,6 +508,7 @@ fn Header(
                 if terminal_running > 0 {
                     span { class: "term-badge", "{terminal_running}" }
                 }
+              }
             }
             button {
                 class: "icon-btn",
@@ -532,13 +565,17 @@ fn RouteToolbar(toolbar: RouteToolbarView, title: String) -> Element {
         } else {
             h1 { class: "title", "{title}" }
         }
+        if let Some(status) = &toolbar.status {
+            Pill { label: status.label.clone(), tone: status.tone }
+        }
         if let Some(stepper) = toolbar.stepper.clone() {
             Stepper { stepper }
         }
         for (at , action) in toolbar.secondary.iter().enumerate() {
             button {
                 key: "{at}",
-                class: "btn toolbar-btn",
+                // Past the first, they fold into the more menu on a narrow toolbar.
+                class: if at == 0 { "btn toolbar-btn" } else { "btn toolbar-btn toolbar-fold" },
                 disabled: !action.enabled(),
                 title: action.disabled_reason.clone().unwrap_or_default(),
                 onclick: {
@@ -546,13 +583,23 @@ fn RouteToolbar(toolbar: RouteToolbarView, title: String) -> Element {
                     move |_| send(intent.clone())
                 },
                 "{action.label}"
+                if let Some(stat) = action.stat {
+                    span { class: "diff-add", "+{stat.additions}" }
+                    span { class: "diff-del", "\u{2212}{stat.deletions}" }
+                }
+                if let Some(count) = action.count {
+                    span { class: "term-badge", "{count}" }
+                }
             }
         }
         for (at , menu) in toolbar.menus.iter().enumerate() {
             ChoiceMenu { key: "{at}", menu: menu.clone() }
         }
-        if !toolbar.more.is_empty() {
-            MoreMenu { entries: toolbar.more.clone() }
+        if !toolbar.more.is_empty() || toolbar.secondary.len() > 1 {
+            MoreMenu {
+                folded: toolbar.secondary.iter().skip(1).cloned().collect::<Vec<_>>(),
+                entries: toolbar.more.clone(),
+            }
         }
         if let Some(primary) = toolbar.primary {
             PrimaryButton { primary }
@@ -613,12 +660,19 @@ fn ChoiceMenu(menu: ToolbarMenuView) -> Element {
 
 /// The ⋯ button after the secondary actions: a menu of the less common actions, each with its
 /// disabled reason as the tooltip. It closes on Escape, on a click outside and after a pick.
+/// `folded` are the secondary actions after the first: they lead the menu only while the toolbar
+/// is too narrow to show them as buttons, and with no `entries` the button shows only then.
 #[component]
-fn MoreMenu(entries: Vec<ToolbarActionView>) -> Element {
+fn MoreMenu(folded: Vec<ToolbarActionView>, entries: Vec<ToolbarActionView>) -> Element {
     let mut open = use_signal(|| false);
+    let rows = folded
+        .into_iter()
+        .map(|entry| (true, entry))
+        .chain(entries.iter().cloned().map(|entry| (false, entry)))
+        .collect::<Vec<_>>();
     rsx! {
         div {
-            class: "split-btn",
+            class: if entries.is_empty() { "split-btn more-fold-only" } else { "split-btn" },
             onkeydown: move |event| {
                 if *open.peek() && event.key() == Key::Escape {
                     event.prevent_default();
@@ -636,9 +690,10 @@ fn MoreMenu(entries: Vec<ToolbarActionView>) -> Element {
             if open() {
                 div { class: "menu-backdrop", onclick: move |_| open.set(false) }
                 div { class: "menu split-menu", role: "menu",
-                    for (at , entry) in entries.iter().enumerate() {
+                    for (at , (fold , entry)) in rows.iter().enumerate() {
                         button {
                             key: "{at}",
+                            class: if *fold { "fold-entry" } else { "" },
                             role: "menuitem",
                             disabled: !entry.enabled(),
                             title: entry.disabled_reason.clone().unwrap_or_default(),
@@ -757,11 +812,14 @@ fn TabBar(
     selected: Tab,
     tabs: Vec<TabEntry>,
     live_plans: Vec<LivePlanView>,
+    live_threads: Vec<LiveThreadView>,
     connection: ConnectionView,
     settings_pages: Vec<SettingsPageEntry>,
 ) -> Element {
     let button = |tab: Tab| {
-        let count = tabs.iter().find(|e| e.tab == tab).and_then(|e| e.count);
+        let entry = tabs.iter().find(|e| e.tab == tab);
+        let count = entry.and_then(|e| e.count);
+        let alert = entry.and_then(|e| e.alert.clone());
         rsx! {
             TabButton {
                 key: "{tab_label(tab)}",
@@ -770,6 +828,7 @@ fn TabBar(
                 label: tab_label(tab),
                 icon: tab_icon(tab),
                 count,
+                alert,
             }
         }
     };
@@ -806,6 +865,13 @@ fn TabBar(
                 div { class: "tab-heading", "Work" }
                 for tab in WORK_TABS {
                     {button(tab)}
+                    if tab == Tab::Chats && !live_threads.is_empty() {
+                        div { class: "live-plans", role: "group", aria_label: "Live threads",
+                            for thread in live_threads.clone() {
+                                LiveThreadButton { key: "{thread.id}", thread }
+                            }
+                        }
+                    }
                 }
             }
             div { class: "tab-section", role: "group", aria_label: "Library",
@@ -872,6 +938,33 @@ fn LivePlanButton(plan: LivePlanView) -> Element {
     }
 }
 
+/// One live thread under Threads: a tone dot, the title and a short note. It opens the thread.
+#[component]
+fn LiveThreadButton(thread: LiveThreadView) -> Element {
+    let note_class = if thread.needs_you {
+        "live-note needs-you"
+    } else {
+        "live-note"
+    };
+    let class = if thread.selected {
+        "live-plan selected"
+    } else {
+        "live-plan"
+    };
+    let id = thread.id.clone();
+    rsx! {
+        button {
+            class: "{class}",
+            title: "{thread.title}: {thread.detail}",
+            aria_current: if thread.selected { "page" } else { "false" },
+            onclick: move |_| send(Intent::OpenChat { chat_id: Some(id.clone()) }),
+            Dot { tone: thread.tone, active: false }
+            span { class: "live-title", "{thread.title}" }
+            span { class: "{note_class}", "{thread.note}" }
+        }
+    }
+}
+
 const fn tab_label(tab: Tab) -> &'static str {
     match tab {
         Tab::Plans => "Plans",
@@ -909,7 +1002,14 @@ const fn tab_icon(tab: Tab) -> &'static str {
 }
 
 #[component]
-fn TabButton(tab: Tab, selected: Tab, label: String, icon: String, count: Option<u32>) -> Element {
+fn TabButton(
+    tab: Tab,
+    selected: Tab,
+    label: String,
+    icon: String,
+    count: Option<u32>,
+    alert: Option<String>,
+) -> Element {
     let class = if tab == selected {
         "tab selected"
     } else {
@@ -928,7 +1028,9 @@ fn TabButton(tab: Tab, selected: Tab, label: String, icon: String, count: Option
                 path { d: "{icon}" }
             }
             span { class: "tab-label", "{label}" }
-            if let Some(count) = count {
+            if let Some(alert) = alert {
+                span { class: "tab-count alert", "{alert}" }
+            } else if let Some(count) = count {
                 span { class: "tab-count", "{count}" }
             }
         }

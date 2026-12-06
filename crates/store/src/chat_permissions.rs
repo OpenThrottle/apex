@@ -27,6 +27,7 @@ use ot_api::domain::{
     QuestionAnswers, TurnStatus, UnixMillis,
 };
 
+use crate::chat_rules::rules_in;
 use crate::chats::{get_chat_in, get_turn_in, insert_chat_event_in};
 use crate::{Refusal, Store, StoreError};
 
@@ -302,6 +303,14 @@ impl Store {
                 "permission request {request_id} is already recorded"
             )));
         }
+        // A tool prompt a rule of the chat covers is answered here, in the same transaction that
+        // records it: nobody is asked, the feed never sees a request, and a rule revoked a moment
+        // ago is already gone from the table this reads.
+        let by_rule = questions.is_none()
+            && rules_in(&mut tx, &turn.chat_id.to_string())
+                .await?
+                .iter()
+                .any(|rule| rule.spec.matches(tool, input, blocked_path));
         sqlx::query!(
             "INSERT INTO chat_permission_requests
                  (turn_id, request_id, tool, input_json, description, blocked_path, requested_at,
@@ -318,6 +327,53 @@ impl Store {
         )
         .execute(&mut *tx)
         .await?;
+        let chat_key = turn.chat_id.to_string();
+        if by_rule {
+            let (decision, decided_by) = (
+                PermissionAnswer::Allow.as_str(),
+                PermissionResolvedBy::Rule.as_str(),
+            );
+            sqlx::query!(
+                "UPDATE chat_permission_requests
+                 SET decision = ?3, decided_by = ?4, decided_at = ?5
+                 WHERE turn_id = ?1 AND request_id = ?2",
+                turn_key,
+                request_id,
+                decision,
+                decided_by,
+                now,
+            )
+            .execute(&mut *tx)
+            .await?;
+            let asked = insert_chat_event_in(
+                &mut tx,
+                &chat_key,
+                Some(&turn_key),
+                event.kind(),
+                &serde_json::to_value(event).map_err(StoreError::corrupt)?,
+            )
+            .await?;
+            let resolved = ChatAgentEvent::PermissionResolved {
+                request_id: request_id.to_owned(),
+                decision: PermissionAnswer::Allow,
+                by: PermissionResolvedBy::Rule,
+            };
+            let allowed = insert_chat_event_in(
+                &mut tx,
+                &chat_key,
+                Some(&turn_key),
+                resolved.kind(),
+                &serde_json::to_value(&resolved).map_err(StoreError::corrupt)?,
+            )
+            .await?;
+            let request = get_request_in(&mut tx, &turn_key, request_id)
+                .await?
+                .ok_or(StoreError::NotFound("permission request"))?;
+            tx.commit().await?;
+            self.chat_hub.publish_event(asked);
+            self.chat_hub.publish_event(allowed);
+            return Ok(request);
+        }
         crate::events::record_feed(
             &mut tx,
             &ot_api::FeedItem::InputRequested {
@@ -331,7 +387,7 @@ impl Store {
         .await?;
         let stored = insert_chat_event_in(
             &mut tx,
-            &turn.chat_id.to_string(),
+            &chat_key,
             Some(&turn_key),
             event.kind(),
             &serde_json::to_value(event).map_err(StoreError::corrupt)?,

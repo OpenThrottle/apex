@@ -22,6 +22,20 @@
 //! query is dropped. A hit for a chat the list has not loaded is drawn from the hit alone (no menu,
 //! no time). Offline, or when the search fails, it matches the loaded titles instead and says so.
 //!
+//! The thread list's own data (the plan "threads UX round"): every row carries a [`ChatRowState`]
+//! derived from what the daemon already sends (an open question or permission request, or a turn
+//! that failed or was lost and has not been looked at: Needs you; a turn in flight: Working;
+//! nothing pending: Idle; archived), a lead word and one line about what the agent is doing or
+//! asking, where the thread works, and the inline action that opens it. Above the list sit the
+//! status tabs ([`ChatTab`]: Active, the default, is everything not archived) with counts, a title
+//! filter, a sort and a project filter. Like the plans list, the daemon runs them (`chat.list`
+//! takes `state`, `title`, `projectId` and `sort`; `chat.counts` counts per tab under the title and
+//! project filter) because the list pages: filtering loaded rows would hide matches on unloaded
+//! pages. The held rows are narrowed and sorted here too, so the list looks right before the
+//! reload lands; the daemon's answer is authoritative. The Group control ([`ChatGrouping`]) picks
+//! the layout: Your groups (the default, what the sections above describe) or Status (Needs you,
+//! Working and Idle sections).
+//!
 //! The offline cache (ADR-16) keeps its first rows and the groups as a [`ChatListSnapshot`].
 //!
 //! Groups (`chat.groups`) are not broadcast when created, renamed or reordered, so the screen
@@ -35,9 +49,10 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use ot_client::domain::{
-    CHAT_GROUP_NAME_MAX, Chat, ChatAttention, ChatGroup, ChatGroupId, ChatId, ChatListItem,
-    ChatListView as ListKind, ChatSettledBy, DriverCapabilities, SearchHit, SearchResults,
-    SearchSource,
+    CHAT_GROUP_NAME_MAX, Chat, ChatActivityKind, ChatAttention, ChatCounts, ChatGroup, ChatGroupId,
+    ChatId, ChatListFilter, ChatListItem, ChatListView as ListKind, ChatRowDetail, ChatSettledBy,
+    ChatSort, ChatState as ChatStateKind, DriverCapabilities, ProjectId, SearchHit, SearchResults,
+    SearchSource, TurnStatus,
 };
 use ot_client::{Cursor, Page};
 use serde::{Deserialize, Serialize};
@@ -46,7 +61,11 @@ use crate::chat_ref::{self, ChatRefView, CopyActionView};
 use crate::client::ClientFailure;
 use crate::common::{Clock, OFFLINE_REASON, Tone};
 use crate::effect::Effect;
+use crate::needs_you::{self, NeedsYou, NeedsYouView};
+use crate::route_toolbar::UnderlineTabView;
+use crate::scheduled::relative_time;
 use crate::search::DEBOUNCE as FILTER_DEBOUNCE;
+use crate::stepper::StepDirection;
 use crate::toasts::Toast;
 
 /// How long a deleted chat can be brought back.
@@ -87,6 +106,15 @@ pub enum ChatSectionKind {
     Settled,
     /// The filter's matches, best first, replacing every other section while it has text.
     Matches,
+    /// The Status layout's sections: the threads in that [`ChatRowState`].
+    NeedsYou,
+    Working,
+    /// Threads that finished and changed files you have not looked at.
+    ToReview,
+    Idle,
+    /// The archived tab's one section when it is not sorted by activity (by activity it is the
+    /// age buckets).
+    Archived,
 }
 
 impl ChatSectionKind {
@@ -101,6 +129,11 @@ impl ChatSectionKind {
             Self::Older => "Older",
             Self::Settled => "Settled",
             Self::Matches => "Matches",
+            Self::NeedsYou => "Needs you",
+            Self::Working => "Working",
+            Self::ToReview => "To review",
+            Self::Idle => "Idle",
+            Self::Archived => "Archived",
         }
     }
 }
@@ -166,6 +199,166 @@ impl RowAction {
     }
 }
 
+/// The state a thread is in, as its row shows it. Derived in [`row_state`] from what the daemon
+/// sends; nothing is stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ChatRowState {
+    /// An open question or permission request, or a turn that failed or was lost and has not been
+    /// looked at.
+    NeedsYou,
+    /// A turn is in flight and needs nothing.
+    Working,
+    /// The latest turn finished and the thread changed files you have not looked at (or that
+    /// changed again since).
+    ToReview,
+    /// Nothing pending. Settled threads are idle.
+    Idle,
+    Archived,
+}
+
+impl ChatRowState {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::NeedsYou => "Needs you",
+            Self::Working => "Working",
+            Self::ToReview => "To review",
+            Self::Idle => "Idle",
+            Self::Archived => "Archived",
+        }
+    }
+
+    /// The tone its badge is drawn in.
+    #[must_use]
+    pub const fn tone(self) -> Tone {
+        match self {
+            Self::NeedsYou => Tone::Warning,
+            Self::Working => Tone::Active,
+            Self::ToReview => Tone::Success,
+            Self::Idle | Self::Archived => Tone::Neutral,
+        }
+    }
+}
+
+/// A status tab of the thread list. Active, the default, is everything not archived.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ChatTab {
+    #[default]
+    Active,
+    NeedsYou,
+    Working,
+    ToReview,
+    Idle,
+    Archived,
+}
+
+impl ChatTab {
+    /// The tabs in the order they are drawn: [`ChatListView::tabs`] follows it.
+    pub const ALL: [Self; 6] = [
+        Self::Active,
+        Self::NeedsYou,
+        Self::Working,
+        Self::ToReview,
+        Self::Idle,
+        Self::Archived,
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Active => "Active",
+            Self::NeedsYou => "Needs you",
+            Self::Working => "Working",
+            Self::ToReview => "To review",
+            Self::Idle => "Idle",
+            Self::Archived => "Archived",
+        }
+    }
+
+    /// The state the tab keeps; none for Active and Archived.
+    const fn state(self) -> Option<ChatStateKind> {
+        match self {
+            Self::NeedsYou => Some(ChatStateKind::NeedsYou),
+            Self::Working => Some(ChatStateKind::Working),
+            Self::ToReview => Some(ChatStateKind::ToReview),
+            Self::Idle => Some(ChatStateKind::Idle),
+            Self::Active | Self::Archived => None,
+        }
+    }
+
+    /// Whether the tab lists the settled threads (they are idle, and not archived).
+    const fn shows_settled(self) -> bool {
+        matches!(self, Self::Active | Self::Idle)
+    }
+}
+
+/// How the list is laid out (the Group control).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ChatGrouping {
+    /// Needs you, Working, To review and Idle sections (then the collapsed Settled one).
+    Status,
+    /// Pinned, then the user's groups, then Active by age, then Settled: the layout the list had
+    /// before the Group control, and still the default until the apps offer the control.
+    #[default]
+    YourGroups,
+}
+
+impl ChatGrouping {
+    pub const ALL: [Self; 2] = [Self::Status, Self::YourGroups];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Status => "Status",
+            Self::YourGroups => "Your groups",
+        }
+    }
+}
+
+/// One choice of the Group control.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatGroupingOptionView {
+    pub grouping: ChatGrouping,
+    pub label: String,
+    pub selected: bool,
+}
+
+/// One choice of the sort menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatSortOptionView {
+    pub sort: ChatSort,
+    pub label: String,
+    pub selected: bool,
+}
+
+/// The sort choices, in the menu's order.
+const SORTS: [(ChatSort, &str); 3] = [
+    (ChatSort::Updated, "Last activity"),
+    (ChatSort::Created, "Created"),
+    (ChatSort::Title, "Title"),
+];
+
+/// The button on a row that needs the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ChatInlineAction {
+    /// Answer the question, or see what failed.
+    Reply,
+    /// Review the tool request.
+    Approve,
+    /// Open the thread with its changes review open (`Intent::ReviewChat`).
+    Review,
+}
+
+/// A row's inline action: it opens the thread (`Intent::OpenChat`), where the answer is given; a
+/// [`ChatInlineAction::Review`] opens it with the changes review open (`Intent::ReviewChat`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatInlineActionView {
+    pub action: ChatInlineAction,
+    pub label: String,
+    /// The thread it opens.
+    pub chat_id: String,
+}
+
 /// A menu entry, ready to draw. A disabled entry stays in the menu and its shortcut does nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RowActionView {
@@ -229,6 +422,21 @@ pub enum ChatDropTarget {
 pub enum Event {
     /// Switch between the chat list and the archived view, and load the one switched to.
     ArchivedToggled,
+    /// Show a status tab: Active, a state, or Archived (the same switch as [`Self::ArchivedToggled`]).
+    TabSelected(ChatTab),
+    /// Order the list by this (the daemon's order is asked for again).
+    SortChanged(ChatSort),
+    /// Keep the threads whose title contains this (empty clears it).
+    TitleFilterChanged(String),
+    /// Keep the threads working in a repository of this project (`None` clears it).
+    ProjectFilterChanged(Option<ProjectId>),
+    /// Lay the list out by status or by the user's groups. Nothing is asked of the daemon.
+    GroupingChanged(ChatGrouping),
+    /// The per-tab counts arrived, from [`Effect::CountChatStates`]; `token` echoes it.
+    StateCountsLoaded {
+        token: u64,
+        counts: ChatCounts,
+    },
     /// A menu entry was chosen for a chat.
     ActionTapped {
         chat_id: ChatId,
@@ -316,6 +524,8 @@ pub enum Event {
     Forked {
         chat: Chat,
     },
+    /// The Needs-you panel (see [`crate::needs_you`]).
+    NeedsYou(needs_you::Event),
     /// The sidebar came into view: load and follow it unless it is already live.
     Opened,
     /// Load the first page again and resubscribe.
@@ -498,7 +708,26 @@ pub struct ChatRowView {
     pub pinned: bool,
     /// A turn is running: show a badge.
     pub running: bool,
+    /// When the thread was last active (a turn started or ended).
     pub updated_at_ms: i64,
+    /// [`Self::updated_at_ms`] as words ("5 min ago"); empty when the time is not known.
+    pub last_activity: String,
+    /// What the thread is in: Needs you, Working, Idle or Archived (derived, see [`row_state`]).
+    pub state: ChatRowState,
+    /// The tone of the state's badge: the state's own, or danger for a failed or lost turn.
+    pub tone: Tone,
+    /// The lead word of the status line: the tool at work ("Editing"), "Question", "Approval",
+    /// "Failed", "Lost", "Done"; empty when there is nothing to say.
+    pub lead: String,
+    /// The one line after the lead: the tool's target, the question, the command, the outcome.
+    /// Empty when there is none.
+    pub line: String,
+    /// The project the thread works in (its repository's name when no project holds it).
+    pub project: Option<String>,
+    /// The branch of the thread's first checkout.
+    pub branch: Option<String>,
+    /// The button for a thread that needs the user; it opens the thread.
+    pub inline_action: Option<ChatInlineActionView>,
     /// A turn finished since the chat was last read, or it was marked unread.
     pub unread: bool,
     /// A schedule made this chat (D3): draw a small "Scheduled" marker.
@@ -615,6 +844,21 @@ pub struct ChatListView {
     pub renaming_group_id: Option<String>,
     /// The name field for a new group is open.
     pub new_group: Option<NewGroupView>,
+    /// The status tabs in [`ChatTab::ALL`] order, each with its count once the daemon has given
+    /// them (under the title and project filter, whatever the tab).
+    pub tabs: Vec<UnderlineTabView>,
+    pub tab: ChatTab,
+    pub sort: ChatSort,
+    pub sort_options: Vec<ChatSortOptionView>,
+    /// The title filter as typed; empty when there is none.
+    pub title_filter: String,
+    /// The project the list is limited to, when it is.
+    pub project_filter: Option<String>,
+    pub grouping: ChatGrouping,
+    pub grouping_options: Vec<ChatGroupingOptionView>,
+    /// The panel for the thread that needs you, one at a time with previous and next; `None`
+    /// while no loaded thread waits on a question or a permission request.
+    pub needs_you: Option<NeedsYouView>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -694,6 +938,10 @@ pub struct ChatListScreen {
     renaming: Option<ChatId>,
     /// The drivers that can fork a chat.
     fork_drivers: HashSet<String>,
+    /// Each driver's name as the composer shows it, by id.
+    agent_names: HashMap<String, String>,
+    /// The Needs-you panel's model.
+    needs_you: NeedsYou,
     /// The conversation the user is looking at: it never shows unread.
     open_chat: Option<ChatId>,
     /// The open chat the user marked unread themselves: left unread until they look away.
@@ -712,6 +960,17 @@ pub struct ChatListScreen {
     new_group: Option<Option<ChatId>>,
     group_token: u64,
     rollbacks: HashMap<u64, Rollback>,
+    /// The status tab showing. `archived` is true exactly for [`ChatTab::Archived`].
+    tab: ChatTab,
+    grouping: ChatGrouping,
+    sort: ChatSort,
+    /// The title filter, as typed.
+    title_filter: String,
+    project: Option<ProjectId>,
+    /// The per-tab counts, once the daemon has given them for the current filters.
+    state_counts: Option<ChatCounts>,
+    /// Bumped by every count asked for, so an older answer is dropped.
+    state_count_token: u64,
     /// The filter field's text, as typed.
     filter: String,
     /// Bumped on every change, so only the newest debounce fires.
@@ -749,13 +1008,197 @@ fn settled_key(item: &ChatListItem) -> (Reverse<i64>, Reverse<ChatId>) {
     )
 }
 
-/// The daemon's order: pinned first (the archived view ignores pin), then newest activity first.
-fn sort_key(item: &ChatListItem, archived: bool) -> (Reverse<bool>, Reverse<i64>, Reverse<ChatId>) {
-    (
-        Reverse(item.chat.pinned && !archived),
-        Reverse(item.chat.updated_at.0),
-        Reverse(item.chat.id),
-    )
+/// The column a list is ordered by: a time, newest first, or the title, A to Z.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum SortColumn {
+    Time(Reverse<i64>),
+    Title(String),
+}
+
+/// The id after the column: descending after a time, ascending after a title (the daemon's order).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum SortTie {
+    Newest(Reverse<ChatId>),
+    Oldest(ChatId),
+}
+
+type SortKey = (Reverse<bool>, SortColumn, SortTie);
+
+/// The daemon's order under `sort`: pinned first (the archived view ignores pin), then by the
+/// sort, then by id.
+fn sort_key(item: &ChatListItem, archived: bool, sort: ChatSort) -> SortKey {
+    let pinned = Reverse(item.chat.pinned && !archived);
+    match sort {
+        ChatSort::Updated => (
+            pinned,
+            SortColumn::Time(Reverse(item.chat.updated_at.0)),
+            SortTie::Newest(Reverse(item.chat.id)),
+        ),
+        ChatSort::Created => (
+            pinned,
+            SortColumn::Time(Reverse(item.chat.created_at.0)),
+            SortTie::Newest(Reverse(item.chat.id)),
+        ),
+        ChatSort::Title => (
+            pinned,
+            SortColumn::Title(item.chat.title.to_lowercase()),
+            SortTie::Oldest(item.chat.id),
+        ),
+    }
+}
+
+/// The state of a thread, from what the daemon sent with it (nothing is stored):
+///
+/// - archived: `archived_at` is set;
+/// - needs you: its running turn (or a delegated thread's) waits on a tool prompt or a question,
+///   or no turn runs and the latest one failed or was lost while the thread is still unread
+///   (looking at the thread clears that);
+/// - working: a turn is in flight;
+/// - to review: the latest turn finished (or was stopped), the thread is not settled and it has
+///   changed files you have not looked at (`ChatRowDetail::unreviewed_files`);
+/// - idle: anything else, a settled thread included.
+#[must_use]
+pub fn row_state(item: &ChatListItem) -> ChatRowState {
+    if item.chat.archived_at.is_some() {
+        return ChatRowState::Archived;
+    }
+    if item.attention.is_waiting() {
+        return ChatRowState::NeedsYou;
+    }
+    if item.running || item.attention == ChatAttention::Working {
+        return ChatRowState::Working;
+    }
+    let failed = matches!(
+        item.detail.latest_turn,
+        Some(TurnStatus::Failed | TurnStatus::Interrupted)
+    );
+    if failed && item.chat.unread {
+        return ChatRowState::NeedsYou;
+    }
+    let finished = matches!(
+        item.detail.latest_turn,
+        Some(TurnStatus::Completed | TurnStatus::Cancelled)
+    );
+    if finished && !is_settled(&item.chat) && item.detail.unreviewed_files > 0 {
+        ChatRowState::ToReview
+    } else {
+        ChatRowState::Idle
+    }
+}
+
+/// The lead word a tool at work is shown with ("Editing"), from its name.
+fn tool_lead(tool: &str) -> &'static str {
+    match tool {
+        "Read" | "NotebookRead" => "Reading",
+        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => "Editing",
+        "Bash" | "BashOutput" | "KillShell" => "Running",
+        "Grep" | "Glob" | "LS" | "ToolSearch" => "Searching",
+        "WebFetch" | "WebSearch" => "Browsing",
+        "Task" | "Agent" => "Delegating",
+        _ => "Working",
+    }
+}
+
+/// A row's status line: the lead word, the line, the tone, and the inline action's kind.
+pub(crate) struct RowSummary {
+    pub(crate) lead: String,
+    pub(crate) line: String,
+    pub(crate) tone: Tone,
+    pub(crate) action: Option<ChatInlineAction>,
+}
+
+/// What a row says about what the thread's agent is doing or asking, by its state: the current
+/// tool and target while working; the question, or the tool and its command, while waiting; how
+/// the latest turn ended when idle (a failure or a lost turn in the danger tone).
+pub(crate) fn row_summary(item: &ChatListItem, state: ChatRowState) -> RowSummary {
+    let detail: &ChatRowDetail = &item.detail;
+    let activity = detail.activity.as_ref();
+    let text = activity.map(|a| a.text.clone()).unwrap_or_default();
+    let (lead, line, tone, action) = match (state, activity.map(|a| a.kind)) {
+        (ChatRowState::NeedsYou, Some(ChatActivityKind::Question)) => (
+            "Question",
+            text,
+            state.tone(),
+            Some(ChatInlineAction::Reply),
+        ),
+        (ChatRowState::NeedsYou, Some(ChatActivityKind::Failure)) => {
+            let lost = activity.is_some_and(|a| a.lost);
+            let line = if text.is_empty() {
+                if lost {
+                    "The daemon stopped mid-turn"
+                } else {
+                    "The turn failed"
+                }
+                .to_owned()
+            } else {
+                text
+            };
+            (
+                if lost { "Lost" } else { "Failed" },
+                line,
+                Tone::Danger,
+                Some(ChatInlineAction::Reply),
+            )
+        }
+        (ChatRowState::NeedsYou, _) => {
+            // A tool prompt, or the thread waits on one a delegated thread asked.
+            let tool = activity.and_then(|a| a.tool.clone());
+            let line = match (tool, text.is_empty()) {
+                (Some(tool), true) => tool,
+                (Some(tool), false) => format!("{tool} · {text}"),
+                (None, _) => text,
+            };
+            let action = if item.attention == ChatAttention::NeedsInput {
+                ChatInlineAction::Reply
+            } else {
+                ChatInlineAction::Approve
+            };
+            ("Approval", line, state.tone(), Some(action))
+        }
+        (ChatRowState::Working, kind) => {
+            let lead = activity
+                .and_then(|a| a.tool.as_deref())
+                .map_or("Working", tool_lead);
+            let line = if kind == Some(ChatActivityKind::Tool) {
+                text
+            } else {
+                "Thinking…".to_owned()
+            };
+            (lead, line, state.tone(), None)
+        }
+        (ChatRowState::Idle | ChatRowState::Archived, Some(ChatActivityKind::Failure)) => {
+            let lost = activity.is_some_and(|a| a.lost);
+            (
+                if lost { "Lost" } else { "Failed" },
+                text,
+                Tone::Danger,
+                None,
+            )
+        }
+        (ChatRowState::ToReview, _) => {
+            let lead = if detail.latest_turn == Some(TurnStatus::Cancelled) {
+                "Stopped"
+            } else {
+                "Done"
+            };
+            (lead, text, state.tone(), Some(ChatInlineAction::Review))
+        }
+        (ChatRowState::Idle | ChatRowState::Archived, Some(ChatActivityKind::Outcome)) => {
+            let lead = if detail.latest_turn == Some(TurnStatus::Cancelled) {
+                "Stopped"
+            } else {
+                "Done"
+            };
+            (lead, text, state.tone(), None)
+        }
+        (ChatRowState::Idle | ChatRowState::Archived, _) => ("", String::new(), state.tone(), None),
+    };
+    RowSummary {
+        lead: lead.to_owned(),
+        line,
+        tone,
+        action,
+    }
 }
 
 impl ChatListScreen {
@@ -794,6 +1237,8 @@ impl ChatListScreen {
             resolved: HashMap::new(),
             renaming: None,
             fork_drivers: HashSet::new(),
+            agent_names: HashMap::new(),
+            needs_you: NeedsYou::default(),
             open_chat: None,
             manual_unread: None,
             reading: None,
@@ -805,6 +1250,13 @@ impl ChatListScreen {
             new_group: None,
             group_token: 0,
             rollbacks: HashMap::new(),
+            tab: ChatTab::Active,
+            grouping: ChatGrouping::YourGroups,
+            sort: ChatSort::Updated,
+            title_filter: String::new(),
+            project: None,
+            state_counts: None,
+            state_count_token: 0,
             filter: String::new(),
             filter_token: 0,
             filter_generation: 0,
@@ -820,6 +1272,10 @@ impl ChatListScreen {
             .iter()
             .filter(|c| c.fork)
             .map(|c| c.id.clone())
+            .collect();
+        self.agent_names = capabilities
+            .iter()
+            .map(|c| (c.id.clone(), c.name.clone()))
             .collect();
     }
 
@@ -1013,11 +1469,12 @@ impl ChatListScreen {
                 .undo
                 .as_ref()
                 .is_some_and(|undo| undo.kind == UndoKind::Archive && undo.was_settled);
-        let (running, attention) = self.state_of(chat.id);
+        let (running, attention, detail) = self.state_of(chat.id);
         self.upsert(ChatListItem {
             chat: chat.clone(),
             running,
             attention,
+            detail,
         });
         let mut effects = if resettle {
             self.undo = None;
@@ -1066,10 +1523,21 @@ impl ChatListScreen {
             .map(|item| ChatListItem {
                 running: false,
                 attention: ChatAttention::Idle,
+                // What the agent was doing is not known any more; how its last turn ended is.
+                detail: ChatRowDetail {
+                    activity: item.detail.activity.filter(|a| {
+                        matches!(
+                            a.kind,
+                            ChatActivityKind::Outcome | ChatActivityKind::Failure
+                        )
+                    }),
+                    ..item.detail
+                },
                 ..item
             })
             .collect();
-        self.rows.sort_by_key(|row| sort_key(row, false));
+        self.rows
+            .sort_by_key(|row| sort_key(row, false, ChatSort::Updated));
         self.next = None;
         self.groups = snapshot.groups;
         self.groups.sort_by_key(|group| group.sort_order);
@@ -1125,6 +1593,110 @@ impl ChatListScreen {
             after: None,
             generation: self.settled_generation,
             view: ListKind::Settled,
+            filter: self.settled_filter(),
+        }
+    }
+
+    /// What narrows the Settled list: the title and project filters and the sort. Settled threads
+    /// are idle, so the tab's state is not asked for.
+    fn settled_filter(&self) -> ChatListFilter {
+        ChatListFilter {
+            state: None,
+            ..self.list_filter()
+        }
+    }
+
+    /// What narrows and orders the main list: the tab's state, the title and project filters and
+    /// the sort.
+    fn list_filter(&self) -> ChatListFilter {
+        ChatListFilter {
+            state: self.tab.state(),
+            title: Some(self.title_filter.trim().to_owned()).filter(|t| !t.is_empty()),
+            project_id: self.project,
+            sort: self.sort,
+        }
+    }
+
+    /// Whether the Settled section belongs to the tab showing.
+    const fn settled_shown(&self) -> bool {
+        !self.archived && self.tab.shows_settled()
+    }
+
+    /// Whether a held thread passes the tab's state and the title filter: the narrowing the daemon
+    /// does for the pages it sends, so held rows and live changes look right before a reload
+    /// lands. The project filter cannot be checked here (a row does not name its project's id);
+    /// the daemon applies it.
+    fn passes_filters(&self, item: &ChatListItem) -> bool {
+        let state_ok = match self.tab.state() {
+            Some(ChatStateKind::NeedsYou) => row_state(item) == ChatRowState::NeedsYou,
+            Some(ChatStateKind::Working) => row_state(item) == ChatRowState::Working,
+            Some(ChatStateKind::ToReview) => row_state(item) == ChatRowState::ToReview,
+            // A settled thread is idle whatever its last turn did.
+            Some(ChatStateKind::Idle) => {
+                is_settled(&item.chat) || row_state(item) == ChatRowState::Idle
+            }
+            None => true,
+        };
+        state_ok && self.passes_title(item)
+    }
+
+    fn passes_title(&self, item: &ChatListItem) -> bool {
+        let needle = self.title_filter.trim().to_lowercase();
+        needle.is_empty() || item.chat.title.to_lowercase().contains(&needle)
+    }
+
+    /// Drop the held rows the filters no longer keep and put the rest in the sort's order.
+    fn narrow(&mut self) {
+        let rows = std::mem::take(&mut self.rows);
+        self.rows = rows
+            .into_iter()
+            .filter(|item| self.passes_filters(item))
+            .collect();
+        let settled = std::mem::take(&mut self.settled_rows);
+        self.settled_rows = settled
+            .into_iter()
+            .filter(|item| self.passes_title(item))
+            .collect();
+        self.sort();
+    }
+
+    /// Ask for the first page again under the current filters, keeping the held rows (narrowed)
+    /// until it lands: the same list, without resubscribing. The counts are asked again too.
+    fn reload_first_page(&mut self, recount: bool) -> Vec<Effect> {
+        self.narrow();
+        self.next = None;
+        if recount {
+            self.state_counts = None;
+        }
+        if !self.online {
+            return Vec::new();
+        }
+        self.generation += 1;
+        self.loading = true;
+        self.loading_more = false;
+        let mut effects = vec![Effect::LoadChats {
+            after: None,
+            generation: self.generation,
+            view: self.view_kind(),
+            filter: self.list_filter(),
+        }];
+        self.reset_settled();
+        if self.settled_open && self.settled_shown() {
+            effects.push(self.load_settled());
+        }
+        if recount {
+            effects.push(self.state_count_effect());
+        }
+        effects
+    }
+
+    /// Ask for the per-tab counts under the title and project filters.
+    fn state_count_effect(&mut self) -> Effect {
+        self.state_count_token += 1;
+        Effect::CountChatStates {
+            token: self.state_count_token,
+            title: Some(self.title_filter.trim().to_owned()).filter(|t| !t.is_empty()),
+            project_id: self.project,
         }
     }
 
@@ -1136,7 +1708,7 @@ impl ChatListScreen {
     /// Insert or replace a chat (a send created or moved it). `runs_now`: the send started a
     /// turn; a chat already running stays running.
     pub(crate) fn upsert_chat(&mut self, chat: Chat, runs_now: bool) {
-        let (was_running, attention) = self.state_of(chat.id);
+        let (was_running, attention, detail) = self.state_of(chat.id);
         let running = runs_now || was_running;
         let attention = match attention {
             ChatAttention::Idle if runs_now => ChatAttention::Working,
@@ -1146,14 +1718,16 @@ impl ChatListScreen {
             chat,
             running,
             attention,
+            detail,
         });
     }
 
-    /// The running flag and attention a known chat has; idle for one not listed.
-    fn state_of(&self, id: ChatId) -> (bool, ChatAttention) {
-        self.chat(id).map_or((false, ChatAttention::Idle), |row| {
-            (row.running, row.attention)
-        })
+    /// The running flag, attention and row detail a known chat has; idle for one not listed.
+    fn state_of(&self, id: ChatId) -> (bool, ChatAttention, ChatRowDetail) {
+        self.chat(id).map_or(
+            (false, ChatAttention::Idle, ChatRowDetail::default()),
+            |row| (row.running, row.attention, row.detail.clone()),
+        )
     }
 
     /// Follow the list from now on, on screen or not, so the tab's count stays live. Loads it
@@ -1211,9 +1785,11 @@ impl ChatListScreen {
                 after: None,
                 generation: self.generation,
                 view: self.view_kind(),
+                filter: self.list_filter(),
             },
+            self.state_count_effect(),
         ];
-        if self.settled_open && !self.archived {
+        if self.settled_open && self.settled_shown() {
             effects.push(self.load_settled());
         }
         // The archived view has no groups to show.
@@ -1348,8 +1924,18 @@ impl ChatListScreen {
         let live = chat.deleted_at.is_none();
         let archived = chat.archived_at.is_some();
         let settled = !archived && chat.settled_at.is_some();
-        let in_main = live && archived == self.archived && (self.archived || !settled);
-        let in_settled = live && !self.archived && settled;
+        let held = self.rows.iter().any(|row| row.chat.id == id)
+            || self.settled_rows.iter().any(|row| row.chat.id == id);
+        // The stream sends every change; the tab and the title filter keep their own, and under a
+        // project filter only the threads already held (a change does not say its project).
+        let wanted = self.passes_filters(&item) && (held || self.project.is_none());
+        let in_main = live && wanted && archived == self.archived && (self.archived || !settled);
+        let in_settled = live
+            && !self.archived
+            && settled
+            && self.settled_shown()
+            && self.passes_title(&item)
+            && (held || self.project.is_none());
         if let Some(resolved) = self.resolved.get_mut(&id) {
             resolved.clone_from(chat);
         }
@@ -1389,12 +1975,11 @@ impl ChatListScreen {
             *row = item;
         } else {
             // Past the last loaded page: the next page brings it in its place.
-            let archived = self.archived;
+            let (archived, sort) = (self.archived, self.sort);
             let beyond = self.next.is_some()
-                && self
-                    .rows
-                    .last()
-                    .is_some_and(|last| sort_key(&item, archived) > sort_key(last, archived));
+                && self.rows.last().is_some_and(|last| {
+                    sort_key(&item, archived, sort) > sort_key(last, archived, sort)
+                });
             if beyond {
                 return;
             }
@@ -1404,8 +1989,8 @@ impl ChatListScreen {
     }
 
     fn sort(&mut self) {
-        let archived = self.archived;
-        self.rows.sort_by_key(|row| sort_key(row, archived));
+        let (archived, sort) = (self.archived, self.sort);
+        self.rows.sort_by_key(|row| sort_key(row, archived, sort));
     }
 
     fn remove(&mut self, id: ChatId) {
@@ -1423,9 +2008,37 @@ impl ChatListScreen {
     }
 
     pub fn update(&mut self, event: Event) -> Vec<Effect> {
+        if let Event::Changed { item, .. } = &event {
+            self.needs_you.touched(item.chat.id);
+        }
         let mut effects = self.handle(event);
         effects.extend(self.refetch_unknown_groups());
+        effects.extend(self.sync_needs_you());
         effects
+    }
+
+    #[cfg(test)]
+    fn needs_you_has_entry(&self, id: ChatId) -> bool {
+        self.needs_you.has_entry(id)
+    }
+
+    /// Settle which thread the panel shows and read its request when it is not known.
+    fn sync_needs_you(&mut self) -> Vec<Effect> {
+        let candidates = if self.archived {
+            Vec::new()
+        } else {
+            needs_you::candidates(&self.rows)
+        };
+        self.needs_you.sync(&candidates, self.online)
+    }
+
+    fn needs_you_event(&mut self, event: needs_you::Event) -> Vec<Effect> {
+        let candidates = if self.archived {
+            Vec::new()
+        } else {
+            needs_you::candidates(&self.rows)
+        };
+        self.needs_you.event(event, &candidates, self.online)
     }
 
     /// Fetch the groups when a row names one that is not known, once per id until the next
@@ -1610,6 +2223,7 @@ impl ChatListScreen {
             | Event::FilterDebounceElapsed { .. }
             | Event::FilterAnswered { .. }
             | Event::FilterFailed { .. }) => self.handle_filter(event),
+            Event::NeedsYou(event) => self.needs_you_event(event),
             Event::GroupsLoaded { groups } => {
                 self.groups_loading = false;
                 self.groups = groups;
@@ -1773,11 +2387,12 @@ impl ChatListScreen {
             Event::ChatMoved { token, chat } => {
                 self.rollbacks.remove(&token);
                 self.error = None;
-                let (running, attention) = self.state_of(chat.id);
+                let (running, attention, detail) = self.state_of(chat.id);
                 self.upsert(ChatListItem {
                     chat,
                     running,
                     attention,
+                    detail,
                 });
                 Vec::new()
             }
@@ -1791,6 +2406,62 @@ impl ChatListScreen {
                     })
                     .into_iter()
                     .collect()
+            }
+            Event::TabSelected(tab) => {
+                if tab == self.tab {
+                    return Vec::new();
+                }
+                let was_archived = self.archived;
+                self.tab = tab;
+                self.archived = tab == ChatTab::Archived;
+                if self.archived == was_archived {
+                    // Between the chat list's tabs the same stream and groups serve: ask for the
+                    // first page under the tab's state.
+                    return self.reload_first_page(false);
+                }
+                self.rows.clear();
+                self.next = None;
+                self.reset_settled();
+                self.loaded = false;
+                self.error = None;
+                self.renaming = None;
+                self.state_counts = None;
+                // The search filter lives in the chat list only.
+                self.clear_filter();
+                self.refresh(Duration::ZERO)
+            }
+            Event::SortChanged(sort) => {
+                if sort == self.sort {
+                    return Vec::new();
+                }
+                self.sort = sort;
+                self.reload_first_page(false)
+            }
+            Event::TitleFilterChanged(title) => {
+                if title == self.title_filter {
+                    return Vec::new();
+                }
+                self.title_filter = title;
+                self.reload_first_page(true)
+            }
+            Event::ProjectFilterChanged(project) => {
+                if project == self.project {
+                    return Vec::new();
+                }
+                self.project = project;
+                // A project cannot be checked against held rows: only the daemon's page is right.
+                self.rows.retain(|_| project.is_none());
+                self.reload_first_page(true)
+            }
+            Event::GroupingChanged(grouping) => {
+                self.grouping = grouping;
+                Vec::new()
+            }
+            Event::StateCountsLoaded { token, counts } => {
+                if token == self.state_count_token {
+                    self.state_counts = Some(counts);
+                }
+                Vec::new()
             }
             event => self.handle_chat(event),
         }
@@ -1813,6 +2484,12 @@ impl ChatListScreen {
             }
             Event::ArchivedToggled => {
                 self.archived = !self.archived;
+                self.tab = if self.archived {
+                    ChatTab::Archived
+                } else {
+                    ChatTab::Active
+                };
+                self.state_counts = None;
                 self.rows.clear();
                 self.next = None;
                 self.reset_settled();
@@ -1825,6 +2502,10 @@ impl ChatListScreen {
             }
             Event::ActionTapped { chat_id, action } => self.run_action(chat_id, action),
             Event::ShortcutPressed { key, selected } => {
+                // N steps the Needs-you panel; it is no row's action, so no thread has to be selected.
+                if key.eq_ignore_ascii_case(&'n') && self.renaming.is_none() {
+                    return self.needs_you_event(needs_you::Event::Step(StepDirection::Next));
+                }
                 let Some(chat_id) = selected else {
                     return Vec::new();
                 };
@@ -1925,6 +2606,7 @@ impl ChatListScreen {
                         after: Some(after),
                         generation: self.settled_generation,
                         view: ListKind::Settled,
+                        filter: self.settled_filter(),
                     }]
                 }
                 _ => Vec::new(),
@@ -2014,6 +2696,7 @@ impl ChatListScreen {
                     chat,
                     running: false,
                     attention: ChatAttention::Idle,
+                    detail: ChatRowDetail::default(),
                 });
                 Vec::new()
             }
@@ -2024,6 +2707,7 @@ impl ChatListScreen {
                         after: Some(after.clone()),
                         generation: self.generation,
                         view: self.view_kind(),
+                        filter: self.list_filter(),
                     }]
                 }
                 _ => Vec::new(),
@@ -2109,6 +2793,23 @@ impl ChatListScreen {
                 let belongs = item.chat.deleted_at.is_none()
                     && item.chat.archived_at.is_none()
                     && item.chat.settled_at.is_none();
+                // The tabs' counts move when a thread changes state, arrives or goes: a thread
+                // the list holds is compared with what it was, one it does not hold is new to it.
+                let counts_move = self.state_counts.is_some()
+                    && match self.chat(item.chat.id) {
+                        Some(held) => {
+                            (
+                                row_state(held),
+                                held.chat.settled_at.is_some(),
+                                held.chat.deleted_at.is_some(),
+                            ) != (
+                                row_state(&item),
+                                item.chat.settled_at.is_some(),
+                                item.chat.deleted_at.is_some(),
+                            )
+                        }
+                        None => true,
+                    };
                 self.upsert(item);
                 // A turn settled on the chat being looked at: it is read already.
                 let mut effects = self.read_open_chat();
@@ -2116,6 +2817,9 @@ impl ChatListScreen {
                 // between the lists changes a count they cannot give.
                 if self.archived || (self.next.is_some() && (!was_listed || !belongs)) {
                     effects.push(self.count_effect());
+                }
+                if counts_move {
+                    effects.push(self.state_count_effect());
                 }
                 effects
             }
@@ -2207,11 +2911,12 @@ impl ChatListScreen {
             }
             Event::Updated { chat } => {
                 self.error = None;
-                let (running, attention) = self.state_of(chat.id);
+                let (running, attention, detail) = self.state_of(chat.id);
                 self.upsert(ChatListItem {
                     chat,
                     running,
                     attention,
+                    detail,
                 });
                 self.read_open_chat()
             }
@@ -2222,6 +2927,7 @@ impl ChatListScreen {
                     chat: chat.clone(),
                     running: false,
                     attention: ChatAttention::Idle,
+                    detail: ChatRowDetail::default(),
                 });
                 let mut effects = self.offer_undo(&chat, UndoKind::Delete);
                 effects.extend(self.recount());
@@ -2241,6 +2947,7 @@ impl ChatListScreen {
                     chat,
                     running: false,
                     attention: ChatAttention::Idle,
+                    detail: ChatRowDetail::default(),
                 });
                 self.recount().into_iter().collect()
             }
@@ -2261,7 +2968,13 @@ impl ChatListScreen {
                 Vec::new()
             }
             // Handled by `handle`.
-            Event::FilterChanged(_)
+            Event::TabSelected(_)
+            | Event::SortChanged(_)
+            | Event::TitleFilterChanged(_)
+            | Event::ProjectFilterChanged(_)
+            | Event::GroupingChanged(_)
+            | Event::StateCountsLoaded { .. }
+            | Event::FilterChanged(_)
             | Event::FilterDebounceElapsed { .. }
             | Event::FilterAnswered { .. }
             | Event::FilterFailed { .. }
@@ -2283,6 +2996,7 @@ impl ChatListScreen {
             | Event::GroupSettled { .. }
             | Event::GroupsReordered { .. }
             | Event::ChatMoved { .. }
+            | Event::NeedsYou(_)
             | Event::GroupFailed { .. } => Vec::new(),
         }
     }
@@ -2340,6 +3054,14 @@ impl ChatListScreen {
                             running: false,
                             // Not loaded: its time is not known, so none is drawn.
                             updated_at_ms: 0,
+                            last_activity: String::new(),
+                            state: ChatRowState::Idle,
+                            tone: Tone::Neutral,
+                            lead: String::new(),
+                            line: String::new(),
+                            project: None,
+                            branch: None,
+                            inline_action: None,
                             unread: false,
                             scheduled: false,
                             schedule_id: None,
@@ -2393,7 +3115,26 @@ impl ChatListScreen {
     pub fn view(&self, selected: Option<ChatId>) -> ChatListView {
         let now = self.clock.now_ms();
         let row_view = |item: &ChatListItem| -> ChatRowView {
+            let state = row_state(item);
+            let summary = row_summary(item, state);
             ChatRowView {
+                state,
+                tone: summary.tone,
+                lead: summary.lead,
+                line: summary.line,
+                project: item.detail.place.as_ref().and_then(|p| p.project.clone()),
+                branch: item.detail.place.as_ref().and_then(|p| p.branch.clone()),
+                inline_action: summary.action.map(|action| ChatInlineActionView {
+                    action,
+                    label: match action {
+                        ChatInlineAction::Reply => "Reply",
+                        ChatInlineAction::Approve => "Approve",
+                        ChatInlineAction::Review => "Review",
+                    }
+                    .to_owned(),
+                    chat_id: item.chat.id.to_string(),
+                }),
+                last_activity: relative_time(now, item.chat.updated_at.0),
                 id: item.chat.id.to_string(),
                 title: if item.chat.title.trim().is_empty() {
                     "New thread".to_owned()
@@ -2439,21 +3180,41 @@ impl ChatListScreen {
                     .group_id
                     .is_some_and(|id| self.group(id).is_some())
         };
+        let by_status = !self.archived && self.grouping == ChatGrouping::Status;
         // Pinned first, then each group in order (empty ones too: a chat can be dropped in), then
         // Active (the header, and the ungrouped chats by age after it), then Settled. A row naming
         // an unknown group is ungrouped until the groups are refetched. The archived view is one
-        // plain list by age.
+        // plain list by age. Grouped by status there is no Pinned or group section: one section
+        // per state that has threads (a pinned thread leads its own), then Settled.
         let pinned: Vec<ChatRowView> = self
             .rows
             .iter()
-            .filter(|item| item.chat.pinned && !self.archived)
+            .filter(|item| item.chat.pinned && !self.archived && !by_status)
             .map(&row_view)
             .collect();
+        if by_status {
+            for (state, kind) in [
+                (ChatRowState::NeedsYou, ChatSectionKind::NeedsYou),
+                (ChatRowState::Working, ChatSectionKind::Working),
+                (ChatRowState::ToReview, ChatSectionKind::ToReview),
+                (ChatRowState::Idle, ChatSectionKind::Idle),
+            ] {
+                let rows: Vec<ChatRowView> = self
+                    .rows
+                    .iter()
+                    .filter(|item| row_state(item) == state)
+                    .map(&row_view)
+                    .collect();
+                if !rows.is_empty() {
+                    sections.push(ChatSectionView::new(kind, kind.title().to_owned(), rows));
+                }
+            }
+        }
         if !pinned.is_empty() {
             let kind = ChatSectionKind::Pinned;
             sections.push(ChatSectionView::new(kind, kind.title().to_owned(), pinned));
         }
-        if !self.archived {
+        if !self.archived && !by_status {
             for group in &self.groups {
                 let mut section = ChatSectionView::new(
                     ChatSectionKind::Group,
@@ -2478,9 +3239,16 @@ impl ChatListScreen {
         for item in self
             .rows
             .iter()
-            .filter(|item| !(item.chat.pinned && !self.archived) && !in_group(item))
+            .filter(|item| !by_status && !(item.chat.pinned && !self.archived) && !in_group(item))
         {
-            let kind = self.section_of(item, now);
+            // The age buckets say when a thread was active: only the activity sort keeps them.
+            let kind = if self.sort == ChatSort::Updated {
+                self.section_of(item, now)
+            } else if self.archived {
+                ChatSectionKind::Archived
+            } else {
+                ChatSectionKind::Active
+            };
             let row = row_view(item);
             match sections.last_mut() {
                 Some(section) if section.kind == kind => section.rows.push(row),
@@ -2491,7 +3259,7 @@ impl ChatListScreen {
                 )),
             }
         }
-        if !self.archived {
+        if self.settled_shown() {
             let kind = ChatSectionKind::Settled;
             let mut section = ChatSectionView::new(
                 kind,
@@ -2568,8 +3336,18 @@ impl ChatListScreen {
                     }
                 } else if self.loaded && self.archived {
                     "No archived threads.".to_owned()
+                } else if self.loaded && !self.title_filter.trim().is_empty() {
+                    format!("No threads match “{}”", self.title_filter.trim())
                 } else if self.loaded {
-                    "No threads yet. Start one with New thread.".to_owned()
+                    match self.tab {
+                        ChatTab::NeedsYou => "No threads need you.".to_owned(),
+                        ChatTab::Working => "No threads are working.".to_owned(),
+                        ChatTab::ToReview => "No threads to review.".to_owned(),
+                        ChatTab::Idle => "No idle threads.".to_owned(),
+                        ChatTab::Active | ChatTab::Archived => {
+                            "No threads yet. Start one with New thread.".to_owned()
+                        }
+                    }
                 } else if self.online {
                     "Loading threads…".to_owned()
                 } else {
@@ -2588,13 +3366,71 @@ impl ChatListScreen {
             new_group: self.new_group.map(|chat_id| NewGroupView {
                 chat_id: chat_id.map(|id| id.to_string()),
             }),
+            tabs: self.tab_views(),
+            tab: self.tab,
+            sort: self.sort,
+            sort_options: SORTS
+                .iter()
+                .map(|&(sort, label)| ChatSortOptionView {
+                    sort,
+                    label: label.to_owned(),
+                    selected: sort == self.sort,
+                })
+                .collect(),
+            title_filter: self.title_filter.clone(),
+            project_filter: self.project.map(|id| id.to_string()),
+            grouping: self.grouping,
+            grouping_options: ChatGrouping::ALL
+                .iter()
+                .map(|&grouping| ChatGroupingOptionView {
+                    grouping,
+                    label: grouping.label().to_owned(),
+                    selected: grouping == self.grouping,
+                })
+                .collect(),
+            needs_you: self.needs_you_view(),
         }
+    }
+
+    /// The Needs-you panel, when a loaded thread waits on the user.
+    fn needs_you_view(&self) -> Option<NeedsYouView> {
+        if self.archived {
+            return None;
+        }
+        let candidates = needs_you::candidates(&self.rows);
+        self.needs_you.view(
+            &candidates,
+            &self.agent_names,
+            self.clock.now_ms(),
+            self.online,
+        )
+    }
+
+    /// The status tabs with the daemon's counts (none until it has given them for the filters).
+    fn tab_views(&self) -> Vec<UnderlineTabView> {
+        ChatTab::ALL
+            .iter()
+            .map(|&tab| {
+                let count = self.state_counts.map(|counts| match tab {
+                    ChatTab::Active => counts.active,
+                    ChatTab::NeedsYou => counts.needs_you,
+                    ChatTab::Working => counts.working,
+                    ChatTab::ToReview => counts.to_review,
+                    ChatTab::Idle => counts.idle,
+                    ChatTab::Archived => counts.archived,
+                });
+                UnderlineTabView::new(tab.label(), count, tab == self.tab)
+            })
+            .collect()
     }
 }
 
 #[cfg(test)]
+mod needs_you_tests;
+
+#[cfg(test)]
 pub(crate) mod tests {
-    use ot_client::domain::{ChatAccess, UnixMillis};
+    use ot_client::domain::{ChatAccess, ChatActivity, ChatPlace, UnixMillis};
 
     use super::*;
 
@@ -2634,6 +3470,7 @@ pub(crate) mod tests {
 
     pub(crate) fn item(title: &str, updated: i64, pinned: bool, running: bool) -> ChatListItem {
         ChatListItem {
+            detail: Default::default(),
             chat: chat(title, updated, pinned),
             running,
             attention: if running {
@@ -2652,7 +3489,7 @@ pub(crate) mod tests {
 
     fn load(screen: &mut ChatListScreen, items: Vec<ChatListItem>, next: Option<Cursor>) {
         let effects = screen.update(Event::Opened);
-        assert_eq!(effects.len(), 3);
+        assert_eq!(effects.len(), 4);
         let generation = screen.generation;
         screen.update(Event::Loaded {
             generation,
@@ -3000,7 +3837,13 @@ pub(crate) mod tests {
                 Effect::LoadChats {
                     after: None,
                     generation: screen.generation,
-                    view: ListKind::Active
+                    view: ListKind::Active,
+                    filter: ChatListFilter::default(),
+                },
+                Effect::CountChatStates {
+                    token: screen.state_count_token,
+                    title: None,
+                    project_id: None,
                 },
                 Effect::LoadChatGroups
             ]
@@ -3021,7 +3864,8 @@ pub(crate) mod tests {
             [Effect::LoadChats {
                 after: Some(cursor),
                 generation: screen.generation,
-                view: ListKind::Active
+                view: ListKind::Active,
+                filter: ChatListFilter::default(),
             }]
         );
         assert_eq!(screen.update(Event::LoadMore), [], "one page at a time");
@@ -3360,8 +4204,14 @@ pub(crate) mod tests {
                 Effect::LoadChats {
                     after: None,
                     generation: screen.generation,
-                    view: ListKind::Archived
-                }
+                    view: ListKind::Archived,
+                    filter: ChatListFilter::default(),
+                },
+                Effect::CountChatStates {
+                    token: screen.state_count_token,
+                    title: None,
+                    project_id: None,
+                },
             ]
         );
         let view = screen.view(None);
@@ -3410,7 +4260,8 @@ pub(crate) mod tests {
             [Effect::LoadChats {
                 after: Some(cursor),
                 generation: screen.generation,
-                view: ListKind::Archived
+                view: ListKind::Archived,
+                filter: ChatListFilter::default(),
             }]
         );
 
@@ -3441,6 +4292,7 @@ pub(crate) mod tests {
         screen.update(Event::Changed {
             generation: sub,
             item: ChatListItem {
+                detail: Default::default(),
                 chat: item("live", NOW, false, false).chat,
                 running: false,
                 attention: ChatAttention::Idle,
@@ -3456,6 +4308,7 @@ pub(crate) mod tests {
         screen.update(Event::Changed {
             generation: sub,
             item: ChatListItem {
+                detail: Default::default(),
                 chat: arch,
                 running: false,
                 attention: ChatAttention::Idle,
@@ -4576,6 +5429,7 @@ pub(crate) mod tests {
                 after: None,
                 generation,
                 view: ListKind::Settled,
+                ..
             },
         ] = effects[..]
         else {
@@ -4679,6 +5533,7 @@ pub(crate) mod tests {
                 after: Some(_),
                 generation,
                 view: ListKind::Settled,
+                ..
             },
         ] = effects[..]
         else {
@@ -4716,7 +5571,7 @@ pub(crate) mod tests {
     fn a_reload_follows_settled_only_once_it_was_opened() {
         let mut screen = screen();
         let effects = screen.update(Event::Opened);
-        assert_eq!(effects.len(), 3, "Settled is not loaded until it is opened");
+        assert_eq!(effects.len(), 4, "Settled is not loaded until it is opened");
         let generation = screen.generation;
         screen.update(Event::Loaded {
             generation,
@@ -5139,6 +5994,7 @@ pub(crate) mod tests {
         screen.update(Event::Changed {
             generation: sub,
             item: ChatListItem {
+                detail: Default::default(),
                 chat: settled.clone(),
                 running: false,
                 attention: ChatAttention::Idle,
@@ -5150,6 +6006,7 @@ pub(crate) mod tests {
         open_settled(
             &mut screen,
             vec![ChatListItem {
+                detail: Default::default(),
                 chat: settled.clone(),
                 running: false,
                 attention: ChatAttention::Idle,
@@ -5164,6 +6021,7 @@ pub(crate) mod tests {
         screen.update(Event::Changed {
             generation: sub,
             item: ChatListItem {
+                detail: Default::default(),
                 chat: active,
                 running: false,
                 attention: ChatAttention::NeedsInput,
@@ -5175,6 +6033,7 @@ pub(crate) mod tests {
         screen.update(Event::Changed {
             generation: sub,
             item: ChatListItem {
+                detail: Default::default(),
                 chat: settled,
                 running: false,
                 attention: ChatAttention::Idle,
@@ -5188,6 +6047,7 @@ pub(crate) mod tests {
         screen.update(Event::Changed {
             generation: sub,
             item: ChatListItem {
+                detail: Default::default(),
                 chat: archived,
                 running: false,
                 attention: ChatAttention::Idle,
@@ -5259,6 +6119,7 @@ pub(crate) mod tests {
         let mut archived = screen.settled_rows[0].chat.clone();
         archived.archived_at = Some(UnixMillis(NOW));
         screen.upsert(ChatListItem {
+            detail: Default::default(),
             chat: archived,
             running: false,
             attention: ChatAttention::Idle,
@@ -5305,5 +6166,416 @@ pub(crate) mod tests {
                 ..
             }
         )));
+    }
+
+    fn with_state(
+        title: &str,
+        attention: ChatAttention,
+        running: bool,
+        activity: Option<ChatActivity>,
+        latest: Option<TurnStatus>,
+    ) -> ChatListItem {
+        let mut row = item(title, NOW - 1000, false, running);
+        row.attention = attention;
+        row.detail = ChatRowDetail {
+            latest_turn: latest,
+            activity,
+            place: Some(ChatPlace {
+                project: Some("Platform".to_owned()),
+                branch: Some("feat/x".to_owned()),
+            }),
+            ..ChatRowDetail::default()
+        };
+        row
+    }
+
+    fn row<'a>(view: &'a ChatListView, title: &str) -> &'a ChatRowView {
+        view.sections
+            .iter()
+            .flat_map(|s| s.rows.iter())
+            .find(|r| r.title == title)
+            .expect("row")
+    }
+
+    #[test]
+    fn the_state_is_derived_from_attention_the_running_turn_and_the_latest_outcome() {
+        let waiting = with_state("a", ChatAttention::NeedsApproval, true, None, None);
+        assert_eq!(row_state(&waiting), ChatRowState::NeedsYou);
+        let asking = with_state("q", ChatAttention::NeedsInput, true, None, None);
+        assert_eq!(row_state(&asking), ChatRowState::NeedsYou);
+        let working = with_state("w", ChatAttention::Working, true, None, None);
+        assert_eq!(row_state(&working), ChatRowState::Working);
+        // Running with nothing pending is working, whatever the attention says.
+        let mut running = item("r", NOW, false, false);
+        running.running = true;
+        assert_eq!(row_state(&running), ChatRowState::Working);
+
+        let mut failed = with_state(
+            "f",
+            ChatAttention::Idle,
+            false,
+            None,
+            Some(TurnStatus::Failed),
+        );
+        failed.chat.unread = true;
+        assert_eq!(row_state(&failed), ChatRowState::NeedsYou);
+        failed.detail.latest_turn = Some(TurnStatus::Interrupted);
+        assert_eq!(
+            row_state(&failed),
+            ChatRowState::NeedsYou,
+            "lost counts too"
+        );
+        // Looking at it clears the failure.
+        failed.chat.unread = false;
+        assert_eq!(row_state(&failed), ChatRowState::Idle);
+
+        let mut done = with_state(
+            "d",
+            ChatAttention::Idle,
+            false,
+            None,
+            Some(TurnStatus::Completed),
+        );
+        done.chat.unread = true;
+        assert_eq!(row_state(&done), ChatRowState::Idle);
+        done.chat.settled_at = Some(UnixMillis(NOW));
+        assert_eq!(row_state(&done), ChatRowState::Idle, "settled is idle");
+        done.chat.archived_at = Some(UnixMillis(NOW));
+        assert_eq!(row_state(&done), ChatRowState::Archived);
+        // Archived wins over everything.
+        let mut gone = waiting;
+        gone.chat.archived_at = Some(UnixMillis(NOW));
+        assert_eq!(row_state(&gone), ChatRowState::Archived);
+    }
+
+    #[test]
+    fn a_finished_thread_with_unlooked_files_is_to_review_with_a_review_action() {
+        let mut item = with_state(
+            "r",
+            ChatAttention::Idle,
+            false,
+            None,
+            Some(TurnStatus::Completed),
+        );
+        assert_eq!(row_state(&item), ChatRowState::Idle);
+        item.detail.unreviewed_files = 2;
+        assert_eq!(row_state(&item), ChatRowState::ToReview);
+        let summary = row_summary(&item, ChatRowState::ToReview);
+        assert_eq!(summary.action, Some(ChatInlineAction::Review));
+        assert_eq!(summary.lead, "Done");
+        // Running, waiting, failed-and-unread and settled threads are not to review.
+        let mut working = item.clone();
+        working.running = true;
+        assert_eq!(row_state(&working), ChatRowState::Working);
+        let mut settled = item.clone();
+        settled.chat.settled_at = Some(UnixMillis(NOW));
+        assert_eq!(row_state(&settled), ChatRowState::Idle);
+        let mut failed = item.clone();
+        failed.detail.latest_turn = Some(TurnStatus::Failed);
+        assert_eq!(row_state(&failed), ChatRowState::Idle);
+        failed.chat.unread = true;
+        assert_eq!(row_state(&failed), ChatRowState::NeedsYou);
+
+        // Grouped by status it has a section of its own, and its tab keeps it.
+        let mut screen = ChatListScreen::new(Clock::fixed(NOW));
+        screen.set_online(true);
+        screen.rows = vec![item.clone()];
+        screen.grouping = ChatGrouping::Status;
+        let kinds: Vec<_> = screen.view(None).sections.iter().map(|s| s.kind).collect();
+        assert!(kinds.contains(&ChatSectionKind::ToReview));
+        screen.tab = ChatTab::ToReview;
+        assert!(screen.passes_filters(&item));
+        let mut seen = item;
+        seen.detail.unreviewed_files = 0;
+        assert!(!screen.passes_filters(&seen));
+        assert_eq!(ChatTab::ToReview.label(), "To review");
+    }
+
+    #[test]
+    fn a_row_says_what_the_agent_does_or_asks_and_offers_the_inline_action() {
+        let mut screen = screen();
+        let mut failed = with_state(
+            "failed",
+            ChatAttention::Idle,
+            false,
+            ChatActivity::outcome(Some(TurnStatus::Failed), Some("boom")),
+            Some(TurnStatus::Failed),
+        );
+        failed.chat.unread = true;
+        let mut lost = with_state(
+            "lost",
+            ChatAttention::Idle,
+            false,
+            ChatActivity::outcome(Some(TurnStatus::Interrupted), None),
+            Some(TurnStatus::Interrupted),
+        );
+        lost.chat.unread = true;
+        load(
+            &mut screen,
+            vec![
+                with_state(
+                    "editing",
+                    ChatAttention::Working,
+                    true,
+                    Some(ChatActivity::tool(
+                        "Edit",
+                        &serde_json::json!({"file_path": "a.rs"}),
+                    )),
+                    Some(TurnStatus::Running),
+                ),
+                with_state(
+                    "approve",
+                    ChatAttention::NeedsApproval,
+                    true,
+                    Some(ChatActivity::approval(
+                        "Bash",
+                        &serde_json::json!({"command": "ls"}),
+                        None,
+                        None,
+                    )),
+                    Some(TurnStatus::Running),
+                ),
+                with_state(
+                    "ask",
+                    ChatAttention::NeedsInput,
+                    true,
+                    Some(ChatActivity::question("Which one?")),
+                    Some(TurnStatus::Running),
+                ),
+                failed,
+                lost,
+                with_state(
+                    "done",
+                    ChatAttention::Idle,
+                    false,
+                    ChatActivity::outcome(Some(TurnStatus::Completed), Some("All set")),
+                    Some(TurnStatus::Completed),
+                ),
+            ],
+            None,
+        );
+        let view = screen.view(None);
+        let editing = row(&view, "editing");
+        assert_eq!(
+            (editing.state, editing.lead.as_str(), editing.line.as_str()),
+            (ChatRowState::Working, "Editing", "a.rs")
+        );
+        assert_eq!(editing.inline_action, None);
+        assert_eq!(editing.project.as_deref(), Some("Platform"));
+        assert_eq!(editing.branch.as_deref(), Some("feat/x"));
+
+        let approve = row(&view, "approve");
+        assert_eq!(approve.state, ChatRowState::NeedsYou);
+        assert_eq!(
+            (approve.lead.as_str(), approve.line.as_str()),
+            ("Approval", "Bash \u{b7} ls")
+        );
+        let action = approve.inline_action.clone().expect("action");
+        assert_eq!(action.action, ChatInlineAction::Approve);
+        assert_eq!(action.chat_id, approve.id);
+
+        let ask = row(&view, "ask");
+        assert_eq!(
+            (ask.lead.as_str(), ask.line.as_str()),
+            ("Question", "Which one?")
+        );
+        assert_eq!(
+            ask.inline_action.clone().map(|a| a.action),
+            Some(ChatInlineAction::Reply)
+        );
+
+        let failed = row(&view, "failed");
+        assert_eq!(
+            (failed.lead.as_str(), failed.line.as_str()),
+            ("Failed", "boom")
+        );
+        assert_eq!(failed.tone, Tone::Danger);
+        let lost = row(&view, "lost");
+        assert_eq!(lost.lead, "Lost");
+        assert_eq!(lost.tone, Tone::Danger);
+        assert_eq!(lost.line, "The daemon stopped mid-turn");
+
+        let done = row(&view, "done");
+        assert_eq!(
+            (done.lead.as_str(), done.line.as_str()),
+            ("Done", "All set")
+        );
+        assert_eq!(done.inline_action, None);
+    }
+
+    #[test]
+    fn the_status_layout_groups_by_state_and_your_groups_stays_the_default() {
+        let mut screen = screen();
+        load(
+            &mut screen,
+            vec![
+                with_state("w", ChatAttention::Working, true, None, None),
+                with_state("n", ChatAttention::NeedsApproval, true, None, None),
+                with_state("i", ChatAttention::Idle, false, None, None),
+            ],
+            None,
+        );
+        assert_eq!(screen.view(None).grouping, ChatGrouping::YourGroups);
+        assert_eq!(screen.view(None).grouping_options.len(), 2);
+        screen.update(Event::GroupingChanged(ChatGrouping::Status));
+        let view = screen.view(None);
+        let kinds: Vec<_> = bare(&view).iter().map(|s| s.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                ChatSectionKind::NeedsYou,
+                ChatSectionKind::Working,
+                ChatSectionKind::Idle
+            ]
+        );
+        assert_eq!(
+            titles(&view)
+                .into_iter()
+                .flat_map(|(_, t)| t)
+                .collect::<Vec<_>>(),
+            ["n", "w", "i"]
+        );
+    }
+
+    #[test]
+    fn the_tabs_show_counts_once_loaded_and_drop_a_stale_answer() {
+        let mut screen = screen();
+        let effects = screen.update(Event::Opened);
+        let token = effects
+            .iter()
+            .find_map(|e| match e {
+                Effect::CountChatStates { token, .. } => Some(*token),
+                _ => None,
+            })
+            .expect("a count");
+        let view = screen.view(None);
+        assert_eq!(view.tab, ChatTab::Active, "Active is the default");
+        assert_eq!(view.tabs.len(), 6);
+        assert!(view.tabs.iter().all(|t| t.count.is_none()));
+        assert!(view.tabs[0].selected);
+
+        let counts = ChatCounts {
+            active: 7,
+            needs_you: 2,
+            working: 1,
+            to_review: 2,
+            idle: 4,
+            archived: 3,
+        };
+        screen.update(Event::StateCountsLoaded {
+            token: token + 9,
+            counts,
+        });
+        assert!(screen.view(None).tabs.iter().all(|t| t.count.is_none()));
+        screen.update(Event::StateCountsLoaded { token, counts });
+        let counts: Vec<_> = screen.view(None).tabs.iter().map(|t| t.count).collect();
+        assert_eq!(
+            counts,
+            [Some(7), Some(2), Some(1), Some(2), Some(4), Some(3)]
+        );
+    }
+
+    #[test]
+    fn a_tab_asks_the_daemon_and_narrows_the_held_rows_meanwhile() {
+        let mut screen = screen();
+        load(
+            &mut screen,
+            vec![
+                with_state("w", ChatAttention::Working, true, None, None),
+                with_state("n", ChatAttention::NeedsApproval, true, None, None),
+                with_state("i", ChatAttention::Idle, false, None, None),
+            ],
+            None,
+        );
+        let effects = screen.update(Event::TabSelected(ChatTab::NeedsYou));
+        assert!(effects.iter().any(|e| matches!(
+            e,
+            Effect::LoadChats { filter, view: ListKind::Active, .. }
+                if filter.state == Some(ChatStateKind::NeedsYou)
+        )));
+        let view = screen.view(None);
+        assert_eq!(view.tab, ChatTab::NeedsYou);
+        let held: Vec<_> = view
+            .sections
+            .iter()
+            .flat_map(|s| s.rows.iter())
+            .map(|r| r.title.as_str())
+            .collect();
+        assert_eq!(held, ["n"]);
+        assert_eq!(screen.update(Event::TabSelected(ChatTab::NeedsYou)), []);
+
+        // Archived is the archived view, with no state filter.
+        let effects = screen.update(Event::TabSelected(ChatTab::Archived));
+        assert!(effects.iter().any(|e| matches!(
+            e,
+            Effect::LoadChats { view: ListKind::Archived, filter, .. } if filter.state.is_none()
+        )));
+        // Back to Active asks for everything not archived.
+        let effects = screen.update(Event::TabSelected(ChatTab::Active));
+        assert!(effects.iter().any(|e| matches!(
+            e,
+            Effect::LoadChats { view: ListKind::Active, filter, .. } if filter.state.is_none()
+        )));
+    }
+
+    #[test]
+    fn the_title_filter_the_sort_and_the_project_go_to_the_daemon_and_recount() {
+        let mut screen = screen();
+        load(
+            &mut screen,
+            vec![
+                item("Fix login", NOW - 1000, false, false),
+                item("Write docs", NOW - 2000, false, false),
+            ],
+            Some(Cursor::for_chat(false, UnixMillis(0), ChatId::new_v7())),
+        );
+        let effects = screen.update(Event::TitleFilterChanged("LOGIN".to_owned()));
+        assert!(effects.iter().any(|e| matches!(
+            e,
+            Effect::LoadChats { filter, after: None, .. } if filter.title.as_deref() == Some("LOGIN")
+        )));
+        assert!(effects.iter().any(|e| matches!(
+            e,
+            Effect::CountChatStates { title: Some(t), .. } if t == "LOGIN"
+        )));
+        let view = screen.view(None);
+        assert_eq!(view.title_filter, "LOGIN");
+        let held: Vec<_> = view
+            .sections
+            .iter()
+            .flat_map(|s| s.rows.iter())
+            .map(|r| r.title.as_str())
+            .collect();
+        assert_eq!(held, ["Fix login"], "held rows narrow case-insensitively");
+
+        let effects = screen.update(Event::SortChanged(ChatSort::Title));
+        assert!(effects.iter().any(|e| matches!(
+            e,
+            Effect::LoadChats { filter, .. }
+                if filter.sort == ChatSort::Title && filter.title.as_deref() == Some("LOGIN")
+        )));
+        assert_eq!(screen.view(None).sort, ChatSort::Title);
+        assert_eq!(screen.update(Event::SortChanged(ChatSort::Title)), []);
+
+        let project = ProjectId::new_v7();
+        let effects = screen.update(Event::ProjectFilterChanged(Some(project)));
+        assert!(effects.iter().any(|e| matches!(
+            e,
+            Effect::LoadChats { filter, .. } if filter.project_id == Some(project)
+        )));
+        assert!(effects.iter().any(|e| matches!(
+            e,
+            Effect::CountChatStates { project_id, .. } if *project_id == Some(project)
+        )));
+        assert_eq!(
+            screen
+                .view(None)
+                .sections
+                .iter()
+                .map(|s| s.rows.len())
+                .sum::<usize>(),
+            0,
+            "a project cannot be checked against held rows"
+        );
     }
 }

@@ -44,23 +44,23 @@ use jsonrpsee::types::ErrorObjectOwned;
 pub use ot_domain as domain;
 use ot_domain::{
     Activity, AddedFolder, AgentClient, AgentClientId, AgentStatus, AgentTier, ArtifactKind, Chat,
-    ChatAccess, ChatChild, ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem,
-    ChatListView, ChatTurn, ChatTurnId, Checkout, CheckoutId, CloneEvent, CloneStart, CloneStatus,
-    CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities, ForgeKind,
-    HideReason, Issue, IssueComment, IssueFilter, IssueLabel, IssueMilestone, IssueStateReason,
-    IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, JobId,
-    LastActivity, LinearTeam, McpField, McpScope, McpTransport, MessageKind, MessageStatus,
-    NewCheckout, NewIssue, NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote,
-    NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionChoice,
-    Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction,
-    ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch,
-    PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId,
-    RepositoryPatch, ResolvedCheckout, ResolvedSetting, RunId, RunMcpServer, RunSkill, RunStatus,
-    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec, SearchResults,
-    SearchSource, SessionId, SettingKey, SettingsScope, SkillName, SkillScope, SkillVisibility,
-    Task, TaskDraft, TaskId, TaskPatch, TurnEdit, UnixMillis, UsageRange, WorkArtifact,
-    WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
-    WorktreeSettingsPatch,
+    ChatAccess, ChatChild, ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem,
+    ChatListView, ChatRule, ChatRuleId, ChatSort, ChatState, ChatTurn, ChatTurnId, Checkout,
+    CheckoutId, CloneEvent, CloneStart, CloneStatus, CreatedRepository, Device, DeviceId,
+    DiscoveryReport, DriverCapabilities, ForgeKind, HideReason, Issue, IssueComment, IssueFilter,
+    IssueLabel, IssueMilestone, IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition,
+    IssueType, IssueUser, JiraProject, JobId, LastActivity, LinearTeam, McpField, McpScope,
+    McpTransport, MessageKind, MessageStatus, NewCheckout, NewIssue, NewNote, NewPlan, NewProject,
+    NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask, Note, NoteId,
+    NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch,
+    PlanRun, PlanSort, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder,
+    ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
+    RemoteRepository, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedSetting,
+    RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun,
+    ScheduleRunId, ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey, SettingsScope,
+    SkillName, SkillScope, SkillVisibility, Task, TaskDraft, TaskId, TaskPatch, TurnEdit,
+    UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport,
+    WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
 };
 
 pub use actions::{
@@ -1082,13 +1082,34 @@ pub trait OtApi {
     /// or null is `active`) picks the list: `settled` lists only the settled chats by `settledAt`
     /// newest first and `archived` only the archived ones by `updatedAt` newest first, both ignoring pin. Keyset paging as `plan.page`: pass a page's `next` as `after`. `limit`
     /// defaults to [`CHAT_PAGE_DEFAULT`] and is clamped to `1..=`[`CHAT_PAGE_MAX`].
+    ///
+    /// Filters and sort run here, not over loaded rows, because the list pages (as `plan.page`):
+    /// `state` keeps the chats in one derived state, `title` those whose title contains it
+    /// (case-insensitive for ASCII; `%`, `_` and `\` are literal), `projectId` those working in a
+    /// repository of that project, and `sort` orders the page (`updated`, the default, `created` or
+    /// `title`; pinned chats still lead the active list). A `after` cursor of one sort is refused
+    /// under another. Each item carries its derived row detail (`ChatListItem::detail`).
     #[method(name = "chat.list", param_kind = map)]
     async fn chat_list(
         &self,
         after: Option<Cursor>,
         limit: Option<u32>,
         view: Option<ChatListView>,
+        state: Option<ChatState>,
+        title: Option<String>,
+        project_id: Option<ProjectId>,
+        sort: Option<ChatSort>,
     ) -> RpcResult<Page<ChatListItem>>;
+
+    /// How many chats each tab of the thread list holds: everything not archived (settled
+    /// included), the derived states among those, and the archived ones. Follows the same `title`
+    /// and `projectId` filters as `chat.list`, whatever its `state`.
+    #[method(name = "chat.counts", param_kind = map)]
+    async fn chat_counts(
+        &self,
+        title: Option<String>,
+        project_id: Option<ProjectId>,
+    ) -> RpcResult<ChatCounts>;
 
     /// How many chats `chat.list` lists by default (active: not settled, not archived, not deleted): the sidebar's
     /// count, without paging for it.
@@ -1291,7 +1312,12 @@ pub trait OtApi {
     async fn chat_cancel(&self, chat_id: ChatId) -> RpcResult<Option<ChatTurn>>;
 
     /// Answer a tool-permission prompt of a running turn (the `permissionRequested` event it
-    /// paused on): `decision` is `allow` or `deny`, and `message` is what a deny tells the agent.
+    /// paused on): `decision` is `allow`, `alwaysAllow` or `deny`, and `message` is what a deny tells the agent.
+    /// `alwaysAllow` allows this request and stores the rule formed from it for the chat
+    /// (`ot_domain::RuleSpec`: the command family, exact command, path or input as the card
+    /// showed it, never wider); it is `INVALID_PARAMS` when no safe rule can be formed, and
+    /// nothing is answered then. Later requests the rule covers are answered by the daemon
+    /// (`permissionResolved` with `by: rule`).
     /// Answered once: a second answer is refused (`PERMISSION_ALREADY_ANSWERED`), as is one for a
     /// turn that is no longer running (`PERMISSION_TURN_SETTLED`); an unknown `requestId`, or a
     /// `turnId` that is not the chat's, is not found. The answer reaches subscribers as a
@@ -1305,6 +1331,18 @@ pub trait OtApi {
         decision: PermissionChoice,
         message: Option<String>,
     ) -> RpcResult<()>;
+
+    /// The chat's "always allow in this thread" rules, oldest first. They also arrive as
+    /// `ChatSession.allowed`. A rule is made by answering a permission prompt with
+    /// `decision: alwaysAllow` (`chat.permission.respond`).
+    #[method(name = "chat.rules.list", param_kind = map)]
+    async fn chat_rules_list(&self, chat_id: ChatId) -> RpcResult<Vec<ChatRule>>;
+
+    /// Revoke a rule of the chat. It stops covering requests at once: the next one asks again.
+    /// A request already allowed by it stays allowed. An unknown chat or rule is `NOT_FOUND`;
+    /// another chat's rule id is `NOT_FOUND` too, so a chat never reaches another's rules.
+    #[method(name = "chat.rules.revoke", param_kind = map)]
+    async fn chat_rules_revoke(&self, chat_id: ChatId, rule_id: ChatRuleId) -> RpcResult<()>;
 
     /// Answer a clarifying question of a running turn (the `questionAsked` event it paused on):
     /// `answers` maps each question's text to its answer (a picked label, labels joined with
@@ -1401,6 +1439,29 @@ pub trait OtApi {
         chat_id: ChatId,
         base: Option<ChangesBase>,
     ) -> RpcResult<ChatChanges>;
+
+    /// Mark a changed file of a chat "looked at" (the review's Mark looked at). `fingerprint` is the
+    /// `FileDiff.fingerprint` of the version the user looked at: the mark holds only while the
+    /// file's diff keeps that fingerprint, so a file that changes again is not looked at any more.
+    /// An unknown chat or checkout is `NOT_FOUND`. Marking again replaces the mark. The chat's row
+    /// is republished (its unreviewed count, and so its To review state, may change).
+    #[method(name = "chat.changes.mark", param_kind = map)]
+    async fn chat_changes_mark(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: String,
+        fingerprint: String,
+    ) -> RpcResult<()>;
+
+    /// Remove a file's "looked at" mark. A file with none stays as it is.
+    #[method(name = "chat.changes.unmark", param_kind = map)]
+    async fn chat_changes_unmark(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: String,
+    ) -> RpcResult<()>;
 
     /// Commit a checkout's changes (`all`, default true, stages everything first). `message` is
     /// written by the background text model when absent and one is configured, else a plain

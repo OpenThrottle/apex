@@ -83,7 +83,7 @@ const fn file_kind(kind: ChangeKind) -> FileChangeKind {
 }
 
 fn repo_diff(diff: ot_git::Diff) -> RepoDiff {
-    RepoDiff {
+    let mut diff = RepoDiff {
         base_ref: diff.base_ref,
         truncated: diff.truncated,
         note: diff.note,
@@ -122,9 +122,15 @@ fn repo_diff(diff: ot_git::Diff) -> RepoDiff {
                             .collect(),
                     })
                     .collect(),
+                fingerprint: String::new(),
+                looked_at: false,
             })
             .collect(),
+    };
+    for file in &mut diff.files {
+        file.fingerprint = file.compute_fingerprint();
     }
+    diff
 }
 
 /// The branch a group's diff is measured against: the repository's default, else what `origin/HEAD`
@@ -394,7 +400,90 @@ impl Service {
                 })
             })
             .collect();
-        Ok(ChatChanges { groups })
+        let mut changes = ChatChanges { groups };
+        self.apply_review_marks(chat_id, base, &mut changes).await;
+        Ok(changes)
+    }
+
+    /// Set each file's `looked_at` from the chat's marks, and (for the default merge-base view,
+    /// which is what To review follows) record the files and fingerprints now seen. Best effort:
+    /// a store failure leaves the files unmarked and is logged, never a failed read.
+    async fn apply_review_marks(
+        &self,
+        chat_id: ChatId,
+        base: ChangesBase,
+        changes: &mut ChatChanges,
+    ) {
+        let marks = match self.store.chat_file_marks(chat_id).await {
+            Ok(marks) => marks,
+            Err(err) => {
+                tracing::warn!(%err, chat = %chat_id, "could not read the chat's file marks");
+                return;
+            }
+        };
+        for group in &mut changes.groups {
+            let Some(checkout_id) = group.checkout_id else {
+                continue;
+            };
+            for file in &mut group.diff.files {
+                file.looked_at = marks
+                    .get(&(checkout_id, file.path.clone()))
+                    .is_some_and(|mark| *mark == file.fingerprint);
+            }
+            if base == ChangesBase::MergeBase && group.error.is_none() {
+                let files: Vec<(String, String)> = group
+                    .diff
+                    .files
+                    .iter()
+                    .map(|file| (file.path.clone(), file.fingerprint.clone()))
+                    .collect();
+                if let Err(err) = self
+                    .store
+                    .replace_chat_review_files(chat_id, checkout_id, &files)
+                    .await
+                {
+                    tracing::warn!(%err, chat = %chat_id, "could not record the chat's changed files");
+                }
+            }
+        }
+    }
+
+    /// `chat.changes.mark`.
+    pub(crate) async fn chat_changes_mark(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: &str,
+        fingerprint: &str,
+    ) -> RpcResult<()> {
+        if fingerprint.is_empty() {
+            return invalid("a mark needs the file's fingerprint");
+        }
+        self.store
+            .mark_chat_file(chat_id, checkout_id, path, fingerprint)
+            .await
+            .map_err(store_error)
+    }
+
+    /// `chat.changes.unmark`.
+    pub(crate) async fn chat_changes_unmark(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: &str,
+    ) -> RpcResult<()> {
+        self.store
+            .unmark_chat_file(chat_id, checkout_id, path)
+            .await
+            .map_err(store_error)
+    }
+
+    /// Record a chat's changed files after a turn ended, so To review follows without anyone
+    /// opening the changes. Reads the merge-base diff exactly as `chat.changes` does.
+    pub(crate) async fn refresh_review_files(&self, chat_id: ChatId) {
+        if let Err(err) = self.chat_changes(chat_id, None).await {
+            tracing::debug!(chat = %chat_id, ?err, "could not read a finished chat's changes");
+        }
     }
 
     /// The remote a repository's pushes and pull requests go to: the source control setting.

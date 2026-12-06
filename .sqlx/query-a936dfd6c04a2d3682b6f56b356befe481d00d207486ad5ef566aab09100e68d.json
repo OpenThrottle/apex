@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT t.chat_id AS \"chat_id!\", t.status AS \"status!\", t.outcome\n               FROM chat_turns t\n               WHERE t.chat_id IN (SELECT value FROM json_each(?1)) AND t.kind = 'prompt'\n                 AND t.seq = (SELECT MAX(m.seq) FROM chat_turns m\n                              WHERE m.chat_id = t.chat_id AND m.kind = 'prompt')",
+  "describe": {
+    "columns": [
+      {
+        "name": "chat_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "chat_id"
+          }
+        }
+      },
+      {
+        "name": "status!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "name": "outcome",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "outcome"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "a936dfd6c04a2d3682b6f56b356befe481d00d207486ad5ef566aab09100e68d"
+}

@@ -223,7 +223,7 @@ private struct RunRow: View {
 
     var body: some View {
         if run.canOpenChat, let chatId = run.chatId {
-            Button { send(wide ? .selectChat(chatId: chatId) : .openChat(chatId: chatId)) } label: { label }
+            Button { send(.openChat(chatId: chatId)) } label: { label }
                 .buttonStyle(.plain)
         } else {
             label

@@ -192,6 +192,7 @@ mod tests {
         assert_eq!(dock.find(true), [Effect::LoadPlanChat { plan_id }]);
         let chat = crate::chat_list::tests::chat("Plan chat", 1, false);
         dock.found(&Ok(Some(ChatListItem {
+            detail: Default::default(),
             chat: chat.clone(),
             running: false,
             attention: ChatAttention::Idle,

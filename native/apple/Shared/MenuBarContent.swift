@@ -27,7 +27,7 @@ struct MenuBarContent: View {
             Text(message)
         }
         Divider()
-        Button("New Thread") { act(.selectChat(chatId: nil)) }
+        Button("New Thread") { act(.openChat(chatId: nil)) }
             .keyboardShortcut("n")
         Menu("New Repository") {
             Button("Add Folder…") { addRepository(.addFolder) }

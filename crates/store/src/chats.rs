@@ -7,10 +7,10 @@
 use std::collections::HashMap;
 
 use ot_api::domain::{
-    AgentAccountIdentity, Chat, ChatAccess, ChatAttention, ChatChild, ChatEvent, ChatId,
-    ChatListItem, ChatListView, ChatSettledBy, ChatSubject, ChatTurn, ChatTurnId, CheckoutId,
-    ChildState, JobId, NewChat, NewChatTurn, PlanId, TurnEdit, TurnStatus, UnixMillis,
-    WorktreeRequest,
+    AgentAccountIdentity, Chat, ChatAccess, ChatActivity, ChatAttention, ChatChild, ChatCounts,
+    ChatEvent, ChatId, ChatListItem, ChatListView, ChatPlace, ChatRowDetail, ChatSettledBy,
+    ChatSort, ChatState, ChatSubject, ChatTurn, ChatTurnId, CheckoutId, ChildState, JobId, NewChat,
+    NewChatTurn, PlanId, ProjectId, TurnEdit, TurnStatus, UnixMillis, WorktreeRequest,
 };
 use sqlx::SqliteConnection;
 
@@ -24,7 +24,30 @@ pub const CHAT_TURN_JOB: &str = "chat_turn";
 
 /// The key of a chat in the sidebar's order: `(pinned, updated_at, id)`, all descending. In the
 /// settled list the time is `settled_at`, and in the settled and archived lists `pinned` is false.
-pub type ChatPageKey = (bool, UnixMillis, ChatId);
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChatPageKey {
+    /// `(pinned, time, id)` for an updated or created sort.
+    At(bool, UnixMillis, ChatId),
+    /// `(pinned, title, id)` for a title sort.
+    Title(bool, String, ChatId),
+}
+
+/// What [`Store::query_chats`] asks for.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChatPageQuery {
+    /// Start after this row of the sort; `None` starts at the top.
+    pub after: Option<ChatPageKey>,
+    /// At most this many chats.
+    pub limit: u32,
+    pub view: ChatListView,
+    /// Only chats in this derived state.
+    pub state: Option<ChatState>,
+    /// Only chats whose title contains this, ignoring case; blank keeps every chat.
+    pub title: Option<String>,
+    /// Only chats working in a repository of this project.
+    pub project_id: Option<ProjectId>,
+    pub sort: ChatSort,
+}
 
 /// One page of the chat list, from [`Store::page_chats`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -818,6 +841,7 @@ impl Store {
                     chat,
                     running: attention != ChatAttention::Idle,
                     attention,
+                    detail: ChatRowDetail::default(),
                 },
                 state,
                 outcome: outcome.filter(|_| !state.is_active()),
@@ -843,33 +867,81 @@ impl Store {
         u32::try_from(count).map_err(StoreError::corrupt)
     }
 
-    /// One page of a chat list, by `view`, leaving out soft-deleted chats. Keyset paging from
-    /// `after` (the previous page's `next`), at most `limit` long.
-    ///
-    /// - `Active`: neither settled nor archived; pinned first, then `updated_at` newest first, then
-    ///   id.
-    /// - `Settled`: `settled_at` newest first, then id; pin ignored. Keys carry `settled_at` as
-    ///   their time and `pinned = false`.
-    /// - `Archived`: `updated_at` newest first, then id; pin ignored (keys carry `pinned = false`).
-    ///
-    /// A chat that moves between page loads can repeat or be skipped only if it was pinned, ran a
-    /// turn or was settled meanwhile, which is the order the user sees changing.
+    /// One page of a chat list, by `view`, leaving out soft-deleted chats: [`Store::query_chats`]
+    /// with the default sort and no filter. Keyset paging from `after` (the previous page's
+    /// `next`), at most `limit` long.
     pub async fn page_chats(
         &self,
         after: Option<ChatPageKey>,
         limit: u32,
         view: ChatListView,
     ) -> Result<ChatPageRows, StoreError> {
-        // No key starts before every row: pinned is 0 or 1 and no id sorts above "~".
-        let (after_pinned, after_at, after_id) = after
-            .map_or((2, i64::MAX, "~".to_owned()), |(pinned, at, id)| {
-                (i64::from(pinned), at.0, id.to_string())
-            });
+        self.query_chats(ChatPageQuery {
+            after,
+            limit,
+            view,
+            ..ChatPageQuery::default()
+        })
+        .await
+    }
+
+    /// One page of a chat list for `query`, leaving out soft-deleted chats. Keyset paging from
+    /// `query.after` (the previous page's `next`), at most `query.limit` long.
+    ///
+    /// - `Active`: neither settled nor archived; pinned first, then by the sort, then id.
+    /// - `Settled`: by the sort (`updated` means `settled_at`), then id; pin ignored.
+    /// - `Archived`: by the sort, then id; pin ignored.
+    ///
+    /// `state` keeps the chats in that derived state (the `chat_states` view), `title` those whose
+    /// title contains it (case-insensitive for ASCII), `project_id` those working in a repository
+    /// of that project (by the chat's checkouts). Filtering and sorting happen here, not over
+    /// loaded rows, because the list pages: a client holding one page cannot know what the next
+    /// ones hold.
+    ///
+    /// A chat that moves between page loads can repeat or be skipped only if it was pinned, ran a
+    /// turn or was settled meanwhile, which is the order the user sees changing.
+    pub async fn query_chats(&self, query: ChatPageQuery) -> Result<ChatPageRows, StoreError> {
+        let ChatPageQuery {
+            after,
+            limit,
+            view,
+            state,
+            title,
+            project_id,
+            sort,
+        } = query;
+        let view_name = match view {
+            ChatListView::Active => "active",
+            ChatListView::Settled => "settled",
+            ChatListView::Archived => "archived",
+        };
+        let state = state.map(ChatState::as_str);
+        let title = crate::plans::title_pattern(title.as_deref());
+        let project_id = project_id.map(|id| id.to_string());
+        // No key starts before every row: the pin rank is 0 or 1 and no id sorts above "~".
+        let (mut after_pin, mut after_at, mut after_title, mut after_id) =
+            (2_i64, i64::MAX, None::<String>, "~".to_owned());
+        match (&after, sort) {
+            (Some(ChatPageKey::At(pinned, at, id)), ChatSort::Updated | ChatSort::Created) => {
+                (after_pin, after_at, after_id) = (i64::from(*pinned), at.0, id.to_string());
+            }
+            (Some(ChatPageKey::Title(pinned, title, id)), ChatSort::Title) => {
+                (after_pin, after_title, after_id) =
+                    (i64::from(*pinned), Some(title.clone()), id.to_string());
+            }
+            (Some(_), _) => {
+                return Err(StoreError::Invalid(
+                    "the page key is of another sort".to_owned(),
+                ));
+            }
+            (None, _) => {}
+        }
         // One row more than asked for says whether there is a next page.
         let fetch = i64::from(limit) + 1;
         let limit = usize::try_from(limit).map_err(StoreError::corrupt)?;
-        let rows = match view {
-            ChatListView::Archived => {
+        let mut tx = self.pool.begin().await?;
+        let rows = match sort {
+            ChatSort::Updated => {
                 sqlx::query_as!(
                     ChatRow,
                     r#"SELECT id AS "id!", title AS "title!",
@@ -882,67 +954,115 @@ impl Store {
                           deleted_at, archived_at, settled_at, settled_by, auto_settle AS "auto_settle!: bool", unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
-                       WHERE deleted_at IS NULL AND archived_at IS NOT NULL
-                         AND (updated_at, id) < (?1, ?2)
-                       ORDER BY updated_at DESC, id DESC
-                       LIMIT ?3"#,
-                    after_at,
-                    after_id,
-                    fetch,
-                )
-                .fetch_all(&self.pool)
-                .await?
-            }
-            ChatListView::Settled => {
-                sqlx::query_as!(
-                    ChatRow,
-                    r#"SELECT id AS "id!", title AS "title!",
-                          title_set_by_user AS "title_set_by_user!: bool",
-                          pinned AS "pinned!: bool", driver AS "driver!", model, effort,
-                          access AS "access!", targets AS "targets!", thread_folder,
-                          (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
-                           ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
-                          schedule_id,
-                          deleted_at, archived_at, settled_at, settled_by, auto_settle AS "auto_settle!: bool", unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
-                          created_at AS "created_at!", updated_at AS "updated_at!"
-                   FROM chats
-                       WHERE deleted_at IS NULL AND archived_at IS NULL AND settled_at IS NOT NULL
-                         AND (settled_at, id) < (?1, ?2)
-                       ORDER BY settled_at DESC, id DESC
-                       LIMIT ?3"#,
-                    after_at,
-                    after_id,
-                    fetch,
-                )
-                .fetch_all(&self.pool)
-                .await?
-            }
-            ChatListView::Active => {
-                sqlx::query_as!(
-                    ChatRow,
-                    r#"SELECT id AS "id!", title AS "title!",
-                          title_set_by_user AS "title_set_by_user!: bool",
-                          pinned AS "pinned!: bool", driver AS "driver!", model, effort,
-                          access AS "access!", targets AS "targets!", thread_folder,
-                          (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
-                           ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
-                          schedule_id,
-                          deleted_at, archived_at, settled_at, settled_by, auto_settle AS "auto_settle!: bool", unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
-                          created_at AS "created_at!", updated_at AS "updated_at!"
-                   FROM chats
-                       WHERE deleted_at IS NULL AND archived_at IS NULL AND settled_at IS NULL
-                         AND (pinned, updated_at, id) < (?1, ?2, ?3)
-                       ORDER BY pinned DESC, updated_at DESC, id DESC
+                       WHERE deleted_at IS NULL
+                         AND (CASE ?5
+                                WHEN 'archived' THEN archived_at IS NOT NULL
+                                WHEN 'settled' THEN archived_at IS NULL AND settled_at IS NOT NULL
+                                ELSE archived_at IS NULL AND settled_at IS NULL END)
+                         AND (?6 IS NULL OR id IN (SELECT chat_id FROM chat_states WHERE state = ?6))
+                         AND (?7 IS NULL OR title LIKE ?7 ESCAPE '\')
+                         AND (?8 IS NULL OR EXISTS (
+                               SELECT 1 FROM json_each(chats.targets) j
+                               JOIN repository_checkouts k ON k.id = j.value
+                               JOIN project_repositories pr ON pr.repository_id = k.repository_id
+                               WHERE pr.project_id = ?8))
+                         AND ((CASE WHEN ?5 = 'active' THEN pinned ELSE 0 END), (CASE WHEN ?5 = 'settled' THEN settled_at ELSE updated_at END), id) < (?1, ?2, ?3)
+                       ORDER BY (CASE WHEN ?5 = 'active' THEN pinned ELSE 0 END) DESC, (CASE WHEN ?5 = 'settled' THEN settled_at ELSE updated_at END) DESC, id DESC
                        LIMIT ?4"#,
-                    after_pinned,
+                    after_pin,
                     after_at,
                     after_id,
                     fetch,
+                    view_name,
+                    state,
+                    title,
+                    project_id,
                 )
-                .fetch_all(&self.pool)
+                .fetch_all(&mut *tx)
+                .await?
+            }
+            ChatSort::Created => {
+                sqlx::query_as!(
+                    ChatRow,
+                    r#"SELECT id AS "id!", title AS "title!",
+                          title_set_by_user AS "title_set_by_user!: bool",
+                          pinned AS "pinned!: bool", driver AS "driver!", model, effort,
+                          access AS "access!", targets AS "targets!", thread_folder,
+                          (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
+                           ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
+                          schedule_id,
+                          deleted_at, archived_at, settled_at, settled_by, auto_settle AS "auto_settle!: bool", unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
+                          created_at AS "created_at!", updated_at AS "updated_at!"
+                   FROM chats
+                       WHERE deleted_at IS NULL
+                         AND (CASE ?5
+                                WHEN 'archived' THEN archived_at IS NOT NULL
+                                WHEN 'settled' THEN archived_at IS NULL AND settled_at IS NOT NULL
+                                ELSE archived_at IS NULL AND settled_at IS NULL END)
+                         AND (?6 IS NULL OR id IN (SELECT chat_id FROM chat_states WHERE state = ?6))
+                         AND (?7 IS NULL OR title LIKE ?7 ESCAPE '\')
+                         AND (?8 IS NULL OR EXISTS (
+                               SELECT 1 FROM json_each(chats.targets) j
+                               JOIN repository_checkouts k ON k.id = j.value
+                               JOIN project_repositories pr ON pr.repository_id = k.repository_id
+                               WHERE pr.project_id = ?8))
+                         AND ((CASE WHEN ?5 = 'active' THEN pinned ELSE 0 END), created_at, id) < (?1, ?2, ?3)
+                       ORDER BY (CASE WHEN ?5 = 'active' THEN pinned ELSE 0 END) DESC, created_at DESC, id DESC
+                       LIMIT ?4"#,
+                    after_pin,
+                    after_at,
+                    after_id,
+                    fetch,
+                    view_name,
+                    state,
+                    title,
+                    project_id,
+                )
+                .fetch_all(&mut *tx)
+                .await?
+            }
+            ChatSort::Title => {
+                sqlx::query_as!(
+                    ChatRow,
+                    r#"SELECT id AS "id!", title AS "title!",
+                          title_set_by_user AS "title_set_by_user!: bool",
+                          pinned AS "pinned!: bool", driver AS "driver!", model, effort,
+                          access AS "access!", targets AS "targets!", thread_folder,
+                          (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
+                           ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
+                          schedule_id,
+                          deleted_at, archived_at, settled_at, settled_by, auto_settle AS "auto_settle!: bool", unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
+                          created_at AS "created_at!", updated_at AS "updated_at!"
+                   FROM chats
+                       WHERE deleted_at IS NULL
+                         AND (CASE ?5
+                                WHEN 'archived' THEN archived_at IS NOT NULL
+                                WHEN 'settled' THEN archived_at IS NULL AND settled_at IS NOT NULL
+                                ELSE archived_at IS NULL AND settled_at IS NULL END)
+                         AND (?6 IS NULL OR id IN (SELECT chat_id FROM chat_states WHERE state = ?6))
+                         AND (?7 IS NULL OR title LIKE ?7 ESCAPE '\')
+                         AND (?8 IS NULL OR EXISTS (
+                               SELECT 1 FROM json_each(chats.targets) j
+                               JOIN repository_checkouts k ON k.id = j.value
+                               JOIN project_repositories pr ON pr.repository_id = k.repository_id
+                               WHERE pr.project_id = ?8))
+                         AND (?1 > (CASE WHEN ?5 = 'active' THEN pinned ELSE 0 END) OR ((CASE WHEN ?5 = 'active' THEN pinned ELSE 0 END) = ?1 AND (lower(title), id) > (lower(?2), ?3)))
+                       ORDER BY (CASE WHEN ?5 = 'active' THEN pinned ELSE 0 END) DESC, lower(title) ASC, id ASC
+                       LIMIT ?4"#,
+                    after_pin,
+                    after_title,
+                    after_id,
+                    fetch,
+                    view_name,
+                    state,
+                    title,
+                    project_id,
+                )
+                .fetch_all(&mut *tx)
                 .await?
             }
         };
+        tx.commit().await?;
         let mut items = rows
             .into_iter()
             .map(Chat::try_from)
@@ -950,17 +1070,234 @@ impl Store {
         self.fill_pull_requests(&mut items).await?;
         let next = if items.len() > limit {
             items.truncate(limit);
-            items.last().map(|chat| match view {
-                ChatListView::Active => (chat.pinned, chat.updated_at, chat.id),
-                ChatListView::Settled => {
-                    (false, chat.settled_at.unwrap_or(chat.updated_at), chat.id)
+            items.last().map(|chat| {
+                let pinned = view == ChatListView::Active && chat.pinned;
+                match sort {
+                    ChatSort::Updated => {
+                        let at = if view == ChatListView::Settled {
+                            chat.settled_at.unwrap_or(chat.updated_at)
+                        } else {
+                            chat.updated_at
+                        };
+                        ChatPageKey::At(pinned, at, chat.id)
+                    }
+                    ChatSort::Created => ChatPageKey::At(pinned, chat.created_at, chat.id),
+                    ChatSort::Title => ChatPageKey::Title(pinned, chat.title.clone(), chat.id),
                 }
-                ChatListView::Archived => (false, chat.updated_at, chat.id),
             })
         } else {
             None
         };
         Ok(ChatPageRows { items, next })
+    }
+
+    /// How many chats each tab of the thread list holds, under the title and project filter:
+    /// everything not archived, the derived states among those, and the archived ones. Deleted
+    /// chats are never counted.
+    pub async fn count_chat_states(
+        &self,
+        title: Option<&str>,
+        project_id: Option<ProjectId>,
+    ) -> Result<ChatCounts, StoreError> {
+        let title = crate::plans::title_pattern(title);
+        let project_id = project_id.map(|id| id.to_string());
+        let row = sqlx::query!(
+            r#"SELECT
+                   COALESCE(SUM(c.archived_at IS NULL), 0) AS "active!: i64",
+                   COALESCE(SUM(c.archived_at IS NULL AND s.state = 'needs_you'), 0) AS "needs_you!: i64",
+                   COALESCE(SUM(c.archived_at IS NULL AND s.state = 'working'), 0) AS "working!: i64",
+                   COALESCE(SUM(c.archived_at IS NULL AND s.state = 'to_review'), 0) AS "to_review!: i64",
+                   COALESCE(SUM(c.archived_at IS NULL AND s.state = 'idle'), 0) AS "idle!: i64",
+                   COALESCE(SUM(c.archived_at IS NOT NULL), 0) AS "archived!: i64"
+               FROM chats c
+               JOIN chat_states s ON s.chat_id = c.id
+               WHERE c.deleted_at IS NULL
+                 AND (?1 IS NULL OR c.title LIKE ?1 ESCAPE '\')
+                 AND (?2 IS NULL OR EXISTS (
+                       SELECT 1 FROM json_each(c.targets) j
+                       JOIN repository_checkouts k ON k.id = j.value
+                       JOIN project_repositories pr ON pr.repository_id = k.repository_id
+                       WHERE pr.project_id = ?2))"#,
+            title,
+            project_id,
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        let count = |n: i64| u32::try_from(n).map_err(StoreError::corrupt);
+        Ok(ChatCounts {
+            active: count(row.active)?,
+            needs_you: count(row.needs_you)?,
+            working: count(row.working)?,
+            to_review: count(row.to_review)?,
+            idle: count(row.idle)?,
+            archived: count(row.archived)?,
+        })
+    }
+
+    /// Chats with their running flag, attention and row detail (the latest turn's end, the line
+    /// about what the agent is doing or asking, and where it works), in the order given.
+    pub async fn chat_items(&self, chats: Vec<Chat>) -> Result<Vec<ChatListItem>, StoreError> {
+        let ids: Vec<ChatId> = chats.iter().map(|chat| chat.id).collect();
+        let attentions = self.chat_attentions(&ids).await?;
+        let mut details = self.chat_row_details(&chats, &attentions).await?;
+        Ok(chats
+            .into_iter()
+            .map(|chat| {
+                let attention = attentions.get(&chat.id).copied().unwrap_or_default();
+                ChatListItem {
+                    running: attention != ChatAttention::Idle,
+                    attention,
+                    detail: details.remove(&chat.id).unwrap_or_default(),
+                    chat,
+                }
+            })
+            .collect())
+    }
+
+    /// The derived row detail of each of `chats`: three set queries (latest turn, place, open
+    /// requests) and one lookup per working chat for its latest tool call.
+    async fn chat_row_details(
+        &self,
+        chats: &[Chat],
+        attentions: &HashMap<ChatId, ChatAttention>,
+    ) -> Result<HashMap<ChatId, ChatRowDetail>, StoreError> {
+        if chats.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let ids: Vec<ChatId> = chats.iter().map(|chat| chat.id).collect();
+        let json = serde_json::to_string(&ids).map_err(StoreError::corrupt)?;
+        let mut conn = self.pool.acquire().await?;
+        let mut details: HashMap<ChatId, ChatRowDetail> = HashMap::new();
+        let mut outcomes: HashMap<ChatId, Option<String>> = HashMap::new();
+        for row in sqlx::query!(
+            r#"SELECT t.chat_id AS "chat_id!", t.status AS "status!", t.outcome
+               FROM chat_turns t
+               WHERE t.chat_id IN (SELECT value FROM json_each(?1)) AND t.kind = 'prompt'
+                 AND t.seq = (SELECT MAX(m.seq) FROM chat_turns m
+                              WHERE m.chat_id = t.chat_id AND m.kind = 'prompt')"#,
+            json,
+        )
+        .fetch_all(&mut *conn)
+        .await?
+        {
+            let id: ChatId = row.chat_id.parse().map_err(StoreError::corrupt)?;
+            let status: TurnStatus = row.status.parse().map_err(StoreError::corrupt)?;
+            details.entry(id).or_default().latest_turn = Some(status);
+            outcomes.insert(id, row.outcome);
+        }
+        for row in sqlx::query!(
+            r#"SELECT c.id AS "id!", k.branch,
+                      COALESCE((SELECT p.name FROM project_repositories pr
+                                JOIN projects p ON p.id = pr.project_id
+                                WHERE pr.repository_id = k.repository_id
+                                ORDER BY p.name COLLATE NOCASE, p.id LIMIT 1), r.name) AS "project?: String"
+               FROM chats c
+               JOIN repository_checkouts k ON k.id = json_extract(c.targets, '$[0]')
+               JOIN repositories r ON r.id = k.repository_id
+               WHERE c.id IN (SELECT value FROM json_each(?1))"#,
+            json,
+        )
+        .fetch_all(&mut *conn)
+        .await?
+        {
+            let id: ChatId = row.id.parse().map_err(StoreError::corrupt)?;
+            details.entry(id).or_default().place = Some(ChatPlace {
+                project: row.project,
+                branch: row.branch,
+            });
+        }
+        // The oldest open request of each chat that waits: a question for NeedsInput, else a tool
+        // prompt. A chat that only waits on a delegated child has none of its own.
+        type Ask = (
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let mut asks: HashMap<ChatId, Ask> = HashMap::new();
+        for row in sqlx::query!(
+            r#"SELECT t.chat_id AS "chat_id!", r.tool AS "tool!", r.input_json AS "input_json!",
+                      r.description, r.blocked_path, r.questions_json
+               FROM chat_permission_requests r
+               JOIN chat_turns t ON t.id = r.turn_id
+               WHERE t.chat_id IN (SELECT value FROM json_each(?1))
+                 AND t.status = 'RUNNING' AND r.decision IS NULL
+               ORDER BY r.requested_at, r.request_id"#,
+            json,
+        )
+        .fetch_all(&mut *conn)
+        .await?
+        {
+            let id: ChatId = row.chat_id.parse().map_err(StoreError::corrupt)?;
+            let wants_question = attentions.get(&id) == Some(&ChatAttention::NeedsInput);
+            if wants_question != row.questions_json.is_some() {
+                continue;
+            }
+            asks.entry(id).or_insert((
+                row.tool,
+                row.input_json,
+                row.description,
+                row.blocked_path,
+                row.questions_json,
+            ));
+        }
+        drop(conn);
+        let unreviewed = self.unreviewed_counts(&json).await?;
+        let mut conn = self.pool.acquire().await?;
+        for chat in chats {
+            let attention = attentions.get(&chat.id).copied().unwrap_or_default();
+            let detail = details.entry(chat.id).or_default();
+            detail.unreviewed_files = unreviewed.get(&chat.id).copied().unwrap_or(0);
+            let outcome = outcomes.remove(&chat.id).flatten();
+            detail.activity = match attention {
+                ChatAttention::NeedsInput | ChatAttention::NeedsApproval => Some(
+                    asks.remove(&chat.id)
+                        .map_or_else(ChatActivity::waiting_on_a_child, |ask| {
+                            let (tool, input_json, description, blocked_path, questions_json) = ask;
+                            if let Some(questions) = questions_json {
+                                let first = serde_json::from_str::<Vec<crate::domain::Question>>(
+                                    &questions,
+                                )
+                                .ok()
+                                .and_then(|questions| questions.into_iter().next());
+                                ChatActivity::question(first.as_ref().map_or("", |q| &q.question))
+                            } else {
+                                let input = serde_json::from_str(&input_json).unwrap_or_default();
+                                ChatActivity::approval(
+                                    &tool,
+                                    &input,
+                                    description.as_deref(),
+                                    blocked_path.as_deref(),
+                                )
+                            }
+                        }),
+                ),
+                ChatAttention::Working => {
+                    let payload = sqlx::query_scalar!(
+                        r#"SELECT payload AS "payload!" FROM chat_events
+                           WHERE chat_id = ?1 AND kind = 'toolCall'
+                           ORDER BY id DESC LIMIT 1"#,
+                        chat.id.to_string(),
+                    )
+                    .fetch_optional(&mut *conn)
+                    .await?;
+                    payload
+                        .as_deref()
+                        .and_then(|payload| serde_json::from_str::<serde_json::Value>(payload).ok())
+                        .and_then(|event| {
+                            Some(ChatActivity::tool(
+                                event.get("name")?.as_str()?,
+                                event.get("input")?,
+                            ))
+                        })
+                }
+                ChatAttention::Idle => {
+                    ChatActivity::outcome(detail.latest_turn, outcome.as_deref())
+                }
+            };
+        }
+        Ok(details)
     }
 
     /// Set each chat's `pull_requests` and `pending_repository_ids` from one query each.
@@ -2209,12 +2546,8 @@ impl Store {
         let Some(chat) = get_chat_in(&mut conn, &key).await? else {
             return Ok(None);
         };
-        let attention = chat_attention_in(&mut conn, &key).await?;
-        Ok(Some(ChatListItem {
-            chat,
-            running: attention != ChatAttention::Idle,
-            attention,
-        }))
+        drop(conn);
+        Ok(self.chat_items(vec![chat]).await?.pop())
     }
 
     /// Up to `limit` turns of a chat that come before `before` (a `seq`; none for the newest),

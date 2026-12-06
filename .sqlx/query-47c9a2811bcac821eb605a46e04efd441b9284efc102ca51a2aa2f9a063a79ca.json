@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO chat_file_marks (chat_id, checkout_id, path, fingerprint, marked_at)\n             SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (SELECT 1 FROM chats WHERE id = ?1)\n             ON CONFLICT (chat_id, checkout_id, path)\n             DO UPDATE SET fingerprint = excluded.fingerprint, marked_at = excluded.marked_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "47c9a2811bcac821eb605a46e04efd441b9284efc102ca51a2aa2f9a063a79ca"
+}

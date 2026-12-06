@@ -1,48 +1,113 @@
-// The chats list (ADR-24): sections, rows with a running indicator and pinned state, rename, pin,
-// delete with an undo toast, and a "Load more" footer. On macOS it is the middle column beside the
-// conversation (SelectChat); on iOS it is a screen of its own and a row pushes the conversation
-// (OpenChat). Every decision (what can be renamed, when to undo) comes from the model.
+// The threads list page (ADR-24): a toolbar (title filter with a "Messages" switch for full-text
+// search, Group, Sort, New thread), status tabs with counts, and rows under group headers. A row
+// has a status dot, the title over its project and branch, what the agent is doing or asking in
+// its tone, the last activity and an inline Reply, Approve or Review; the menu, inline rename,
+// groups with drag between them, the undo toast and "Load more" stay. On macOS the page fills the
+// detail area like Plans and a thread opens on its own screen (`OpenChat`, Back returns); on iOS
+// it is the screen the conversation is pushed over. Every decision (what a tab holds, what can be
+// renamed, when to undo) comes from the model.
 //
-// Groups are sections of kind `.group` between Pinned and the date buckets: a collapsible header with
-// rename and delete, an inline name field, and a "Move to group" submenu on each row. Drag a row onto
-// a group to move it there, onto the date area to take it out, and a group header onto another to
-// reorder. The drag payload is only a tagged id; each drop is an intent and the model updates the list.
+// Groups are sections of kind `.group`: a collapsible header with rename and delete, an inline name
+// field, and a "Move to group" submenu on each row. Drag a row onto a group to move it there, onto
+// the date area to take it out, and a group header onto another to reorder. The drag payload is only
+// a tagged id; each drop is an intent and the model updates the list.
 //
-// The filter field (not in the archived view) sends setChatFilter per edit: the model answers with one
-// `.matches` section whose rows carry a snippet, and clearing the text (or Escape on macOS, Cmd+F
-// focuses it) restores the list. On iOS it is the navigation bar's search field; on macOS a field in
-// the bar above the list. A row with no time (updatedAtMs 0) is a hit for a chat the list has not loaded.
+// By default the filter field sends `setChatTitleFilter` per edit (the daemon filters, so every
+// page matches). The "Messages" switch makes the same field a full-text search (`setChatFilter`):
+// the model answers with one `.matches` section whose rows carry a snippet. Switching moves the
+// text to the other filter and clears the one it leaves; Escape clears it, `/` or Cmd+F focuses it.
 
 import SwiftUI
 
+/// The list page, with the Needs-you panel beside it on a wide window (folded from the panel's
+/// header or the toolbar button) and as a sheet on a narrow one and on iOS.
 struct ChatListScreen: View {
     let view: ChatListView
     let send: (Intent) -> Void
-    /// Wide layout: rows select a conversation beside the list instead of pushing it.
-    var wide = false
+
+    /// The Needs-you column is open (a wide window), or its sheet is up (a narrow one).
+    @State private var panelOpen = true
+    @State private var panelSheet = false
+    private let scale = OTScale()
+
+    var body: some View {
+        GeometryReader { geometry in
+            // Wide enough that the list keeps its rows beside the panel.
+            let wide = geometry.size.width >= scale(.list) * 2.25
+            HStack(spacing: 0) {
+                ChatListPage(
+                    view: view, send: send,
+                    panelShown: wide ? panelOpen : panelSheet,
+                    togglePanel: { if wide { panelOpen.toggle() } else { panelSheet.toggle() } }
+                )
+                if wide, panelOpen, let panel = view.needsYou {
+                    Divider()
+                    NeedsYouPanelContent(panel: panel, send: send, sheet: false, onHide: { panelOpen = false })
+                        .frame(width: scale(.list))
+                        .background(Tokens.Colors.surface)
+                }
+            }
+            .sheet(isPresented: Binding(
+                get: { !wide && panelSheet && view.needsYou != nil },
+                set: { panelSheet = $0 }
+            )) {
+                if let panel = view.needsYou {
+                    NeedsYouPanelContent(panel: panel, send: send, sheet: true, onHide: { panelSheet = false })
+                        #if os(macOS)
+                        .frame(minWidth: scale(.list), minHeight: scale(.list) * 2)
+                        #endif
+                        .presentationDetents([.large])
+                }
+            }
+        }
+    }
+}
+
+private struct ChatListPage: View {
+    let view: ChatListView
+    let send: (Intent) -> Void
+    let panelShown: Bool
+    let togglePanel: () -> Void
 
     /// The drop target under a drag: a group id, or `ungroupedKey` for the date area.
     @State private var dropOver: String?
-    /// The filter field's text; the model owns what it does (see `view.filter`).
-    @State private var filterText = ""
-    #if os(macOS)
+    /// The filter field's text, and whether it searches messages (`setChatFilter`) or titles.
+    @State private var filterText: String
+    @State private var messages: Bool
     @FocusState private var filterFocused: Bool
-    #endif
+
+    init(
+        view: ChatListView, send: @escaping (Intent) -> Void,
+        panelShown: Bool, togglePanel: @escaping () -> Void
+    ) {
+        self.view = view
+        self.send = send
+        self.panelShown = panelShown
+        self.togglePanel = togglePanel
+        _messages = State(initialValue: !view.filter.isEmpty)
+        _filterText = State(initialValue: view.filter.isEmpty ? view.titleFilter : view.filter)
+    }
 
     private var canEdit: Bool { view.canWrite && !view.archived }
 
     var body: some View {
-        VStack(spacing: 0) {
-            #if os(macOS)
-            newChatBar
-            #endif
-            if let banner = view.banner {
-                Banner(text: banner, tone: .warning)
-                    .otPadding([.horizontal, .bottom], .md)
+        OTVStack(alignment: .leading, spacing: .sm) {
+            toolbar
+            UnderlineTabs(
+                label: "Thread status", tabs: view.tabs,
+                pick: { index in
+                    if let tab = chatTabAt(index: UInt32(index)) { send(.setChatTab(tab: tab)) }
+                }
+            )
+            if !view.canWrite, let reason = view.writeDisabledReason {
+                Text(reason).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
             }
-            if view.archived { archivedHeader }
+            if let banner = view.banner {
+                Banner(text: banner, tone: view.bannerTone)
+            }
             content
         }
+        .otPadding([.horizontal, .top], .lg)
         .overlay(alignment: .bottom) {
             if let undo = view.undo {
                 UndoToast(undo: undo, send: send)
@@ -51,21 +116,26 @@ struct ChatListScreen: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: view.undo)
-        .onChange(of: filterText) { _, new in
-            if new != view.filter { send(.setChatFilter(query: new)) }
+        // `/` focuses the filter from anywhere in the list; inside the field it types a slash.
+        .onKeyPress("/") {
+            guard !filterFocused else { return .ignored }
+            filterFocused = true
+            return .handled
         }
-        // The archived view has no filter and the model clears it: drop the text too.
-        .onChange(of: view.archived) { _, _ in filterText = "" }
-        #if os(iOS)
-        .modifier(FilterSearchable(text: $filterText, enabled: view.canFilter))
-        #endif
+        .background {
+            // Cmd+F focuses the field too; the button itself is never seen.
+            Button("") { filterFocused = true }
+                .keyboardShortcut("f", modifiers: .command)
+                .opacity(0)
+                .accessibilityHidden(true)
+        }
         #if os(iOS)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { send(.startNewChatGroup(chatId: nil)) } label: {
                     Label(controlLabel(control: .newGroup), systemImage: "folder.badge.plus")
                 }
-                .disabled(!view.canWrite || view.archived)
+                .disabled(!canEdit || view.grouping != .yourGroups)
                 .help(controlTooltip(control: .newGroup, mac: true))
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -79,73 +149,90 @@ struct ChatListScreen: View {
         #endif
     }
 
-    private var archivedHeader: some View {
-        OTHStack(spacing: .sm) {
-            Button { send(.toggleArchivedChats) } label: {
-                Label("Back", systemImage: "chevron.left").labelStyle(.iconOnly)
-            }
-            .buttonStyle(.borderless)
-            .help("Back to threads")
-            Text("Archived")
-                .otFont(.body, weight: .semibold)
-                .foregroundStyle(Tokens.Colors.text)
-            Spacer(minLength: 0)
-        }
-        .otPadding(.horizontal, .md)
-        .otPadding(.vertical, .sm)
+    // MARK: Toolbar
+
+    private func setFilter(_ text: String, messages: Bool) {
+        if messages { send(.setChatFilter(query: text)) } else { send(.setChatTitleFilter(title: text)) }
     }
 
-    #if os(macOS)
     private var filterField: some View {
-        TextField("Filter threads", text: $filterText)
-            .otField(focused: filterFocused)
-            .otFont(.body)
-            .focused($filterFocused)
-            .onExitCommand { filterText = "" }
-            .accessibilityLabel("Filter threads")
-            .background {
-                // Cmd+F focuses the field; the button itself is never seen.
-                Button("") { filterFocused = true }
-                    .keyboardShortcut("f", modifiers: .command)
-                    .opacity(0)
-                    .accessibilityHidden(true)
-            }
+        FilterField(
+            placeholder: messages ? "Search messages in threads" : "Filter threads by title",
+            label: messages ? "Search thread messages" : "Filter threads",
+            text: $filterText, focused: $filterFocused
+        )
+        .onChange(of: filterText) { _, new in setFilter(new, messages: messages) }
     }
 
-    private var newChatBar: some View {
-        OTVStack(alignment: .leading, spacing: .xs) {
+    private var controls: some View {
+        OTHStack(spacing: .sm) {
+            if let panel = view.needsYou {
+                ToolbarToggle(
+                    title: panel.badgeLabel, isOn: panelShown,
+                    help: panelShown ? "Hide the Needs you panel" : "Show the Needs you panel",
+                    toggle: togglePanel
+                )
+            }
+            ToolbarToggle(
+                title: "Messages", isOn: messages,
+                help: messages
+                    ? "Searching message text; switch back to titles"
+                    : "Search the text of every message instead of titles"
+            ) {
+                let text = filterText
+                if !text.isEmpty {
+                    setFilter("", messages: messages)
+                    setFilter(text, messages: !messages)
+                }
+                messages.toggle()
+            }
+            RadioMenu(
+                label: "Group",
+                options: view.groupingOptions.map { .init(value: $0.grouping, label: $0.label, selected: $0.selected) },
+                pick: { send(.setChatGrouping(grouping: $0)) }
+            )
+            RadioMenu(
+                label: "Sort",
+                options: view.sortOptions.map { .init(value: $0.sort, label: $0.label, selected: $0.selected) },
+                pick: { send(.setChatSort(sort: $0)) }
+            )
+            #if os(macOS)
+            if view.grouping == .yourGroups && !view.archived {
+                Button("New group") { send(.startNewChatGroup(chatId: nil)) }
+                    .disabled(!view.canWrite)
+                    .help(view.writeDisabledReason ?? controlTooltip(control: .newGroup, mac: true))
+                    .accessibilityLabel(controlLabel(control: .newGroup))
+            }
+            Button { send(.openChat(chatId: nil)) } label: {
+                Label("New thread", systemImage: "square.and.pencil")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(OTTheme.toneActive)
+            .disabled(!view.canWrite)
+            .help(view.writeDisabledReason ?? controlTooltip(control: .newThread, mac: true))
+            .accessibilityLabel(controlLabel(control: .newThread))
+            #endif
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var toolbar: some View {
+        ViewThatFits(in: .horizontal) {
             OTHStack(spacing: .sm) {
-                if view.canFilter { filterField }
-                else { Spacer(minLength: 0) }
-                controlButton(.newThread, systemImage: "square.and.pencil", enabled: view.canWrite) {
-                    send(.selectChat(chatId: nil))
-                }
-                if !view.archived {
-                    controlButton(.newGroup, systemImage: "folder.badge.plus", enabled: view.canWrite) {
-                        send(.startNewChatGroup(chatId: nil))
-                    }
-                }
+                filterField
+                controls
             }
-            if !view.canWrite, let reason = view.writeDisabledReason {
-                Text(reason).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+            // Too narrow for the controls on one line (a phone): they scroll sideways under the field.
+            OTVStack(alignment: .leading, spacing: .sm) {
+                filterField
+                ScrollView(.horizontal, showsIndicators: false) {
+                    controls.fixedSize()
+                }
             }
         }
-        .otPadding(.md)
     }
 
-    /// An icon-only button whose tooltip and accessibility label come from app-core.
-    private func controlButton(
-        _ control: Control, systemImage: String, enabled: Bool, action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-        }
-        .buttonStyle(.borderless)
-        .disabled(!enabled)
-        .help(view.writeDisabledReason ?? controlTooltip(control: control, mac: true))
-        .accessibilityLabel(controlLabel(control: control))
-    }
-    #endif
+    // MARK: Content
 
     @ViewBuilder
     private var content: some View {
@@ -153,7 +240,6 @@ struct ChatListScreen: View {
             Text(note)
                 .otFont(.caption)
                 .foregroundStyle(Tokens.Colors.textMuted)
-                .otPadding(.horizontal, .md)
         }
         if view.sections.isEmpty && view.newGroup == nil {
             if view.loading {
@@ -165,39 +251,35 @@ struct ChatListScreen: View {
         } else {
             list
         }
-        if !view.archived {
-            Button { send(.toggleArchivedChats) } label: {
-                Label("Archived", systemImage: "archivebox")
-                    .otFont(.body)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .buttonStyle(.borderless)
-            .foregroundStyle(Tokens.Colors.textMuted)
-            .otPadding(.md)
-        }
     }
 
     private var list: some View {
         #if os(macOS)
-        List(selection: Binding<String?>(
-            get: { view.selectedId },
-            set: { if let id = $0, id != view.selectedId { send(.selectChat(chatId: id)) } }
-        )) { sections }
-        .listStyle(.sidebar)
+        List { sections }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
         .focusable()
         .onKeyPress(phases: .down) { press in
             // Only a bare letter, and never while a row's rename field is open. The composer and
             // search fields are outside this list, so they never reach here.
             guard view.renamingId == nil, view.renamingGroupId == nil, view.newGroup == nil,
-                  press.modifiers.isEmpty,
-                  press.characters.count == 1, press.characters.first?.isLetter == true
+                  press.modifiers.isEmpty, press.characters.count == 1
             else { return .ignored }
+            // A number key presses the Needs-you request's button that carries it.
+            if press.characters.first?.isNumber == true {
+                guard let panel = view.needsYou, let intent = needsYouKeyIntent(panel, key: press.characters)
+                else { return .ignored }
+                send(intent)
+                return .handled
+            }
+            guard press.characters.first?.isLetter == true else { return .ignored }
             send(.chatShortcut(key: press.characters))
             return .handled
         }
         #else
         List { sections }
         .listStyle(.plain)
+        .scrollContentBackground(.hidden)
         .refreshable { send(.refresh) }
         #endif
     }
@@ -225,9 +307,7 @@ struct ChatListScreen: View {
                         chatRow(row).chatDrop(key: key, target: target, over: $dropOver, send: send)
                     }
                 } header: {
-                    Text(section.title)
-                        .otFont(.caption, weight: .semibold)
-                        .foregroundStyle(Tokens.Colors.textMuted)
+                    SectionTitle(section: section)
                         .chatDrop(key: key, target: target, over: $dropOver, send: send)
                 }
             }
@@ -245,7 +325,7 @@ struct ChatListScreen: View {
     }
 
     private func chatRow(_ row: ChatRowView, hideBadge: Bool = false) -> some View {
-        ChatRow(row: row, send: send, wide: wide, renaming: view.renamingId == row.id, draggable: canEdit,
+        ChatRow(row: row, send: send, renaming: view.renamingId == row.id, draggable: canEdit,
                 hideBadge: hideBadge)
             .tag(row.id)
     }
@@ -335,7 +415,6 @@ struct ChatListScreen: View {
 private struct ChatRow: View {
     let row: ChatRowView
     let send: (Intent) -> Void
-    let wide: Bool
     let renaming: Bool
     var draggable = false
     /// Inside Settled every row is settled: its caption says why, so the badge is redundant.
@@ -343,16 +422,24 @@ private struct ChatRow: View {
 
     @State private var draft = ""
     @FocusState private var focused: Bool
+    @State private var hovering = false
+
+    private func open() { send(.openChat(chatId: row.id)) }
 
     var body: some View {
         #if os(macOS)
         label
+            .background(
+                hovering ? Tokens.Colors.border.opacity(Tokens.Opacity.wash) : .clear,
+                in: RoundedRectangle(cornerRadius: Tokens.Radius.sm)
+            )
+            .contentShape(Rectangle())
+            .onTapGesture { if !renaming { open() } }
             .contextMenu { menu }
-            .overlay(alignment: .trailing) { moreButton }
             .onHover { hovering = $0 }
             .dragSource(draggable && !renaming ? "\(dragChatPrefix)\(row.id)" : nil)
         #else
-        Button { send(wide ? .selectChat(chatId: row.id) : .openChat(chatId: row.id)) } label: { label }
+        Button(action: open) { label }
             .buttonStyle(.plain)
             .contextMenu { menu }
             .dragSource(draggable && !renaming ? "\(dragChatPrefix)\(row.id)" : nil)
@@ -379,6 +466,32 @@ private struct ChatRow: View {
         #endif
     }
 
+    /// What the agent is doing or asking: the lead word, then the line, in the row's tone.
+    @ViewBuilder
+    private var note: some View {
+        if !row.lead.isEmpty || !row.line.isEmpty {
+            (Text(row.lead).fontWeight(.semibold) + Text(row.line.isEmpty ? "" : " \(row.line)"))
+                .otFont(.caption)
+                .foregroundStyle(row.tone.color)
+                .lineLimit(1)
+        }
+    }
+
+    private var inlineAction: some View {
+        Group {
+            if let action = row.inlineAction {
+                Button(action.label) {
+                    send(action.action == .review ? .reviewChat(chatId: action.chatId) : .openChat(chatId: action.chatId))
+                }
+                    .controlSize(.small)
+                    // Never squeezed into a column of letters beside a long title on a phone.
+                    .lineLimit(1)
+                    .fixedSize()
+                    .accessibilityLabel("\(action.label) \(row.title)")
+            }
+        }
+    }
+
     private var label: some View {
         OTHStack(alignment: .firstTextBaseline, spacing: .sm) {
             if renaming {
@@ -393,93 +506,89 @@ private struct ChatRow: View {
                     .onAppear { draft = row.title; focused = true }
                     .onChange(of: focused) { _, now in if !now && renaming { commit() } }
             } else {
+                StatusDot(tone: row.tone, active: row.running)
+                    .accessibilityLabel(row.running ? "Running" : "")
                 OTVStack(alignment: .leading, spacing: .xxs) {
-                    OTHStack(spacing: .sm) {
-                        if row.pinned {
-                            Image(systemName: "pin.fill")
-                                .otFont(.micro)
-                                .foregroundStyle(Tokens.Colors.textMuted)
-                                .accessibilityLabel("Pinned")
-                        }
-                        Text(row.title)
-                            .otFont(.body, weight: .medium)
-                            .foregroundStyle(Tokens.Colors.text)
-                            .lineLimit(1)
-                        if row.unread {
-                            Circle()
-                                .fill(OTTheme.toneActive)
-                                .frame(width: 7, height: 7)
-                                .accessibilityLabel("Unread")
-                        }
-                    }
+                    titleLine
+                    metaLine
+                    #if os(iOS)
+                    note
+                    #endif
                     if let snippet = row.snippet {
                         Text(snippet)
                             .otFont(.caption)
                             .foregroundStyle(Tokens.Colors.textMuted)
                             .lineLimit(2)
                     }
-                    OTHStack(spacing: .sm) {
-                        if row.running {
-                            StatusDot(tone: .active, active: true)
-                                .scaleEffect(0.75)
-                                .accessibilityLabel("Running")
-                            Text("Running")
-                                .otFont(.caption)
-                                .foregroundStyle(OTTheme.toneActive)
-                            Text("·").otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
-                        }
-                        // Clamp to now: a row stamped a moment ahead (clock skew, a turn that just
-                        // started) would otherwise read "in 0 sec.".
-                        if row.scheduled {
-                            Image(systemName: "clock.arrow.circlepath")
-                                .otFont(.micro)
-                                .foregroundStyle(Tokens.Colors.textMuted)
-                                .accessibilityHidden(true)
-                            Text(row.scheduleName.map { "Scheduled · \($0)" } ?? "Scheduled")
-                                .otFont(.caption)
-                                .foregroundStyle(Tokens.Colors.textMuted)
-                                .lineLimit(1)
-                            Text("·").otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
-                        }
-                        if let plan = row.planTitle {
-                            Image(systemName: "list.bullet.rectangle")
-                                .otFont(.micro)
-                                .foregroundStyle(Tokens.Colors.textMuted)
-                                .accessibilityHidden(true)
-                            Text(plan)
-                                .otFont(.caption)
-                                .foregroundStyle(Tokens.Colors.textMuted)
-                                .lineLimit(1)
-                            Text("·").otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
-                        }
-                        if row.settled && row.caption == nil && !hideBadge {
-                            Text("Settled")
-                                .otFont(.caption)
-                                .foregroundStyle(Tokens.Colors.textMuted)
-                            Text("·").otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
-                        }
-                        if row.updatedAtMs > 0 {
-                            Text(
-                                min(Date(timeIntervalSince1970: TimeInterval(row.updatedAtMs) / 1000), .now),
-                                format: .relative(presentation: .named, unitsStyle: .abbreviated)
-                            )
-                            .otFont(.caption)
-                            .foregroundStyle(Tokens.Colors.textMuted)
-                        }
-                    }
-                    if let caption = row.caption {
-                        Text(caption)
-                            .otFont(.caption)
-                            .foregroundStyle(Tokens.Colors.textMuted)
-                            .lineLimit(1)
-                    }
                 }
-                Spacer(minLength: 0)
+                .layoutPriority(2)
+                OTSpacer(minLength: .xs)
+                #if os(macOS)
+                note.layoutPriority(0)
+                #endif
+                // Empty when the time is not known (a search hit for a thread the list has not loaded).
+                Text(row.lastActivity)
+                    .otFont(.caption)
+                    .foregroundStyle(Tokens.Colors.textMuted)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .layoutPriority(1)
+                inlineAction.layoutPriority(1)
+                #if os(macOS)
+                MoreButton { menu }
+                #endif
             }
         }
-        .otPadding(.vertical, .xxs)
+        .otPadding(.vertical, .xs)
+        .otPadding(.horizontal, .sm)
         .contentShape(Rectangle())
         .accessibilityElement(children: renaming ? .contain : .combine)
+    }
+
+    private var titleLine: some View {
+        OTHStack(spacing: .sm) {
+            if row.pinned {
+                Image(systemName: "pin.fill")
+                    .otFont(.micro)
+                    .foregroundStyle(Tokens.Colors.textMuted)
+                    .accessibilityLabel("Pinned")
+            }
+            Text(row.title)
+                .otFont(.body, weight: .semibold)
+                .foregroundStyle(Tokens.Colors.text)
+                .lineLimit(1)
+            if row.unread {
+                Circle()
+                    .fill(OTTheme.toneActive)
+                    .frame(width: 7, height: 7)
+                    .accessibilityLabel("Unread")
+            }
+        }
+    }
+
+    /// The project and branch, then the markers: scheduled, plan, settled and why.
+    private var metaLine: some View {
+        let place = [row.project, row.branch].compactMap { $0 }.joined(separator: " · ")
+        return OTHStack(spacing: .sm) {
+            if !place.isEmpty {
+                Text(place).lineLimit(1)
+            }
+            if row.scheduled {
+                Label(row.scheduleName.map { "Scheduled · \($0)" } ?? "Scheduled", systemImage: "clock.arrow.circlepath")
+                    .lineLimit(1)
+            }
+            if let plan = row.planTitle {
+                Label(plan, systemImage: "list.bullet.rectangle").lineLimit(1)
+            }
+            if row.settled && row.caption == nil && !hideBadge {
+                Text("Settled")
+            }
+            if let caption = row.caption {
+                Text(caption).lineLimit(1)
+            }
+        }
+        .otFont(.caption)
+        .foregroundStyle(Tokens.Colors.textMuted)
     }
 
     private func commit() {
@@ -537,17 +646,6 @@ private struct ChatRow: View {
         }
     }
 
-    #if os(macOS)
-    /// The "..." button: on hover or selection, the same menu as right-click.
-    @State private var hovering = false
-
-    @ViewBuilder
-    private var moreButton: some View {
-        if !renaming, hovering || row.selected {
-            MoreButton { menu }
-        }
-    }
-    #endif
 }
 
 /// Drag payloads are tagged ids: a chat row or a group header.
@@ -558,6 +656,31 @@ private let ungroupedKey = "ungrouped"
 /// The `dropOver` keys of the Pinned and Settled sections.
 private let pinnedKey = "pinned"
 private let settledKey = "settled"
+
+/// A status or date section's title, with its row count; Needs you reads in the warning tone and
+/// Working in the active one.
+private struct SectionTitle: View {
+    let section: ChatSectionView
+
+    private var color: Color {
+        switch section.kind {
+        case .needsYou: Tokens.Colors.toneWarning
+        case .working: Tokens.Colors.toneActive
+        case .toReview: Tokens.Colors.toneSuccess
+        default: Tokens.Colors.textMuted
+        }
+    }
+
+    var body: some View {
+        OTHStack(spacing: .sm) {
+            Text(section.title).otFont(.caption, weight: .semibold)
+            if !section.rows.isEmpty { Text("\(section.rows.count)").otFont(.caption).monospacedDigit() }
+        }
+        .foregroundStyle(color)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+}
 
 /// A group header: a toggle with the title and thread count, then rename and delete. It drags to reorder.
 private struct GroupHeader: View {
@@ -634,22 +757,6 @@ private struct NameField: View {
         if !name.isEmpty, name != initial { save(name) } else { cancel() }
     }
 }
-
-#if os(iOS)
-/// The navigation bar's search field as the filter, only while the model offers one.
-private struct FilterSearchable: ViewModifier {
-    @Binding var text: String
-    let enabled: Bool
-
-    func body(content: Content) -> some View {
-        if enabled {
-            content.searchable(text: $text, prompt: "Filter threads")
-        } else {
-            content
-        }
-    }
-}
-#endif
 
 private extension View {
     /// Make a row or header draggable with `payload`; `nil` leaves it fixed.

@@ -147,6 +147,26 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
                 },
             );
         }
+        Effect::LoadNewThreadIssues {
+            token,
+            repository_id,
+            limit,
+        } => {
+            let filter = ot_client::domain::IssueFilter {
+                limit,
+                ..ot_client::domain::IssueFilter::default()
+            };
+            // A tracker that is not set up is not an error here: the card is just absent.
+            let result = client
+                .issues_list(repository_id, filter)
+                .await
+                .map(|list| list.issues);
+            out.send(Event::NewThreadIssues {
+                token,
+                repository_id,
+                result,
+            });
+        }
         Effect::LoadIssue {
             token,
             repository_id,

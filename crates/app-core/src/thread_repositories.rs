@@ -63,6 +63,9 @@ pub enum Event {
 pub struct ThreadRepositoryChipView {
     pub repository_id: String,
     pub name: String,
+    /// The branch its checkout in the thread is on; none for a queued one (it has no worktree
+    /// yet) and when the checkout reported none.
+    pub branch: Option<String>,
     /// Queued: it joins when the next turn starts.
     pub pending: bool,
     /// "Applies next turn" for a queued one.
@@ -101,7 +104,7 @@ pub struct ThreadRepositoryPickerView {
 }
 
 /// A thread's repositories, ready to draw above the composer or in the thread's header.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ThreadRepositoriesView {
     /// The chat has started: otherwise draw nothing.
     pub visible: bool,
@@ -331,6 +334,17 @@ impl ThreadRepositories {
             ThreadRepositoryChipView {
                 repository_id: id.to_string(),
                 name: name_of(id),
+                branch: (!pending)
+                    .then(|| {
+                        chat.targets.iter().find_map(|target| {
+                            context
+                                .checkouts
+                                .iter()
+                                .find(|c| c.id == *target && c.repository_id == id)
+                                .and_then(|c| c.branch.clone())
+                        })
+                    })
+                    .flatten(),
                 pending,
                 status_label: pending.then(|| "Applies next turn".to_owned()),
                 can_remove: reason.is_none(),

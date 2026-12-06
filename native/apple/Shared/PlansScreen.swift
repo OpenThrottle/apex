@@ -154,8 +154,6 @@ private struct PlansToolbar: View {
     let queueShown: Bool
     let toggleQueue: () -> Void
 
-    private var sortLabel: String { view.sortOptions.first { $0.selected }?.label ?? "" }
-
     var body: some View {
         ViewThatFits(in: .horizontal) {
             OTHStack(spacing: .sm) {
@@ -170,35 +168,11 @@ private struct PlansToolbar: View {
     }
 
     private var filterField: some View {
-        OTHStack(spacing: .sm) {
-            Image(systemName: "magnifyingglass").foregroundStyle(Tokens.Colors.textMuted)
-            TextField("Filter plans by title", text: $titleText)
-                .textFieldStyle(.plain)
-                .otFont(.body)
-                .focused(filterFocused)
-                .onSubmit { filterFocused.wrappedValue = false }
-                .onKeyPress(.escape) {
-                    guard filterFocused.wrappedValue else { return .ignored }
-                    filterFocused.wrappedValue = false
-                    return .handled
-                }
-                .onChange(of: titleText) { _, new in send(.setPlanTitleFilter(title: new)) }
-                .accessibilityLabel("Filter plans")
-                #if os(iOS)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                #endif
-            #if os(macOS)
-            Text("/")
-                .otFont(.caption, design: .monospaced)
-                .foregroundStyle(Tokens.Colors.textMuted)
-                .accessibilityHidden(true)
-            #endif
-        }
-        .otPadding(.vertical, .xs)
-        .otPadding(.horizontal, .sm)
-        .otFieldSurface(focused: filterFocused.wrappedValue)
-        .frame(minWidth: OTScale()(.list) / 2)
+        FilterField(
+            placeholder: "Filter plans by title", label: "Filter plans", text: $titleText,
+            focused: filterFocused
+        )
+        .onChange(of: titleText) { _, new in send(.setPlanTitleFilter(title: new)) }
     }
 
     private var controls: some View {
@@ -209,15 +183,11 @@ private struct PlansToolbar: View {
             .help(view.grouped ? "Show one flat list" : "Group rows by status")
             .accessibilityValue(view.grouped ? "Status" : "None")
             .accessibilityAddTraits(view.grouped ? .isSelected : [])
-            Menu {
-                Picker("Sort", selection: Binding(get: { view.sort }, set: { send(.setPlanSort(sort: $0)) })) {
-                    ForEach(view.sortOptions, id: \.sort) { Text($0.label).tag($0.sort) }
-                }
-                .pickerStyle(.inline)
-            } label: {
-                Text("Sort ").foregroundStyle(Tokens.Colors.textMuted) + Text(sortLabel)
-            }
-            .fixedSize()
+            RadioMenu(
+                label: "Sort",
+                options: view.sortOptions.map { .init(value: $0.sort, label: $0.label, selected: $0.selected) },
+                pick: { send(.setPlanSort(sort: $0)) }
+            )
             if !view.projectChoices.isEmpty || view.projectFilter != nil || view.noProjectFilter {
                 ProjectFilterButton(view: view, send: send)
             }

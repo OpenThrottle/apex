@@ -176,6 +176,14 @@ The route toolbar (plan 5d8063eb) is `AppView::toolbar`, a `RouteToolbarView` th
 screens supply: draw its `breadcrumb` (ancestors send their `Intent`), `secondary` actions, `menus`, a
 `stepper` (N of M with previous and next), the `more` ⋯ menu and the `primary` action, a split button
 when `primary.menu` is not empty. Every action carries its `disabled_reason`; a UI never decides one.
+A toolbar may also carry a `status` pill (text and tone, drawn after the breadcrumb), and an action may carry
+a diff `stat` (`+88 −41`) and a `count` badge. The thread screen's toolbar rides on `ChatView::toolbar` (the
+app view's stays empty there): `thread_chrome::toolbar` builds it with Changes (`Intent::Changes` `SetOpen`,
+the panel's open state is app-core's), Terminal, Open worktree (`Intent::OpenThreadWorktree`), Stop while a
+turn runs, and a more menu with the session actions, Add repositories and Archive. The same module builds the
+properties column (`DrawerView::properties`: Status … Started, branch with Copy branch, Work in OpenThrottle,
+changed files that open the changes at the file with `ChangesInput::Reveal`, Keys) and decides whether the
+strip of repositories and linked issues shows (`ChatView::strip_visible`).
 
 The Loop queue panel (plan 5d8063eb) is `PlansView::loop_queue`, a `LoopQueuePanelView` beside the plans
 list: numbered `cards` (stack base, task progress, Draft PR link, View run), `segments`, `settings`, the `start`,
@@ -183,6 +191,19 @@ list: numbered `cards` (stack base, task progress, Draft PR link, View run), `se
 `MoveUp`, `MoveDown`, `Move { plan_id, before }` for a drop, the settings inputs, `Start`, `Pause`,
 `RequestStop` then `ConfirmStop` or `CancelStop`, `Retry`, `ClearFinished`); a drag is only a shortcut for
 one of them. The panel follows `loop.queueChanged` from any client.
+
+The Needs-you panel (OT plan "threads UX round") is `ChatListView::needs_you`, a `NeedsYouView` that is `None`
+while no loaded thread waits on a question or a permission request: draw it as a column beside the threads list (folded
+from its header, and from the toolbar button labelled `badge_label`) on a wide window and as a sheet on a narrow one.
+It shows one thread at a time, longest wait first, with `position` ("1 of 2") and previous and next
+(`Intent::NeedsYouStep`; `N`, `next_key`, is `ChatShortcut` in SwiftUI and a page key in Dioxus, outside text fields). Its
+`request` is `Loading`, a `Question` (one single-choice question with numbered options: `NeedsYouPick { request_id, index }`),
+a `Permission` (`NeedsYouAllow` and `NeedsYouDeny`, keys `1` and `3`) or `OpenToAnswer` (several questions, several
+choices or a delegated thread's ask: only Open thread). `reply` is the free text: a question's answer in the user's own
+words, and for a permission request a deny whose text is the message the agent is told (`NeedsYouReply`). `before` is the
+"Read 9 files, edited 3 files, ran 1 command" line. Open thread is `Intent::OpenChat { chat_id }`. Answers send the very
+effects the thread's cards send; the request is read with `chat.turns` (a window of one), and the list stream's republish
+of the chat drops or replaces it, so a UI keeps no state beyond folding the column, the sheet and the reply draft.
 
 Toasts (plan f0d67eeb) are `AppView::toasts` (a `Vec<ToastView>`, newest first, at most three) and
 `toast_overflow` ("+N more"). Draw each from its `tone`, `title`, `body`, `actions` (`ToastActionView { id,

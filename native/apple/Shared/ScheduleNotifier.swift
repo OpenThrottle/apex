@@ -1,7 +1,7 @@
 // Local notifications for scheduled runs, on macOS and iOS. app-core decides whether to notify and
 // what to say (crates/app-core/src/notifications.rs) and calls `notify`; this file only delivers
 // through UNUserNotificationCenter and reports a tap, which AppModel turns into the existing
-// `selectChat` intent. Permission is asked lazily: when the user turns notifications on in
+// `openChat` intent. Permission is asked lazily: when the user turns notifications on in
 // Settings (`prepare`), or when the first notification would be posted, never at launch.
 
 import Foundation

@@ -127,11 +127,7 @@ final class AppModel: ObservableObject {
             if let projectId = env["OT_APP_OPEN_PROJECT"] { send(.openProject(projectId: projectId)) }
             if let chat = env["OT_APP_OPEN_CHAT"] {
                 let chatId = chat == "new" ? nil : chat
-                #if os(iOS)
                 send(.openChat(chatId: chatId))
-                #else
-                send(.selectChat(chatId: chatId))
-                #endif
                 try? await Task.sleep(nanoseconds: 1_800_000_000)
             }
             // `OT_APP_OPEN_ISSUE=<key>` opens that issue (the demo's are `101` to `106`) and
@@ -232,7 +228,7 @@ final class AppModel: ObservableObject {
         #if os(macOS)
         showWindow()
         #endif
-        send(.selectChat(chatId: chatId))
+        send(.openChat(chatId: chatId))
     }
 
     func send(_ intent: Intent) {
@@ -327,7 +323,7 @@ final class AppModel: ObservableObject {
             let rows = list.sections.flatMap(\.rows)
             if let row = rows.first(where: { $0.title.hasPrefix(prefix) }) {
                 script.removeFirst()
-                send(.selectChat(chatId: row.id))
+                send(.openChat(chatId: row.id))
             }
         case let (_, .planDetail(detail)) where step.hasPrefix("task:"):
             if let n = Int(step.dropFirst(5)), detail.tasks.indices.contains(n - 1) {
@@ -396,7 +392,8 @@ final class AppModel: ObservableObject {
         case ("drawer", .chatList(_, .some)), ("drawer", .chat):
             script.removeFirst()
             send(.toggleChatDrawer)
-        case let (_, .chatList(_, .some(chat))) where step.hasPrefix("runaction:"):
+        case let (_, .chatList(_, .some(chat))) where step.hasPrefix("runaction:"),
+             let (_, .chat(chat, _)) where step.hasPrefix("runaction:"):
             let name = String(step.dropFirst(10))
             if let row = chat.drawer?.actions?.first(where: { $0.name == name }) {
                 script.removeFirst()
@@ -414,11 +411,12 @@ final class AppModel: ObservableObject {
             send(.newTerminal)
         case ("newchat", .chatList):
             script.removeFirst()
-            send(.selectChat(chatId: nil))
-        case (_, .chatList(_, .some)) where step.hasPrefix("driver:"):
+            send(.openChat(chatId: nil))
+        case (_, .chatList(_, .some)) where step.hasPrefix("driver:"),
+             (_, .chat) where step.hasPrefix("driver:"):
             script.removeFirst()
             send(.setChatDriver(driver: String(step.dropFirst(7))))
-        case ("mic", .chatList(_, .some)):
+        case ("mic", .chatList(_, .some)), ("mic", .chat):
             script.removeFirst()
             send(.toggleDictation)
         case let (_, .plans(plans)) where step.hasPrefix("filter:"):

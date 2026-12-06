@@ -201,7 +201,9 @@ async fn list_chats(shared: Arc<Shared>, args: List) -> ToolResult {
             .filter(|cursor| !cursor.trim().is_empty())
             .map(|cursor| serde_json::from_value(Value::String(cursor)))
             .transpose()?;
-        let page = client.chat_list(after, args.limit, wanted).await?;
+        let page = client
+            .chat_list(after, args.limit, wanted, None, None, None, None)
+            .await?;
         let chats = page
             .items
             .iter()

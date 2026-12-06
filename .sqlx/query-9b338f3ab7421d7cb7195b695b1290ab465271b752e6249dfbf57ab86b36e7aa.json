@@ -1,0 +1,86 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT t.chat_id AS \"chat_id!\", r.tool AS \"tool!\", r.input_json AS \"input_json!\",\n                      r.description, r.blocked_path, r.questions_json\n               FROM chat_permission_requests r\n               JOIN chat_turns t ON t.id = r.turn_id\n               WHERE t.chat_id IN (SELECT value FROM json_each(?1))\n                 AND t.status = 'RUNNING' AND r.decision IS NULL\n               ORDER BY r.requested_at, r.request_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "chat_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "chat_id"
+          }
+        }
+      },
+      {
+        "name": "tool!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_permission_requests",
+            "name": "tool"
+          }
+        }
+      },
+      {
+        "name": "input_json!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_permission_requests",
+            "name": "input_json"
+          }
+        }
+      },
+      {
+        "name": "description",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_permission_requests",
+            "name": "description"
+          }
+        }
+      },
+      {
+        "name": "blocked_path",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_permission_requests",
+            "name": "blocked_path"
+          }
+        }
+      },
+      {
+        "name": "questions_json",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_permission_requests",
+            "name": "questions_json"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "9b338f3ab7421d7cb7195b695b1290ab465271b752e6249dfbf57ab86b36e7aa"
+}

@@ -9,12 +9,14 @@ mod activity;
 mod agent_accounts;
 mod agent_clients;
 mod agent_sessions;
+mod chat_file_marks;
 mod chat_groups;
 mod chat_hub;
 mod chat_issue_links;
 mod chat_pending_repositories;
 mod chat_permissions;
 mod chat_pull_requests;
+mod chat_rules;
 mod chat_snapshots;
 pub use chat_pending_repositories::PendingRepository;
 pub use chat_permissions::DECLINED as QUESTION_DECLINED;
@@ -67,7 +69,8 @@ pub use chat_hub::{
 };
 pub use chat_session::{ChatSessionRows, ChatToolCallRow, ChatUsageRow};
 pub use chats::{
-    CHAT_TURN_JOB, ChatPageKey, ChatPageRows, ChatThread, ChatTurnsPageRows, ThreadWorktreeSet,
+    CHAT_TURN_JOB, ChatPageKey, ChatPageQuery, ChatPageRows, ChatThread, ChatTurnsPageRows,
+    ThreadWorktreeSet,
 };
 pub use db::open_pool;
 pub use error::{ProjectActionRefusal, Refusal, ScheduleGuard, StoreError};

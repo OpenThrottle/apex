@@ -30,6 +30,8 @@ mod markdown;
 mod mcp;
 mod mcp_skills;
 mod model_download;
+mod needs_you;
+mod new_thread;
 mod pairing;
 mod phone;
 mod picker;

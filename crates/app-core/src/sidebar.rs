@@ -1,13 +1,21 @@
-//! The sidebar's live plans: the few plans that are running, blocked or out of contact, listed
+//! The sidebar's live plans and live threads: the few plans that are running, blocked or out of contact, listed
 //! under Plans. They are loaded on their own (the daemon's `IN_PROGRESS` and `BLOCKED` plans) so
 //! they do not depend on the Plans list's filter, and the list is kept fresh by the app: it is
 //! read again after connecting and whenever a task moves or a plan's runs change, with reads that
 //! overlap folded into one follow-up.
+//!
+//! The live threads ([`LiveThreads`]) follow the same pattern under Threads: the threads that need
+//! the user, then the ones working, loaded as `chat.list` reads (one per state) with a generation
+//! counter and folded follow-ups. They also follow the thread list's own feed (`chatChanged`):
+//! each change is applied at once, and a thread entering or leaving the set reads again.
 
 use ot_client::PlanPage;
-use ot_client::domain::{PlanId, TaskId, WorkStatus};
+use ot_client::domain::{
+    ChatActivityKind, ChatAttention, ChatId, ChatListItem, PlanId, TaskId, WorkStatus,
+};
 
-use crate::common::Tone;
+use crate::chat_list::{ChatRowState, row_state, row_summary};
+use crate::common::{Clock, Tone};
 use crate::effect::Effect;
 use crate::plan_state::{PlanGroup, plan_state};
 use crate::plans::PlanSnapshot;
@@ -21,6 +29,13 @@ pub(crate) const LIVE_STATUSES: [WorkStatus; 2] = [WorkStatus::InProgress, WorkS
 /// How many live plans one read asks for: more than are shown, so the ones that need attention
 /// are found among them.
 pub(crate) const LIVE_PAGE: u32 = 20;
+
+/// The most live threads the sidebar lists.
+pub const LIVE_THREADS_SHOWN: usize = 5;
+
+/// How many threads of each state one read asks for: more than are shown, so the "N need you"
+/// count is right well past what is listed.
+pub(crate) const LIVE_THREADS_PAGE: u32 = 50;
 
 /// One live plan under Plans in the sidebar.
 #[derive(Clone, Debug, PartialEq)]
@@ -167,6 +182,219 @@ impl LivePlans {
                     detail: state.note,
                     needs_you,
                     opens_run: stalled,
+                }
+            })
+            .collect()
+    }
+}
+
+/// One live thread under Threads in the sidebar.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LiveThreadView {
+    pub id: String,
+    pub title: String,
+    /// The tone of the dot: a warning when it needs you, danger when its turn failed, active
+    /// while working.
+    pub tone: Tone,
+    /// A few characters: "Asks", "Approve", "Failed", "Lost", or how long it has been working.
+    pub note: String,
+    /// What the thread is doing or asking ("Question: Which crate?"), for a tooltip.
+    pub detail: String,
+    /// The thread needs a person: the note is drawn in the warning tone.
+    pub needs_you: bool,
+    /// This is the thread open on screen.
+    pub selected: bool,
+}
+
+/// What can happen to the live threads.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ThreadEvent {
+    /// Read them again (coalesced with a read in flight).
+    Refresh,
+    /// A read answered: the threads that need you and the ones working.
+    Loaded {
+        generation: u64,
+        items: Vec<ChatListItem>,
+    },
+    /// A read failed; the last list stays.
+    LoadFailed { generation: u64 },
+    /// The thread list's feed changed a thread.
+    Changed(Box<ChatListItem>),
+}
+
+/// Whether a thread belongs in the live list: it needs the user or is working, and is not
+/// deleted, archived or settled.
+fn live_state(item: &ChatListItem) -> Option<ChatRowState> {
+    let chat = &item.chat;
+    if chat.deleted_at.is_some() || chat.archived_at.is_some() || chat.settled_at.is_some() {
+        return None;
+    }
+    match row_state(item) {
+        state @ (ChatRowState::NeedsYou | ChatRowState::Working) => Some(state),
+        ChatRowState::ToReview | ChatRowState::Idle | ChatRowState::Archived => None,
+    }
+}
+
+/// How long ago, in two or three characters: "now", "4m", "2h", "3d".
+fn short_elapsed(ms: i64) -> String {
+    let mins = ms.max(0) / 60_000;
+    match mins {
+        0 => "now".to_owned(),
+        1..=59 => format!("{mins}m"),
+        60..=1439 => format!("{}h", mins / 60),
+        _ => format!("{}d", mins / 1440),
+    }
+}
+
+#[derive(Debug)]
+pub struct LiveThreads {
+    rows: Vec<ChatListItem>,
+    generation: u64,
+    loading: bool,
+    /// Something changed while a read was in flight: read again when it lands.
+    dirty: bool,
+    online: bool,
+    clock: Clock,
+}
+
+impl LiveThreads {
+    pub(crate) const fn new(clock: Clock) -> Self {
+        Self {
+            rows: Vec::new(),
+            generation: 0,
+            loading: false,
+            dirty: false,
+            online: false,
+            clock,
+        }
+    }
+
+    pub(crate) fn set_online(&mut self, online: bool) {
+        self.online = online;
+        if !online {
+            // The answer of a read that died with the link never comes.
+            self.loading = false;
+            self.dirty = false;
+        }
+    }
+
+    fn request(&mut self) -> Vec<Effect> {
+        if !self.online {
+            return Vec::new();
+        }
+        if self.loading {
+            self.dirty = true;
+            return Vec::new();
+        }
+        self.loading = true;
+        self.generation += 1;
+        vec![Effect::LoadLiveThreads {
+            generation: self.generation,
+        }]
+    }
+
+    pub fn update(&mut self, event: ThreadEvent) -> Vec<Effect> {
+        match event {
+            ThreadEvent::Refresh => self.request(),
+            ThreadEvent::Loaded { generation, items } => {
+                if generation != self.generation {
+                    return Vec::new();
+                }
+                self.rows = items
+                    .into_iter()
+                    .filter(|i| live_state(i).is_some())
+                    .collect();
+                self.loading = false;
+                if std::mem::take(&mut self.dirty) {
+                    return self.request();
+                }
+                Vec::new()
+            }
+            ThreadEvent::LoadFailed { generation } => {
+                if generation == self.generation {
+                    self.loading = false;
+                    self.dirty = false;
+                }
+                Vec::new()
+            }
+            ThreadEvent::Changed(item) => {
+                let held = self.rows.iter().position(|r| r.chat.id == item.chat.id);
+                let live = live_state(&item).is_some();
+                match (held, live) {
+                    (Some(at), true) => {
+                        self.rows[at] = *item;
+                        Vec::new()
+                    }
+                    (Some(at), false) => {
+                        self.rows.remove(at);
+                        // A thread past the read's page may take its place.
+                        self.request()
+                    }
+                    (None, true) => {
+                        self.rows.push(*item);
+                        self.request()
+                    }
+                    (None, false) => Vec::new(),
+                }
+            }
+        }
+    }
+
+    /// "N need you" while any thread does: it replaces the Threads row's count.
+    #[must_use]
+    pub fn needs_you_note(&self) -> Option<String> {
+        let n = self
+            .rows
+            .iter()
+            .filter(|r| live_state(r) == Some(ChatRowState::NeedsYou))
+            .count();
+        (n > 0).then(|| format!("{n} need you"))
+    }
+
+    /// The threads to list: those that need you first, then the working ones, each newest-updated
+    /// first; at most [`LIVE_THREADS_SHOWN`]. `selected` is the thread open on screen.
+    #[must_use]
+    pub fn view(&self, selected: Option<ChatId>) -> Vec<LiveThreadView> {
+        let now = self.clock.now_ms();
+        let mut live: Vec<_> = self
+            .rows
+            .iter()
+            .filter_map(|row| live_state(row).map(|state| (row, state)))
+            .collect();
+        live.sort_by_key(|(row, state)| {
+            (
+                *state != ChatRowState::NeedsYou,
+                std::cmp::Reverse((row.chat.updated_at, row.chat.id)),
+            )
+        });
+        live.into_iter()
+            .take(LIVE_THREADS_SHOWN)
+            .map(|(row, state)| {
+                let summary = row_summary(row, state);
+                let needs_you = state == ChatRowState::NeedsYou;
+                let note = if needs_you {
+                    match (row.attention, row.detail.activity.as_ref()) {
+                        (ChatAttention::NeedsInput, _) => "Asks".to_owned(),
+                        (ChatAttention::NeedsApproval, _) => "Approve".to_owned(),
+                        (_, Some(a)) if a.kind == ChatActivityKind::Question => "Asks".to_owned(),
+                        _ => summary.lead.clone(),
+                    }
+                } else {
+                    short_elapsed(now.saturating_sub(row.chat.updated_at.0))
+                };
+                let detail = match (summary.lead.is_empty(), summary.line.is_empty()) {
+                    (_, true) => summary.lead,
+                    (true, false) => summary.line,
+                    (false, false) => format!("{}: {}", summary.lead, summary.line),
+                };
+                LiveThreadView {
+                    id: row.chat.id.to_string(),
+                    title: row.chat.title.clone(),
+                    tone: summary.tone,
+                    note,
+                    detail,
+                    needs_you,
+                    selected: selected == Some(row.chat.id),
                 }
             })
             .collect()
@@ -344,5 +572,176 @@ mod tests {
         live.update(Event::LoadFailed { generation: 2 });
         assert_eq!(live.view().len(), 1);
         assert_eq!(live.update(Event::Refresh).len(), 1);
+    }
+
+    mod threads {
+        use ot_client::domain::{ChatActivity, ChatAttention, UnixMillis};
+
+        use super::*;
+        use crate::chat_list::tests::item;
+
+        const NOW: i64 = 10_000_000;
+
+        fn threads() -> LiveThreads {
+            let mut live = LiveThreads::new(Clock::fixed(NOW));
+            live.set_online(true);
+            live
+        }
+
+        fn working(title: &str, updated: i64) -> ChatListItem {
+            item(title, updated, false, true)
+        }
+
+        fn waiting(title: &str, updated: i64, attention: ChatAttention) -> ChatListItem {
+            let mut i = item(title, updated, false, true);
+            i.attention = attention;
+            i
+        }
+
+        fn load_threads(live: &mut LiveThreads, items: Vec<ChatListItem>) {
+            let effects = live.update(ThreadEvent::Refresh);
+            let [Effect::LoadLiveThreads { generation }] = effects[..] else {
+                panic!("expected one read, got {effects:?}");
+            };
+            live.update(ThreadEvent::Loaded { generation, items });
+        }
+
+        #[test]
+        fn what_needs_you_sorts_above_what_is_working_with_notes_and_tones() {
+            let mut live = threads();
+            let mut ask = waiting("ask", 1, ChatAttention::NeedsInput);
+            ask.detail.activity = Some(ChatActivity {
+                kind: ChatActivityKind::Question,
+                tool: None,
+                text: "Which crate?".to_owned(),
+                lost: false,
+            });
+            load_threads(
+                &mut live,
+                vec![
+                    working("busy", NOW - 4 * 60_000),
+                    waiting("approve", 5, ChatAttention::NeedsApproval),
+                    ask,
+                    item("idle", 9, false, false),
+                ],
+            );
+            let view = live.view(None);
+            let shown: Vec<_> = view
+                .iter()
+                .map(|v| (v.title.as_str(), v.note.as_str(), v.needs_you, v.tone))
+                .collect();
+            assert_eq!(
+                shown,
+                [
+                    ("approve", "Approve", true, Tone::Warning),
+                    ("ask", "Asks", true, Tone::Warning),
+                    ("busy", "4m", false, Tone::Active),
+                ],
+                "newest first within a state, and idle threads are not live"
+            );
+            assert_eq!(view[1].detail, "Question: Which crate?");
+            assert_eq!(live.needs_you_note().as_deref(), Some("2 need you"));
+        }
+
+        #[test]
+        fn it_shows_a_handful_but_counts_everything_that_needs_you() {
+            let mut live = threads();
+            let items = (0..8)
+                .map(|n| waiting(&format!("t{n}"), n, ChatAttention::NeedsApproval))
+                .chain(std::iter::once(working("w", 99)))
+                .collect();
+            load_threads(&mut live, items);
+            let view = live.view(None);
+            assert_eq!(view.len(), LIVE_THREADS_SHOWN);
+            assert_eq!(view[0].title, "t7");
+            assert!(
+                view.iter().all(|v| v.needs_you),
+                "working ones are cut first"
+            );
+            assert_eq!(live.needs_you_note().as_deref(), Some("8 need you"));
+        }
+
+        #[test]
+        fn nothing_needing_you_has_no_label() {
+            let mut live = threads();
+            load_threads(&mut live, vec![working("w", NOW - 5_000)]);
+            assert_eq!(live.needs_you_note(), None);
+            assert_eq!(live.view(None)[0].note, "now");
+        }
+
+        #[test]
+        fn the_open_thread_is_highlighted() {
+            let mut live = threads();
+            let (a, b) = (working("a", 2), working("b", 1));
+            let open = b.chat.id;
+            load_threads(&mut live, vec![a, b]);
+            let flags: Vec<_> = live.view(Some(open)).iter().map(|v| v.selected).collect();
+            assert_eq!(flags, [false, true]);
+            assert!(live.view(None).iter().all(|v| !v.selected));
+        }
+
+        #[test]
+        fn the_feed_updates_rows_at_once_and_reads_when_the_set_changes() {
+            let mut live = threads();
+            let mut a = working("a", 1);
+            load_threads(&mut live, vec![a.clone()]);
+            // Working to needs-you: same set, no read.
+            a.attention = ChatAttention::NeedsApproval;
+            assert!(
+                live.update(ThreadEvent::Changed(Box::new(a.clone())))
+                    .is_empty()
+            );
+            assert_eq!(live.view(None)[0].note, "Approve");
+            // A new working thread joins: shown at once, and a read follows.
+            let b = working("b", 2);
+            let effects = live.update(ThreadEvent::Changed(Box::new(b.clone())));
+            assert_eq!(effects, [Effect::LoadLiveThreads { generation: 2 }]);
+            assert_eq!(live.view(None).len(), 2);
+            // Its turn ending removes it.
+            let mut done = b;
+            done.running = false;
+            done.attention = ChatAttention::Idle;
+            live.update(ThreadEvent::Changed(Box::new(done)));
+            assert_eq!(live.view(None).len(), 1);
+            // Archived, settled or deleted threads leave too.
+            a.chat.archived_at = Some(UnixMillis(1));
+            live.update(ThreadEvent::Changed(Box::new(a)));
+            assert!(live.view(None).is_empty());
+        }
+
+        #[test]
+        fn a_change_during_a_read_folds_into_one_more_and_late_answers_drop() {
+            let mut live = threads();
+            assert_eq!(
+                live.update(ThreadEvent::Refresh),
+                [Effect::LoadLiveThreads { generation: 1 }]
+            );
+            assert!(live.update(ThreadEvent::Refresh).is_empty());
+            let next = live.update(ThreadEvent::Loaded {
+                generation: 1,
+                items: Vec::new(),
+            });
+            assert_eq!(next, [Effect::LoadLiveThreads { generation: 2 }]);
+            assert!(
+                live.update(ThreadEvent::Loaded {
+                    generation: 1,
+                    items: vec![working("old", 1)],
+                })
+                .is_empty()
+            );
+            assert!(live.view(None).is_empty());
+        }
+
+        #[test]
+        fn it_reads_nothing_offline_and_a_failed_read_keeps_the_list() {
+            let mut live = LiveThreads::new(Clock::fixed(NOW));
+            assert!(live.update(ThreadEvent::Refresh).is_empty());
+            live.set_online(true);
+            load_threads(&mut live, vec![working("w", 1)]);
+            live.update(ThreadEvent::Refresh);
+            live.update(ThreadEvent::LoadFailed { generation: 2 });
+            assert_eq!(live.view(None).len(), 1);
+            assert_eq!(live.update(ThreadEvent::Refresh).len(), 1);
+        }
     }
 }

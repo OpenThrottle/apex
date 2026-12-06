@@ -71,7 +71,7 @@ async fn paging_is_pinned_first_then_newest_with_a_stable_cursor() -> anyhow::Re
     let first_ids: Vec<_> = first.items.iter().map(|c| c.id).collect();
     assert_eq!(first_ids, vec![ids[0], ids[4]]);
     let second = store
-        .page_chats(first.next, 2, ChatListView::Active)
+        .page_chats(first.next.clone(), 2, ChatListView::Active)
         .await?;
     let second_ids: Vec<_> = second.items.iter().map(|c| c.id).collect();
     assert_eq!(second_ids, vec![ids[3], ids[1]]);
@@ -85,7 +85,7 @@ async fn paging_is_pinned_first_then_newest_with_a_stable_cursor() -> anyhow::Re
     // A chat that runs a turn between page loads moves to the top of the unpinned chats: the
     // pages after the cursor neither repeat it nor shift, and a fresh first page leads with it.
     let moved = store
-        .page_chats(first.next, 1, ChatListView::Active)
+        .page_chats(first.next.clone(), 1, ChatListView::Active)
         .await?;
     assert_eq!(moved.items[0].id, ids[3]);
     tick().await;
