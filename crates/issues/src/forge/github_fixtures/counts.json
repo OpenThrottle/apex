@@ -1,0 +1,15 @@
+{
+  "data": {
+    "repository": {
+      "open": {
+        "totalCount": 1094
+      },
+      "closed": {
+        "totalCount": 5720
+      },
+      "assigned": {
+        "totalCount": 7
+      }
+    }
+  }
+}

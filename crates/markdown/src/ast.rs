@@ -35,6 +35,10 @@ fn block_refs<'a>(block: &'a Block, ids: &mut Vec<&'a str>) {
             .chain(rows)
             .flat_map(|row| row.cells.iter())
             .for_each(|cell| inline_refs(&cell.content, ids)),
+        Block::Collapsible { summary, children } => {
+            inline_refs(summary, ids);
+            children.iter().for_each(|b| block_refs(b, ids));
+        }
         Block::Code { .. } | Block::Rule => {}
     }
 }
@@ -87,6 +91,13 @@ pub enum Block {
         alignments: Vec<ColumnAlignment>,
         header: TableRow,
         rows: Vec<TableRow>,
+    },
+    /// A section that folds: Linear's `+++ Title` ... `+++` or GitHub's `<details>`. `summary` is the
+    /// always-visible title line; `children` is the Markdown inside. A renderer that cannot fold
+    /// draws the summary as a bold line followed by the children.
+    Collapsible {
+        summary: Vec<Inline>,
+        children: Vec<Block>,
     },
     /// A thematic break (`---`).
     Rule,

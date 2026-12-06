@@ -1,13 +1,16 @@
 //! The fake tracker: keeps issues in memory and files nothing anywhere.
 
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use ot_store::domain::{
-    HideReason, Issue, IssueCapabilities, IssueComment, IssueFilter, IssueLabel, IssueMilestone,
-    IssuePermissions, IssueState, IssueStateCategory, IssueStateReason, IssueSummary,
-    IssueTrackerKind, IssueTransition, IssueType, IssueUser, NewIssue,
+    HideReason, Issue, IssueActivity, IssueCapabilities, IssueChange, IssueComment, IssueCount,
+    IssueCounts, IssueFilter, IssueLabel, IssueMilestone, IssuePermissions, IssuePriority,
+    IssuePriorityRank, IssueSort, IssueState, IssueStateCategory, IssueStateFilter,
+    IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser,
+    NewIssue,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -89,6 +92,10 @@ pub enum FakeTrackerCall {
         key: String,
         milestone_id: Option<String>,
     },
+    SetPriority {
+        key: String,
+        priority_id: Option<String>,
+    },
 }
 
 /// Every capability on, more than one assignee allowed: what the fake reports unless built
@@ -108,6 +115,14 @@ pub fn all_capabilities() -> IssueCapabilities {
         close_reasons: true,
         issue_types: true,
         milestones: true,
+        priority: true,
+        set_priority: true,
+        project: true,
+        cycle: true,
+        estimate: true,
+        parent: true,
+        activity: true,
+        counts: true,
     }
 }
 
@@ -139,7 +154,11 @@ pub struct FakeTracker {
     users: Vec<IssueUser>,
     milestones: Vec<IssueMilestone>,
     types: Vec<IssueType>,
+    priorities: Vec<IssuePriority>,
     next_comment: AtomicU64,
+    /// A logical clock: every change ticks it, and a tick reads as a timestamp, so the fake
+    /// sorts by "created" and "updated" without a real clock.
+    clock: AtomicU64,
     issues: Mutex<BTreeMap<u64, Issue>>,
     calls: Mutex<Vec<FakeTrackerCall>>,
 }
@@ -156,7 +175,9 @@ impl FakeTracker {
             users: seed_users(kind.forge().is_some()),
             milestones: seed_milestones(),
             types: seed_types(),
+            priorities: seed_priorities(),
             next_comment: AtomicU64::new(1),
+            clock: AtomicU64::new(0),
             issues: Mutex::default(),
             calls: Mutex::default(),
         }
@@ -213,6 +234,39 @@ impl FakeTracker {
     /// File `issue` directly, without recording a call; returns its key.
     pub fn seed(&self, issue: NewIssue) -> String {
         self.insert(&issue).key
+    }
+
+    /// Change issue `key` directly, without recording a call or touching its history: how a test
+    /// gives it a project, cycle, estimate, parent or linked pull request.
+    ///
+    /// # Errors
+    /// [`IssueError::NotFound`] for an unknown key.
+    pub fn edit(&self, key: &str, f: impl FnOnce(&mut Issue)) -> Result<(), IssueError> {
+        self.with_issue(key, f)
+    }
+
+    /// The next timestamp of the fake's logical clock (RFC 3339, increasing).
+    fn stamp(&self) -> String {
+        let tick = self.clock.fetch_add(1, Ordering::Relaxed);
+        format!(
+            "2026-01-01T{:02}:{:02}:{:02}Z",
+            tick / 3600 % 24,
+            tick / 60 % 60,
+            tick % 60
+        )
+    }
+
+    /// Record `change` on `issue` and mark it updated now.
+    fn touch(&self, issue: &mut Issue, change: Option<IssueChange>) {
+        let at = self.stamp();
+        if let Some(change) = change {
+            issue.activity.push(IssueActivity {
+                actor: Some("fake-user".to_owned()),
+                at: Some(at.clone()),
+                change,
+            });
+        }
+        issue.summary.updated_at = Some(at);
     }
 
     /// Every write made so far, in order.
@@ -293,15 +347,24 @@ impl FakeTracker {
                 .map(IssueLabel::named)
                 .collect(),
             updated_at: None,
+            priority: None,
+            project: None,
+            cycle: None,
+            estimate: None,
+            parent: None,
         };
-        issues.insert(
-            number,
-            Issue {
-                body: issue.body.clone(),
-                author: Some("fake-user".to_owned()),
-                ..Issue::new(summary.clone())
-            },
-        );
+        let mut created = Issue {
+            body: issue.body.clone(),
+            author: Some("fake-user".to_owned()),
+            reporter: Some("fake-user".to_owned()),
+            ..Issue::new(summary)
+        };
+        created.created_at = Some(self.stamp());
+        self.touch(&mut created, Some(IssueChange::Opened));
+        // The opening shares the creation's time.
+        created.activity[0].at.clone_from(&created.created_at);
+        let summary = created.summary.clone();
+        issues.insert(number, created);
         summary
     }
 
@@ -464,6 +527,22 @@ fn seed_types() -> Vec<IssueType> {
     .collect()
 }
 
+fn seed_priorities() -> Vec<IssuePriority> {
+    [
+        ("1", "Urgent", IssuePriorityRank::Urgent),
+        ("2", "High", IssuePriorityRank::High),
+        ("3", "Medium", IssuePriorityRank::Medium),
+        ("4", "Low", IssuePriorityRank::Low),
+    ]
+    .into_iter()
+    .map(|(id, name, rank)| IssuePriority {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        rank,
+    })
+    .collect()
+}
+
 fn workflow_state(index: usize) -> IssueState {
     let (name, category) = WORKFLOW[index % WORKFLOW.len()];
     IssueState {
@@ -493,14 +572,32 @@ impl IssueTracker for FakeTracker {
         Box::pin(async move {
             self.check(cancel)?;
             let issues = lock(&self.issues);
-            // Newest first, as a tracker sorts by last update.
-            Ok(issues
-                .values()
+            // Newest first within every order: the later number wins a tie.
+            let mut found: Vec<(u64, &Issue)> = issues
+                .iter()
                 .rev()
-                .map(|issue| &issue.summary)
-                .filter(|summary| filter.admits(summary))
+                .map(|(number, issue)| (*number, issue))
+                .filter(|(_, issue)| filter.admits(&issue.summary))
+                .collect();
+            let updated = |issue: &Issue| issue.summary.updated_at.clone();
+            match filter.sort {
+                IssueSort::Updated => found.sort_by_key(|(n, i)| Reverse((updated(i), *n))),
+                IssueSort::Created => {
+                    found.sort_by_key(|(n, i)| Reverse((i.created_at.clone(), *n)));
+                }
+                IssueSort::Priority => found.sort_by_key(|(n, i)| {
+                    let rank = i
+                        .summary
+                        .priority
+                        .as_ref()
+                        .map_or(IssuePriorityRank::None, |p| p.rank);
+                    (rank, Reverse((updated(i), *n)))
+                }),
+            }
+            Ok(found
+                .into_iter()
                 .take(filter.capped_limit())
-                .cloned()
+                .map(|(_, issue)| issue.summary.clone())
                 .collect())
         })
     }
@@ -533,7 +630,10 @@ impl IssueTracker for FakeTracker {
                 body: body.to_owned(),
                 ..IssueComment::default()
             };
-            self.with_issue(key, |issue| issue.comments.push(comment.clone()))?;
+            self.with_issue(key, |issue| {
+                issue.comments.push(comment.clone());
+                self.touch(issue, None);
+            })?;
             self.record(FakeTrackerCall::Comment {
                 key: key.to_owned(),
                 body: body.to_owned(),
@@ -575,7 +675,12 @@ impl IssueTracker for FakeTracker {
                 })?
                 .to;
             let summary = self.with_issue(key, |issue| {
+                let change = IssueChange::StateChanged {
+                    from: Some(issue.summary.state.name.clone()),
+                    to: to.name.clone(),
+                };
                 issue.summary.state = to;
+                self.touch(issue, Some(change));
                 issue.summary.clone()
             })?;
             self.record(FakeTrackerCall::Transition {
@@ -650,7 +755,12 @@ impl IssueTracker for FakeTracker {
             }
             to.reason = reason;
             let summary = self.with_issue(key, |issue| {
+                let change = IssueChange::StateChanged {
+                    from: Some(issue.summary.state.name.clone()),
+                    to: to.name.clone(),
+                };
                 issue.summary.state = to;
+                self.touch(issue, Some(change));
                 issue.summary.clone()
             })?;
             self.record(FakeTrackerCall::TransitionWith {
@@ -906,7 +1016,19 @@ impl IssueTracker for FakeTracker {
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             let issue = self.change(key, |issue| {
-                issue.summary.assignees = users;
+                let before = std::mem::replace(&mut issue.summary.assignees, users.clone());
+                for gone in before.iter().filter(|u| !users.contains(u)) {
+                    let change = IssueChange::AssigneeRemoved {
+                        assignee: gone.login.clone(),
+                    };
+                    self.touch(issue, Some(change));
+                }
+                for added in users.iter().filter(|u| !before.contains(u)) {
+                    let change = IssueChange::AssigneeAdded {
+                        assignee: added.login.clone(),
+                    };
+                    self.touch(issue, Some(change));
+                }
                 Ok(())
             })?;
             self.record(FakeTrackerCall::SetAssignees {
@@ -939,7 +1061,19 @@ impl IssueTracker for FakeTracker {
                 })
                 .collect();
             let issue = self.change(key, |issue| {
-                issue.summary.labels = set;
+                let before = std::mem::replace(&mut issue.summary.labels, set.clone());
+                for gone in before.iter().filter(|l| !set.contains(l)) {
+                    let change = IssueChange::LabelRemoved {
+                        label: gone.name.clone(),
+                    };
+                    self.touch(issue, Some(change));
+                }
+                for added in set.iter().filter(|l| !before.contains(l)) {
+                    let change = IssueChange::LabelAdded {
+                        label: added.name.clone(),
+                    };
+                    self.touch(issue, Some(change));
+                }
                 Ok(())
             })?;
             self.record(FakeTrackerCall::SetLabels {
@@ -1007,6 +1141,81 @@ impl IssueTracker for FakeTracker {
                 milestone_id: milestone_id.map(str::to_owned),
             });
             Ok(issue)
+        })
+    }
+
+    fn priorities<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<IssuePriority>, IssueError>> {
+        Box::pin(async move {
+            self.check(cancel)?;
+            self.require(self.capabilities.priority, "priorities")?;
+            Ok(self.priorities.clone())
+        })
+    }
+
+    fn set_priority<'a>(
+        &'a self,
+        key: &'a str,
+        priority_id: Option<&'a str>,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Issue, IssueError>> {
+        Box::pin(async move {
+            self.check(cancel)?;
+            self.require(self.capabilities.set_priority, "setting priorities")?;
+            let chosen = priority_id
+                .map(|id| {
+                    self.priorities
+                        .iter()
+                        .find(|candidate| candidate.id == id)
+                        .cloned()
+                        .ok_or_else(|| IssueError::Invalid(format!("unknown priority {id}")))
+                })
+                .transpose()?;
+            let issue = self.change(key, |issue| {
+                let name = chosen.as_ref().map_or("No priority", |p| p.name.as_str());
+                let change = IssueChange::Other {
+                    text: format!("set the priority to {name}"),
+                };
+                issue.summary.priority = chosen;
+                self.touch(issue, Some(change));
+                Ok(())
+            })?;
+            self.record(FakeTrackerCall::SetPriority {
+                key: key.to_owned(),
+                priority_id: priority_id.map(str::to_owned),
+            });
+            Ok(issue)
+        })
+    }
+
+    fn counts<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<IssueCounts, IssueError>> {
+        Box::pin(async move {
+            self.check(cancel)?;
+            self.require(self.capabilities.counts, "issue counts")?;
+            // `@me` is the first seeded user, as in `set_assignees`.
+            let me = self.users.first();
+            let issues = lock(&self.issues);
+            let count = |keep: &dyn Fn(&Issue) -> bool| {
+                Some(IssueCount::exact(
+                    issues.values().filter(|issue| keep(issue)).count() as u64,
+                ))
+            };
+            let open = |issue: &Issue| IssueStateFilter::Open.admits(issue.summary.state.category);
+            Ok(IssueCounts {
+                open: count(&open),
+                assigned: count(&|issue| {
+                    open(issue)
+                        && me
+                            .is_some_and(|me| issue.summary.assignees.iter().any(|u| u.id == me.id))
+                }),
+                closed: count(&|issue| !open(issue)),
+                all: count(&|_| true),
+            })
         })
     }
 }
@@ -1415,6 +1624,156 @@ mod tests {
             Err(IssueError::Invalid(_))
         ));
         assert!(fake.calls().is_empty());
+        Ok(())
+    }
+
+    fn keys(list: &[IssueSummary]) -> Vec<&str> {
+        list.iter().map(|issue| issue.key.as_str()).collect()
+    }
+
+    #[tokio::test]
+    async fn priorities_are_listed_set_filtered_and_sorted() -> Result<(), IssueError> {
+        let cancel = CancellationToken::new();
+        let fake = FakeTracker::new(IssueTrackerKind::Linear);
+        for title in ["a", "b", "c"] {
+            fake.seed(new(title, &[]));
+        }
+        let priorities = fake.priorities(&cancel).await?;
+        assert_eq!(priorities.len(), 4);
+        assert_eq!(priorities[0].rank, IssuePriorityRank::Urgent);
+
+        // FAKE-1 high, FAKE-2 none, FAKE-3 urgent; FAKE-1 is touched last of the three.
+        fake.set_priority("FAKE-3", Some("1"), &cancel).await?;
+        let issue = fake.set_priority("FAKE-1", Some("2"), &cancel).await?;
+        assert_eq!(
+            issue.summary.priority.as_ref().map(|p| p.rank),
+            Some(IssuePriorityRank::High)
+        );
+        assert!(matches!(
+            fake.set_priority("FAKE-1", Some("9"), &cancel).await,
+            Err(IssueError::Invalid(_))
+        ));
+
+        let sorted = |sort| IssueFilter {
+            sort,
+            ..IssueFilter::default()
+        };
+        // Updated: the most recently touched first.
+        let updated = fake.list(&sorted(IssueSort::Updated), &cancel).await?;
+        assert_eq!(keys(&updated), ["FAKE-1", "FAKE-3", "FAKE-2"]);
+        // Created: the newest filed first, whatever was touched since.
+        let created = fake.list(&sorted(IssueSort::Created), &cancel).await?;
+        assert_eq!(keys(&created), ["FAKE-3", "FAKE-2", "FAKE-1"]);
+        // Priority: urgent, high, then none.
+        let by_priority = fake.list(&sorted(IssueSort::Priority), &cancel).await?;
+        assert_eq!(keys(&by_priority), ["FAKE-3", "FAKE-1", "FAKE-2"]);
+
+        let only = |rank| IssueFilter {
+            priority: Some(rank),
+            ..IssueFilter::default()
+        };
+        let high = fake.list(&only(IssuePriorityRank::High), &cancel).await?;
+        assert_eq!(keys(&high), ["FAKE-1"]);
+        let none = fake.list(&only(IssuePriorityRank::None), &cancel).await?;
+        assert_eq!(keys(&none), ["FAKE-2"]);
+
+        // Clearing it makes the issue unprioritised again.
+        fake.set_priority("FAKE-1", None, &cancel).await?;
+        assert_eq!(
+            keys(&fake.list(&only(IssuePriorityRank::None), &cancel).await?).len(),
+            2
+        );
+        assert_eq!(
+            fake.calls().last(),
+            Some(&FakeTrackerCall::SetPriority {
+                key: "FAKE-1".to_owned(),
+                priority_id: None
+            })
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn priority_is_refused_when_the_capability_is_off() {
+        let cancel = CancellationToken::new();
+        let fake = FakeTracker::new(IssueTrackerKind::Jira)
+            .with_capabilities(IssueCapabilities::default());
+        assert!(matches!(
+            fake.priorities(&cancel).await,
+            Err(IssueError::Invalid(message)) if message == "Jira does not support priorities"
+        ));
+        assert!(matches!(
+            fake.set_priority("FAKE-1", None, &cancel).await,
+            Err(IssueError::Invalid(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn activity_records_what_changed() -> Result<(), IssueError> {
+        let cancel = CancellationToken::new();
+        let fake = FakeTracker::new(IssueTrackerKind::Linear);
+        let key = fake.seed(new("Crash", &["bug"]));
+        fake.transition(&key, "in-progress", &cancel).await?;
+        fake.set_labels(&key, &["documentation".to_owned()], &cancel)
+            .await?;
+        fake.set_assignees(&key, &["user-bob".to_owned()], &cancel)
+            .await?;
+        let issue = fake.get(&key, &cancel).await?;
+        let changes: Vec<_> = issue.activity.iter().map(|a| a.change.clone()).collect();
+        assert_eq!(
+            changes,
+            vec![
+                IssueChange::Opened,
+                IssueChange::StateChanged {
+                    from: Some("Todo".to_owned()),
+                    to: "In Progress".to_owned()
+                },
+                IssueChange::LabelRemoved {
+                    label: "bug".to_owned()
+                },
+                IssueChange::LabelAdded {
+                    label: "documentation".to_owned()
+                },
+                IssueChange::AssigneeAdded {
+                    assignee: "bob".to_owned()
+                },
+            ]
+        );
+        assert!(issue.activity.iter().all(|a| a.at.is_some()));
+        assert_eq!(issue.activity[0].at, issue.created_at);
+
+        // The other new fields are there to be filled.
+        fake.edit(&key, |issue| {
+            issue.summary.project = Some("Apex".to_owned());
+        })?;
+        assert_eq!(
+            fake.get(&key, &cancel).await?.summary.project.as_deref(),
+            Some("Apex")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn counts_cover_every_tab() -> Result<(), IssueError> {
+        let cancel = CancellationToken::new();
+        let fake = FakeTracker::new(IssueTrackerKind::GitHub);
+        for title in ["a", "b", "c"] {
+            fake.seed(new(title, &[]));
+        }
+        fake.set_assignees("1", &["@me".to_owned()], &cancel)
+            .await?;
+        fake.set_assignees("3", &["bob".to_owned()], &cancel)
+            .await?;
+        fake.transition("2", "close", &cancel).await?;
+        let counts = fake.counts(&cancel).await?;
+        assert_eq!(counts.open, Some(IssueCount::exact(2)));
+        assert_eq!(counts.assigned, Some(IssueCount::exact(1)));
+        assert_eq!(counts.closed, Some(IssueCount::exact(1)));
+        assert_eq!(counts.all, Some(IssueCount::exact(3)));
+
+        let none = FakeTracker::new(IssueTrackerKind::Linear)
+            .with_capabilities(IssueCapabilities::default());
+        assert!(none.counts(&cancel).await.is_err());
         Ok(())
     }
 }

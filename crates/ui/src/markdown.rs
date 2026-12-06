@@ -110,6 +110,11 @@ fn block(block: &Block, refs: &Refs) -> Element {
                 }
             }
         }
+        // Drawn expanded until the UI plan that folds it: the summary as a bold line, then the content.
+        Block::Collapsible { summary, children } => rsx! {
+            p { strong { {inlines(summary, refs)} } }
+            {blocks(children, refs)}
+        },
         Block::Rule => rsx! { hr {} },
     }
 }

@@ -4,12 +4,14 @@
 //! the Linear and Jira logins, kept as a masked hint only.
 
 use ot_client::domain::{
-    ChatId, ChatIssueLink, ForgeKind, HideReason, Issue, IssueCapabilities, IssueComment,
-    IssueFilter, IssueLabel, IssueMilestone, IssuePermissions, IssueState, IssueStateCategory,
-    IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser,
-    JiraProject, LinearTeam, NewIssue, Repository, RepositoryId, SettingKey, SettingsScope,
-    UnixMillis, clone_url_host, forge_kind_for_host, host_mappings, issue_key_from_url,
-    jira_site_host, mask_secret,
+    ChatId, ChatIssueLink, ForgeKind, HideReason, Issue, IssueActivity, IssueCapabilities,
+    IssueChange, IssueComment, IssueCount, IssueCounts, IssueCycle, IssueEstimate, IssueFilter,
+    IssueLabel, IssueMilestone, IssueParent, IssuePermissions, IssuePriority, IssuePriorityRank,
+    IssueSort, IssueState, IssueStateCategory, IssueStateFilter, IssueStateReason, IssueSummary,
+    IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, LINKED_WORK_KEYS_MAX,
+    LinearTeam, LinkedThreadPullRequest, LinkedThreadPullRequestState, LinkedWork, LinkedWorkEntry,
+    NewIssue, Repository, RepositoryId, SettingKey, SettingsScope, UnixMillis, clone_url_host,
+    forge_kind_for_host, host_mappings, issue_key_from_url, jira_site_host, mask_secret,
 };
 use ot_client::{IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuesStatus, Resolved};
 
@@ -77,6 +79,14 @@ const FULL_CAPABILITIES: IssueCapabilities = IssueCapabilities {
     close_reasons: true,
     issue_types: true,
     milestones: true,
+    priority: false,
+    set_priority: false,
+    project: false,
+    cycle: false,
+    estimate: false,
+    parent: true,
+    activity: true,
+    counts: true,
 };
 
 /// Linear and Jira offer the two pickers, one assignee at most, and report no permissions: the
@@ -94,6 +104,14 @@ const PICKER_CAPABILITIES: IssueCapabilities = IssueCapabilities {
     close_reasons: false,
     issue_types: false,
     milestones: false,
+    priority: true,
+    set_priority: true,
+    project: true,
+    cycle: true,
+    estimate: true,
+    parent: true,
+    activity: true,
+    counts: true,
 };
 
 const PICKER_PERMISSIONS: IssuePermissions = IssuePermissions {
@@ -165,6 +183,23 @@ fn demo_milestones() -> Vec<IssueMilestone> {
             due_on: None,
         },
     ]
+}
+
+/// The priorities the demo's Linear and Jira boards offer.
+fn demo_priorities() -> Vec<IssuePriority> {
+    [
+        ("1", "Urgent", IssuePriorityRank::Urgent),
+        ("2", "High", IssuePriorityRank::High),
+        ("3", "Medium", IssuePriorityRank::Medium),
+        ("4", "Low", IssuePriorityRank::Low),
+    ]
+    .into_iter()
+    .map(|(id, name, rank)| IssuePriority {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        rank,
+    })
+    .collect()
 }
 
 fn demo_types() -> Vec<IssueType> {
@@ -386,7 +421,7 @@ impl Board {
             issues: Vec::new(),
             next: if tracker.forge().is_some() { 101 } else { 1 },
         };
-        for seed in SEEDS.iter().rev() {
+        for (index, seed) in SEEDS.iter().rev().enumerate() {
             let key = board.key(board.next);
             board.next += 1;
             let at = UnixMillis(now - seed.hours * 3_600_000).to_iso();
@@ -400,6 +435,11 @@ impl Board {
                     labels: seed.labels.iter().map(|&l| demo_label(l)).collect(),
                     url: board.url(repository, &key),
                     updated_at: Some(at.clone()),
+                    priority: None,
+                    project: None,
+                    cycle: None,
+                    estimate: None,
+                    parent: None,
                 },
                 body: seed.body.to_owned(),
                 author: Some("mona".to_owned()),
@@ -423,9 +463,90 @@ impl Board {
                 milestone: None,
                 permissions: board.permissions(),
                 capabilities: board.capabilities(),
+                reporter: None,
+                branch_name: None,
+                linked_pull_requests: Vec::new(),
+                activity: Vec::new(),
             });
+            board.decorate(index, seed, &at);
         }
         board
+    }
+
+    /// Give the issue just seeded (number `index`) the fields a tracker adds beyond the basics,
+    /// as far as this board's capabilities say it has them.
+    fn decorate(&mut self, index: usize, seed: &Seed, at: &str) {
+        let caps = self.capabilities();
+        let tracker = self.tracker;
+        let priorities = demo_priorities();
+        let Some(issue) = self.issues.last_mut() else {
+            return;
+        };
+        if caps.priority && index % 5 != 4 {
+            issue.summary.priority = priorities.get(index % 5).cloned();
+        }
+        if caps.project {
+            issue.summary.project = Some("Apex".to_owned());
+        }
+        if caps.cycle && index % 3 != 2 {
+            issue.summary.cycle = Some(IssueCycle {
+                name: if tracker == IssueTrackerKind::Jira {
+                    "Sprint 12".to_owned()
+                } else {
+                    "Cycle 4".to_owned()
+                },
+                ends_at: Some("2027-01-15T00:00:00Z".to_owned()),
+            });
+        }
+        if caps.estimate && index.is_multiple_of(2) {
+            issue.summary.estimate = Some(IssueEstimate {
+                value: [1.0, 2.0, 3.0, 5.0][index % 4],
+                unit: Some("points".to_owned()),
+            });
+        }
+        if caps.parent && index % 4 == 1 {
+            issue.summary.parent = Some(IssueParent {
+                key: if self.prefix.is_empty() {
+                    "100".to_owned()
+                } else {
+                    format!("{}-100", self.prefix)
+                },
+                title: "Release 1.0".to_owned(),
+                url: String::new(),
+            });
+        }
+        if tracker.forge().is_none() {
+            issue.reporter = Some("mona".to_owned());
+        }
+        if tracker == IssueTrackerKind::Linear {
+            issue.branch_name = Some(format!("octo/{}", issue.summary.key.to_lowercase()));
+        }
+        if caps.activity {
+            issue.activity.push(IssueActivity {
+                actor: Some("mona".to_owned()),
+                at: Some(at.to_owned()),
+                change: IssueChange::Opened,
+            });
+            if !seed.category.is_open() || seed.category == IssueStateCategory::Started {
+                issue.activity.push(IssueActivity {
+                    actor: Some(DEMO_ISSUE_LOGIN.to_owned()),
+                    at: Some(at.to_owned()),
+                    change: IssueChange::StateChanged {
+                        from: Some(workflow(tracker)[0].name.clone()),
+                        to: issue.summary.state.name.clone(),
+                    },
+                });
+            }
+            for label in &issue.summary.labels {
+                issue.activity.push(IssueActivity {
+                    actor: Some("mona".to_owned()),
+                    at: Some(at.to_owned()),
+                    change: IssueChange::LabelAdded {
+                        label: label.name.clone(),
+                    },
+                });
+            }
+        }
     }
 
     fn find(&mut self, key: &str) -> Fallible<&mut Issue> {
@@ -655,22 +776,102 @@ impl MemoryDaemon {
         if filter.assignee() == Some("@me") {
             filter.assignee = Some(DEMO_ISSUE_LOGIN.to_owned());
         }
-        let list = self.with_board(repository_id, |board, _| {
+        let mut list = self.with_board(repository_id, |board, _| {
+            // The board keeps the newest change last, so the reverse is "updated" order.
+            let mut found: Vec<&Issue> = board
+                .issues
+                .iter()
+                .rev()
+                .filter(|i| filter.admits(&i.summary))
+                .collect();
+            match filter.sort {
+                IssueSort::Updated => {}
+                IssueSort::Created => found.sort_by(|a, b| b.created_at.cmp(&a.created_at)),
+                IssueSort::Priority => found.sort_by_key(|i| {
+                    i.summary
+                        .priority
+                        .as_ref()
+                        .map_or(IssuePriorityRank::None, |p| p.rank)
+                }),
+            }
             Ok(IssueList {
                 tracker: board.tracker,
-                issues: board
-                    .issues
-                    .iter()
-                    .rev()
-                    .map(|i| &i.summary)
-                    .filter(|s| filter.admits(s))
+                issues: found
+                    .into_iter()
                     .take(filter.capped_limit())
-                    .cloned()
+                    .map(|i| i.summary.clone())
                     .collect(),
             })
         })?;
+        if let Some(wanted) = filter.has_thread {
+            // As the daemon does: narrow the page the tracker returned.
+            let keys: Vec<String> = list.issues.iter().map(|i| i.key.clone()).collect();
+            let linked = self.issues_linked_work_now(repository_id, &keys)?;
+            list.issues.retain(|issue| {
+                linked
+                    .iter()
+                    .any(|work| work.key == issue.key && !work.entries.is_empty())
+                    == wanted
+            });
+        }
         self.state().issues.lists += 1;
         Ok(list)
+    }
+
+    /// `issues.linkedWork`: the demo's threads linked to each of `keys`, oldest link first. A
+    /// demo thread is never mid-turn, so every one reads idle.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for an unknown repository, `Invalid` for more than 100 keys.
+    pub fn issues_linked_work_now(
+        &self,
+        repository_id: RepositoryId,
+        keys: &[String],
+    ) -> Fallible<Vec<LinkedWork>> {
+        if keys.len() > LINKED_WORK_KEYS_MAX {
+            return Err(ClientFailure::new(
+                FailureKind::Invalid,
+                format!("ask for at most {LINKED_WORK_KEYS_MAX} issues at a time"),
+            ));
+        }
+        let state = self.state();
+        repository(&state, repository_id)?;
+        let mut found: Vec<LinkedWork> = Vec::new();
+        for key in keys {
+            if found.iter().any(|work| &work.key == key) {
+                continue;
+            }
+            let entries = state
+                .issues
+                .links
+                .iter()
+                .filter(|(_, link)| link.repository_id == repository_id && &link.key == key)
+                .filter_map(|(chat_id, _)| {
+                    let chat = state.chat.chats().iter().find(|c| c.id == *chat_id)?;
+                    Some(LinkedWorkEntry::Thread {
+                        chat_id: chat.id,
+                        title: chat.title.clone(),
+                        state: ot_client::domain::ChatState::Idle,
+                        pull_request: chat.pull_requests.first().map(|pr| {
+                            LinkedThreadPullRequest {
+                                url: pr.url.clone(),
+                                state: if pr.merged_at.is_some() {
+                                    LinkedThreadPullRequestState::Merged
+                                } else {
+                                    LinkedThreadPullRequestState::Open
+                                },
+                            }
+                        }),
+                    })
+                })
+                .collect();
+            found.push(LinkedWork {
+                key: key.clone(),
+                entries,
+            });
+        }
+        Ok(found)
     }
 
     /// `issues.get`.
@@ -1277,6 +1478,107 @@ impl MemoryDaemon {
         })
     }
 
+    /// `issues.priorities`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::issues_labels_now`].
+    pub fn issues_priorities_now(
+        &self,
+        repository_id: RepositoryId,
+    ) -> Fallible<Vec<IssuePriority>> {
+        self.with_board(repository_id, |board, _| {
+            if !board.capabilities().priority {
+                return Err(invalid(format!(
+                    "{} does not support priorities",
+                    board.tracker
+                )));
+            }
+            Ok(demo_priorities())
+        })
+    }
+
+    /// `issues.setPriority`; `None` clears it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::issues_get_now`], or `Invalid` for an unknown priority.
+    pub fn issues_set_priority_now(
+        &self,
+        repository_id: RepositoryId,
+        key: &str,
+        priority_id: Option<&str>,
+    ) -> Fallible<Issue> {
+        self.with_board(repository_id, |board, _| {
+            if !board.capabilities().set_priority {
+                return Err(invalid(format!(
+                    "{} does not support setting priorities",
+                    board.tracker
+                )));
+            }
+            let chosen = match priority_id {
+                Some(id) => Some(
+                    demo_priorities()
+                        .into_iter()
+                        .find(|p| p.id == id)
+                        .ok_or_else(|| invalid(format!("there is no priority {id:?}")))?,
+                ),
+                None => None,
+            };
+            let now = UnixMillis::now();
+            let issue = board.find(key)?;
+            let name = chosen.as_ref().map_or("No priority", |p| p.name.as_str());
+            issue.activity.push(IssueActivity {
+                actor: Some(DEMO_ISSUE_LOGIN.to_owned()),
+                at: Some(now.to_iso()),
+                change: IssueChange::Other {
+                    text: format!("set the priority to {name}"),
+                },
+            });
+            issue.summary.priority = chosen;
+            let key = issue.summary.key.clone();
+            board.touch(&key, now.0);
+            board.find(&key).map(|i| i.clone())
+        })
+    }
+
+    /// `issues.counts`: Linear counts only Open and Assigned (the demo answers exactly); the
+    /// forges and Jira count every tab.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::issues_get_now`].
+    pub fn issues_counts_now(&self, repository_id: RepositoryId) -> Fallible<IssueCounts> {
+        self.with_board(repository_id, |board, _| {
+            if !board.capabilities().counts {
+                return Ok(IssueCounts::default());
+            }
+            let count = |keep: &dyn Fn(&Issue) -> bool| {
+                Some(IssueCount::exact(
+                    board.issues.iter().filter(|i| keep(i)).count() as u64,
+                ))
+            };
+            let open = |i: &Issue| IssueStateFilter::Open.admits(i.summary.state.category);
+            let mut counts = IssueCounts {
+                open: count(&open),
+                assigned: count(&|i| {
+                    open(i)
+                        && i.summary
+                            .assignees
+                            .iter()
+                            .any(|u| u.login == DEMO_ISSUE_LOGIN)
+                }),
+                closed: count(&|i| !open(i)),
+                all: count(&|_| true),
+            };
+            if board.tracker == IssueTrackerKind::Linear {
+                counts.closed = None;
+                counts.all = None;
+            }
+            Ok(counts)
+        })
+    }
+
     /// `issues.create`.
     ///
     /// # Errors
@@ -1310,6 +1612,11 @@ impl MemoryDaemon {
                     .collect(),
                 url: board.url(repository, &key),
                 updated_at: Some(at.clone()),
+                priority: None,
+                project: None,
+                cycle: None,
+                estimate: None,
+                parent: None,
             };
             board.issues.push(Issue {
                 summary: summary.clone(),
@@ -1322,6 +1629,10 @@ impl MemoryDaemon {
                 milestone: None,
                 permissions: board.permissions(),
                 capabilities: board.capabilities(),
+                reporter: None,
+                branch_name: None,
+                linked_pull_requests: Vec::new(),
+                activity: Vec::new(),
             });
             Ok(summary)
         })

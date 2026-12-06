@@ -131,6 +131,14 @@ private struct MarkdownBlock: View, Equatable {
             .background(Tokens.Colors.codeBackground, in: RoundedRectangle(cornerRadius: Tokens.Radius.sm))
         case let .table(alignments, header, rows):
             MarkdownTable(alignments: alignments, header: header, rows: rows, style: style)
+        case let .collapsible(summary, children):
+            // Drawn expanded until the UI plan that folds it.
+            OTVStack(alignment: .leading, spacing: style.blockSpacing) {
+                Text(attributed(summary, size: style.size, weight: .semibold))
+                    .foregroundStyle(style.color)
+                    .fixedSize(horizontal: false, vertical: true)
+                MarkdownBlocks(blocks: children, style: style, depth: depth + 1)
+            }
         case .rule:
             Rectangle().fill(Tokens.Colors.border).frame(height: 1)
         }

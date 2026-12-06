@@ -3,7 +3,10 @@
 //!
 //! Every write publishes the chat as changed, so the apps read the links again.
 
-use ot_api::domain::{ChatId, ChatIssueLink, IssueSummary, RepositoryId, UnixMillis};
+use ot_api::domain::{
+    ChatId, ChatIssueLink, ChatState, IssueSummary, LinkedThreadPullRequest,
+    LinkedThreadPullRequestState, LinkedWork, LinkedWorkEntry, RepositoryId, UnixMillis,
+};
 
 use crate::{Store, StoreError};
 
@@ -115,6 +118,77 @@ impl Store {
         .into_iter()
         .map(ChatIssueLink::try_from)
         .collect()
+    }
+
+    /// The work linked to each of `keys` in `repository_id`, one entry per key in the order given
+    /// (a key nothing is linked to has no entries), in one query. A thread shows its derived run
+    /// state and its first pull request; a deleted chat is not listed. Entries run oldest link first.
+    pub async fn linked_work(
+        &self,
+        repository_id: RepositoryId,
+        keys: &[String],
+    ) -> Result<Vec<LinkedWork>, StoreError> {
+        let mut found: Vec<LinkedWork> = Vec::new();
+        for key in keys {
+            if !found.iter().any(|work| &work.key == key) {
+                found.push(LinkedWork {
+                    key: key.clone(),
+                    entries: Vec::new(),
+                });
+            }
+        }
+        if found.is_empty() {
+            return Ok(found);
+        }
+        let repository = repository_id.to_string();
+        let keys_json = serde_json::to_string(keys).map_err(StoreError::corrupt)?;
+        let rows = sqlx::query!(
+            r#"SELECT l.issue_key AS "issue_key!", c.id AS "chat_id!", c.title AS "title!",
+                      s.state AS "state!", p.url AS "pr_url?", p.merged_at AS "pr_merged_at?"
+               FROM chat_issue_links l
+               JOIN chats c ON c.id = l.chat_id AND c.deleted_at IS NULL
+               JOIN chat_states s ON s.chat_id = c.id
+               LEFT JOIN chat_pull_requests p ON p.chat_id = c.id AND p.rowid = (
+                   SELECT p2.rowid FROM chat_pull_requests p2 WHERE p2.chat_id = c.id
+                   ORDER BY p2.created_at, p2.repository_id LIMIT 1)
+               WHERE l.repository_id = ?1
+                 AND l.issue_key IN (SELECT value FROM json_each(?2))
+               ORDER BY l.linked_at, c.id"#,
+            repository,
+            keys_json,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        for row in rows {
+            // The view's names are `ChatState::as_str`'s; an unknown one reads as idle.
+            let state = [
+                ChatState::NeedsYou,
+                ChatState::Working,
+                ChatState::ToReview,
+                ChatState::Idle,
+            ]
+            .into_iter()
+            .find(|state| state.as_str() == row.state)
+            .unwrap_or(ChatState::Idle);
+            let pull_request = row.pr_url.map(|url| LinkedThreadPullRequest {
+                url,
+                state: if row.pr_merged_at.is_some() {
+                    LinkedThreadPullRequestState::Merged
+                } else {
+                    LinkedThreadPullRequestState::Open
+                },
+            });
+            let entry = LinkedWorkEntry::Thread {
+                chat_id: row.chat_id.parse().map_err(StoreError::corrupt)?,
+                title: row.title,
+                state,
+                pull_request,
+            };
+            if let Some(work) = found.iter_mut().find(|work| work.key == row.issue_key) {
+                work.entries.push(entry);
+            }
+        }
+        Ok(found)
     }
 
     /// The links no turn has carried to the agent yet, in the order they were linked.

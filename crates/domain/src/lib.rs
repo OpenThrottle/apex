@@ -88,10 +88,14 @@ pub use ids::{
 };
 pub use issue::{
     ChatIssueLink, HideReason, ISSUE_LIST_LIMIT_DEFAULT, ISSUE_LIST_LIMIT_MAX, Issue,
-    IssueCapabilities, IssueComment, IssueFilter, IssueLabel, IssueMilestone, IssuePermissions,
-    IssueState, IssueStateCategory, IssueStateFilter, IssueStateReason, IssueSummary,
-    IssueTrackerKind, IssueTrackerKindParseError, IssueTransition, IssueType, IssueUser,
-    JiraProject, LinearTeam, NewIssue, issue_key_from_url, jira_site_host,
+    IssueActivity, IssueCapabilities, IssueChange, IssueComment, IssueCount, IssueCounts,
+    IssueCycle, IssueEstimate, IssueFilter, IssueLabel, IssueMilestone, IssueParent,
+    IssuePermissions, IssuePriority, IssuePriorityRank, IssueSort, IssueState, IssueStateCategory,
+    IssueStateFilter, IssueStateReason, IssueSummary, IssueTrackerKind, IssueTrackerKindParseError,
+    IssueTransition, IssueType, IssueUser, JiraProject, LINKED_WORK_KEYS_MAX, LinearTeam,
+    LinkedPullRequest, LinkedPullRequestState, LinkedThreadPullRequest,
+    LinkedThreadPullRequestState, LinkedWork, LinkedWorkEntry, NewIssue, issue_key_from_url,
+    jira_site_host,
 };
 pub use jsonc::strip_jsonc;
 pub use ledger::{

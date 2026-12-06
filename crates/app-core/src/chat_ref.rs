@@ -125,6 +125,10 @@ pub fn last_pr_url_in(doc: &Document) -> Option<String> {
                     .chain(rows)
                     .flat_map(|row| &row.cells)
                     .for_each(|cell| inlines(&cell.content, out)),
+                Block::Collapsible { summary, children } => {
+                    inlines(summary, out);
+                    blocks(children, out);
+                }
                 Block::Rule => {}
             }
         }

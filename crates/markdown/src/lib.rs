@@ -9,6 +9,7 @@
 //! images become links so a renderer never fetches anything. Parsing never fails and never panics.
 
 mod ast;
+mod collapsible;
 mod highlight;
 mod linkify;
 mod parse;

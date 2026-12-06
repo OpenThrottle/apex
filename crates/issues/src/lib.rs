@@ -17,9 +17,9 @@ use std::future::Future;
 use std::pin::Pin;
 
 use ot_store::domain::{
-    HideReason, Issue, IssueCapabilities, IssueComment, IssueFilter, IssueLabel, IssueMilestone,
-    IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser,
-    NewIssue,
+    HideReason, Issue, IssueCapabilities, IssueComment, IssueCounts, IssueFilter, IssueLabel,
+    IssueMilestone, IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind,
+    IssueTransition, IssueType, IssueUser, NewIssue,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -271,6 +271,34 @@ pub trait IssueTracker: Send + Sync + fmt::Debug {
         Box::pin(async move { Err(unsupported(self.kind(), "issue types")) })
     }
 
+    /// The priorities the tracker offers, for the picker. Defaults to refusing.
+    fn priorities<'a>(
+        &'a self,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<IssuePriority>, IssueError>> {
+        Box::pin(async move { Err(unsupported(self.kind(), "priorities")) })
+    }
+
+    /// Set issue `key`'s priority (an [`IssuePriority::id`] from [`Self::priorities`]), or clear
+    /// it; returns it afterwards. Defaults to refusing.
+    fn set_priority<'a>(
+        &'a self,
+        _key: &'a str,
+        _priority_id: Option<&'a str>,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Issue, IssueError>> {
+        Box::pin(async move { Err(unsupported(self.kind(), "setting priorities")) })
+    }
+
+    /// How many issues each tab of the repository's list holds. A tracker answers the tabs it can
+    /// and leaves the rest `None`; the default answers none.
+    fn counts<'a>(
+        &'a self,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<IssueCounts, IssueError>> {
+        Box::pin(async move { Ok(IssueCounts::default()) })
+    }
+
     /// Set issue `key`'s milestone (an [`IssueMilestone::id`]), or clear it; returns it afterwards. Defaults to refusing.
     fn set_milestone<'a>(
         &'a self,
@@ -507,6 +535,15 @@ mod tests {
         assert!(refusal(t.set_labels("1", &[], &cancel).await).contains("Linear"));
         assert!(refusal(t.set_type("1", None, &cancel).await).contains("Linear"));
         assert!(refusal(t.set_milestone("1", None, &cancel).await).contains("Linear"));
+        assert_eq!(
+            refusal(t.priorities(&cancel).await),
+            "Linear does not support priorities"
+        );
+        assert_eq!(
+            refusal(t.set_priority("1", Some("1"), &cancel).await),
+            "Linear does not support setting priorities"
+        );
+        assert_eq!(t.counts(&cancel).await.ok(), Some(IssueCounts::default()));
         // Without a reason the old transition runs; with one it is refused.
         assert!(matches!(
             t.transition_with("1", "x", None, None, &cancel).await,

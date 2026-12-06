@@ -6,13 +6,17 @@
 //! workflow moves Jira offers for the issue. Descriptions and comments are Atlassian Document
 //! Format (ADF) JSON; [`adf_to_text`] and [`text_to_adf`] convert to and from plain text.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::time::Duration;
 
 use ot_agents::secrets::SecretStore;
 use ot_store::domain::{
-    Issue, IssueCapabilities, IssueComment, IssueFilter, IssueLabel, IssuePermissions, IssueState,
-    IssueStateCategory, IssueStateFilter, IssueSummary, IssueTrackerKind, IssueTransition,
-    IssueUser, JiraProject, NewIssue, RepositoryId,
+    Issue, IssueActivity, IssueCapabilities, IssueChange, IssueComment, IssueCount, IssueCounts,
+    IssueCycle, IssueEstimate, IssueFilter, IssueLabel, IssueParent, IssuePermissions,
+    IssuePriority, IssuePriorityRank, IssueSort, IssueState, IssueStateCategory, IssueStateFilter,
+    IssueSummary, IssueTrackerKind, IssueTransition, IssueUser, JiraProject, NewIssue,
+    RepositoryId,
 };
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -24,8 +28,18 @@ use crate::{
     comment_body, http,
 };
 
-/// The fields every listed issue is read with.
-const SUMMARY_FIELDS: &str = "summary,status,assignee,labels,updated";
+/// The fields every listed issue is read with, before the site's sprint and story-points fields.
+const SUMMARY_FIELDS: &str = "summary,status,assignee,labels,updated,priority,parent";
+
+/// How long one count may take: Jira's approximate-count endpoint is slow at times, and a badge
+/// is not worth a long wait.
+const COUNT_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// The `schema.custom` of Jira's sprint field.
+const SPRINT_SCHEMA: &str = "com.pyxis.greenhopper.jira:gh-sprint";
+
+/// The names of the story-points field, best first: classic projects and team-managed ones.
+const POINTS_NAMES: [&str; 2] = ["Story Points", "Story point estimate"];
 
 /// Labels per page of the site's label list (Jira's largest).
 const LABEL_PAGE: usize = 1000;
@@ -33,7 +47,9 @@ const LABEL_PAGE: usize = 1000;
 /// Users per page of the assignable-user search.
 const USER_PAGE: usize = 100;
 
-/// What the Jira adapter can do beyond reading, commenting, moving and filing: the two pickers.
+/// What the Jira adapter can do beyond reading, commenting, moving and filing: the two pickers,
+/// priority, parent, history and counts. `cycle` (sprint) and `estimate` (story points) depend
+/// on the site having those custom fields: [`capabilities_for`] turns them on.
 const CAPABILITIES: IssueCapabilities = IssueCapabilities {
     edit_issue: false,
     edit_comment: false,
@@ -47,7 +63,235 @@ const CAPABILITIES: IssueCapabilities = IssueCapabilities {
     close_reasons: false,
     issue_types: false,
     milestones: false,
+    priority: true,
+    set_priority: true,
+    project: false,
+    cycle: false,
+    estimate: false,
+    parent: true,
+    activity: true,
+    counts: true,
 };
+
+/// The custom fields a site has, resolved from `/rest/api/3/field`: their ids differ per site.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct SiteFields {
+    /// The id of the sprint field (`customfield_10020`).
+    sprint: Option<String>,
+    /// The id of the story-points field (`customfield_10016`).
+    points: Option<String>,
+}
+
+/// The site fields resolved so far, by the site's base URL. Trackers are rebuilt for each
+/// request, so the cache outlives them; only a successful lookup is kept.
+static SITE_FIELDS: LazyLock<Mutex<HashMap<String, Arc<SiteFields>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The site's priorities, by base URL, for turning a priority filter into names.
+static SITE_PRIORITIES: LazyLock<Mutex<HashMap<String, Arc<Vec<IssuePriority>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// [`CAPABILITIES`] with sprint and estimate on only where the site has the field.
+fn capabilities_for(site: &SiteFields) -> IssueCapabilities {
+    IssueCapabilities {
+        cycle: site.sprint.is_some(),
+        estimate: site.points.is_some(),
+        ..CAPABILITIES
+    }
+}
+
+/// The sprint and story-points fields among `/rest/api/3/field`'s answer: the sprint by its
+/// schema, story points by name among the number fields. A site without one gets `None`.
+fn site_fields_of(body: &Value) -> SiteFields {
+    let fields: &[Value] = body.as_array().map_or(&[], Vec::as_slice);
+    let id_of = |field: &Value| owned(field, "/id");
+    let sprint = fields
+        .iter()
+        .find(|field| text(field, "/schema/custom") == Some(SPRINT_SCHEMA))
+        .and_then(id_of);
+    let points = POINTS_NAMES.iter().find_map(|name| {
+        fields
+            .iter()
+            .find(|field| {
+                text(field, "/name").is_some_and(|n| n.eq_ignore_ascii_case(name))
+                    && field.get("custom").and_then(Value::as_bool) != Some(false)
+                    && text(field, "/schema/type").is_none_or(|kind| kind == "number")
+            })
+            .and_then(id_of)
+    });
+    SiteFields { sprint, points }
+}
+
+/// The fields to read an issue with on a site.
+fn read_fields(site: &SiteFields) -> String {
+    let mut fields = SUMMARY_FIELDS.to_owned();
+    for id in [&site.sprint, &site.points].into_iter().flatten() {
+        fields.push(',');
+        fields.push_str(id);
+    }
+    fields
+}
+
+/// Where a Jira priority name ranks, for the names Jira ships with and their usual relatives.
+fn rank_of_name(name: &str) -> Option<IssuePriorityRank> {
+    Some(match name.trim().to_lowercase().as_str() {
+        "highest" | "blocker" | "critical" | "urgent" => IssuePriorityRank::Urgent,
+        "high" | "major" => IssuePriorityRank::High,
+        "medium" | "normal" => IssuePriorityRank::Medium,
+        "low" | "lowest" | "minor" | "trivial" => IssuePriorityRank::Low,
+        _ => return None,
+    })
+}
+
+/// An issue's priority node as a priority. A name that is not a known one ranks Medium here;
+/// [`priorities_of`] places those by position instead.
+fn priority_of(node: &Value) -> Option<IssuePriority> {
+    let name = owned(node, "/name")?;
+    Some(IssuePriority {
+        id: owned(node, "/id").unwrap_or_default(),
+        rank: rank_of_name(&name).unwrap_or(IssuePriorityRank::Medium),
+        name,
+    })
+}
+
+/// The site's priorities from `GET /rest/api/3/priority`, which lists the highest first. A
+/// name ranks by [`rank_of_name`]; any other by its place in the list (first Urgent, last Low).
+fn priorities_of(body: &Value) -> Vec<IssuePriority> {
+    let nodes = body.as_array().map_or(&[][..], Vec::as_slice);
+    let last = nodes.len().saturating_sub(1).max(1);
+    nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(at, node)| {
+            let name = owned(node, "/name")?;
+            let rank = rank_of_name(&name).unwrap_or(match at * 3 / last {
+                0 => IssuePriorityRank::Urgent,
+                1 => IssuePriorityRank::High,
+                2 => IssuePriorityRank::Medium,
+                _ => IssuePriorityRank::Low,
+            });
+            Some(IssuePriority {
+                id: owned(node, "/id").unwrap_or_default(),
+                name,
+                rank,
+            })
+        })
+        .collect()
+}
+
+/// The sprint field's value (an array of sprints) as a cycle: the active sprint, else the
+/// latest one listed.
+fn sprint_of(value: &Value) -> Option<IssueCycle> {
+    let sprints = value.as_array()?;
+    let sprint = sprints
+        .iter()
+        .find(|sprint| text(sprint, "/state").is_some_and(|s| s.eq_ignore_ascii_case("active")))
+        .or_else(|| sprints.last())?;
+    Some(IssueCycle {
+        name: owned(sprint, "/name")?,
+        ends_at: owned(sprint, "/endDate"),
+    })
+}
+
+/// The story-points field's value as an estimate.
+fn estimate_of(value: &Value) -> Option<IssueEstimate> {
+    Some(IssueEstimate {
+        value: value.as_f64()?,
+        unit: Some("points".to_owned()),
+    })
+}
+
+/// An issue's parent node as a parent.
+fn parent_of(base_url: &str, node: &Value) -> Option<IssueParent> {
+    let key = owned(node, "/key")?;
+    Some(IssueParent {
+        title: owned(node, "/fields/summary").unwrap_or_default(),
+        url: format!("{base_url}/browse/{key}"),
+        key,
+    })
+}
+
+/// A changelog field value as a line of text: empty is "none".
+fn change_text(value: Option<&str>) -> &str {
+    value.filter(|v| !v.is_empty()).unwrap_or("none")
+}
+
+/// An issue's history, oldest first: a [`IssueChange::Opened`] by the reporter, then each
+/// changelog item (status, assignee, labels, anything else as text).
+fn activity_of(node: &Value) -> Vec<IssueActivity> {
+    let fields = node.get("fields").unwrap_or(&Value::Null);
+    let mut activity = vec![IssueActivity {
+        actor: owned(fields, "/reporter/displayName"),
+        at: owned(fields, "/created"),
+        change: IssueChange::Opened,
+    }];
+    let histories = node
+        .pointer("/changelog/histories")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    for history in histories {
+        let actor = owned(history, "/author/displayName");
+        let at = owned(history, "/created");
+        let items = history
+            .get("items")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        for item in items {
+            let from = text(item, "/fromString").filter(|v| !v.is_empty());
+            let to = text(item, "/toString").filter(|v| !v.is_empty());
+            let changes: Vec<IssueChange> =
+                match text(item, "/field").unwrap_or_default() {
+                    "status" => to
+                        .map(|to| IssueChange::StateChanged {
+                            from: from.map(str::to_owned),
+                            to: to.to_owned(),
+                        })
+                        .into_iter()
+                        .collect(),
+                    "assignee" => from
+                        .map(|name| IssueChange::AssigneeRemoved {
+                            assignee: name.to_owned(),
+                        })
+                        .into_iter()
+                        .chain(to.map(|name| IssueChange::AssigneeAdded {
+                            assignee: name.to_owned(),
+                        }))
+                        .collect(),
+                    // Labels are space-separated before and after: the difference is the change.
+                    "labels" => {
+                        let before: Vec<&str> =
+                            from.unwrap_or_default().split_whitespace().collect();
+                        let after: Vec<&str> = to.unwrap_or_default().split_whitespace().collect();
+                        before
+                            .iter()
+                            .filter(|label| !after.contains(label))
+                            .map(|label| IssueChange::LabelRemoved {
+                                label: (*label).to_owned(),
+                            })
+                            .chain(after.iter().filter(|label| !before.contains(label)).map(
+                                |label| IssueChange::LabelAdded {
+                                    label: (*label).to_owned(),
+                                },
+                            ))
+                            .collect()
+                    }
+                    other => vec![IssueChange::Other {
+                        text: format!(
+                            "{other}: {} \u{2192} {}",
+                            change_text(from),
+                            change_text(to)
+                        ),
+                    }],
+                };
+            activity.extend(changes.into_iter().map(|change| IssueActivity {
+                actor: actor.clone(),
+                at: at.clone(),
+                change,
+            }));
+        }
+    }
+    activity
+}
 
 /// Jira does not report what the viewer may do: its pickers are offered and a refusal surfaces
 /// as the error the tracker gives (OT plan 389a511d, decision b).
@@ -71,6 +315,8 @@ pub struct JiraTracker {
     project: String,
     /// `https://<site>` unless a test points it elsewhere.
     base_url: String,
+    /// How long one count may take before it is left out.
+    count_timeout: Duration,
 }
 
 /// Escape `text` for the inside of a JQL string literal.
@@ -78,8 +324,29 @@ fn jql_escape(text: &str) -> String {
     text.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-/// The JQL for a listing of `project`'s issues.
-fn jql(project: &str, filter: &IssueFilter) -> String {
+/// The names of the site's priorities that rank `rank`, from its list; Jira's own names when
+/// the list is unknown.
+fn priority_names(rank: IssuePriorityRank, priorities: &[IssuePriority]) -> Vec<String> {
+    let known: Vec<String> = priorities
+        .iter()
+        .filter(|priority| priority.rank == rank)
+        .map(|priority| priority.name.clone())
+        .collect();
+    if !known.is_empty() {
+        return known;
+    }
+    match rank {
+        IssuePriorityRank::Urgent => vec!["Highest".to_owned()],
+        IssuePriorityRank::High => vec!["High".to_owned()],
+        IssuePriorityRank::Medium => vec!["Medium".to_owned()],
+        IssuePriorityRank::Low => vec!["Low".to_owned(), "Lowest".to_owned()],
+        IssuePriorityRank::None => Vec::new(),
+    }
+}
+
+/// The JQL conditions of a listing of a project's issues, without an order. `priorities` is the
+/// site's list, to turn a priority filter back into its names.
+fn jql_where(project: &str, filter: &IssueFilter, priorities: &[IssuePriority]) -> String {
     let mut clauses = vec![format!("project = \"{}\"", jql_escape(project))];
     match filter.state {
         IssueStateFilter::Open => clauses.push("statusCategory != Done".to_owned()),
@@ -101,7 +368,31 @@ fn jql(project: &str, filter: &IssueFilter) -> String {
     if !query.is_empty() {
         clauses.push(format!("text ~ \"{}\"", jql_escape(query)));
     }
-    format!("{} ORDER BY updated DESC", clauses.join(" AND "))
+    match filter.priority {
+        Some(IssuePriorityRank::None) => clauses.push("priority is EMPTY".to_owned()),
+        Some(rank) => {
+            let names: Vec<String> = priority_names(rank, priorities)
+                .iter()
+                .map(|name| format!("\"{}\"", jql_escape(name)))
+                .collect();
+            clauses.push(format!("priority in ({})", names.join(", ")));
+        }
+        None => {}
+    }
+    clauses.join(" AND ")
+}
+
+/// The JQL for a listing of a project's issues.
+fn jql(project: &str, filter: &IssueFilter, priorities: &[IssuePriority]) -> String {
+    let order = match filter.sort {
+        IssueSort::Updated => "updated DESC",
+        IssueSort::Created => "created DESC",
+        IssueSort::Priority => "priority DESC, updated DESC",
+    };
+    format!(
+        "{} ORDER BY {order}",
+        jql_where(project, filter, priorities)
+    )
 }
 
 /// `text` percent-encoded for a URL path segment or query value.
@@ -226,7 +517,7 @@ fn jira_labels(names: &[String]) -> Result<Vec<String>, IssueError> {
 }
 
 /// An issue node as a summary; `base_url` makes its page.
-fn summary(base_url: &str, node: &Value) -> Result<IssueSummary, IssueError> {
+fn summary(base_url: &str, node: &Value, site: &SiteFields) -> Result<IssueSummary, IssueError> {
     let key = owned(node, "/key")
         .ok_or_else(|| IssueError::Failed("Jira returned an issue with no key".to_owned()))?;
     let fields = node.get("fields").unwrap_or(&Value::Null);
@@ -248,6 +539,21 @@ fn summary(base_url: &str, node: &Value) -> Result<IssueSummary, IssueError> {
             .filter_map(|label| label.as_str().map(IssueLabel::named))
             .collect(),
         updated_at: owned(fields, "/updated"),
+        priority: fields.get("priority").and_then(priority_of),
+        project: None,
+        cycle: site
+            .sprint
+            .as_ref()
+            .and_then(|id| fields.get(id))
+            .and_then(sprint_of),
+        estimate: site
+            .points
+            .as_ref()
+            .and_then(|id| fields.get(id))
+            .and_then(estimate_of),
+        parent: fields
+            .get("parent")
+            .and_then(|parent| parent_of(base_url, parent)),
     })
 }
 
@@ -261,7 +567,7 @@ fn comment(node: &Value) -> IssueComment {
 }
 
 /// An issue node read in full.
-fn issue(base_url: &str, node: &Value) -> Result<Issue, IssueError> {
+fn issue(base_url: &str, node: &Value, site: &SiteFields) -> Result<Issue, IssueError> {
     let fields = node.get("fields").unwrap_or(&Value::Null);
     // Jira lists a comment thread oldest first.
     let comments = fields
@@ -277,11 +583,13 @@ fn issue(base_url: &str, node: &Value) -> Result<Issue, IssueError> {
             .map(adf_to_text)
             .unwrap_or_default(),
         author: owned(fields, "/reporter/displayName"),
+        reporter: owned(fields, "/reporter/displayName"),
         created_at: owned(fields, "/created"),
         comments,
-        capabilities: CAPABILITIES,
+        capabilities: capabilities_for(site),
         permissions: PERMISSIONS,
-        ..Issue::new(summary(base_url, node)?)
+        activity: activity_of(node),
+        ..Issue::new(summary(base_url, node, site)?)
     })
 }
 
@@ -478,6 +786,7 @@ impl JiraTracker {
             base_url: format!("https://{site}"),
             site,
             project: project.trim().to_owned(),
+            count_timeout: COUNT_TIMEOUT,
         }
     }
 
@@ -564,17 +873,116 @@ impl JiraTracker {
         Ok(format!("/rest/api/3/issue/{}", encode(key)))
     }
 
+    /// The site's sprint and story-points fields, looked up once and kept. A lookup that fails
+    /// (other than by cancelling) reads as a site with neither, and is tried again next time,
+    /// so listing never depends on it.
+    async fn site_fields(&self, cancel: &CancellationToken) -> Result<Arc<SiteFields>, IssueError> {
+        if let Some(site) = self.cached_fields() {
+            return Ok(site);
+        }
+        match self
+            .call(Method::GET, "/rest/api/3/field", None, None, cancel)
+            .await
+        {
+            Ok(body) => {
+                let site = Arc::new(site_fields_of(&body));
+                SITE_FIELDS
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(self.base_url.clone(), Arc::clone(&site));
+                Ok(site)
+            }
+            Err(IssueError::Cancelled) => Err(IssueError::Cancelled),
+            Err(_) => Ok(Arc::new(SiteFields::default())),
+        }
+    }
+
+    /// The site's fields if they were looked up already.
+    fn cached_fields(&self) -> Option<Arc<SiteFields>> {
+        SITE_FIELDS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&self.base_url)
+            .cloned()
+    }
+
+    /// The site's priorities, highest first, looked up once and kept.
+    async fn priority_list(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<Arc<Vec<IssuePriority>>, IssueError> {
+        if let Some(list) = SITE_PRIORITIES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&self.base_url)
+            .cloned()
+        {
+            return Ok(list);
+        }
+        let body = self
+            .call(Method::GET, "/rest/api/3/priority", None, None, cancel)
+            .await?;
+        let list = Arc::new(priorities_of(&body));
+        SITE_PRIORITIES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(self.base_url.clone(), Arc::clone(&list));
+        Ok(list)
+    }
+
+    /// The priorities a filter needs to name, when it filters by one: empty (so Jira's own names
+    /// apply) when it does not or the list cannot be read.
+    async fn priorities_for(
+        &self,
+        filter: &IssueFilter,
+        cancel: &CancellationToken,
+    ) -> Result<Arc<Vec<IssuePriority>>, IssueError> {
+        if filter.priority.is_none() {
+            return Ok(Arc::default());
+        }
+        match self.priority_list(cancel).await {
+            Err(IssueError::Cancelled) => Err(IssueError::Cancelled),
+            Err(_) => Ok(Arc::default()),
+            Ok(list) => Ok(list),
+        }
+    }
+
+    /// How many issues `filter` admits, approximately; `None` when Jira is slow, refuses or
+    /// fails, so one tab's badge never costs the others.
+    async fn count(
+        &self,
+        filter: &IssueFilter,
+        cancel: &CancellationToken,
+    ) -> Result<Option<IssueCount>, IssueError> {
+        let request = self.call(
+            Method::POST,
+            "/rest/api/3/search/approximate-count",
+            Some(json!({ "jql": jql_where(&self.project, filter, &[]) })),
+            None,
+            cancel,
+        );
+        match tokio::time::timeout(self.count_timeout, request).await {
+            Ok(Ok(body)) => Ok(body
+                .get("count")
+                .and_then(Value::as_u64)
+                .map(IssueCount::exact)),
+            Ok(Err(IssueError::Cancelled)) => Err(IssueError::Cancelled),
+            Ok(Err(_)) | Err(_) => Ok(None),
+        }
+    }
+
     /// Issue `key` as a summary.
     async fn issue_summary(
         &self,
         key: &str,
         cancel: &CancellationToken,
     ) -> Result<IssueSummary, IssueError> {
-        let path = format!("{}?fields={SUMMARY_FIELDS}", Self::issue_path(key)?);
+        let site = self.site_fields(cancel).await?;
+        let path = format!("{}?fields={}", Self::issue_path(key)?, read_fields(&site));
         let node = self
             .call(Method::GET, &path, None, Some(key), cancel)
             .await?;
-        summary(&self.base_url, &node)
+        summary(&self.base_url, &node, &site)
     }
 
     /// The moves Jira offers issue `key` now.
@@ -658,14 +1066,17 @@ impl IssueTracker for JiraTracker {
     ) -> BoxFuture<'a, Result<Vec<IssueSummary>, IssueError>> {
         Box::pin(async move {
             self.require_project()?;
+            let site = self.site_fields(cancel).await?;
+            let priorities = self.priorities_for(filter, cancel).await?;
+            let fields: Vec<String> = read_fields(&site).split(',').map(str::to_owned).collect();
             let body = self
                 .call(
                     Method::POST,
                     "/rest/api/3/search/jql",
                     Some(json!({
-                        "jql": jql(&self.project, filter),
+                        "jql": jql(&self.project, filter, &priorities),
                         "maxResults": filter.capped_limit(),
-                        "fields": ["summary", "status", "assignee", "labels", "updated"],
+                        "fields": fields,
                     })),
                     None,
                     cancel,
@@ -675,7 +1086,7 @@ impl IssueTracker for JiraTracker {
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
-                .map(|node| summary(&self.base_url, node))
+                .map(|node| summary(&self.base_url, node, &site))
                 .collect()
         })
     }
@@ -686,19 +1097,95 @@ impl IssueTracker for JiraTracker {
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<Issue, IssueError>> {
         Box::pin(async move {
+            let site = self.site_fields(cancel).await?;
             let path = format!(
-                "{}?fields={SUMMARY_FIELDS},description,reporter,created,comment",
-                Self::issue_path(key)?
+                "{}?fields={},description,reporter,created,comment&expand=changelog",
+                Self::issue_path(key)?,
+                read_fields(&site)
             );
             let node = self
                 .call(Method::GET, &path, None, Some(key), cancel)
                 .await?;
-            issue(&self.base_url, &node)
+            issue(&self.base_url, &node, &site)
         })
     }
 
+    /// Sprint and estimate are on once the site's fields are resolved (the first listing or
+    /// read does it) and it has them; until then they are off.
     fn capabilities(&self) -> IssueCapabilities {
-        CAPABILITIES
+        self.cached_fields()
+            .map_or(CAPABILITIES, |site| capabilities_for(&site))
+    }
+
+    fn priorities<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<IssuePriority>, IssueError>> {
+        Box::pin(async move { Ok(self.priority_list(cancel).await?.as_ref().clone()) })
+    }
+
+    fn set_priority<'a>(
+        &'a self,
+        key: &'a str,
+        priority_id: Option<&'a str>,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Issue, IssueError>> {
+        Box::pin(async move {
+            let path = Self::issue_path(key)?;
+            let id = priority_id.map(str::trim).filter(|id| !id.is_empty());
+            let priority = id.map_or(Value::Null, |id| json!({ "id": id }));
+            let sent = self
+                .call(
+                    Method::PUT,
+                    &path,
+                    Some(json!({ "fields": { "priority": priority } })),
+                    Some(key),
+                    cancel,
+                )
+                .await;
+            match (sent, id) {
+                (Ok(_), _) => {}
+                // Many Jira projects require a priority, so clearing one can be refused.
+                (Err(IssueError::Failed(why)), None) => {
+                    return Err(IssueError::Invalid(format!(
+                        "Jira would not clear the priority ({why}): choose one instead"
+                    )));
+                }
+                (Err(err), _) => return Err(err),
+            }
+            self.reread(key, cancel).await
+        })
+    }
+
+    fn counts<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<IssueCounts, IssueError>> {
+        Box::pin(async move {
+            self.require_project()?;
+            let tab = |state, assignee: Option<&str>| IssueFilter {
+                state,
+                assignee: assignee.map(str::to_owned),
+                ..IssueFilter::default()
+            };
+            let open = tab(IssueStateFilter::Open, None);
+            let assigned = tab(IssueStateFilter::Open, Some("@me"));
+            let closed = tab(IssueStateFilter::Closed, None);
+            let all = tab(IssueStateFilter::All, None);
+            // One call per tab, together: each is allowed a few seconds and may come back empty.
+            let (open, assigned, closed, all) = tokio::join!(
+                self.count(&open, cancel),
+                self.count(&assigned, cancel),
+                self.count(&closed, cancel),
+                self.count(&all, cancel),
+            );
+            Ok(IssueCounts {
+                open: open?,
+                assigned: assigned?,
+                closed: closed?,
+                all: all?,
+            })
+        })
     }
 
     fn labels<'a>(
@@ -933,7 +1420,7 @@ mod tests {
     /// `me@acme.com:tok`, base64.
     const BASIC: &str = "Basic bWVAYWNtZS5jb206dG9r";
     const SUMMARY_TARGET: &str =
-        "/rest/api/3/issue/ENG-1?fields=summary,status,assignee,labels,updated";
+        "/rest/api/3/issue/ENG-1?fields=summary,status,assignee,labels,updated,priority,parent";
 
     fn secrets() -> Result<Arc<MemorySecretStore>, Box<dyn std::error::Error>> {
         let secrets = Arc::new(MemorySecretStore::new());
@@ -952,6 +1439,14 @@ mod tests {
 
     fn tracker(mock: &Mock) -> Result<JiraTracker, Box<dyn std::error::Error>> {
         Ok(JiraTracker::new(secrets()?, None, SITE, "ENG").with_base_url(&mock.url))
+    }
+
+    /// The requests the mock saw, less the one-time lookup of the site's custom fields.
+    fn calls(mock: &Mock) -> Vec<crate::http::mock::Seen> {
+        mock.seen()
+            .into_iter()
+            .filter(|seen| seen.target != "/rest/api/3/field")
+            .collect()
     }
 
     fn node(key: &str, status: (&str, &str)) -> Value {
@@ -1027,10 +1522,19 @@ mod tests {
         let tracker = JiraTracker::new(Arc::new(MemorySecretStore::new()), None, SITE, "ENG");
         let caps = tracker.capabilities();
         assert!(caps.set_labels && caps.set_assignees && !caps.multiple_assignees);
+        // Priority, parent, history and counts are the site-independent extras; sprint and
+        // estimate wait for the site's fields.
+        assert!(caps.priority && caps.set_priority && caps.parent && caps.activity && caps.counts);
+        assert!(!caps.cycle && !caps.estimate && !caps.project);
         assert_eq!(
             IssueCapabilities {
                 set_labels: false,
                 set_assignees: false,
+                priority: false,
+                set_priority: false,
+                parent: false,
+                activity: false,
+                counts: false,
                 ..caps
             },
             IssueCapabilities::default()
@@ -1077,7 +1581,7 @@ mod tests {
                 .iter()
                 .all(|l| l.color.is_none() && l.description.is_none())
         );
-        let seen = mock.seen();
+        let seen = calls(&mock);
         assert_eq!(seen.len(), 2);
         assert_eq!(seen[0].method, "GET");
         assert_eq!(
@@ -1115,7 +1619,7 @@ mod tests {
         assert_eq!(users.len(), USER_PAGE + 1);
         assert_eq!(users[0].login, "Aaron", "sorted by login");
         assert!(users.iter().all(|u| u.id != "app-1" && u.id != "acc-gone"));
-        let seen = mock.seen();
+        let seen = calls(&mock);
         assert_eq!(seen.len(), 2);
         assert_eq!(
             seen[0].target,
@@ -1139,7 +1643,7 @@ mod tests {
             )
             .await?;
         assert_eq!(issue.summary.key, "ENG-1");
-        let seen = mock.seen();
+        let seen = calls(&mock);
         assert_eq!(seen.len(), 2);
         assert_eq!(seen[0].method, "PUT");
         assert_eq!(seen[0].target, "/rest/api/3/issue/ENG-1");
@@ -1162,7 +1666,10 @@ mod tests {
         tracker(&mock)?
             .set_labels("ENG-1", &[], &CancellationToken::new())
             .await?;
-        assert_eq!(mock.seen()[0].json(), json!({ "fields": { "labels": [] } }));
+        assert_eq!(
+            calls(&mock)[0].json(),
+            json!({ "fields": { "labels": [] } })
+        );
         Ok(())
     }
 
@@ -1177,7 +1684,7 @@ mod tests {
             )
             .await;
         assert!(matches!(err, Err(IssueError::Invalid(why)) if why.contains("two words")));
-        assert!(mock.seen().is_empty());
+        assert!(calls(&mock).is_empty());
         Ok(())
     }
 
@@ -1202,7 +1709,7 @@ mod tests {
         );
         assert_eq!(puts[0].json(), json!({ "accountId": "acc-1" }));
         assert_eq!(puts[1].json(), json!({ "accountId": null }));
-        assert_eq!(mock.seen().len(), 4, "each write is read back");
+        assert_eq!(calls(&mock).len(), 4, "each write is read back");
         Ok(())
     }
 
@@ -1217,7 +1724,7 @@ mod tests {
             )
             .await;
         assert!(matches!(err, Err(IssueError::Invalid(_))));
-        assert!(mock.seen().is_empty());
+        assert!(calls(&mock).is_empty());
         Ok(())
     }
 
@@ -1265,7 +1772,7 @@ mod tests {
                 &CancellationToken::new(),
             )
             .await?;
-        let seen = mock.seen();
+        let seen = calls(&mock);
         assert_eq!(seen.len(), 2, "no user lookup");
         assert_eq!(
             seen[0].json()["fields"]["assignee"],
@@ -1277,7 +1784,7 @@ mod tests {
     #[test]
     fn jql_covers_each_filter() {
         assert_eq!(
-            jql("ENG", &IssueFilter::default()),
+            jql("ENG", &IssueFilter::default(), &[]),
             "project = \"ENG\" AND statusCategory != Done ORDER BY updated DESC"
         );
         let closed = IssueFilter {
@@ -1285,14 +1792,17 @@ mod tests {
             ..IssueFilter::default()
         };
         assert_eq!(
-            jql("ENG", &closed),
+            jql("ENG", &closed, &[]),
             "project = \"ENG\" AND statusCategory = Done ORDER BY updated DESC"
         );
         let all = IssueFilter {
             state: IssueStateFilter::All,
             ..IssueFilter::default()
         };
-        assert_eq!(jql("ENG", &all), "project = \"ENG\" ORDER BY updated DESC");
+        assert_eq!(
+            jql("ENG", &all, &[]),
+            "project = \"ENG\" ORDER BY updated DESC"
+        );
         let full = IssueFilter {
             state: IssueStateFilter::All,
             assignee: Some("@me".to_owned()),
@@ -1301,7 +1811,7 @@ mod tests {
             ..IssueFilter::default()
         };
         assert_eq!(
-            jql("ENG", &full),
+            jql("ENG", &full, &[]),
             "project = \"ENG\" AND assignee = currentUser() AND labels = \"bug\" AND \
              labels = \"ui\" AND text ~ \"crash\" ORDER BY updated DESC"
         );
@@ -1311,7 +1821,7 @@ mod tests {
             ..IssueFilter::default()
         };
         assert_eq!(
-            jql("ENG", &named),
+            jql("ENG", &named, &[]),
             "project = \"ENG\" AND assignee = \"Alice\" ORDER BY updated DESC"
         );
     }
@@ -1325,7 +1835,7 @@ mod tests {
             ..IssueFilter::default()
         };
         assert_eq!(
-            jql("E\"NG", &filter),
+            jql("E\"NG", &filter, &[]),
             r#"project = "E\"NG" AND labels = "a\"b" AND text ~ "say \"hi\" \\o/" ORDER BY updated DESC"#
         );
     }
@@ -1428,7 +1938,7 @@ mod tests {
             issues[0].updated_at.as_deref(),
             Some("2026-12-01T10:00:00.000+0000")
         );
-        let seen = mock.seen();
+        let seen = calls(&mock);
         assert_eq!(
             (seen[0].method.as_str(), seen[0].target.as_str()),
             ("POST", "/rest/api/3/search/jql")
@@ -1439,7 +1949,7 @@ mod tests {
             json!({
                 "jql": "project = \"ENG\" AND statusCategory != Done ORDER BY updated DESC",
                 "maxResults": 50,
-                "fields": ["summary", "status", "assignee", "labels", "updated"],
+                "fields": ["summary", "status", "assignee", "labels", "updated", "priority", "parent"],
             })
         );
         Ok(())
@@ -1481,9 +1991,9 @@ mod tests {
             [(Some("Carol"), "first"), (Some("Dan"), "second")]
         );
         assert_eq!(
-            mock.seen()[0].target,
-            "/rest/api/3/issue/ENG-1?fields=summary,status,assignee,labels,updated,\
-             description,reporter,created,comment"
+            calls(&mock)[0].target,
+            "/rest/api/3/issue/ENG-1?fields=summary,status,assignee,labels,updated,priority,\
+             parent,description,reporter,created,comment&expand=changelog"
         );
         Ok(())
     }
@@ -1505,7 +2015,7 @@ mod tests {
             .await?;
         assert_eq!(made.author.as_deref(), Some("Me"));
         assert_eq!(made.body, "On it");
-        let seen = mock.seen();
+        let seen = calls(&mock);
         assert_eq!(
             (seen[0].method.as_str(), seen[0].target.as_str()),
             ("POST", "/rest/api/3/issue/ENG-1/comment")
@@ -1532,7 +2042,10 @@ mod tests {
         let moves = tracker(&mock)?
             .transitions("ENG-1", &CancellationToken::new())
             .await?;
-        assert_eq!(mock.seen()[0].target, "/rest/api/3/issue/ENG-1/transitions");
+        assert_eq!(
+            calls(&mock)[0].target,
+            "/rest/api/3/issue/ENG-1/transitions"
+        );
         let got: Vec<_> = moves
             .iter()
             .map(|t| (t.id.as_str(), t.name.as_str(), t.to.category))
@@ -1560,7 +2073,7 @@ mod tests {
             .transition("ENG-1", "11", &CancellationToken::new())
             .await?;
         assert_eq!(moved.state.category, IssueStateCategory::Started);
-        let seen = mock.seen();
+        let seen = calls(&mock);
         assert_eq!(seen.len(), 3);
         assert_eq!(seen[1].method, "POST");
         assert_eq!(seen[1].json(), json!({ "transition": { "id": "11" } }));
@@ -1575,7 +2088,7 @@ mod tests {
             .transition("ENG-1", "99", &CancellationToken::new())
             .await;
         assert!(matches!(err, Err(IssueError::Invalid(_))));
-        assert!(mock.seen().iter().all(|seen| seen.method == "GET"));
+        assert!(calls(&mock).iter().all(|seen| seen.method == "GET"));
         Ok(())
     }
 
@@ -1601,7 +2114,7 @@ mod tests {
             )
             .await?;
         assert_eq!(created.key, "ENG-9");
-        let seen = mock.seen();
+        let seen = calls(&mock);
         assert_eq!(seen.len(), 3);
         assert_eq!(seen[0].target, "/rest/api/3/myself");
         assert_eq!(
@@ -1617,7 +2130,7 @@ mod tests {
         );
         assert_eq!(
             seen[2].target,
-            "/rest/api/3/issue/ENG-9?fields=summary,status,assignee,labels,updated"
+            "/rest/api/3/issue/ENG-9?fields=summary,status,assignee,labels,updated,priority,parent"
         );
         Ok(())
     }
@@ -1644,7 +2157,7 @@ mod tests {
                 &CancellationToken::new(),
             )
             .await?;
-        let seen = mock.seen();
+        let seen = calls(&mock);
         assert_eq!(seen[0].target, "/rest/api/3/user/search?query=Al%20Ice");
         assert_eq!(
             seen[1].json()["fields"]["assignee"],
@@ -1667,7 +2180,7 @@ mod tests {
             )
             .await;
         assert!(matches!(err, Err(IssueError::Invalid(_))));
-        assert!(mock.seen().is_empty());
+        assert!(calls(&mock).is_empty());
         Ok(())
     }
 
@@ -1681,7 +2194,7 @@ mod tests {
             none.list(&IssueFilter::default(), &cancel).await,
             Err(IssueError::Unavailable(why)) if why.contains("add your email and API token")
         ));
-        assert!(mock.seen().is_empty(), "nothing is sent without a login");
+        assert!(calls(&mock).is_empty(), "nothing is sent without a login");
         assert!(matches!(
             tracker(&mock)?.list(&IssueFilter::default(), &cancel).await,
             Err(IssueError::Unavailable(why)) if why.contains("refused")
@@ -1736,9 +2249,452 @@ mod tests {
         assert_eq!(keys, ["ENG", "OPS"]);
         assert_eq!(projects[0].name, "Engineering");
         assert_eq!(
-            mock.seen()[0].target,
+            calls(&mock)[0].target,
             "/rest/api/3/project/search?maxResults=100&orderBy=name"
         );
+        Ok(())
+    }
+
+    /// The site's `/rest/api/3/field` answer, as recorded from a Jira Cloud site.
+    fn field_list() -> Value {
+        json!([
+            { "id": "summary", "name": "Summary", "custom": false,
+              "schema": { "type": "string", "system": "summary" } },
+            { "id": "customfield_10016", "name": "Story point estimate", "custom": true,
+              "schema": { "type": "number",
+                  "custom": "com.atlassian.jira.plugin.system.customfieldtypes:float" } },
+            { "id": "customfield_10020", "name": "Sprint", "custom": true,
+              "schema": { "type": "array", "items": "json",
+                  "custom": "com.pyxis.greenhopper.jira:gh-sprint" } },
+            { "id": "customfield_10030", "name": "Story Points", "custom": true,
+              "schema": { "type": "number",
+                  "custom": "com.atlassian.jira.plugin.system.customfieldtypes:float" } },
+        ])
+    }
+
+    #[test]
+    fn site_fields_resolve_sprint_by_schema_and_points_by_name() {
+        let site = site_fields_of(&field_list());
+        assert_eq!(site.sprint.as_deref(), Some("customfield_10020"));
+        // "Story Points" wins over "Story point estimate".
+        assert_eq!(site.points.as_deref(), Some("customfield_10030"));
+        let team = json!([{ "id": "customfield_10016", "name": "Story point estimate",
+            "custom": true, "schema": { "type": "number" } }]);
+        assert_eq!(
+            site_fields_of(&team),
+            SiteFields {
+                sprint: None,
+                points: Some("customfield_10016".to_owned())
+            }
+        );
+        assert_eq!(site_fields_of(&json!([])), SiteFields::default());
+        assert_eq!(site_fields_of(&Value::Null), SiteFields::default());
+    }
+
+    #[tokio::test]
+    async fn custom_fields_are_looked_up_once_and_mapped() -> TestResult {
+        let mock = Mock::start(|seen| {
+            if seen.target == "/rest/api/3/field" {
+                return ok(&field_list());
+            }
+            let mut issue = node("ENG-1", ("To Do", "new"));
+            issue["fields"]["priority"] = json!({ "id": "1", "name": "Highest" });
+            issue["fields"]["parent"] =
+                json!({ "key": "ENG-0", "fields": { "summary": "The epic" } });
+            issue["fields"]["customfield_10020"] = json!([
+                { "id": 1, "name": "Sprint 1", "state": "closed", "endDate": "2026-11-01T00:00:00.000Z" },
+                { "id": 2, "name": "Sprint 2", "state": "active", "endDate": "2026-12-15T00:00:00.000Z" },
+                { "id": 3, "name": "Sprint 3", "state": "future" },
+            ]);
+            issue["fields"]["customfield_10030"] = json!(5.0);
+            ok(&json!({ "issues": [issue] }))
+        })
+        .await?;
+        let tracker = tracker(&mock)?;
+        assert!(!tracker.capabilities().cycle, "unresolved until first use");
+        let cancel = CancellationToken::new();
+        let first = tracker.list(&IssueFilter::default(), &cancel).await?;
+        tracker.list(&IssueFilter::default(), &cancel).await?;
+        let seen = mock.seen();
+        let lookups = seen
+            .iter()
+            .filter(|s| s.target == "/rest/api/3/field")
+            .count();
+        assert_eq!(lookups, 1, "resolved once per site");
+        let searches: Vec<_> = seen.iter().filter(|s| s.method == "POST").collect();
+        let fields = searches[0].json()["fields"].clone();
+        assert!(fields.as_array().is_some_and(|f| {
+            f.contains(&json!("customfield_10020")) && f.contains(&json!("customfield_10030"))
+        }));
+        let issue = &first[0];
+        assert_eq!(
+            issue.priority,
+            Some(IssuePriority {
+                id: "1".to_owned(),
+                name: "Highest".to_owned(),
+                rank: IssuePriorityRank::Urgent
+            })
+        );
+        assert_eq!(
+            issue.cycle,
+            Some(IssueCycle {
+                name: "Sprint 2".to_owned(),
+                ends_at: Some("2026-12-15T00:00:00.000Z".to_owned())
+            })
+        );
+        assert_eq!(
+            issue.estimate,
+            Some(IssueEstimate {
+                value: 5.0,
+                unit: Some("points".to_owned())
+            })
+        );
+        assert_eq!(
+            issue.parent,
+            Some(IssueParent {
+                key: "ENG-0".to_owned(),
+                title: "The epic".to_owned(),
+                url: format!("{}/browse/ENG-0", mock.url)
+            })
+        );
+        let caps = tracker.capabilities();
+        assert!(caps.cycle && caps.estimate);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_site_without_sprint_or_points_still_lists_with_those_off() -> TestResult {
+        let mock = Mock::start(|seen| {
+            if seen.target == "/rest/api/3/field" {
+                return ok(&json!([{ "id": "summary", "name": "Summary", "custom": false }]));
+            }
+            if seen.method == "GET" {
+                return ok(&node("ENG-1", ("To Do", "new")));
+            }
+            ok(&json!({ "issues": [node("ENG-1", ("To Do", "new"))] }))
+        })
+        .await?;
+        let tracker = tracker(&mock)?;
+        let cancel = CancellationToken::new();
+        let issues = tracker.list(&IssueFilter::default(), &cancel).await?;
+        assert_eq!(issues.len(), 1);
+        assert_eq!(
+            (issues[0].cycle.clone(), issues[0].estimate.clone()),
+            (None, None)
+        );
+        let caps = tracker.capabilities();
+        assert!(!caps.cycle && !caps.estimate && caps.priority && caps.counts);
+        let issue = tracker.get("ENG-1", &cancel).await?;
+        assert!(!issue.capabilities.cycle && !issue.capabilities.estimate);
+        assert!(issue.capabilities.activity);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_failed_field_lookup_does_not_fail_the_listing() -> TestResult {
+        let mock = Mock::start(|seen| {
+            if seen.target == "/rest/api/3/field" {
+                return (500, "{}".to_owned());
+            }
+            ok(&json!({ "issues": [node("ENG-1", ("To Do", "new"))] }))
+        })
+        .await?;
+        let issues = tracker(&mock)?
+            .list(&IssueFilter::default(), &CancellationToken::new())
+            .await?;
+        assert_eq!(issues.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn get_maps_reporter_and_a_changelog_oldest_first() -> TestResult {
+        let mock = Mock::start(|_| {
+            let mut issue = node("ENG-1", ("Done", "done"));
+            issue["fields"]["reporter"] = user_node("acc-9", "Rita");
+            issue["fields"]["created"] = json!("2026-11-01T09:00:00.000+0000");
+            issue["changelog"] = json!({ "histories": [
+                { "created": "2026-11-02T09:00:00.000+0000", "author": { "displayName": "Alice" },
+                  "items": [
+                    { "field": "status", "fromString": "To Do", "toString": "In Progress" },
+                    { "field": "assignee", "fromString": null, "toString": "Alice" },
+                ] },
+                { "created": "2026-11-03T09:00:00.000+0000", "author": { "displayName": "Bob" },
+                  "items": [
+                    { "field": "labels", "fromString": "bug ui", "toString": "ui backend" },
+                    { "field": "assignee", "fromString": "Alice", "toString": "Bob" },
+                    { "field": "Fix Version", "fromString": null, "toString": "1.2" },
+                ] },
+            ] });
+            ok(&issue)
+        })
+        .await?;
+        let issue = tracker(&mock)?
+            .get("ENG-1", &CancellationToken::new())
+            .await?;
+        assert_eq!(issue.reporter.as_deref(), Some("Rita"));
+        let entry = |actor: &str, at: &str, change| IssueActivity {
+            actor: Some(actor.to_owned()),
+            at: Some(at.to_owned()),
+            change,
+        };
+        let (d2, d3) = (
+            "2026-11-02T09:00:00.000+0000",
+            "2026-11-03T09:00:00.000+0000",
+        );
+        assert_eq!(
+            issue.activity,
+            vec![
+                entry("Rita", "2026-11-01T09:00:00.000+0000", IssueChange::Opened),
+                entry(
+                    "Alice",
+                    d2,
+                    IssueChange::StateChanged {
+                        from: Some("To Do".to_owned()),
+                        to: "In Progress".to_owned()
+                    }
+                ),
+                entry(
+                    "Alice",
+                    d2,
+                    IssueChange::AssigneeAdded {
+                        assignee: "Alice".to_owned()
+                    }
+                ),
+                entry(
+                    "Bob",
+                    d3,
+                    IssueChange::LabelRemoved {
+                        label: "bug".to_owned()
+                    }
+                ),
+                entry(
+                    "Bob",
+                    d3,
+                    IssueChange::LabelAdded {
+                        label: "backend".to_owned()
+                    }
+                ),
+                entry(
+                    "Bob",
+                    d3,
+                    IssueChange::AssigneeRemoved {
+                        assignee: "Alice".to_owned()
+                    }
+                ),
+                entry(
+                    "Bob",
+                    d3,
+                    IssueChange::AssigneeAdded {
+                        assignee: "Bob".to_owned()
+                    }
+                ),
+                entry(
+                    "Bob",
+                    d3,
+                    IssueChange::Other {
+                        text: "Fix Version: none \u{2192} 1.2".to_owned()
+                    }
+                ),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn priority_names_rank_and_unknown_ones_rank_by_position() {
+        let list = priorities_of(&json!([
+            { "id": "1", "name": "Highest" },
+            { "id": "2", "name": "Blocker" },
+            { "id": "3", "name": "High" },
+            { "id": "4", "name": "Medium" },
+            { "id": "5", "name": "Lowest" },
+            { "id": "6", "name": "P7" },
+        ]));
+        let ranks: Vec<_> = list.iter().map(|p| p.rank).collect();
+        assert_eq!(
+            ranks,
+            [
+                IssuePriorityRank::Urgent,
+                IssuePriorityRank::Urgent,
+                IssuePriorityRank::High,
+                IssuePriorityRank::Medium,
+                IssuePriorityRank::Low,
+                IssuePriorityRank::Low,
+            ]
+        );
+        assert_eq!(list[5].id, "6");
+    }
+
+    #[test]
+    fn jql_filters_and_sorts_by_priority() {
+        let list = priorities_of(&json!([
+            { "id": "1", "name": "Highest" },
+            { "id": "2", "name": "Blocker" },
+            { "id": "4", "name": "Low" },
+        ]));
+        let urgent = IssueFilter {
+            priority: Some(IssuePriorityRank::Urgent),
+            sort: IssueSort::Priority,
+            ..IssueFilter::default()
+        };
+        assert_eq!(
+            jql("ENG", &urgent, &list),
+            "project = \"ENG\" AND statusCategory != Done AND priority in (\"Highest\", \
+             \"Blocker\") ORDER BY priority DESC, updated DESC"
+        );
+        let none = IssueFilter {
+            priority: Some(IssuePriorityRank::None),
+            sort: IssueSort::Created,
+            ..IssueFilter::default()
+        };
+        assert_eq!(
+            jql("ENG", &none, &list),
+            "project = \"ENG\" AND statusCategory != Done AND priority is EMPTY \
+             ORDER BY created DESC"
+        );
+        let high = IssueFilter {
+            priority: Some(IssuePriorityRank::High),
+            ..IssueFilter::default()
+        };
+        assert!(jql("ENG", &high, &[]).contains("priority in (\"High\")"));
+    }
+
+    #[tokio::test]
+    async fn priorities_list_and_filter_use_the_sites_names() -> TestResult {
+        let mock = Mock::start(|seen| match seen.target.as_str() {
+            "/rest/api/3/priority" => ok(&json!([
+                { "id": "1", "name": "Blocker" },
+                { "id": "3", "name": "Medium" },
+                { "id": "5", "name": "Low" },
+            ])),
+            "/rest/api/3/field" => ok(&json!([])),
+            _ => ok(&json!({ "issues": [] })),
+        })
+        .await?;
+        let tracker = tracker(&mock)?;
+        let cancel = CancellationToken::new();
+        let list = tracker.priorities(&cancel).await?;
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].rank, IssuePriorityRank::Urgent);
+        let filter = IssueFilter {
+            priority: Some(IssuePriorityRank::Urgent),
+            ..IssueFilter::default()
+        };
+        tracker.list(&filter, &cancel).await?;
+        let seen = mock.seen();
+        let search = seen
+            .iter()
+            .find(|s| s.target == "/rest/api/3/search/jql")
+            .ok_or("no search")?;
+        assert!(
+            search.json()["jql"]
+                .as_str()
+                .is_some_and(|q| q.contains("priority in (\"Blocker\")"))
+        );
+        assert_eq!(
+            seen.iter()
+                .filter(|s| s.target == "/rest/api/3/priority")
+                .count(),
+            1,
+            "the list is kept"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn set_priority_puts_the_id_and_clearing_a_refusal_is_invalid() -> TestResult {
+        let mock = Mock::start(|seen| {
+            if seen.method == "PUT" && seen.json()["fields"]["priority"].is_null() {
+                return (
+                    400,
+                    json!({ "errors": { "priority": "Priority is required." } }).to_string(),
+                );
+            }
+            write_mock(seen)
+        })
+        .await?;
+        let tracker = tracker(&mock)?;
+        let cancel = CancellationToken::new();
+        tracker.set_priority("ENG-1", Some("2"), &cancel).await?;
+        let put = calls(&mock)
+            .into_iter()
+            .find(|s| s.method == "PUT")
+            .ok_or("no put")?;
+        assert_eq!(put.target, "/rest/api/3/issue/ENG-1");
+        assert_eq!(
+            put.json(),
+            json!({ "fields": { "priority": { "id": "2" } } })
+        );
+        let cleared = tracker.set_priority("ENG-1", None, &cancel).await;
+        assert!(matches!(cleared,
+            Err(IssueError::Invalid(why)) if why.contains("Priority is required")));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn counts_post_each_tabs_jql_and_leave_out_a_failed_tab() -> TestResult {
+        let mock = Mock::start(|seen| {
+            if seen.target != "/rest/api/3/search/approximate-count" {
+                return ok(&json!({}));
+            }
+            let jql = seen.json()["jql"].as_str().unwrap_or_default().to_owned();
+            if jql.contains("currentUser()") {
+                (500, "{}".to_owned())
+            } else if jql.contains("!= Done") {
+                ok(&json!({ "count": 3 }))
+            } else if jql.contains("= Done") {
+                ok(&json!({ "count": 7 }))
+            } else {
+                ok(&json!({ "count": 10 }))
+            }
+        })
+        .await?;
+        let counts = tracker(&mock)?.counts(&CancellationToken::new()).await?;
+        assert_eq!(
+            counts,
+            IssueCounts {
+                open: Some(IssueCount::exact(3)),
+                assigned: None,
+                closed: Some(IssueCount::exact(7)),
+                all: Some(IssueCount::exact(10)),
+            }
+        );
+        let mut jqls: Vec<String> = mock
+            .seen()
+            .iter()
+            .map(|s| s.json()["jql"].as_str().unwrap_or_default().to_owned())
+            .collect();
+        jqls.sort();
+        assert_eq!(
+            jqls,
+            [
+                "project = \"ENG\"",
+                "project = \"ENG\" AND statusCategory != Done",
+                "project = \"ENG\" AND statusCategory != Done AND assignee = currentUser()",
+                "project = \"ENG\" AND statusCategory = Done",
+            ]
+            .map(str::to_owned)
+        );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_slow_count_times_out_to_none_without_failing_the_rest() -> TestResult {
+        let mock = Mock::start(|seen| {
+            if seen.json()["jql"]
+                .as_str()
+                .is_some_and(|jql| jql.contains("statusCategory = Done"))
+            {
+                std::thread::sleep(Duration::from_millis(600));
+            }
+            ok(&json!({ "count": 4 }))
+        })
+        .await?;
+        let mut tracker = tracker(&mock)?;
+        tracker.count_timeout = Duration::from_millis(150);
+        let counts = tracker.counts(&CancellationToken::new()).await?;
+        assert_eq!(counts.open, Some(IssueCount::exact(4)));
+        assert_eq!(counts.closed, None);
         Ok(())
     }
 }

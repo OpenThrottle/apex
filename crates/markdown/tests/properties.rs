@@ -133,6 +133,10 @@ fn check_blocks(blocks: &[Block]) {
                 .chain(rows)
                 .flat_map(|r| &r.cells)
                 .for_each(|c| check_inlines(&c.content, false)),
+            Block::Collapsible { summary, children } => {
+                check_inlines(summary, false);
+                check_blocks(children);
+            }
             Block::Code { .. } | Block::Rule => {}
         }
     }
@@ -183,6 +187,7 @@ fn block_depth(blocks: &[Block]) -> usize {
         .iter()
         .map(|b| match b {
             Block::Quote { blocks } => 1 + block_depth(blocks),
+            Block::Collapsible { children, .. } => 1 + block_depth(children),
             Block::List { items, .. } => {
                 1 + items
                     .iter()
@@ -216,6 +221,9 @@ fn max_inline_depth(blocks: &[Block]) -> usize {
         .map(|b| match b {
             Block::Heading { content, .. } | Block::Paragraph { content } => inline_depth(content),
             Block::Quote { blocks } => max_inline_depth(blocks),
+            Block::Collapsible { summary, children } => {
+                inline_depth(summary).max(max_inline_depth(children))
+            }
             Block::List { items, .. } => items
                 .iter()
                 .map(|i| max_inline_depth(&i.blocks))

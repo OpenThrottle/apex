@@ -1,0 +1,28 @@
+{
+  "data": {
+    "repository": {
+      "issues": {
+        "nodes": [
+          {
+            "number": 2,
+            "title": "Older",
+            "state": "OPEN",
+            "stateReason": null,
+            "url": "https://github.com/o/r/issues/2",
+            "updatedAt": "2024-01-01T00:00:00Z",
+            "labels": {
+              "nodes": []
+            },
+            "assignees": {
+              "nodes": []
+            }
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false,
+          "endCursor": null
+        }
+      }
+    }
+  }
+}

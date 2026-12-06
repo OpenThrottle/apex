@@ -1,0 +1,117 @@
+{
+  "data": {
+    "repository": {
+      "viewerPermission": "READ",
+      "issue": {
+        "number": 15231,
+        "title": "Support --attach on gh pr review",
+        "state": "CLOSED",
+        "stateReason": "COMPLETED",
+        "url": "https://github.com/cli/cli/issues/15231",
+        "updatedAt": "2026-12-04T16:53:44Z",
+        "createdAt": "2026-12-04T13:33:19Z",
+        "body": "Add an --attach flag to gh pr review.",
+        "viewerCanUpdate": false,
+        "viewerCanDelete": false,
+        "viewerCanLabel": false,
+        "viewerCanAssign": false,
+        "isPinned": false,
+        "author": {
+          "login": "connorads"
+        },
+        "issueType": null,
+        "milestone": null,
+        "parent": null,
+        "closedByPullRequestsReferences": {
+          "nodes": [
+            {
+              "number": 15238,
+              "title": "Add `--attach` to `gh pr review`",
+              "url": "https://github.com/cli/cli/pull/15238",
+              "state": "MERGED"
+            }
+          ]
+        },
+        "timelineItems": {
+          "nodes": [
+            {
+              "__typename": "LabeledEvent",
+              "actor": {
+                "login": "github-actions"
+              },
+              "createdAt": "2026-12-04T13:33:28Z",
+              "label": {
+                "name": "needs-triage"
+              }
+            },
+            {
+              "__typename": "LabeledEvent",
+              "actor": {
+                "login": "cli-triage"
+              },
+              "createdAt": "2026-12-04T13:40:59Z",
+              "label": {
+                "name": "enhancement"
+              }
+            },
+            {
+              "__typename": "LabeledEvent",
+              "actor": {
+                "login": "cli-triage"
+              },
+              "createdAt": "2026-12-04T13:40:59Z",
+              "label": {
+                "name": "gh-pr"
+              }
+            },
+            {
+              "__typename": "UnlabeledEvent",
+              "actor": {
+                "login": "github-actions"
+              },
+              "createdAt": "2026-12-04T13:41:09Z",
+              "label": {
+                "name": "needs-triage"
+              }
+            },
+            {
+              "__typename": "ClosedEvent",
+              "actor": {
+                "login": "BagToad"
+              },
+              "createdAt": "2026-12-04T16:53:45Z"
+            }
+          ],
+          "pageInfo": {
+            "hasNextPage": true,
+            "endCursor": "TL1"
+          }
+        },
+        "labels": {
+          "nodes": [
+            {
+              "name": "enhancement",
+              "color": "0dd8ac",
+              "description": "a request to improve CLI"
+            },
+            {
+              "name": "gh-pr",
+              "color": "DD04FD",
+              "description": "relating to the gh pr command"
+            }
+          ]
+        },
+        "assignees": {
+          "nodes": []
+        },
+        "comments": {
+          "nodes": [],
+          "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": null
+          }
+        }
+      }
+    }
+  }
+}

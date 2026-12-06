@@ -10,7 +10,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::forge::ForgeKind;
-use crate::ids::RepositoryId;
+use crate::ids::{ChatId, RepositoryId};
 use crate::time::UnixMillis;
 
 /// Most issues one listing returns.
@@ -303,6 +303,186 @@ pub struct IssueCapabilities {
     pub issue_types: bool,
     #[serde(default)]
     pub milestones: bool,
+    /// Issues carry a priority ([`IssuePriority`]).
+    #[serde(default)]
+    pub priority: bool,
+    /// The priority can be changed (`issues.setPriority`).
+    #[serde(default)]
+    pub set_priority: bool,
+    /// Issues belong to a project.
+    #[serde(default)]
+    pub project: bool,
+    /// Issues belong to a cycle (Linear) or sprint (Jira).
+    #[serde(default)]
+    pub cycle: bool,
+    /// Issues carry an estimate.
+    #[serde(default)]
+    pub estimate: bool,
+    /// Issues have a parent issue.
+    #[serde(default)]
+    pub parent: bool,
+    /// Issues carry an activity history ([`Issue::activity`]).
+    #[serde(default)]
+    pub activity: bool,
+    /// The tracker answers `issues.counts` for at least some tabs.
+    #[serde(default)]
+    pub counts: bool,
+}
+
+/// How urgent an issue is, whatever a tracker calls its levels. Ordered most urgent first, so a
+/// sort by rank puts urgent issues at the top and unprioritised ones last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum IssuePriorityRank {
+    Urgent,
+    High,
+    Medium,
+    Low,
+    /// No priority set.
+    None,
+}
+
+/// An issue's priority: the tracker's own name for it and where it ranks.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssuePriority {
+    /// What `issues.setPriority` takes: Linear's number, Jira's priority id. Empty where the
+    /// tracker gives none.
+    #[serde(default)]
+    pub id: String,
+    /// The tracker's name for it ("Urgent", "Highest", "P1").
+    pub name: String,
+    pub rank: IssuePriorityRank,
+}
+
+/// The cycle (Linear) or sprint (Jira) an issue is planned in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueCycle {
+    pub name: String,
+    /// When it ends, as the tracker wrote it (RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends_at: Option<String>,
+}
+
+/// An issue's estimate: points, or hours, or whatever the tracker counts in.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueEstimate {
+    pub value: f64,
+    /// What `value` counts ("points", "hours"); none when the tracker does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+}
+
+// A tracker never reports a NaN estimate, so equality is total in practice.
+impl Eq for IssueEstimate {}
+
+/// The issue another one belongs under.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueParent {
+    pub key: String,
+    pub title: String,
+    pub url: String,
+}
+
+/// Where a linked pull request stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LinkedPullRequestState {
+    Open,
+    Merged,
+    Closed,
+}
+
+/// A pull request tied to an issue: one that closes it, or one on its branch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkedPullRequest {
+    /// The number on a forge, the key where a tracker names it otherwise.
+    pub number: String,
+    pub title: String,
+    pub url: String,
+    pub state: LinkedPullRequestState,
+}
+
+/// What changed in one [`IssueActivity`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum IssueChange {
+    Opened,
+    StateChanged {
+        #[serde(default)]
+        from: Option<String>,
+        to: String,
+    },
+    LabelAdded {
+        label: String,
+    },
+    LabelRemoved {
+        label: String,
+    },
+    AssigneeAdded {
+        assignee: String,
+    },
+    AssigneeRemoved {
+        assignee: String,
+    },
+    /// Any other change, as the tracker words it.
+    Other {
+        text: String,
+    },
+}
+
+/// One entry of an issue's history.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueActivity {
+    /// Who made the change, where the tracker says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
+    /// When (RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    pub change: IssueChange,
+}
+
+/// How many issues one tab of the list holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueCount {
+    pub count: u64,
+    /// The tracker stopped counting: the true number is this or more ("1,000 or more").
+    #[serde(default)]
+    pub at_least: bool,
+}
+
+impl IssueCount {
+    /// An exact count.
+    #[must_use]
+    pub const fn exact(count: u64) -> Self {
+        Self {
+            count,
+            at_least: false,
+        }
+    }
+}
+
+/// A repository's issue counts, one per tab of the list. A tracker answers the tabs it can and
+/// leaves the others `None`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueCounts {
+    #[serde(default)]
+    pub open: Option<IssueCount>,
+    /// Open issues assigned to the signed-in account.
+    #[serde(default)]
+    pub assigned: Option<IssueCount>,
+    #[serde(default)]
+    pub closed: Option<IssueCount>,
+    #[serde(default)]
+    pub all: Option<IssueCount>,
 }
 
 /// A milestone an issue can belong to.
@@ -393,9 +573,34 @@ pub struct IssueFilter {
     /// Free text the title or body must contain; empty matches every issue.
     #[serde(default)]
     pub query: String,
+    /// Only issues of this priority; [`IssuePriorityRank::None`] wants the unprioritised ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<IssuePriorityRank>,
+    /// `Some(true)` keeps only issues some thread is linked to, `Some(false)` only those none is
+    /// (the "Has a thread" filter). Trackers ignore it, since they cannot know: the daemon applies
+    /// it over the page a tracker returned (one linked-work lookup for its keys), so a filtered
+    /// listing can hold fewer rows than `limit` even when more matching issues exist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_thread: Option<bool>,
+    /// How the listing is ordered.
+    #[serde(default)]
+    pub sort: IssueSort,
     /// At most this many, capped at [`ISSUE_LIST_LIMIT_MAX`].
     #[serde(default = "default_limit")]
     pub limit: usize,
+}
+
+/// How a listing is ordered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum IssueSort {
+    /// Most recently updated first.
+    #[default]
+    Updated,
+    /// Newest first.
+    Created,
+    /// Most urgent first; ties most recently updated first.
+    Priority,
 }
 
 const fn default_limit() -> usize {
@@ -409,6 +614,9 @@ impl Default for IssueFilter {
             assignee: None,
             labels: Vec::new(),
             query: String::new(),
+            priority: None,
+            has_thread: None,
+            sort: IssueSort::Updated,
             limit: ISSUE_LIST_LIMIT_DEFAULT,
         }
     }
@@ -451,6 +659,15 @@ impl IssueFilter {
         }) {
             return false;
         }
+        if let Some(wanted) = self.priority
+            && issue
+                .priority
+                .as_ref()
+                .map_or(IssuePriorityRank::None, |priority| priority.rank)
+                != wanted
+        {
+            return false;
+        }
         let query = self.query.trim().to_lowercase();
         query.is_empty()
             || issue.title.to_lowercase().contains(&query)
@@ -476,6 +693,17 @@ pub struct IssueSummary {
     /// When it last changed, as the tracker wrote it (RFC 3339).
     #[serde(default)]
     pub updated_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<IssuePriority>,
+    /// The project it belongs to (Linear, Jira), by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cycle: Option<IssueCycle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<IssueEstimate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<IssueParent>,
 }
 
 impl IssueSummary {
@@ -539,6 +767,17 @@ pub struct Issue {
     /// What the issue's tracker supports.
     #[serde(default)]
     pub capabilities: IssueCapabilities,
+    /// Who reported it, where that differs from the author (Jira).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reporter: Option<String>,
+    /// The git branch the tracker suggests for it (Linear).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked_pull_requests: Vec<LinkedPullRequest>,
+    /// Its history, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub activity: Vec<IssueActivity>,
 }
 
 impl Issue {
@@ -556,6 +795,10 @@ impl Issue {
             milestone: None,
             permissions: IssuePermissions::default(),
             capabilities: IssueCapabilities::default(),
+            reporter: None,
+            branch_name: None,
+            linked_pull_requests: Vec::new(),
+            activity: Vec::new(),
         }
     }
 
@@ -571,6 +814,21 @@ impl Issue {
             summary.url,
             summary.title
         );
+        if let Some(priority) = &summary.priority {
+            text.push_str(&format!("Priority: {}\n", priority.name));
+        }
+        if let Some(project) = &summary.project {
+            text.push_str(&format!("Project: {project}\n"));
+        }
+        if let Some(cycle) = &summary.cycle {
+            match &cycle.ends_at {
+                Some(ends) => text.push_str(&format!("Cycle: {} (ends {ends})\n", cycle.name)),
+                None => text.push_str(&format!("Cycle: {}\n", cycle.name)),
+            }
+        }
+        if let Some(parent) = &summary.parent {
+            text.push_str(&format!("Parent: {} {}\n", parent.key, parent.title));
+        }
         if !summary.labels.is_empty() {
             text.push_str(&format!(
                 "Labels: {}\n",
@@ -712,6 +970,53 @@ pub struct ChatIssueLink {
     pub sent: bool,
 }
 
+/// The most issue keys one `issues.linkedWork` call takes: a listing's page, at most.
+pub const LINKED_WORK_KEYS_MAX: usize = ISSUE_LIST_LIMIT_MAX;
+
+/// Where a linked thread's pull request stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LinkedThreadPullRequestState {
+    Open,
+    Merged,
+}
+
+/// A linked thread's first pull request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkedThreadPullRequest {
+    pub url: String,
+    pub state: LinkedThreadPullRequestState,
+}
+
+/// One piece of OpenThrottle work linked to an issue. Tagged by `kind`, so a `plan` kind can be
+/// added as a variant beside `thread`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum LinkedWorkEntry {
+    /// A thread the issue is linked to.
+    #[serde(rename_all = "camelCase")]
+    Thread {
+        chat_id: ChatId,
+        title: String,
+        /// What the thread is doing, as the thread list derives it (`chat_states`).
+        state: crate::ChatState,
+        /// The thread's first (oldest) pull request, when it has one.
+        #[serde(default)]
+        pull_request: Option<LinkedThreadPullRequest>,
+    },
+}
+
+/// Everything linked to one issue (`issues.linkedWork`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkedWork {
+    pub key: String,
+    /// Oldest link first; empty when nothing is linked.
+    #[serde(default)]
+    pub entries: Vec<LinkedWorkEntry>,
+}
+
 /// The issue key a tracker URL names, as the tracker's adapter takes it: `42` for a GitHub (or
 /// GitHub Enterprise), GitLab, Forgejo, Gitea or Azure DevOps issue, `ENG-42` for a Linear or Jira
 /// one. `None` for anything else, a pull or merge request included.
@@ -807,6 +1112,11 @@ mod tests {
             labels: labels.iter().map(|&s| IssueLabel::named(s)).collect(),
             url: "https://github.com/o/r/issues/7".to_owned(),
             updated_at: None,
+            priority: None,
+            project: None,
+            cycle: None,
+            estimate: None,
+            parent: None,
         }
     }
 
@@ -847,6 +1157,86 @@ mod tests {
         assert!(filter.admits(&open));
         filter.query = "nothing like it".to_owned();
         assert!(!filter.admits(&open));
+    }
+
+    fn priority(rank: IssuePriorityRank) -> IssuePriority {
+        IssuePriority {
+            id: String::new(),
+            name: format!("{rank:?}"),
+            rank,
+        }
+    }
+
+    #[test]
+    fn filter_admits_by_priority() {
+        let mut issue = summary(IssueStateCategory::Open, &[], &[]);
+        let wants = |rank| IssueFilter {
+            priority: Some(rank),
+            ..IssueFilter::default()
+        };
+        assert!(IssueFilter::default().admits(&issue));
+        // An issue with no priority is the unprioritised one.
+        assert!(wants(IssuePriorityRank::None).admits(&issue));
+        assert!(!wants(IssuePriorityRank::High).admits(&issue));
+        issue.priority = Some(priority(IssuePriorityRank::High));
+        assert!(wants(IssuePriorityRank::High).admits(&issue));
+        assert!(!wants(IssuePriorityRank::None).admits(&issue));
+        assert!(!wants(IssuePriorityRank::Low).admits(&issue));
+        assert!(IssueFilter::default().admits(&issue));
+        assert!(IssuePriorityRank::Urgent < IssuePriorityRank::None);
+    }
+
+    #[test]
+    fn new_fields_are_optional_on_the_wire() -> Result<(), Box<dyn std::error::Error>> {
+        // An older daemon's issue and filter, with none of the new fields, still parse.
+        let old = serde_json::json!({
+            "tracker": "linear", "key": "ENG-1", "title": "t",
+            "state": {"name": "Todo", "category": "open"}, "url": "u", "body": "b"
+        });
+        let issue: Issue = serde_json::from_value(old)?;
+        assert!(issue.summary.priority.is_none() && issue.activity.is_empty());
+        assert!(!issue.capabilities.counts && !issue.capabilities.set_priority);
+        let filter: IssueFilter = serde_json::from_value(serde_json::json!({}))?;
+        assert_eq!((filter.priority, filter.sort), (None, IssueSort::Updated));
+        assert_eq!(
+            serde_json::from_value::<IssueCounts>(serde_json::json!({}))?,
+            IssueCounts::default()
+        );
+
+        let change = IssueChange::StateChanged {
+            from: Some("Todo".to_owned()),
+            to: "Done".to_owned(),
+        };
+        let json = serde_json::to_value(&change)?;
+        assert_eq!(json["kind"], "stateChanged");
+        assert_eq!(serde_json::from_value::<IssueChange>(json)?, change);
+        let count = serde_json::to_value(IssueCount {
+            count: 1000,
+            at_least: true,
+        })?;
+        assert_eq!(count["atLeast"], true);
+        Ok(())
+    }
+
+    #[test]
+    fn context_carries_priority_project_cycle_and_parent() {
+        let mut summary = summary(IssueStateCategory::Open, &[], &[]);
+        summary.priority = Some(priority(IssuePriorityRank::Urgent));
+        summary.project = Some("Apex".to_owned());
+        summary.cycle = Some(IssueCycle {
+            name: "Cycle 4".to_owned(),
+            ends_at: Some("2027-01-01".to_owned()),
+        });
+        summary.parent = Some(IssueParent {
+            key: "7".to_owned(),
+            title: "Epic".to_owned(),
+            url: "u".to_owned(),
+        });
+        let text = Issue::new(summary).as_context();
+        assert!(text.contains("Priority: Urgent\n"));
+        assert!(text.contains("Project: Apex\n"));
+        assert!(text.contains("Cycle: Cycle 4 (ends 2027-01-01)\n"));
+        assert!(text.contains("Parent: 7 Epic\n"));
     }
 
     #[test]
@@ -996,6 +1386,10 @@ mod tests {
             milestone: None,
             permissions: IssuePermissions::default(),
             capabilities: IssueCapabilities::default(),
+            reporter: None,
+            branch_name: None,
+            linked_pull_requests: Vec::new(),
+            activity: Vec::new(),
         };
         let text = issue.as_context();
         assert!(

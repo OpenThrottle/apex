@@ -2122,6 +2122,11 @@ fn tracker_issue(key: &str, title: &str, body: &str) -> Issue {
         labels: Vec::new(),
         url: format!("https://github.com/o/r/issues/{key}"),
         updated_at: None,
+        priority: None,
+        project: None,
+        cycle: None,
+        estimate: None,
+        parent: None,
     };
     Issue {
         body: body.to_owned(),
