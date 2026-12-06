@@ -900,8 +900,9 @@ pub struct ChatListScreen {
     opened: bool,
     /// Followed for the tab's count although the sidebar was never opened ([`Self::follow`]).
     watching: bool,
-    /// How many chats the default list holds, from `chat.count`; used while the loaded rows are
-    /// not the whole list (more pages, or the archived view). `None` until asked.
+    /// How many chats the unfiltered Active tab holds, from `chat.count`: the sidebar's count.
+    /// Never the loaded rows, which leave out Settled and follow the tab and filters. `None`
+    /// until answered.
     total: Option<u32>,
     /// Bumped by every count asked for, so an older answer is dropped.
     count_token: u64,
@@ -1489,7 +1490,10 @@ impl ChatListScreen {
         } else {
             self.offer_undo(&chat, kind)
         };
-        effects.extend(self.recount());
+        // Settled chats are counted too: only an archive or unarchive moves the count.
+        if matches!(kind, UndoKind::Archive | UndoKind::Unarchive) {
+            effects.extend(self.recount());
+        }
         effects
     }
 
@@ -1741,19 +1745,15 @@ impl ChatListScreen {
         }
     }
 
-    /// How many chats the default list holds, for the tab. Exact and live while every page of it
-    /// is loaded; otherwise the daemon's count; `None` until known.
+    /// How many chats the sidebar's Threads row shows: the Active tab's count with no filter,
+    /// whatever tab, filter or sections the list shows. `None` until the daemon has answered.
     pub(crate) fn count(&self) -> Option<u32> {
-        if !self.archived && self.loaded && self.next.is_none() {
-            return u32::try_from(self.rows.len()).ok();
-        }
         self.total
     }
 
-    /// A recount when our own action changed the default list's rows while they are not all
-    /// loaded: its count then comes from the daemon, which a row coming or going changes.
+    /// A recount after our own action may have moved a chat into or out of the count.
     fn recount(&mut self) -> Option<Effect> {
-        (self.archived || self.next.is_some()).then(|| self.count_effect())
+        Some(self.count_effect())
     }
 
     fn count_effect(&mut self) -> Effect {
@@ -2738,8 +2738,9 @@ impl ChatListScreen {
                 self.rows.retain(|row| !deleted.contains_key(&row.chat.id));
                 self.sort();
                 let mut effects = self.read_open_chat();
-                // The rows are not the whole default list: ask how long it is.
-                if !more && (self.archived || self.next.is_some()) {
+                // The rows are never the count (Settled loads apart, the tab and filters narrow
+                // them): ask the daemon.
+                if !more {
                     effects.push(self.count_effect());
                 }
                 effects
@@ -2813,9 +2814,9 @@ impl ChatListScreen {
                 self.upsert(item);
                 // A turn settled on the chat being looked at: it is read already.
                 let mut effects = self.read_open_chat();
-                // The rows are not the whole default list, so a chat that came, went or moved
-                // between the lists changes a count they cannot give.
-                if self.archived || (self.next.is_some() && (!was_listed || !belongs)) {
+                // A chat that came, went or moved between the lists may change the count, which
+                // the rows cannot give.
+                if self.archived || !was_listed || !belongs {
                     effects.push(self.count_effect());
                 }
                 if counts_move {
@@ -3555,7 +3556,10 @@ pub(crate) mod tests {
         let mut deleted = doomed.chat.clone();
         deleted.deleted_at = Some(UnixMillis(NOW));
         let effects = screen.update(Event::Deleted { chat: deleted });
-        assert!(matches!(effects[..], [Effect::ExpireUndo { .. }]));
+        assert!(matches!(
+            effects[..],
+            [Effect::ExpireUndo { .. }, Effect::CountChats { .. }]
+        ));
         assert_eq!(
             screen.update(Event::UndoTapped),
             [Effect::RestoreChat { chat_id: id }]
@@ -3578,7 +3582,10 @@ pub(crate) mod tests {
             message: Some("nope".to_owned()),
         });
         assert!(screen.chat(id).is_some());
-        assert!(matches!(effects[..], [Effect::Toast(_)]), "{effects:?}");
+        assert!(
+            matches!(effects[..], [Effect::Toast(_), Effect::CountChats { .. }]),
+            "{effects:?}"
+        );
         assert!(screen.undo.is_none());
     }
 
@@ -3912,10 +3919,15 @@ pub(crate) mod tests {
         let effects = screen.update(Event::Deleted { chat: deleted });
         assert_eq!(
             effects,
-            [Effect::ExpireUndo {
-                token: 1,
-                delay: UNDO_WINDOW
-            }]
+            [
+                Effect::ExpireUndo {
+                    token: 1,
+                    delay: UNDO_WINDOW
+                },
+                Effect::CountChats {
+                    token: screen.count_token
+                }
+            ]
         );
         let view = screen.view(None);
         assert_eq!(view.row_count, 1);
@@ -4158,10 +4170,15 @@ pub(crate) mod tests {
         });
         assert_eq!(
             effects,
-            [Effect::ExpireUndo {
-                token: 1,
-                delay: UNDO_WINDOW
-            }]
+            [
+                Effect::ExpireUndo {
+                    token: 1,
+                    delay: UNDO_WINDOW
+                },
+                Effect::CountChats {
+                    token: screen.count_token
+                }
+            ]
         );
         let view = screen.view(None);
         assert_eq!(view.row_count, 1);
@@ -4597,6 +4614,14 @@ pub(crate) mod tests {
         assert_eq!(view.row_count, 6);
     }
 
+    /// The effects other than the sidebar count's ask, which follows any chat coming or going.
+    fn without_counts(effects: Vec<Effect>) -> Vec<Effect> {
+        effects
+            .into_iter()
+            .filter(|effect| !matches!(effect, Effect::CountChats { .. }))
+            .collect()
+    }
+
     #[test]
     fn a_row_naming_an_unknown_group_is_ungrouped_until_the_groups_are_refetched() {
         let mut screen = screen();
@@ -4610,24 +4635,24 @@ pub(crate) mod tests {
         screen.update(Event::GroupsLoaded { groups: Vec::new() });
         // Still unknown after that fetch, and already asked for: no loop.
         assert_eq!(
-            screen.update(Event::Changed {
+            without_counts(screen.update(Event::Changed {
                 generation: screen.sub_generation,
                 item: grouped("lost2", NOW - 4 * HOUR, &ghost),
-            }),
+            })),
             []
         );
         // A different unknown id asks again, once.
         let other = group("Other", 1);
-        let effects = screen.update(Event::Changed {
+        let effects = without_counts(screen.update(Event::Changed {
             generation: screen.sub_generation,
             item: grouped("new", NOW - 2 * HOUR, &other),
-        });
+        }));
         assert_eq!(effects, [Effect::LoadChatGroups]);
         assert_eq!(
-            screen.update(Event::Changed {
+            without_counts(screen.update(Event::Changed {
                 generation: screen.sub_generation,
                 item: grouped("new2", NOW - 3 * HOUR, &other),
-            }),
+            })),
             [],
             "one fetch in flight"
         );
@@ -5877,7 +5902,7 @@ pub(crate) mod tests {
         let mut back = archived;
         back.archived_at = None;
         assert_eq!(
-            screen.update(Event::Unarchived { chat: back.clone() }),
+            without_counts(screen.update(Event::Unarchived { chat: back.clone() })),
             [Effect::SettleChat { chat_id: id }]
         );
         let mut settled = back;
@@ -5895,7 +5920,10 @@ pub(crate) mod tests {
         archived.archived_at = Some(UnixMillis(NOW));
         screen.update(Event::Archived { chat: archived });
         screen.update(Event::UndoTapped);
-        assert_eq!(screen.update(Event::Unarchived { chat: active.chat }), []);
+        assert_eq!(
+            without_counts(screen.update(Event::Unarchived { chat: active.chat })),
+            []
+        );
     }
 
     #[test]

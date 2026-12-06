@@ -90,7 +90,8 @@ async fn settling_moves_a_chat_between_lists_newest_settled_first() -> anyhow::R
         vec![first.id, second.id]
     );
     assert!(ids(&store, ChatListView::Archived).await?.is_empty());
-    assert_eq!(store.count_chats().await?, 1);
+    // The count is the Active tab's: settled chats are still counted.
+    assert_eq!(store.count_chats().await?, 3);
 
     // Paging the settled list keys on settled_at.
     let page = store.page_chats(None, 1, ChatListView::Settled).await?;
