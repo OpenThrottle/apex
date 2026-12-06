@@ -479,12 +479,15 @@ private struct SidebarRow<Content: View>: View {
     let action: () -> Void
     @ViewBuilder let content: Content
 
+    private let scale = OTScale()
+
     var body: some View {
         Button(action: action) {
             content
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .otPadding(.horizontal, .sm)
                 .otPadding(.vertical, .xs)
+                .frame(minHeight: scale(Tokens.Layout.sidebarRow))
                 .background(
                     selected ? OTTheme.selection : Color.clear,
                     in: RoundedRectangle(cornerRadius: Tokens.Radius.md))

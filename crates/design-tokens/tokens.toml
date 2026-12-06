@@ -108,6 +108,8 @@ dot = 8
 sidebar = 188
 list = 272
 reading = 820
+# The least height of a sidebar tab row, the same in both apps (the 2026-12-05 Sidebar mock).
+sidebar-row = 28
 # Toasts (plan f0d67eeb): the card's width, the thin countdown bar's height, and the accent stripe
 # on its leading edge. Their colours are the tone colours, so a palette tints them too.
 toast-width = 340

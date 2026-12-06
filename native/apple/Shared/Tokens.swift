@@ -312,6 +312,7 @@ public enum Tokens {
         public static let list: CGFloat = 272
         public static let reading: CGFloat = 820
         public static let sidebar: CGFloat = 188
+        public static let sidebarRow: CGFloat = 28
         public static let toastAccent: CGFloat = 3
         public static let toastBar: CGFloat = 2
         public static let toastWidth: CGFloat = 340

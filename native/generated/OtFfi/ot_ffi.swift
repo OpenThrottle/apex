@@ -41929,6 +41929,8 @@ public enum LoopQueueInput: Equatable, Hashable {
     
     case add(planId: String
     )
+    case addBefore(planId: String, before: String
+    )
     case remove(planId: String
     )
     case moveUp(planId: String
@@ -41979,47 +41981,50 @@ public struct FfiConverterTypeLoopQueueInput: FfiConverterRustBuffer {
         case 1: return .add(planId: try FfiConverterString.read(from: &buf)
         )
         
-        case 2: return .remove(planId: try FfiConverterString.read(from: &buf)
+        case 2: return .addBefore(planId: try FfiConverterString.read(from: &buf), before: try FfiConverterString.read(from: &buf)
         )
         
-        case 3: return .moveUp(planId: try FfiConverterString.read(from: &buf)
+        case 3: return .remove(planId: try FfiConverterString.read(from: &buf)
         )
         
-        case 4: return .moveDown(planId: try FfiConverterString.read(from: &buf)
+        case 4: return .moveUp(planId: try FfiConverterString.read(from: &buf)
         )
         
-        case 5: return .move(planId: try FfiConverterString.read(from: &buf), before: try FfiConverterOptionString.read(from: &buf)
+        case 5: return .moveDown(planId: try FfiConverterString.read(from: &buf)
         )
         
-        case 6: return .setStack(stack: try FfiConverterBool.read(from: &buf)
+        case 6: return .move(planId: try FfiConverterString.read(from: &buf), before: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 7: return .setSkipOnFailure(skip: try FfiConverterBool.read(from: &buf)
+        case 7: return .setStack(stack: try FfiConverterBool.read(from: &buf)
         )
         
-        case 8: return .setDriver(driver: try FfiConverterString.read(from: &buf)
+        case 8: return .setSkipOnFailure(skip: try FfiConverterBool.read(from: &buf)
         )
         
-        case 9: return .setModel(model: try FfiConverterOptionString.read(from: &buf)
+        case 9: return .setDriver(driver: try FfiConverterString.read(from: &buf)
         )
         
-        case 10: return .setEffort(effort: try FfiConverterOptionString.read(from: &buf)
+        case 10: return .setModel(model: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 11: return .start
-        
-        case 12: return .pause
-        
-        case 13: return .requestStop
-        
-        case 14: return .cancelStop
-        
-        case 15: return .confirmStop
-        
-        case 16: return .retry(planId: try FfiConverterString.read(from: &buf)
+        case 11: return .setEffort(effort: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 17: return .clearFinished
+        case 12: return .start
+        
+        case 13: return .pause
+        
+        case 14: return .requestStop
+        
+        case 15: return .cancelStop
+        
+        case 16: return .confirmStop
+        
+        case 17: return .retry(planId: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 18: return .clearFinished
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -42034,79 +42039,85 @@ public struct FfiConverterTypeLoopQueueInput: FfiConverterRustBuffer {
             FfiConverterString.write(planId, into: &buf)
             
         
-        case let .remove(planId):
+        case let .addBefore(planId,before):
             writeInt(&buf, Int32(2))
             FfiConverterString.write(planId, into: &buf)
+            FfiConverterString.write(before, into: &buf)
             
         
-        case let .moveUp(planId):
+        case let .remove(planId):
             writeInt(&buf, Int32(3))
             FfiConverterString.write(planId, into: &buf)
             
         
-        case let .moveDown(planId):
+        case let .moveUp(planId):
             writeInt(&buf, Int32(4))
             FfiConverterString.write(planId, into: &buf)
             
         
-        case let .move(planId,before):
+        case let .moveDown(planId):
             writeInt(&buf, Int32(5))
+            FfiConverterString.write(planId, into: &buf)
+            
+        
+        case let .move(planId,before):
+            writeInt(&buf, Int32(6))
             FfiConverterString.write(planId, into: &buf)
             FfiConverterOptionString.write(before, into: &buf)
             
         
         case let .setStack(stack):
-            writeInt(&buf, Int32(6))
+            writeInt(&buf, Int32(7))
             FfiConverterBool.write(stack, into: &buf)
             
         
         case let .setSkipOnFailure(skip):
-            writeInt(&buf, Int32(7))
+            writeInt(&buf, Int32(8))
             FfiConverterBool.write(skip, into: &buf)
             
         
         case let .setDriver(driver):
-            writeInt(&buf, Int32(8))
+            writeInt(&buf, Int32(9))
             FfiConverterString.write(driver, into: &buf)
             
         
         case let .setModel(model):
-            writeInt(&buf, Int32(9))
+            writeInt(&buf, Int32(10))
             FfiConverterOptionString.write(model, into: &buf)
             
         
         case let .setEffort(effort):
-            writeInt(&buf, Int32(10))
+            writeInt(&buf, Int32(11))
             FfiConverterOptionString.write(effort, into: &buf)
             
         
         case .start:
-            writeInt(&buf, Int32(11))
-        
-        
-        case .pause:
             writeInt(&buf, Int32(12))
         
         
-        case .requestStop:
+        case .pause:
             writeInt(&buf, Int32(13))
         
         
-        case .cancelStop:
+        case .requestStop:
             writeInt(&buf, Int32(14))
         
         
-        case .confirmStop:
+        case .cancelStop:
             writeInt(&buf, Int32(15))
         
         
-        case let .retry(planId):
+        case .confirmStop:
             writeInt(&buf, Int32(16))
+        
+        
+        case let .retry(planId):
+            writeInt(&buf, Int32(17))
             FfiConverterString.write(planId, into: &buf)
             
         
         case .clearFinished:
-            writeInt(&buf, Int32(17))
+            writeInt(&buf, Int32(18))
         
         }
     }

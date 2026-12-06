@@ -7,7 +7,7 @@
 use dioxus::prelude::*;
 use ot_app_core::{ComposerView, Intent, TargetChoiceView, TargetGroupView};
 
-use crate::common::{Icon, send};
+use crate::common::{Disclosure, Icon, send};
 use crate::picker::{PickerRow, PickerShell};
 
 const ICON_FOLDER: &str =
@@ -113,14 +113,13 @@ pub fn Targets(
 fn Group(group: TargetGroupView, highlight: Option<String>) -> Element {
     let total = group.choices.len();
     let repository_id = group.repository_id.clone();
-    let arrow = if group.expanded { "▾" } else { "▸" };
     rsx! {
         div { class: "target-group",
             button {
                 class: "target-group-head",
                 aria_expanded: "{group.expanded}",
                 onclick: move |_| send(Intent::ToggleChatTargetGroup { repository_id: repository_id.clone() }),
-                span { class: "target-chevron", "{arrow}" }
+                span { class: "target-chevron", Disclosure { open: group.expanded } }
                 span { class: "target-group-name", "{group.name}" }
                 if let Some(remote) = &group.remote_label {
                     span { class: "caption target-remote", "{remote}" }

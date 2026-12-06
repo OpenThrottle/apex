@@ -31,6 +31,11 @@ pub enum LoopQueueInput {
     Add {
         plan_id: String,
     },
+    /// A plan row dropped on a queued card: join the queue just before that card.
+    AddBefore {
+        plan_id: String,
+        before: String,
+    },
     /// Take a queued plan out of the queue.
     Remove {
         plan_id: String,
@@ -441,6 +446,8 @@ pub struct LoopModel {
     /// Writes sent and not yet answered.
     writing: u32,
     confirming_stop: bool,
+    /// A plan added by a drop on a card, and the card it goes before once the add lands.
+    placing: Option<(PlanId, PlanId)>,
     agents: Vec<AgentStatus>,
     capabilities: Vec<DriverCapabilities>,
     agents_loaded: bool,
@@ -453,6 +460,7 @@ impl LoopModel {
             self.loading = false;
             self.dirty = false;
             self.writing = 0;
+            self.placing = None;
         }
     }
 
@@ -550,14 +558,25 @@ impl LoopModel {
             }
             Event::Written { write, outcome } => {
                 self.writing = self.writing.saturating_sub(1);
+                let placing = match &write {
+                    LoopQueueWrite::Add(added) => {
+                        self.placing.take().filter(|(id, _)| added == &[*id])
+                    }
+                    _ => None,
+                };
                 match outcome {
                     Ok(queue) => {
                         // An older read in flight would put back what this answer replaced.
                         self.generation += 1;
                         self.loading = false;
                         self.dirty = false;
+                        // A plan dropped on a card joined at the end: now put it before that card
+                        // (it stays last when that card has started or left meanwhile).
+                        let next = placing.and_then(|(id, before)| {
+                            move_before(&queued_ids(&queue), id, Some(before))
+                        });
                         self.set_queue(queue);
-                        Vec::new()
+                        self.reorder(next)
                     }
                     Err(failure) => {
                         // The queue may have moved under us (another client): read it again.
@@ -601,6 +620,18 @@ impl LoopModel {
                 }
                 _ => Vec::new(),
             },
+            LoopQueueInput::AddBefore { plan_id, before } => {
+                match (Self::id(&plan_id), Self::id(&before)) {
+                    (Some(id), Some(before))
+                        if queue.entries.iter().all(|i| i.entry.plan_id != id)
+                            && queued.contains(&before) =>
+                    {
+                        self.placing = Some((id, before));
+                        self.write(LoopQueueWrite::Add(vec![id]))
+                    }
+                    _ => Vec::new(),
+                }
+            }
             LoopQueueInput::Remove { plan_id } => match Self::id(&plan_id) {
                 Some(id) if queued.contains(&id) => self.write(LoopQueueWrite::Remove(id)),
                 _ => Vec::new(),
@@ -1262,6 +1293,120 @@ mod tests {
         assert_eq!(
             panel.settings.summary[0],
             "Stacking on · stops if a plan fails"
+        );
+    }
+
+    #[test]
+    fn a_plan_dropped_on_a_card_joins_then_moves_before_that_card() {
+        let p = ids(4);
+        let before = |entries: Vec<LoopQueueItem>| queue(LoopQueueState::Idle, entries);
+        let mut m = model(before(vec![
+            item(p[0], "A", QueueEntryState::Queued, 0, 2, None),
+            item(p[1], "B", QueueEntryState::Queued, 0, 2, None),
+        ]));
+        let effects = m.update(Event::Input(LoopQueueInput::AddBefore {
+            plan_id: p[2].to_string(),
+            before: p[1].to_string(),
+        }));
+        let add = LoopQueueWrite::Add(vec![p[2]]);
+        assert_eq!(effects, [Effect::WriteLoopQueue { write: add.clone() }]);
+        // The daemon appends it; the panel then places it before the card it was dropped on.
+        let appended = before(vec![
+            item(p[0], "A", QueueEntryState::Queued, 0, 2, None),
+            item(p[1], "B", QueueEntryState::Queued, 0, 2, None),
+            item(p[2], "C", QueueEntryState::Queued, 0, 2, None),
+        ]);
+        let effects = m.update(Event::Written {
+            write: add,
+            outcome: Ok(appended.clone()),
+        });
+        assert_eq!(
+            effects,
+            [Effect::WriteLoopQueue {
+                write: LoopQueueWrite::Reorder(vec![p[0], p[2], p[1]])
+            }]
+        );
+        // Placing happens once: a later add of another plan does not reorder.
+        let add = LoopQueueWrite::Add(vec![p[3]]);
+        assert!(
+            m.update(Event::Written {
+                write: add,
+                outcome: Ok(appended),
+            })
+            .is_empty()
+        );
+        // A plan already in the queue, or a card that is not queued, sends nothing.
+        assert!(
+            m.update(Event::Input(LoopQueueInput::AddBefore {
+                plan_id: p[0].to_string(),
+                before: p[1].to_string(),
+            }))
+            .is_empty()
+        );
+        assert!(
+            m.update(Event::Input(LoopQueueInput::AddBefore {
+                plan_id: p[3].to_string(),
+                before: p[3].to_string(),
+            }))
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_dropped_plan_stays_last_when_its_card_left_and_a_failed_add_forgets_it() {
+        let p = ids(4);
+        let mut m = model(queue(
+            LoopQueueState::Running,
+            vec![
+                item(p[0], "A", QueueEntryState::Queued, 0, 2, None),
+                item(p[1], "B", QueueEntryState::Queued, 0, 2, None),
+            ],
+        ));
+        m.update(Event::Input(LoopQueueInput::AddBefore {
+            plan_id: p[2].to_string(),
+            before: p[0].to_string(),
+        }));
+        // The card started before the add landed: nothing to place it before.
+        let started = queue(
+            LoopQueueState::Running,
+            vec![
+                item(p[0], "A", QueueEntryState::Running, 0, 2, None),
+                item(p[1], "B", QueueEntryState::Queued, 0, 2, None),
+                item(p[2], "C", QueueEntryState::Queued, 0, 2, None),
+            ],
+        );
+        assert!(
+            m.update(Event::Written {
+                write: LoopQueueWrite::Add(vec![p[2]]),
+                outcome: Ok(started.clone()),
+            })
+            .is_empty()
+        );
+        // A refused add drops the placing, so a later add of the same plan only appends.
+        let sent = m.update(Event::Input(LoopQueueInput::AddBefore {
+            plan_id: p[3].to_string(),
+            before: p[1].to_string(),
+        }));
+        assert_eq!(sent.len(), 1);
+        m.update(Event::Written {
+            write: LoopQueueWrite::Add(vec![p[3]]),
+            outcome: Err(ClientFailure {
+                kind: FailureKind::Conflict,
+                message: "already queued".to_owned(),
+                field: None,
+                conflict: None,
+            }),
+        });
+        let mut appended = started;
+        appended
+            .entries
+            .push(item(p[3], "D", QueueEntryState::Queued, 0, 2, None));
+        assert!(
+            m.update(Event::Written {
+                write: LoopQueueWrite::Add(vec![p[3]]),
+                outcome: Ok(appended),
+            })
+            .is_empty()
         );
     }
 

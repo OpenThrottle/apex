@@ -25,6 +25,8 @@ struct LoopQueuePanelContent: View {
     let sheet: Bool
     let onHide: () -> Void
 
+    private let scale = OTScale()
+
     private func queue(_ input: LoopQueueInput) { send(.loopQueue(input: input)) }
 
     var body: some View {
@@ -92,7 +94,11 @@ struct LoopQueuePanelContent: View {
             ForEach(panel.cards, id: \.planId) { card in
                 LoopCard(card: card, queue: queue, send: send)
             }
-            LoopDropTarget(label: panel.dropLabel, hint: panel.emptyHint, canAdd: panel.canAdd, queue: queue)
+            // Past the rail, so the target lines up with the cards (Dioxus `.lq-rail-gap`).
+            OTHStack(alignment: .top, spacing: .sm) {
+                Color.clear.frame(width: scale(.lg))
+                LoopDropTarget(label: panel.dropLabel, hint: panel.emptyHint, canAdd: panel.canAdd, queue: queue)
+            }
             Divider().otPadding(.top, .xs)
         }
     }
@@ -312,9 +318,17 @@ private struct LoopCard: View {
         }
         .modifier(CardDrag(card: card))
         .dropDestination(for: String.self) { items, _ in
-            guard card.reorderable, let id = items.compactMap(LoopDrag.card).first else { return false }
-            queue(.move(planId: id, before: card.planId))
-            return true
+            guard card.reorderable else { return false }
+            // A card moves before this one; a plan row joins the queue before it.
+            if let id = items.compactMap(LoopDrag.card).first {
+                queue(.move(planId: id, before: card.planId))
+                return true
+            }
+            if let id = items.compactMap(LoopDrag.plan).first {
+                queue(.addBefore(planId: id, before: card.planId))
+                return true
+            }
+            return false
         } isTargeted: { dropTargeted = card.reorderable && $0 }
         .focusable(card.reorderable)
         .onKeyPress(keys: [.upArrow, .downArrow, .delete, .deleteForward]) { press in

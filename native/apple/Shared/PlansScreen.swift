@@ -381,6 +381,8 @@ private struct PlanListRow: View {
             hovering ? Tokens.Colors.border.opacity(Tokens.Opacity.wash) : .clear,
             in: RoundedRectangle(cornerRadius: Tokens.Radius.sm)
         )
+        // A divider under every row, as in Dioxus (`.plan-row`).
+        .overlay(alignment: .bottom) { Rectangle().fill(Tokens.Colors.border).frame(height: 1) }
         .contentShape(Rectangle())
         .onTapGesture { send(.openPlan(planId: row.id)) }
         .onHover { hovering = $0 }
