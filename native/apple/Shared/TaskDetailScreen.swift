@@ -106,6 +106,7 @@ struct TaskDetailScreen: View {
             .otPadding(.lg)
             .otMaxWidth(.reading, alignment: .leading)
             .frame(maxWidth: .infinity)
+            .panToScroll()
         }
         .chatDock(view.dock, focused: $dockFocused, send: send)
     }

@@ -33,7 +33,7 @@ pub fn DetailLayout(
                 {rail}
             }
             div { class: "detail-column",
-                div { class: "detail-main", {children} }
+                div { class: "detail-main", "data-pan": "", {children} }
                 Dock { dock: dock.clone(), online }
             }
             if open {

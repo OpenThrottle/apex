@@ -263,7 +263,7 @@ pub struct LoopQueuePanelView {
     pub cards: Vec<LoopCardView>,
     /// The drop target's text.
     pub drop_label: String,
-    /// Shown when the queue is empty.
+    /// Shown inside the drop target when the queue is empty.
     pub empty_hint: Option<String>,
     pub settings: LoopSettingsView,
     pub start: LoopActionView,
@@ -931,7 +931,7 @@ impl LoopModel {
                 segments: Vec::new(),
                 base_label: "main".to_owned(),
                 cards: Vec::new(),
-                drop_label: "Drop a plan here to start the queue".to_owned(),
+                drop_label: "Drop a plan to start the queue".to_owned(),
                 empty_hint: None,
                 settings: LoopSettingsView {
                     stack: true,
@@ -1056,12 +1056,12 @@ impl LoopModel {
             segments,
             base_label: "main".to_owned(),
             drop_label: if plan_count == 0 {
-                "Drop a plan here to start the queue".to_owned()
+                "Drop a plan to start the queue".to_owned()
             } else {
-                format!("Drop a plan here to run it after {plan_count}")
+                format!("Drop a plan to run it after {plan_count}")
             },
             empty_hint: (plan_count == 0).then(|| {
-                "Drag plans here, or choose Add to loop queue from a plan's menu.".to_owned()
+                "or choose Add to loop queue from a plan's menu".to_owned()
             }),
             settings: self.settings_view(queue),
             start: off(start_label, start_block),

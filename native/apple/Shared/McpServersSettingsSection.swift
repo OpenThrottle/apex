@@ -200,9 +200,7 @@ private struct McpImportRow: View {
                             set: { send(.pick(rowId: row.rowId, picked: $0)) }
                         )
                     ) { mcpTitle(row.title) }
-                    #if os(macOS)
-                    .toggleStyle(.checkbox)
-                    #endif
+                    .toggleStyle(OTCheckboxToggleStyle())
                     if let existing = row.existing { SoftPill(text: existing, tone: .neutral) }
                 }
                 Text(row.transport).otFont(.mono).foregroundStyle(Tokens.Colors.textMuted)

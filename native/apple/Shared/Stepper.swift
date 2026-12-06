@@ -20,6 +20,7 @@ struct ToolbarStepper: View {
                 .otFont(.caption, weight: .medium)
                 .foregroundStyle(Tokens.Colors.textMuted)
                 .monospacedDigit()
+                .otPadding(.horizontal, .md)
             step(stepper.next, icon: "chevron.down")
         }
         .accessibilityElement(children: .contain)
@@ -27,7 +28,7 @@ struct ToolbarStepper: View {
 
     private func step(_ action: ToolbarActionView, icon: String) -> some View {
         Button { send(action.intent) } label: {
-            Image(systemName: icon)
+            Image(systemName: icon).otPadding(.horizontal, .md)
         }
         .buttonStyle(.borderless)
         .disabled(!action.isEnabled)

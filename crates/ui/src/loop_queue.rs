@@ -13,7 +13,7 @@ use ot_app_core::{
     LoopQueuePanelView, LoopSegmentView, LoopSettingsView,
 };
 
-use crate::common::{Icon, Modal, Pill, Switch, open_url, send, tone};
+use crate::common::{Checkbox, Icon, Modal, Pill, open_url, send, tone};
 use crate::composer::Picker;
 
 const ICON_CHEVRON: &str = "M9 5l7 7-7 7";
@@ -21,6 +21,7 @@ const ICON_UP: &str = "M12 19V5M5 12l7-7 7 7";
 const ICON_DOWN: &str = "M12 5v14M5 12l7 7 7-7";
 const ICON_CLOSE: &str = "M6 6l12 12M18 6L6 18";
 const ICON_CHECK: &str = "M5 12l5 5 9-10";
+const ICON_DROP: &str = "M12 5v14M5 12h14";
 
 /// What is being dragged, while a drag is on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,12 +109,13 @@ pub(crate) fn LoopQueuePanel(
                             }
                             drag.set(None);
                         },
-                        "{panel.drop_label}"
+                        Icon { d: ICON_DROP, class: "lq-drop-icon" }
+                        span { class: "lq-drop-label", "{panel.drop_label}" }
+                        if let Some(hint) = &panel.empty_hint {
+                            span { class: "lq-drop-hint", "{hint}" }
+                        }
                     }
                     }
-                }
-                if let Some(hint) = &panel.empty_hint {
-                    p { class: "caption", "{hint}" }
                 }
                 if panel.can_clear_finished {
                     button {
@@ -394,16 +396,6 @@ fn Settings(settings: LoopSettingsView) -> Element {
                     }
                 }
             } else {
-                div { class: "lq-setting",
-                    span { class: "field-label", "Stack each plan on the one before" }
-                    Switch {
-                        label: "Stack each plan on the one before",
-                        on: settings.stack,
-                        enabled: settings.editable,
-                        reason: settings.disabled_reason.clone(),
-                        onchange: move |stack| lq(LoopQueueInput::SetStack { stack }),
-                    }
-                }
                 label { class: "lq-setting",
                     span { class: "field-label", "On failure" }
                     select {
@@ -461,6 +453,13 @@ fn Settings(settings: LoopSettingsView) -> Element {
                             lq(LoopQueueInput::SetEffort { effort: (!effort.is_empty()).then_some(effort) });
                         },
                     }
+                }
+                Checkbox {
+                    label: "Stack each plan on the one before",
+                    checked: settings.stack,
+                    enabled: settings.editable,
+                    reason: settings.disabled_reason.clone(),
+                    onchange: move |stack| lq(LoopQueueInput::SetStack { stack }),
                 }
                 if let Some(reason) = &settings.disabled_reason {
                     div { class: "caption", "{reason}" }

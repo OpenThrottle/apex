@@ -23,6 +23,7 @@ struct MarkdownView: View {
         )
         // Selectable per message, not per block: one modifier here rather than one on every text.
         .textSelection(.enabled)
+        .panExcluded()
         .environment(\.openURL, onReference == nil ? Self.safeLinks : OpenURLAction { url in
             // A reference link never reaches the system: it opens inside the app or is dropped.
             if url.scheme == referenceScheme {

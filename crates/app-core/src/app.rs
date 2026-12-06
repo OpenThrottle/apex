@@ -921,6 +921,9 @@ pub enum Intent {
     /// Hide the navigation sidebar (the tabs column on a wide window), or show it again (⌘B,
     /// Ctrl+B off Apple platforms). Not remembered across launches.
     ToggleSidebar,
+    /// Expand or collapse the Settings group in the sidebar (its pages under the Settings row).
+    /// Opening Settings expands it by itself.
+    ToggleSettingsGroup,
     /// Hide or show the navigation sidebar, idempotently: the binding a UI hands its framework
     /// (SwiftUI's `NavigationSplitView(columnVisibility:)` writes its value back, sometimes more
     /// than once per click while the view is still on its way), where a toggle would flip twice.
@@ -1544,9 +1547,13 @@ pub struct AppView {
     pub problem: Option<ScreenProblem>,
     /// The ⌘K palette, drawn over `screen` while it is open; `None` while it is closed.
     pub commander: Option<CommanderView>,
-    /// The pages of Settings, to list as sub-items under the Settings tab in the sidebar, with
-    /// the one on show selected. Empty while another tab is selected.
+    /// The pages of Settings, to list as sub-items under the Settings row in the sidebar, with
+    /// the one on show selected (none while another tab is). Always listed: a UI draws them only
+    /// while `settings_expanded`, so it can animate the group opening and closing.
     pub settings_pages: Vec<SettingsPageEntry>,
+    /// The Settings group in the sidebar is expanded: opening Settings expands it, leaving
+    /// folds it, and `Intent::ToggleSettingsGroup` flips it in between.
+    pub settings_expanded: bool,
     /// The navigation sidebar is hidden (`Intent::ToggleSidebar`). Only a wide layout has one;
     /// a narrow one keeps its tab bar whatever this says.
     pub sidebar_hidden: bool,
@@ -1647,6 +1654,8 @@ pub struct App {
     width: WidthClass,
     /// The navigation sidebar is hidden (`Intent::ToggleSidebar`).
     sidebar_hidden: bool,
+    /// The sidebar's Settings group is expanded (`Intent::ToggleSettingsGroup`).
+    settings_expanded: bool,
     /// Bumped each time a new thread is asked for; see `ChatView::focus_composer`.
     composer_focus: u64,
     /// The `conversation_epoch` of the new thread `composer_focus` was bumped for.
@@ -1786,6 +1795,7 @@ impl App {
             conversation_epoch: 0,
             width: WidthClass::default(),
             sidebar_hidden: false,
+            settings_expanded: false,
             composer_focus: 0,
             composer_focus_epoch: 0,
             actions: Actions::default(),
@@ -1935,7 +1945,13 @@ impl App {
             self.history.record(before.clone());
         }
         let was_in_settings = matches!(before.last(), Some(Route::Settings(_)));
+        if !was_in_settings && matches!(self.stack.last(), Some(Route::Settings(_))) {
+            // Arriving at Settings expands its group in the sidebar.
+            self.settings_expanded = true;
+        }
         if was_in_settings && !matches!(self.stack.last(), Some(Route::Settings(_))) {
+            // Leaving Settings folds its group back down to the foot of the sidebar.
+            self.settings_expanded = false;
             // Nothing on screen watches for a new device any more.
             self.settings.update(settings::Event::Left);
         }
@@ -4194,6 +4210,10 @@ impl App {
                 self.sidebar_hidden = !self.sidebar_hidden;
                 Vec::new()
             }
+            Intent::ToggleSettingsGroup => {
+                self.settings_expanded = !self.settings_expanded;
+                Vec::new()
+            }
             Intent::SetSidebarHidden { hidden } => {
                 self.sidebar_hidden = hidden;
                 Vec::new()
@@ -4976,11 +4996,14 @@ impl App {
             toast_overflow,
             live_plans: self.live_plans.view(),
             live_threads: self.live_threads.view(self.selected_chat()),
-            settings_pages: if tab == Tab::Settings {
-                SettingsPage::entries(self.settings.page())
-            } else {
-                Vec::new()
-            },
+            settings_pages: SettingsPage::entries(self.settings.page())
+                .into_iter()
+                .map(|mut entry| {
+                    entry.selected &= tab == Tab::Settings;
+                    entry
+                })
+                .collect(),
+            settings_expanded: self.settings_expanded,
             screen,
             title,
             tab,
@@ -8144,8 +8167,10 @@ mod tests {
     #[test]
     fn settings_opens_on_general_and_the_sidebar_lists_its_pages_only_while_it_is_selected() {
         let mut app = app();
-        assert!(app.view().settings_pages.is_empty());
+        assert!(!app.view().settings_expanded);
+        assert!(app.view().settings_pages.iter().all(|e| !e.selected));
         intent(&mut app, Intent::OpenTab { tab: Tab::Settings });
+        assert!(app.view().settings_expanded);
         assert_eq!(settings_view(&app).page, SettingsPage::General);
         let pages = app.view().settings_pages;
         assert_eq!(pages.len(), SettingsPage::ALL.len());
@@ -8169,7 +8194,25 @@ mod tests {
         assert_eq!(settings_view(&app).page, SettingsPage::Worktrees);
 
         intent(&mut app, Intent::OpenTab { tab: Tab::Plans });
-        assert!(app.view().settings_pages.is_empty());
+        assert!(app.view().settings_pages.iter().all(|e| !e.selected));
+    }
+
+    #[test]
+    fn the_settings_group_expands_on_arrival_and_toggles() {
+        let mut app = app();
+        assert!(!app.view().settings_expanded);
+        intent(&mut app, Intent::OpenTab { tab: Tab::Settings });
+        assert!(app.view().settings_expanded);
+        intent(&mut app, Intent::ToggleSettingsGroup);
+        let view = app.view();
+        assert!(!view.settings_expanded);
+        assert_eq!(view.tab, Tab::Settings, "collapsing keeps the screen");
+        intent(&mut app, Intent::ToggleSettingsGroup);
+        assert!(app.view().settings_expanded);
+        intent(&mut app, Intent::OpenTab { tab: Tab::Plans });
+        assert!(!app.view().settings_expanded, "leaving folds it");
+        intent(&mut app, Intent::OpenTab { tab: Tab::Settings });
+        assert!(app.view().settings_expanded);
     }
 
     #[test]
