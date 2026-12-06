@@ -20,7 +20,7 @@ use ot_app_core::{
 };
 use ot_app_core::{CopyActionView, RowAction, RowActionView};
 
-use crate::common::{Banner, Dot, Empty, Icon, Wide, control_tooltip, send, tone};
+use crate::common::{Banner, Disclosure, Dot, Empty, Icon, Wide, control_tooltip, send, tone};
 use crate::needs_you::NeedsYouPanel;
 use crate::popover_list::UnderlineTabs;
 use ot_app_core::{ChatInlineAction, ChatTab, Control};
@@ -1009,7 +1009,7 @@ fn MenuItem(chat_id: String, action: RowActionView, menu: Signal<Option<String>>
                 disabled: !action.enabled,
                 onclick: move |_| expanded.toggle(),
                 span { class: "menu-label", "{action.label}" }
-                span { class: "menu-shortcut chevron", aria_hidden: "true", if *expanded.read() { "▾" } else { "▸" } }
+                span { class: "menu-shortcut chevron", aria_hidden: "true", Disclosure { open: *expanded.read() } }
             }
             if *expanded.read() {
                 div { class: "submenu", role: "menu",

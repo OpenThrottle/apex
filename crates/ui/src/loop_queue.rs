@@ -270,8 +270,14 @@ fn Card(card: LoopCardView) -> Element {
                     move |event: DragEvent| {
                         event.prevent_default();
                         event.stop_propagation();
-                        if let (true, Some(Drag::Card(plan_id))) = (reorderable, drag()) {
-                            lq(LoopQueueInput::Move { plan_id, before: Some(id.clone()) });
+                        match (reorderable, drag()) {
+                            (true, Some(Drag::Card(plan_id))) => {
+                                lq(LoopQueueInput::Move { plan_id, before: Some(id.clone()) });
+                            }
+                            (true, Some(Drag::Plan(plan_id))) => {
+                                lq(LoopQueueInput::AddBefore { plan_id, before: id.clone() });
+                            }
+                            _ => {}
                         }
                         drag.set(None);
                     }

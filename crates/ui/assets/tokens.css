@@ -36,6 +36,7 @@
   --ot-layout-list: calc(272px * var(--ot-text-scale));
   --ot-layout-reading: calc(820px * var(--ot-text-scale));
   --ot-layout-sidebar: calc(188px * var(--ot-text-scale));
+  --ot-layout-sidebar-row: calc(28px * var(--ot-text-scale));
   --ot-layout-toast-accent: calc(3px * var(--ot-text-scale));
   --ot-layout-toast-bar: calc(2px * var(--ot-text-scale));
   --ot-layout-toast-width: calc(340px * var(--ot-text-scale));

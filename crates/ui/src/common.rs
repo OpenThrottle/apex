@@ -432,6 +432,22 @@ pub fn Empty(text: String) -> Element {
     rsx! { div { class: "empty", "{text}" } }
 }
 
+const ICON_DISCLOSURE: &str = "M9 18l6-6-6-6";
+
+/// A group's disclosure chevron: right while collapsed, turned down while open, like SwiftUI's
+/// `chevron.right` and `chevron.down`.
+#[component]
+pub fn Disclosure(open: bool) -> Element {
+    let class: &'static str = if open {
+        "disclosure open"
+    } else {
+        "disclosure"
+    };
+    rsx! {
+        Icon { d: ICON_DISCLOSURE, class }
+    }
+}
+
 /// A stroked 24x24 icon from an SVG path.
 #[component]
 pub fn Icon(d: &'static str, class: Option<&'static str>, filled: Option<bool>) -> Element {

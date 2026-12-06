@@ -10,7 +10,7 @@ use ot_app_core::{
     ReviewRepositoryView, StepDirection, Tone, UnderlineTabView,
 };
 
-use crate::common::{Banner, Icon, Segmented, Switch, open_url, send};
+use crate::common::{Banner, Disclosure, Icon, Segmented, Switch, open_url, send};
 use crate::popover_list::UnderlineTabs;
 
 const ICON_TICK: &str = "M5 12l5 5 9-10";
@@ -50,7 +50,7 @@ pub fn ChangesPanel(view: ChangesView) -> Element {
                 class: "changes-bar",
                 aria_expanded: "{open}",
                 onclick: move |_| changes(ChangesInput::SetOpen { open: !open }),
-                span { class: "target-chevron", if open { "▾" } else { "▸" } }
+                span { class: "target-chevron", Disclosure { open } }
                 span { class: "row-title", "Changes" }
                 span { class: "caption", "{view.summary}" }
                 if view.additions > 0 || view.deletions > 0 {
@@ -185,7 +185,7 @@ fn Group(group: ChangeGroupView) -> Element {
                 class: "change-group-head",
                 aria_expanded: "{group.expanded}",
                 onclick: move |_| changes(ChangesInput::ToggleGroup { key: head_key.clone() }),
-                span { class: "target-chevron", if group.expanded { "▾" } else { "▸" } }
+                span { class: "target-chevron", Disclosure { open: group.expanded } }
                 span { class: "target-group-name", "{group.name}" }
                 span { class: "tag", "{group.branch_label}" }
                 if let Some(sync) = &group.sync_label {
@@ -348,7 +348,7 @@ fn File(group_key: String, file: ChangedFileView) -> Element {
                 onclick: move |_| changes(ChangesInput::ToggleFile { key: key.clone(), path: path.clone() }),
                 span { class: "target-chevron",
                     if can_open {
-                        if file.expanded { "▾" } else { "▸" }
+                        Disclosure { open: file.expanded }
                     }
                 }
                 span { class: "tag", "{file.kind_label}" }

@@ -55,7 +55,9 @@ button:disabled, [aria-disabled=true] { cursor: not-allowed; }
   border: 0;
   border-radius: var(--ot-radius-sm);
   background: none;
-  padding: var(--ot-space-sm) var(--ot-space-md);
+  box-sizing: border-box;
+  min-height: var(--ot-layout-sidebar-row);
+  padding: var(--ot-space-xs) var(--ot-space-md);
   color: var(--ot-color-text-muted);
   text-align: left;
 }
@@ -93,12 +95,15 @@ button:disabled, [aria-disabled=true] { cursor: not-allowed; }
 .tab-chevron { width: calc(14px * var(--ot-text-scale)); height: calc(14px * var(--ot-text-scale)); flex: none; margin-left: auto; color: var(--ot-color-text-muted); }
 .tab-chevron.open { transform: rotate(90deg); }
 .tab .tab-count + .tab-chevron { margin-left: 0; }
+/* A group's disclosure chevron (common::Disclosure): right while collapsed, down while open. */
+.disclosure { width: calc(12px * var(--ot-text-scale)); height: calc(12px * var(--ot-text-scale)); color: var(--ot-color-text-muted); }
+.disclosure.open { transform: rotate(90deg); }
 /* Settings' pages open and close by animating a grid row between 0fr and 1fr, so the foot grows
    (and the Settings row moves up) with them. Hidden pages are not focusable (visibility). */
 .tab-subitems-wrap { flex: 0 1 auto; min-height: 0; display: grid; grid-template-rows: 0fr; overflow: hidden; visibility: hidden; }
 .tab-subitems-wrap.open { grid-template-rows: 1fr; visibility: visible; }
 @media (prefers-reduced-motion: no-preference) {
-  .tab-chevron { transition: transform 150ms ease; }
+  .tab-chevron, .disclosure { transition: transform 150ms ease; }
   .tab-subitems-wrap { transition: grid-template-rows 200ms ease, visibility 0s linear 200ms; }
   .tab-subitems-wrap.open { transition: grid-template-rows 200ms ease, visibility 0s; }
 }
@@ -410,7 +415,7 @@ button.row:hover:not(:disabled) { background: var(--ot-color-border); }
 /* Shortcut hints sit in one fixed-width column at the right edge, so P/U/R/F/A/D and the submenu
    chevron line up whatever the letter's width. */
 .menu-shortcut { flex: none; min-width: 1.5em; margin-left: auto; text-align: center; color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); font-variant-numeric: tabular-nums; }
-.menu-shortcut.chevron { font-size: var(--ot-font-size-body); }
+.menu-shortcut.chevron { display: inline-flex; justify-content: center; }
 .rename-input { margin: var(--ot-space-xs) var(--ot-space-xs); }
 @media (hover: none) { .chat-row-more { opacity: 1; } }
 
@@ -699,7 +704,7 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .target-groups { display: flex; flex-direction: column; gap: var(--ot-space-xs); overflow-y: auto; min-height: 0; }
 .target-group { display: flex; flex-direction: column; gap: var(--ot-space-xxs); }
 .target-group-head { display: flex; align-items: center; gap: var(--ot-space-xs); border: 0; background: none; padding: var(--ot-space-xs) 0; color: var(--ot-color-text); font: inherit; font-weight: 600; text-align: left; }
-.target-chevron { width: 12px; color: var(--ot-color-text-muted); }
+.target-chevron { flex: none; display: inline-flex; width: calc(12px * var(--ot-text-scale)); color: var(--ot-color-text-muted); }
 .target-remote { margin: 0; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
 .target-count { margin: 0 0 0 auto; }
 .target-group .target-row { padding: var(--ot-space-xxs) var(--ot-space-xs) var(--ot-space-xxs) var(--ot-space-md); border-radius: var(--ot-radius-sm); align-items: center; }

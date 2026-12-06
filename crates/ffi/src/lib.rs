@@ -4019,6 +4019,10 @@ pub enum LoopQueueInput {
     Add {
         plan_id: String,
     },
+    AddBefore {
+        plan_id: String,
+        before: String,
+    },
     Remove {
         plan_id: String,
     },

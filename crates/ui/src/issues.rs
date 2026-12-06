@@ -15,7 +15,7 @@ use ot_app_core::{
 };
 
 use crate::chat_list::ICON_MORE;
-use crate::common::{Banner, Icon, Modal, Pill, Segmented, Wide, copy, open_url, send};
+use crate::common::{Banner, Disclosure, Icon, Modal, Pill, Segmented, Wide, copy, open_url, send};
 use crate::markdown::Markdown;
 use crate::picker::{PickerShell, ViewRow};
 use crate::settings_rows::ScopeBar;
@@ -690,7 +690,7 @@ fn ActionItem(
                 title: "{tip}",
                 onclick: move |_| expanded.toggle(),
                 span { class: "menu-label", "{action.label}" }
-                span { class: "menu-shortcut chevron", aria_hidden: "true", if expanded() { "▾" } else { "▸" } }
+                span { class: "menu-shortcut chevron", aria_hidden: "true", Disclosure { open: expanded() } }
             }
             if expanded() {
                 div { class: "submenu", role: "menu",
