@@ -209,7 +209,12 @@ pub struct UnderlineTabView {
     pub label: String,
     /// Drawn after the label; `None` draws none (a zero count is the caller's call).
     pub count: Option<u32>,
+    /// The count as text, when it is not just the number: `1,000+` for a lower bound. Drawn in
+    /// place of `count`, which stays the number it is at least.
+    pub count_label: Option<String>,
     pub selected: bool,
+    /// A dot drawn before the label, in this tone (the Issues tabs); `None` draws none.
+    pub dot: Option<Tone>,
 }
 
 impl UnderlineTabView {
@@ -218,14 +223,30 @@ impl UnderlineTabView {
         Self {
             label: label.into(),
             count,
+            count_label: count.map(|count| count.to_string()),
             selected,
+            dot: None,
         }
+    }
+
+    /// Draw a dot in `tone` before the label.
+    #[must_use]
+    pub const fn with_dot(mut self, tone: Tone) -> Self {
+        self.dot = Some(tone);
+        self
+    }
+
+    /// Say the count as `text` instead of its number (`1,000+`).
+    #[must_use]
+    pub fn with_count_label(mut self, text: impl Into<String>) -> Self {
+        self.count_label = Some(text.into());
+        self
     }
 
     /// The accessible name: `Open, 3`.
     #[must_use]
     pub fn accessible_label(&self) -> String {
-        match self.count {
+        match &self.count_label {
             Some(count) => format!("{}, {count}", self.label),
             None => self.label.clone(),
         }

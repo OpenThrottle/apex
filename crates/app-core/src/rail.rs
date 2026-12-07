@@ -4,6 +4,7 @@
 //! data into a [`RailView`]; the UI component draws it and calls back with a row's id.
 
 use crate::common::Tone;
+use crate::issues::IssueStateIcon;
 
 /// A rail, ready to draw.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -42,6 +43,8 @@ pub struct RailRowView {
     pub id: String,
     /// The colour of the status dot.
     pub tone: Tone,
+    /// A state icon drawn in place of the status dot, in `tone`; `None` draws the dot.
+    pub icon: Option<IssueStateIcon>,
     /// A key or position: "4", "#128".
     pub key: String,
     pub title: String,

@@ -75,7 +75,7 @@ private struct PlansList: View {
             )
             UnderlineTabs(
                 label: "Plan status",
-                tabs: view.filters.map { UnderlineTabView(label: $0.label, count: $0.count, selected: $0.selected) },
+                tabs: view.filters.map { UnderlineTabView(label: $0.label, count: $0.count, countLabel: String($0.count), selected: $0.selected, dot: nil) },
                 pick: { index in
                     if view.filters.indices.contains(index) { send(.setPlanFilter(filter: view.filters[index].filter)) }
                 }

@@ -151,12 +151,16 @@ async fn linked_work_reads_every_thread_of_each_key_in_one_call() -> anyhow::Res
         title,
         state,
         pull_request,
+        linked_at,
     } = &work[1].entries[0];
     assert_eq!((*chat_id, title.as_str()), (first.id, "First try"));
+    // The link time and the pull request's time come with it, for the issue's activity.
+    assert!(linked_at.is_some());
     assert_eq!(*state, ot_store::domain::ChatState::Idle);
     let merged = pull_request.as_ref().expect("a pull request");
     assert_eq!(merged.url, url);
     assert_eq!(merged.state, LinkedThreadPullRequestState::Merged);
+    assert!(merged.opened_at.is_some());
     let LinkedWorkEntry::Thread {
         title: second_title,
         pull_request: open,

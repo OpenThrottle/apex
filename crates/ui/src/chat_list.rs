@@ -321,7 +321,7 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
 /// A toolbar button that opens a menu of single choices (Group, Sort): its label, the chosen
 /// option, and a radio menu. Closes on a pick, a click outside and Escape.
 #[component]
-fn ChoiceButton(
+pub(crate) fn ChoiceButton(
     label: &'static str,
     /// Each choice's text and whether it is the chosen one.
     options: Vec<(String, bool)>,

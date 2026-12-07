@@ -74,12 +74,13 @@ window.addEventListener('keydown', (event) => {
     if (!event.repeat) claim(event, 'new-terminal');
     return;
   }
-  // The slash key focuses the plans or threads list title filter, unless a field already has the keyboard.
+  // The slash key focuses the plans, threads or issues list filter, unless a field already has the keyboard.
   if (event.key === '/' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.repeat) {
     const active = document.activeElement;
     const typing = active && active.closest
       && active.closest('input, textarea, select, [contenteditable]:not([contenteditable=false])');
-    const field = document.getElementById('plans-filter') || document.getElementById('chat-filter');
+    const field = document.getElementById('plans-filter') || document.getElementById('chat-filter')
+      || document.getElementById('issues-filter');
     if (!typing && field) {
       event.preventDefault();
       event.stopPropagation();

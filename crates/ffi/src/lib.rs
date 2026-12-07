@@ -18,8 +18,8 @@ use ot_app_core::charts::{
     BarSegment, ChartPoint, PathCommand, ProportionBar, SeriesPath, Tick, TimeSeriesChart, XLabel,
 };
 use ot_app_core::domain::{
-    ChatAccess, ChatSort, Destination, HideReason, IntervalUnit, IssueStateFilter, MisfirePolicy,
-    PermissionChoice, PlanSort, UsageRange, Weekday,
+    ChatAccess, ChatSort, Destination, HideReason, IntervalUnit, IssuePriorityRank, IssueSort,
+    IssueStateFilter, MisfirePolicy, PermissionChoice, PlanSort, UsageRange, Weekday,
 };
 use ot_app_core::driver::{self, Controller, Demo, Options, Source, ViewSink};
 use ot_app_core::markdown::{
@@ -98,13 +98,15 @@ use ot_app_core::{
 };
 use ot_app_core::{
     AssignYourselfView, ChipColorView, DuplicatePromptView, HideReasonChoiceView, IssueAction,
-    IssueActionView, IssueAssigneeChoiceView, IssueAssigneeMode, IssueChoicePickerView,
-    IssueCommentView, IssueControlView, IssueCredentialInput, IssueCredentialView, IssueDeleteView,
-    IssueDetailView, IssueEditView, IssueLabelView, IssueMenuView, IssueMilestoneView,
-    IssuePickerKind, IssuePickerOptionView, IssuePickerView, IssueRowView, IssueSettingsInput,
-    IssueSettingsView, IssueStateChoiceView, IssueTrackerChoiceView, IssueTrackerPickerView,
-    IssueTransitionView, IssueTypeView, IssueUserView, IssuesInput, IssuesUnavailableView,
-    IssuesView, JiraSettingsView, LinearSettingsView, NewIssueSheetView, PickerRowView, PickerView,
+    IssueActionView, IssueAssigneeMode, IssueChoicePickerView, IssueCommentView, IssueControlView,
+    IssueCredentialInput, IssueCredentialView, IssueDeleteView, IssueDetailView, IssueEditView,
+    IssueFilterButtonView, IssueFilterKind, IssueGroupBy, IssueGroupChoiceView, IssueGroupView,
+    IssueKeyHintView, IssueLabelView, IssueMenuView, IssueMilestoneView, IssuePickerKind,
+    IssuePickerOptionView, IssuePickerView, IssuePriorityView, IssueRowView, IssueSettingsInput,
+    IssueSettingsView, IssueSortChoiceView, IssueStateIcon, IssueTab, IssueTrackerChoiceView,
+    IssueTrackerPickerView, IssueTransitionView, IssueTypeView, IssueUserView, IssuesInput,
+    IssuesUnavailableView, IssuesView, JiraSettingsView, LinearSettingsView, LinkedWorkView,
+    NewIssueSheetView, PickerRowView, PickerView,
 };
 use ot_app_core::{
     BlockNoticeView, FactView, LineSegmentView, OutputBlockView, OutputLineView, RailGroupView,
@@ -139,6 +141,11 @@ use ot_app_core::{
 use ot_app_core::{
     HiddenSkillRowView, SkillChoiceView, SkillOverrideRowView, SkillsInput, SkillsRepositoryView,
     SkillsView, skill_name_problem as core_skill_name_problem,
+};
+use ot_app_core::{
+    IssueActivityKind, IssueActivityRowView, IssueActivityTab, IssueActivityView, IssueBranchView,
+    IssueDockMode, IssueDockModeView, IssueDockView, IssuePullRequestView, IssueStatusMenuView,
+    IssueStatusRowView, IssueThreadView, IssueWorkView, PropertyPickerView,
 };
 use ot_app_core::{
     McpBadgeView, McpChoiceView, McpConnectForm, McpConnectView, McpEntryForm, McpInput,
@@ -3637,7 +3644,9 @@ pub struct RunBannerView {
 pub struct UnderlineTabView {
     pub label: String,
     pub count: Option<u32>,
+    pub count_label: Option<String>,
     pub selected: bool,
+    pub dot: Option<Tone>,
 }
 
 #[uniffi::remote(Record)]
@@ -3832,6 +3841,13 @@ pub fn underline_tab_step(current: u32, len: u32, delta: i32) -> Option<u32> {
     step_tab(current as usize, len as usize, delta).and_then(|at| u32::try_from(at).ok())
 }
 
+/// The intents that bind the demo repository to a demo Linear or Jira tracker (`"linear"` or
+/// `"jira"`), for screenshots: the apps' `OT_APP_ISSUES_TRACKER` dev switch sends them in order.
+#[uniffi::export]
+pub fn demo_issue_tracker_intents(tracker: String) -> Vec<Intent> {
+    ot_app_core::issue_settings::demo_tracker_intents(&tracker)
+}
+
 /// The plan tab at `index` in the tab row, `None` past the end.
 #[uniffi::export]
 pub fn plan_tab_at(index: u32) -> Option<PlanTab> {
@@ -3885,6 +3901,7 @@ pub struct PropertyRowView {
     pub muted: bool,
     pub at_ms: Option<i64>,
     pub link: Option<Intent>,
+    pub picker: Option<PropertyPickerView>,
 }
 
 #[uniffi::remote(Record)]
@@ -4593,6 +4610,7 @@ pub struct RailGroupView {
 pub struct RailRowView {
     pub id: String,
     pub tone: Tone,
+    pub icon: Option<IssueStateIcon>,
     pub key: String,
     pub title: String,
     pub status: Option<String>,
@@ -5204,6 +5222,58 @@ pub enum IssueStateFilter {
     All,
 }
 
+/// How a listing is ordered: see `ot_app_core::domain::IssueSort`.
+#[uniffi::remote(Enum)]
+pub enum IssueSort {
+    Updated,
+    Created,
+    Priority,
+}
+
+/// Where an issue's priority ranks: see `ot_app_core::domain::IssuePriorityRank`.
+#[uniffi::remote(Enum)]
+pub enum IssuePriorityRank {
+    Urgent,
+    High,
+    Medium,
+    Low,
+    None,
+}
+
+#[uniffi::remote(Enum)]
+pub enum IssueTab {
+    Open,
+    Assigned,
+    Closed,
+    All,
+}
+
+#[uniffi::remote(Enum)]
+pub enum IssueGroupBy {
+    Status,
+    None,
+    Assignee,
+    Priority,
+}
+
+#[uniffi::remote(Enum)]
+pub enum IssueStateIcon {
+    Backlog,
+    Unstarted,
+    Started,
+    Review,
+    Done,
+    Cancelled,
+}
+
+#[uniffi::remote(Enum)]
+pub enum IssueFilterKind {
+    Assignee,
+    Label,
+    Priority,
+    HasThread,
+}
+
 #[uniffi::remote(Enum)]
 pub enum IssueAssigneeMode {
     Anyone,
@@ -5306,6 +5376,200 @@ pub enum IssuesInput {
     },
     SubmitDuplicate,
     CancelDuplicate,
+    SetTab {
+        tab: IssueTab,
+    },
+    SetGroupBy {
+        group: IssueGroupBy,
+    },
+    SetSort {
+        sort: IssueSort,
+    },
+    SetPriorityFilter {
+        priority: Option<IssuePriorityRank>,
+    },
+    SetHasThread {
+        value: Option<bool>,
+    },
+    FocusNext,
+    FocusPrevious,
+    FocusRow {
+        key: String,
+    },
+    OpenFocused,
+    FocusFilter,
+    StartThreadForFocused,
+    SetRowAssignees {
+        key: String,
+        assignees: Vec<String>,
+    },
+    SetRowLabels {
+        key: String,
+        labels: Vec<String>,
+    },
+    SetRowPriority {
+        key: String,
+        priority_id: Option<String>,
+    },
+    SetRowStatus {
+        key: String,
+        transition_id: String,
+    },
+    CloseDetail,
+    StepIssue {
+        direction: StepDirection,
+    },
+    SetActivityTab {
+        tab: IssueActivityTab,
+    },
+    SetDockMode {
+        mode: IssueDockMode,
+    },
+    StartThread,
+    SetDockDraft {
+        text: String,
+    },
+    SubmitDock,
+    SetIssuePriority {
+        priority_id: Option<String>,
+    },
+}
+
+#[uniffi::remote(Enum)]
+pub enum IssueActivityTab {
+    Activity,
+    Comments,
+    Threads,
+}
+
+#[uniffi::remote(Enum)]
+pub enum IssueDockMode {
+    Comment,
+    Ask,
+}
+
+#[uniffi::remote(Enum)]
+pub enum IssueActivityKind {
+    Opened,
+    State,
+    Label,
+    Assignee,
+    Other,
+    ThreadLinked,
+    PullRequest,
+}
+
+#[uniffi::remote(Record)]
+pub struct IssueStatusRowView {
+    pub id: String,
+    pub label: String,
+    pub hint: String,
+    pub icon: IssueStateIcon,
+    pub tone: Tone,
+    pub current: bool,
+    pub asks_for_original: bool,
+    pub can_choose: bool,
+    pub disabled_reason: Option<String>,
+    pub input: Option<IssuesInput>,
+}
+
+#[uniffi::remote(Record)]
+pub struct IssueStatusMenuView {
+    pub label: String,
+    pub icon: IssueStateIcon,
+    pub tone: Tone,
+    pub title: String,
+    pub key: String,
+    pub rows: Vec<IssueStatusRowView>,
+    pub loading: bool,
+    pub can_open: bool,
+    pub disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct IssuePullRequestView {
+    pub label: String,
+    pub state_label: String,
+    pub tone: Tone,
+    pub url: String,
+    pub open: Intent,
+}
+
+#[uniffi::remote(Record)]
+pub struct IssueThreadView {
+    pub chat_id: String,
+    pub title: String,
+    pub state_label: String,
+    pub tone: Tone,
+    pub pull_request: Option<IssuePullRequestView>,
+    pub linked_label: Option<String>,
+    pub latest: bool,
+    pub open: Intent,
+}
+
+#[uniffi::remote(Record)]
+pub struct IssueBranchView {
+    pub name: String,
+    pub suggested: bool,
+    pub copy: CopyActionView,
+}
+
+#[uniffi::remote(Record)]
+pub struct IssueWorkView {
+    pub heading: String,
+    pub threads: Vec<IssueThreadView>,
+    pub threads_empty: String,
+    pub pull_requests: Vec<IssuePullRequestView>,
+    pub pull_requests_empty: String,
+    pub branch: Option<IssueBranchView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct IssueActivityRowView {
+    pub kind: IssueActivityKind,
+    pub text: String,
+    pub when: Option<String>,
+    pub at_ms: Option<i64>,
+    pub from_openthrottle: bool,
+    pub open: Option<Intent>,
+}
+
+#[uniffi::remote(Record)]
+pub struct IssueActivityView {
+    pub tabs: Vec<UnderlineTabView>,
+    pub kinds: Vec<IssueActivityTab>,
+    pub selected: IssueActivityTab,
+    pub rows: Vec<IssueActivityRowView>,
+    pub empty_message: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct IssueDockModeView {
+    pub mode: IssueDockMode,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct IssueDockView {
+    pub modes: Vec<IssueDockModeView>,
+    pub mode: IssueDockMode,
+    pub draft: String,
+    pub placeholder: String,
+    pub send_label: String,
+    pub can_send: bool,
+    pub send_disabled_reason: Option<String>,
+    pub sending: bool,
+    pub focus: u64,
+    pub hint: Option<String>,
+    pub starts_thread: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct PropertyPickerView {
+    pub intent: Intent,
+    pub can_open: bool,
+    pub disabled_reason: Option<String>,
 }
 
 /// Which issue picker: see `ot_app_core::IssuePickerKind`.
@@ -5315,10 +5579,16 @@ pub enum IssuePickerKind {
     Labels,
     IssueType,
     Milestone,
+    Priority,
     NewIssueAssignees,
     NewIssueLabels,
     FilterAssignee,
     FilterLabels,
+    FilterPriority,
+    RowStatus,
+    RowAssignees,
+    RowLabels,
+    RowPriority,
 }
 
 /// A background and the text colour to draw over it, both `#RRGGBB`.
@@ -5503,20 +5773,6 @@ pub struct LinkChatChoiceView {
 }
 
 #[uniffi::remote(Record)]
-pub struct IssueStateChoiceView {
-    pub state: IssueStateFilter,
-    pub label: String,
-    pub selected: bool,
-}
-
-#[uniffi::remote(Record)]
-pub struct IssueAssigneeChoiceView {
-    pub mode: IssueAssigneeMode,
-    pub label: String,
-    pub selected: bool,
-}
-
-#[uniffi::remote(Record)]
 pub struct IssueRowView {
     pub key: String,
     pub display_key: String,
@@ -5527,8 +5783,65 @@ pub struct IssueRowView {
     pub assignees_label: Option<String>,
     pub labels: Vec<IssueLabelView>,
     pub updated_label: Option<String>,
+    pub updated_short: Option<String>,
     pub url: String,
     pub selected: bool,
+    pub focused: bool,
+    pub state_icon: IssueStateIcon,
+    pub priority: Option<IssuePriorityView>,
+    pub linked_work: Option<LinkedWorkView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct IssuePriorityView {
+    pub name: String,
+    pub rank: IssuePriorityRank,
+}
+
+#[uniffi::remote(Record)]
+pub struct IssueGroupChoiceView {
+    pub group: IssueGroupBy,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct IssueSortChoiceView {
+    pub sort: IssueSort,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct IssueGroupView {
+    pub label: String,
+    pub show_header: bool,
+    pub tone: Tone,
+    pub count: u32,
+    pub rows: Vec<IssueRowView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct IssueFilterButtonView {
+    pub kind: IssueFilterKind,
+    pub label: String,
+    pub value: Option<String>,
+    pub active: bool,
+    pub input: IssuesInput,
+    pub disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct IssueKeyHintView {
+    pub keys: String,
+    pub label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct LinkedWorkView {
+    pub text: String,
+    pub tone: Tone,
+    pub more: Option<String>,
 }
 
 #[uniffi::remote(Record)]
@@ -5537,6 +5850,7 @@ pub struct IssueTransitionView {
     pub label: String,
     pub to_label: String,
     pub to_tone: Tone,
+    pub to_icon: IssueStateIcon,
     pub asks_for_original: bool,
 }
 
@@ -5611,6 +5925,18 @@ pub struct IssueDetailView {
     pub link_new_chat_disabled_reason: Option<String>,
     pub linking_chat: bool,
     pub link_chat_status: Option<String>,
+    pub position: Option<StepperView>,
+    pub rail_title: String,
+    pub rail_note: String,
+    pub rail: RailView,
+    pub properties_heading: String,
+    pub properties: Vec<PropertyRowView>,
+    pub keys_heading: String,
+    pub keys: Vec<PropertyRowView>,
+    pub status_menu: IssueStatusMenuView,
+    pub work: IssueWorkView,
+    pub activity: IssueActivityView,
+    pub dock: IssueDockView,
 }
 
 #[uniffi::remote(Record)]
@@ -5651,8 +5977,13 @@ pub struct IssuesView {
     pub repository_name: String,
     pub can_pick_repository: bool,
     pub tracker_label: Option<String>,
-    pub state_choices: Vec<IssueStateChoiceView>,
-    pub assignee_choices: Vec<IssueAssigneeChoiceView>,
+    pub toolbar: RouteToolbarView,
+    pub tabs: Vec<UnderlineTabView>,
+    pub group_label: String,
+    pub group_choices: Vec<IssueGroupChoiceView>,
+    pub sort_label: String,
+    pub sort_choices: Vec<IssueSortChoiceView>,
+    pub filters: Vec<IssueFilterButtonView>,
     pub assignee_filter: Option<IssueUserView>,
     pub assignee_control: Option<IssueControlView>,
     pub label_filter: Vec<IssueLabelView>,
@@ -5662,7 +5993,11 @@ pub struct IssuesView {
     pub query_placeholder: String,
     pub can_clear_filters: bool,
     pub clear_filters_label: String,
-    pub rows: Vec<IssueRowView>,
+    pub groups: Vec<IssueGroupView>,
+    pub synced_label: Option<String>,
+    pub footer_label: Option<String>,
+    pub key_strip: Vec<IssueKeyHintView>,
+    pub filter_focus: u64,
     pub loading: bool,
     pub loaded: bool,
     pub empty_message: Option<String>,

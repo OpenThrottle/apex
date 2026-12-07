@@ -124,6 +124,7 @@ pub fn rail_of(
                 selected: current == Some(task.id),
                 id: task.id.to_owned(),
                 tone,
+                icon: None,
                 key: (index + 1).to_string(),
                 title: task.title.to_owned(),
                 status,

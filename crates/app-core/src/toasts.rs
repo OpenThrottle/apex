@@ -96,6 +96,8 @@ pub enum RetryTarget {
     ProjectEditor(u64),
     /// One schedule editor, like [`ProjectEditor`](Self::ProjectEditor).
     ScheduleEditor(u64),
+    /// The Issues list of a repository: a change made from one of its rows.
+    Issues(RepositoryId),
 }
 
 impl RetryTarget {
@@ -110,6 +112,7 @@ impl RetryTarget {
             Self::ScheduledList => "the Scheduled list",
             Self::ProjectEditor(_) => "the project editor",
             Self::ScheduleEditor(_) => "the schedule editor",
+            Self::Issues(_) => "the Issues list",
         }
     }
 }

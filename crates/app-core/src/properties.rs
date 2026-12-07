@@ -6,6 +6,28 @@
 use crate::Intent;
 use crate::common::Tone;
 
+/// The picker a property row opens: the row's value is a button that sends `intent`. A picker
+/// that cannot open now says why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PropertyPickerView {
+    /// What opening the picker sends.
+    pub intent: Intent,
+    pub can_open: bool,
+    /// Why it cannot open now (offline, another change in flight); `None` when it can.
+    pub disabled_reason: Option<String>,
+}
+
+impl PropertyPickerView {
+    #[must_use]
+    pub fn new(intent: Intent, disabled_reason: Option<String>) -> Self {
+        Self {
+            intent,
+            can_open: disabled_reason.is_none(),
+            disabled_reason,
+        }
+    }
+}
+
 /// One row of an inspector's properties list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PropertyRowView {
@@ -23,6 +45,8 @@ pub struct PropertyRowView {
     pub at_ms: Option<i64>,
     /// Makes the value a link: clicking it sends this.
     pub link: Option<Intent>,
+    /// Makes the value a button that opens a picker.
+    pub picker: Option<PropertyPickerView>,
 }
 
 impl PropertyRowView {
@@ -36,6 +60,7 @@ impl PropertyRowView {
             muted: false,
             at_ms: None,
             link: None,
+            picker: None,
         }
     }
 
@@ -87,6 +112,12 @@ impl PropertyRowView {
     #[must_use]
     pub fn with_link(mut self, intent: Intent) -> Self {
         self.link = Some(intent);
+        self
+    }
+
+    #[must_use]
+    pub fn with_picker(mut self, picker: Option<PropertyPickerView>) -> Self {
+        self.picker = picker;
         self
     }
 }

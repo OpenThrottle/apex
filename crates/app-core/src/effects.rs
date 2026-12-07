@@ -2290,6 +2290,8 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::LoadIssueCandidates { .. }
         | Effect::CreateIssue { .. }
         | Effect::WriteIssue { .. }
+        | Effect::LoadIssueCounts { .. }
+        | Effect::LoadIssueLinkedWork { .. }
         | Effect::LoadIssueSettings { .. }
         | Effect::WriteIssueSetting { .. }
         | Effect::SaveIssueCredential { .. }
@@ -2300,7 +2302,8 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::LinkChatIssue { .. }
         | Effect::UnlinkChatIssue { .. }
         | Effect::LinkIssueToChat { .. }
-        | Effect::LinkIssueToNewChat { .. }) => issues::perform(client, effect, out).await,
+        | Effect::LinkIssueToNewChat { .. }
+        | Effect::AskAgentAboutIssue { .. }) => issues::perform(client, effect, out).await,
         Effect::Persist
         | Effect::RepositoryDebounce { .. }
         | Effect::SubscribeClone { .. }
@@ -2324,6 +2327,7 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::SubscribeChat { .. }
         | Effect::UnsubscribeChat
         | Effect::SaveChatPrefs { .. }
+        | Effect::SaveIssuesPrefs { .. }
         | Effect::SaveNotifyPrefs { .. }
         | Effect::Notify { .. }
         | Effect::PrepareNotifications

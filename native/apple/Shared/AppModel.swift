@@ -124,6 +124,15 @@ final class AppModel: ObservableObject {
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 800_000_000)
             guard let self else { return }
+            // `OT_APP_ISSUES_TRACKER=linear|jira` binds the demo repository to a demo Linear or Jira
+            // tracker, as the Dioxus app does (screenshots); app-core says which intents do it.
+            if let tracker = env["OT_APP_ISSUES_TRACKER"] {
+                for intent in demoIssueTrackerIntents(tracker: tracker) {
+                    send(intent)
+                    try? await Task.sleep(nanoseconds: 700_000_000)
+                }
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+            }
             if let projectId = env["OT_APP_OPEN_PROJECT"] { send(.openProject(projectId: projectId)) }
             if let chat = env["OT_APP_OPEN_CHAT"] {
                 let chatId = chat == "new" ? nil : chat

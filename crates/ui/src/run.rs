@@ -36,6 +36,7 @@ pub fn RunScreen(view: RunView) -> Element {
             Facts { facts: view.facts.clone() }
             div { class: "run-body",
                 TaskRail {
+                    inline: None,
                     view: view.rail.clone(),
                     title: "Tasks",
                     open: view.rail_open,

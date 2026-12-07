@@ -73,9 +73,9 @@ pub use ot_app_core::driver;
 use ot_app_core::driver::{Controller, Options, Source, ViewSink};
 pub use ot_app_core::{
     ActionsInput, AddAction, AddRepositoryInput, DictationEngine, DictationSink, Intent,
-    IssuePickerKind, IssuesInput, McpImportInput, McpInput, ModelAvailability, ModelSink,
-    PublishInput, RewindInput, SettingsPage, SourceError, Tab, ThreadRepositoriesInput, WidthClass,
-    source_from_env,
+    IssueCredentialInput, IssuePickerKind, IssueSettingsInput, IssuesInput, McpImportInput,
+    McpInput, ModelAvailability, ModelSink, PublishInput, RewindInput, SettingsPage, SourceError,
+    Tab, ThreadRepositoriesInput, WidthClass, demo_tracker_intents, source_from_env,
 };
 pub use repository_sheets::{FolderPanel, PanelFuture, WorkspacePanel};
 pub use shortcuts::{

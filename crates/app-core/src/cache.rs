@@ -3,7 +3,8 @@
 //!
 //! It stores each screen's loaded data (the plans list's first page and counts, the projects and
 //! repositories, plan details, run screens with
-//! their log tail and output cursor, the chat list and the conversations last opened) and the
+//! their log tail and output cursor, the chat list, the conversations last opened and the Issues
+//! list's last listings) and the
 //! status-event cursor, not rendered views: the views
 //! are derived, so a restored screen behaves exactly like a loaded one, filters and all.
 
@@ -16,11 +17,12 @@ use crate::catalog::CatalogSnapshot;
 use crate::chat_list::ChatListSnapshot;
 use crate::conversation::ConversationSnapshot;
 use crate::detail::DetailSnapshot;
+use crate::issues::IssuesSnapshot;
 use crate::plans::PlansSnapshot;
 use crate::run_screen::RunSnapshot;
 
 /// Bump when the stored shape changes: an older file is ignored, not misread.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 /// The cache file's name inside the cache directory.
 pub const FILE: &str = "app-cache.json";
@@ -60,6 +62,10 @@ pub struct CacheData {
     /// The conversations last opened, most recent first.
     #[serde(default)]
     pub conversations: Vec<ConversationSnapshot>,
+    /// The Issues list's last listing of each repository and tab, with the counts and linked work
+    /// read beside it.
+    #[serde(default)]
+    pub issues: IssuesSnapshot,
 }
 
 impl CacheData {

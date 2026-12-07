@@ -105,6 +105,7 @@ pub mod file_icon;
 pub mod forge_picker;
 pub mod issue_settings;
 pub mod issues;
+pub mod issues_prefs;
 pub mod local_models_settings;
 pub mod loop_queue;
 pub mod mcp_import;
@@ -250,17 +251,22 @@ pub use forge_picker::{ForgeTabView, OwnerChoiceView};
 pub use issue_settings::{
     IssueCredentialInput, IssueCredentialView, IssuePickerOptionView, IssuePickerView,
     IssueSettingsInput, IssueSettingsView, IssueTrackerChoiceView, IssueTrackerPickerView,
-    JiraSettingsView, LinearSettingsView,
+    JiraSettingsView, LinearSettingsView, demo_tracker_intents,
 };
 pub use issues::{
     AssignYourselfView, DuplicatePromptView, HideReasonChoiceView, IssueAction, IssueActionView,
-    IssueAssigneeChoiceView, IssueAssigneeMode, IssueCandidateKind, IssueCandidates,
-    IssueChoicePickerView, IssueCommentView, IssueControlView, IssueDeleteView, IssueDetailView,
-    IssueEditView, IssueLabelView, IssueMenuView, IssueMilestoneView, IssuePickerKind,
-    IssueRowView, IssueStateChoiceView, IssueTransitionView, IssueTypeView, IssueUserView,
-    IssuesInput, IssuesUnavailableView, IssuesView, LINK_CHAT_CHOICES_MAX, LinkChatChoiceView,
-    LinkedChat, NewIssueSheetView,
+    IssueActivityKind, IssueActivityRowView, IssueActivityTab, IssueActivityView,
+    IssueAssigneeMode, IssueBranchView, IssueCandidateKind, IssueCandidates, IssueChoicePickerView,
+    IssueCommentView, IssueControlView, IssueDeleteView, IssueDetailView, IssueDockMode,
+    IssueDockModeView, IssueDockView, IssueEditView, IssueFilterButtonView, IssueFilterKind,
+    IssueGroupBy, IssueGroupChoiceView, IssueGroupView, IssueKeyHintView, IssueLabelView,
+    IssueMenuView, IssueMilestoneView, IssuePickerKind, IssuePriorityView, IssuePullRequestView,
+    IssueRowView, IssueSortChoiceView, IssueStateIcon, IssueStatusMenuView, IssueStatusRowView,
+    IssueTab, IssueThreadView, IssueTransitionView, IssueTypeView, IssueUserView, IssueWorkView,
+    IssuesInput, IssuesSnapshot, IssuesUnavailableView, IssuesView, LINK_CHAT_CHOICES_MAX,
+    LinkChatChoiceView, LinkedChat, LinkedWorkView, NewIssueSheetView, parse_filter,
 };
+pub use issues_prefs::IssuesPrefs;
 pub use local_models_settings::{
     LocalChoiceView, LocalModelsInput, LocalModelsSettingsView, LocalModelsTestView,
 };
@@ -325,7 +331,7 @@ pub use project_picker::{
 pub use projects::{
     ProjectDetailView, ProjectRepositoryRowView, ProjectRowView, ProjectsView, RepositoryChoiceView,
 };
-pub use properties::PropertyRowView;
+pub use properties::{PropertyPickerView, PropertyRowView};
 pub use publish::{PublishIncompleteView, PublishInput, PublishView};
 pub use rail::{RailGroupView, RailRowView, RailView};
 pub use repositories::{

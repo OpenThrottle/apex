@@ -78,7 +78,7 @@ struct ReviewFileList: View {
     var onSelect: () -> Void = {}
 
     private var tabs: [UnderlineTabView] {
-        review.tabs.map { UnderlineTabView(label: $0.label, count: $0.count, selected: $0.selected) }
+        review.tabs.map { UnderlineTabView(label: $0.label, count: $0.count, countLabel: $0.count.map { String($0) }, selected: $0.selected, dot: nil) }
     }
 
     var body: some View {

@@ -15,6 +15,9 @@ struct RouteToolbarContent: ToolbarContent {
     /// Whether Esc stops a running turn (the thread's Stop button). The changes review sets it
     /// false: there Esc goes back to the conversation first.
     var escapeStops = true
+    /// A menu a screen adds after the toolbar's own menus and before the primary action (the open
+    /// issue's Status menu).
+    var extra: AnyView?
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     private var compact: Bool { sizeClass == .compact }
@@ -46,6 +49,7 @@ struct RouteToolbarContent: ToolbarContent {
             ForEach(Array(toolbar.menus.enumerated()), id: \.offset) { _, menu in
                 ChoiceMenu(menu: menu, send: send)
             }
+            if let extra { extra }
             if let primary = toolbar.primary {
                 PrimaryActionControl(primary: primary, send: send, escapeStops: escapeStops)
             }

@@ -17,7 +17,8 @@ use crate::chat_prefs::WidthClass;
 use crate::client::ClientFailure;
 use crate::effect::Effect;
 use crate::issues::{
-    self, IssuesInput, IssuesView, LINK_CHAT_CHOICES_MAX, LinkChatChoiceView, LinkedChat,
+    self, IssueDockMode, IssuesInput, IssuesView, LINK_CHAT_CHOICES_MAX, LinkChatChoiceView,
+    LinkedChat,
 };
 use crate::settings::SettingsPage;
 
@@ -40,10 +41,42 @@ impl App {
 
     pub(super) fn issues_intent(&mut self, input: IssuesInput) -> Vec<Effect> {
         match input {
+            // Enter: the focused row opens like a click on it.
+            IssuesInput::OpenFocused => match self.issues.focused_key() {
+                Some(key) => self.issues_intent(IssuesInput::OpenIssue { key }),
+                None => Vec::new(),
+            },
+            IssuesInput::StartThreadForFocused => self.start_thread_for_focused(),
+            // Esc: the issue's screen closes and the list shows again, on the row it came from.
+            IssuesInput::CloseDetail => match self.stack.last() {
+                Some(Route::Issue { .. }) if self.stack.len() > 1 => {
+                    self.stack.pop();
+                    self.enter()
+                }
+                _ => Vec::new(),
+            },
+            // J and K: the neighbour in the listing takes this issue's place.
+            IssuesInput::StepIssue { direction } => match self.issues.step_target(direction) {
+                Some(key) => self.issues_intent(IssuesInput::OpenIssue { key }),
+                None => Vec::new(),
+            },
+            // The dock's send: a thread is started on the primary checkout when none is linked.
+            IssuesInput::SubmitDock => {
+                let checkout = self
+                    .issues
+                    .open_issue()
+                    .and_then(|(repository_id, _)| self.primary_checkout(repository_id));
+                self.issues.submit_dock(checkout)
+            }
             IssuesInput::OpenIssue { key } => {
                 let Some(repository_id) = self.issues.repository_id() else {
                     return Vec::new();
                 };
+                // The list remembers the row, so Esc comes back to it.
+                self.issues
+                    .update(issues::Event::Input(IssuesInput::FocusRow {
+                        key: key.clone(),
+                    }));
                 let route = Route::Issue { repository_id, key };
                 match self.stack.last() {
                     Some(top) if *top == route => return Vec::new(),
@@ -130,6 +163,24 @@ impl App {
             return;
         };
         detail.link_chat_choices = self.link_chat_choices(repository_id);
+        // Starting a thread needs the repository's primary checkout: the title bar's button and
+        // the dock say so when no thread is linked to continue instead.
+        if detail.dock.starts_thread && self.primary_checkout(repository_id).is_none() {
+            let reason = if self.composer.setup_loaded() {
+                "This repository has no primary checkout to start a thread in"
+            } else {
+                "Loading the repository's checkouts"
+            };
+            if detail.dock.can_send && detail.dock.mode == IssueDockMode::Ask {
+                detail.dock.can_send = false;
+                detail.dock.send_disabled_reason = Some(reason.to_owned());
+            }
+            if let Some(primary) = &mut view.toolbar.primary
+                && primary.action.disabled_reason.is_none()
+            {
+                primary.action.disabled_reason = Some(reason.to_owned());
+            }
+        }
         if detail.can_link_new_chat && self.primary_checkout(repository_id).is_none() {
             detail.can_link_new_chat = false;
             detail.link_new_chat_disabled_reason = Some(if self.composer.setup_loaded() {
@@ -137,6 +188,29 @@ impl App {
             } else {
                 "Loading the repository's checkouts".to_owned()
             });
+        }
+    }
+
+    /// T on the list: a new chat on the repository's primary checkout, linked to the focused row's
+    /// issue, which opens when it is made (the same chat "New chat" makes from an open issue).
+    fn start_thread_for_focused(&mut self) -> Vec<Effect> {
+        let (Some(repository_id), Some(key)) =
+            (self.issues.repository_id(), self.issues.focused_key())
+        else {
+            return Vec::new();
+        };
+        let Some(checkout_id) = self.primary_checkout(repository_id) else {
+            return self
+                .issues
+                .link_refused("This repository has no primary checkout to start a chat in");
+        };
+        match self.issues.start_row_link() {
+            Some(token) => vec![Effect::LinkIssueToNewChat {
+                token,
+                checkout_id,
+                key,
+            }],
+            None => Vec::new(),
         }
     }
 

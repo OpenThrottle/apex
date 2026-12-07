@@ -466,6 +466,23 @@ pub enum Effect {
         key: String,
         write: crate::issues::IssueWrite,
     },
+    /// How many issues each tab of a repository's list holds (`issues.counts`); answered with
+    /// `issues::Event::CountsLoaded`, which never holds the rows up.
+    LoadIssueCounts {
+        token: u64,
+        repository_id: RepositoryId,
+    },
+    /// What OpenThrottle has linked to up to 100 of the shown rows (`issues.linkedWork`);
+    /// answered with `issues::Event::LinkedWorkLoaded`.
+    LoadIssueLinkedWork {
+        token: u64,
+        repository_id: RepositoryId,
+        keys: Vec<String>,
+    },
+    /// Write the Issues list's remembered view (the driver's own: a file beside the cache).
+    SaveIssuesPrefs {
+        prefs: crate::issues_prefs::IssuesPrefs,
+    },
     /// Read what Settings > Issues shows for a scope (`issues.status`).
     LoadIssueSettings {
         scope: SettingsScope,
@@ -515,6 +532,17 @@ pub enum Effect {
         token: u64,
         checkout_id: CheckoutId,
         key: String,
+    },
+    /// The Issues detail's "Ask the agent": send `prompt` to `chat_id` (the issue's most recent
+    /// linked thread), or, with none, create a chat on `checkout_id` (the repository's primary
+    /// checkout), link issue `key` to it and send `prompt` as its first turn. A chat whose link
+    /// or turn fails is deleted. `token` is echoed.
+    AskAgentAboutIssue {
+        token: u64,
+        chat_id: Option<ChatId>,
+        checkout_id: Option<CheckoutId>,
+        key: String,
+        prompt: String,
     },
     /// The Linear teams the scope's API key can see (`issues.linearTeams`).
     LoadLinearTeams {

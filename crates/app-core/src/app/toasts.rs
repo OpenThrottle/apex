@@ -218,6 +218,9 @@ impl App {
                 matches!(top, Some(Route::ProjectEditor))
                     && self.editor.as_ref().is_some_and(|e| e.token() == token)
             }
+            RetryTarget::Issues(id) => {
+                matches!(top, Some(Route::Issues)) && self.issues.repository_id() == Some(id)
+            }
             RetryTarget::ScheduleEditor(token) => {
                 matches!(top, Some(Route::ScheduleEditor))
                     && self

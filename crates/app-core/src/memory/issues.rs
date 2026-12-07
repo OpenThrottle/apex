@@ -282,7 +282,7 @@ fn transitions_from(kind: IssueTrackerKind, state: &IssueState) -> Vec<IssueTran
         .filter(|to| to.name != state.name)
         .map(|to| IssueTransition {
             id: slug(&to.name),
-            name: format!("Move to {}", to.name),
+            name: to.name.clone(),
             to,
         })
         .collect()
@@ -847,7 +847,7 @@ impl MemoryDaemon {
                 .links
                 .iter()
                 .filter(|(_, link)| link.repository_id == repository_id && &link.key == key)
-                .filter_map(|(chat_id, _)| {
+                .filter_map(|(chat_id, link)| {
                     let chat = state.chat.chats().iter().find(|c| c.id == *chat_id)?;
                     Some(LinkedWorkEntry::Thread {
                         chat_id: chat.id,
@@ -861,8 +861,10 @@ impl MemoryDaemon {
                                 } else {
                                     LinkedThreadPullRequestState::Open
                                 },
+                                opened_at: None,
                             }
                         }),
+                        linked_at: Some(link.linked_at),
                     })
                 })
                 .collect();

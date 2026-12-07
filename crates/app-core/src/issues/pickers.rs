@@ -9,13 +9,14 @@
 use std::collections::{HashMap, HashSet};
 
 use ot_client::domain::{
-    IssueCapabilities, IssueLabel, IssueMilestone, IssuePermissions, IssueState, IssueStateReason,
-    IssueSummary, IssueTrackerKind, IssueType, IssueUser, RepositoryId, issue_key_from_url,
+    IssueCapabilities, IssueLabel, IssueMilestone, IssuePermissions, IssuePriority,
+    IssuePriorityRank, IssueState, IssueStateReason, IssueSummary, IssueTrackerKind, IssueType,
+    IssueUser, RepositoryId, issue_key_from_url,
 };
 
 use super::{
-    Detail, Gate, IssueTransitionView, IssueWrite, IssuesInput, IssuesScreen, state_text,
-    state_tone,
+    Detail, Gate, IssueStateIcon, IssueTransitionView, IssueWrite, IssuesInput, IssuesScreen,
+    rank_label, rank_of_word, rank_word, state_text, state_tone,
 };
 use crate::client::ClientFailure;
 use crate::common::OFFLINE_REASON;
@@ -30,6 +31,7 @@ pub enum IssueCandidateKind {
     Users,
     Milestones,
     Types,
+    Priorities,
 }
 
 /// One answered listing of candidates.
@@ -39,6 +41,7 @@ pub enum IssueCandidates {
     Users(Vec<IssueUser>),
     Milestones(Vec<IssueMilestone>),
     Types(Vec<IssueType>),
+    Priorities(Vec<IssuePriority>),
 }
 
 /// Which picker: the open issue's, the new-issue sheet's or the list filter's.
@@ -52,48 +55,86 @@ pub enum IssuePickerKind {
     IssueType,
     /// The open issue's milestone (single, clearable).
     Milestone,
+    /// The open issue's priority (single, clearable).
+    Priority,
     NewIssueAssignees,
     NewIssueLabels,
     /// "Assigned to…" on the list: one person, by login.
     FilterAssignee,
     FilterLabels,
+    /// "Priority" on the list's filter bar: one rank.
+    FilterPriority,
+    /// S on the list: the focused row's status (the moves its tracker offers).
+    RowStatus,
+    /// A on the list: the focused row's assignees.
+    RowAssignees,
+    /// L on the list: the focused row's labels.
+    RowLabels,
+    /// P on the list: the focused row's priority.
+    RowPriority,
 }
 
 impl IssuePickerKind {
-    const fn candidates(self) -> IssueCandidateKind {
+    /// What the picker lists, when it is the tracker's candidates.
+    const fn candidates(self) -> Option<IssueCandidateKind> {
         match self {
-            Self::Assignees | Self::NewIssueAssignees | Self::FilterAssignee => {
-                IssueCandidateKind::Users
+            Self::Assignees
+            | Self::NewIssueAssignees
+            | Self::FilterAssignee
+            | Self::RowAssignees => Some(IssueCandidateKind::Users),
+            Self::Labels | Self::NewIssueLabels | Self::FilterLabels | Self::RowLabels => {
+                Some(IssueCandidateKind::Labels)
             }
-            Self::Labels | Self::NewIssueLabels | Self::FilterLabels => IssueCandidateKind::Labels,
-            Self::IssueType => IssueCandidateKind::Types,
-            Self::Milestone => IssueCandidateKind::Milestones,
+            Self::IssueType => Some(IssueCandidateKind::Types),
+            Self::Milestone => Some(IssueCandidateKind::Milestones),
+            Self::RowPriority | Self::Priority => Some(IssueCandidateKind::Priorities),
+            Self::FilterPriority | Self::RowStatus => None,
         }
     }
 
     const fn title(self) -> &'static str {
         match self {
-            Self::Assignees | Self::NewIssueAssignees | Self::FilterAssignee => "Assignees",
-            Self::Labels | Self::NewIssueLabels | Self::FilterLabels => "Labels",
+            Self::Assignees
+            | Self::NewIssueAssignees
+            | Self::FilterAssignee
+            | Self::RowAssignees => "Assignees",
+            Self::Labels | Self::NewIssueLabels | Self::FilterLabels | Self::RowLabels => "Labels",
             Self::IssueType => "Type",
             Self::Milestone => "Milestone",
+            Self::FilterPriority | Self::RowPriority | Self::Priority => "Priority",
+            Self::RowStatus => "Status",
         }
     }
 
     const fn search_placeholder(self) -> &'static str {
         match self {
-            Self::Assignees | Self::NewIssueAssignees | Self::FilterAssignee => "Filter people",
-            Self::Labels | Self::NewIssueLabels | Self::FilterLabels => "Filter labels",
+            Self::Assignees
+            | Self::NewIssueAssignees
+            | Self::FilterAssignee
+            | Self::RowAssignees => "Filter people",
+            Self::Labels | Self::NewIssueLabels | Self::FilterLabels | Self::RowLabels => {
+                "Filter labels"
+            }
             Self::IssueType => "Filter types",
             Self::Milestone => "Filter milestones",
+            Self::FilterPriority | Self::RowPriority | Self::Priority => "Filter priorities",
+            Self::RowStatus => "Filter statuses",
         }
+    }
+
+    /// One of the focused row's pickers on the list.
+    pub(super) const fn is_row(self) -> bool {
+        matches!(
+            self,
+            Self::RowStatus | Self::RowAssignees | Self::RowLabels | Self::RowPriority
+        )
     }
 
     /// The open issue's.
     pub(super) const fn is_detail(self) -> bool {
         matches!(
             self,
-            Self::Assignees | Self::Labels | Self::IssueType | Self::Milestone
+            Self::Assignees | Self::Labels | Self::IssueType | Self::Milestone | Self::Priority
         )
     }
 
@@ -262,6 +303,7 @@ pub(super) struct Kept {
     users: HashMap<RepositoryId, Vec<IssueUser>>,
     milestones: HashMap<RepositoryId, Vec<IssueMilestone>>,
     types: HashMap<RepositoryId, Vec<IssueType>>,
+    priorities: HashMap<RepositoryId, Vec<IssuePriority>>,
     /// What a loaded issue said its tracker can do and the viewer may do.
     caps: HashMap<RepositoryId, (IssueCapabilities, IssuePermissions)>,
     loading: HashSet<(RepositoryId, IssueCandidateKind)>,
@@ -291,6 +333,9 @@ impl Kept {
             IssueCandidates::Types(list) => {
                 self.types.insert(repository_id, list);
             }
+            IssueCandidates::Priorities(list) => {
+                self.priorities.insert(repository_id, list);
+            }
         }
     }
 
@@ -300,6 +345,7 @@ impl Kept {
             IssueCandidateKind::Users => self.users.contains_key(&repository_id),
             IssueCandidateKind::Milestones => self.milestones.contains_key(&repository_id),
             IssueCandidateKind::Types => self.types.contains_key(&repository_id),
+            IssueCandidateKind::Priorities => self.priorities.contains_key(&repository_id),
         }
     }
 
@@ -320,6 +366,12 @@ impl Kept {
     fn types(&self, repository_id: RepositoryId) -> &[IssueType] {
         self.types.get(&repository_id).map_or(&[], Vec::as_slice)
     }
+
+    pub(super) fn priorities(&self, repository_id: RepositoryId) -> &[IssuePriority] {
+        self.priorities
+            .get(&repository_id)
+            .map_or(&[], Vec::as_slice)
+    }
 }
 
 /// The open picker.
@@ -327,6 +379,8 @@ impl Kept {
 pub(super) struct OpenPicker {
     pub(super) kind: IssuePickerKind,
     repository_id: RepositoryId,
+    /// The row a row picker is on.
+    key: Option<String>,
     picker: Picker,
     /// What was checked when it opened: closing sends nothing when this is what is checked.
     original: Vec<String>,
@@ -336,13 +390,17 @@ pub(super) struct OpenPicker {
 #[derive(Debug)]
 pub(super) struct Undo {
     pub(super) write: IssueWrite,
-    previous: Previous,
+    pub(super) previous: Previous,
+    /// What the error toast's Retry sends; `None` leaves the toast without one.
+    pub(super) retry: Option<IssuesInput>,
 }
 
 #[derive(Debug)]
-enum Previous {
+pub(super) enum Previous {
     Assignees(Vec<IssueUser>),
     Labels(Vec<IssueLabel>),
+    Priority(Option<IssuePriority>),
+    State(IssueState),
 }
 
 /// "Close as …" moves: the id the view carries, its label and the reason.
@@ -374,15 +432,17 @@ pub(super) fn close_reason_of(id: &str) -> Option<IssueStateReason> {
 
 /// What a tracker offers when no issue of its has said: the trackers apex has pickers for.
 fn default_capabilities(tracker: IssueTrackerKind) -> IssueCapabilities {
-    let picker = |multiple_assignees| IssueCapabilities {
+    let picker = |multiple_assignees, priority| IssueCapabilities {
         set_assignees: true,
         multiple_assignees,
         set_labels: true,
+        priority,
+        set_priority: priority,
         ..IssueCapabilities::default()
     };
     match tracker {
-        IssueTrackerKind::GitHub => picker(true),
-        IssueTrackerKind::Linear | IssueTrackerKind::Jira => picker(false),
+        IssueTrackerKind::GitHub => picker(true, false),
+        IssueTrackerKind::Linear | IssueTrackerKind::Jira => picker(false, true),
         _ => IssueCapabilities::default(),
     }
 }
@@ -493,6 +553,7 @@ impl IssuesScreen {
                     IssueCandidateKind::Users => "people you can assign",
                     IssueCandidateKind::Milestones => "milestones",
                     IssueCandidateKind::Types => "issue types",
+                    IssueCandidateKind::Priorities => "priorities",
                 };
                 Toast::action_failed(format!("Could not read the {what}"), &failure)
             }
@@ -502,7 +563,7 @@ impl IssuesScreen {
     // ----- what the tracker and the viewer allow -----
 
     /// The shown repository's capabilities, and the viewer's permissions when an issue said.
-    fn repo_caps(&self) -> Option<(IssueCapabilities, Option<IssuePermissions>)> {
+    pub(super) fn repo_caps(&self) -> Option<(IssueCapabilities, Option<IssuePermissions>)> {
         let repository = self.repository?;
         if let Some((caps, perms)) = self.kept.caps.get(&repository) {
             return Some((*caps, Some(*perms)));
@@ -536,6 +597,7 @@ impl IssuesScreen {
                 IssuePickerKind::Milestone => {
                     caps.milestones && !self.kept.milestones(repository).is_empty()
                 }
+                IssuePickerKind::Priority => caps.priority && caps.set_priority,
                 _ => false,
             };
             if !allowed {
@@ -575,6 +637,19 @@ impl IssuesScreen {
                 }
                 blocked(None)
             }
+            IssuePickerKind::FilterPriority => {
+                if !caps.priority || self.unavailable.is_some() {
+                    return Gate::Hidden;
+                }
+                blocked(None)
+            }
+            IssuePickerKind::RowStatus
+            | IssuePickerKind::RowAssignees
+            | IssuePickerKind::RowLabels
+            | IssuePickerKind::RowPriority => match self.focused_key() {
+                Some(key) => self.row_access(kind, &key),
+                None => Gate::Hidden,
+            },
             _ => Gate::Hidden,
         }
     }
@@ -617,6 +692,7 @@ impl IssuesScreen {
                         label: label.to_owned(),
                         to_label: state_text(&to),
                         to_tone: state_tone(to.category),
+                        to_icon: IssueStateIcon::of(&to),
                         asks_for_original: reason == IssueStateReason::Duplicate,
                     });
                 }
@@ -626,6 +702,7 @@ impl IssuesScreen {
                     label: transition.name.clone(),
                     to_label: state_text(&transition.to),
                     to_tone: state_tone(transition.to.category),
+                    to_icon: IssueStateIcon::of(&transition.to),
                     asks_for_original: false,
                 });
             }
@@ -692,9 +769,26 @@ impl IssuesScreen {
             return Vec::new();
         };
         detail.transitioning = Some("close:duplicate".to_owned());
+        let (repository_id, key) = (detail.repository_id, detail.key.clone());
+        let to = detail
+            .transitions
+            .iter()
+            .find(|t| t.id == "close")
+            .map(|t| IssueState {
+                reason: Some(IssueStateReason::Duplicate),
+                ..t.to.clone()
+            });
+        self.show_state_at_once(
+            repository_id,
+            &key,
+            to,
+            IssuesInput::Transition {
+                transition_id: "close:duplicate".to_owned(),
+            },
+        );
         vec![Effect::TransitionIssue {
-            repository_id: detail.repository_id,
-            key: detail.key.clone(),
+            repository_id,
+            key,
             transition: "close".to_owned(),
             reason: Some(IssueStateReason::Duplicate),
             duplicate_of: Some(original),
@@ -775,16 +869,21 @@ impl IssuesScreen {
         match kind {
             IssuePickerKind::FilterAssignee
             | IssuePickerKind::IssueType
-            | IssuePickerKind::Milestone => true,
+            | IssuePickerKind::Milestone
+            | IssuePickerKind::Priority
+            | IssuePickerKind::FilterPriority
+            | IssuePickerKind::RowStatus
+            | IssuePickerKind::RowPriority => true,
             IssuePickerKind::Labels
             | IssuePickerKind::NewIssueLabels
-            | IssuePickerKind::FilterLabels => false,
+            | IssuePickerKind::FilterLabels
+            | IssuePickerKind::RowLabels => false,
             IssuePickerKind::Assignees => self
                 .detail
                 .as_ref()
                 .and_then(|d| d.issue.as_ref())
                 .is_none_or(|i| !i.capabilities.multiple_assignees),
-            IssuePickerKind::NewIssueAssignees => self
+            IssuePickerKind::NewIssueAssignees | IssuePickerKind::RowAssignees => self
                 .repo_caps()
                 .is_none_or(|(caps, _)| !caps.multiple_assignees),
         }
@@ -809,6 +908,11 @@ impl IssuesScreen {
                 .and_then(|i| i.milestone.as_ref())
                 .map(|m| vec![m.id.clone()])
                 .unwrap_or_default(),
+            IssuePickerKind::Priority => summary
+                .and_then(|s| s.priority.as_ref())
+                .filter(|p| !p.id.is_empty())
+                .map(|p| vec![p.id.clone()])
+                .unwrap_or_default(),
             IssuePickerKind::NewIssueAssignees => self
                 .new_issue
                 .as_ref()
@@ -829,7 +933,32 @@ impl IssuesScreen {
                 }
             }
             IssuePickerKind::FilterLabels => self.labels.clone(),
+            IssuePickerKind::FilterPriority => self
+                .priority
+                .map(|rank| vec![rank_word(rank).to_owned()])
+                .unwrap_or_default(),
+            IssuePickerKind::RowStatus => Vec::new(),
+            IssuePickerKind::RowAssignees => self
+                .focused_summary()
+                .map(|s| s.assignees.iter().map(|u| u.id.clone()).collect())
+                .unwrap_or_default(),
+            IssuePickerKind::RowLabels => self
+                .focused_summary()
+                .map(|s| s.labels.iter().map(|l| l.name.clone()).collect())
+                .unwrap_or_default(),
+            IssuePickerKind::RowPriority => self
+                .focused_summary()
+                .and_then(|s| s.priority.as_ref())
+                .filter(|p| !p.id.is_empty())
+                .map(|p| vec![p.id.clone()])
+                .unwrap_or_default(),
         }
+    }
+
+    /// The summary of the focused row.
+    pub(super) fn focused_summary(&self) -> Option<&IssueSummary> {
+        let key = self.focus.as_deref()?;
+        self.list.as_ref()?.issues.iter().find(|i| i.key == key)
     }
 
     fn open_picker(&mut self, kind: IssuePickerKind) -> Vec<Effect> {
@@ -846,6 +975,10 @@ impl IssuesScreen {
         };
         // Another picker, left open, applies first.
         let mut effects = self.close_picker();
+        let row = kind.is_row().then(|| self.focused_key()).flatten();
+        if kind.is_row() && row.is_none() {
+            return effects;
+        }
         let checked = self.current_ids(kind);
         let picker = if self.is_single(kind) {
             Picker::single()
@@ -856,23 +989,42 @@ impl IssuesScreen {
         self.picker = Some(OpenPicker {
             kind,
             repository_id,
+            key: row.clone(),
             picker,
             original: checked,
         });
-        effects.extend(self.load_candidates(repository_id, kind.candidates(), true));
+        if let Some(candidates) = kind.candidates() {
+            effects.extend(self.load_candidates(repository_id, candidates, true));
+        }
+        if kind == IssuePickerKind::RowStatus
+            && let Some(key) = row
+        {
+            effects.extend(self.load_row_moves(&key));
+        }
         effects
     }
 
     /// The rows of an open picker.
     fn picker_items(&self, open: &OpenPicker) -> Vec<PickerItem> {
         let repository = open.repository_id;
-        let summary = self.detail.as_ref().and_then(Detail::summary);
+        let summary = if open.kind.is_row() {
+            open.key
+                .as_deref()
+                .and_then(|key| self.list.as_ref()?.issues.iter().find(|i| i.key == key))
+        } else {
+            self.detail.as_ref().and_then(Detail::summary)
+        };
         match open.kind {
-            IssuePickerKind::Assignees | IssuePickerKind::NewIssueAssignees => {
+            IssuePickerKind::Assignees
+            | IssuePickerKind::NewIssueAssignees
+            | IssuePickerKind::RowAssignees => {
                 let mut items: Vec<PickerItem> =
                     self.kept.users(repository).iter().map(user_item).collect();
                 // Someone assigned who the tracker did not list stays a row, so unchecking works.
-                if open.kind == IssuePickerKind::Assignees {
+                if matches!(
+                    open.kind,
+                    IssuePickerKind::Assignees | IssuePickerKind::RowAssignees
+                ) {
                     for user in summary.iter().flat_map(|s| &s.assignees) {
                         if !items.iter().any(|i| i.id == user.id) {
                             items.push(user_item(user));
@@ -893,14 +1045,18 @@ impl IssuesScreen {
                 .collect(),
             IssuePickerKind::Labels
             | IssuePickerKind::NewIssueLabels
-            | IssuePickerKind::FilterLabels => {
+            | IssuePickerKind::FilterLabels
+            | IssuePickerKind::RowLabels => {
                 let mut items: Vec<PickerItem> = self
                     .kept
                     .labels(repository)
                     .iter()
                     .map(label_item)
                     .collect();
-                if open.kind == IssuePickerKind::Labels {
+                if matches!(
+                    open.kind,
+                    IssuePickerKind::Labels | IssuePickerKind::RowLabels
+                ) {
                     for label in summary.iter().flat_map(|s| &s.labels) {
                         if !items.iter().any(|i| i.id == label.name) {
                             items.push(label_item(label));
@@ -909,6 +1065,32 @@ impl IssuesScreen {
                 }
                 items
             }
+            IssuePickerKind::FilterPriority => [
+                IssuePriorityRank::Urgent,
+                IssuePriorityRank::High,
+                IssuePriorityRank::Medium,
+                IssuePriorityRank::Low,
+                IssuePriorityRank::None,
+            ]
+            .into_iter()
+            .map(|rank| PickerItem::new(rank_word(rank).to_owned(), rank_label(rank).to_owned()))
+            .collect(),
+            IssuePickerKind::RowPriority | IssuePickerKind::Priority => self
+                .kept
+                .priorities(repository)
+                .iter()
+                .map(|p| PickerItem::new(p.id.clone(), p.name.clone()))
+                .collect(),
+            IssuePickerKind::RowStatus => open.key.as_deref().map_or_else(Vec::new, |key| {
+                self.row_moves_for(key)
+                    .0
+                    .iter()
+                    .map(|t| {
+                        PickerItem::new(t.id.clone(), t.name.clone())
+                            .subtitle(Some(state_text(&t.to)))
+                    })
+                    .collect()
+            }),
             IssuePickerKind::IssueType => self
                 .kept
                 .types(repository)
@@ -961,6 +1143,7 @@ impl IssuesScreen {
                     milestone_id: now.first().cloned(),
                 },
             ),
+            IssuePickerKind::Priority => self.write_priority(now.first().cloned()),
             IssuePickerKind::NewIssueAssignees => {
                 if let Some(form) = &mut self.new_issue {
                     form.assignees = now;
@@ -990,11 +1173,31 @@ impl IssuesScreen {
                 self.labels = now;
                 self.filter_changed()
             }
+            IssuePickerKind::FilterPriority => {
+                self.priority = now.first().and_then(|word| rank_of_word(word));
+                self.filter_changed()
+            }
+            IssuePickerKind::RowAssignees => match open.key {
+                Some(key) => self.set_row_assignees(&key, now),
+                None => Vec::new(),
+            },
+            IssuePickerKind::RowLabels => match open.key {
+                Some(key) => self.set_row_labels(&key, now),
+                None => Vec::new(),
+            },
+            IssuePickerKind::RowPriority => match open.key {
+                Some(key) => self.set_row_priority(&key, now.first().cloned()),
+                None => Vec::new(),
+            },
+            IssuePickerKind::RowStatus => match (open.key, now.first()) {
+                (Some(key), Some(id)) => self.set_row_status(&key, id),
+                _ => Vec::new(),
+            },
         }
     }
 
     /// Change `f` in the open issue's summary and in its list row.
-    fn change_summary(
+    pub(super) fn change_summary(
         &mut self,
         repository_id: RepositoryId,
         key: &str,
@@ -1018,12 +1221,19 @@ impl IssuesScreen {
                 .and_then(|l| l.issues.iter_mut().find(|i| i.key == key))
         {
             f(row);
+            self.cache_listing(None);
         }
     }
 
     /// Put back what an optimistic write replaced.
-    pub(super) fn undo(&mut self, repository_id: RepositoryId, key: &str, undo: Undo) {
-        match undo.previous {
+    pub(super) fn undo(&mut self, repository_id: RepositoryId, key: &str, previous: Previous) {
+        match previous {
+            Previous::Priority(priority) => {
+                self.change_summary(repository_id, key, |s| s.priority.clone_from(&priority));
+            }
+            Previous::State(state) => {
+                self.change_summary(repository_id, key, |s| s.state.clone_from(&state));
+            }
             Previous::Assignees(users) => {
                 self.change_summary(repository_id, key, |s| s.assignees.clone_from(&users));
             }
@@ -1034,7 +1244,11 @@ impl IssuesScreen {
     }
 
     /// The assignees `ids` name, as the chips show them until the tracker answers.
-    fn users_named(&self, repository_id: RepositoryId, ids: &[String]) -> Vec<IssueUser> {
+    pub(super) fn users_named(
+        &self,
+        repository_id: RepositoryId,
+        ids: &[String],
+    ) -> Vec<IssueUser> {
         ids.iter()
             .map(|id| {
                 self.kept
@@ -1045,6 +1259,12 @@ impl IssuesScreen {
                             .as_ref()
                             .and_then(Detail::summary)
                             .iter()
+                            .flat_map(|s| &s.assignees),
+                    )
+                    .chain(
+                        self.list
+                            .iter()
+                            .flat_map(|l| &l.issues)
                             .flat_map(|s| &s.assignees),
                     )
                     .find(|user| user.id == *id)
@@ -1060,7 +1280,11 @@ impl IssuesScreen {
             .collect()
     }
 
-    fn labels_named(&self, repository_id: RepositoryId, names: &[String]) -> Vec<IssueLabel> {
+    pub(super) fn labels_named(
+        &self,
+        repository_id: RepositoryId,
+        names: &[String],
+    ) -> Vec<IssueLabel> {
         names
             .iter()
             .map(|name| {
@@ -1094,6 +1318,7 @@ impl IssuesScreen {
             detail.undo = Some(Undo {
                 write: write.clone(),
                 previous: Previous::Assignees(previous),
+                retry: None,
             });
         }
         self.start_write(write)
@@ -1118,6 +1343,44 @@ impl IssuesScreen {
             detail.undo = Some(Undo {
                 write: write.clone(),
                 previous: Previous::Labels(previous),
+                retry: None,
+            });
+        }
+        self.start_write(write)
+    }
+
+    /// Set (or clear) the open issue's priority: shown at once, sent as one write, put back with
+    /// an error toast and Retry if the tracker refuses.
+    pub(super) fn write_priority(&mut self, priority_id: Option<String>) -> Vec<Effect> {
+        if self.picker_access(IssuePickerKind::Priority) != Gate::Enabled {
+            return Vec::new();
+        }
+        let Some(detail) = &self.detail else {
+            return Vec::new();
+        };
+        let (repository_id, key) = (detail.repository_id, detail.key.clone());
+        let chosen: Option<IssuePriority> = match &priority_id {
+            Some(id) => match self
+                .kept
+                .priorities(repository_id)
+                .iter()
+                .find(|p| p.id == *id)
+            {
+                Some(priority) => Some(priority.clone()),
+                None => return Vec::new(),
+            },
+            None => None,
+        };
+        let previous = detail.summary().and_then(|s| s.priority.clone());
+        let write = IssueWrite::SetPriority {
+            priority_id: priority_id.clone(),
+        };
+        self.change_summary(repository_id, &key, |s| s.priority.clone_from(&chosen));
+        if let Some(detail) = &mut self.detail {
+            detail.undo = Some(Undo {
+                write: write.clone(),
+                previous: Previous::Priority(previous),
+                retry: Some(IssuesInput::SetIssuePriority { priority_id }),
             });
         }
         self.start_write(write)
@@ -1133,7 +1396,11 @@ impl IssuesScreen {
 
     fn assign_yourself(&mut self) -> Vec<Effect> {
         match self.picker.as_ref().map(|open| open.kind) {
-            Some(kind @ (IssuePickerKind::Assignees | IssuePickerKind::NewIssueAssignees)) => {
+            Some(
+                kind @ (IssuePickerKind::Assignees
+                | IssuePickerKind::NewIssueAssignees
+                | IssuePickerKind::RowAssignees),
+            ) => {
                 if let Some(open) = &mut self.picker {
                     let mut ids: Vec<String> = if open.picker.is_single() {
                         Vec::new()
@@ -1145,7 +1412,10 @@ impl IssuesScreen {
                     }
                     open.picker.set_checked(ids);
                 }
-                if kind == IssuePickerKind::Assignees {
+                if matches!(
+                    kind,
+                    IssuePickerKind::Assignees | IssuePickerKind::RowAssignees
+                ) {
                     return self.close_picker();
                 }
                 Vec::new()
@@ -1194,17 +1464,22 @@ impl IssuesScreen {
         let items = self.picker_items(open);
         let assignable = matches!(
             open.kind,
-            IssuePickerKind::Assignees | IssuePickerKind::NewIssueAssignees
+            IssuePickerKind::Assignees
+                | IssuePickerKind::NewIssueAssignees
+                | IssuePickerKind::RowAssignees
         );
         Some(IssueChoicePickerView {
             kind: open.kind,
             title: open.kind.title().to_owned(),
             search_placeholder: open.kind.search_placeholder().to_owned(),
             picker: open.picker.view(&items),
-            loading: self
-                .kept
-                .loading
-                .contains(&(open.repository_id, open.kind.candidates())),
+            loading: match (open.kind.candidates(), open.key.as_deref()) {
+                (Some(kind), _) => self.kept.loading.contains(&(open.repository_id, kind)),
+                (None, Some(key)) if open.kind == IssuePickerKind::RowStatus => {
+                    self.row_moves_for(key).1
+                }
+                (None, _) => false,
+            },
             can_clear: open.picker.is_single() && !open.picker.checked().is_empty(),
             clear_label: "Clear".to_owned(),
             assign_yourself: (assignable && open.picker.checked().is_empty()).then(|| {

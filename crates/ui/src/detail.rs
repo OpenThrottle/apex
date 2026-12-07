@@ -6,6 +6,7 @@ use ot_app_core::{Intent, PlanDetailView, PlanProjectEditView, PlanTab, RunConfi
 use crate::badge::{Badge, BadgeSize};
 use crate::common::{ActionButton, Dot, Empty, Field, Pill, date_time, send};
 use crate::composer::Picker;
+use crate::dock::Dock;
 use crate::inspector::DetailLayout;
 use crate::markdown::Markdown;
 use crate::popover_list::UnderlineTabs;
@@ -16,8 +17,9 @@ pub fn DetailScreen(view: PlanDetailView, online: bool) -> Element {
     rsx! {
         DetailLayout {
             open: view.inspector_open,
-            dock: view.dock.clone(),
-            online,
+            dock: rsx! {
+                Dock { dock: view.dock.clone(), online }
+            },
             inspector: rsx! {
                 Inspector { view: view.clone() }
             },

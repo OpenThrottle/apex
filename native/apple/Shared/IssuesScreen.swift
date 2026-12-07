@@ -1,8 +1,8 @@
 // The Issues tab (OT plan 01a2344c): one repository's issues from the tracker it is bound to, with
 // an issue's detail, its comments and the tracker's transitions, and a "New issue" sheet. It decides
 // nothing: every label, enabled state and reason comes from `IssuesView`, and each control sends an
-// `IssuesInput`. A wide layout draws the list beside the detail; a narrow one draws the detail alone
-// once an issue is open (the shell's Back closes it).
+// `IssuesInput`. An open issue replaces the list with its three-pane detail (the shell's Back, or
+// Esc, closes it).
 
 import SwiftUI
 
@@ -40,24 +40,8 @@ struct IssuesScreen: View {
     }
 
     @ViewBuilder private var content: some View {
-        if wide {
-            HStack(spacing: 0) {
-                IssueListColumn(view: view, send: send)
-                    .frame(width: scale(.list) * 1.25)
-                Divider().overlay(Tokens.Colors.border)
-                if let detail = view.detail {
-                    IssueDetailPane(detail: detail, picker: view.picker, send: input, intent: send)
-                        .id(detail.key)
-                } else {
-                    Image(systemName: "exclamationmark.circle")
-                        .font(.system(size: 32))
-                        .foregroundStyle(Tokens.Colors.textMuted)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-            }
-        } else if let detail = view.detail {
-            IssueDetailPane(detail: detail, picker: view.picker, send: input, intent: send)
-                .id(detail.key)
+        if let detail = view.detail {
+            IssueDetailScreen(view: view, detail: detail, send: send)
         } else {
             IssueListColumn(view: view, send: send)
         }
@@ -66,107 +50,228 @@ struct IssuesScreen: View {
 
 // MARK: - List
 
-/// The filters, the banners and the rows of one repository's issues.
+/// The issues list drawn to mockup 1: the header row, underline tabs with the filter buttons, rows
+/// under their group headers, and (macOS) the key strip. Groups, counts, linked work and focus all
+/// come from `IssuesView`; the keys send the same `IssuesInput`s the Dioxus list does.
 private struct IssueListColumn: View {
     let view: IssuesView
     let send: (Intent) -> Void
 
+    @State private var query = ""
+    @State private var width: CGFloat = 0
+    @FocusState private var filterFocused: Bool
+    @FocusState private var listFocused: Bool
+    private let scale = OTScale()
+
     private func input(_ input: IssuesInput) { send(.issues(input: input)) }
 
-    var body: some View {
-        ScrollView {
-            OTVStack(alignment: .leading, spacing: .md) {
-                filters
-                if let unavailable = view.unavailable {
-                    OTVStack(alignment: .leading, spacing: .sm) {
-                        Banner(text: unavailable.message, tone: .warning)
-                        Button(unavailable.actionLabel) { input(unavailable.action) }
-                            .buttonStyle(.bordered)
-                    }
-                }
-                if let error = view.error { Banner(text: error, tone: .danger) }
-                if view.loading && view.rows.isEmpty {
-                    ProgressView().frame(maxWidth: .infinity)
-                }
-                if let message = view.emptyMessage, view.rows.isEmpty, view.unavailable == nil {
-                    EmptyState(icon: "exclamationmark.circle", text: message)
-                }
-                if !view.rows.isEmpty { rows }
-            }
-            .otPadding(.lg)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .background(Tokens.Colors.surface)
+    /// Too narrow for the linked-work column and the key strip: a phone, or the list beside a detail.
+    private var compact: Bool {
+        #if os(iOS)
+        true
+        #else
+        width > 0 && width < scale(720)
+        #endif
     }
 
-    // MARK: Filters
+    private var empty: Bool { view.groups.allSatisfy { $0.rows.isEmpty } }
+    private var rowPicker: Bool {
+        switch view.picker?.kind {
+        case .rowStatus, .rowAssignees, .rowLabels, .rowPriority: true
+        default: false
+        }
+    }
 
-    private var filters: some View {
-        OTVStack(alignment: .leading, spacing: .sm) {
-            OTHStack(spacing: .sm) {
-                Text(view.repositoryLabel).otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
-                repositoryMenu
-                if view.loading { ProgressView().controlSize(.small) }
-                OTSpacer(minLength: .sm)
+    var body: some View {
+        OTVStack(alignment: .leading, spacing: .xs) {
+            header
+            notices
+            OTVStack(alignment: .leading, spacing: .xs) {
+                tabs
+                list
             }
-            if let tracker = view.trackerLabel {
-                Text(tracker).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+            #if os(macOS)
+            if !compact { IssueKeyStrip(hints: view.keyStrip, footer: view.footerLabel) }
+            #endif
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Tokens.Colors.surface)
+        .background(
+            GeometryReader { geometry in
+                Color.clear.onAppear { width = geometry.size.width }
+                    .onChange(of: geometry.size.width) { _, new in width = new }
             }
-            Picker(
-                view.title,
-                selection: Binding(
-                    get: { view.stateChoices.first { $0.selected }?.state ?? .open },
-                    set: { input(.setState(state: $0)) })
-            ) {
-                ForEach(view.stateChoices, id: \.state) { Text($0.label).tag($0.state) }
-            }
-            .labelsHidden().pickerStyle(.segmented)
-            OTHStack(spacing: .sm) {
-                Picker(
-                    "Assignee",
-                    selection: Binding(
-                        get: { view.assigneeChoices.first { $0.selected }?.mode ?? .anyone },
-                        set: { input(.setAssigneeMode(mode: $0)) })
-                ) {
-                    ForEach(view.assigneeChoices, id: \.mode) { Text($0.label).tag($0.mode) }
-                }
-                .labelsHidden().pickerStyle(.menu).fixedSize()
-                if let control = view.assigneeControl {
-                    IssuePickerButton(control: control, picker: view.picker, send: input) {
-                        if let user = view.assigneeFilter {
-                            PickerAvatar(url: user.avatarUrl, name: user.login)
-                            Text(user.login).otFont(.body)
-                        } else {
-                            Text(control.label).otFont(.body)
-                        }
-                    }
-                }
-                if let control = view.labelControl {
-                    IssuePickerButton(control: control, picker: view.picker, send: input) {
-                        if view.labelFilter.isEmpty {
-                            Text(control.label).otFont(.body)
-                        } else {
-                            LabelChips(labels: view.labelFilter)
-                        }
-                    }
-                }
-            }
-            CommitField(placeholder: view.queryPlaceholder, value: view.query) {
-                input(.queryCommitted(text: $0))
-            }
-            OTHStack(alignment: .top, spacing: .sm) {
-                Button(view.clearFiltersLabel) { input(.clearFilters) }
-                    .buttonStyle(.bordered)
-                    .disabled(!view.canClearFilters)
-                Button(view.refreshLabel) { input(.refresh) }
-                    .buttonStyle(.bordered)
-                    .disabled(!view.canRefresh)
-                ReasonButton(
-                    title: view.newIssueLabel, enabled: view.canCreate,
-                    reason: view.createDisabledReason, prominent: true
-                ) { input(.startNewIssue) }
+        )
+        .focusable()
+        .focused($listFocused)
+        .focusEffectDisabled()
+        .onAppear { listFocused = true }
+        .onChange(of: filterFocused) { _, focused in
+            if focused { return }
+            commitQuery()
+            listFocused = true
+        }
+        .onChange(of: view.picker == nil) { _, closed in if closed { listFocused = true } }
+        .onChange(of: view.filterFocus) { _, _ in filterFocused = true }
+        .onChange(of: view.query) { _, new in if !filterFocused { query = new } }
+        .task { query = view.query }
+        .onKeyPress(phases: [.down, .repeat]) { press in handle(press) }
+    }
+
+    // MARK: Keys
+
+    /// J, K, Enter, C, `/`, S, A, L, P and T, one `IssuesInput` each. Nothing happens while a text
+    /// field has the keyboard (Esc there is the field's own), a picker is open, or a sheet is up.
+    private func handle(_ press: KeyPress) -> KeyPress.Result {
+        guard !filterFocused, view.picker == nil, view.newIssue == nil, view.detail == nil,
+              press.modifiers.isEmpty
+        else { return .ignored }
+        let repeating = press.phase == .repeat
+        let sent: IssuesInput?
+        switch press.key {
+        case .return: sent = repeating ? nil : .openFocused
+        default:
+            switch press.characters {
+            case "j": sent = .focusNext
+            case "k": sent = .focusPrevious
+            case "c": sent = repeating ? nil : .startNewIssue
+            case "/": sent = repeating ? nil : .focusFilter
+            case "s": sent = repeating ? nil : .openPicker(kind: .rowStatus)
+            case "a": sent = repeating ? nil : .openPicker(kind: .rowAssignees)
+            case "l": sent = repeating ? nil : .openPicker(kind: .rowLabels)
+            case "p": sent = repeating ? nil : .openPicker(kind: .rowPriority)
+            case "t": sent = repeating ? nil : .startThreadForFocused
+            default: return .ignored
             }
         }
+        if let sent { input(sent) }
+        return .handled
+    }
+
+    // MARK: Header
+
+    @ViewBuilder private var header: some View {
+        if compact {
+            compactHeader
+        } else {
+            wideHeader
+        }
+    }
+
+    /// A phone or a narrow window: the repository with Refresh and New issue, the filter box
+    /// below. Group and Sort move to the filter row (`compactFilters`).
+    private var compactHeader: some View {
+        OTVStack(alignment: .leading, spacing: .sm) {
+            OTHStack(spacing: .md) {
+                repository
+                OTSpacer(minLength: .sm)
+                if view.loading { ProgressView().controlSize(.small) }
+                refreshButton
+                Button { input(.startNewIssue) } label: { Image(systemName: "plus") }
+                    .buttonStyle(.borderedProminent)
+                    .tint(OTTheme.toneActive)
+                    .disabled(!view.canCreate)
+                    .accessibilityLabel(view.newIssueLabel)
+                    .accessibilityHint(view.createDisabledReason ?? "")
+            }
+            filterBox
+        }
+        .otPadding(.horizontal, .lg)
+        .otPadding(.vertical, .sm)
+        .overlay(alignment: .bottom) { Rectangle().fill(Tokens.Colors.border).frame(height: 1) }
+    }
+
+    private var refreshButton: some View {
+        Button { input(.refresh) } label: { Image(systemName: "arrow.clockwise") }
+            .disabled(!view.canRefresh)
+            .help(view.refreshLabel)
+            .accessibilityLabel(view.refreshLabel)
+    }
+
+    private var groupMenu: some View {
+        RadioMenu(
+            label: view.groupLabel,
+            options: view.groupChoices.map { .init(value: $0.group, label: $0.label, selected: $0.selected) },
+            pick: { input(.setGroupBy(group: $0)) }
+        )
+    }
+
+    private var sortMenu: some View {
+        RadioMenu(
+            label: view.sortLabel,
+            options: view.sortChoices.map { .init(value: $0.sort, label: $0.label, selected: $0.selected) },
+            pick: { input(.setSort(sort: $0)) }
+        )
+    }
+
+    private var wideHeader: some View {
+        // The filter box's ideal width is pinned, so the choice never follows the query: a header
+        // that flipped as the query grew would rebuild the field mid-typing.
+        ViewThatFits(in: .horizontal) {
+            OTHStack(spacing: .md) {
+                repository
+                filterBox.frame(minWidth: scale(150), idealWidth: scale(300), maxWidth: scale(420))
+                OTSpacer(minLength: .sm)
+                actions
+            }
+            OTVStack(alignment: .leading, spacing: .sm) {
+                OTHStack(spacing: .md) {
+                    repository
+                    OTSpacer(minLength: .sm)
+                    actions
+                }
+                filterBox
+            }
+        }
+        .otPadding(.horizontal, .lg)
+        .otPadding(.vertical, .sm)
+        .overlay(alignment: .bottom) { Rectangle().fill(Tokens.Colors.border).frame(height: 1) }
+    }
+
+    @ViewBuilder private var repository: some View {
+        if view.canPickRepository {
+            repositoryMenu
+        } else {
+            Text(view.repositoryName).otFont(.headline).lineLimit(1)
+        }
+    }
+
+    private var filterBox: some View {
+        FilterField(
+            placeholder: view.queryPlaceholder, label: "Filter issues", text: $query,
+            focused: $filterFocused, onEscape: commitQuery
+        )
+    }
+
+    private func commitQuery() {
+        guard query != view.query else { return }
+        input(.queryCommitted(text: query))
+    }
+
+    private var actions: some View {
+        OTHStack(spacing: .sm) {
+            if !compact, let synced = view.syncedLabel {
+                Text(synced).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted).lineLimit(1)
+            }
+            if view.loading { ProgressView().controlSize(.small) }
+            refreshButton
+            groupMenu
+            sortMenu
+            Button { input(.startNewIssue) } label: {
+                OTHStack(spacing: .sm) {
+                    Text(view.newIssueLabel)
+                    #if os(macOS)
+                    KeyCap(text: "C", onAccent: true)
+                    #endif
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(OTTheme.toneActive)
+            .disabled(!view.canCreate)
+            .help(view.canCreate ? "" : view.createDisabledReason ?? "")
+            .accessibilityHint(view.createDisabledReason ?? "")
+        }
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private var repositoryMenu: some View {
@@ -183,7 +288,6 @@ private struct IssueListColumn: View {
         }
         .menuStyle(.button)
         .fixedSize()
-        .disabled(!view.canPickRepository)
         .accessibilityLabel(view.repositoryLabel)
         .accessibilityValue(view.repositoryName)
     }
@@ -202,47 +306,377 @@ private struct IssueListColumn: View {
         }
     }
 
-    // MARK: Rows
+    // MARK: Notices
 
-    private var rows: some View {
-        Card {
-            VStack(spacing: 0) {
-                ForEach(Array(view.rows.enumerated()), id: \.element.key) { index, row in
-                    if index > 0 { Divider().overlay(Tokens.Colors.border) }
-                    Button { input(.openIssue(key: row.key)) } label: { IssueRow(row: row) }
-                        .buttonStyle(.plain)
+    @ViewBuilder private var notices: some View {
+        if let unavailable = view.unavailable {
+            OTHStack(spacing: .sm) {
+                Banner(text: unavailable.message, tone: .warning)
+                Button(unavailable.actionLabel) { input(unavailable.action) }
+                    .buttonStyle(.bordered)
+            }
+            .otPadding(.horizontal, .lg)
+        }
+        if let error = view.error {
+            Banner(text: error, tone: .danger).otPadding(.horizontal, .lg)
+        }
+    }
+
+    // MARK: Tabs
+
+    private func pickTab(_ index: Int) {
+        let order: [IssueTab] = [.open, .assigned, .closed, .all]
+        if order.indices.contains(index) { input(.setTab(tab: order[index])) }
+    }
+
+    @ViewBuilder private var tabs: some View {
+        if compact {
+            // A phone: the tabs, then Group, Sort and the filter buttons, each row scrolling
+            // sideways rather than widening the screen.
+            OTVStack(alignment: .leading, spacing: .xs) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    UnderlineTabs(label: view.title, tabs: view.tabs, pick: pickTab, trailing: { EmptyView() })
+                        .otPadding(.horizontal, .lg)
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    OTHStack(spacing: .sm) {
+                        groupMenu
+                        sortMenu
+                        filterButtons
+                    }
+                    .otPadding(.horizontal, .lg)
                 }
             }
+        } else {
+            UnderlineTabs(
+                label: view.title, tabs: view.tabs, pick: pickTab,
+                trailing: {
+                    OTHStack(spacing: .sm) { filterButtons }
+                        .otPadding(.bottom, .xxs)
+                }
+            )
+            .otPadding(.horizontal, .lg)
         }
-        .opacity(view.stale ? 0.7 : 1)
+    }
+
+    @ViewBuilder private var filterButtons: some View {
+        ForEach(Array(view.filters.enumerated()), id: \.offset) { _, filter in
+            IssueFilterButton(filter: filter, picker: view.picker, send: input)
+        }
+        if view.canClearFilters {
+            Button(view.clearFiltersLabel) { input(.clearFilters) }
+                .buttonStyle(.plain)
+                .foregroundStyle(Tokens.Colors.textMuted)
+                .otFont(.body)
+        }
+    }
+
+    // MARK: Rows
+
+    @ViewBuilder private var list: some View {
+        if empty {
+            if let message = view.emptyMessage, !view.loading {
+                EmptyState(icon: "exclamationmark.circle", text: message)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ProgressView().frame(maxWidth: .infinity).otPadding(.xl)
+                Spacer(minLength: 0)
+            }
+        } else {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    OTLazyVStack(alignment: .leading, spacing: .xxs) {
+                        ForEach(view.groups, id: \.label) { group in
+                            IssueGroupSection(
+                                group: group, picker: view.picker, rowPicker: rowPicker,
+                                compact: compact, send: input
+                            )
+                        }
+                    }
+                    .opacity(view.stale ? 0.7 : 1)
+                }
+                .onChange(of: view.groups.flatMap(\.rows).first(where: \.focused)?.key) { _, key in
+                    if let key { proxy.scrollTo(key) }
+                }
+            }
+            .refreshable { input(.refresh) }
+        }
     }
 }
 
-private struct IssueRow: View {
-    let row: IssueRowView
+/// One group's header (its label in its tone, and its count) and its rows.
+private struct IssueGroupSection: View {
+    let group: IssueGroupView
+    let picker: IssueChoicePickerView?
+    let rowPicker: Bool
+    let compact: Bool
+    let send: (IssuesInput) -> Void
 
     var body: some View {
-        OTVStack(alignment: .leading, spacing: .xs) {
-            OTHStack(spacing: .sm) {
-                Text(row.displayKey).otFont(.caption, design: .monospaced)
-                    .foregroundStyle(Tokens.Colors.textMuted)
-                SoftPill(text: row.stateLabel, tone: row.stateTone)
+        OTVStack(alignment: .leading, spacing: .xxs) {
+            if group.showHeader {
+                OTHStack(spacing: .sm) {
+                    Text(group.label).otFont(.caption, weight: .semibold)
+                    Text("\(group.count)").otFont(.caption).monospacedDigit()
+                }
+                .foregroundStyle(group.tone.color)
+                .otPadding(.horizontal, .lg)
+                .otPadding(.top, .md)
+                .otPadding(.bottom, .xs)
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isHeader)
             }
-            Text(row.title).otFont(.body, weight: .semibold).foregroundStyle(Tokens.Colors.text)
-                .multilineTextAlignment(.leading)
-            if !row.labels.isEmpty { LabelChips(labels: row.labels) }
-            let meta = [row.assigneesLabel, row.updatedLabel].compactMap { $0 }.joined(separator: " · ")
-            if !meta.isEmpty {
-                Text(meta).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
-                    .multilineTextAlignment(.leading)
+            OTLazyVStack(spacing: .xxs) {
+                ForEach(group.rows, id: \.key) { row in
+                    IssueRow(row: row, compact: compact, send: send)
+                        .id(row.key)
+                        .pickerPresentation(isPresented: Binding(
+                            get: { row.focused && rowPicker },
+                            set: { if !$0, rowPicker { send(.closePicker) } }
+                        )) {
+                            if let picker { IssueChoicePicker(picker: picker, send: send) }
+                        }
+                }
             }
         }
-        .otPadding(.vertical, .sm)
-        .otPadding(.horizontal, .md)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(row.selected ? Tone.active.color.opacity(0.12) : Color.clear)
-        .contentShape(Rectangle())
+    }
+}
+
+/// One issue on one 44-point line: state icon, key, title with its first label, linked work,
+/// assignee and when it last changed.
+private struct IssueRow: View {
+    let row: IssueRowView
+    let compact: Bool
+    let send: (IssuesInput) -> Void
+    @State private var hovering = false
+    private let scale = OTScale()
+
+    private var whoLabel: String { row.assigneesLabel.map { "Assigned to \($0)" } ?? "Unassigned" }
+
+    var body: some View {
+        Button {
+            send(.focusRow(key: row.key))
+            send(.openIssue(key: row.key))
+        } label: {
+            OTHStack(spacing: .md) {
+                StateIconView(icon: row.stateIcon, tone: row.stateTone)
+                    .frame(width: scale(12), height: scale(12))
+                Text(row.displayKey)
+                    .otFont(.caption, design: .monospaced)
+                    .foregroundStyle(Tokens.Colors.textMuted)
+                    .lineLimit(1)
+                    .frame(width: scale(62), alignment: .leading)
+                OTHStack(spacing: .sm) {
+                    Text(row.title).otFont(.body, weight: .semibold)
+                        .foregroundStyle(Tokens.Colors.text)
+                        .lineLimit(1)
+                    // Compact rows give the title the room; the labels show in the issue.
+                    if !compact, let label = row.labels.first {
+                        ColorChip(text: label.name, color: label.color, help: label.description)
+                            .lineLimit(1)
+                            .fixedSize()
+                            .frame(maxWidth: scale(140), alignment: .leading)
+                    }
+                    OTSpacer(minLength: .xs)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if !compact {
+                    Text(linkedWork)
+                        .otFont(.body)
+                        .foregroundStyle(row.linkedWork?.tone.color ?? Tokens.Colors.textMuted)
+                        .lineLimit(1)
+                        .frame(width: scale(150), alignment: .leading)
+                }
+                who
+                Text(row.updatedShort ?? "")
+                    .otFont(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(Tokens.Colors.textMuted)
+                    .lineLimit(1)
+                    .frame(width: scale(compact ? 40 : 56), alignment: .trailing)
+                    .help(row.updatedLabel ?? "")
+            }
+            .otPadding(.horizontal, .lg)
+            .frame(height: scale(44))
+            .background(background)
+            .overlay(alignment: .bottom) { Rectangle().fill(Tokens.Colors.border).frame(height: 1) }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(row.stateLabel)
+        .accessibilityElement(children: .combine)
         .accessibilityAddTraits(row.selected ? .isSelected : [])
+    }
+
+    private var linkedWork: String {
+        guard let work = row.linkedWork else { return "" }
+        return [work.text, work.more].compactMap { $0 }.joined(separator: " ")
+    }
+
+    private var background: Color {
+        if row.selected { return OTTheme.toneActive.opacity(Tokens.Opacity.selection) }
+        return row.focused || hovering ? Tokens.Colors.surfaceRaised : .clear
+    }
+
+    @ViewBuilder private var who: some View {
+        Group {
+            if let user = row.assignees.first {
+                PickerAvatar(url: user.avatarUrl, name: user.login, size: 20)
+            } else {
+                Circle().strokeBorder(Tokens.Colors.textMuted, style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
+            }
+        }
+        .frame(width: scale(20), height: scale(20))
+        .accessibilityLabel(whoLabel)
+        .help(whoLabel)
+    }
+}
+
+/// A dashed filter button (solid once it holds a value). The assignee and label ones open the
+/// model's searchable picker under them; "Has a thread" is a toggle.
+private struct IssueFilterButton: View {
+    let filter: IssueFilterButtonView
+    let picker: IssueChoicePickerView?
+    let send: (IssuesInput) -> Void
+
+    private var kind: IssuePickerKind? {
+        switch filter.kind {
+        case .assignee: .filterAssignee
+        case .label: .filterLabels
+        case .priority: .filterPriority
+        case .hasThread: nil
+        }
+    }
+
+    var body: some View {
+        Button { send(filter.input) } label: {
+            OTHStack(spacing: .xs) {
+                Text(filter.label)
+                if let value = filter.value { Text(value).foregroundStyle(OTTheme.toneActive) }
+            }
+            .otFont(.body)
+            .foregroundStyle(filter.active ? Tokens.Colors.text : Tokens.Colors.textMuted)
+            .lineLimit(1)
+            .otPadding(.horizontal, .md)
+            .frame(height: OTScale()(28))
+            .overlay(
+                RoundedRectangle(cornerRadius: Tokens.Radius.sm)
+                    .strokeBorder(
+                        Tokens.Colors.border,
+                        style: StrokeStyle(lineWidth: 1, dash: filter.active ? [] : [3, 3])
+                    )
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(filter.disabledReason != nil)
+        .help(filter.disabledReason ?? "")
+        .accessibilityAddTraits(kind == nil && filter.active ? .isSelected : [])
+        .pickerPresentation(isPresented: Binding(
+            get: { kind != nil && picker?.kind == kind },
+            set: { if !$0, kind != nil, picker?.kind == kind { send(.closePicker) } }
+        )) {
+            if let picker { IssueChoicePicker(picker: picker, send: send) }
+        }
+    }
+}
+
+/// The key strip under the list: each key as a cap with what it does, then how far the listing
+/// went.
+private struct IssueKeyStrip: View {
+    let hints: [IssueKeyHintView]
+    let footer: String?
+    private let scale = OTScale()
+
+    var body: some View {
+        OTHStack(spacing: .lg) {
+            ForEach(Array(hints.enumerated()), id: \.offset) { _, hint in
+                OTHStack(spacing: .xs) {
+                    KeyCap(text: hint.keys)
+                    Text(hint.label)
+                }
+            }
+            OTSpacer(minLength: .sm)
+            if let footer { Text(footer) }
+        }
+        .otFont(.caption)
+        .foregroundStyle(Tokens.Colors.textMuted)
+        .lineLimit(1)
+        .otPadding(.horizontal, .lg)
+        .frame(minHeight: scale(34))
+        .overlay(alignment: .top) { Rectangle().fill(Tokens.Colors.border).frame(height: 1) }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// A key as a small bordered cap.
+private struct KeyCap: View {
+    let text: String
+    var onAccent = false
+
+    var body: some View {
+        Text(text)
+            .otFont(.caption, design: .monospaced)
+            .foregroundStyle(onAccent ? Tokens.Colors.onAccent : Tokens.Colors.text)
+            .otPadding(.horizontal, .xs)
+            .overlay(
+                RoundedRectangle(cornerRadius: Tokens.Radius.sm)
+                    .stroke(onAccent ? Tokens.Colors.onAccent.opacity(0.6) : Tokens.Colors.border)
+            )
+            .accessibilityHidden(true)
+    }
+}
+
+/// The state icon of a row in its state's tone: dashed for backlog, a ring for not started, a
+/// half-filled ring for started, a ring with a dot for review, a check for done, a cross for
+/// cancelled.
+struct StateIconView: View {
+    let icon: IssueStateIcon
+    let tone: Tone
+
+    var body: some View {
+        Canvas { context, size in
+            let unit = size.width / 12
+            let color = tone.color
+            let ring = Path(ellipseIn: CGRect(x: 1.5 * unit, y: 1.5 * unit, width: 9 * unit, height: 9 * unit))
+            let disc = Path(ellipseIn: CGRect(x: 0.75 * unit, y: 0.75 * unit, width: 10.5 * unit, height: 10.5 * unit))
+            let line = StrokeStyle(lineWidth: 1.5 * unit, lineCap: .round, lineJoin: .round)
+            let onAccent = Tokens.Colors.onAccent
+            switch icon {
+            case .backlog:
+                context.stroke(ring, with: .color(color), style: StrokeStyle(lineWidth: 1.5 * unit, dash: [2 * unit, 2 * unit]))
+            case .unstarted:
+                context.stroke(ring, with: .color(color), style: line)
+            case .started:
+                context.stroke(ring, with: .color(color), style: line)
+                var half = Path()
+                half.move(to: CGPoint(x: 6 * unit, y: 3 * unit))
+                half.addArc(center: CGPoint(x: 6 * unit, y: 6 * unit), radius: 3 * unit,
+                            startAngle: .degrees(-90), endAngle: .degrees(90), clockwise: false)
+                half.closeSubpath()
+                context.fill(half, with: .color(color))
+            case .review:
+                context.stroke(ring, with: .color(color), style: line)
+                context.fill(Path(ellipseIn: CGRect(x: 4 * unit, y: 4 * unit, width: 4 * unit, height: 4 * unit)), with: .color(color))
+            case .done:
+                context.fill(disc, with: .color(color))
+                var tick = Path()
+                tick.move(to: CGPoint(x: 3.7 * unit, y: 6.1 * unit))
+                tick.addLine(to: CGPoint(x: 5.4 * unit, y: 7.8 * unit))
+                tick.addLine(to: CGPoint(x: 8.4 * unit, y: 4.6 * unit))
+                context.stroke(tick, with: .color(onAccent), style: line)
+            case .cancelled:
+                context.fill(disc, with: .color(color))
+                var cross = Path()
+                cross.move(to: CGPoint(x: 4 * unit, y: 4 * unit))
+                cross.addLine(to: CGPoint(x: 8 * unit, y: 8 * unit))
+                cross.move(to: CGPoint(x: 8 * unit, y: 4 * unit))
+                cross.addLine(to: CGPoint(x: 4 * unit, y: 8 * unit))
+                context.stroke(cross, with: .color(onAccent), style: line)
+            }
+        }
+        .accessibilityHidden(true)
     }
 }
 
@@ -260,41 +694,6 @@ private struct LabelChips: View {
 
 // MARK: - Fields
 
-/// A text field that commits on submit or when focus leaves, for filters.
-private struct CommitField: View {
-    let placeholder: String
-    let value: String
-    let onCommit: (String) -> Void
-
-    @State private var draft = ""
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        TextField(placeholder, text: $draft, prompt: Text(placeholder))
-            .labelsHidden()
-            .focused($focused)
-            .otField(focused: focused)
-            .otFont(.body)
-            #if os(iOS)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            #endif
-            .onSubmit(commit)
-            .onChange(of: focused) { _, isFocused in
-                if !isFocused { commit() }
-            }
-            .onAppear { draft = value }
-            .onChange(of: value) { _, new in
-                if !focused { draft = new }
-            }
-    }
-
-    private func commit() {
-        guard draft != value else { return }
-        onCommit(draft)
-    }
-}
-
 /// A text field whose every change goes to the model (a draft). It follows the model's value when
 /// that changes under it (a cleared composer), but never while the user is typing in it.
 private struct DraftField: View {
@@ -304,6 +703,12 @@ private struct DraftField: View {
     var lines: ClosedRange<Int> = 1...1
     /// A counter the model bumps to ask for focus (quote reply); 0 never does.
     var focusToken: UInt64 = 0
+    /// Told when the field gains or loses focus.
+    var onFocusChange: (Bool) -> Void = { _ in }
+    /// Sees Return before the field does; `.handled` stops it adding a line.
+    var onReturn: ((KeyPress) -> KeyPress.Result)?
+    /// Esc leaves the field.
+    var blursOnEscape = false
     let onChange: (String) -> Void
 
     @State private var draft = ""
@@ -316,6 +721,13 @@ private struct DraftField: View {
             .focused($focused)
             .otField(focused: focused)
             .otFont(.body)
+            .onChange(of: focused) { _, now in onFocusChange(now) }
+            .onKeyPress(keys: [.return], phases: .down) { press in onReturn?(press) ?? .ignored }
+            .onKeyPress(.escape) {
+                guard blursOnEscape else { return .ignored }
+                focused = false
+                return .handled
+            }
             .onAppear { draft = value }
             .onChange(of: focusToken) { _, new in
                 if new != 0 {
@@ -334,35 +746,60 @@ private struct DraftField: View {
 
 // MARK: - Detail
 
-private struct IssueDetailPane: View {
+/// What the open issue's screen and the toolbar's Status menu share: whether the dock's field has
+/// the keyboard (the screen's keys then stand down) and whether the Status menu is open.
+@MainActor
+final class IssueDetailKeys: ObservableObject {
+    @Published var dockFocused = false
+    @Published var statusOpen = false
+}
+
+/// An open issue (mockup 2): the listing's rail, the issue with its Activity panel and the message
+/// dock, and the properties, work and keys. The title-bar toolbar (breadcrumb, stepper, Copy link,
+/// Open in tracker, Status menu, Start a thread) is `IssuesView.toolbar`, drawn by the shell. On a
+/// narrow window the rail and the properties are sheets opened from a bar over the issue.
+private struct IssueDetailScreen: View {
+    let view: IssuesView
     let detail: IssueDetailView
-    let picker: IssueChoicePickerView?
-    let send: (IssuesInput) -> Void
-    let intent: (Intent) -> Void
+    let send: (Intent) -> Void
+
+    @EnvironmentObject private var keys: IssueDetailKeys
+    @Environment(\.otCommanderOpen) private var commanderOpen
+    @State private var railOpen = false
+    @State private var propsOpen = false
+    private let scale = OTScale()
+
+    private func input(_ input: IssuesInput) { send(.issues(input: input)) }
 
     var body: some View {
-        ScrollView {
-            OTVStack(alignment: .leading, spacing: .lg) {
-                header
-                transitions
-                linkChat
-                if let error = detail.error { Banner(text: error, tone: .danger) }
-                body_
-                comments
-                composer
+        GeometryReader { geometry in
+            // Room for the rail, a readable column and the properties side by side.
+            let wide = geometry.size.width >= scale(700)
+            let railWidth = min(max(geometry.size.width * 0.22, scale(200)), scale(280))
+            TaskRailLayout(
+                view: detail.rail, title: detail.railTitle, wide: wide,
+                open: $railOpen, onSelect: { input(.openIssue(key: $0)) }, railWidth: railWidth,
+                head: { railHead },
+                main: { column(wide: wide) }
+            )
+            .detailInspector(wide: wide, open: $propsOpen, title: detail.propertiesHeading) {
+                inspector
             }
-            .otPadding(.lg)
-            .otMaxWidth(.reading, alignment: .leading)
-            .frame(maxWidth: .infinity)
         }
         .background(Tokens.Colors.surface)
-        .issueDeleteDialog(detail.pendingDelete, send: send)
+        .background { shortcuts }
+        // Another issue (stepped to, or picked in the rail) closes the sheets.
+        .onChange(of: detail.key) { _, _ in
+            railOpen = false
+            propsOpen = false
+        }
+        .issueDeleteDialog(detail.pendingDelete, send: input)
         .sheet(isPresented: Binding(
             get: { detail.duplicatePrompt != nil },
-            set: { if !$0 && detail.duplicatePrompt != nil { send(.cancelDuplicate) } }
+            set: { if !$0 && detail.duplicatePrompt != nil { input(.cancelDuplicate) } }
         )) {
             if let prompt = detail.duplicatePrompt {
-                DuplicateSheet(prompt: prompt, send: send)
+                DuplicateSheet(prompt: prompt, send: input)
                     #if os(macOS)
                     .frame(width: 420)
                     #endif
@@ -370,94 +807,476 @@ private struct IssueDetailPane: View {
         }
     }
 
-    private var header: some View {
-        OTVStack(alignment: .leading, spacing: .sm) {
-            OTHStack(spacing: .sm) {
-                Text(detail.displayKey).otFont(.body, design: .monospaced)
-                    .foregroundStyle(Tokens.Colors.textMuted)
-                Pill(text: detail.stateLabel, tone: detail.stateTone)
-                if detail.pinned { Image(systemName: "pin.fill").foregroundStyle(Tokens.Colors.textMuted) }
-                if detail.loading { ProgressView().controlSize(.small) }
+    // MARK: Keys
+
+    /// J / K step, Esc goes back to the list, R comments, T starts a thread, S opens the Status
+    /// menu and A, L and P open the pickers: the keys the Dioxus screen listens for. Hidden buttons,
+    /// so they work without focusing the screen. They stand down while a text field, a menu, a
+    /// dialog or a picker has the keyboard.
+    private var shortcuts: some View {
+        ZStack {
+            if detail.position?.prevId != nil {
+                Button("Previous issue") { input(.stepIssue(direction: .previous)) }
+                    .keyboardShortcut("k", modifiers: [])
             }
-            Text(detail.title).otFont(.title).foregroundStyle(Tokens.Colors.text)
-                .textSelection(.enabled)
-            WrapLayoutRow { controls }
+            if detail.position?.nextId != nil {
+                Button("Next issue") { input(.stepIssue(direction: .next)) }
+                    .keyboardShortcut("j", modifiers: [])
+            }
+            Button("Back to the list") { input(.closeDetail) }
+                .keyboardShortcut(.escape, modifiers: [])
+            Button("Comment") { input(.setDockMode(mode: .comment)) }
+                .keyboardShortcut("r", modifiers: [])
+            Button("Start a thread") { input(.startThread) }
+                .keyboardShortcut("t", modifiers: [])
+            Button("Status menu") { if detail.statusMenu.canOpen { keys.statusOpen = true } }
+                .keyboardShortcut("s", modifiers: [])
+            Button("Assignees") { input(.openPicker(kind: .assignees)) }
+                .keyboardShortcut("a", modifiers: [])
+            Button("Labels") { input(.openPicker(kind: .labels)) }
+                .keyboardShortcut("l", modifiers: [])
+            Button("Priority") { input(.openPicker(kind: .priority)) }
+                .keyboardShortcut("p", modifiers: [])
+        }
+        .disabled(
+            commanderOpen || keys.dockFocused || keys.statusOpen || view.picker != nil
+                || detail.editing != nil || detail.pendingDelete != nil || detail.duplicatePrompt != nil
+                || detail.comments.contains { $0.editing != nil || $0.pendingDelete != nil }
+        )
+        .opacity(0)
+        .frame(width: 0, height: 0)
+        .accessibilityHidden(true)
+    }
+
+    // MARK: Rail
+
+    private var railHead: some View {
+        OTHStack(spacing: .sm) {
+            Text(detail.railTitle).otFont(.caption, weight: .semibold)
+            OTSpacer(minLength: .sm)
+            Text(detail.railNote).otFont(.caption)
+        }
+        .foregroundStyle(Tokens.Colors.textMuted)
+        .otPadding(.sm)
+        .accessibilityElement(children: .combine)
+    }
+
+    // MARK: Main column
+
+    private func column(wide: Bool) -> some View {
+        ScrollView {
+            OTVStack(alignment: .leading, spacing: .lg) {
+                if !wide {
+                    OTHStack(spacing: .sm) {
+                        Button(detail.railTitle) { railOpen = true }.buttonStyle(.bordered)
+                        Button(detail.propertiesHeading) { propsOpen = true }.buttonStyle(.bordered)
+                    }
+                }
+                header
+                if let error = detail.error { Banner(text: error, tone: .danger) }
+                bodyBlock
+                ActivityPanel(detail: detail, send: input, intent: send)
+            }
+            .otPadding(.lg)
+            .otMaxWidth(.reading, alignment: .leading)
+            .frame(maxWidth: .infinity)
+            .panToScroll()
+        }
+        .id(detail.key)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            IssueDock(dock: detail.dock, keyLabel: detail.displayKey, send: input)
+        }
+    }
+
+    private var header: some View {
+        OTVStack(alignment: .leading, spacing: .xs) {
+            OTHStack(alignment: .top, spacing: .sm) {
+                Text(detail.title)
+                    .otFont(.title)
+                    .foregroundStyle(Tokens.Colors.text)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if detail.loading { ProgressView().controlSize(.small) }
+                if hasMenu(detail.menu) {
+                    IssueItemMenu(menu: detail.menu, commentId: nil, send: input, intent: send)
+                }
+            }
             if let byline = detail.byline {
                 Text(byline).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
             }
-            if markdownIsSafeLink(url: detail.url), let url = URL(string: detail.url) {
-                Link(detail.openLabel, destination: url).otFont(.body)
-            }
         }
     }
 
-    /// Assignees, labels, type and milestone: each a picker button where the tracker lets the
-    /// viewer change it, plain otherwise.
-    @ViewBuilder private var controls: some View {
-        if let control = detail.assigneeControl {
-            IssuePickerButton(control: control, picker: picker, send: send) { assignees }
-        } else {
-            OTHStack(spacing: .xs) { assignees }
-        }
-        if let yourself = detail.assignYourself {
-            Button(yourself.label) { send(.assignYourself) }
-                .otLinkButton()
-                .otFont(.caption)
-                .disabled(!yourself.enabled)
-                .help(yourself.disabledReason ?? "")
-        }
-        if let control = detail.labelControl {
-            IssuePickerButton(control: control, picker: picker, send: send) {
-                if detail.labels.isEmpty {
-                    Text(control.label).otFont(.caption)
-                } else {
-                    LabelChips(labels: detail.labels)
+    @ViewBuilder private var bodyBlock: some View {
+        if let edit = detail.editing {
+            IssueEditor(edit: edit, send: input)
+        } else if detail.body != nil || detail.bodyEmptyMessage != nil {
+            Group {
+                if let doc = detail.body {
+                    MarkdownView(doc: doc).frame(maxWidth: .infinity, alignment: .leading)
+                } else if let message = detail.bodyEmptyMessage {
+                    Text(message).otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
                 }
             }
-        } else if !detail.labels.isEmpty {
-            LabelChips(labels: detail.labels)
-        }
-        if let control = detail.typeControl {
-            IssuePickerButton(control: control, picker: picker, send: send) {
-                Text(detail.issueType?.name ?? control.label).otFont(.caption)
-            }
-        } else if let kind = detail.issueType {
-            ColorChip(text: kind.name, color: kind.color, help: kind.description)
-        }
-        if let control = detail.milestoneControl {
-            IssuePickerButton(control: control, picker: picker, send: send) {
-                Label(detail.milestone?.title ?? control.label, systemImage: "flag").otFont(.caption)
-            }
-        } else if let milestone = detail.milestone {
-            Label(milestone.title, systemImage: "flag").otFont(.caption)
-                .foregroundStyle(Tokens.Colors.textMuted)
-                .help(milestone.description ?? milestone.dueLabel ?? "")
+            .issueContextMenu(detail.menu, commentId: nil, send: input, intent: send)
         }
     }
 
-    @ViewBuilder private var assignees: some View {
-        ForEach(detail.assignees, id: \.id) { PickerAvatar(url: $0.avatarUrl, name: $0.login) }
-        Text(detail.assigneesLabel).otFont(.caption)
-            .foregroundStyle(Tokens.Colors.textMuted)
+    // MARK: Inspector
+
+    /// The property rows, the work linked in OpenThrottle and the keys, as the view gives them.
+    @ViewBuilder private var inspector: some View {
+        OTVStack(alignment: .leading, spacing: .lg) {
+            PropertyRows(title: detail.propertiesHeading, rows: detail.properties, send: send)
+                .pickerPresentation(isPresented: Binding(
+                    get: { propertyPickerOpen },
+                    set: { if !$0 && propertyPickerOpen { input(.closePicker) } }
+                )) {
+                    if let picker = view.picker { IssueChoicePicker(picker: picker, send: input) }
+                }
+            if let yourself = detail.assignYourself {
+                Button(yourself.label) { input(.assignYourself) }
+                    .otLinkButton()
+                    .otFont(.caption)
+                    .disabled(!yourself.enabled)
+                    .help(yourself.disabledReason ?? "")
+            }
+            IssueWork(detail: detail, send: input, intent: send)
+            #if os(macOS)
+            // A phone has no keyboard shortcuts to list.
+            PropertyRows(title: detail.keysHeading, rows: detail.keys, send: send)
+            #endif
+        }
     }
 
-    private var transitions: some View {
-        OTVStack(alignment: .leading, spacing: .xs) {
+    /// Whether a picker the property rows open is showing (the row pickers belong to the list).
+    private var propertyPickerOpen: Bool {
+        switch view.picker?.kind {
+        case .assignees, .labels, .issueType, .milestone, .priority: true
+        default: false
+        }
+    }
+}
+
+// MARK: Status menu
+
+/// The Status button in the title bar and its menu: the tracker's own states or moves, the current
+/// one marked. Every row, hint and reason is the view's.
+struct IssueStatusMenu: View {
+    let menu: IssueStatusMenuView
+    let send: (IssuesInput) -> Void
+    @ObservedObject var keys: IssueDetailKeys
+
+    var body: some View {
+        Button { keys.statusOpen.toggle() } label: {
+            OTHStack(spacing: .xs) {
+                StateIconView(icon: menu.icon, tone: menu.tone)
+                    .frame(width: Tokens.Layout.dot * 1.2, height: Tokens.Layout.dot * 1.2)
+                Text(menu.label)
+                Image(systemName: "chevron.down").otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+            }
+            .otPadding(.horizontal, .md)
+        }
+        .disabled(!menu.canOpen)
+        .help(menu.disabledReason ?? menu.title)
+        .accessibilityHint(menu.disabledReason ?? "")
+        .accessibilityLabel("\(menu.title): \(menu.label)")
+        .pickerPresentation(isPresented: $keys.statusOpen) {
+            IssueStatusList(menu: menu, send: send) { keys.statusOpen = false }
+        }
+    }
+}
+
+private struct IssueStatusList: View {
+    let menu: IssueStatusMenuView
+    let send: (IssuesInput) -> Void
+    let close: () -> Void
+
+    var body: some View {
+        OTVStack(alignment: .leading, spacing: .xxs) {
             OTHStack(spacing: .sm) {
-                Menu(detail.transitionsLabel) {
-                    ForEach(detail.transitions, id: \.id) { move in
-                        Button(move.label) { send(.transition(transitionId: move.id)) }
+                Text(menu.title).otFont(.caption, weight: .semibold)
+                    .foregroundStyle(Tokens.Colors.textMuted)
+                OTSpacer(minLength: .sm)
+                #if os(macOS)
+                Keycap(text: menu.key)
+                #endif
+            }
+            .otPadding(.horizontal, .sm)
+            .otPadding(.vertical, .xs)
+            if menu.loading && menu.rows.isEmpty {
+                Text("Loading…").otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                    .otPadding(.sm)
+            }
+            ForEach(Array(menu.rows.enumerated()), id: \.offset) { _, row in
+                StatusRow(row: row) {
+                    close()
+                    if let choice = row.input { send(choice) }
+                }
+            }
+        }
+        .otPadding(.sm)
+        #if os(macOS)
+        .frame(width: 300)
+        #else
+        // A sheet on the phone: the list starts at the top, not in the middle of the detent.
+        .otPadding(.top, .lg)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        #endif
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(menu.title)
+    }
+}
+
+private struct StatusRow: View {
+    let row: IssueStatusRowView
+    let choose: () -> Void
+
+    var body: some View {
+        Button(action: choose) {
+            OTHStack(spacing: .sm) {
+                StateIconView(icon: row.icon, tone: row.tone)
+                    .frame(width: Tokens.Layout.dot * 1.2, height: Tokens.Layout.dot * 1.2)
+                Text(row.label).otFont(.body).foregroundStyle(Tokens.Colors.text)
+                OTSpacer(minLength: .sm)
+                if !row.hint.isEmpty {
+                    Text(row.hint).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                }
+                if row.current { Image(systemName: "checkmark").otFont(.caption) }
+            }
+            .otPadding(.horizontal, .sm)
+            .otPadding(.vertical, .xs)
+            .background(
+                row.current ? OTTheme.toneActive.opacity(Tokens.Opacity.selection) : .clear,
+                in: RoundedRectangle(cornerRadius: Tokens.Radius.sm)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!row.current && !row.canChoose)
+        .help(row.disabledReason ?? "")
+        .accessibilityAddTraits(row.current ? .isSelected : [])
+    }
+}
+
+// MARK: Activity
+
+/// Activity / Comments / Threads: the shared underline tabs over the selected tab's rows.
+private struct ActivityPanel: View {
+    let detail: IssueDetailView
+    let send: (IssuesInput) -> Void
+    let intent: (Intent) -> Void
+
+    private var activity: IssueActivityView { detail.activity }
+
+    var body: some View {
+        Card {
+            OTVStack(alignment: .leading, spacing: .sm) {
+                UnderlineTabs(label: "Issue activity", tabs: activity.tabs) { index in
+                    if activity.kinds.indices.contains(index) {
+                        send(.setActivityTab(tab: activity.kinds[index]))
                     }
                 }
-                .menuStyle(.button)
-                .fixedSize()
-                .disabled(!detail.canTransition)
-                if detail.transitionsLoading || detail.transitioning != nil {
-                    ProgressView().controlSize(.small)
+                .otPadding(.horizontal, .md)
+                OTVStack(alignment: .leading, spacing: .xs) {
+                    content
+                }
+                .otPadding(.horizontal, .md)
+                .otPadding(.bottom, .md)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(detail.commentsHeading)
+    }
+
+    @ViewBuilder private var content: some View {
+        switch activity.selected {
+        case .activity:
+            if activity.rows.isEmpty { empty(activity.emptyMessage) }
+            ForEach(Array(activity.rows.enumerated()), id: \.offset) { _, row in
+                ActivityRow(row: row, intent: intent)
+            }
+        case .comments:
+            if detail.comments.isEmpty { empty(activity.emptyMessage ?? detail.commentsEmptyMessage) }
+            ForEach(detail.comments, id: \.id) { comment in
+                IssueCommentCard(comment: comment, send: send, intent: intent)
+            }
+        case .threads:
+            if detail.work.threads.isEmpty { empty(activity.emptyMessage) }
+            ForEach(detail.work.threads, id: \.chatId) { thread in
+                ThreadRow(thread: thread, intent: intent)
+            }
+        }
+    }
+
+    @ViewBuilder private func empty(_ message: String?) -> some View {
+        if let message {
+            Text(message).otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
+        }
+    }
+}
+
+/// One line of the Activity tab: a dot (accent when it happened in OpenThrottle), the sentence and
+/// when. A row that leads somewhere (a thread, a pull request) is a button.
+private struct ActivityRow: View {
+    let row: IssueActivityRowView
+    let intent: (Intent) -> Void
+
+    var body: some View {
+        if let open = row.open {
+            Button { intent(open) } label: { line }.buttonStyle(.plain)
+        } else {
+            line
+        }
+    }
+
+    private var line: some View {
+        OTHStack(alignment: .firstTextBaseline, spacing: .sm) {
+            Circle()
+                .fill(row.fromOpenthrottle ? OTTheme.toneActive : Tokens.Colors.textMuted)
+                .frame(width: Tokens.Layout.dot, height: Tokens.Layout.dot)
+                .accessibilityHidden(true)
+            Text(row.text)
+                .otFont(.body)
+                .foregroundStyle(Tokens.Colors.text)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let when = row.when {
+                Text(when).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+            }
+        }
+        .otPadding(.vertical, .xxs)
+        .contentShape(Rectangle())
+    }
+}
+
+/// One linked thread on the Threads tab, with its pull request under it.
+private struct ThreadRow: View {
+    let thread: IssueThreadView
+    let intent: (Intent) -> Void
+
+    var body: some View {
+        OTVStack(alignment: .leading, spacing: .xxs) {
+            Button { intent(thread.open) } label: {
+                OTHStack(spacing: .sm) {
+                    Circle().fill(thread.tone.color).frame(width: Tokens.Layout.dot, height: Tokens.Layout.dot)
+                    Text(thread.title).otFont(.body).foregroundStyle(Tokens.Colors.text)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(thread.stateLabel).otFont(.caption).foregroundStyle(thread.tone.color)
+                    if let linked = thread.linkedLabel {
+                        Text(linked).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if let pr = thread.pullRequest { PullRequestRow(pr: pr, intent: intent) }
+        }
+    }
+}
+
+private struct PullRequestRow: View {
+    let pr: IssuePullRequestView
+    let intent: (Intent) -> Void
+
+    var body: some View {
+        Button { intent(pr.open) } label: {
+            OTHStack(spacing: .sm) {
+                Text(pr.label).otFont(.body).foregroundStyle(Tokens.Colors.text)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(pr.stateLabel).otFont(.caption).foregroundStyle(pr.tone.color)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(pr.url)
+    }
+}
+
+// MARK: Work
+
+/// "Work in OpenThrottle": threads, pull requests and the branch, with the link-to-chat menu.
+private struct IssueWork: View {
+    let detail: IssueDetailView
+    let send: (IssuesInput) -> Void
+    let intent: (Intent) -> Void
+
+    private var work: IssueWorkView { detail.work }
+
+    var body: some View {
+        OTVStack(alignment: .leading, spacing: .sm) {
+            Text(work.heading)
+                .otFont(.caption, weight: .semibold)
+                .foregroundStyle(Tokens.Colors.textMuted)
+                .accessibilityAddTraits(.isHeader)
+            if work.threads.isEmpty {
+                emptyRow("Thread", work.threadsEmpty)
+            }
+            ForEach(work.threads, id: \.chatId) { thread in
+                workRow(
+                    title: thread.title, state: thread.stateLabel, tone: thread.tone, dot: true,
+                    help: thread.title
+                ) { intent(thread.open) }
+            }
+            if work.pullRequests.isEmpty {
+                emptyRow("Pull request", work.pullRequestsEmpty)
+            }
+            ForEach(work.pullRequests, id: \.url) { pr in
+                workRow(title: pr.label, state: pr.stateLabel, tone: pr.tone, dot: false, help: pr.url) {
+                    intent(pr.open)
                 }
             }
-            if !detail.canTransition { Reason(text: detail.transitionDisabledReason) }
+            if let branch = work.branch { branchRow(branch) }
+            linkChat
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(work.heading)
+    }
+
+    private func emptyRow(_ label: String, _ empty: String) -> some View {
+        OTHStack(alignment: .firstTextBaseline, spacing: .sm) {
+            Text(label).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+            OTSpacer(minLength: .sm)
+            Text(empty).otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
+        }
+    }
+
+    private func workRow(
+        title: String, state: String, tone: Tone, dot: Bool, help: String, open: @escaping () -> Void
+    ) -> some View {
+        Button(action: open) {
+            OTHStack(spacing: .sm) {
+                if dot {
+                    Circle().fill(tone.color).frame(width: Tokens.Layout.dot, height: Tokens.Layout.dot)
+                }
+                Text(title).otFont(.body).foregroundStyle(Tokens.Colors.text).lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(state).otFont(.body).foregroundStyle(tone.color).lineLimit(1)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+
+    private func branchRow(_ branch: IssueBranchView) -> some View {
+        Button {
+            intent(.copyText(text: branch.copy.text, label: branch.copy.toastLabel))
+        } label: {
+            OTHStack(spacing: .md) {
+                Text(branch.name).otFont(.mono).foregroundStyle(Tokens.Colors.text).lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(branch.copy.label).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+            }
+            .otPadding(.horizontal, .sm)
+            .otPadding(.vertical, .xs)
+            .background(Tokens.Colors.surface, in: RoundedRectangle(cornerRadius: Tokens.Radius.sm))
+            .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.sm).stroke(Tokens.Colors.border))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(branch.suggested ? "A name made from the key and title" : "")
     }
 
     private var linkChat: some View {
@@ -472,7 +1291,7 @@ private struct IssueDetailPane: View {
                     Button(detail.linkNewChatLabel) { send(.linkToNewChat) }
                         .disabled(!detail.canLinkNewChat)
                 } label: {
-                    Label(detail.linkChatLabel, systemImage: "link")
+                    Text(detail.linkChatLabel)
                 }
                 .menuStyle(.button)
                 .fixedSize()
@@ -492,60 +1311,126 @@ private struct IssueDetailPane: View {
             }
         }
     }
+}
 
-    @ViewBuilder private var body_: some View {
-        if let edit = detail.editing {
-            IssueEditor(edit: edit, send: send)
-        } else if detail.body != nil || detail.bodyEmptyMessage != nil {
-            Card {
-                OTVStack(alignment: .leading, spacing: .sm) {
-                    if let doc = detail.body {
-                        MarkdownView(doc: doc)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    } else if let message = detail.bodyEmptyMessage {
-                        Text(message).otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
-                    }
-                }
-                .otPadding(.md)
-                .otPadding(.trailing, .xl)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .overlay(alignment: .topTrailing) {
-                    if hasMenu(detail.menu) {
-                        IssueItemMenu(menu: detail.menu, commentId: nil, send: send, intent: intent)
-                            .otPadding(.sm)
-                    }
-                }
+// MARK: Dock
+
+/// The message box under the issue: the key chip, the box, the Comment / Ask the agent switch and
+/// Send. Return sends; what sending does (a comment, a new thread, a message to the latest) and the
+/// hint that says so are the view's.
+private struct IssueDock: View {
+    let dock: IssueDockView
+    let keyLabel: String
+    let send: (IssuesInput) -> Void
+    @EnvironmentObject private var keys: IssueDetailKeys
+    @State private var width: CGFloat = 0
+    private let scale = OTScale()
+
+    /// One line when the dock is wide enough, else the modes and Send drop below the field. The
+    /// choice reads the dock's width, never the draft's: a layout that flipped as the draft grew
+    /// would rebuild the field mid-typing and drop the keys that follow.
+    private var oneLine: Bool { width == 0 || width >= scale(560) }
+
+    var body: some View {
+        OTVStack(alignment: .leading, spacing: .xs) {
+            if let hint = dock.hint {
+                Text(hint).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
             }
-            .issueContextMenu(detail.menu, commentId: nil, send: send, intent: intent)
+            let layout = oneLine
+                ? AnyLayout(HStackLayout(spacing: scale(.sm)))
+                : AnyLayout(VStackLayout(alignment: .leading, spacing: scale(.sm)))
+            layout {
+                OTHStack(spacing: .sm) { chip; field }
+                OTHStack(spacing: .sm) {
+                    modes
+                    if !oneLine { OTSpacer(minLength: .sm) }
+                    sendButton
+                }
+                .fixedSize(horizontal: oneLine, vertical: false)
+            }
         }
+        .background(
+            GeometryReader { geometry in
+                Color.clear.onAppear { width = geometry.size.width }
+                    .onChange(of: geometry.size.width) { _, new in width = new }
+            }
+        )
+        .otPadding(.horizontal, .lg)
+        .otPadding(.vertical, .sm)
+        .background(Tokens.Colors.surface)
+        .overlay(alignment: .top) { Rectangle().fill(Tokens.Colors.border).frame(height: 1) }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Message")
     }
 
-    private var comments: some View {
-        OTVStack(alignment: .leading, spacing: .sm) {
-            SectionHeader(text: detail.commentsHeading, count: detail.comments.isEmpty ? nil : detail.comments.count)
-            if detail.comments.isEmpty, let message = detail.commentsEmptyMessage {
-                Text(message).otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
-            }
-            ForEach(detail.comments, id: \.id) { comment in
-                IssueCommentCard(comment: comment, send: send, intent: intent)
-            }
-        }
+    private var chip: some View {
+        Text(keyLabel)
+            .otFont(.caption, weight: .medium, design: .monospaced)
+            .foregroundStyle(Tokens.Colors.text)
+            .otPadding(.horizontal, .sm)
+            .otPadding(.vertical, .xxs)
+            .background(Tokens.Colors.surfaceRaised, in: Capsule())
+            .overlay(Capsule().stroke(Tokens.Colors.border))
     }
 
-    private var composer: some View {
-        OTVStack(alignment: .leading, spacing: .sm) {
-            DraftField(
-                label: detail.commentLabel, placeholder: detail.commentPlaceholder,
-                value: detail.commentDraft, lines: 3...10, focusToken: detail.commentFocus
-            ) { send(.setCommentDraft(text: $0)) }
-            OTHStack(alignment: .top, spacing: .sm) {
-                ReasonButton(
-                    title: detail.commentLabel, enabled: detail.canComment,
-                    reason: detail.commentDisabledReason, prominent: true
-                ) { send(.submitComment) }
-                if detail.commentSending { ProgressView().controlSize(.small) }
+    private var field: some View {
+        DraftField(
+            label: dock.placeholder, placeholder: dock.placeholder, value: dock.draft,
+            lines: 1...6, focusToken: dock.focus,
+            onFocusChange: { keys.dockFocused = $0 },
+            onReturn: { press in
+                // Shift+Return is a new line; Return sends when the view says it can.
+                guard !press.modifiers.contains(.shift) else { return .ignored }
+                if dock.canSend { send(.submitDock) }
+                return .handled
+            },
+            blursOnEscape: true
+        ) { send(.setDockDraft(text: $0)) }
+    }
+
+    private var modes: some View {
+        OTHStack(spacing: .xxs) {
+            ForEach(Array(dock.modes.enumerated()), id: \.offset) { _, mode in
+                Button { send(.setDockMode(mode: mode.mode)) } label: {
+                    Text(mode.label)
+                        .otFont(.body)
+                        .foregroundStyle(mode.selected ? Tokens.Colors.text : Tokens.Colors.textMuted)
+                        .otPadding(.horizontal, .md)
+                        .otPadding(.vertical, .xs)
+                        .background(
+                            mode.selected ? Tokens.Colors.surfaceRaised : .clear,
+                            in: RoundedRectangle(cornerRadius: Tokens.Radius.sm)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(mode.selected ? .isSelected : [])
             }
         }
+        .otPadding(.xxs)
+        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.sm).stroke(Tokens.Colors.border))
+        .fixedSize()
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Message mode")
+    }
+
+    private var sendButton: some View {
+        Button { send(.submitDock) } label: {
+            Group {
+                if dock.sending {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "arrow.up")
+                }
+            }
+            .otPadding(.horizontal, .xs)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(OTTheme.toneActive)
+        .disabled(!dock.canSend)
+        .help(dock.canSend ? dock.sendLabel : dock.sendDisabledReason ?? dock.sendLabel)
+        .accessibilityLabel(dock.sendLabel)
+        .accessibilityHint(dock.sendDisabledReason ?? "")
     }
 }
 
@@ -799,16 +1684,6 @@ private struct DuplicateSheet: View {
             }
         }
         .otPadding(.lg)
-    }
-}
-
-/// Children in a wrapping row.
-private struct WrapLayoutRow<Content: View>: View {
-    @ViewBuilder let content: Content
-    private let scale = OTScale()
-
-    var body: some View {
-        WrapLayout(spacing: scale(.xs)) { content }
     }
 }
 

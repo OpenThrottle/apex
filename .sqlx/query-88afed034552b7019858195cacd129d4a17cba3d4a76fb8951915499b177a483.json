@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT l.issue_key AS \"issue_key!\", c.id AS \"chat_id!\", c.title AS \"title!\",\n                      s.state AS \"state!\", p.url AS \"pr_url?\", p.merged_at AS \"pr_merged_at?\"\n               FROM chat_issue_links l\n               JOIN chats c ON c.id = l.chat_id AND c.deleted_at IS NULL\n               JOIN chat_states s ON s.chat_id = c.id\n               LEFT JOIN chat_pull_requests p ON p.chat_id = c.id AND p.rowid = (\n                   SELECT p2.rowid FROM chat_pull_requests p2 WHERE p2.chat_id = c.id\n                   ORDER BY p2.created_at, p2.repository_id LIMIT 1)\n               WHERE l.repository_id = ?1\n                 AND l.issue_key IN (SELECT value FROM json_each(?2))\n               ORDER BY l.linked_at, c.id",
+  "query": "SELECT l.issue_key AS \"issue_key!\", c.id AS \"chat_id!\", c.title AS \"title!\",\n                      s.state AS \"state!\", p.url AS \"pr_url?\", p.merged_at AS \"pr_merged_at?\",\n                      p.created_at AS \"pr_created_at?\", l.linked_at AS \"linked_at!\"\n               FROM chat_issue_links l\n               JOIN chats c ON c.id = l.chat_id AND c.deleted_at IS NULL\n               JOIN chat_states s ON s.chat_id = c.id\n               LEFT JOIN chat_pull_requests p ON p.chat_id = c.id AND p.rowid = (\n                   SELECT p2.rowid FROM chat_pull_requests p2 WHERE p2.chat_id = c.id\n                   ORDER BY p2.created_at, p2.repository_id LIMIT 1)\n               WHERE l.repository_id = ?1\n                 AND l.issue_key IN (SELECT value FROM json_each(?2))\n               ORDER BY l.linked_at, c.id",
   "describe": {
     "columns": [
       {
@@ -63,6 +63,28 @@
             "name": "merged_at"
           }
         }
+      },
+      {
+        "name": "pr_created_at?",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_pull_requests",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "linked_at!",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_issue_links",
+            "name": "linked_at"
+          }
+        }
       }
     ],
     "parameters": {
@@ -74,8 +96,10 @@
       false,
       false,
       true,
-      true
+      true,
+      true,
+      false
     ]
   },
-  "hash": "494ca17a17d7dbf6294b2f46f3c7561426665670ac2d7e6bb5dd4b121ba60d22"
+  "hash": "88afed034552b7019858195cacd129d4a17cba3d4a76fb8951915499b177a483"
 }
