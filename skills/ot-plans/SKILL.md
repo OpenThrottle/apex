@@ -1,25 +1,30 @@
 ---
 name: ot-plans
 description: >-
-  OpenThrottle plans and tasks via the openthrottle-mcp server. USE WHEN
+  OpenThrottle plans and tasks via the OT MCP server (openthrottle-apex). USE WHEN
   creating, reading or updating plans/tasks, asking what was worked on or what
   is pending, putting Plan-Id/Task-Id in a commit, recording a merged squash on
   the work ledger, or the user mentions OT, a plan or task UUID, or git–OT
   traceability. Not for executing a plan (ot-loop).
 metadata:
   author: openthrottle
-  last-reviewed: '2026-11-22'
-  version: '1.3.0'
+  last-reviewed: '2026-12-07'
+  version: '1.4.0'
 ---
 
 # OpenThrottle plans and MCP traceability
 
-The openthrottle-mcp instructions block and AGENTS.md are already in context before you read this,
+The OT MCP server's instructions block and AGENTS.md are already in context before you read this,
 free and with perfect recall. **This file carries only what neither says.** "Plans live in OT only",
 the atomic batch create, `update_task` takes a UUID, GitHub-username author, the `Plan-Id:` /
 `Task-Id:` footers — all injected already; restating them bills every session for nothing.
 
 Answer OT plan content from retrieved chunks, never memory. If nothing relevant comes back, say so.
+
+**Which server.** Use `openthrottle-apex` (apex's `ot-mcp`, holding the imported v1 data), not v1's
+`openthrottle-mcp`. Some tools below exist only in v1 (the `admin` toolset, `promote_task`,
+`list_sources`, `get_document`): when apex lacks one, say so and report the gap rather than falling
+back to v1.
 
 ## The plan remembers the workspace it was created in
 

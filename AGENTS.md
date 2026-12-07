@@ -12,10 +12,17 @@ Node on the user's machine. The foundational decisions behind this are ADRs 01â€
 [docs/decisions/](docs/decisions/README.md). That set is closed: read the relevant ADR before changing
 anything it covers, but never add or edit a file there (see below).
 
+**Build UI in Dioxus only.** Every screen and UI change goes in `crates/ui` and `applications/app`,
+for macOS, iOS, Linux and Windows. The SwiftUI app in `native/apple` is frozen: leave it as it is, do
+not port changes to it, and do not delete it (plan `9be2c046`, decided 2026-12-07, overriding ADR-22).
+`app-core` stays free of any UI framework and the UniFFI build stays in the gate, so SwiftUI can return.
+
 ## Plans and decisions live in OpenThrottle
 
 Plans, tasks and the decisions behind them live in OpenThrottle (OT), never in Markdown files here. Use
-the `ot-plans` skill to read or update them and `ot-loop` to execute one. The rebuild itself is plan
+the `ot-plans` skill to read or update them and `ot-loop` to execute one. For apex, use apex's own MCP
+server (`openthrottle-apex`, the `ot-mcp` binary), not v1's `openthrottle-mcp`: v1 data is imported
+and apex is being dogfooded. A gap or bug in it is worth reporting, not working around through v1. The rebuild itself is plan
 `9be2c046-27d7-4ba8-bf99-cb7f1dcb16d8`.
 
 A decision grilled for a plan goes in that plan's description, under `## Decisions`. When it changes

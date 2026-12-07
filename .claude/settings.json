@@ -38,7 +38,7 @@
       "Bash(git push origin *)",
       "Bash(git show *)",
       "Bash(git status *)",
-      "mcp__openthrottle-mcp__*"
+      "mcp__openthrottle-apex__*"
     ],
     "deny": [
       "Bash(git push*main*)",

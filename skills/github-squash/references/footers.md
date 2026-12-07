@@ -36,7 +36,7 @@ command can see it. OT is the authority; git is the cross-check.
 4. **Fallback — git only.** Take this path, without stopping, in two cases:
    - **Not OT work** (`PLAN_IDS=none`): carry over whatever `Closes #123` / `BREAKING CHANGE:`
      footers the step-3 command finds and skip steps 1–3. No note is needed.
-   - **OT unreachable** (the branch names a plan, but the openthrottle-mcp tools are missing or its
+   - **OT unreachable** (the branch names a plan, but the `openthrottle-apex` tools are missing or its
      `health` call fails): use the step-3 command as the source and tell the user in one line, e.g.
      _"OT unreachable — footers come from git only, so any task that shipped no commit is
      missing."_ Never invent an id to fill a gap you suspect.
