@@ -194,6 +194,50 @@ impl Daemon {
     }
 }
 
+impl Drop for Daemon {
+    /// `kill -9`, then wait for otd to be gone. A test drops its daemon just before its temp
+    /// folder, and an otd still alive then wrote its log pruning's `Error reading the log
+    /// directory/files: No such file or directory` into the failure output of an unrelated
+    /// assertion (OT plan 01a241c4). SIGKILL takes milliseconds; the wait is bounded anyway.
+    fn drop(&mut self) {
+        if self.child.start_kill().is_err() {
+            return; // Already reaped (`kill9`, or a test that waited on it).
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            match self.child.try_wait() {
+                Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+                Ok(Some(_)) | Err(_) => return,
+            }
+        }
+    }
+}
+
+/// A child process's outcome for a failure message: how it exited (the signal, when one killed
+/// it) and both streams. An `ot` killed under load leaves both empty, and a message of only its
+/// stderr was a bare `Error: ` that hid why (OT plan 01a241c4).
+pub fn report(output: &std::process::Output) -> String {
+    use std::os::unix::process::ExitStatusExt as _;
+    let status = match (output.status.code(), output.status.signal()) {
+        (Some(code), _) => format!("exit code {code}"),
+        (None, Some(signal)) => format!("killed by signal {signal}"),
+        (None, None) => output.status.to_string(),
+    };
+    let stream = |bytes: &[u8]| {
+        let text = String::from_utf8_lossy(bytes);
+        if text.trim().is_empty() {
+            "(empty)".to_owned()
+        } else {
+            text.trim_end().to_owned()
+        }
+    };
+    format!(
+        "{status}\n--- stderr\n{}\n--- stdout\n{}",
+        stream(&output.stderr),
+        stream(&output.stdout)
+    )
+}
+
 pub async fn plan_with_tasks(client: &Client, tasks: usize) -> anyhow::Result<(Plan, Vec<Task>)> {
     let plan = client
         .plan_create(NewPlan {

@@ -1,11 +1,20 @@
 # nextest configuration, read by `cargo nextest run` and so by `cargo xtask ci`.
 # https://nexte.st/docs/configuration/
 
+# Setup scripts (`[scripts.setup.*]` below) are still experimental in nextest 0.9.152.
+experimental = ["setup-scripts"]
+
 [test-groups]
 # Tests that spawn `otd`, `ot` or `ot-mcp`, or wait on a stub CLI, against a fixed deadline. At
 # load averages of 20 to 42 they timed out when many ran at once (OT plan 01a239ed), so at most
 # four run together; every other test keeps the full parallelism.
 heavy = { max-threads = 4 }
+
+[scripts.setup.test-bins]
+# ot and otd for the tests that spawn them (tests/support/bins.rs), built before any test starts so
+# a cold build is not paid inside one test while every other heavy test waits on its lock (OT plan
+# 01a241c4). The same command as bins.rs, into the same folder, so its own build is then a no-op.
+command = "sh -c 'cargo build -q --locked -p ot -p otd --bin ot --bin otd --target-dir \"${CARGO_TARGET_DIR:-target}/test-bins\"'"
 
 [profile.default]
 # Report a test as slow after a minute. Nothing is terminated: a test's own deadline decides.
@@ -19,3 +28,7 @@ filter = """
     | (package(ot-loop) & test(/^forge::forgejo::/))
 """
 test-group = "heavy"
+
+[[profile.default.scripts]]
+filter = "(package(otd) | package(ot-mcp)) & kind(test)"
+setup = "test-bins"
