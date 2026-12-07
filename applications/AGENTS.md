@@ -43,6 +43,13 @@ component; `rust-toolchain.toml` lists it, so a fresh `rustup` install has it. I
 reports a missing `libLLVM.dylib` on macOS, run
 `DYLD_FALLBACK_LIBRARY_PATH="$(rustc --print sysroot)/lib" dx build --release`.
 
+`cargo xtask package-dioxus` bundles the app for the host platform with `dx bundle --release` into
+`target/package/dioxus-<os>/` (an `.app` and DMG on macOS). It checks `dx` against `Cargo.lock` first
+and sets the `libLLVM.dylib` workaround itself. Pass `--target <triple>` for another architecture, such
+as `x86_64-apple-darwin` (add it with `rustup target add` first). The bundle is the app window only:
+unlike `package-macos` it carries no `otd`, `ot` or `ot-mcp`, no login item and no signing, so it needs
+a daemon that is already running.
+
 ## Packaging and the login item (macOS)
 
 The macOS release bundles `otd`, `ot` and `ot-mcp` next to the SwiftUI app, and the app registers `otd`

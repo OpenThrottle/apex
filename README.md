@@ -78,6 +78,7 @@ For bundles and `dx serve`, install the `dioxus-cli` version pinned there.
 cargo build --release -p otd -p ot -p ot-mcp   # the binaries, into target/release/
 cargo xtask package-macos --version 0.1.0      # OpenThrottle.app + DMG in target/package/macos/
 cargo xtask package-ios                        # device app in target/package/ios/
+cargo xtask package-dioxus                     # Dioxus app bundles in target/package/dioxus-<os>/
 ```
 
 Packaging signs ad hoc unless signing credentials are set, which is fine locally but not
