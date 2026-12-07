@@ -9,6 +9,7 @@ mod codegen;
 mod commit_lint;
 mod daemon_repro;
 mod package;
+mod package_dioxus;
 mod port_palettes;
 mod profile_app;
 mod spacing;
@@ -90,6 +91,13 @@ enum Command {
     PackageIos {
         #[arg(long)]
         version: Option<String>,
+    },
+    /// Bundle the Dioxus app (`ot-app`) for this platform with `dx bundle`, into
+    /// target/package/dioxus-<os>/. The app window only: no daemon, login item or signing.
+    PackageDioxus {
+        /// A Rust target triple, e.g. x86_64-apple-darwin; default: this machine's.
+        #[arg(long)]
+        target: Option<String>,
     },
     /// Install the packaged macOS app as a first install and then as updates, under its own
     /// identity and a data folder in /tmp, and time each launch until its daemon answers.
@@ -213,6 +221,7 @@ fn main() -> anyhow::Result<()> {
         .map(drop),
         Command::PackageMacos { version } => package::macos(&root, version),
         Command::PackageIos { version } => package::ios(&root, version),
+        Command::PackageDioxus { target } => package_dioxus::run(&root, target),
         Command::DaemonRepro {
             updates,
             timeout,
