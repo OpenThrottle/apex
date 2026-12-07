@@ -537,7 +537,7 @@ struct ChatComposer: View {
     }
 
     /// The agent driver: a menu on a new chat, a fixed label once the chat has started. A driver
-    /// that cannot run is disabled and its fix is listed under the choices.
+    /// that cannot run is disabled under a few words ("Codex not installed"), its fix the tooltip.
     @ViewBuilder
     private var driverMenu: some View {
         if composer.canPickDriver {
@@ -547,18 +547,13 @@ struct ChatComposer: View {
                         send(.setChatDriver(driver: driver.id))
                     } label: {
                         if driver.selected {
-                            Label(driver.name, systemImage: "checkmark")
+                            Label(driver.label, systemImage: "checkmark")
                         } else {
-                            Text(driver.name)
+                            Text(driver.label)
                         }
                     }
                     .disabled(!driver.canSelect)
-                }
-                if composer.drivers.contains(where: { $0.disabledReason != nil }) {
-                    Divider()
-                    ForEach(composer.drivers.filter { $0.disabledReason != nil }, id: \.id) { driver in
-                        Text(driver.disabledReason ?? "")
-                    }
+                    .help(driver.disabledReason ?? "")
                 }
             } label: {
                 MenuLabel(composer.driverName, icon: "sparkles")

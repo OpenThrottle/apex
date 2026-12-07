@@ -1495,7 +1495,8 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .crumb:focus-visible { outline: 2px solid var(--ot-color-tone-active); outline-offset: 1px; }
 .crumb-sep { color: var(--ot-color-text-muted); }
 .crumb-current { flex: 1 1 auto; min-width: 0; }
-.crumb-current .title { flex: 0 1 auto; font-size: var(--ot-font-size-body); font-weight: inherit; color: var(--ot-color-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The same inset after the current title as before the first crumb; it truncates inside it. */
+.crumb-current .title { flex: 0 1 auto; padding-inline-end: var(--ot-space-xs); font-size: var(--ot-font-size-body); font-weight: inherit; color: var(--ot-color-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The middle crumb gives way first: it shrinks far faster than the current one. */
 .breadcrumb li:not(:first-child):not(.crumb-current) { flex: 0 100 auto; }
 .toolbar-btn { padding: var(--ot-space-xs) var(--ot-space-lg); white-space: nowrap; }
@@ -1600,6 +1601,9 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 
 /* The plan detail (plans UX round): header with progress segments, tasks under their waves, run banner, latest-run card. */
 .plan-detail { gap: var(--ot-space-lg); }
+/* The plan's section tabs: a hit area and underline wider than the label, and the status dot. */
+.plan-detail > .utabs { gap: var(--ot-space-xs); }
+.plan-detail > .utabs .utab { gap: var(--ot-space-sm); padding: var(--ot-space-sm) var(--ot-space-md); }
 .plan-head { display: flex; flex-direction: column; gap: var(--ot-space-sm); }
 .plan-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .plan-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ot-space-xs) var(--ot-space-md); color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
@@ -1684,14 +1688,14 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .task-head { display: flex; flex-direction: column; gap: var(--ot-space-sm); align-items: flex-start; }
 .task-head .task-title { font-size: var(--ot-font-size-title); line-height: var(--ot-line-height-tight); overflow-wrap: anywhere; }
 .task-meta { display: flex; flex-wrap: wrap; gap: var(--ot-space-xs) var(--ot-space-md); color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
-.task-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(240px * var(--ot-text-scale))), 1fr)); gap: var(--ot-space-md); }
+.task-cards { display: flex; flex-direction: column; gap: var(--ot-space-md); }
 .task-card { min-width: 0; }
 .task-card-title { margin: 0; font-size: var(--ot-font-size-body); font-weight: 600; }
 .task-card-note { color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
 .task-reqs { margin: 0; padding-left: var(--ot-space-lg); display: flex; flex-direction: column; gap: var(--ot-space-xs); }
 .task-ref { display: flex; align-items: center; gap: var(--ot-space-sm); width: 100%; border: 0; background: none; padding: var(--ot-space-xxs) 0; color: inherit; font: inherit; font-size: var(--ot-font-size-caption); text-align: left; }
 .task-ref:hover .task-ref-title { text-decoration: underline; }
-.task-ref-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-ref-title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .task-ref-status { flex: none; color: var(--tone); }
 .task-panel { flex: none; display: flex; flex-direction: column; border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-md); background: var(--ot-color-log-background); overflow: hidden; }
 .task-panel-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ot-space-md); padding: 0 var(--ot-space-md); border-bottom: 1px solid var(--ot-color-border); }

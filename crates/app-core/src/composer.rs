@@ -3545,6 +3545,8 @@ mod tests {
             v.drivers[1].disabled_reason.as_deref(),
             Some("Local models is unavailable: nothing is listening at http://localhost:11434/v1")
         );
+        assert_eq!(v.drivers[1].label, "Local models unavailable");
+        assert_eq!(v.drivers[0].label, v.drivers[0].name);
         assert!(!v.can_send);
         assert_eq!(v.driver_warning, v.drivers[1].disabled_reason);
     }

@@ -463,7 +463,7 @@ private struct LoopSettings: View {
                             set: { queue(.setDriver(driver: $0)) }
                         ),
                         options: settings.drivers.map {
-                            OTChoice(id: $0.id, label: $0.disabledReason ?? $0.name, enabled: $0.canSelect)
+                            OTChoice(id: $0.id, label: $0.label, enabled: $0.canSelect, help: $0.disabledReason)
                         },
                         placeholder: ""
                     )

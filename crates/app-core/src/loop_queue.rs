@@ -872,6 +872,7 @@ impl LoopModel {
         let mut drivers = vec![DriverChoiceView {
             id: String::new(),
             name: "Automatic".to_owned(),
+            label: "Automatic".to_owned(),
             selected: settings.driver.is_none(),
             can_select: true,
             disabled_reason: None,

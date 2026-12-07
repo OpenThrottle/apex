@@ -799,12 +799,8 @@ fn DriverPicker(
                     selected: driver.selected,
                     disabled: !driver.can_select,
                     title: driver.disabled_reason.clone().unwrap_or_default(),
-                    // A native select cannot show a second line: the fix is the option's text.
-                    if let Some(reason) = &driver.disabled_reason {
-                        "{reason}"
-                    } else {
-                        "{driver.name}"
-                    }
+                    // A few words; the fix is the tooltip.
+                    "{driver.label}"
                 }
             }
         }

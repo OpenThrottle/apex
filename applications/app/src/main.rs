@@ -266,7 +266,6 @@ fn start_intents() -> Vec<Intent> {
         let page = match section.as_str() {
             "general" => Some(ot_ui::SettingsPage::General),
             "appearance" => Some(ot_ui::SettingsPage::Appearance),
-            "terminal" => Some(ot_ui::SettingsPage::Terminal),
             "agents" => Some(ot_ui::SettingsPage::Agents),
             "worktrees" => Some(ot_ui::SettingsPage::Worktrees),
             "source-control" => Some(ot_ui::SettingsPage::SourceControl),

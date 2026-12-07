@@ -90,6 +90,8 @@ struct OTChoice: Identifiable {
     let id: String
     let label: String
     var enabled = true
+    /// A tooltip for the option: why a disabled one cannot be picked.
+    var help: String?
 }
 
 extension OTDropdown where Choices == AnyView {
@@ -100,6 +102,7 @@ extension OTDropdown where Choices == AnyView {
                 Picker("", selection: selection) {
                     ForEach(options) { option in
                         Text(option.label).tag(option.id).disabled(!option.enabled)
+                            .help(option.help ?? "")
                     }
                 }
                 .pickerStyle(.inline)

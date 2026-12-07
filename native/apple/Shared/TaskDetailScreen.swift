@@ -136,10 +136,8 @@ struct TaskDetailScreen: View {
     // MARK: Cards
 
     private var cards: some View {
-        LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: scale(.list) * 1.1), spacing: scale(.md), alignment: .top)],
-            alignment: .leading, spacing: scale(.md)
-        ) {
+        // One block per card, each the full width, so long requirements and titles wrap.
+        OTVStack(alignment: .leading, spacing: .md) {
             requirements
             buildsOn
         }
@@ -180,7 +178,8 @@ struct TaskDetailScreen: View {
                         Text("\(earlier.number) · \(earlier.title)")
                             .otFont(.body)
                             .foregroundStyle(Tokens.Colors.text)
-                            .lineLimit(1)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
                         OTSpacer(minLength: .sm)
                         Text(earlier.statusLabel)
                             .otFont(.caption)

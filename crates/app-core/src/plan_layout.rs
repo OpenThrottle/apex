@@ -45,19 +45,30 @@ impl PlanTab {
     }
 }
 
-/// The tab row: Tasks and Runs carry their counts (a zero count is not drawn).
+/// The tab row: Tasks and Runs carry their counts (a zero count is not drawn) and a status dot,
+/// Tasks in the plan's tone (`plan`, the header pill's) and Runs in the newest run's. A plan not
+/// loaded yet, or one that has not run, draws no dot on that tab.
 #[must_use]
-pub fn tab_views(selected: PlanTab, tasks: usize, runs: usize) -> Vec<UnderlineTabView> {
+pub fn tab_views(
+    selected: PlanTab,
+    tasks: usize,
+    runs: usize,
+    plan: Option<Tone>,
+    latest_run: Option<RunStatus>,
+) -> Vec<UnderlineTabView> {
     let count = |n: usize| u32::try_from(n).ok().filter(|n| *n > 0);
     PlanTab::ALL
         .into_iter()
         .map(|tab| {
-            let n = match tab {
-                PlanTab::Tasks => count(tasks),
-                PlanTab::Runs => count(runs),
-                PlanTab::Brief | PlanTab::Output => None,
+            let (n, dot) = match tab {
+                PlanTab::Tasks => (count(tasks), plan),
+                PlanTab::Runs => (count(runs), latest_run.map(Tone::of_run)),
+                PlanTab::Brief | PlanTab::Output => (None, None),
             };
-            UnderlineTabView::new(tab.label(), n, tab == selected)
+            UnderlineTabView {
+                dot,
+                ..UnderlineTabView::new(tab.label(), n, tab == selected)
+            }
         })
         .collect()
 }
@@ -256,7 +267,7 @@ mod tests {
     #[test]
     fn tabs_default_to_tasks_and_carry_counts() {
         assert_eq!(PlanTab::default(), PlanTab::Tasks);
-        let tabs = tab_views(PlanTab::Tasks, 9, 0);
+        let tabs = tab_views(PlanTab::Tasks, 9, 0, None, None);
         assert_eq!(
             tabs.iter().map(|t| t.label.as_str()).collect::<Vec<_>>(),
             ["Tasks", "Brief", "Runs", "Output"]
@@ -266,6 +277,21 @@ mod tests {
         assert!(tabs[0].selected && !tabs[1].selected);
         assert_eq!(PlanTab::at(2), Some(PlanTab::Runs));
         assert_eq!(PlanTab::at(4), None);
+    }
+
+    #[test]
+    fn tasks_carry_the_plans_dot_and_runs_the_newest_runs() {
+        let tabs = tab_views(
+            PlanTab::Runs,
+            3,
+            2,
+            Some(Tone::Warning),
+            Some(RunStatus::InProgress),
+        );
+        let dots: Vec<_> = tabs.iter().map(|t| t.dot).collect();
+        assert_eq!(dots, [Some(Tone::Warning), None, Some(Tone::Active), None]);
+        let unrun = tab_views(PlanTab::Tasks, 3, 0, Some(Tone::Neutral), None);
+        assert_eq!(unrun[2].dot, None, "no run, no dot");
     }
 
     #[test]

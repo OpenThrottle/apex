@@ -18,8 +18,8 @@ struct AppearanceSettingsPage: View {
 
     var body: some View {
         let page = page
-        // The settings page's own column (SettingsScreen): the preview, then two cards of rows, as
-        // the Dioxus page lays them out.
+        // The settings page's own column (SettingsScreen): the preview, two cards of rows, then the
+        // terminal's, as the Dioxus page lays them out.
         OTVStack(alignment: .leading, spacing: .md) {
             preview
             SettingsCard {
@@ -34,6 +34,7 @@ struct AppearanceSettingsPage: View {
                 SettingsPlainRow { textSizeRow(page) }
                 #endif
             }
+            TerminalAppearanceSection()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

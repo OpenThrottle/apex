@@ -1,7 +1,9 @@
 // Settings, one page at a time (app-core's `SettingsPage`): General (connection, search, offline
-// cache, dictation), Appearance, Agents, Worktrees, Source control, MCP Servers, Connected agents and
-// Devices (phone access and paired devices), each a grouped Form or a column of cards. The Mac lists the pages under Settings in its sidebar; iOS, which has no
-// sidebar, shows them as an index list that pushes each page, the iOS Settings convention.
+// cache, dictation, the terminal's shell), Appearance (the terminal's font, size and theme too),
+// Agents, Worktrees, Source control, MCP Servers, Connected agents and Devices (phone access and
+// paired devices), each a grouped Form or a column of cards. The Mac lists the pages under Settings
+// in its sidebar; iOS, which has no sidebar, shows them as an index list that pushes each page, the
+// iOS Settings convention.
 
 import SwiftUI
 
@@ -24,7 +26,6 @@ extension SettingsPage {
         switch self {
         case .general: "gearshape"
         case .appearance: "paintpalette"
-        case .terminal: "terminal"
         case .agents: "cpu"
         case .worktrees: "arrow.triangle.branch"
         case .sourceControl: "arrow.triangle.pull"
@@ -119,7 +120,6 @@ private struct SettingsPageForm: View {
         case .devices: form { devices }
         case .connectedAgents: form { ConnectedAgentsSettingsPage(view: view.agentClients, send: send) }
         case .appearance: cardPage { AppearanceSettingsPage() }
-        case .terminal: cardPage { TerminalSettingsPage(view: view.terminal, send: send) }
         case .worktrees:
             cardPage {
                 WorktreesSettingsSection(view: view.worktrees, send: send)
@@ -211,6 +211,7 @@ private struct SettingsPageForm: View {
             }
         }
         DictationSettingsSection(view: view.dictation, send: send)
+        TerminalShellSection(view: view.terminal, send: send)
         #if os(macOS)
         CommandLineToolsSettingsSection()
         UninstallSettingsSection(send: send)

@@ -433,11 +433,7 @@ fn Settings(settings: LoopSettingsView) -> Element {
                                 selected: driver.selected,
                                 disabled: !driver.can_select,
                                 title: driver.disabled_reason.clone().unwrap_or_default(),
-                                if let Some(reason) = &driver.disabled_reason {
-                                    "{reason}"
-                                } else {
-                                    "{driver.name}"
-                                }
+                                "{driver.label}"
                             }
                         }
                     }

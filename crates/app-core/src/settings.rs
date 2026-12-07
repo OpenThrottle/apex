@@ -47,13 +47,13 @@ use crate::worktree_settings::{self, WorktreeSettingsView, WorktreesSettings};
 /// One page of Settings. The order of [`SettingsPage::ALL`] is the order both UIs list them in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SettingsPage {
-    /// Connection, search, the offline cache and dictation: what opening Settings shows.
+    /// Connection, search, the offline cache, dictation and the shell the integrated terminal
+    /// runs: what opening Settings shows.
     #[default]
     General,
-    /// The colour scheme, palette, accent, fonts and text size.
+    /// The colour scheme, palette, accent, fonts and text size, and the terminal's font, size and
+    /// theme.
     Appearance,
-    /// The shell the integrated terminal runs, and its font, size and theme.
-    Terminal,
     /// The agent CLIs: versions, login and the billed account.
     Agents,
     /// Where worktrees go, how their branches are named and when they are cleaned up.
@@ -72,18 +72,18 @@ pub enum SettingsPage {
 }
 
 impl SettingsPage {
-    /// Every page, in the order they are listed.
-    pub const ALL: [Self; 10] = [
+    /// Every page, in the order they are listed: General first, then the rest alphabetically by
+    /// [`Self::label`] (a test keeps it so).
+    pub const ALL: [Self; 9] = [
         Self::General,
-        Self::Appearance,
-        Self::Terminal,
         Self::Agents,
-        Self::Worktrees,
-        Self::SourceControl,
-        Self::Issues,
-        Self::Mcp,
+        Self::Appearance,
         Self::ConnectedAgents,
         Self::Devices,
+        Self::Issues,
+        Self::Mcp,
+        Self::SourceControl,
+        Self::Worktrees,
     ];
 
     /// The page's name, as the sidebar and the page's title show it.
@@ -92,7 +92,6 @@ impl SettingsPage {
         match self {
             Self::General => "General",
             Self::Appearance => "Appearance",
-            Self::Terminal => "Terminal",
             Self::Agents => "Agents",
             Self::Worktrees => "Worktrees",
             Self::SourceControl => "Source control",
@@ -227,7 +226,7 @@ pub enum Event {
     SourceControl(source_control::Event),
     /// Something in the Issues section.
     Issues(issue_settings::Event),
-    /// Something in the Terminal page's shell rows.
+    /// Something in the shell rows (General page).
     Terminal(terminal_settings::Event),
     /// The agent CLIs arrived.
     AgentsLoaded(Vec<AgentStatus>),
@@ -448,8 +447,9 @@ pub struct SettingsView {
     pub source_control: SourceControlView,
     /// Which tracker issues come from, and the Linear and Jira logins and bindings.
     pub issues: IssueSettingsView,
-    /// The shell terminals run and its arguments (Terminal page). The page's font, size and theme
-    /// rows come from the device's prefs: [`crate::AppearancePrefs::terminal_page`].
+    /// The shell terminals run and its arguments (General page). The terminal's font, size and
+    /// theme rows sit on the Appearance page, from the device's prefs:
+    /// [`crate::AppearancePrefs::terminal_page`].
     pub terminal: TerminalSettingsView,
     /// The worktrees scheduled runs left behind: size, run, dirty or unpushed, and removing them.
     pub scheduled_worktrees: ScheduledWorktreesView,
@@ -1070,12 +1070,12 @@ impl SettingsScreen {
                 if self.pairing_unavailable.is_none() {
                     effects.push(Effect::LoadWake);
                 }
+                // The shell is the daemon's.
+                effects.extend(self.terminal.update(terminal_settings::Event::Opened));
                 effects
             }
-            // Held on the device: nothing to load.
+            // Held on the device, the terminal's font, size and theme too: nothing to load.
             SettingsPage::Appearance => Vec::new(),
-            // The font, size and theme are held on the device; the shell is the daemon's.
-            SettingsPage::Terminal => self.terminal.update(terminal_settings::Event::Opened),
             SettingsPage::Agents => {
                 let mut effects = vec![Effect::LoadAgents];
                 effects.extend(self.textgen.update(textgen_settings::Event::Opened));
@@ -1419,7 +1419,7 @@ mod tests {
         screen.set_online(true);
         assert_eq!(
             open(&mut screen, SettingsPage::General),
-            [Effect::Ping, Effect::LoadWake]
+            [Effect::Ping, Effect::LoadWake, Effect::LoadTerminalSettings]
         );
         assert_eq!(
             open(&mut screen, SettingsPage::Agents),
@@ -1620,13 +1620,32 @@ mod tests {
     }
 
     #[test]
-    fn the_terminal_page_reads_the_shell_settings_when_it_opens() {
+    fn the_general_page_reads_the_shell_settings_when_it_opens() {
         let mut screen = online();
         let effects = screen.update(Event::Opened {
-            page: SettingsPage::Terminal,
+            page: SettingsPage::General,
         });
-        assert_eq!(effects, [Effect::LoadTerminalSettings]);
+        assert!(
+            effects.contains(&Effect::LoadTerminalSettings),
+            "{effects:?}"
+        );
         assert_eq!(view(&screen).terminal.shell.label, "Shell");
+        let effects = screen.update(Event::Opened {
+            page: SettingsPage::Appearance,
+        });
+        assert!(!effects.contains(&Effect::LoadTerminalSettings));
+    }
+
+    #[test]
+    fn general_leads_and_every_other_page_is_listed_alphabetically() {
+        assert_eq!(SettingsPage::ALL[0], SettingsPage::General);
+        let rest: Vec<String> = SettingsPage::ALL[1..]
+            .iter()
+            .map(|page| page.label().to_lowercase())
+            .collect();
+        let mut sorted = rest.clone();
+        sorted.sort();
+        assert_eq!(rest, sorted, "a new page goes in its alphabetical place");
     }
 
     #[test]
@@ -1642,15 +1661,14 @@ mod tests {
             labels,
             [
                 "General",
-                "Appearance",
-                "Terminal",
                 "Agents",
-                "Worktrees",
-                "Source control",
+                "Appearance",
+                "Connected agents",
+                "Devices",
                 "Issues",
                 "MCP & Skills",
-                "Connected agents",
-                "Devices"
+                "Source control",
+                "Worktrees"
             ]
         );
         let selected: Vec<_> = view.pages.iter().filter(|e| e.selected).collect();
