@@ -1572,6 +1572,58 @@ pub enum ScreenView {
 /// `title` (and a back button when `can_go_back`), a tab bar with `tab` selected, and a
 /// connection indicator from `connection`. Back and Forward in the Go menu (and ⌘← / ⌘→) follow
 /// `can_go_history_back` and `can_go_forward`.
+/// Copies into `into` the text that fields echo back as they are typed in (the composer's draft
+/// and caret, the list title filters, a schedule's name) from `from`, when both show the same
+/// screen. Returns whether any of it differed. The driver uses it to tell a push that only echoes
+/// typing, which the field already shows, from one that changes something else (plan f7745a8b).
+pub(crate) fn adopt_echo(from: &AppView, into: &mut AppView) -> bool {
+    fn text(from: &str, into: &mut String) -> bool {
+        if from == into.as_str() {
+            return false;
+        }
+        from.clone_into(into);
+        true
+    }
+    fn composer(from: &ChatView, into: &mut ChatView) -> bool {
+        let (from, into) = (&from.composer, &mut into.composer);
+        let caret = from.draft_caret != into.draft_caret;
+        into.draft_caret = from.draft_caret;
+        text(&from.draft, &mut into.draft) | caret
+    }
+    fn list(from: &ChatListView, into: &mut ChatListView) -> bool {
+        text(&from.title_filter, &mut into.title_filter)
+    }
+    match (&from.screen, &mut into.screen) {
+        (ScreenView::Plans { view: a }, ScreenView::Plans { view: b }) => {
+            text(&a.title, &mut b.title)
+        }
+        (ScreenView::Chat { view: a, list: la }, ScreenView::Chat { view: b, list: lb }) => {
+            composer(a, b) | list(la, lb)
+        }
+        (
+            ScreenView::ChatList {
+                view: la,
+                selected: a,
+            },
+            ScreenView::ChatList {
+                view: lb,
+                selected: b,
+            },
+        ) => {
+            let selected = match (a, b) {
+                (Some(a), Some(b)) => composer(a, b),
+                _ => false,
+            };
+            list(la, lb) | selected
+        }
+        (
+            ScreenView::ScheduleEditor { view: a, .. },
+            ScreenView::ScheduleEditor { view: b, .. },
+        ) => text(&a.name, &mut b.name),
+        _ => false,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppView {
     pub screen: ScreenView,
@@ -1650,6 +1702,9 @@ pub struct App {
     /// The Loop queue panel beside the plans list.
     loop_queue: LoopModel,
     detail: Option<PlanDetailScreen>,
+    /// The last route entered showed `detail`'s plan (the plan or one of its tasks): moving to
+    /// another of its routes needs no reload, the status stream keeps it fresh (plan f7745a8b).
+    detail_entered: bool,
     /// A plan whose Run plan to press once its detail has loaded (`Intent::ResumePlan`).
     resume: Option<PlanId>,
     run: Option<RunScreen>,
@@ -1875,6 +1930,7 @@ impl App {
             live_threads: LiveThreads::new(live_threads_clock),
             loop_queue: LoopModel::default(),
             detail: None,
+            detail_entered: false,
             resume: None,
             run: None,
             task_panel: TaskPanel::default(),
@@ -2626,7 +2682,7 @@ impl App {
         }
         let issue_open = matches!(self.stack.last(), Some(Route::Issue { .. }));
         if chats_open || dock.drives_conversation || issue_open {
-            effects.extend(self.composer.update(composer::Event::LoadSetup));
+            effects.extend(self.composer.update(composer::Event::ReloadSetup));
         }
         if (chats_open || dock.drives_conversation)
             && let Some(conversation) = &mut self.conversation
@@ -4891,6 +4947,7 @@ impl App {
 
     /// The screen on top of the stack came into view: build it if needed and let it refresh.
     fn enter(&mut self) -> Vec<Effect> {
+        let within_plan = std::mem::take(&mut self.detail_entered);
         match self.stack.last().cloned() {
             Some(Route::Plans) => {
                 let mut effects = self.plans.update(plans::Event::Opened);
@@ -4919,10 +4976,20 @@ impl App {
                     }
                     self.detail = Some(screen);
                 }
-                let mut effects = self
-                    .detail
-                    .as_mut()
-                    .map_or_else(Vec::new, |d| d.update(detail::Event::Opened));
+                // A step between the plan and its tasks (J/K, Back) keeps what is loaded: each
+                // reload read the plan, every task and the runs, and parsed every description.
+                let fresh = within_plan
+                    && self.detail.as_ref().is_some_and(|d| {
+                        d.plan_id() == plan_id && d.load_state() == detail::LoadState::Ready
+                    });
+                self.detail_entered = true;
+                let mut effects = if fresh {
+                    Vec::new()
+                } else {
+                    self.detail
+                        .as_mut()
+                        .map_or_else(Vec::new, |d| d.update(detail::Event::Opened))
+                };
                 effects.extend(self.enter_dock(plan_id));
                 if let Route::Task { task_id, .. } = route {
                     effects.extend(self.task_panel.open(plan_id, task_id));
@@ -5051,7 +5118,7 @@ impl App {
             Some(Route::Chats) => {
                 let mut effects = self.restore_parked_chat();
                 effects.extend(self.chat_list.update(chat_list::Event::Opened));
-                effects.extend(self.composer.update(composer::Event::LoadSetup));
+                effects.extend(self.composer.update(composer::Event::ReloadSetup));
                 effects
             }
             Some(Route::Chat) => {
@@ -5709,13 +5776,11 @@ impl App {
                     )
                 });
                 let title = view.title.clone();
-                (
-                    ScreenView::Chat {
-                        view,
-                        list: self.chat_list_view(),
-                    },
-                    title,
-                )
+                // Neither UI draws the list under an open thread (Dioxus reads only `can_write`
+                // there), and its rows crossed the FFI on every push: send it without them.
+                let mut list = self.chat_list_view();
+                list.sections.clear();
+                (ScreenView::Chat { view, list }, title)
             }
         }
     }
@@ -6527,9 +6592,10 @@ mod tests {
                 .any(|e| matches!(e, Effect::LoadIssue { key, .. } if key == "7"))
         );
         assert!(
-            effects
+            !effects
                 .iter()
-                .any(|e| matches!(e, Effect::LoadIssueTransitions { key, .. } if key == "7"))
+                .any(|e| matches!(e, Effect::LoadIssueTransitions { .. })),
+            "a GitHub issue's moves come with the issue"
         );
         let view = app.view();
         assert_eq!((screen_name(&app), view.title.as_str()), ("issue", "#7"));
@@ -7332,16 +7398,12 @@ mod tests {
 
         assert_eq!(
             intent(&mut app, open_task(&tasks[0])),
-            [
-                Effect::LoadPlan { plan_id: p.id },
-                Effect::LoadAgents,
-                Effect::LoadTaskPanel {
-                    plan_id: p.id,
-                    task_id: tasks[0].id,
-                    generation: 1,
-                }
-            ],
-            "opening refreshes the plan it reads from and loads the task's panel"
+            [Effect::LoadTaskPanel {
+                plan_id: p.id,
+                task_id: tasks[0].id,
+                generation: 1,
+            }],
+            "the plan on show is loaded and kept fresh by the stream: only the task's panel loads"
         );
         let view = app.view();
         assert_eq!((screen_name(&app), view.tab), ("task", Tab::Plans));
@@ -7362,13 +7424,23 @@ mod tests {
             intent(&mut app, Intent::Refresh),
             [Effect::LoadPlan { plan_id: p.id }, Effect::LoadAgents]
         );
+        app.update(Event::Detail(detail::Event::Loaded {
+            plan_id: p.id,
+            plan: Some(p.clone()),
+            tasks: tasks.to_vec(),
+            runs: Vec::new(),
+        }));
         assert!(
             intent(&mut app, open_task(&tasks[2]))
                 .iter()
                 .all(|e| matches!(e, Effect::LoadTaskPanel { .. }))
         );
         assert_eq!(app.view().title, "task 3");
-        intent(&mut app, Intent::Back);
+        assert_eq!(
+            intent(&mut app, Intent::Back),
+            [],
+            "back on the plan reloads nothing"
+        );
         assert_eq!(
             screen_name(&app),
             "detail",
@@ -7995,6 +8067,41 @@ mod tests {
             app.view().window_title,
             "Needs approval · Fix flaky test · 1 waiting"
         );
+    }
+
+    #[test]
+    fn a_draft_edit_that_changes_nothing_else_is_only_an_echo() {
+        let mut app = app();
+        intent(&mut app, Intent::OpenTab { tab: Tab::Chats });
+        let chat = crate::chat_list::tests::chat("c", 1, false);
+        intent(
+            &mut app,
+            Intent::SelectChat {
+                chat_id: Some(chat.id.to_string()),
+            },
+        );
+        let mut type_text = |text: &str| {
+            intent(
+                &mut app,
+                Intent::SetChatDraft {
+                    text: text.to_owned(),
+                },
+            );
+            app.view()
+        };
+        let he = type_text("he");
+        let hel = type_text("hel");
+        assert_ne!(he, hel);
+        let mut last = he.clone();
+        assert!(adopt_echo(&hel, &mut last), "the draft differed");
+        assert_eq!(last, hel, "and nothing else did");
+        assert!(!adopt_echo(&hel, &mut last), "nothing left to adopt");
+
+        // A draft that opens the `/` menu changes more than the echo.
+        let slash = type_text("/cl");
+        let mut last = hel;
+        assert!(adopt_echo(&slash, &mut last));
+        assert_ne!(last, slash);
     }
 
     #[test]

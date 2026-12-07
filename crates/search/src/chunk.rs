@@ -16,10 +16,19 @@ pub const CHUNK_OVERLAP: usize = 200;
 /// than mid-word.
 const BREAK_WINDOW: usize = CHUNK_CHARS / 4;
 
+/// A hard boundary in an entity's text: no chunk spans it, so the text on either side is chunked on
+/// its own. A chat's body puts one between groups of turns (`ot-store`), so a new turn changes only
+/// the last group's chunks and the rest keep their embeddings (plan f7745a8b).
+pub const SECTION_BREAK: char = '\u{0C}';
+
 /// Split `text` into chunks of at most [`CHUNK_CHARS`] characters, overlapping by about
-/// [`CHUNK_OVERLAP`]. Blank text gives none.
+/// [`CHUNK_OVERLAP`], never across a [`SECTION_BREAK`]. Blank text gives none.
 #[must_use]
 pub fn chunk(text: &str) -> Vec<String> {
+    text.split(SECTION_BREAK).flat_map(chunk_section).collect()
+}
+
+fn chunk_section(text: &str) -> Vec<String> {
     let chars: Vec<char> = text.trim().chars().collect();
     if chars.is_empty() {
         return Vec::new();
@@ -74,6 +83,12 @@ fn break_point(chars: &[char], start: usize, end: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_chunk_spans_a_section_break() {
+        let text = format!("first part{SECTION_BREAK}second part{SECTION_BREAK} {SECTION_BREAK}");
+        assert_eq!(chunk(&text), vec!["first part", "second part"]);
+    }
 
     #[test]
     fn blank_text_has_no_chunks_and_short_text_is_one() {

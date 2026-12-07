@@ -1,8 +1,8 @@
 //! The `usage_entries` and `usage_scan_cursors` tables (plan ed3dae8b): agent usage read from
-//! local transcripts, and the aggregates the Usage screen shows. Aggregation is SQL `GROUP BY`
-//! here, never in a client.
+//! local transcripts, and the aggregates the Usage screen shows. Aggregation happens here, never
+//! in a client: one SQL `GROUP BY` pass, rolled up in Rust.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use ot_api::domain::{
     UnixMillis, UsageAggregate, UsageBucket, UsageCursor, UsageEntry, UsageGroup, UsageTotals,
@@ -11,81 +11,6 @@ use ot_api::domain::{
 use sqlx::SqliteConnection;
 
 use crate::{Store, StoreError};
-
-/// A per-provider or per-model aggregate row.
-struct GroupRow {
-    key: String,
-    calls: i64,
-    sessions: i64,
-    input: i64,
-    output: i64,
-    cache_read: i64,
-    cache_write: i64,
-    reasoning: i64,
-    cost_usd: f64,
-    priced: i64,
-    estimated: i64,
-}
-
-impl TryFrom<GroupRow> for UsageGroup {
-    type Error = StoreError;
-
-    fn try_from(row: GroupRow) -> Result<Self, StoreError> {
-        Ok(Self {
-            key: row.key,
-            totals: TotalsRow {
-                calls: row.calls,
-                sessions: row.sessions,
-                input: row.input,
-                output: row.output,
-                cache_read: row.cache_read,
-                cache_write: row.cache_write,
-                reasoning: row.reasoning,
-                cost_usd: row.cost_usd,
-                priced: row.priced,
-                estimated: row.estimated,
-            }
-            .try_into()?,
-        })
-    }
-}
-
-/// One aggregate row as SQLite returns it.
-struct TotalsRow {
-    calls: i64,
-    sessions: i64,
-    input: i64,
-    output: i64,
-    cache_read: i64,
-    cache_write: i64,
-    reasoning: i64,
-    cost_usd: f64,
-    priced: i64,
-    estimated: i64,
-}
-
-impl TryFrom<TotalsRow> for UsageTotals {
-    type Error = StoreError;
-
-    fn try_from(row: TotalsRow) -> Result<Self, StoreError> {
-        let count = |value: i64| u64::try_from(value).map_err(StoreError::corrupt);
-        let calls = count(row.calls)?;
-        let priced = count(row.priced)?;
-        Ok(Self {
-            calls,
-            sessions: count(row.sessions)?,
-            input: count(row.input)?,
-            output: count(row.output)?,
-            cache_read: count(row.cache_read)?,
-            cache_write: count(row.cache_write)?,
-            reasoning: count(row.reasoning)?,
-            // `TOTAL` reads 0.0 over no priced rows; only a priced row makes it a cost.
-            cost_usd: (priced > 0).then_some(row.cost_usd),
-            unpriced_calls: calls.saturating_sub(priced),
-            has_estimated_cost: row.estimated > 0,
-        })
-    }
-}
 
 fn to_i64(value: u64) -> Result<i64, StoreError> {
     i64::try_from(value).map_err(StoreError::corrupt)
@@ -235,112 +160,42 @@ impl Store {
         &self,
         window: &UsageWindow,
     ) -> Result<UsageAggregate, StoreError> {
-        let start = window.start.0;
-        let end = window.end.0;
-        let provider = window.provider.as_deref();
-
-        let totals = sqlx::query_as!(
-            TotalsRow,
-            r#"SELECT COUNT(*) AS "calls!: i64",
-                      COUNT(DISTINCT provider || char(31) || session_id) AS "sessions!: i64",
-                      COALESCE(SUM(input), 0) AS "input!: i64", COALESCE(SUM(output), 0) AS "output!: i64",
-                      COALESCE(SUM(cache_read), 0) AS "cache_read!: i64",
-                      COALESCE(SUM(cache_write), 0) AS "cache_write!: i64",
-                      COALESCE(SUM(reasoning), 0) AS "reasoning!: i64",
-                      TOTAL(cost_usd) AS "cost_usd!: f64",
-                      COUNT(cost_usd) AS "priced!: i64",
-                      COALESCE(SUM(cost_estimated), 0) AS "estimated!: i64"
-               FROM usage_entries
-               WHERE at >= ?1 AND at < ?2 AND (?3 IS NULL OR provider = ?3)"#,
-            start,
-            end,
-            provider,
-        )
-        .fetch_one(&self.pool)
-        .await?
-        .try_into()?;
-
-        let mut providers = sqlx::query_as!(
-            GroupRow,
-            r#"SELECT provider AS "key!: String",
-                      COUNT(*) AS "calls!: i64",
-                      COUNT(DISTINCT session_id) AS "sessions!: i64",
-                      COALESCE(SUM(input), 0) AS "input!: i64", COALESCE(SUM(output), 0) AS "output!: i64",
-                      COALESCE(SUM(cache_read), 0) AS "cache_read!: i64",
-                      COALESCE(SUM(cache_write), 0) AS "cache_write!: i64",
-                      COALESCE(SUM(reasoning), 0) AS "reasoning!: i64",
-                      TOTAL(cost_usd) AS "cost_usd!: f64",
-                      COUNT(cost_usd) AS "priced!: i64",
-                      COALESCE(SUM(cost_estimated), 0) AS "estimated!: i64"
-               FROM usage_entries
-               WHERE at >= ?1 AND at < ?2 AND (?3 IS NULL OR provider = ?3)
-               GROUP BY provider"#,
-            start,
-            end,
-            provider,
-        )
-        .fetch_all(&self.pool)
-        .await?
-        .into_iter()
-        .map(UsageGroup::try_from)
-        .collect::<Result<Vec<_>, StoreError>>()?;
-        sort_groups(&mut providers);
-
-        let mut models = sqlx::query_as!(
-            GroupRow,
-            r#"SELECT model AS "key!: String",
-                      COUNT(*) AS "calls!: i64",
-                      COUNT(DISTINCT provider || char(31) || session_id) AS "sessions!: i64",
-                      COALESCE(SUM(input), 0) AS "input!: i64", COALESCE(SUM(output), 0) AS "output!: i64",
-                      COALESCE(SUM(cache_read), 0) AS "cache_read!: i64",
-                      COALESCE(SUM(cache_write), 0) AS "cache_write!: i64",
-                      COALESCE(SUM(reasoning), 0) AS "reasoning!: i64",
-                      TOTAL(cost_usd) AS "cost_usd!: f64",
-                      COUNT(cost_usd) AS "priced!: i64",
-                      COALESCE(SUM(cost_estimated), 0) AS "estimated!: i64"
-               FROM usage_entries
-               WHERE at >= ?1 AND at < ?2 AND (?3 IS NULL OR provider = ?3)
-               GROUP BY model"#,
-            start,
-            end,
-            provider,
-        )
-        .fetch_all(&self.pool)
-        .await?
-        .into_iter()
-        .map(UsageGroup::try_from)
-        .collect::<Result<Vec<_>, StoreError>>()?;
-        sort_groups(&mut models);
-
-        let buckets = self.usage_buckets(window).await?;
-        Ok(UsageAggregate {
-            totals,
-            providers,
-            models,
-            buckets,
-        })
+        Ok(self.usage_aggregate_with_providers(window).await?.0)
     }
 
-    /// One bucket per pair of adjacent edges, each with its per-provider totals. The edges arrive
-    /// as a JSON array, so the buckets are a `LEFT JOIN` and an empty one still comes back.
-    async fn usage_buckets(&self, window: &UsageWindow) -> Result<Vec<UsageBucket>, StoreError> {
-        let pairs: Vec<[i64; 2]> = window
+    /// [`Self::usage_aggregate`], and every provider's group over the window whatever its
+    /// provider filter (the Usage screen lists them all so the filter can move), from one read.
+    ///
+    /// One query groups the window by bucket, provider, model and session; the totals, groups
+    /// and buckets are rolled up from those slices here. Distinct sessions need the session in
+    /// the grouping, and one pass over the rows beats a `COUNT(DISTINCT …)` scan per rollup.
+    pub async fn usage_aggregate_with_providers(
+        &self,
+        window: &UsageWindow,
+    ) -> Result<(UsageAggregate, Vec<UsageGroup>), StoreError> {
+        let mut pairs: Vec<[i64; 2]> = window
             .bucket_edges
             .windows(2)
             .map(|edge| [edge[0].0, edge[1].0])
             .collect();
+        // The edges run from the window's start to its end, so they alone bound the read. The
+        // `CROSS JOIN` keeps the edges outside: one index range per bucket, never a scan of the
+        // edges per row.
+        let bucketed = !pairs.is_empty();
+        if !bucketed {
+            pairs.push([window.start.0, window.end.0]);
+        }
         let edges = serde_json::to_string(&pairs).map_err(StoreError::corrupt)?;
-        let provider = window.provider.as_deref();
-        let rows = sqlx::query!(
+        let rows = sqlx::query_as!(
+            SliceRow,
             r#"WITH b AS (
                    SELECT CAST(json_extract(value, '$[0]') AS INTEGER) AS s,
                           CAST(json_extract(value, '$[1]') AS INTEGER) AS e
                    FROM json_each(?1)
                )
-               SELECT b.s AS "start!: i64", b.e AS "end!: i64",
-                      u.provider AS "provider?: String",
-                      COUNT(u.id) AS "calls!: i64",
-                      COUNT(DISTINCT u.session_id) AS "sessions!: i64",
+               SELECT b.s AS "start!: i64", u.provider AS "provider!: String",
+                      u.model AS "model!: String", u.session_id AS "session_id!: String",
+                      COUNT(*) AS "calls!: i64",
                       COALESCE(SUM(u.input), 0) AS "input!: i64", COALESCE(SUM(u.output), 0) AS "output!: i64",
                       COALESCE(SUM(u.cache_read), 0) AS "cache_read!: i64",
                       COALESCE(SUM(u.cache_write), 0) AS "cache_write!: i64",
@@ -348,69 +203,142 @@ impl Store {
                       TOTAL(u.cost_usd) AS "cost_usd!: f64",
                       COUNT(u.cost_usd) AS "priced!: i64",
                       COALESCE(SUM(u.cost_estimated), 0) AS "estimated!: i64"
-               FROM b LEFT JOIN usage_entries u
-                   ON u.at >= b.s AND u.at < b.e AND (?2 IS NULL OR u.provider = ?2)
-               GROUP BY b.s, b.e, u.provider
-               ORDER BY b.s, u.provider"#,
+               FROM b CROSS JOIN usage_entries u
+               WHERE u.at >= b.s AND u.at < b.e
+               GROUP BY b.s, u.provider, u.model, u.session_id"#,
             edges,
-            provider,
         )
         .fetch_all(&self.pool)
         .await?;
 
-        let mut buckets: Vec<UsageBucket> = Vec::with_capacity(pairs.len());
-        for row in rows {
-            let group = row
-                .provider
-                .map(|key| {
-                    UsageGroup::try_from(GroupRow {
-                        key,
-                        calls: row.calls,
-                        sessions: row.sessions,
-                        input: row.input,
-                        output: row.output,
-                        cache_read: row.cache_read,
-                        cache_write: row.cache_write,
-                        reasoning: row.reasoning,
-                        cost_usd: row.cost_usd,
-                        priced: row.priced,
-                        estimated: row.estimated,
-                    })
-                })
-                .transpose()?;
-            let same = buckets.last().is_some_and(|last| last.start.0 == row.start);
-            if !same {
-                buckets.push(UsageBucket {
-                    start: UnixMillis(row.start),
-                    end: UnixMillis(row.end),
-                    totals: UsageTotals::default(),
-                    providers: Vec::new(),
-                });
+        let filter = window.provider.as_deref();
+        let mut totals = Tally::default();
+        let mut every_provider: BTreeMap<&str, Tally> = BTreeMap::new();
+        let mut providers: BTreeMap<&str, Tally> = BTreeMap::new();
+        let mut models: BTreeMap<&str, Tally> = BTreeMap::new();
+        let mut buckets: BTreeMap<i64, (Tally, BTreeMap<&str, Tally>)> = BTreeMap::new();
+        for row in &rows {
+            every_provider.entry(&row.provider).or_default().add(row)?;
+            if filter.is_some_and(|only| only != row.provider) {
+                continue;
             }
-            if let (Some(group), Some(bucket)) = (group, buckets.last_mut()) {
-                bucket.totals = add_totals(&bucket.totals, &group.totals);
-                bucket.providers.push(group);
+            totals.add(row)?;
+            providers.entry(&row.provider).or_default().add(row)?;
+            models.entry(&row.model).or_default().add(row)?;
+            if bucketed {
+                let (bucket, by_provider) = buckets.entry(row.start).or_default();
+                bucket.add(row)?;
+                by_provider.entry(&row.provider).or_default().add(row)?;
             }
         }
-        Ok(buckets)
+
+        let buckets = if bucketed {
+            pairs
+                .iter()
+                .map(|&[start, end]| {
+                    let (totals, providers) = buckets.remove(&start).unwrap_or_default();
+                    UsageBucket {
+                        start: UnixMillis(start),
+                        end: UnixMillis(end),
+                        totals: totals.totals(),
+                        // By key: the map's order.
+                        providers: groups(providers),
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut providers = groups(providers);
+        sort_groups(&mut providers);
+        let mut models = groups(models);
+        sort_groups(&mut models);
+        let mut every_provider = groups(every_provider);
+        sort_groups(&mut every_provider);
+        Ok((
+            UsageAggregate {
+                totals: totals.totals(),
+                providers,
+                models,
+                buckets,
+            },
+            every_provider,
+        ))
     }
 }
 
-/// The sum of two disjoint sets' totals (different providers, so sessions add).
-fn add_totals(a: &UsageTotals, b: &UsageTotals) -> UsageTotals {
-    UsageTotals {
-        calls: a.calls + b.calls,
-        sessions: a.sessions + b.sessions,
-        input: a.input + b.input,
-        output: a.output + b.output,
-        cache_read: a.cache_read + b.cache_read,
-        cache_write: a.cache_write + b.cache_write,
-        reasoning: a.reasoning + b.reasoning,
-        cost_usd: match (a.cost_usd, b.cost_usd) {
-            (None, None) => None,
-            (x, y) => Some(x.unwrap_or(0.0) + y.unwrap_or(0.0)),
-        },
-        unpriced_calls: a.unpriced_calls + b.unpriced_calls,
-        has_estimated_cost: a.has_estimated_cost || b.has_estimated_cost,
+/// The calls of one session with one model in one bucket.
+struct SliceRow {
+    start: i64,
+    provider: String,
+    model: String,
+    session_id: String,
+    calls: i64,
+    input: i64,
+    output: i64,
+    cache_read: i64,
+    cache_write: i64,
+    reasoning: i64,
+    cost_usd: f64,
+    priced: i64,
+    estimated: i64,
+}
+
+/// Slices summed into one set's totals; sessions are distinct per provider.
+#[derive(Default)]
+struct Tally<'a> {
+    calls: u64,
+    input: u64,
+    output: u64,
+    cache_read: u64,
+    cache_write: u64,
+    reasoning: u64,
+    cost_usd: f64,
+    priced: u64,
+    estimated: bool,
+    sessions: HashSet<(&'a str, &'a str)>,
+}
+
+impl<'a> Tally<'a> {
+    fn add(&mut self, row: &'a SliceRow) -> Result<(), StoreError> {
+        let count = |value: i64| u64::try_from(value).map_err(StoreError::corrupt);
+        self.calls += count(row.calls)?;
+        self.input += count(row.input)?;
+        self.output += count(row.output)?;
+        self.cache_read += count(row.cache_read)?;
+        self.cache_write += count(row.cache_write)?;
+        self.reasoning += count(row.reasoning)?;
+        self.cost_usd += row.cost_usd;
+        self.priced += count(row.priced)?;
+        self.estimated |= row.estimated > 0;
+        self.sessions.insert((&row.provider, &row.session_id));
+        Ok(())
     }
+
+    fn totals(&self) -> UsageTotals {
+        UsageTotals {
+            calls: self.calls,
+            sessions: self.sessions.len() as u64,
+            input: self.input,
+            output: self.output,
+            cache_read: self.cache_read,
+            cache_write: self.cache_write,
+            reasoning: self.reasoning,
+            // Only a priced call makes it a cost.
+            cost_usd: (self.priced > 0).then_some(self.cost_usd),
+            unpriced_calls: self.calls.saturating_sub(self.priced),
+            has_estimated_cost: self.estimated,
+        }
+    }
+}
+
+/// One group per key, in the map's key order.
+fn groups(tallies: BTreeMap<&str, Tally<'_>>) -> Vec<UsageGroup> {
+    tallies
+        .into_iter()
+        .map(|(key, tally)| UsageGroup {
+            key: key.to_owned(),
+            totals: tally.totals(),
+        })
+        .collect()
 }

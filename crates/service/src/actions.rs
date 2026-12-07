@@ -30,7 +30,7 @@ use ot_terminal::{
     TerminalState,
 };
 use tokio::sync::broadcast;
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
 use crate::Service;
 use crate::rpc::store_error;
@@ -738,7 +738,7 @@ impl Service {
         };
         let sink = pending.accept().await?;
         let send = |item: TerminalOutput| serde_json::value::to_raw_value(&item);
-        let mut attach = terminal.attach_from(from);
+        let mut attach = catch_up(&terminal, from).await?;
         let snapshot = std::mem::take(&mut attach.snapshot);
         tracing::debug!(target: "ot_timing", hop = "rpc.output.attached", bytes = snapshot.len());
         sink.send(send(TerminalOutput::Snapshot {
@@ -751,29 +751,34 @@ impl Service {
         let mut sent = attach.end;
         tracing::debug!(target: "ot_timing", hop = "rpc.output.snapshot_sent");
         loop {
-            tokio::select! {
+            let lagged = tokio::select! {
                 () = sink.closed() => return Ok(()),
                 chunk = attach.live.recv() => match chunk {
                     Ok(bytes) => {
-                        sent += bytes.len() as u64;
-                        tracing::debug!(target: "ot_timing", hop = "rpc.output.broadcast_recv", bytes = bytes.len());
-                        sink.send(send(TerminalOutput::Data { data: Base64Bytes(bytes.to_vec()) })?)
+                        // Everything already queued goes in the same message: one notification
+                        // per PTY read lets a burst outrun the client and lag.
+                        let (data, lagged) = coalesce(&bytes, &mut attach.live);
+                        sent += data.len() as u64;
+                        tracing::debug!(target: "ot_timing", hop = "rpc.output.broadcast_recv", bytes = data.len());
+                        sink.send(send(TerminalOutput::Data { data: Base64Bytes(data) })?)
                             .await?;
                         tracing::debug!(target: "ot_timing", hop = "rpc.output.sent");
+                        lagged
                     }
-                    Err(RecvError::Lagged(missed)) => {
-                        tracing::debug!(missed, "terminal subscriber lagged; sending a snapshot");
-                        attach = terminal.attach_from(Some(sent));
-                        sink.send(send(TerminalOutput::Snapshot {
-                            data: Base64Bytes(std::mem::take(&mut attach.snapshot)),
-                            start: attach.start,
-                            end: Some(attach.end),
-                        })?)
-                        .await?;
-                        sent = attach.end;
-                    }
+                    Err(RecvError::Lagged(_)) => true,
                     Err(RecvError::Closed) => break,
                 },
+            };
+            if lagged {
+                tracing::debug!(sent, "terminal subscriber lagged; catching up");
+                attach = catch_up(&terminal, Some(sent)).await?;
+                sink.send(send(TerminalOutput::Snapshot {
+                    data: Base64Bytes(std::mem::take(&mut attach.snapshot)),
+                    start: attach.start,
+                    end: Some(attach.end),
+                })?)
+                .await?;
+                sent = attach.end;
             }
         }
         let exit = exit_of(terminal.wait_exit().await);
@@ -802,9 +807,59 @@ impl Service {
     }
 }
 
+/// The most one `Data` message carries when it gathers what is queued behind the chunk it got.
+const COALESCE_BYTES: usize = 256 * 1024;
+
+/// `first` and every chunk already queued behind it, up to [`COALESCE_BYTES`], and whether the
+/// receiver lagged while draining (the caller catches up from what it has sent).
+fn coalesce(first: &[u8], live: &mut broadcast::Receiver<Arc<[u8]>>) -> (Vec<u8>, bool) {
+    let mut data = first.to_vec();
+    while data.len() < COALESCE_BYTES {
+        match live.try_recv() {
+            Ok(more) => data.extend_from_slice(&more),
+            Err(TryRecvError::Lagged(_)) => return (data, true),
+            Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+        }
+    }
+    (data, false)
+}
+
+/// [`Terminal::attach_from`] off the async workers: rendering a screen snapshot holds the
+/// terminal's output lock and walks every cell.
+async fn catch_up(terminal: &Terminal, from: Option<u64>) -> Result<ot_terminal::Attach, ApiError> {
+    let terminal = terminal.clone();
+    tokio::task::spawn_blocking(move || terminal.attach_from(from))
+        .await
+        .map_err(|err| ApiError::Internal(format!("attaching to a terminal: {err}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coalescing_gathers_what_is_queued_up_to_the_cap() {
+        let (tx, mut rx) = broadcast::channel::<Arc<[u8]>>(8);
+        for chunk in [&b"b"[..], b"c", b"d"] {
+            tx.send(Arc::from(chunk)).ok();
+        }
+        assert_eq!(coalesce(b"a", &mut rx), (b"abcd".to_vec(), false));
+
+        let big = vec![b'x'; COALESCE_BYTES];
+        tx.send(Arc::from(&b"later"[..])).ok();
+        let (data, lagged) = coalesce(&big, &mut rx);
+        assert_eq!((data.len(), lagged), (COALESCE_BYTES, false));
+        assert_eq!(&*rx.try_recv().ok().unwrap_or_default(), b"later");
+    }
+
+    #[test]
+    fn coalescing_reports_a_lag_met_while_draining() {
+        let (tx, mut rx) = broadcast::channel::<Arc<[u8]>>(2);
+        for chunk in [&b"1"[..], b"2", b"3"] {
+            tx.send(Arc::from(chunk)).ok();
+        }
+        assert_eq!(coalesce(b"0", &mut rx), (b"0".to_vec(), true));
+    }
 
     #[test]
     fn a_shell_title_names_the_shell_and_the_folder() {

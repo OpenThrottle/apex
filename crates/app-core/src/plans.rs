@@ -112,6 +112,9 @@ impl PlanFilter {
     }
 }
 
+/// How long typing in the title filter pauses before the daemon is asked for the matching plans.
+pub const TITLE_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// What can happen to the plans list.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -129,6 +132,9 @@ pub enum Event {
     /// Show only plans whose title contains this, ignoring case (blank: every plan): its first
     /// page is loaded.
     SetTitle(String),
+    /// The typing pause after `SetTitle` with this token ended: the first page is loaded, unless
+    /// the title changed again since.
+    TitleDebounced { token: u64 },
     /// Order the plans another way: the first page is loaded.
     SetSort(PlanSort),
     /// Group the rows under headers, or list them flat. Nothing is loaded.
@@ -446,6 +452,8 @@ pub struct PlansScreen {
     /// Only the plans with no project; never set with `project`.
     no_project: bool,
     title: String,
+    /// Bumped by every `SetTitle`: only the last one's pause loads (plan f7745a8b).
+    title_token: u64,
     sort: PlanSort,
     /// Show rows under group headers; a view preference, kept only while the app runs.
     grouped: bool,
@@ -477,6 +485,7 @@ impl PlansScreen {
             project: None,
             no_project: false,
             title: String::new(),
+            title_token: 0,
             sort: default_sort(),
             grouped: true,
             generation: 0,
@@ -591,7 +600,19 @@ impl PlansScreen {
                 if title == self.title {
                     return Vec::new();
                 }
+                // The held rows narrow at once (`view` filters them); the daemon is asked once
+                // typing pauses, not per keystroke.
                 self.title = title;
+                self.title_token += 1;
+                vec![Effect::PlansTitleDebounce {
+                    token: self.title_token,
+                    delay: TITLE_DEBOUNCE,
+                }]
+            }
+            Event::TitleDebounced { token } => {
+                if token != self.title_token {
+                    return Vec::new();
+                }
                 self.next = None;
                 self.load_first_page()
             }
@@ -1513,7 +1534,18 @@ mod tests {
         };
         let (title, sort, _, first) = ask(&screen.update(Event::Opened));
         assert_eq!((title.as_str(), sort), ("", PlanSort::Updated));
-        let (title, sort, after, second) = ask(&screen.update(Event::SetTitle("Rust".to_owned())));
+        // Typing waits for a pause; only the last keystroke's pause loads.
+        let debounced = |effects: Vec<Effect>| match effects.as_slice() {
+            [Effect::PlansTitleDebounce { token, delay }] => {
+                assert_eq!(*delay, TITLE_DEBOUNCE);
+                *token
+            }
+            other => panic!("expected one PlansTitleDebounce, got {other:?}"),
+        };
+        let early = debounced(screen.update(Event::SetTitle("Ru".to_owned())));
+        let token = debounced(screen.update(Event::SetTitle("Rust".to_owned())));
+        assert_eq!(screen.update(Event::TitleDebounced { token: early }), []);
+        let (title, sort, after, second) = ask(&screen.update(Event::TitleDebounced { token }));
         assert_eq!(
             (title.as_str(), sort, after),
             ("Rust", PlanSort::Updated, None)

@@ -54,6 +54,9 @@ pub const FRAME: Duration = Duration::from_millis(16);
 /// text shown ten times a second still reads as streaming. Every other event still shows
 /// within one [`FRAME`], and takes any streamed output that arrived before it along.
 pub const STREAM_FRAME: Duration = Duration::from_millis(100);
+/// How long typing pauses before a view whose only change is the typed text is pushed (plan
+/// f7745a8b). The field shows the text already; the push only brings the UI's copy up to date.
+pub const ECHO_QUIET: Duration = Duration::from_millis(400);
 
 /// Receives each new view. Called from the driver's task, never concurrently.
 pub trait ViewSink: Send + Sync + 'static {
@@ -480,6 +483,13 @@ impl<K: Connector> Shared<K> {
                     out.send(Event::Commander(commander::Event::DebounceElapsed {
                         token,
                     }));
+                });
+            }
+            Effect::PlansTitleDebounce { token, delay } => {
+                let out = self.out.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    out.send(Event::Plans(crate::plans::Event::TitleDebounced { token }));
                 });
             }
             Effect::RepositoryDebounce { token, delay } => {
@@ -1189,6 +1199,9 @@ async fn run<K: Connector>(
     let (mut dirty, mut streamed, mut persist_pending) = (false, false, false);
     let mut rendered = tokio::time::Instant::now();
     let mut ready = ReadyGate::default();
+    let mut last_pushed: Option<AppView> = None;
+    // When to push a view whose only change is echoed typing (see `adopt_echo`).
+    let mut echo_due: Option<tokio::time::Instant> = None;
     loop {
         let ready_at = ready.deadline();
         tokio::select! {
@@ -1244,11 +1257,36 @@ async fn run<K: Connector>(
                     tracing::debug!(target: "ot_timing", hop = "driver.view_start");
                     let view = app.view();
                     tracing::debug!(target: "ot_timing", hop = "driver.view_built");
-                    sink.render(view);
+                    // Most events change something; some change nothing on screen (a load that
+                    // brought the same rows, a status poll). Pushing one of those still costs the
+                    // UI a full lift of the view and a SwiftUI update, so skip it (plan f7745a8b).
+                    //
+                    // A frame that differs only in text a field echoes back as it is typed (the
+                    // field already shows it) waits for typing to pause: each push re-lays out the
+                    // screen, so pushing per keystroke costs several frames each. Anything else
+                    // that changed (the menus a draft opens, whether it can be sent) pushes now.
+                    let echoed = last_pushed
+                        .as_mut()
+                        .is_some_and(|last| crate::app::adopt_echo(&view, last));
+                    if last_pushed.as_ref() != Some(&view) {
+                        sink.render(view.clone());
+                        last_pushed = Some(view);
+                        echo_due = None;
+                    } else if echoed {
+                        echo_due = Some(tokio::time::Instant::now() + ECHO_QUIET);
+                    }
                     tracing::debug!(target: "ot_timing", hop = "driver.rendered");
                     rendered = tokio::time::Instant::now();
                     (dirty, streamed) = (false, false);
                 }
+            }
+            () = tokio::time::sleep_until(echo_due.unwrap_or(rendered)), if echo_due.is_some() => {
+                // Typing paused: bring the UI's copy of the echoed text up to date.
+                echo_due = None;
+                let view = app.view();
+                sink.render(view.clone());
+                last_pushed = Some(view);
+                rendered = tokio::time::Instant::now();
             }
             _ = persist.tick(), if persist_pending => {
                 persist_pending = false;

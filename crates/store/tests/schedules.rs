@@ -458,10 +458,13 @@ async fn firing_writes_the_run_chat_turn_job_and_advances() -> anyhow::Result<()
     let schedule = make(&store, every_30_minutes(&world)).await?;
     let fire_at = schedule.next_fire_at.unwrap_or(NOW);
     let start = store.latest_event_id().await?;
+    let job_wake = store.job_wake().subscribe();
 
     let fired = store
         .fire_schedule(schedule.id, ScheduleRunTrigger::Schedule, fire_at, fire_at)
         .await?;
+    // The queued turn job wakes the idle workers once it is committed.
+    assert!(job_wake.has_changed()?);
 
     assert_eq!(fired.run.status, ScheduleRunStatus::Queued);
     assert_eq!(fired.run.trigger, ScheduleRunTrigger::Schedule);
@@ -623,6 +626,8 @@ async fn a_continuing_chat_is_reused_and_queues_behind_a_running_turn() -> anyho
         settled.as_ref().map(|r| r.status),
         Some(ScheduleRunStatus::Completed)
     );
+    // The run carries its turn's cost, so the list needs no read of the turns.
+    assert_eq!(settled.as_ref().and_then(|r| r.cost_usd), Some(0.5));
     assert!(settled.and_then(|r| r.finished_at).is_some());
     assert_eq!(
         store

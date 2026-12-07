@@ -138,6 +138,27 @@ pub struct ChatAppResource {
     pub read_only_tools: Vec<String>,
 }
 
+/// One tool call `chat.app.resolveMany` asks about.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatAppCall {
+    pub turn_id: ChatTurnId,
+    pub call_id: String,
+}
+
+/// One answer of `chat.app.resolveMany`, in the order the calls were asked: the call's app,
+/// neither (its tool has none), or why it could not be resolved, as `chat.app.resolve` would have
+/// failed for it alone.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatAppResolution {
+    pub call_id: String,
+    #[serde(default)]
+    pub app: Option<ChatAppResource>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 /// Where a delegated child works (plan 01a2344c).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(

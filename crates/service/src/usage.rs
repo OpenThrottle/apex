@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use ot_api::domain::{UsageAggregate, UsageGroup, UsageRange, UsageWindow};
+use ot_api::domain::{UsageAggregate, UsageGroup, UsageRange};
 use ot_api::{UsageCostByType, UsageSummary};
 use ot_jobs::JobStatus;
 use ot_store::StoreError;
@@ -54,23 +54,19 @@ impl Service {
         provider: Option<String>,
     ) -> Result<UsageSummary, StoreError> {
         let local = local_window_now(range, provider.clone());
-        let UsageAggregate {
-            totals,
+        let (
+            UsageAggregate {
+                totals,
+                providers: _,
+                models,
+                buckets,
+            },
+            // The list shows every provider so the filter can move to another.
             providers,
-            models,
-            buckets,
-        } = self.store.usage_aggregate(&local.window).await?;
-        // The list shows every provider so the filter can move to another.
-        let providers = if provider.is_some() {
-            let every = UsageWindow {
-                provider: None,
-                bucket_edges: Vec::new(),
-                ..local.window.clone()
-            };
-            self.store.usage_aggregate(&every).await?.providers
-        } else {
-            providers
-        };
+        ) = self
+            .store
+            .usage_aggregate_with_providers(&local.window)
+            .await?;
         Ok(UsageSummary {
             range,
             provider,

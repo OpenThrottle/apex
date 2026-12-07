@@ -46,7 +46,12 @@ impl Entity {
             plan_id,
             task_id,
             title,
-            body: plain_text(body),
+            // Each section on its own: Markdown would read a section break as text.
+            body: body
+                .split(crate::SECTION_BREAK)
+                .map(plain_text)
+                .collect::<Vec<_>>()
+                .join(&crate::SECTION_BREAK.to_string()),
         }
     }
 }

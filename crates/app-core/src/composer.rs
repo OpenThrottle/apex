@@ -40,8 +40,11 @@ pub const MENTION_LIMIT: u32 = 50;
 /// What can happen to the composer.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
-    /// Ask for the capabilities and checkouts (once; again after a failure or reconnect).
+    /// Ask for the capabilities and checkouts, unless they are loaded (again after a failure).
     LoadSetup,
+    /// Read the composer's setup again even when it is loaded: after reconnecting, and when the
+    /// threads list opens, so a repository added meanwhile shows up.
+    ReloadSetup,
     SetupLoaded {
         capabilities: Vec<DriverCapabilities>,
         checkouts: Vec<Checkout>,
@@ -1210,7 +1213,10 @@ impl ComposerScreen {
                 self.pick_mention(index);
                 Vec::new()
             }
-            Event::LoadSetup => {
+            // Loaded once: each thread, issue or dock entry asked again, and each ask after the
+            // daemon's 60 s cache probes every agent CLI (plan f7745a8b).
+            Event::LoadSetup if self.setup_loaded => Vec::new(),
+            Event::LoadSetup | Event::ReloadSetup => {
                 if !self.online || self.setup_loading {
                     return Vec::new();
                 }
@@ -2180,6 +2186,18 @@ mod tests {
             repositories: vec![apex, other],
         });
         (screen, checkouts)
+    }
+
+    #[test]
+    fn a_loaded_setup_is_asked_again_only_by_a_reload() {
+        let (mut screen, _) = ready(ChatPrefs::default());
+        assert_eq!(
+            screen.update(Event::LoadSetup),
+            [],
+            "loaded: route entries ask for nothing"
+        );
+        assert_eq!(screen.update(Event::ReloadSetup), [Effect::LoadChatSetup]);
+        assert_eq!(screen.update(Event::ReloadSetup), [], "once at a time");
     }
 
     #[test]

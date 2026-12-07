@@ -164,14 +164,30 @@ struct McpStatus: Decodable, Equatable {
 
 @MainActor
 final class CommandLineToolsModel: ObservableObject {
+    /// One for the app: the status outlives a visit to Settings, so reopening it within a minute
+    /// shows what was read and runs nothing (`ot mcp status` takes about a second and runs the
+    /// clients' CLIs, plan f7745a8b).
+    static let shared = CommandLineToolsModel()
+
     @Published private(set) var cli: CliStatus?
     @Published private(set) var mcp: McpStatus?
     @Published private(set) var busy = false
     @Published private(set) var cliError: String?
     @Published private(set) var mcpError: String?
+    private var readAt: Date?
+
+    /// How long a status read is shown without reading it again.
+    private static let fresh: TimeInterval = 60
+
+    /// Reads the status when the last read is older than a minute (or there is none).
+    func refreshIfStale() async {
+        if let readAt, Date().timeIntervalSince(readAt) < Self.fresh { return }
+        await refresh()
+    }
 
     func refresh() async {
         guard BundledOt.exists else { return }
+        readAt = Date()
         async let cliOut = BundledOt.run(["cli", "status", "--json"])
         async let mcpOut = BundledOt.run(["mcp", "status", "--json"])
         let (c, m) = await (cliOut, mcpOut)
@@ -228,7 +244,7 @@ final class CommandLineToolsModel: ObservableObject {
 /// Command-line tools, then Claude Code and Codex: General's last two sections. Packaged builds
 /// only: outside a bundle there is no `ot` to link and no stable `ot-mcp` to register.
 struct CommandLineToolsSettingsSection: View {
-    @StateObject private var tools = CommandLineToolsModel()
+    @ObservedObject private var tools = CommandLineToolsModel.shared
 
     var body: some View {
         if DaemonService.isPackaged {
@@ -236,7 +252,7 @@ struct CommandLineToolsSettingsSection: View {
                 cliSection
                 mcpSection
             }
-            .task { await tools.refresh() }
+            .task { await tools.refreshIfStale() }
         }
     }
 

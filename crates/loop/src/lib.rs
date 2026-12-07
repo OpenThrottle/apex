@@ -190,6 +190,7 @@ impl PlanRuns {
                 other => LoopError::Store(other),
             })?;
         tx.commit().await.map_err(StoreError::from)?;
+        self.jobs.wake();
         Ok(run)
     }
 

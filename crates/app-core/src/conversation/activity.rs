@@ -178,6 +178,7 @@ pub struct ActivityGroupView {
     pub live: Option<ActivityLiveView>,
     /// The steps are showing: the user's choice, closed by default.
     pub open: bool,
+    /// Empty while the group is closed.
     pub steps: Vec<ActivityStepView>,
 }
 
@@ -289,8 +290,9 @@ pub(super) fn group(
         }
     });
 
+    let is_open = open.groups.contains(&id);
     Some(ActivityGroupView {
-        open: open.groups.contains(&id),
+        open: is_open,
         id,
         verb,
         elapsed_ms,
@@ -301,7 +303,10 @@ pub(super) fn group(
         tone,
         running,
         live,
-        steps,
+        // A closed group draws its summary, counts and live line, all worked out above; its steps
+        // (each tool call's full input and output) are drawn only once it is opened, so they are
+        // not sent until then: they crossed the FFI on every push (plan f7745a8b).
+        steps: if is_open { steps } else { Vec::new() },
     })
 }
 
@@ -572,8 +577,10 @@ mod tests {
         (HashSet::new(), HashSet::new())
     }
 
+    /// The group of `run`, opened, so its steps are in the view.
     fn build(run: Vec<StepSource>, running: bool, now: i64) -> ActivityGroupView {
-        let (groups, steps) = closed();
+        let (_, steps) = closed();
+        let groups = HashSet::from([format!("activity-t1-{}", run[0].event_id)]);
         group(
             "t1",
             run,
@@ -585,6 +592,31 @@ mod tests {
             },
         )
         .expect("a group")
+    }
+
+    #[test]
+    fn a_closed_group_sends_its_summary_but_not_its_steps() {
+        let (groups, steps) = closed();
+        let g = group(
+            "t1",
+            vec![step(
+                1,
+                0,
+                Some(5),
+                call("a", "Read", &json!({"file_path": "a"}), Some("x"), false),
+            )],
+            false,
+            10,
+            &OpenState {
+                groups: &groups,
+                steps: &steps,
+            },
+        )
+        .expect("a group");
+        assert!(!g.open);
+        assert!(g.steps.is_empty());
+        assert_eq!(g.counts.len(), 1);
+        assert!(g.summary.starts_with("Explored"), "{}", g.summary);
     }
 
     #[test]
@@ -628,7 +660,7 @@ mod tests {
             9000,
         );
         assert_eq!(g.verb, "Explored");
-        assert!(!g.open);
+        assert!(g.open);
         assert_eq!(g.elapsed_ms, Some(3000));
         assert_eq!(g.elapsed_label.as_deref(), Some("3s"));
         let labels: Vec<_> = g.counts.iter().map(|c| c.label.as_str()).collect();

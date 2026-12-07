@@ -380,6 +380,14 @@ struct ChatThread: View {
                     proxy.scrollTo("bottom", anchor: .bottom)
                 }
             }
+            // `OT_APP_SCRIPT=scroll:top|bottom` (profiling): jump to the first loaded turn or the end.
+            .onReceive(NotificationCenter.default.publisher(for: ScriptSteps.scroll)) { note in
+                if note.object as? String == "top", let first = view.turns.first {
+                    proxy.scrollTo(first.id, anchor: .top)
+                } else {
+                    proxy.scrollTo("bottom", anchor: .bottom)
+                }
+            }
         }
     }
 }

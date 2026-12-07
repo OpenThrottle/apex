@@ -28,7 +28,7 @@ mod index;
 mod lazy;
 mod text;
 
-pub use chunk::{CHUNK_CHARS, CHUNK_OVERLAP, chunk};
+pub use chunk::{CHUNK_CHARS, CHUNK_OVERLAP, SECTION_BREAK, chunk};
 pub use embed::{DIMS, EmbedError, Embedder, cosine, default_model_dir, use_threads};
 pub use index::{Chunk, Entity, Hit, Index, IndexError, Indexed, TEXT_VERSION};
 pub use lazy::{

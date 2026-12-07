@@ -55,9 +55,6 @@ use crate::textgen_settings;
 use crate::usage;
 use crate::worktree_settings::{self as worktrees, WorktreeField};
 
-/// How many of a chat's newest turns a run's cost is looked for in.
-const COST_TURNS: u32 = 20;
-
 /// An answer about forges, to the flow that asked.
 fn forge_event(flow: ForgeFlow, event: ForgeEvent) -> Event {
     match flow {
@@ -1642,31 +1639,35 @@ pub(crate) async fn perform<C: AppClient>(
                 ));
             }
         }
-        Effect::ResolveApp {
+        Effect::ResolveApps {
             chat_id,
-            turn_id,
-            call_id,
+            calls,
             generation,
         } => {
-            let event = match client
-                .chat_app_resolve(chat_id, turn_id, call_id.clone())
-                .await
-            {
-                Ok(app) => conversation::Event::AppResolved {
-                    generation,
-                    call_id,
-                    app,
-                },
+            let asked: Vec<ot_client::ChatAppCall> = calls
+                .into_iter()
+                .map(|(turn_id, call_id)| ot_client::ChatAppCall { turn_id, call_id })
+                .collect();
+            let answers = match client.chat_app_resolve_many(chat_id, asked.clone()).await {
+                Ok(answers) => answers,
+                // The whole ask failed: so did each call in it.
                 Err(failure) => {
                     out.failed(&failure);
-                    conversation::Event::AppResolveFailed {
-                        generation,
-                        call_id,
-                        message: failure.display().unwrap_or(failure.message),
-                    }
+                    let message = failure.display().unwrap_or(failure.message);
+                    asked
+                        .into_iter()
+                        .map(|call| ot_client::ChatAppResolution {
+                            call_id: call.call_id,
+                            app: None,
+                            error: Some(message.clone()),
+                        })
+                        .collect()
                 }
             };
-            out.send(Event::Conversation(event));
+            out.send(Event::Conversation(conversation::Event::AppsResolved {
+                generation,
+                answers,
+            }));
         }
         Effect::CallAppTool {
             chat_id,
@@ -2035,42 +2036,6 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(Event::ScheduleDetail(event));
         }
-        Effect::LoadRunCosts { runs } => {
-            // One read per chat: a chat that several runs share is asked once. A run whose turn
-            // is not in the newest window, or a failed read, simply shows no cost.
-            let mut costs = Vec::new();
-            let mut seen = Vec::new();
-            for (_, chat_id, _) in &runs {
-                if seen.contains(chat_id) {
-                    continue;
-                }
-                seen.push(*chat_id);
-                match client.chat_turns(*chat_id, None, Some(COST_TURNS)).await {
-                    Ok(page) => {
-                        for (run_id, chat, turn_id) in &runs {
-                            if chat != chat_id {
-                                continue;
-                            }
-                            let cost = page
-                                .turns
-                                .iter()
-                                .find(|t| t.turn.id == *turn_id)
-                                .and_then(|t| t.turn.cost_usd);
-                            if let Some(cost) = cost {
-                                costs.push((*run_id, cost));
-                            }
-                        }
-                    }
-                    Err(failure) => {
-                        out.failed(&failure);
-                        break;
-                    }
-                }
-            }
-            out.send(Event::ScheduleDetail(schedule_detail::Event::CostsLoaded {
-                costs,
-            }));
-        }
         Effect::LoadScheduleSetup => {
             let loaded = async {
                 let capabilities = client.chat_capabilities().await?;
@@ -2343,6 +2308,7 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::AskAgentAboutIssue { .. }) => issues::perform(client, effect, out).await,
         Effect::Persist
         | Effect::RepositoryDebounce { .. }
+        | Effect::PlansTitleDebounce { .. }
         | Effect::SubscribeClone { .. }
         | Effect::UnsubscribeClone
         | Effect::SubscribeModelFetch

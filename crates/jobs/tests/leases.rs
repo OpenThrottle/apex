@@ -279,3 +279,51 @@ async fn a_worker_claims_only_the_kinds_it_admits() -> anyhow::Result<()> {
     assert_eq!(lease.job.id, long.id);
     Ok(())
 }
+
+struct Done(tokio::sync::mpsc::UnboundedSender<uuid::Uuid>);
+
+impl Handler for Done {
+    async fn handle(&self, job: Job, _cancel: CancellationToken) -> Result<(), HandlerError> {
+        let _ = self.0.send(job.id);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn an_idle_worker_wakes_for_an_enqueue_and_for_the_due_watch() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let pool = ot_store::open_pool(&dir.path().join("otd.db")).await?;
+    let jobs = Jobs::new(pool.clone(), Duration::from_secs(60));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    // It would not look again on its own for a minute.
+    let config = WorkerConfig {
+        idle_poll: Duration::from_secs(60),
+        ..WorkerConfig::default()
+    };
+    let worker = Worker::new(jobs.clone(), Arc::new(Done(tx)), config);
+    let (shutdown_tx, shutdown) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(worker.run(shutdown));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // An enqueue wakes it.
+    let job = jobs.enqueue("stub", &json!({})).await?;
+    let ran = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await?;
+    assert_eq!(ran, Some(job.id));
+
+    // A job inserted in another crate's transaction announces nothing: the due watch finds it.
+    let mut tx = pool.begin().await?;
+    let quiet = jobs.enqueue_in(&mut tx, "stub", &json!({})).await?;
+    tx.commit().await?;
+    let watch = tokio::spawn({
+        let jobs = jobs.clone();
+        let shutdown = shutdown_tx.subscribe();
+        async move { jobs.watch_due(Duration::from_millis(20), shutdown).await }
+    });
+    let ran = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await?;
+    assert_eq!(ran, Some(quiet.id));
+
+    let _ = shutdown_tx.send(true);
+    task.await?;
+    watch.await?;
+    Ok(())
+}

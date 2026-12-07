@@ -3,15 +3,12 @@
 //! run says why. Editing is [`crate::schedule_editor`].
 //!
 //! The schedule and its first page of runs load here; later pages load on demand. A change to the
-//! schedule or to one of its runs (the app's entity stream) reloads both. Cost is not part of a run
-//! row on the wire: it is read from the run's chat turn for the newest settled runs, and a row
-//! without one simply shows none.
-
-use std::collections::{HashMap, HashSet};
+//! schedule or to one of its runs (the app's entity stream) reloads both. A run carries its turn's
+//! cost once the agent reported it; a row without one simply shows none.
 
 use ot_client::domain::{
-    ApprovalState, ChatId, ChatTurnId, Destination, MisfirePolicy, ScheduleCreatedVia, ScheduleId,
-    ScheduleRun, ScheduleRunId, ScheduleRunStatus, Workspace,
+    ApprovalState, Destination, MisfirePolicy, ScheduleCreatedVia, ScheduleId, ScheduleRun,
+    Workspace,
 };
 use ot_client::{Cursor, Page, ScheduleListItem};
 
@@ -27,9 +24,6 @@ use crate::scheduled::{
     relative_time, run_reason, run_status_label, run_tone, trigger_label,
 };
 use crate::toasts::{RetryTarget, Toast};
-
-/// How many of the newest settled runs have their cost read from their chat.
-const COST_LOOKUPS: usize = 20;
 
 /// What can happen to a schedule's detail.
 #[derive(Clone, Debug, PartialEq)]
@@ -52,10 +46,6 @@ pub enum Event {
     RunsFailed {
         generation: u64,
         failure: ClientFailure,
-    },
-    /// Costs read from the runs' chats.
-    CostsLoaded {
-        costs: Vec<(ScheduleRunId, f64)>,
     },
     LoadMoreTapped,
     RunNowTapped,
@@ -202,8 +192,6 @@ pub struct ScheduleDetailScreen {
     confirming_delete: bool,
     online: bool,
     error: Option<String>,
-    costs: HashMap<ScheduleRunId, f64>,
-    costs_asked: HashSet<ScheduleRunId>,
 }
 
 impl ScheduleDetailScreen {
@@ -224,8 +212,6 @@ impl ScheduleDetailScreen {
             confirming_delete: false,
             online: false,
             error: None,
-            costs: HashMap::new(),
-            costs_asked: HashSet::new(),
         }
     }
 
@@ -298,29 +284,6 @@ impl ScheduleDetailScreen {
     }
 
     /// The newest settled runs that have a chat turn and no cost yet.
-    fn cost_lookups(&mut self) -> Vec<Effect> {
-        if !self.online {
-            return Vec::new();
-        }
-        let wanted: Vec<(ScheduleRunId, ChatId, ChatTurnId)> = self
-            .runs
-            .iter()
-            .filter(|run| {
-                !run.status.is_open()
-                    && run.status != ScheduleRunStatus::Skipped
-                    && !self.costs.contains_key(&run.id)
-                    && !self.costs_asked.contains(&run.id)
-            })
-            .filter_map(|run| Some((run.id, run.chat_id?, run.turn_id?)))
-            .take(COST_LOOKUPS)
-            .collect();
-        if wanted.is_empty() {
-            return Vec::new();
-        }
-        self.costs_asked.extend(wanted.iter().map(|(id, ..)| *id));
-        vec![Effect::LoadRunCosts { runs: wanted }]
-    }
-
     pub(crate) fn update(&mut self, event: Event) -> Vec<Effect> {
         match event {
             Event::Opened | Event::Refresh => self.load(),
@@ -361,7 +324,7 @@ impl ScheduleDetailScreen {
                 } else {
                     self.runs = page.items;
                 }
-                self.cost_lookups()
+                Vec::new()
             }
             Event::RunsFailed {
                 generation,
@@ -371,10 +334,6 @@ impl ScheduleDetailScreen {
                     self.runs_loading = false;
                     self.error = failure.display();
                 }
-                Vec::new()
-            }
-            Event::CostsLoaded { costs } => {
-                self.costs.extend(costs);
                 Vec::new()
             }
             Event::LoadMoreTapped => match &self.next {
@@ -630,7 +589,7 @@ impl ScheduleDetailScreen {
             when_label: relative_time(now, when),
             when_ms: when,
             duration_label,
-            cost_label: self.costs.get(&run.id).map(|usd| cost_label(*usd)),
+            cost_label: run.cost_usd.map(cost_label),
             reason: run_reason(run),
             checkout_path: run.checkout_path.clone(),
             chat_id: run.chat_id.map(|id| id.to_string()),
@@ -698,7 +657,9 @@ fn workspace_text(cx: &Context<'_>, workspace: &Workspace) -> (String, String, O
 
 #[cfg(test)]
 mod tests {
-    use ot_client::domain::{ChatId, ChatTurnId, ScheduleRunTrigger, UnixMillis};
+    use ot_client::domain::{
+        ChatId, ChatTurnId, ScheduleRunStatus, ScheduleRunTrigger, UnixMillis,
+    };
 
     use super::*;
     use crate::scheduled::tests::{NOW, item, run};
@@ -744,6 +705,7 @@ mod tests {
         done.chat_id = Some(chat);
         done.turn_id = Some(turn);
         done.trigger = ScheduleRunTrigger::CatchUp;
+        done.cost_usd = Some(0.1234);
         let mut skipped = run(
             id,
             ScheduleRunStatus::Skipped,
@@ -759,16 +721,7 @@ mod tests {
                 next: None,
             },
         });
-        assert_eq!(
-            effects,
-            [Effect::LoadRunCosts {
-                runs: vec![(done.id, chat, turn)]
-            }],
-            "only the settled run with a chat has a cost to read"
-        );
-        screen.update(Event::CostsLoaded {
-            costs: vec![(done.id, 0.1234)],
-        });
+        assert_eq!(effects, [], "the cost comes on the run: no chat is read");
         let v = view(&screen);
         let [first, second] = v.runs.as_slice() else {
             panic!("two runs");

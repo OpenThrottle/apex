@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id!\", chat_id AS \"chat_id!\", turn_id, kind AS \"kind!\",\n                      payload AS \"payload!\", at AS \"at!\"\n               FROM chat_events\n               WHERE turn_id = ?1 AND kind IN ('toolCall', 'toolResult')\n                 AND json_extract(payload, '$.id') = ?2\n               ORDER BY id",
+  "query": "SELECT id AS \"id!\", chat_id AS \"chat_id!\", turn_id, kind AS \"kind!\",\n                      payload AS \"payload!\", at AS \"at!\"\n               FROM chat_events\n               WHERE chat_id = ?1 AND turn_id = ?2 AND kind IN ('toolCall', 'toolResult')\n                 AND json_extract(payload, '$.id') = ?3\n               ORDER BY id",
   "describe": {
     "columns": [
       {
@@ -71,7 +71,7 @@
       }
     ],
     "parameters": {
-      "Right": 2
+      "Right": 3
     },
     "nullable": [
       false,
@@ -82,5 +82,5 @@
       false
     ]
   },
-  "hash": "ccb6a35dff496788acc687843c7fe5fa289239cc46202e50281e5f0c93bb5c76"
+  "hash": "43fa60f4762ba36de299242ab56ba1fdfdd1cda8e44548b4b3f6faccb5266ab9"
 }

@@ -148,6 +148,26 @@ async fn a_grown_file_is_read_from_its_cursor_and_a_torn_line_waits() -> anyhow:
 }
 
 #[tokio::test]
+async fn a_long_catch_up_stores_every_chunk_and_moves_the_cursor() -> anyhow::Result<()> {
+    let rig = Rig::new().await?;
+    rig.scan().await?;
+    let before = rig.calls().await?;
+
+    // More calls than one insert chunk holds, so they land over several transactions.
+    let lines: String = (40_000..41_234)
+        .map(|n| format!("{}\n", CODEX_RECORD.replace("29205", &n.to_string())))
+        .collect();
+    append(&rig.codex_file(), &lines)?;
+    let report = rig.scan().await?;
+    assert_eq!((report.files_read, report.entries_added), (1, 1_234));
+    assert_eq!(rig.calls().await?, before + 1_234);
+
+    // The cursor moved with the last chunk: nothing is read again.
+    assert_eq!(rig.scan().await?, ScanReport::default());
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_rewritten_file_is_read_again_without_double_counting() -> anyhow::Result<()> {
     let rig = Rig::new().await?;
     rig.scan().await?;

@@ -26,20 +26,20 @@ use ot_client::domain::{
     WorkStatus,
 };
 use ot_client::{
-    AgentSessionChange, Base64Bytes, ChangesBase, ChatAppResource, ChatChanges, ChatSent,
-    ChatSession, ChatStreamEvent, ChatTurnsPage, Conflict, Cursor, DirectoryListing, EntityChanged,
-    FieldError, FileSearchParams, FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate,
-    IdMatch, IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuesStatus, LoopQueue,
-    LoopQueueSettingsPatch, McpCatalogEntry, McpImportPick, McpImportScan, McpImported,
-    McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted, McpSecretSaved,
-    ModelFetchEvent, ModelFetchStart, ModelStatus, NewMcpInstance, OtApiClient, Page,
-    PairingInvite, PathInfo, PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar,
-    ProjectSummary, RepoActionResult, ResolvedItem, RewindConfirm, RewindPreview, RewindResult,
-    ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
-    ScheduledWorktreeSize, SettingEntry, ShipMessages, SourceControlStatus, TaskStatusChanged,
-    TerminalEvent, TerminalId, TerminalOutput, TerminalSearchResult, TerminalSummary, TurnSettings,
-    UsageSummary, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent,
-    WorktreeRemoval, WorktreeSettingsState, codes,
+    AgentSessionChange, Base64Bytes, ChangesBase, ChatAppCall, ChatAppResolution, ChatChanges,
+    ChatSent, ChatSession, ChatStreamEvent, ChatTurnsPage, Conflict, Cursor, DirectoryListing,
+    EntityChanged, FieldError, FileSearchParams, FileSearchResult, ForgeCredentialStatus,
+    ForgeCredentialUpdate, IdMatch, IssueCredentialStatus, IssueCredentialUpdate, IssueList,
+    IssuesStatus, LoopQueue, LoopQueueSettingsPatch, McpCatalogEntry, McpImportPick, McpImportScan,
+    McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
+    McpSecretSaved, ModelFetchEvent, ModelFetchStart, ModelStatus, NewMcpInstance, OtApiClient,
+    Page, PairingInvite, PathInfo, PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanPage,
+    ProjectAvatar, ProjectSummary, RepoActionResult, ResolvedItem, RewindConfirm, RewindPreview,
+    RewindResult, ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
+    ScheduledWorktree, ScheduledWorktreeSize, SettingEntry, ShipMessages, SourceControlStatus,
+    TaskStatusChanged, TerminalEvent, TerminalId, TerminalOutput, TerminalSearchResult,
+    TerminalSummary, TurnSettings, UsageSummary, WakeSetting, WakeSettingUpdate,
+    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState, codes,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -1077,13 +1077,13 @@ pub trait AppClient: Send + Sync + 'static {
         request_id: String,
         answers: Option<QuestionAnswers>,
     ) -> impl Future<Output = Fallible<()>> + Send;
-    /// The MCP App a tool call shows (`chat.app.resolve`, plan 01a2344c); `None` when it has none.
-    fn chat_app_resolve(
+    /// The MCP Apps tool calls show (`chat.app.resolveMany`, plan 01a2344c): one answer per call,
+    /// in order, each an app, none, or why it could not be resolved.
+    fn chat_app_resolve_many(
         &self,
         chat_id: ChatId,
-        turn_id: ChatTurnId,
-        call_id: String,
-    ) -> impl Future<Output = Fallible<Option<ChatAppResource>>> + Send;
+        calls: Vec<ChatAppCall>,
+    ) -> impl Future<Output = Fallible<Vec<ChatAppResolution>>> + Send;
     /// Call a tool on the server of a tool call's app, for the app (`chat.app.callTool`).
     fn chat_app_call_tool(
         &self,
@@ -2871,13 +2871,12 @@ impl AppClient for ot_client::Client {
             .await
             .map_err(failure)
     }
-    async fn chat_app_resolve(
+    async fn chat_app_resolve_many(
         &self,
         chat_id: ChatId,
-        turn_id: ChatTurnId,
-        call_id: String,
-    ) -> Fallible<Option<ChatAppResource>> {
-        OtApiClient::chat_app_resolve(self, chat_id, turn_id, call_id)
+        calls: Vec<ChatAppCall>,
+    ) -> Fallible<Vec<ChatAppResolution>> {
+        OtApiClient::chat_app_resolve_many(self, chat_id, calls)
             .await
             .map_err(failure)
     }

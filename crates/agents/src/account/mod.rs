@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ot_api::domain::{AgentAccount, AgentInstall, AgentStatus, UnattributedReason};
@@ -396,6 +396,9 @@ const IDENTITY_DIRS: &[&str] = &["HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "COP
 #[derive(Debug, Default)]
 pub struct StatusCache {
     entries: Mutex<HashMap<CacheKey, (Instant, AgentStatus)>>,
+    /// One probe at a time per key: callers that miss together wait for the one in flight and
+    /// take its answer, instead of each spawning the CLI (plan f7745a8b).
+    flights: Mutex<HashMap<CacheKey, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl StatusCache {
@@ -427,15 +430,21 @@ impl StatusCache {
                 .iter()
                 .any(|name| var(&env, name).is_some()),
         };
-        if let Ok(entries) = self.entries.lock()
-            && let Some((at, status)) = entries.get(&key)
-            && at.elapsed() < TTL
-        {
-            // What is in the way of a run changes without the CLI or the account changing.
-            return AgentStatus {
-                unavailable: unavailable(driver, status.version.as_deref()),
-                ..status.clone()
-            };
+        if let Some(status) = self.fresh(&key, driver) {
+            return status;
+        }
+        let flight = self
+            .flights
+            .lock()
+            .ok()
+            .map(|mut flights| Arc::clone(flights.entry(key.clone()).or_default()));
+        let _probing = match &flight {
+            Some(flight) => Some(flight.lock().await),
+            None => None,
+        };
+        // A probe that finished while this caller waited answers it.
+        if let Some(status) = self.fresh(&key, driver) {
+            return status;
         }
         let status = inspect(host, driver, path).await;
         if let Ok(mut entries) = self.entries.lock() {
@@ -443,6 +452,17 @@ impl StatusCache {
             entries.insert(key, (Instant::now(), status.clone()));
         }
         status
+    }
+
+    /// The cached status for `key`, if it is younger than [`TTL`].
+    fn fresh(&self, key: &CacheKey, driver: &dyn AgentDriver) -> Option<AgentStatus> {
+        let entries = self.entries.lock().ok()?;
+        let (at, status) = entries.get(key)?;
+        // What is in the way of a run changes without the CLI or the account changing.
+        (at.elapsed() < TTL).then(|| AgentStatus {
+            unavailable: unavailable(driver, status.version.as_deref()),
+            ..status.clone()
+        })
     }
 }
 

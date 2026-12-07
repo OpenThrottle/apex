@@ -189,28 +189,31 @@ pub(super) struct Apps {
 }
 
 impl Apps {
-    /// Resolve the app of each finished MCP call in `calls` that has not been asked about yet.
+    /// Resolve the app of each finished MCP call in `calls` that has not been asked about yet,
+    /// all in one ask.
     pub(super) fn resolve_new(
         &mut self,
         chat_id: ChatId,
         generation: u64,
         calls: impl IntoIterator<Item = (ChatTurnId, String)>,
     ) -> Vec<Effect> {
-        let mut effects = Vec::new();
+        let mut asked = Vec::new();
         for (turn_id, call_id) in calls {
             if self.surfaces.contains_key(&call_id) {
                 continue;
             }
             self.surfaces
                 .insert(call_id.clone(), Surface::new(turn_id, Load::Resolving));
-            effects.push(Effect::ResolveApp {
-                chat_id,
-                turn_id,
-                call_id,
-                generation,
-            });
+            asked.push((turn_id, call_id));
         }
-        effects
+        if asked.is_empty() {
+            return Vec::new();
+        }
+        vec![Effect::ResolveApps {
+            chat_id,
+            calls: asked,
+            generation,
+        }]
     }
 
     /// Forget the apps that could not be shown, so the next load asks again.

@@ -89,6 +89,11 @@ pub use scheduler::{Clock, ManualClock, SystemClock, TickReport};
 pub use serve::{Listeners, ServeError, Serving, TcpListen, serve};
 pub use tls::{TlsError, TlsIdentity, load_or_create as load_tls_identity};
 
+/// How often the daemon looks for a job no enqueue announced (a retry or delayed job coming due,
+/// an expired lease) and wakes the idle workers. Enqueues and the store's chat turns wake them at
+/// once, so this only bounds how late those come.
+const JOB_DUE_POLL: Duration = Duration::from_secs(2);
+
 /// How many chat turns may run at once.
 const CHAT_LANES: usize = 4;
 
@@ -440,7 +445,7 @@ impl Service {
         if pruned > 0 {
             tracing::info!(pruned, "pruned events past retention");
         }
-        let jobs = Jobs::new(store.pool().clone(), config.lease);
+        let jobs = Jobs::new(store.pool().clone(), config.lease).with_wake(store.job_wake());
         let runs = PlanRuns::new(store.clone(), jobs.clone());
         let harvests = LedgerHarvests::new(store.clone(), jobs.clone());
         let pr_watches = PullRequestWatches::new(jobs.clone());
@@ -962,8 +967,12 @@ impl Service {
         let mut usage_stop_watch = shutdown.clone();
         let loop_queue_shutdown = shutdown.clone();
         let loop_queue_service = self.clone();
+        let due_jobs = self.jobs.clone();
+        let due_shutdown = shutdown.clone();
         Ok(tokio::spawn(async move {
             tokio::join!(
+                // One look for due jobs a tick, for every worker: they wait on it, not the table.
+                due_jobs.watch_due(JOB_DUE_POLL, due_shutdown),
                 run_lanes(chat_workers, chat_shutdown),
                 run_lanes(clone_workers, clone_shutdown),
                 model_worker.run(model_shutdown),

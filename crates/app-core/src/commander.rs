@@ -27,8 +27,10 @@ use crate::search::lexical_notice;
 use crate::settings::SettingsPage;
 use crate::task::StepDirection;
 
-/// How long typing must pause before the lookups are sent.
-pub const DEBOUNCE: Duration = Duration::from_millis(120);
+/// How long typing must pause before the lookups are sent. Each search embeds the query in otd:
+/// at 120 ms a typed word cost one embedding per character (plan f7745a8b); the commands still
+/// filter at every keystroke. The Search screen waits as long.
+pub const DEBOUNCE: Duration = Duration::from_millis(250);
 
 /// The most id matches asked for.
 pub const ID_LIMIT: u32 = 8;

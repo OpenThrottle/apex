@@ -109,8 +109,13 @@ impl Store {
         rows.running = latest.status == "RUNNING";
         let turn_id: ChatTurnId = latest.id.parse().map_err(StoreError::corrupt)?;
         let turn = turn_id.to_string();
+        // Only the ids and names: a tool result's payload can be large, and this runs on every
+        // tool event of the running turn (plan f7745a8b).
         let events = sqlx::query!(
-            r#"SELECT kind AS "kind!", at AS "at!", payload AS "payload!" FROM chat_events
+            r#"SELECT kind AS "kind!", at AS "at!",
+                      json_extract(payload, '$.id') AS "call_id: String",
+                      json_extract(payload, '$.name') AS "name: String"
+               FROM chat_events
                WHERE chat_id = ?1 AND turn_id = ?2 AND kind IN ('toolCall', 'toolResult')
                ORDER BY id"#,
             chat,
@@ -120,14 +125,11 @@ impl Store {
         .await?;
         let mut open: Vec<ChatToolCallRow> = Vec::new();
         for event in events {
-            let payload: serde_json::Value =
-                serde_json::from_str(&event.payload).map_err(StoreError::corrupt)?;
-            let id = payload["id"].as_str().unwrap_or_default().to_owned();
+            let id = event.call_id.unwrap_or_default();
             if event.kind == "toolCall" {
-                let name = payload["name"].as_str().unwrap_or_default().to_owned();
                 open.push(ChatToolCallRow {
                     id,
-                    name,
+                    name: event.name.unwrap_or_default(),
                     started_at: UnixMillis(event.at),
                 });
             } else {

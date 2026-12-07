@@ -29,26 +29,26 @@ use ot_api::domain::{
     activity_window, derive_title, describe_in_zone,
 };
 use ot_api::{
-    AgentSessionChange, ApiError, Base64Bytes, CHILD_STARTED_EVENT, Change, ChatAppResource,
-    ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, ChildStarted, Conflict,
-    Cursor, DaemonInfo, DelegateTarget, DirectoryListing, FeedKind, FeedPage, FileSearchParams,
-    FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, IssueCredentialStatus,
-    IssueCredentialUpdate, IssueList, IssuedAgentClient, IssuesStatus, LocalEndpointConfig,
-    LocalEndpointState, LocalEndpointUpdate, LocalModelsTest, LoopQueue, LoopQueueSettingsPatch,
-    McpCatalogEntry, McpImportPick, McpImportScan, McpImported, McpInstancePatch, McpInstanceRef,
-    McpInstanceState, McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo,
-    ModelFetchEvent, ModelFetchStart, ModelStatus, NewAgentClient, NewMcpInstance, NewWorktree,
-    OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PathInfo, PathUpdate,
-    PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, PrunedBranch,
-    RepositoryActivity, RepositorySkills, ResolvedItem, RpcResult, RunTarget, ScheduleListChanged,
-    ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
-    ScheduledWorktreeSize, SessionActivity, SessionContext, SessionCost, SessionSettings,
-    SessionTarget, SessionToolCall, SettingEntry, SkillFolder, SourceControlStatus, TerminalId,
-    TerminalScreenText, TerminalSearchResult, TerminalSummary, TextGenConfig, TextGenState,
-    TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate,
-    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState,
-    chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit, id_resolve_limit,
-    item_resolve_ids, plan_page_limit, schedule_runs_limit,
+    AgentSessionChange, ApiError, Base64Bytes, CHILD_STARTED_EVENT, Change, ChatAppCall,
+    ChatAppResolution, ChatAppResource, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents,
+    ChatTurnsPage, ChildStarted, Conflict, Cursor, DaemonInfo, DelegateTarget, DirectoryListing,
+    FeedKind, FeedPage, FileSearchParams, FileSearchResult, ForgeCredentialStatus,
+    ForgeCredentialUpdate, IdMatch, IssueCredentialStatus, IssueCredentialUpdate, IssueList,
+    IssuedAgentClient, IssuesStatus, LocalEndpointConfig, LocalEndpointState, LocalEndpointUpdate,
+    LocalModelsTest, LoopQueue, LoopQueueSettingsPatch, McpCatalogEntry, McpImportPick,
+    McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
+    McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo, ModelFetchEvent, ModelFetchStart,
+    ModelStatus, NewAgentClient, NewMcpInstance, NewWorktree, OtApiServer, Page, PairedDevice,
+    PairedDevices, PairingInvite, PathInfo, PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanPage,
+    ProjectAvatar, ProjectSummary, PrunedBranch, RepositoryActivity, RepositorySkills,
+    ResolvedItem, RpcResult, RunTarget, ScheduleListChanged, ScheduleListItem, SchedulePreview,
+    ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, SessionActivity, SessionContext,
+    SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry, SkillFolder,
+    SourceControlStatus, TerminalId, TerminalScreenText, TerminalSearchResult, TerminalSummary,
+    TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid,
+    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
+    WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit,
+    id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
@@ -826,6 +826,9 @@ struct AppCall {
     hint: Option<String>,
 }
 
+/// The most tool calls one `chat.app.resolveMany` resolves.
+const APP_RESOLVE_MAX: usize = 500;
+
 fn app_error(server: &str, err: &AppError) -> jsonrpsee::types::ErrorObjectOwned {
     ApiError::Conflict(Conflict::AppUnavailable {
         server: server.to_owned(),
@@ -851,7 +854,7 @@ impl Service {
             .ok_or_else(|| ApiError::NotFound("turn".to_owned()))?;
         let (call, result) = self
             .store
-            .chat_tool_call(turn.id, call_id)
+            .chat_tool_call(chat_id, turn.id, call_id)
             .await
             .map_err(store_error)?
             .ok_or_else(|| ApiError::NotFound("tool call".to_owned()))?;
@@ -3004,6 +3007,43 @@ impl OtApiServer for Service {
             )
             .await
             .map_err(|err| app_error(&call.server, &err))
+    }
+
+    async fn chat_app_resolve_many(
+        &self,
+        chat_id: ChatId,
+        calls: Vec<ChatAppCall>,
+    ) -> RpcResult<Vec<ChatAppResolution>> {
+        if calls.len() > APP_RESOLVE_MAX {
+            return invalid(&format!("at most {APP_RESOLVE_MAX} calls at once"));
+        }
+        // An unknown chat fails the whole ask; anything else fails only its call.
+        self.require_chat(chat_id).await?;
+        // Each call may start a server and read a resource: side by side, as separate asks were.
+        let mut tasks = tokio::task::JoinSet::new();
+        for (index, ChatAppCall { turn_id, call_id }) in calls.into_iter().enumerate() {
+            let service = self.clone();
+            tasks.spawn(async move {
+                let answer = service
+                    .chat_app_resolve(chat_id, turn_id, call_id.clone())
+                    .await;
+                let (app, error) = match answer {
+                    Ok(app) => (app, None),
+                    Err(err) => (None, Some(err.message().to_owned())),
+                };
+                (
+                    index,
+                    ChatAppResolution {
+                        call_id,
+                        app,
+                        error,
+                    },
+                )
+            });
+        }
+        let mut answers: Vec<(usize, ChatAppResolution)> = tasks.join_all().await;
+        answers.sort_by_key(|(index, _)| *index);
+        Ok(answers.into_iter().map(|(_, answer)| answer).collect())
     }
 
     async fn chat_app_call_tool(

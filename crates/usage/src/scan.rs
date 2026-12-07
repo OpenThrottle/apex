@@ -2,11 +2,13 @@
 //!
 //! ```text
 //! per reader, per *.jsonl under its roots:
-//!   unchanged (same size and mtime as the cursor) ──▶ skip
+//!   stat it during the walk (one blocking task per reader, not one per file)
+//!   unchanged (same size and mtime as the cursor) ──▶ skip, with no blocking hop
 //!   shrank below the cursor's size (rewritten) ──▶ read from 0 with a fresh context
 //!   otherwise ──▶ read from the cursor's offset with its saved context
 //!   complete lines only: a torn last line is left for the next scan
-//!   entries + cursor ──▶ one transaction (Store::record_usage_scan)
+//!   entries in chunks of INSERT_CHUNK, each its own transaction; the last carries the cursor
+//!   (Store::record_usage_scan), so a long catch-up releases the writer between chunks
 //! ```
 //!
 //! Safe to re-run at any point: the cursor moves with its entries, and the store ignores a call it
@@ -33,6 +35,10 @@ pub const USAGE_SCAN: &str = "usage_scan";
 
 /// The transcript extension.
 const EXTENSION: &str = "jsonl";
+
+/// The most entries one transaction stores. A catch-up after downtime reads files with
+/// thousands of calls; chunking them lets other writers in between.
+const INSERT_CHUNK: usize = 500;
 
 /// Why a scan stopped.
 #[derive(Debug, thiserror::Error)]
@@ -66,9 +72,37 @@ struct FileRead {
     cursor: UsageCursor,
 }
 
-/// Every `*.jsonl` under `roots`, sorted. Symlinks are not followed, and a missing or unreadable
-/// folder is skipped.
-fn transcripts(roots: &[PathBuf]) -> Vec<PathBuf> {
+/// A transcript found by the walk, with its size and modification time.
+#[derive(Debug)]
+struct Found {
+    path: PathBuf,
+    size: u64,
+    mtime: i64,
+}
+
+impl Found {
+    /// Whether `cursor` already read this file as it is now.
+    fn unchanged(&self, cursor: Option<&UsageCursor>) -> bool {
+        cursor.is_some_and(|cursor| cursor.size == self.size && cursor.mtime.0 == self.mtime)
+    }
+}
+
+/// A file's modification time in milliseconds, or 0 when the platform has none.
+fn mtime_of(meta: &std::fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+        })
+}
+
+/// Every `*.jsonl` under `roots`, sorted, stat'd as it is found. Symlinks are not followed, and a
+/// missing or unreadable folder or file is skipped.
+///
+/// Folders are always walked: appending to a transcript does not change its folder's mtime, so
+/// an unchanged folder can still hold a changed file.
+fn transcripts(roots: &[PathBuf]) -> Vec<Found> {
     let mut found = Vec::new();
     let mut pending: Vec<PathBuf> = roots.to_vec();
     while let Some(dir) = pending.pop() {
@@ -83,15 +117,23 @@ fn transcripts(roots: &[PathBuf]) -> Vec<PathBuf> {
             if kind.is_dir() {
                 pending.push(path);
             } else if kind.is_file() && path.extension().is_some_and(|ext| ext == EXTENSION) {
-                found.push(path);
+                let Ok(meta) = entry.metadata() else {
+                    continue;
+                };
+                found.push(Found {
+                    path,
+                    size: meta.len(),
+                    mtime: mtime_of(&meta),
+                });
             }
         }
     }
-    found.sort();
+    found.sort_by(|a, b| a.path.cmp(&b.path));
     found
 }
 
-/// Read `path` from where `cursor` left it, or `None` when it has not changed.
+/// Read `path` from where `cursor` left it, or `None` when it has not changed. The walk already
+/// skipped files it saw unchanged; this stat catches one that changed back since.
 fn read_file(
     reader: &dyn TranscriptReader,
     path: &Path,
@@ -99,13 +141,7 @@ fn read_file(
 ) -> Result<Option<FileRead>, std::io::Error> {
     let meta = std::fs::metadata(path)?;
     let size = meta.len();
-    let mtime = meta
-        .modified()
-        .ok()
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |elapsed| {
-            i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
-        });
+    let mtime = mtime_of(&meta);
     if cursor.is_some_and(|cursor| cursor.size == size && cursor.mtime.0 == mtime) {
         return Ok(None);
     }
@@ -192,11 +228,16 @@ impl UsageScanner {
                 self.store.usage_cursors(reader.provider()).await?;
             let roots = reader.roots().to_vec();
             let files = tokio::task::spawn_blocking(move || transcripts(&roots)).await?;
-            for path in files {
+            for found in files {
                 if cancel.is_cancelled() || self.stop.is_cancelled() {
                     return Ok(report);
                 }
-                let cursor = cursors.get(&path.display().to_string()).cloned();
+                let cursor = cursors.get(&found.path.display().to_string()).cloned();
+                // Most files are unchanged: decide that from the walk's stat, with no hop.
+                if found.unchanged(cursor.as_ref()) {
+                    continue;
+                }
+                let path = found.path;
                 let reader = Arc::clone(reader);
                 let read_path = path.clone();
                 let read = tokio::task::spawn_blocking(move || {
@@ -212,14 +253,27 @@ impl UsageScanner {
                         continue;
                     }
                 };
-                report.entries_added += self
-                    .store
-                    .record_usage_scan(&read.entries, &read.cursor)
-                    .await?;
+                report.entries_added += self.record(&read).await?;
                 report.files_read += 1;
             }
         }
         Ok(report)
+    }
+
+    /// Store one file's entries in chunks, the cursor moving with the last. A crash between
+    /// chunks only re-reads the file next time: the store ignores calls it already has.
+    async fn record(&self, read: &FileRead) -> Result<u64, StoreError> {
+        let mut added = 0;
+        let mut chunks = read.entries.chunks(INSERT_CHUNK).peekable();
+        while let Some(chunk) = chunks.next() {
+            if chunks.peek().is_some() {
+                added += self.store.insert_usage_entries(chunk).await?;
+            } else {
+                return Ok(added + self.store.record_usage_scan(chunk, &read.cursor).await?);
+            }
+        }
+        // No entries: the cursor still moves.
+        self.store.record_usage_scan(&[], &read.cursor).await
     }
 
     /// The `usage_scan` job's handler.
