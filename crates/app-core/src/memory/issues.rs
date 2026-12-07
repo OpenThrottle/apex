@@ -218,6 +218,17 @@ fn demo_types() -> Vec<IssueType> {
     .collect()
 }
 
+/// The type of the demo Jira board's issue `index`: Jira's own Story, Bug and Task, uncoloured.
+fn jira_demo_type(index: usize) -> IssueType {
+    let (id, name) = [("10001", "Story"), ("10004", "Bug"), ("10002", "Task")][index % 3];
+    IssueType {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        description: None,
+        color: None,
+    }
+}
+
 fn comment_mut<'a>(issue: &'a mut Issue, comment_id: &str) -> Fallible<&'a mut IssueComment> {
     issue
         .comments
@@ -517,6 +528,11 @@ impl Board {
         }
         if tracker.forge().is_none() {
             issue.reporter = Some("mona".to_owned());
+        }
+        if tracker == IssueTrackerKind::Jira {
+            // Jira reads every issue's type but cannot change it here, so it has types without
+            // the `issue_types` capability (the picker's).
+            issue.issue_type = Some(jira_demo_type(index));
         }
         if tracker == IssueTrackerKind::Linear {
             issue.branch_name = Some(format!("octo/{}", issue.summary.key.to_lowercase()));

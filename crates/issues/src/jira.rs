@@ -15,7 +15,7 @@ use ot_store::domain::{
     Issue, IssueActivity, IssueCapabilities, IssueChange, IssueComment, IssueCount, IssueCounts,
     IssueCycle, IssueEstimate, IssueFilter, IssueLabel, IssueParent, IssuePermissions,
     IssuePriority, IssuePriorityRank, IssueSort, IssueState, IssueStateCategory, IssueStateFilter,
-    IssueSummary, IssueTrackerKind, IssueTransition, IssueUser, JiraProject, NewIssue,
+    IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, NewIssue,
     RepositoryId,
 };
 use reqwest::{Method, StatusCode};
@@ -151,6 +151,17 @@ fn priority_of(node: &Value) -> Option<IssuePriority> {
         id: owned(node, "/id").unwrap_or_default(),
         rank: rank_of_name(&name).unwrap_or(IssuePriorityRank::Medium),
         name,
+    })
+}
+
+/// An issue's `issuetype` node (Bug, Story, Task, Epic) as an issue type. Jira gives a type no
+/// colour, only an icon.
+fn issue_type_of(node: &Value) -> Option<IssueType> {
+    Some(IssueType {
+        id: owned(node, "/id").unwrap_or_default(),
+        name: owned(node, "/name").filter(|name| !name.is_empty())?,
+        description: owned(node, "/description").filter(|text| !text.is_empty()),
+        color: None,
     })
 }
 
@@ -586,6 +597,7 @@ fn issue(base_url: &str, node: &Value, site: &SiteFields) -> Result<Issue, Issue
         reporter: owned(fields, "/reporter/displayName"),
         created_at: owned(fields, "/created"),
         comments,
+        issue_type: fields.get("issuetype").and_then(issue_type_of),
         capabilities: capabilities_for(site),
         permissions: PERMISSIONS,
         activity: activity_of(node),
@@ -1099,7 +1111,7 @@ impl IssueTracker for JiraTracker {
         Box::pin(async move {
             let site = self.site_fields(cancel).await?;
             let path = format!(
-                "{}?fields={},description,reporter,created,comment&expand=changelog",
+                "{}?fields={},issuetype,description,reporter,created,comment&expand=changelog",
                 Self::issue_path(key)?,
                 read_fields(&site)
             );
@@ -1993,8 +2005,57 @@ mod tests {
         assert_eq!(
             calls(&mock)[0].target,
             "/rest/api/3/issue/ENG-1?fields=summary,status,assignee,labels,updated,priority,\
-             parent,description,reporter,created,comment&expand=changelog"
+             parent,issuetype,description,reporter,created,comment&expand=changelog"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn get_reads_the_issue_type() -> TestResult {
+        let mock = Mock::start(|_| {
+            let mut issue = node("ENG-1", ("To Do", "new"));
+            issue["fields"]["issuetype"] = json!({
+                "self": "https://acme.atlassian.net/rest/api/3/issuetype/10004",
+                "id": "10004",
+                "description": "A problem which impairs or prevents the functions of the product.",
+                "iconUrl": "https://acme.atlassian.net/images/icons/issuetypes/bug.svg",
+                "name": "Bug",
+                "subtask": false,
+                "hierarchyLevel": 0,
+            });
+            ok(&issue)
+        })
+        .await?;
+        let issue = tracker(&mock)?
+            .get("ENG-1", &CancellationToken::new())
+            .await?;
+        assert_eq!(
+            issue.issue_type,
+            Some(IssueType {
+                id: "10004".to_owned(),
+                name: "Bug".to_owned(),
+                description: Some(
+                    "A problem which impairs or prevents the functions of the product.".to_owned()
+                ),
+                color: None,
+            })
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn get_without_an_issue_type_has_none() -> TestResult {
+        let mock = Mock::start(|_| {
+            let mut issue = node("ENG-1", ("To Do", "new"));
+            issue["fields"]["issuetype"] = Value::Null;
+            ok(&issue)
+        })
+        .await?;
+        let tracker = tracker(&mock)?;
+        let issue = tracker.get("ENG-1", &CancellationToken::new()).await?;
+        assert_eq!(issue.issue_type, None);
+        // Reading a type is not changing one: the picker stays off.
+        assert!(!tracker.capabilities().issue_types);
         Ok(())
     }
 
