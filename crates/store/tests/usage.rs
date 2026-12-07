@@ -93,6 +93,17 @@ async fn the_window_is_half_open_and_the_provider_filter_applies() -> anyhow::Re
     assert_eq!(codex.models[0].key, "codex-model");
     assert_eq!(codex.buckets[0].totals, UsageTotals::default());
     assert_eq!(codex.buckets[1].totals.calls, 1);
+
+    // The same read also lists every provider, for the filter to move to.
+    let (filtered, every) = store
+        .usage_aggregate_with_providers(&window(0, 2, Some("codex")))
+        .await?;
+    assert_eq!(filtered, codex);
+    assert_eq!(
+        every.iter().map(|g| g.key.as_str()).collect::<Vec<_>>(),
+        ["codex", "claude"]
+    );
+    assert_eq!(every, all.providers);
     Ok(())
 }
 

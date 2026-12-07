@@ -72,10 +72,10 @@ pub use actions::{
 };
 pub use chat::{
     AgentSessionChange, CHAT_PAGE_DEFAULT, CHAT_PAGE_MAX, CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX,
-    CHILD_STARTED_EVENT, ChatAppResource, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents,
-    ChatTurnsPage, ChildStarted, DelegateTarget, NewWorktree, SessionActivity, SessionContext,
-    SessionCost, SessionSettings, SessionTarget, SessionToolCall, TurnSettings, chat_page_limit,
-    chat_turns_limit,
+    CHILD_STARTED_EVENT, ChatAppCall, ChatAppResolution, ChatAppResource, ChatSent, ChatSession,
+    ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, ChildStarted, DelegateTarget, NewWorktree,
+    SessionActivity, SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall,
+    TurnSettings, chat_page_limit, chat_turns_limit,
 };
 pub use chat_changes::{
     ChangesBase, ChatChanges, CommittedChange, DiffHunk, DiffLine, DiffLineKind, FileChangeKind,
@@ -1411,6 +1411,16 @@ pub trait OtApi {
         turn_id: ChatTurnId,
         call_id: String,
     ) -> RpcResult<Option<ChatAppResource>>;
+
+    /// `chat.app.resolve` for many tool calls of the chat at once, so opening a thread asks once
+    /// however many MCP calls it shows. One answer per call, in order; a call that cannot be
+    /// resolved fails alone, in its answer's `error`.
+    #[method(name = "chat.app.resolveMany", param_kind = map)]
+    async fn chat_app_resolve_many(
+        &self,
+        chat_id: ChatId,
+        calls: Vec<ChatAppCall>,
+    ) -> RpcResult<Vec<ChatAppResolution>>;
 
     /// Call `tool` on the MCP server of the app a tool call of the chat shows, for that app: the
     /// server's `CallToolResult`, as JSON. The app's host asks the user first where it should

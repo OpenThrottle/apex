@@ -116,6 +116,11 @@ pub enum Effect {
         owner: Option<String>,
         query: Option<String>,
     },
+    /// After `delay`, report the plans list's `TitleDebounced { token }`.
+    PlansTitleDebounce {
+        token: u64,
+        delay: Duration,
+    },
     /// After `delay`, report the clone list's `QueryDebounced { token }`.
     RepositoryDebounce {
         token: u64,
@@ -873,11 +878,11 @@ pub enum Effect {
         request_id: String,
         answers: Option<QuestionAnswers>,
     },
-    /// `chat.app.resolve` for a tool call's MCP App (plan 01a2344c). `generation` is echoed back.
-    ResolveApp {
+    /// `chat.app.resolveMany` for tool calls' MCP Apps (plan 01a2344c), `(turn, call)` each:
+    /// one ask however many calls. `generation` is echoed back.
+    ResolveApps {
         chat_id: ChatId,
-        turn_id: ChatTurnId,
-        call_id: String,
+        calls: Vec<(ChatTurnId, String)>,
         generation: u64,
     },
     /// `chat.app.callTool` for an MCP App: the answer goes back to the app as the reply to its
@@ -1047,10 +1052,6 @@ pub enum Effect {
         schedule_id: ScheduleId,
         after: Option<Cursor>,
         generation: u64,
-    },
-    /// The cost of runs, read from their chats' turns: (run, chat, turn).
-    LoadRunCosts {
-        runs: Vec<(ScheduleRunId, ChatId, ChatTurnId)>,
     },
     /// The drivers' capabilities and every registered checkout, for the schedule screens.
     LoadScheduleSetup,

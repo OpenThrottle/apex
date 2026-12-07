@@ -323,14 +323,50 @@ final class AppModel: ObservableObject {
 
     // Screenshot driver: `OT_APP_SCRIPT=plan,run` opens the first plan (`plan:<id tail>` a given one), then its first run;
     // `OT_APP_SCRIPT=query:rust` searches; `OT_APP_SCRIPT=chat:Fix` selects the chat titled "Fix…" (`open:Fix` opens it full screen, as a phone does; `opennew` a new chat's); `send:hello` types and sends a message; `sched` opens the first schedule, `schedit` its editor, `schednew` a new one, `kind:once|interval|cron|atTime` switches the editor's kind; `cmdk:text` opens the ⌘K palette with `text` (`cmdk:#`: a plan id's tail). `task:3` opens the open plan's third task, `dock` expands its chat dock and `docksend:hello` sends from the dock. Each step fires once, when its screen is showing; `provider:codex` filters the Usage tab to one provider; `filter:Completed` picks the Plans filter chip whose label starts so; `newchat` opens a new chat's composer, `driver:local` picks its agent, `mic` presses its microphone; `install` presses Settings › Dictation's Download; `sidebar` hides the sidebar (⌘B).
-    private var script: [String] = (ProcessInfo.processInfo.environment["OT_APP_SCRIPT"] ?? "")
-        .split(separator: ",").map(String.init)
+    //
+    // Profiling steps (`cargo xtask profile-app`, OT plan f7745a8b): `sleep:<ms>` waits; `type:<text>`
+    // types into the composer one character at a time, `filtertype:<text>` into the Plans title
+    // filter and `palettetype:<text>` into the ⌘K palette (opening it), each keystroke
+    // `ScriptSteps.keystrokeMs` apart; `earlier` loads earlier turns; `scroll:top|bottom` jumps the
+    // open conversation; `termsend:<text>` types into the focused terminal (`\n` is Return),
+    // `termnext` focuses the next terminal tab and `panel:<points>` sets the terminal panel's
+    // height; `tasknext` steps to the next task (J). `plan:<full id>` opens any plan, loaded in
+    // the list or not, and `send:` waits until the composer can send.
+    private var script: [String] = ScriptSteps.expand(
+        (ProcessInfo.processInfo.environment["OT_APP_SCRIPT"] ?? "").split(separator: ",").map(String.init)
+    )
+    /// A `sleep:` step is counting down.
+    private var scriptSleeping = false
 
     private func advanceScript(_ view: AppView) {
         guard let step = script.first else { return }
+        if step.hasPrefix("sleep:") {
+            guard !scriptSleeping else { return }
+            scriptSleeping = true
+            let ms = UInt64(step.dropFirst(6)) ?? 0
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: ms * 1_000_000)
+                guard let self else { return }
+                self.scriptSleeping = false
+                self.script.removeFirst()
+                if let view = self.view { self.advanceScript(view) }
+            }
+            return
+        }
+        // Steps that change only view-local state: nothing is pushed back, so carry on at once.
+        if let local = ScriptSteps.localHook(step) {
+            script.removeFirst()
+            NotificationCenter.default.post(name: local.name, object: local.value)
+            advanceScript(view)
+            return
+        }
         switch (step, view.screen) {
         case let ("plan", .plans(plans)):
             if let row = plans.rows.first { script.removeFirst(); send(.openPlan(planId: row.id)) }
+        case _ where step.hasPrefix("plan:") && step.count == 5 + 36:
+            // A full id opens the plan wherever it is, not only from the list's loaded page.
+            script.removeFirst()
+            send(.openPlan(planId: String(step.dropFirst(5))))
         case let (_, .plans(plans)) where step.hasPrefix("plan:"):
             // `plan:<id or its tail>` opens that plan instead of the first.
             let wanted = String(step.dropFirst(5))
@@ -338,6 +374,35 @@ final class AppModel: ObservableObject {
                 script.removeFirst()
                 send(.openPlan(planId: row.id))
             }
+        case (_, .chatList(_, .some)) where step.hasPrefix("draft:"),
+             (_, .chat) where step.hasPrefix("draft:"):
+            script.removeFirst()
+            let text = String(step.dropFirst(6))
+            send(.setChatDraft(text: text))
+            send(.setChatCaret(position: UInt32(text.utf16.count)))
+        case (_, .plans) where step.hasPrefix("titlefilter:"):
+            script.removeFirst()
+            send(.setPlanTitleFilter(title: String(step.dropFirst(12))))
+        case _ where step.hasPrefix("commanderquery:"):
+            script.removeFirst()
+            send(.setCommanderQuery(query: String(step.dropFirst(15))))
+        case ("opencommander", _):
+            script.removeFirst()
+            send(.openCommander)
+        case ("earlier", .chatList(_, .some)), ("earlier", .chat):
+            script.removeFirst()
+            send(.loadEarlierTurns)
+        case _ where step.hasPrefix("termsend:"):
+            guard let id = view.terminalPanel.focused else { break }
+            script.removeFirst()
+            let text = String(step.dropFirst(9)).replacingOccurrences(of: "\\n", with: "\n")
+            send(.terminalInput(terminalId: id, data: Data(text.utf8)))
+        case ("termnext", _):
+            script.removeFirst()
+            send(.stepTerminal(direction: .next))
+        case ("tasknext", .taskDetail):
+            script.removeFirst()
+            send(.stepTask(direction: .next))
         case let ("run", .planDetail(detail)):
             if let run = detail.runs.first {
                 script.removeFirst()
@@ -371,8 +436,11 @@ final class AppModel: ObservableObject {
         case ("opennew", .chatList):
             script.removeFirst()
             send(.openChat(chatId: nil))
-        case (_, .chatList(_, .some)) where step.hasPrefix("send:"),
-             (_, .chat) where step.hasPrefix("send:"):
+        case let (_, .chatList(_, .some(chat))) where step.hasPrefix("send:"),
+             let (_, .chat(chat, _)) where step.hasPrefix("send:"):
+            // Opening a thread loads the composer's models and folders first, and a send before
+            // that is refused without a word: wait for it.
+            guard chat.composer.ready, chat.composer.canEdit else { break }
             script.removeFirst()
             send(.setChatDraft(text: String(step.dropFirst(5))))
             send(.sendChat)
@@ -572,6 +640,7 @@ private final class Listener: AppViewListener, @unchecked Sendable {
 
     func render(view: AppView) {
         TerminalTiming.log("view.pushed")
+        Signposts.pushed()
         lock.lock()
         pending = view
         let schedule = !scheduled
@@ -590,7 +659,11 @@ private final class Listener: AppViewListener, @unchecked Sendable {
         scheduled = false
         lock.unlock()
         TerminalTiming.log("view.drained")
-        if let view { model?.receive(view) }
+        if let view {
+            let interval = Signposts.signposter.beginInterval("receive")
+            model?.receive(view)
+            Signposts.signposter.endInterval("receive", interval)
+        }
         TerminalTiming.log("view.published")
     }
 }

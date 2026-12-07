@@ -1825,6 +1825,7 @@ impl Store {
         let turn = append_turn_in(&mut tx, &new, new.enqueue, None).await?;
         let event = turn_event_in(&mut tx, KIND_TURN_ADDED, &turn).await?;
         tx.commit().await?;
+        self.wake_jobs();
         self.chat_hub.publish_event(event);
         self.publish_chat_changed(turn.chat_id).await;
         Ok(turn)
@@ -1874,6 +1875,7 @@ impl Store {
         .await?;
         let event = turn_event_in(&mut tx, KIND_TURN_ADDED, &turn).await?;
         tx.commit().await?;
+        self.wake_jobs();
         self.chat_hub.publish_event(event);
         self.publish_chat_changed(turn.chat_id).await;
         Ok(turn)
@@ -1907,6 +1909,7 @@ impl Store {
             .ok_or(StoreError::NotFound("turn"))?;
         let event = turn_event_in(&mut tx, KIND_TURN_UPDATED, &turn).await?;
         tx.commit().await?;
+        self.wake_jobs();
         self.chat_hub.publish_event(event);
         self.publish_chat_changed(turn.chat_id).await;
         Ok(turn)
@@ -2228,18 +2231,21 @@ impl Store {
     /// there is one: what an MCP App of the call is resolved from (plan 01a2344c).
     pub async fn chat_tool_call(
         &self,
+        chat_id: ChatId,
         turn_id: ChatTurnId,
         call_id: &str,
     ) -> Result<Option<(ChatEvent, Option<ChatEvent>)>, StoreError> {
+        let chat_id = chat_id.to_string();
         let turn_id = turn_id.to_string();
         let rows = sqlx::query_as!(
             EventRow,
             r#"SELECT id AS "id!", chat_id AS "chat_id!", turn_id, kind AS "kind!",
                       payload AS "payload!", at AS "at!"
                FROM chat_events
-               WHERE turn_id = ?1 AND kind IN ('toolCall', 'toolResult')
-                 AND json_extract(payload, '$.id') = ?2
+               WHERE chat_id = ?1 AND turn_id = ?2 AND kind IN ('toolCall', 'toolResult')
+                 AND json_extract(payload, '$.id') = ?3
                ORDER BY id"#,
+            chat_id,
             turn_id,
             call_id,
         )

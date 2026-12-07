@@ -12,7 +12,7 @@ use ot_api::domain::{
     ChatAccess, ChatId, ChatTurnId, CheckoutKind, McpAuth, McpTransport, McpValue, NewChat,
     NewChatTurn, NewCheckout, NewRepository, default_allowed_tools,
 };
-use ot_api::{ChatAppResource, OtApiServer as _, codes};
+use ot_api::{ChatAppResolution, ChatAppResource, OtApiServer as _, codes};
 use ot_service::{Config, MemorySecretStore, SecretStore, Service};
 use ot_store::NewMcpRow;
 use serde_json::{Value, json};
@@ -296,6 +296,43 @@ async fn a_tool_calls_app_resolves_from_the_server_its_agent_used() -> anyhow::R
         let err = rig.resolve(call).await.err();
         assert_eq!(err.and_then(code_of), Some(codes::NOT_FOUND), "{call}");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn many_calls_resolve_in_one_ask_each_failing_alone() -> anyhow::Result<()> {
+    let rig = Rig::start().await?;
+    let calls: Vec<Value> = ["app", "bash", "plain", "nope"]
+        .iter()
+        .map(|call| json!({"turnId": rig.turn, "callId": call}))
+        .collect();
+    let answers: Vec<ChatAppResolution> = rig
+        .module
+        .call(
+            "chat.app.resolveMany",
+            params(json!({"chatId": rig.chat, "calls": calls}))?,
+        )
+        .await?;
+    let shown: Vec<(&str, Option<&str>, bool)> = answers
+        .iter()
+        .map(|a| {
+            (
+                a.call_id.as_str(),
+                a.app.as_ref().map(|app| app.uri.as_str()),
+                a.error.is_some(),
+            )
+        })
+        .collect();
+    // In the order asked; the built-in tool and the unknown call fail alone.
+    assert_eq!(
+        shown,
+        [
+            ("app", Some("ui://demo/forecast"), false),
+            ("bash", None, true),
+            ("plain", Some("ui://demo/hinted"), false),
+            ("nope", None, true),
+        ]
+    );
     Ok(())
 }
 

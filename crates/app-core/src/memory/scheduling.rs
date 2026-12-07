@@ -440,6 +440,7 @@ impl MemoryDaemon {
                         resume_of: None,
                         held_reason: None,
                         permission_denials: 0,
+                        cost_usd: None,
                     }
                 };
                 runs.push(run(
@@ -674,14 +675,22 @@ impl MemoryDaemon {
     /// Every run of a schedule, newest first (for tests).
     #[must_use]
     pub fn schedule_runs_now(&self, id: ScheduleId) -> Vec<ScheduleRun> {
-        let mut runs: Vec<ScheduleRun> = self
-            .state()
+        let state = self.state();
+        let mut runs: Vec<ScheduleRun> = state
             .schedule
             .runs
             .iter()
             .filter(|r| r.schedule_id == id)
-            .cloned()
+            .map(|run| {
+                // As the store does: a run carries its turn's cost.
+                let mut run = run.clone();
+                run.cost_usd = run
+                    .turn_id
+                    .and_then(|turn| state.chat.turns().iter().find(|t| t.id == turn)?.cost_usd);
+                run
+            })
             .collect();
+        drop(state);
         runs.sort_by_key(|r| (Reverse(r.created_at), Reverse(r.id)));
         runs
     }
@@ -947,6 +956,7 @@ impl MemoryDaemon {
                 resume_of: None,
                 held_reason: None,
                 permission_denials: 0,
+                cost_usd: None,
             });
             Self::schedule_changed(&mut state, id);
             Self::publish(&mut state, Change::ScheduleRunChanged(id));

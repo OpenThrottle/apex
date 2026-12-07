@@ -33,7 +33,7 @@ pub struct SearchText {
     pub title: String,
     /// Everything but the title: summary, description, and for a task its `Plan: <title>` line;
     /// for a note its content and tags, for a chat the turns' prompts and reply text in order
-    /// (the most recent [`CHAT_BODY_CHARS`] of them). Markdown, as written: `ot-search` turns it (and a note's
+    /// (the most recent [`CHAT_BODY_CHARS`] of them, in sections split by [`SECTION_BREAK`]). Markdown, as written: `ot-search` turns it (and a note's
     /// title) into the plain text it indexes.
     pub body: String,
 }
@@ -42,6 +42,17 @@ pub struct SearchText {
 /// (prompts and reply text, oldest first). A long chat keeps its recent end: it is what the user
 /// is likeliest to look for, and it bounds embedding time, which is what the cap is for.
 const CHAT_BODY_CHARS: usize = 50_000;
+
+/// A chat's turns are grouped, oldest first, into sections of about this many characters, and the
+/// sections are joined by [`SECTION_BREAK`], which `ot-search` never chunks across. Grouping from
+/// the first turn, and keeping only whole sections, keeps every section but the newest the same
+/// text as a chat grows, so only the newest is embedded again (plan f7745a8b). A little under
+/// `ot_search::CHUNK_CHARS`, so a section is usually one chunk.
+const CHAT_SECTION_CHARS: usize = 1_800;
+
+/// `ot_search::SECTION_BREAK`: a boundary no chunk spans (`ot-search` is not a dependency of the
+/// store, so the character is repeated here).
+const SECTION_BREAK: char = '\u{0C}';
 
 /// A note's title is its first line, cut to this many characters.
 const NOTE_TITLE_CHARS: usize = 80;
@@ -55,6 +66,47 @@ fn join(parts: &[Option<&str>]) -> String {
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+/// A chat's turn texts grouped into sections (see [`CHAT_SECTION_CHARS`]), the most recent whole
+/// sections that fit in `max` characters kept, joined by [`SECTION_BREAK`]. When even the newest
+/// section is longer than `max`, its tail is kept instead.
+fn chat_sections(turns: &[String], max: usize) -> String {
+    let mut sections: Vec<Vec<&str>> = Vec::new();
+    let mut size = 0;
+    for turn in turns
+        .iter()
+        .map(|turn| turn.trim())
+        .filter(|turn| !turn.is_empty())
+    {
+        let count = turn.chars().count();
+        match sections.last_mut() {
+            Some(section) if size + 2 + count <= CHAT_SECTION_CHARS => {
+                section.push(turn);
+                size += 2 + count;
+            }
+            _ => {
+                sections.push(vec![turn]);
+                size = count;
+            }
+        }
+    }
+    let joined: Vec<String> = sections.iter().map(|parts| parts.join("\n\n")).collect();
+    let mut kept: Vec<&str> = Vec::new();
+    let mut left = max;
+    for section in joined.iter().rev() {
+        let count = section.chars().count() + usize::from(!kept.is_empty());
+        if count > left {
+            if kept.is_empty() {
+                return tail_chars(std::slice::from_ref(section), max);
+            }
+            break;
+        }
+        kept.push(section);
+        left -= count;
+    }
+    kept.reverse();
+    kept.join(&SECTION_BREAK.to_string())
 }
 
 /// The last `max` characters of `parts` joined by blank lines (cut at a character boundary, so
@@ -310,8 +362,14 @@ impl Store {
         }
         let mut parts = Vec::new();
         for turn in turns {
-            parts.push(turn.prompt);
-            parts.extend(by_turn.remove(&turn.id).unwrap_or_default());
+            let mut text = vec![turn.prompt];
+            text.extend(by_turn.remove(&turn.id).unwrap_or_default());
+            parts.push(join(
+                &text
+                    .iter()
+                    .map(|part| Some(part.as_str()))
+                    .collect::<Vec<_>>(),
+            ));
         }
         Ok(Some(SearchText {
             source: SearchSource::Chat,
@@ -319,7 +377,7 @@ impl Store {
             plan_id: None,
             task_id: None,
             title: chat.title,
-            body: tail_chars(&parts, CHAT_BODY_CHARS),
+            body: chat_sections(&parts, CHAT_BODY_CHARS),
         }))
     }
 }
@@ -327,6 +385,40 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_sections_stay_the_same_text_as_turns_are_added_and_old_ones_drop() {
+        let turn = |n: usize| format!("turn {n} {}", "x".repeat(700));
+        let turns: Vec<String> = (0..10).map(turn).collect();
+        let before = chat_sections(&turns, 5_000);
+        let mut grown = turns.clone();
+        grown.push(turn(10));
+        let after = chat_sections(&grown, 5_000);
+        let before: Vec<&str> = before.split(SECTION_BREAK).collect();
+        let after: Vec<&str> = after.split(SECTION_BREAK).collect();
+        // Two 700-character turns fit a section: the old whole sections are unchanged and only the
+        // newest one is new.
+        assert!(
+            before
+                .iter()
+                .all(|section| section.chars().count() <= CHAT_SECTION_CHARS)
+        );
+        let unchanged = after
+            .iter()
+            .filter(|section| before.contains(section))
+            .count();
+        assert!(unchanged >= after.len() - 1, "{before:?} → {after:?}");
+        assert!(after.last().is_some_and(|last| last.contains("turn 10")));
+        assert!(after.concat().chars().count() <= 5_000);
+    }
+
+    #[test]
+    fn a_newest_section_longer_than_the_cap_keeps_its_tail() {
+        let turns = vec!["old".to_owned(), format!("HEAD{}TAIL", "y".repeat(100))];
+        let body = chat_sections(&turns, 50);
+        assert_eq!(body.chars().count(), 50);
+        assert!(body.ends_with("TAIL"));
+    }
 
     #[test]
     fn a_note_title_is_its_first_line_cut_to_length() {

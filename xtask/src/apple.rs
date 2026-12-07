@@ -67,6 +67,49 @@ impl Platform {
     }
 }
 
+/// Which cargo profile the app's Rust library is built with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum BuildProfile {
+    Dev,
+    Release,
+    /// Release, with symbols and line tables kept, so `sample` and Instruments can name frames
+    /// (the `profiling` profile in the root `Cargo.toml`; `cargo xtask profile-app`).
+    Profiling,
+}
+
+impl BuildProfile {
+    /// `--release` and `--profile` together: `--release` alone means release.
+    pub(crate) fn resolve(release: bool, profile: Option<Self>) -> Self {
+        match (profile, release) {
+            (Some(profile), _) => profile,
+            (None, true) => Self::Release,
+            (None, false) => Self::Dev,
+        }
+    }
+
+    pub(crate) const fn optimized(self) -> bool {
+        !matches!(self, Self::Dev)
+    }
+
+    /// The name cargo takes with `--profile`.
+    pub(crate) const fn cargo_name(self) -> &'static str {
+        match self {
+            Self::Dev => "dev",
+            Self::Release => "release",
+            Self::Profiling => "profiling",
+        }
+    }
+
+    /// The folder under the target directory cargo writes this profile's output to.
+    pub(crate) const fn target_subdir(self) -> &'static str {
+        match self {
+            Self::Dev => "debug",
+            Self::Release => "release",
+            Self::Profiling => "profiling",
+        }
+    }
+}
+
 /// Release metadata for a bundle that `package-macos` or `package-ios` signs itself.
 pub(crate) struct Packaged {
     pub version: String,
@@ -188,8 +231,12 @@ fn build_dependencies(root: &Path, release: bool) -> anyhow::Result<PathBuf> {
 }
 
 /// Build the app, sign it ad hoc and return the `.app` path.
-pub(crate) fn build(root: &Path, platform: Platform, release: bool) -> anyhow::Result<PathBuf> {
-    let bundle = compile(root, platform, release, None)?;
+pub(crate) fn build(
+    root: &Path,
+    platform: Platform,
+    profile: BuildProfile,
+) -> anyhow::Result<PathBuf> {
+    let bundle = compile(root, platform, profile, None)?;
     workspace::run(
         Command::new("codesign")
             .args(["--force", "--sign", "-"])
@@ -204,17 +251,19 @@ pub(crate) fn build(root: &Path, platform: Platform, release: bool) -> anyhow::R
 pub(crate) fn compile(
     root: &Path,
     platform: Platform,
-    release: bool,
+    profile: BuildProfile,
     packaged: Option<&Packaged>,
 ) -> anyhow::Result<PathBuf> {
+    let release = profile.optimized();
     let spec = platform.spec();
     let mut cargo = workspace::cargo();
-    cargo
-        .current_dir(root)
-        .args(["build", "--package", "ot-ffi"]);
-    if release {
-        cargo.arg("--release");
-    }
+    cargo.current_dir(root).args([
+        "build",
+        "--package",
+        "ot-ffi",
+        "--profile",
+        profile.cargo_name(),
+    ]);
     if let Some(target) = spec.rust_target {
         cargo.args(["--target", target]);
     }
@@ -229,11 +278,10 @@ pub(crate) fn compile(
         };
     }
     workspace::run(&mut cargo)?;
-    let profile = if release { "release" } else { "debug" };
     let target = target_dir(root)?;
     let lib = match spec.rust_target {
-        Some(triple) => target.join(triple).join(profile),
-        None => target.join(profile),
+        Some(triple) => target.join(triple).join(profile.target_subdir()),
+        None => target.join(profile.target_subdir()),
     }
     .join("libot_ffi.a");
 
@@ -268,6 +316,11 @@ pub(crate) fn compile(
             NAME,
         ])
         .arg(if release { "-O" } else { "-Onone" })
+        .args(if profile == BuildProfile::Profiling {
+            &["-gline-tables-only"][..]
+        } else {
+            &[]
+        })
         .arg("-Xcc")
         .arg(format!(
             "-fmodule-map-file={}",

@@ -166,7 +166,12 @@ pub(crate) fn macos(root: &Path, version: Option<String>) -> anyhow::Result<()> 
     }
     workspace::run(&mut cargo)?;
 
-    let built = apple::compile(root, Platform::Macos, true, Some(&release))?;
+    let built = apple::compile(
+        root,
+        Platform::Macos,
+        apple::BuildProfile::Release,
+        Some(&release),
+    )?;
     let out = package_dir(root, "macos")?;
     let app = out.join(format!("{NAME}.app"));
     workspace::run(Command::new("ditto").arg(&built).arg(&app))?;
@@ -305,7 +310,12 @@ impl Notary {
 /// `IOS_PROVISIONING_PROFILE` (a path to the `.mobileprovision`); uploads only with API key creds.
 pub(crate) fn ios(root: &Path, version: Option<String>) -> anyhow::Result<()> {
     let release = packaged(version);
-    let built = apple::compile(root, Platform::Ios, true, Some(&release))?;
+    let built = apple::compile(
+        root,
+        Platform::Ios,
+        apple::BuildProfile::Release,
+        Some(&release),
+    )?;
     let out = package_dir(root, "ios")?;
     let app = out.join(format!("{NAME}.app"));
     workspace::run(Command::new("ditto").arg(&built).arg(&app))?;

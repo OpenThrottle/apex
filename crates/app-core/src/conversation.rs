@@ -22,7 +22,7 @@ use ot_client::domain::{
     is_visual_tool, mcp_tool_parts,
 };
 use ot_client::{
-    AgentSessionChange, CHILD_STARTED_EVENT, ChatAppResource, ChatSent, ChatSession,
+    AgentSessionChange, CHILD_STARTED_EVENT, ChatAppResolution, ChatSent, ChatSession,
     ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, ChildStarted, DelegateTarget, TurnSettings,
 };
 use ot_markdown::Document;
@@ -237,17 +237,11 @@ pub enum Event {
     ActionFailed {
         message: Option<String>,
     },
-    /// `chat.app.resolve` answered for tool call `call_id` (plan 01a2344c): its app, or `None`
-    /// when its tool has none. `generation` echoes [`Effect::ResolveApp`].
-    AppResolved {
+    /// `chat.app.resolveMany` answered (plan 01a2344c): per tool call its app, none (its tool has
+    /// none), or why it could not be resolved. `generation` echoes [`Effect::ResolveApps`].
+    AppsResolved {
         generation: u64,
-        call_id: String,
-        app: Option<ChatAppResource>,
-    },
-    AppResolveFailed {
-        generation: u64,
-        call_id: String,
-        message: String,
+        answers: Vec<ChatAppResolution>,
     },
     /// A sandboxed surface's content (the app or visual of tool call `call_id`) sent `json`, as the
     /// UI's relay passed it on. `dark` is whether the UI shows dark now.
@@ -1907,23 +1901,17 @@ impl ConversationScreen {
                 }
                 Vec::new()
             }
-            Event::AppResolved {
+            Event::AppsResolved {
                 generation,
-                call_id,
-                app,
+                answers,
             } => {
                 if generation == self.generation {
-                    self.apps.resolved(&call_id, app);
-                }
-                Vec::new()
-            }
-            Event::AppResolveFailed {
-                generation,
-                call_id,
-                message,
-            } => {
-                if generation == self.generation {
-                    self.apps.failed(&call_id, message);
+                    for answer in answers {
+                        match answer.error {
+                            Some(message) => self.apps.failed(&answer.call_id, message),
+                            None => self.apps.resolved(&answer.call_id, answer.app),
+                        }
+                    }
                 }
                 Vec::new()
             }
@@ -3706,6 +3694,12 @@ pub(crate) mod tests {
         screen.view(None, ComposerView::default())
     }
 
+    /// The view with every activity group opened: a closed group sends no steps.
+    fn opened_view(screen: &mut ConversationScreen) -> ChatView {
+        screen.update(Event::ToggleAllActivityGroups);
+        view(screen)
+    }
+
     fn stream(screen: &mut ConversationScreen, item: ChatStreamEvent) {
         let generation = screen.stream_generation;
         screen.update(Event::Streamed { generation, item });
@@ -3890,7 +3884,7 @@ pub(crate) mod tests {
         ];
         open(&mut screen, page(vec![(t.clone(), events)], None, 3));
         started(&mut screen);
-        let v = view(&screen);
+        let v = opened_view(&mut screen);
         // It shows as soon as the call is made, while the tool runs.
         assert_eq!(v.phase_label, "Drawing a visual…");
         let items = &v.turns[0].items;
@@ -3940,7 +3934,7 @@ pub(crate) mod tests {
             tool_call(3, &t, "w", "show_visual", json!({"html": " "})),
         ];
         open(&mut screen, page(vec![(t.clone(), events)], None, 3));
-        let items = view(&screen).turns[0].items.clone();
+        let items = opened_view(&mut screen).turns[0].items.clone();
         let [TurnItemView::Activity { group }] = &items[..] else {
             panic!("expected one activity group, got {items:?}");
         };
@@ -3965,8 +3959,8 @@ pub(crate) mod tests {
         ));
     }
 
-    fn demo_app() -> ChatAppResource {
-        ChatAppResource {
+    fn demo_app() -> ot_client::ChatAppResource {
+        ot_client::ChatAppResource {
             server: "demo".to_owned(),
             tool: "show_forecast".to_owned(),
             uri: "ui://demo/forecast".to_owned(),
@@ -3996,13 +3990,16 @@ pub(crate) mod tests {
         assert!(
             effects
                 .iter()
-                .any(|e| matches!(e, Effect::ResolveApp { call_id, .. } if call_id == "app")),
+                .any(|e| matches!(e, Effect::ResolveApps { calls, .. } if calls[0].1 == "app")),
             "{effects:?}"
         );
-        screen.update(Event::AppResolved {
+        screen.update(Event::AppsResolved {
             generation,
-            call_id: "app".to_owned(),
-            app: Some(demo_app()),
+            answers: vec![ChatAppResolution {
+                call_id: "app".to_owned(),
+                app: Some(demo_app()),
+                error: None,
+            }],
         });
         (chat, screen)
     }
@@ -4034,7 +4031,7 @@ pub(crate) mod tests {
     #[test]
     fn an_mcp_tool_calls_app_resolves_once_and_shows_below_the_call() {
         let (_chat, mut screen) = with_app();
-        let items = view(&screen).turns[0].items.clone();
+        let items = opened_view(&mut screen).turns[0].items.clone();
         assert!(
             matches!(&items[0], TurnItemView::Activity { group } if group.steps[0].id == "app")
         );
@@ -4373,6 +4370,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_thread_with_many_mcp_calls_asks_about_their_apps_once() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let t = turn(chat.id, 1, TurnStatus::Completed, "look");
+        let mut events = Vec::new();
+        for n in 0..60 {
+            let id = format!("call-{n}");
+            events.push(tool_call(
+                2 * n + 1,
+                &t,
+                &id,
+                "mcp__demo__show_forecast",
+                json!({"n": n}),
+            ));
+            events.push(tool_result(2 * n + 2, &t, &id, "done"));
+        }
+        let effects = open(&mut screen, page(vec![(t, events)], None, 120));
+        let asks: Vec<usize> = effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::ResolveApps { calls, .. } => Some(calls.len()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(asks, [60], "one ask for every call");
+    }
+
+    #[test]
     fn a_tool_without_an_app_shows_nothing_and_an_unavailable_one_is_retried() {
         let chat = chat("c", 1, false);
         let mut screen = online(&chat);
@@ -4397,22 +4422,29 @@ pub(crate) mod tests {
         let asked: Vec<&str> = effects
             .iter()
             .filter_map(|e| match e {
-                Effect::ResolveApp { call_id, .. } => Some(call_id.as_str()),
+                Effect::ResolveApps { calls, .. } => Some(calls),
                 _ => None,
             })
+            .flatten()
+            .map(|(_, call_id)| call_id.as_str())
             .collect();
         // MCP calls only: not built-in tools, and not visuals.
         assert_eq!(asked, ["a", "b"]);
         let generation = screen.generation;
-        screen.update(Event::AppResolved {
+        screen.update(Event::AppsResolved {
             generation,
-            call_id: "a".to_owned(),
-            app: None,
-        });
-        screen.update(Event::AppResolveFailed {
-            generation,
-            call_id: "b".to_owned(),
-            message: "the server did not start".to_owned(),
+            answers: vec![
+                ChatAppResolution {
+                    call_id: "a".to_owned(),
+                    app: None,
+                    error: None,
+                },
+                ChatAppResolution {
+                    call_id: "b".to_owned(),
+                    app: None,
+                    error: Some("the server did not start".to_owned()),
+                },
+            ],
         });
         let apps: Vec<_> = view(&screen).turns[0]
             .items
@@ -4436,9 +4468,11 @@ pub(crate) mod tests {
         let asked: Vec<&str> = effects
             .iter()
             .filter_map(|e| match e {
-                Effect::ResolveApp { call_id, .. } => Some(call_id.as_str()),
+                Effect::ResolveApps { calls, .. } => Some(calls),
                 _ => None,
             })
+            .flatten()
+            .map(|(_, call_id)| call_id.as_str())
             .collect();
         assert_eq!(asked, ["b"]);
     }
@@ -4474,7 +4508,7 @@ pub(crate) mod tests {
         ];
         open(&mut screen, page(vec![(t.clone(), events)], None, 6));
         started(&mut screen);
-        let v = view(&screen);
+        let v = opened_view(&mut screen);
         let items = &v.turns[0].items;
         let TurnItemView::Activity { group } = &items[0] else {
             panic!("expected an activity group, got {:?}", items[0]);
@@ -6565,8 +6599,8 @@ pub(crate) mod tests {
 
     #[test]
     fn thoughts_and_tool_calls_fold_into_groups_split_by_other_items() {
-        let (screen, _) = working_turn();
-        let items = view(&screen).turns[0].items.clone();
+        let (mut screen, _) = working_turn();
+        let items = opened_view(&mut screen).turns[0].items.clone();
         assert_eq!(items.len(), 5, "{items:?}");
         let first = activity(&items[0]);
         assert_eq!(first.verb, "Explored");
@@ -6591,15 +6625,16 @@ pub(crate) mod tests {
         assert_eq!(third.live.as_ref().map(|l| l.step_number), Some(1));
         assert!(first.live.is_none());
         // Closed by default.
-        assert!(!first.open && !second.open && !third.open);
+        assert!(first.open && second.open && third.open);
     }
 
     #[test]
     fn a_failed_step_shows_on_the_closed_summary_with_the_later_fix() {
-        let (screen, _) = working_turn();
+        let (mut screen, _) = working_turn();
         let items = view(&screen).turns[0].items.clone();
         let group = activity(&items[2]);
         assert!(!group.open);
+        assert!(group.steps.is_empty(), "a closed group sends no steps");
         let failure = group.failure.as_ref().expect("failure");
         assert_eq!((failure.failed, failure.fixed), (1, 1));
         assert!(
@@ -6607,6 +6642,8 @@ pub(crate) mod tests {
             "{}",
             group.summary
         );
+        let items = opened_view(&mut screen).turns[0].items.clone();
+        let group = activity(&items[2]);
         assert_eq!(group.steps[0].result_note.as_deref(), Some("1 failed"));
         assert_eq!(group.steps[1].result_note.as_deref(), Some("+1 -1"));
         assert_eq!(group.steps[2].result_note.as_deref(), Some("passed"));

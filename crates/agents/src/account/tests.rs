@@ -332,6 +332,28 @@ async fn a_driver_with_no_account_source_is_unsupported() {
 }
 
 #[tokio::test]
+async fn callers_that_miss_together_share_one_probe() {
+    let cache = StatusCache::default();
+    let driver = claude();
+    let host = Stub::default()
+        .env(&[("HOME", "/h")])
+        .prints("--version", "1")
+        .prints("auth", CLAUDE_LOGIN);
+    let (a, b, c) = tokio::join!(
+        cache.status(&host, driver.as_ref(), cli()),
+        cache.status(&host, driver.as_ref(), cli()),
+        cache.status(&host, driver.as_ref(), cli()),
+    );
+    assert_eq!(
+        host.runs.load(Ordering::SeqCst),
+        2,
+        "one --version and one auth"
+    );
+    assert_eq!((&a.version, &a.login), (&b.version, &b.login));
+    assert_eq!((&a.version, &a.login), (&c.version, &c.login));
+}
+
+#[tokio::test]
 async fn statuses_are_cached_until_the_identity_environment_changes() {
     let cache = StatusCache::default();
     let driver = claude();

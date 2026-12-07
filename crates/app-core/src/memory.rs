@@ -3470,14 +3470,20 @@ impl AppClient for MemoryDaemon {
         // The demo agent never asks, so there is nothing to answer.
         self.reach()
     }
-    async fn chat_app_resolve(
+    async fn chat_app_resolve_many(
         &self,
         _chat_id: ChatId,
-        _turn_id: ChatTurnId,
-        call_id: String,
-    ) -> Fallible<Option<ot_client::ChatAppResource>> {
+        calls: Vec<ot_client::ChatAppCall>,
+    ) -> Fallible<Vec<ot_client::ChatAppResolution>> {
         self.reach()?;
-        Ok(self.chat_app(&call_id))
+        Ok(calls
+            .into_iter()
+            .map(|call| ot_client::ChatAppResolution {
+                app: self.chat_app(&call.call_id),
+                call_id: call.call_id,
+                error: None,
+            })
+            .collect())
     }
 
     async fn chat_app_call_tool(

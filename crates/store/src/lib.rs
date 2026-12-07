@@ -60,7 +60,7 @@ use std::sync::Arc;
 
 use ot_api::TaskStatusChanged;
 use sqlx::SqlitePool;
-use tokio::sync::{Notify, broadcast};
+use tokio::sync::{Notify, broadcast, watch};
 
 pub use agent_clients::NewAgentClient;
 pub use chat_hub::{
@@ -106,6 +106,8 @@ pub struct Store {
     changes: broadcast::Sender<EntityChanged>,
     /// Woken after a write that changed indexed text; see [`Store::search_wake`].
     search_wake: Arc<Notify>,
+    /// Bumped after a commit that queued a job; see [`Store::job_wake`].
+    job_wake: Arc<watch::Sender<u64>>,
 }
 
 impl Store {
@@ -125,6 +127,7 @@ impl Store {
             chat_hub: Arc::new(chat_hub::ChatHub::new()),
             changes,
             search_wake: Arc::new(Notify::new()),
+            job_wake: Arc::new(watch::channel(0).0),
         }
     }
 
@@ -163,6 +166,18 @@ impl Store {
     /// read-then-write sequence cannot be overtaken by another writer between its steps.
     pub async fn begin(&self) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>, StoreError> {
         Ok(self.pool.begin_with("BEGIN IMMEDIATE").await?)
+    }
+
+    /// The signal bumped after each commit that queued a `chat_turn` job, so the job queue's
+    /// idle workers wake at once (`ot_jobs::Jobs::with_wake`) instead of on their next poll.
+    #[must_use]
+    pub fn job_wake(&self) -> Arc<watch::Sender<u64>> {
+        Arc::clone(&self.job_wake)
+    }
+
+    /// A job was queued in a transaction that has now committed.
+    fn wake_jobs(&self) {
+        self.job_wake.send_modify(|n| *n = n.wrapping_add(1));
     }
 
     /// Publish changes that were recorded in a transaction that has now committed.

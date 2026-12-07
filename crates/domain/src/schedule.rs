@@ -468,7 +468,7 @@ impl ScheduleRunStatus {
 }
 
 /// One fire of a schedule.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleRun {
     pub id: ScheduleRunId,
@@ -503,6 +503,10 @@ pub struct ScheduleRun {
     /// either way, so apps warn on it.
     #[serde(default)]
     pub permission_denials: u32,
+    /// What its turn cost in US dollars, once the agent reported it. Carried on the run so a
+    /// schedule's history shows costs without reading each turn (plan f7745a8b).
+    #[serde(default)]
+    pub cost_usd: Option<f64>,
 }
 
 /// A schedule in words: "Weekdays at 09:00", "Every 30 minutes", "Once on 3 Dec at 14:00".

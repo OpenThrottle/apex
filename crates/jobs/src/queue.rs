@@ -1,10 +1,12 @@
 //! The `jobs` table.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use ot_api::domain::UnixMillis;
 use serde_json::Value;
 use sqlx::{SqliteConnection, SqlitePool};
+use tokio::sync::watch;
 use uuid::Uuid;
 
 /// What a jobs call can fail with.
@@ -120,6 +122,8 @@ impl TryFrom<JobRow> for Job {
 pub struct Jobs {
     pool: SqlitePool,
     lease_millis: i64,
+    /// Bumped when a job may have become claimable; idle workers wait on it ([`Jobs::due`]).
+    due: Arc<watch::Sender<u64>>,
 }
 
 impl Jobs {
@@ -127,7 +131,50 @@ impl Jobs {
     #[must_use]
     pub fn new(pool: SqlitePool, lease: Duration) -> Self {
         let lease_millis = i64::try_from(lease.as_millis()).unwrap_or(i64::MAX);
-        Self { pool, lease_millis }
+        Self {
+            pool,
+            lease_millis,
+            due: Arc::new(watch::channel(0).0),
+        }
+    }
+
+    /// Share `due` as the wake signal, so whoever else holds it (the store, which queues chat
+    /// turns in its own transactions) wakes this queue's workers too.
+    #[must_use]
+    pub fn with_wake(mut self, due: Arc<watch::Sender<u64>>) -> Self {
+        self.due = due;
+        self
+    }
+
+    /// Tell idle workers a job may be claimable: one was enqueued in a transaction that has now
+    /// committed, or became due. [`Jobs::enqueue`] does this itself.
+    pub fn wake(&self) {
+        self.due.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// A signal that changes on each [`Jobs::wake`]. A worker waits on it between claims rather
+    /// than polling the table, so an idle daemon does not query once per worker per tick.
+    #[must_use]
+    pub fn due(&self) -> watch::Receiver<u64> {
+        self.due.subscribe()
+    }
+
+    /// Look for a claimable job of any kind every `every` and wake the workers when there is one,
+    /// until `shutdown`. One query a tick for the whole daemon, however many workers wait. It
+    /// catches what no enqueue announces: a job inserted inside another crate's transaction, a
+    /// retry or delayed job coming due, and a lease that expired.
+    pub async fn watch_due(&self, every: Duration, mut shutdown: watch::Receiver<bool>) {
+        while !*shutdown.borrow() {
+            match self.any_due(&KindFilter::Any).await {
+                Ok(true) => self.wake(),
+                Ok(false) => {}
+                Err(err) => tracing::error!(%err, "looking for due jobs failed"),
+            }
+            tokio::select! {
+                () = tokio::time::sleep(every) => {}
+                _ = shutdown.changed() => {}
+            }
+        }
     }
 
     /// How long a lease lasts without a heartbeat.
@@ -139,11 +186,15 @@ impl Jobs {
     /// Add a job, claimable now.
     pub async fn enqueue(&self, kind: &str, payload: &Value) -> Result<Job, JobsError> {
         let mut conn = self.pool.acquire().await?;
-        self.enqueue_in(&mut conn, kind, payload).await
+        let job = self.enqueue_in(&mut conn, kind, payload).await?;
+        // No surrounding transaction: it is claimable now.
+        self.wake();
+        Ok(job)
     }
 
     /// Add a job on `conn`, so a caller can insert it in the same transaction as the row that
-    /// refers to it. The job is claimable once that transaction commits.
+    /// refers to it. The job is claimable once that transaction commits; call [`Jobs::wake`]
+    /// then, or a worker finds it only at the next [`Jobs::watch_due`] tick.
     pub async fn enqueue_in(
         &self,
         conn: &mut SqliteConnection,
@@ -221,31 +272,12 @@ impl Jobs {
         owner: &str,
         kinds: &KindFilter,
     ) -> Result<Option<Lease>, JobsError> {
+        if !self.any_due(kinds).await? {
+            return Ok(None);
+        }
         let (only, except) = kinds.as_json();
         let now = UnixMillis::now();
         let (now, expires) = (now.0, now.plus_millis(self.lease_millis).0);
-        // The claim's own predicate. Only a fast path: a job another worker takes in between just
-        // leaves the claim finding nothing. Both statements spell out `status IN (…)`, which the
-        // arms imply, because only then does the planner use the partial index `jobs_claimable`.
-        let due = sqlx::query_scalar!(
-            r#"SELECT EXISTS (
-                   SELECT 1 FROM jobs
-                   WHERE status IN ('QUEUED', 'RUNNING')
-                     AND run_after <= ?1
-                     AND attempts < max_attempts
-                     AND (status = 'QUEUED' OR (status = 'RUNNING' AND lease_expires_at < ?1))
-                     AND (?2 IS NULL OR kind IN (SELECT value FROM json_each(?2)))
-                     AND (?3 IS NULL OR kind NOT IN (SELECT value FROM json_each(?3)))
-               ) AS "due!: bool""#,
-            now,
-            only,
-            except,
-        )
-        .fetch_one(&self.pool)
-        .await?;
-        if !due {
-            return Ok(None);
-        }
         let row = sqlx::query_as!(
             JobRow,
             r#"UPDATE jobs SET status = 'RUNNING', lease_owner = ?1, lease_expires_at = ?2,
@@ -278,6 +310,31 @@ impl Jobs {
             })
         })
         .transpose()
+    }
+
+    /// Whether a job `kinds` admits is claimable now: the claim's own predicate, read only.
+    async fn any_due(&self, kinds: &KindFilter) -> Result<bool, JobsError> {
+        let (only, except) = kinds.as_json();
+        let now = UnixMillis::now().0;
+        // The claim's own predicate. Only a fast path: a job another worker takes in between just
+        // leaves the claim finding nothing. Both statements spell out `status IN (…)`, which the
+        // arms imply, because only then does the planner use the partial index `jobs_claimable`.
+        Ok(sqlx::query_scalar!(
+            r#"SELECT EXISTS (
+                   SELECT 1 FROM jobs
+                   WHERE status IN ('QUEUED', 'RUNNING')
+                     AND run_after <= ?1
+                     AND attempts < max_attempts
+                     AND (status = 'QUEUED' OR (status = 'RUNNING' AND lease_expires_at < ?1))
+                     AND (?2 IS NULL OR kind IN (SELECT value FROM json_each(?2)))
+                     AND (?3 IS NULL OR kind NOT IN (SELECT value FROM json_each(?3)))
+               ) AS "due!: bool""#,
+            now,
+            only,
+            except,
+        )
+        .fetch_one(&self.pool)
+        .await?)
     }
 
     /// Make every running job leased to someone other than `owner` claimable at once, instead of

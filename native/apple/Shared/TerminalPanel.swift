@@ -64,6 +64,10 @@ struct TerminalPanel: View {
         .background(Tokens.Colors.surface)
         .overlay(alignment: .top) { resizeHandle }
         .overlay(alignment: .top) { Divider() }
+        // `OT_APP_SCRIPT=panel:<points>` (profiling): set the height as a drag of the divider does.
+        .onReceive(NotificationCenter.default.publisher(for: ScriptSteps.panelHeight)) { note in
+            if let points = (note.object as? String).flatMap(Double.init) { storedHeight = points }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Terminal")
     }

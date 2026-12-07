@@ -245,16 +245,56 @@ impl Search {
             text.title,
             &text.body,
         );
+        let mut kept: HashMap<String, Vec<f32>> = HashMap::new();
         if let Some(held) = self.index.get(entity.source, &entity.id).await? {
             // Same text, and nothing more the model could add: a tag rewrite, a status change.
             if held.entity == entity && (held.embedded || self.embedder.check().is_err()) {
                 return Ok(self.store.clear_search_dirty(marked).await?);
             }
+            if held.embedded {
+                kept = self
+                    .index
+                    .chunks(entity.source, &entity.id)
+                    .await?
+                    .into_iter()
+                    .map(|chunk| (chunk.text, chunk.vector))
+                    .collect();
+            }
         }
         let pieces = chunk(&entity.embedding_text());
-        let chunks = self.embed(pieces, warned).await;
+        let chunks = self.embed_changed(pieces, kept, warned).await;
         self.index.upsert(&entity, chunks.as_deref()).await?;
         Ok(self.store.clear_search_dirty(marked).await?)
+    }
+
+    /// Embed the `pieces` whose text is not already in `kept` (from the entity's last indexing) and
+    /// reuse the vectors of the rest: a chat that gained a turn embeds its newest section, not the
+    /// whole thread. None, as [`Self::embed`], when there is no model for what is new.
+    async fn embed_changed(
+        &self,
+        pieces: Vec<String>,
+        kept: HashMap<String, Vec<f32>>,
+        warned: &mut bool,
+    ) -> Option<Vec<Chunk>> {
+        let mut fresh: Vec<String> = pieces
+            .iter()
+            .filter(|piece| !kept.contains_key(*piece))
+            .cloned()
+            .collect();
+        fresh.dedup();
+        let embedded: HashMap<String, Vec<f32>> = self
+            .embed(fresh, warned)
+            .await?
+            .into_iter()
+            .map(|chunk| (chunk.text, chunk.vector))
+            .collect();
+        pieces
+            .into_iter()
+            .map(|text| {
+                let vector = kept.get(&text).or_else(|| embedded.get(&text)).cloned()?;
+                Some(Chunk { text, vector })
+            })
+            .collect()
     }
 
     /// Embed `pieces`, or None, logging why once per pass, when there is no model.

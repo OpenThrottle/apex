@@ -17,7 +17,7 @@ pub fn schedule_runs_limit(limit: Option<u32>) -> u32 {
 }
 
 /// A schedule as a list or editor shows it: the schedule, its timing in words and its newest run.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleListItem {
     pub schedule: Schedule,
@@ -49,7 +49,7 @@ pub struct ScheduleRunStarted {
 
 /// One change on the schedules list stream: the schedule as it is now, so a client replaces its
 /// row. A deleted schedule arrives with `deletedAt` set.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleListChanged {
     /// The change's position in the durable event log.

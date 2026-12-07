@@ -123,6 +123,7 @@ fn source_of(name: &str) -> Result<SearchSource, IndexError> {
 
 /// `text` cut to [`SNIPPET_CHARS`] characters, at a word where it can be.
 fn snippet(text: &str) -> String {
+    let text = text.replace(crate::SECTION_BREAK, " ");
     let text = text.trim();
     if text.chars().count() <= SNIPPET_CHARS {
         return text.to_owned();
@@ -376,6 +377,39 @@ impl Index {
         }
         tx.commit().await?;
         Ok(())
+    }
+
+    /// An entity's embedded chunks, in order, with their vectors: what a re-index can keep for the
+    /// pieces whose text has not changed.
+    pub async fn chunks(&self, source: SearchSource, id: &str) -> Result<Vec<Chunk>, IndexError> {
+        let rows = sqlx::query(
+            "SELECT c.content, v.embedding FROM search_entity e
+             JOIN search_chunk c ON c.entity = e.rowid
+             JOIN search_chunk_vec v ON v.rowid = c.rowid
+             WHERE e.source = ?1 AND e.id = ?2 ORDER BY c.ord",
+        )
+        .bind(source.as_str())
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                let bytes: Vec<u8> = row.try_get("embedding")?;
+                if bytes.len() != DIMS * 4 {
+                    return Err(IndexError::Dims(bytes.len() / 4));
+                }
+                let vector = bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|b| f32::from_le_bytes(*b))
+                    .collect();
+                Ok(Chunk {
+                    text: row.try_get("content")?,
+                    vector,
+                })
+            })
+            .collect()
     }
 
     /// Remove an entity, its chunks and its vectors. Returns whether it was indexed.

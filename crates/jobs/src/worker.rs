@@ -52,7 +52,8 @@ pub trait Handler: Send + Sync + 'static {
 /// Worker timing.
 #[derive(Clone, Copy, Debug)]
 pub struct WorkerConfig {
-    /// How long to sleep when nothing is claimable.
+    /// How long an idle worker waits for [`Jobs::wake`] before it looks again anyway. The
+    /// daemon's [`Jobs::watch_due`] wakes workers sooner for anything due; this is the fallback.
     pub idle_poll: Duration,
     /// How long to wait before retrying a retryable failure.
     pub retry_after: Duration,
@@ -61,7 +62,7 @@ pub struct WorkerConfig {
 impl Default for WorkerConfig {
     fn default() -> Self {
         Self {
-            idle_poll: Duration::from_millis(250),
+            idle_poll: Duration::from_secs(5),
             retry_after: Duration::from_secs(5),
         }
     }
@@ -104,16 +105,24 @@ impl<H: Handler> Worker<H> {
     }
 
     /// Claim and run jobs until shutdown. A job already running when shutdown comes is finished
-    /// first. Database errors are logged and retried after the idle poll.
+    /// first. After a job it claims again at once; with nothing to claim it waits for a
+    /// [`Jobs::wake`] or the idle poll. Database errors are logged and retried the same way.
     pub async fn run(self, mut shutdown: watch::Receiver<bool>) {
+        let mut due = self.jobs.due();
         while !*shutdown.borrow() {
+            // Mark the signal seen before claiming, so a wake during the claim is not lost.
+            due.borrow_and_update();
             match self.jobs.claim_kinds(&self.owner, &self.kinds).await {
-                Ok(Some(lease)) => self.run_one(lease).await,
+                Ok(Some(lease)) => {
+                    self.run_one(lease).await;
+                    continue;
+                }
                 Ok(None) => {}
                 Err(err) => tracing::error!(%err, "claiming a job failed"),
             }
             tokio::select! {
-                _ = tokio::time::sleep(self.config.idle_poll) => {}
+                _ = due.changed() => {}
+                () = tokio::time::sleep(self.config.idle_poll) => {}
                 _ = shutdown.changed() => {}
             }
         }

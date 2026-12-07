@@ -225,6 +225,7 @@ impl Store {
         .await?;
         let event = turn_event_in(&mut tx, KIND_TURN_ADDED, &turn).await?;
         tx.commit().await?;
+        self.wake_jobs();
         self.chat_hub.publish_event(event);
         self.publish_chat_changed(turn.chat_id).await;
         Ok(turn)

@@ -271,11 +271,17 @@ impl TerminalViewModel {
         }
     }
 
-    /// The stream closed (after `exited`, or the daemon went away).
-    pub(crate) fn output_ended(&mut self, generation: u64) {
-        if generation == self.generation && self.attach != Attach::Failed {
-            self.attach = Attach::Idle;
+    /// The stream closed (after `exited`, or the daemon went away, or it dropped a client that
+    /// fell behind). Returns whether to follow again: the stream had attached and the terminal
+    /// still runs, so the close was not the end of its output. Needing a snapshot before the
+    /// next close counts keeps a stream that closes at once from looping.
+    pub(crate) fn output_ended(&mut self, generation: u64) -> bool {
+        if generation != self.generation || self.attach == Attach::Failed {
+            return false;
         }
+        let resume = self.attach == Attach::Attached && self.is_running() && !self.stopping;
+        self.attach = Attach::Idle;
+        resume
     }
 
     pub(crate) fn input(&self, data: Vec<u8>) -> Vec<Effect> {
@@ -431,5 +437,58 @@ mod tests {
             status_text(&failed, false),
             ("Failed (2)".to_owned(), Tone::Danger)
         );
+    }
+
+    fn running() -> TerminalViewModel {
+        let summary = TerminalSummary {
+            id: TerminalId("t1".to_owned()),
+            kind: TerminalKind::Shell,
+            title: "zsh".to_owned(),
+            action_id: None,
+            checkout_id: None,
+            command: String::new(),
+            cwd: "/".to_owned(),
+            started_at: ot_api::domain::UnixMillis::now(),
+            status: TerminalStatus::Running,
+            busy: false,
+            program: None,
+        };
+        TerminalViewModel::new(summary, &TerminalBuffers::new())
+    }
+
+    fn snapshot() -> TerminalOutput {
+        TerminalOutput::Snapshot {
+            data: ot_api::Base64Bytes(b"$ ".to_vec()),
+            start: None,
+            end: Some(2),
+        }
+    }
+
+    #[test]
+    fn a_stream_that_closes_while_the_terminal_runs_is_followed_again() {
+        let mut model = running();
+        model.attach(1);
+        model.output(1, snapshot());
+        assert!(model.output_ended(1));
+        assert!(!model.is_attached());
+    }
+
+    #[test]
+    fn a_stream_that_closes_before_its_snapshot_or_after_the_exit_is_not() {
+        let mut model = running();
+        model.attach(1);
+        assert!(!model.output_ended(1), "closed before it attached");
+
+        model.attach(2);
+        model.output(2, snapshot());
+        model.output(
+            2,
+            TerminalOutput::Exited {
+                exit: TerminalExit::Code(0),
+            },
+        );
+        assert!(!model.output_ended(2), "closed after the exit");
+
+        assert!(!model.output_ended(1), "an older stream");
     }
 }

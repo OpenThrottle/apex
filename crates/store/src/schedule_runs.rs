@@ -34,7 +34,7 @@ use crate::{Change, EntityChanged, Store, StoreError};
 pub type ScheduleRunPageKey = (UnixMillis, ScheduleRunId);
 
 /// One page of a schedule's run history, from [`Store::page_schedule_runs`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ScheduleRunsPage {
     /// Newest first.
     pub items: Vec<ScheduleRun>,
@@ -85,6 +85,7 @@ struct RunRow {
     resume_of_run_id: Option<String>,
     held_reason: Option<String>,
     permission_denials: i64,
+    cost_usd: Option<f64>,
 }
 
 impl TryFrom<RunRow> for ScheduleRun {
@@ -126,6 +127,7 @@ impl TryFrom<RunRow> for ScheduleRun {
                 .map_err(StoreError::corrupt)?,
             held_reason: row.held_reason,
             permission_denials: u32::try_from(row.permission_denials).unwrap_or(u32::MAX),
+            cost_usd: row.cost_usd,
         })
     }
 }
@@ -165,7 +167,9 @@ async fn runs_in(
                   scheduled_for AS "scheduled_for!", outcome, usage_limit_window,
                   usage_limit_resets_at, created_at AS "created_at!", started_at, finished_at,
                   resume_of_run_id, held_reason,
-                  permission_denials AS "permission_denials!"
+                  permission_denials AS "permission_denials!",
+                  (SELECT t.cost_usd FROM chat_turns t WHERE t.id = schedule_runs.turn_id)
+                      AS "cost_usd: f64"
            FROM schedule_runs
            WHERE (?1 IS NULL OR id = ?1)
              AND (?2 IS NULL OR schedule_id = ?2)
@@ -645,6 +649,7 @@ impl Store {
             .await?
             .ok_or(StoreError::NotFound("chat"))?;
         tx.commit().await?;
+        self.wake_jobs();
 
         self.publish_changes(changes);
         self.chat_hub.publish_event(turn_event);

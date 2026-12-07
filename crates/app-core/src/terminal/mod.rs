@@ -497,8 +497,13 @@ impl Terminals {
                 terminal_id,
                 generation,
             } => {
-                if let Some(model) = self.model_mut(&terminal_id) {
-                    model.output_ended(generation);
+                let resume = self
+                    .model_mut(&terminal_id)
+                    .is_some_and(|model| model.output_ended(generation));
+                if resume && self.attached.as_ref() == Some(&terminal_id) {
+                    // Follow it again from what the buffer holds, as a fresh attach.
+                    self.attached = None;
+                    return self.follow_output();
                 }
                 Vec::new()
             }

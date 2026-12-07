@@ -1007,6 +1007,27 @@ struct Detail {
     status_undo: Option<(IssueState, IssuesInput)>,
     /// The Activity panel and the dock.
     panel: DetailPanel,
+    /// The body's and comments' Markdown, parsed once per text: the view is built on every event,
+    /// each keystroke in the dock included (plan f7745a8b).
+    docs: Docs,
+}
+
+/// Parsed Markdown by its source text, for the texts the last view used.
+#[derive(Debug, Default)]
+struct Docs(std::cell::RefCell<std::collections::HashMap<String, Document>>);
+
+impl Docs {
+    /// The parsed `text`, parsed now only if it has not been.
+    fn get(&self, text: &str) -> Document {
+        let mut docs = self.0.borrow_mut();
+        // Edits leave old texts behind; a bound keeps them from piling up.
+        if docs.len() > 512 {
+            docs.clear();
+        }
+        docs.entry(text.to_owned())
+            .or_insert_with(|| ot_markdown::parse(text))
+            .clone()
+    }
 }
 
 /// An edit in progress: the issue's title and body, or one comment's body.
@@ -1164,6 +1185,17 @@ fn parse_time(text: &str) -> Option<i64> {
     let days = era * 146_097 + day_of_era - 719_468;
     let seconds = days * 86_400 + hour * 3600 + minute * 60 + second - offset;
     Some(seconds * 1000)
+}
+
+/// The moves a forge issue (GitHub, GitLab, Forgejo) allows follow from its state alone, so they
+/// are read off the issue rather than asked for: asking ran `gh` again for what the issue load had
+/// just returned (plan f7745a8b). `None` for a tracker whose moves the daemon must list.
+fn forge_moves(summary: &IssueSummary) -> Option<Vec<IssueTransition>> {
+    matches!(
+        summary.tracker,
+        IssueTrackerKind::GitHub | IssueTrackerKind::GitLab | IssueTrackerKind::Forgejo
+    )
+    .then(|| IssueTransition::forge_transitions(&summary.state))
 }
 
 fn tracker_name(kind: IssueTrackerKind) -> &'static str {
@@ -1665,6 +1697,7 @@ impl IssuesScreen {
             duplicate: None,
             status_undo: None,
             panel: DetailPanel::default(),
+            docs: Docs::default(),
         });
         effects.extend(self.load_detail());
         effects
@@ -1682,13 +1715,8 @@ impl IssuesScreen {
         detail.error = None;
         let linked_token = token_after(&mut self.next_token);
         detail.panel.linked_token = linked_token;
-        vec![
+        let mut effects = vec![
             Effect::LoadIssue {
-                token: detail.token,
-                repository_id: detail.repository_id,
-                key: detail.key.clone(),
-            },
-            Effect::LoadIssueTransitions {
                 token: detail.token,
                 repository_id: detail.repository_id,
                 key: detail.key.clone(),
@@ -1698,7 +1726,25 @@ impl IssuesScreen {
                 repository_id: detail.repository_id,
                 keys: vec![detail.key.clone()],
             },
-        ]
+        ];
+        // A forge's moves come with the issue (`IssueLoaded`); a tracker the list has not named
+        // yet is asked, as any other tracker is.
+        let summary = detail
+            .issue
+            .as_ref()
+            .map(|i| &i.summary)
+            .or(detail.summary.as_ref());
+        if summary.and_then(forge_moves).is_none() {
+            effects.insert(
+                1,
+                Effect::LoadIssueTransitions {
+                    token: detail.token,
+                    repository_id: detail.repository_id,
+                    key: detail.key.clone(),
+                },
+            );
+        }
+        effects
     }
 
     pub fn update(&mut self, event: Event) -> Vec<Effect> {
@@ -1794,6 +1840,10 @@ impl IssuesScreen {
                         let repository_id = detail.repository_id;
                         self.kept
                             .learn(repository_id, issue.capabilities, issue.permissions);
+                        if let Some(moves) = forge_moves(&summary) {
+                            detail.transitions = moves;
+                            detail.transitions_loading = false;
+                        }
                         detail.issue = Some(*issue);
                         detail.error = None;
                         self.replace_row(&summary);
@@ -1994,11 +2044,20 @@ impl IssuesScreen {
                 };
                 detail.transitioning = None;
                 detail.duplicate = None;
+                // The new state has moves of its own: a forge's follow from it.
+                if let Some(moves) = forge_moves(&summary) {
+                    detail.transitions = moves;
+                    detail.transitions_loading = false;
+                    match &mut detail.issue {
+                        Some(issue) => issue.summary = summary,
+                        None => detail.summary = Some(summary),
+                    }
+                    return Vec::new();
+                }
                 match &mut detail.issue {
                     Some(issue) => issue.summary = summary,
                     None => detail.summary = Some(summary),
                 }
-                // The new state has moves of its own.
                 if !online {
                     return Vec::new();
                 }
@@ -3013,7 +3072,7 @@ impl IssuesScreen {
                     None => format!("Opened by {author}"),
                 })
             }),
-            body: (!body_text.is_empty()).then(|| ot_markdown::parse(&body_text)),
+            body: (!body_text.is_empty()).then(|| detail.docs.get(&body_text)),
             body_empty_message: (loaded && body_text.is_empty())
                 .then(|| "No description.".to_owned()),
             body_text,
@@ -3067,7 +3126,7 @@ impl IssuesScreen {
             id: c.id.clone(),
             url: c.url.clone(),
             author: c.author.clone().unwrap_or_else(|| "Someone".to_owned()),
-            body: ot_markdown::parse(&c.body),
+            body: detail.docs.get(&c.body),
             body_text: c.body.clone(),
             created_label: self.ago(c.created_at.as_deref()),
             menu: self.comment_menu(detail, c),
@@ -3430,6 +3489,16 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn an_issue_text_is_parsed_once_however_often_it_is_shown() {
+        let docs = Docs::default();
+        let first = docs.get("**hi** there");
+        assert_eq!(first, ot_markdown::parse("**hi** there"));
+        assert_eq!(docs.get("**hi** there"), first);
+        docs.get("a comment");
+        assert_eq!(docs.0.borrow().len(), 2, "one entry per text");
+    }
     use crate::memory::{DEMO_ISSUE_LOGIN, MemoryDaemon};
 
     struct Rig {
@@ -3992,9 +4061,10 @@ mod tests {
             .expect("row");
         assert_eq!(row.state_label, "Closed");
         assert!(
-            rig.asked
+            !rig.asked
                 .iter()
-                .any(|e| matches!(e, Effect::LoadIssueTransitions { .. }))
+                .any(|e| matches!(e, Effect::LoadIssueTransitions { .. })),
+            "a forge's moves follow from the new state: nothing is asked"
         );
 
         // A move that is not on the menu asks for nothing.

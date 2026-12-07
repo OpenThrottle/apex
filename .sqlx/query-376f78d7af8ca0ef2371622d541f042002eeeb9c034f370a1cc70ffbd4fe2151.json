@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id!\", schedule_id AS \"schedule_id!\", trigger AS \"trigger!\",\n                  status AS \"status!\", chat_id, turn_id, checkout_id, checkout_path,\n                  scheduled_for AS \"scheduled_for!\", outcome, usage_limit_window,\n                  usage_limit_resets_at, created_at AS \"created_at!\", started_at, finished_at,\n                  resume_of_run_id, held_reason,\n                  permission_denials AS \"permission_denials!\"\n           FROM schedule_runs\n           WHERE (?1 IS NULL OR id = ?1)\n             AND (?2 IS NULL OR schedule_id = ?2)\n             AND (?3 IS NULL OR checkout_id = ?3)\n             AND (?4 IS NULL OR turn_id = ?4)\n             AND (?5 IS NULL OR schedule_id <> ?5)\n             AND (?6 = 0 OR status IN ('QUEUED', 'RUNNING'))\n             AND (created_at, id) < (?7, ?8)\n             AND (?10 = 0 OR (status = 'USAGE_LIMITED' AND held_reason IS NULL\n                              AND NOT EXISTS (SELECT 1 FROM schedule_runs c\n                                              WHERE c.resume_of_run_id = schedule_runs.id)))\n           ORDER BY created_at DESC, id DESC\n           LIMIT ?9",
+  "query": "SELECT id AS \"id!\", schedule_id AS \"schedule_id!\", trigger AS \"trigger!\",\n                  status AS \"status!\", chat_id, turn_id, checkout_id, checkout_path,\n                  scheduled_for AS \"scheduled_for!\", outcome, usage_limit_window,\n                  usage_limit_resets_at, created_at AS \"created_at!\", started_at, finished_at,\n                  resume_of_run_id, held_reason,\n                  permission_denials AS \"permission_denials!\",\n                  (SELECT t.cost_usd FROM chat_turns t WHERE t.id = schedule_runs.turn_id)\n                      AS \"cost_usd: f64\"\n           FROM schedule_runs\n           WHERE (?1 IS NULL OR id = ?1)\n             AND (?2 IS NULL OR schedule_id = ?2)\n             AND (?3 IS NULL OR checkout_id = ?3)\n             AND (?4 IS NULL OR turn_id = ?4)\n             AND (?5 IS NULL OR schedule_id <> ?5)\n             AND (?6 = 0 OR status IN ('QUEUED', 'RUNNING'))\n             AND (created_at, id) < (?7, ?8)\n             AND (?10 = 0 OR (status = 'USAGE_LIMITED' AND held_reason IS NULL\n                              AND NOT EXISTS (SELECT 1 FROM schedule_runs c\n                                              WHERE c.resume_of_run_id = schedule_runs.id)))\n           ORDER BY created_at DESC, id DESC\n           LIMIT ?9",
   "describe": {
     "columns": [
       {
@@ -200,6 +200,17 @@
             "name": "permission_denials"
           }
         }
+      },
+      {
+        "name": "cost_usd: f64",
+        "ordinal": 18,
+        "type_info": "Float",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "cost_usd"
+          }
+        }
       }
     ],
     "parameters": {
@@ -223,8 +234,9 @@
       true,
       true,
       true,
-      false
+      false,
+      true
     ]
   },
-  "hash": "61fb23f575c97b4fa8f854bc58e4538e1d0b4691da633ab4a5d048a623b3f5b7"
+  "hash": "376f78d7af8ca0ef2371622d541f042002eeeb9c034f370a1cc70ffbd4fe2151"
 }

@@ -1,0 +1,52 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT kind AS \"kind!\", at AS \"at!\",\n                      json_extract(payload, '$.id') AS \"call_id: String\",\n                      json_extract(payload, '$.name') AS \"name: String\"\n               FROM chat_events\n               WHERE chat_id = ?1 AND turn_id = ?2 AND kind IN ('toolCall', 'toolResult')\n               ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "name": "kind!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_events",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "at!",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_events",
+            "name": "at"
+          }
+        }
+      },
+      {
+        "name": "call_id: String",
+        "ordinal": 2,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "name: String",
+        "ordinal": 3,
+        "type_info": "Null",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "30b1eca95ad4b9e2c61d8d2afc746d08bf351c57ca3230f1d2b2d3788559a0c3"
+}

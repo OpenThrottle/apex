@@ -14,6 +14,7 @@ workspace = true
 anyhow.workspace = true
 cargo_metadata.workspace = true
 clap.workspace = true
+rustc-demangle.workspace = true
 ot-design-tokens.workspace = true
 serde.workspace = true
 serde_json.workspace = true

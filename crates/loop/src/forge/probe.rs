@@ -381,6 +381,19 @@ impl Probe {
 
     /// The CLI's name and version, or `None` when it is not installed (or does not run).
     pub async fn version_of(&self, cli: &str) -> Option<CliInfo> {
+        // A program's version changes only with its file: each Settings open ran `--version`
+        // again for an answer known since the first (plan f7745a8b).
+        let key = find_on_path(cli, &self.path).map(|exe| {
+            let meta = std::fs::metadata(&exe).ok();
+            let stamp = meta.as_ref().map(|m| (m.modified().ok(), m.len()));
+            (cli.to_owned(), exe, stamp)
+        });
+        if let Some(key) = &key
+            && let Ok(versions) = versions().lock()
+            && let Some(info) = versions.get(key)
+        {
+            return Some(info.clone());
+        }
         let out = self.run(cli, &["--version"]).await?;
         if !out.success {
             return None;
@@ -388,10 +401,16 @@ impl Probe {
         let first = out.stdout.lines().next().unwrap_or_default();
         let version = parse_version(first)
             .or_else(|| parse_version(out.stderr.lines().next().unwrap_or_default()));
-        Some(CliInfo {
+        let info = CliInfo {
             name: cli.to_owned(),
             version: version.map_or_else(|| "unknown".to_owned(), |v| v.to_string()),
-        })
+        };
+        if let Some(key) = key
+            && let Ok(mut versions) = versions().lock()
+        {
+            versions.insert(key, info.clone());
+        }
+        Some(info)
     }
 
     /// Run `program` found on this probe's `PATH`; `None` when it is not there, cannot start or
@@ -519,6 +538,19 @@ fn has_table_rows(text: &str) -> bool {
         .filter(|line| line.chars().any(char::is_alphanumeric))
         .count()
         > 1
+}
+
+/// A program, the file it ran from, and that file's modification time and size.
+type VersionKey = (
+    String,
+    PathBuf,
+    Option<(Option<std::time::SystemTime>, u64)>,
+);
+
+/// The versions read so far, for the daemon's lifetime.
+fn versions() -> &'static Mutex<HashMap<VersionKey, CliInfo>> {
+    static VERSIONS: OnceLock<Mutex<HashMap<VersionKey, CliInfo>>> = OnceLock::new();
+    VERSIONS.get_or_init(Mutex::default)
 }
 
 #[cfg(test)]
@@ -785,7 +817,27 @@ mod tests {
             let before = calls()?;
             expired.probe(ForgeKind::GitHub).await;
             expired.probe(ForgeKind::GitHub).await;
-            assert!(calls()? >= before + 4);
+            // Each expired probe asks auth again; the version is kept while `gh`'s file is.
+            assert!(calls()? >= before + 2);
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn a_version_is_read_once_until_the_program_changes() -> anyhow::Result<()> {
+            let bin = Bin::new()?;
+            bin.stub("glab", r#"echo "glab version 1.40.0""#)?;
+            let probe = bin.probe();
+            let version = |info: Option<CliInfo>| info.map(|i| i.version);
+            assert_eq!(
+                version(probe.version_of("glab").await).as_deref(),
+                Some("1.40.0")
+            );
+            bin.stub("glab", r#"echo "glab version 1.41.10""#)?;
+            assert_eq!(
+                version(probe.version_of("glab").await).as_deref(),
+                Some("1.41.10"),
+                "an upgrade is a new file"
+            );
             Ok(())
         }
 

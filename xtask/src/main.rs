@@ -10,6 +10,7 @@ mod commit_lint;
 mod daemon_repro;
 mod package;
 mod port_palettes;
+mod profile_app;
 mod spacing;
 mod sqlx_prepare;
 mod terminal_timing;
@@ -73,6 +74,9 @@ enum Command {
         platform: apple::Platform,
         #[arg(long)]
         release: bool,
+        /// The cargo profile: `dev`, `release` or `profiling` (release with symbols kept).
+        #[arg(long, value_enum)]
+        profile: Option<apple::BuildProfile>,
     },
     /// Build `OpenThrottle.app` and a DMG for macOS (ADR-19): ad-hoc signed unless
     /// APPLE_SIGNING_IDENTITY is set, notarized only with App Store Connect API key variables.
@@ -107,6 +111,47 @@ enum Command {
         keep: bool,
     },
     /// Median and p95 of the `OTT` lines a terminal widget logs with `OT_TERMINAL_TIMING=1`.
+    /// Re-run a profiling scenario of OT plan f7745a8b against a copy of the database and print
+    /// app CPU, main-thread busy time and otd CPU (`list` lists the scenarios).
+    ProfileApp {
+        scenario: String,
+        /// The database to copy. Default: ~/.openthrottle/apex/otd.db.
+        #[arg(long)]
+        db: Option<PathBuf>,
+        /// Use the binaries the last profiling build left.
+        #[arg(long)]
+        no_build: bool,
+        /// Record this many seconds instead of the scenario's own.
+        #[arg(long)]
+        seconds: Option<u32>,
+        /// The thread to open, by title prefix. Default: the one with the most turns.
+        #[arg(long)]
+        chat: Option<String>,
+        /// The plan to open, by full id. Default: the one with the most tasks.
+        #[arg(long)]
+        plan: Option<String>,
+        /// `fake`, or `gh` for the real forge (read-only calls).
+        #[arg(long, default_value = "fake", value_parser = ["fake", "gh"])]
+        forge: String,
+        /// Clear deleted_at on every chat in the copy.
+        #[arg(long)]
+        undelete_chats: bool,
+        /// Copy the database again rather than reuse the indexed copy of an earlier run.
+        #[arg(long)]
+        fresh_copy: bool,
+        /// Launch the app without waiting for the daemon to finish indexing.
+        #[arg(long)]
+        no_settle: bool,
+        /// Record with Instruments' Time Profiler instead of `sample`.
+        #[arg(long)]
+        time_profiler: bool,
+        /// A frame to report the time of (repeat); default: the frames the plan's tasks name.
+        #[arg(long = "symbol")]
+        symbols: Vec<String>,
+        /// Leave the app and the daemon running.
+        #[arg(long)]
+        keep: bool,
+    },
     TerminalTiming {
         /// A log file; default: stdin.
         file: Option<PathBuf>,
@@ -156,7 +201,16 @@ fn main() -> anyhow::Result<()> {
         Command::SqlxPrepare { check } => sqlx_prepare::run(&root, Mode::from_check(check)),
         Command::Tokens { check } => tokens::run(&root, Mode::from_check(check)),
         Command::PortPalettes { monorepo } => port_palettes::run(&root, &monorepo),
-        Command::AppleApp { platform, release } => apple::build(&root, platform, release).map(drop),
+        Command::AppleApp {
+            platform,
+            release,
+            profile,
+        } => apple::build(
+            &root,
+            platform,
+            apple::BuildProfile::resolve(release, profile),
+        )
+        .map(drop),
         Command::PackageMacos { version } => package::macos(&root, version),
         Command::PackageIos { version } => package::ios(&root, version),
         Command::DaemonRepro {
@@ -172,6 +226,38 @@ fn main() -> anyhow::Result<()> {
                 timeout,
                 target,
                 window_closed,
+                keep,
+            },
+        ),
+        Command::ProfileApp {
+            scenario,
+            db,
+            no_build,
+            seconds,
+            chat,
+            plan,
+            forge,
+            undelete_chats,
+            fresh_copy,
+            no_settle,
+            time_profiler,
+            symbols,
+            keep,
+        } => profile_app::run(
+            &root,
+            &profile_app::Options {
+                scenario,
+                db,
+                no_build,
+                seconds,
+                chat,
+                plan,
+                forge,
+                undelete_chats,
+                fresh_copy,
+                no_settle,
+                time_profiler,
+                symbols,
                 keep,
             },
         ),

@@ -777,6 +777,7 @@ pub(crate) mod tests {
             resume_of: None,
             held_reason: None,
             permission_denials: 0,
+            cost_usd: None,
         }
     }
 
