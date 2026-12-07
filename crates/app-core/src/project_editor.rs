@@ -530,6 +530,7 @@ mod tests {
             project,
             repository_ids: Vec::new(),
             plan_count: 0,
+            activity: ot_client::PlanActivity::default(),
         }
     }
 

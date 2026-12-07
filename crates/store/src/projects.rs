@@ -2,11 +2,11 @@
 
 use std::collections::HashMap;
 
-use ot_api::ProjectSummary;
 use ot_api::domain::{
     AvatarMime, MAX_AVATAR_BYTES, NewProject, Project, ProjectId, ProjectPatch, RepositoryId,
     UnixMillis, project_color_for,
 };
+use ot_api::{PlanActivity, ProjectSummary};
 use sqlx::SqliteConnection;
 
 use crate::events::{Change, record_change};
@@ -34,11 +34,21 @@ struct ProjectRow {
     created_at: i64,
     updated_at: i64,
     plan_count: i64,
+    open_count: i64,
+    running_count: i64,
+    blocked_count: i64,
+    last_activity_at: i64,
 }
 
 impl ProjectRow {
     fn into_summary(self, repository_ids: Vec<RepositoryId>) -> Result<ProjectSummary, StoreError> {
         let plan_count = u32::try_from(self.plan_count).map_err(StoreError::corrupt)?;
+        let activity = PlanActivity {
+            open: u32::try_from(self.open_count).map_err(StoreError::corrupt)?,
+            running: u32::try_from(self.running_count).map_err(StoreError::corrupt)?,
+            blocked: u32::try_from(self.blocked_count).map_err(StoreError::corrupt)?,
+            last_activity_at: Some(UnixMillis(self.last_activity_at)),
+        };
         Ok(ProjectSummary {
             project: Project {
                 id: self.id.parse().map_err(StoreError::corrupt)?,
@@ -60,6 +70,7 @@ impl ProjectRow {
             },
             repository_ids,
             plan_count,
+            activity,
         })
     }
 }
@@ -101,7 +112,15 @@ pub(crate) async fn get_project_in(
                   p.color AS "color!", CASE WHEN EXISTS (SELECT 1 FROM project_avatars WHERE project_id = p.id)
                        THEN p.avatar_version END AS "avatar_version?: i64",
                   p.created_at AS "created_at!", p.updated_at AS "updated_at!",
-                  (SELECT count(*) FROM plans WHERE project_id = p.id) AS "plan_count!: i64"
+                  (SELECT count(*) FROM plans WHERE project_id = p.id) AS "plan_count!: i64",
+                  (SELECT count(*) FROM plans WHERE project_id = p.id
+                     AND status IN ('PENDING', 'QUEUED', 'IN_PROGRESS', 'BLOCKED')) AS "open_count!: i64",
+                  (SELECT count(*) FROM plans WHERE project_id = p.id
+                     AND status = 'IN_PROGRESS') AS "running_count!: i64",
+                  (SELECT count(*) FROM plans WHERE project_id = p.id
+                     AND status = 'BLOCKED') AS "blocked_count!: i64",
+                  max(p.updated_at, coalesce((SELECT max(updated_at) FROM plans WHERE project_id = p.id), 0))
+                     AS "last_activity_at!: i64"
            FROM projects p WHERE p.id = ?1"#,
         id,
     )
@@ -182,7 +201,15 @@ impl Store {
                       p.color AS "color!", CASE WHEN EXISTS (SELECT 1 FROM project_avatars WHERE project_id = p.id)
                        THEN p.avatar_version END AS "avatar_version?: i64",
                       p.created_at AS "created_at!", p.updated_at AS "updated_at!",
-                      (SELECT count(*) FROM plans WHERE project_id = p.id) AS "plan_count!: i64"
+                      (SELECT count(*) FROM plans WHERE project_id = p.id) AS "plan_count!: i64",
+                  (SELECT count(*) FROM plans WHERE project_id = p.id
+                     AND status IN ('PENDING', 'QUEUED', 'IN_PROGRESS', 'BLOCKED')) AS "open_count!: i64",
+                  (SELECT count(*) FROM plans WHERE project_id = p.id
+                     AND status = 'IN_PROGRESS') AS "running_count!: i64",
+                  (SELECT count(*) FROM plans WHERE project_id = p.id
+                     AND status = 'BLOCKED') AS "blocked_count!: i64",
+                  max(p.updated_at, coalesce((SELECT max(updated_at) FROM plans WHERE project_id = p.id), 0))
+                     AS "last_activity_at!: i64"
                FROM projects p
                ORDER BY p.name COLLATE NOCASE, p.id"#,
         )

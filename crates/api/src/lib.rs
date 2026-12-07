@@ -31,6 +31,7 @@ mod project;
 mod scheduled_worktrees;
 mod scheduling;
 mod settings;
+mod skills;
 mod source_control;
 mod system;
 mod textgen;
@@ -121,7 +122,10 @@ pub use path::{
     WELL_KNOWN_DIRS, check_extra_path, well_known_dirs,
 };
 pub use phone::{DEFAULT_PHONE_BIND, PhoneAccess, PhoneAccessUpdate, check_advertise, parse_bind};
-pub use project::{Base64Bytes, ProjectAvatar, ProjectSummary, RunTarget, RunTargetSource};
+pub use project::{
+    Base64Bytes, PlanActivity, ProjectAvatar, ProjectSummary, RepositoryActivity, RunTarget,
+    RunTargetSource,
+};
 pub use scheduled_worktrees::{
     KeptWorktree, PrunedBranch, RemovedScheduledWorktree, ScheduledWorktree, ScheduledWorktreeSize,
     ScheduledWorktreeState, ScheduledWorktreeSummary, WorktreeRemoval,
@@ -134,6 +138,11 @@ pub use scheduling::{
 pub use settings::{
     ForgeCredentialStatus, ForgeCredentialUpdate, RepositoriesLocationState, SettingEntry,
     WorktreeSettingsState,
+};
+pub use skills::{
+    DiscoveredSkill, RepositorySkills, SKILL_DEPTH_MAX, SKILL_FILE_MAX_BYTES, SKILL_FILES_MAX,
+    SkillFileBody, SkillFileContent, SkillFileEntry, SkillFolder, SkillFrontmatterField,
+    SkillSource,
 };
 pub use source_control::{ForgeAuth, ForgeRow, Resolved, SourceControlStatus, VcsRow, VcsState};
 pub use system::{DaemonInfo, ModelCacheInfo, PairedDevices};
@@ -773,6 +782,33 @@ pub trait OtApi {
     /// Every repository by name. Archived ones are hidden unless `include_archived`.
     #[method(name = "repository.list", param_kind = map)]
     async fn repository_list(&self, include_archived: Option<bool>) -> RpcResult<Vec<Repository>>;
+
+    /// Per repository, archived ones included: its checkout counts and where the plans that run
+    /// in it stand. One row per repository, from one query; for the repositories list.
+    #[method(name = "repository.activity")]
+    async fn repository_activity(&self) -> RpcResult<Vec<RepositoryActivity>>;
+
+    /// The skills a run in the repository can load, found on disk: `.claude/skills` and
+    /// `.agents/skills` in its primary checkout, the same two under the user's home, and the
+    /// enabled Claude Code plugins that apply (`plugin:skill`). One folder level, dot folders
+    /// skipped, symlinks to one folder listed once (the first source wins). Unreadable folders are
+    /// skipped. A repository without a primary checkout has no repository skills. `NOT_FOUND` for
+    /// an unknown repository. Read-only.
+    #[method(name = "repository.skills", param_kind = map)]
+    async fn repository_skills(&self, repository_id: RepositoryId) -> RpcResult<RepositorySkills>;
+
+    /// One discovered skill's files and one file's text. `skill_path` must be the `path` of a skill
+    /// `repository.skills` returns for the repository (`NOT_FOUND` otherwise); `file` is relative to
+    /// it and defaults to `SKILL.md`, and one that leaves the folder, by `..` or a symlink, is
+    /// `INVALID`. A file over 512 KiB is `tooLarge` and one that is not UTF-8 text is
+    /// `notPreviewable`, each with its size only. Read-only.
+    #[method(name = "repository.readSkill", param_kind = map)]
+    async fn repository_read_skill(
+        &self,
+        repository_id: RepositoryId,
+        skill_path: String,
+        file: Option<String>,
+    ) -> RpcResult<SkillFolder>;
 
     /// Rename a repository and/or set or clear its default branch.
     #[method(name = "repository.update", param_kind = map)]

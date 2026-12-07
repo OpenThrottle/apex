@@ -498,12 +498,12 @@ pub struct McpToolsView {
 pub struct McpChoiceView {
     /// What to send: `None` inherits, `Some(true)` is on, `Some(false)` is off.
     pub enabled: Option<bool>,
-    /// "Inherit (on)", "On", "Off".
+    /// "Inherit (On)", "On", "Off".
     pub label: String,
     pub selected: bool,
 }
 
-/// A repository's setting for a server: "Inherit (on) / On / Off".
+/// A repository's setting for a server: "Inherit (On) / On / Off".
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct McpOverrideRowView {
     pub instance_id: String,
@@ -514,6 +514,8 @@ pub struct McpOverrideRowView {
     pub detail: Option<String>,
     /// Whether the server is on for this repository now.
     pub effective_on: bool,
+    /// What Inherit would give: the global setting.
+    pub inherited_on: bool,
     /// "On" or "Off".
     pub status_label: String,
     /// "Follows the global setting" or "Set for this repository".
@@ -524,6 +526,8 @@ pub struct McpOverrideRowView {
     /// How it runs here, on a repository's screen; `None` in the manage panel and for the
     /// built-in server.
     pub transport: Option<McpTransportOverrideView>,
+    /// The control's accessible name: "github in this repository".
+    pub group_label: String,
 }
 
 /// An OAuth server's sign-in block in its manage panel.
@@ -636,6 +640,13 @@ pub struct McpRepositoryView {
     pub note: String,
     /// Every server with its setting for this repository.
     pub rows: Vec<McpOverrideRowView>,
+    /// "4 on · 1 off": how many servers a run here can use; empty with no servers.
+    pub summary: String,
+    /// Servers that are on for this repository, inherited or set.
+    pub on_count: u32,
+    pub off_count: u32,
+    /// Servers this repository sets itself (not Inherit).
+    pub overridden_count: u32,
     /// The servers have arrived: until then a UI draws nothing.
     pub loaded: bool,
     pub empty_message: Option<String>,
@@ -646,6 +657,39 @@ pub struct McpRepositoryView {
     pub import: McpImportView,
     /// The skills this repository hides or shows (OT plan 01a23a7f).
     pub skills: SkillsRepositoryView,
+    /// The words of "Add a server by URL".
+    pub add_by_url: McpAddByUrlView,
+}
+
+/// The words of the card's "Add a server by URL" disclosure and its two boxes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct McpAddByUrlView {
+    /// The button that opens the boxes: "Add a server by URL".
+    pub label: String,
+    /// What assistive tech reads for the button while the boxes are open or closed.
+    pub expanded_label: String,
+    pub collapsed_label: String,
+    pub name_label: String,
+    pub name_placeholder: String,
+    pub url_label: String,
+    pub url_placeholder: String,
+    /// The button that adds it: "Add server".
+    pub submit_label: String,
+}
+
+impl McpAddByUrlView {
+    fn new() -> Self {
+        Self {
+            label: "Add a server by URL".to_owned(),
+            expanded_label: "Expanded".to_owned(),
+            collapsed_label: "Collapsed".to_owned(),
+            name_label: "Server name".to_owned(),
+            name_placeholder: "Name, such as linear".to_owned(),
+            url_label: "Server URL".to_owned(),
+            url_placeholder: "https://mcp.example.com/mcp".to_owned(),
+            submit_label: "Add server".to_owned(),
+        }
+    }
 }
 
 // ----- pure helpers -----
@@ -762,7 +806,7 @@ fn choices(global: bool, current: Option<bool>) -> Vec<McpChoiceView> {
     vec![
         McpChoiceView {
             enabled: None,
-            label: format!("Inherit ({})", on_off(global).to_lowercase()),
+            label: format!("Inherit ({})", on_off(global)),
             selected: current.is_none(),
         },
         McpChoiceView {
@@ -1202,6 +1246,16 @@ impl McpSettings {
 
     fn loaded(&self) -> bool {
         self.instances.is_some()
+    }
+
+    /// Every skill someone set the visibility of; empty until it was read.
+    pub(crate) fn skill_visibility(&self) -> &[SkillVisibility] {
+        self.skills.visibility().unwrap_or_default()
+    }
+
+    /// Why a skill's visibility cannot be changed now, when so.
+    pub(crate) fn skills_block(&self) -> Option<String> {
+        self.block()
     }
 
     /// Why nothing can be changed now, when so.
@@ -1856,6 +1910,7 @@ impl McpSettings {
             },
             detail: by_server.then(|| self.kind_label(state)),
             effective_on: effective,
+            inherited_on: state.enabled_globally,
             status_label: on_off(effective).to_owned(),
             source_label: if current.is_some() {
                 "Set for this repository".to_owned()
@@ -1874,6 +1929,14 @@ impl McpSettings {
             } else {
                 None
             },
+            group_label: format!(
+                "{} in this repository",
+                if by_server {
+                    state.instance.name.to_string()
+                } else {
+                    repository.name.clone()
+                }
+            ),
         }
     }
 
@@ -2087,10 +2150,21 @@ impl McpSettings {
                 .collect(),
             None => Vec::new(),
         };
+        let on_count = rows.iter().filter(|r| r.effective_on).count() as u32;
+        let off_count = rows.len() as u32 - on_count;
+        let overridden_count = rows
+            .iter()
+            .filter(|r| r.options.iter().any(|o| o.selected && o.enabled.is_some()))
+            .count() as u32;
         McpRepositoryView {
+            summary: servers_summary(on_count, off_count),
+            on_count,
+            off_count,
+            overridden_count,
             import: self
                 .import
                 .view(repository, !self.import_allowed()),
+            add_by_url: McpAddByUrlView::new(),
             heading: "MCP servers".to_owned(),
             note: "Which servers a run in this repository can use. Inherit follows the setting in Settings.".to_owned(),
             empty_message: rows.is_empty().then(|| "No MCP servers yet.".to_owned()),
@@ -2102,6 +2176,16 @@ impl McpSettings {
             error: self.error.clone(),
         }
     }
+}
+
+/// "4 on · 1 off"; a zero part is left out, and no servers is empty.
+fn servers_summary(on: u32, off: u32) -> String {
+    [(on, "on"), (off, "off")]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, word)| format!("{n} {word}"))
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ")
 }
 
 /// "On in 1 repository, off in 2", or none without an override.
@@ -2596,7 +2680,7 @@ mod tests {
                 .iter()
                 .map(|o| o.label.as_str())
                 .collect::<Vec<_>>(),
-            ["Inherit (on)", "On", "Off"]
+            ["Inherit (On)", "On", "Off"]
         );
         assert!(apex.options[0].selected && apex.effective_on);
         assert_eq!(apex.source_label, "Follows the global setting");
@@ -2629,6 +2713,25 @@ mod tests {
         let linear = block.rows.iter().find(|r| r.name == "linear").expect("row");
         assert!(!linear.effective_on);
         assert_eq!(linear.detail.as_deref(), Some("Linear"));
+        // Three choices: Inherit names what it would give (the global On), then On and Off; the
+        // summary counts what is on and off here, and what the repository sets itself.
+        assert!(linear.inherited_on);
+        assert_eq!(
+            linear
+                .options
+                .iter()
+                .map(|o| (o.label.as_str(), o.enabled, o.selected))
+                .collect::<Vec<_>>(),
+            [
+                ("Inherit (On)", None, false),
+                ("On", Some(true), false),
+                ("Off", Some(false), true),
+            ]
+        );
+        assert_eq!(block.overridden_count, 1);
+        assert_eq!(block.off_count, 1);
+        assert_eq!(block.on_count, block.rows.len() as u32 - 1);
+        assert_eq!(block.summary, format!("{} on \u{b7} 1 off", block.on_count));
 
         // Setting what it already is asks nothing; Inherit clears the override.
         rig.input(McpInput::SetRepository {
@@ -2655,6 +2758,14 @@ mod tests {
     }
 
     #[test]
+    fn the_servers_summary_leaves_out_a_zero_part() {
+        assert_eq!(servers_summary(4, 1), "4 on \u{b7} 1 off");
+        assert_eq!(servers_summary(2, 0), "2 on");
+        assert_eq!(servers_summary(0, 3), "3 off");
+        assert_eq!(servers_summary(0, 0), "");
+    }
+
+    #[test]
     fn an_override_can_turn_a_server_on_that_is_off_everywhere() {
         let mut rig = Rig::new();
         let id = rig.add_on_daemon("postgres");
@@ -2670,7 +2781,7 @@ mod tests {
             .find(|r| r.name == "postgres")
             .expect("row");
         assert!(postgres.effective_on);
-        assert_eq!(postgres.options[0].label, "Inherit (off)");
+        assert_eq!(postgres.options[0].label, "Inherit (Off)");
         assert!(!rig.server("postgres").enabled);
         assert_eq!(
             rig.server("postgres").overrides_label.as_deref(),
@@ -3393,6 +3504,27 @@ mod tests {
         assert!(rows.iter().any(|r| r.name == "tools" && r.effective_on));
         let rows = rig.model.repository_view(rig.ot).rows;
         assert!(rows.iter().any(|r| r.name == "tools" && !r.effective_on));
+    }
+
+    #[test]
+    fn the_repository_card_carries_the_add_by_url_words_and_names_each_control() {
+        let mut rig = Rig::new();
+        rig.add_on_daemon("linear");
+        let block = rig.model.repository_view(rig.apex);
+        let add = &block.add_by_url;
+        assert_eq!(add.label, "Add a server by URL");
+        assert_eq!(
+            (add.name_label.as_str(), add.name_placeholder.as_str()),
+            ("Server name", "Name, such as linear")
+        );
+        assert_eq!(add.url_label, "Server URL");
+        assert_eq!(add.submit_label, "Add server");
+        assert_eq!(
+            (add.expanded_label.as_str(), add.collapsed_label.as_str()),
+            ("Expanded", "Collapsed")
+        );
+        let linear = block.rows.iter().find(|r| r.name == "linear").expect("row");
+        assert_eq!(linear.group_label, "linear in this repository");
     }
 
     #[test]

@@ -40,6 +40,7 @@ mod scheduling;
 mod serve;
 mod settings_file;
 mod sign_in;
+mod skills;
 mod textgen;
 mod tls;
 mod usage;

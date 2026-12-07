@@ -6,6 +6,7 @@
 
 use ot_client::domain::{PlanListItem, ProjectId, Repository, RepositoryId};
 
+use crate::Tab;
 use crate::app::Intent;
 use crate::badge::{ProjectBadge, badge_of};
 use crate::catalog::Catalog;
@@ -14,7 +15,27 @@ use crate::common::{OFFLINE_REASON, Tone, count_of};
 use crate::effect::Effect;
 use crate::plans::{PlanRowView, plan_row};
 use crate::project_folders::{self, ProjectFolders, ProjectFoldersView, missing_repositories};
+use crate::properties::PropertyRowView;
+use crate::route_toolbar::{
+    BreadcrumbView, CrumbView, PrimaryActionView, RouteToolbarView, ToolbarActionView,
+    ToolbarStepperView,
+};
+use crate::stepper::StepperView;
 use crate::toasts::{RetryTarget, Toast};
+
+mod list;
+mod page;
+
+pub use list::{
+    ProjectColumnsView, ProjectCompactRowView, ProjectGroupView, ProjectKeyHintView,
+    ProjectOpenWorkView, ProjectRowView, ProjectsGroupBy, ProjectsGroupChoiceView, ProjectsInput,
+    ProjectsList, ProjectsSort, ProjectsSortChoiceView, ProjectsTab, ProjectsTabView, ProjectsView,
+};
+pub(crate) use list::{list_view, needs_setup_note, ordered_ids};
+pub use page::{
+    ProjectDetailInput, ProjectMissingFolderView, ProjectPlanGroupView, ProjectPlanProgressView,
+    ProjectPlanRowView, ProjectSetupStepKind, ProjectSetupStepView, ProjectSetupView,
+};
 
 /// One write to a project's repositories, or to the project itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,73 +43,6 @@ pub enum ProjectWrite {
     Link(RepositoryId),
     Unlink(RepositoryId),
     Delete,
-}
-
-/// One project row, ready to draw.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ProjectRowView {
-    pub id: String,
-    pub name: String,
-    pub badge: ProjectBadge,
-    pub description: Option<String>,
-    /// e.g. "2 repositories".
-    pub repositories_label: String,
-    /// e.g. "5 plans".
-    pub plans_label: String,
-}
-
-/// The projects list, ready to draw. Open one with `Intent::OpenProject`; start a new one with
-/// `Intent::OpenProjectEditor` and no id.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ProjectsView {
-    /// By name.
-    pub rows: Vec<ProjectRowView>,
-    pub can_create: bool,
-    pub create_disabled_reason: Option<String>,
-    pub empty_message: Option<String>,
-    pub stale: bool,
-    pub banner: Option<String>,
-    pub banner_tone: Tone,
-}
-
-/// The projects list's view: it has no state of its own.
-pub(crate) fn list_view(catalog: &Catalog, online: bool) -> ProjectsView {
-    let rows: Vec<ProjectRowView> = catalog
-        .projects()
-        .iter()
-        .map(|p| ProjectRowView {
-            id: p.project.id.to_string(),
-            name: p.project.name.clone(),
-            badge: badge_of(&p.project),
-            description: p.project.description.clone(),
-            repositories_label: count_of(
-                p.repository_ids.len() as u32,
-                "repository",
-                "repositories",
-            ),
-            plans_label: count_of(p.plan_count, "plan", "plans"),
-        })
-        .collect();
-    let empty_message = rows.is_empty().then(|| {
-        if catalog.is_stale() {
-            "Loading projects…".to_owned()
-        } else {
-            "No projects yet. Create one to group repositories and plans.".to_owned()
-        }
-    });
-    ProjectsView {
-        rows,
-        can_create: online,
-        create_disabled_reason: (!online).then(|| OFFLINE_REASON.to_owned()),
-        empty_message,
-        stale: !online,
-        banner_tone: if catalog.error().is_some() {
-            Tone::Danger
-        } else {
-            Tone::Neutral
-        },
-        banner: catalog.error().map(str::to_owned),
-    }
 }
 
 /// What can happen to a project's detail.
@@ -111,6 +65,10 @@ pub enum Event {
         repository_id: RepositoryId,
     },
     DeleteTapped,
+    /// Ask before deleting: the overflow menu's Delete project.
+    AskDelete,
+    /// Close the delete confirmation without deleting.
+    CancelDelete,
     WriteFailed {
         failure: ClientFailure,
     },
@@ -118,6 +76,8 @@ pub enum Event {
     Written,
     /// The project's folders (OT plan a2a61f62).
     Folders(project_folders::Event),
+    /// Expand or collapse the completed plans.
+    ToggleCompleted,
 }
 
 /// A repository linked to the project, ready to draw.
@@ -162,6 +122,8 @@ pub struct ProjectDetailView {
     pub description: Option<String>,
     /// By name, archived ones included (a link outlives archiving).
     pub repositories: Vec<ProjectRepositoryRowView>,
+    /// What the rail's Repositories section says when none is linked ("None linked yet").
+    pub repositories_empty_label: Option<String>,
     /// Active repositories not yet linked: what "Link a repository" offers.
     pub linkable_repositories: Vec<RepositoryChoiceView>,
     /// The project's folders and how to change them (OT plan a2a61f62).
@@ -170,6 +132,29 @@ pub struct ProjectDetailView {
     pub link_disabled_reason: Option<String>,
     /// The project's plans, newest first (the first page).
     pub plans: Vec<PlanRowView>,
+    /// The same plans grouped Running, Needs you, Up next and Completed (a collapsed tail), each
+    /// with its progress. Empty in the setup state.
+    pub plan_groups: Vec<ProjectPlanGroupView>,
+    /// The completed plans are expanded.
+    pub completed_expanded: bool,
+    /// The properties block: created, updated, plans, repositories, folders, badge.
+    pub properties: Vec<PropertyRowView>,
+    /// Where the project sits in the list's current order; `None` when the list does not show it.
+    pub stepper: Option<StepperView>,
+    /// The title bar's previous / next: they send `Intent::ProjectDetail`.
+    pub toolbar_stepper: Option<ToolbarStepperView>,
+    /// The footer's keys.
+    pub key_hints: Vec<ProjectKeyHintView>,
+    /// A project with no linked repository shows this in place of its plans.
+    pub setup: Option<ProjectSetupView>,
+    /// The title bar: breadcrumb, previous / next, Copy id, Edit, the overflow menu (Delete
+    /// project) and New plan.
+    pub toolbar: RouteToolbarView,
+    /// The delete confirmation, while it is open.
+    pub delete_confirm: Option<ProjectDeleteConfirmView>,
+    /// The header's New plan.
+    pub can_new_plan: bool,
+    pub new_plan_disabled_reason: Option<String>,
     /// e.g. "5 plans": every plan in the project, not just the loaded rows.
     pub plans_label: String,
     pub can_edit: bool,
@@ -183,6 +168,14 @@ pub struct ProjectDetailView {
     pub banner_tone: Tone,
 }
 
+/// The question Delete project asks before it deletes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectDeleteConfirmView {
+    pub title: String,
+    pub message: String,
+    pub confirm_label: String,
+}
+
 #[derive(Debug)]
 pub struct ProjectDetailScreen {
     project_id: ProjectId,
@@ -193,6 +186,8 @@ pub struct ProjectDetailScreen {
     online: bool,
     error: Option<String>,
     folders: ProjectFolders,
+    completed_open: bool,
+    confirming_delete: bool,
 }
 
 impl ProjectDetailScreen {
@@ -206,6 +201,8 @@ impl ProjectDetailScreen {
             online: false,
             error: None,
             folders: ProjectFolders::new(project_id),
+            completed_open: false,
+            confirming_delete: false,
         }
     }
 
@@ -313,10 +310,19 @@ impl ProjectDetailScreen {
                 write(self, ProjectWrite::Unlink(repository_id))
             }
             Event::DeleteTapped => {
+                self.confirming_delete = false;
                 if self.write_block(exists).is_some() {
                     return Vec::new();
                 }
                 write(self, ProjectWrite::Delete)
+            }
+            Event::AskDelete => {
+                self.confirming_delete = self.write_block(exists).is_none();
+                Vec::new()
+            }
+            Event::CancelDelete => {
+                self.confirming_delete = false;
+                Vec::new()
             }
             Event::WriteFailed { failure } => {
                 let Some(write) = self.writing.take() else {
@@ -352,18 +358,24 @@ impl ProjectDetailScreen {
                 self.load()
             }
             Event::Folders(event) => self.folders.update(event),
+            Event::ToggleCompleted => {
+                self.completed_open = !self.completed_open;
+                Vec::new()
+            }
             Event::PlansLoaded { .. } | Event::LoadFailed { .. } => Vec::new(),
         }
     }
 
-    pub(crate) fn view(&self, catalog: &Catalog) -> ProjectDetailView {
+    /// `list` and `now`: the list's choices (what previous and next step along) and the clock the
+    /// properties' labels read.
+    pub(crate) fn view(&self, catalog: &Catalog, list: &ProjectsList) -> ProjectDetailView {
         let summary = catalog.project(self.project_id);
         let exists = summary.is_some();
         let block = self.write_block(exists);
         let not_found = !exists && !catalog.is_stale();
         let linked = catalog.project_repositories(self.project_id);
         let missing = missing_repositories(self.folders.checkouts());
-        let repositories = linked
+        let repositories: Vec<ProjectRepositoryRowView> = linked
             .iter()
             .map(|r| {
                 let reason = self.unlink_block(exists, r.id);
@@ -394,6 +406,113 @@ impl ProjectDetailScreen {
                 .is_empty()
                 .then(|| "Every repository is already linked".to_owned())
         });
+        let folders_view = self.folders.view(catalog);
+        let plan_rows: Vec<PlanRowView> = self
+            .plans
+            .iter()
+            .flatten()
+            .map(|item| plan_row(item, catalog))
+            .collect();
+        let linked_any = summary.is_some_and(|s| !s.repository_ids.is_empty());
+        let plan_count = summary.map_or(0, |s| s.plan_count);
+        let setup = summary.filter(|s| s.repository_ids.is_empty()).map(|_| {
+            page::setup_view(&page::SetupInput {
+                linked: false,
+                link_block: link_block.as_deref(),
+                folders: self.folders.folder_list(),
+                add_block: folders_view.add_disabled_reason.as_deref(),
+                plan_count,
+                delete_block: block.as_deref(),
+            })
+        });
+        let new_plan_block = block
+            .clone()
+            .or_else(|| (!linked_any).then(|| "Link a repository first".to_owned()));
+        let stepper = {
+            let ids = ordered_ids(catalog, list);
+            let id = self.project_id.to_string();
+            ids.iter()
+                .position(|i| *i == id)
+                .and_then(|at| StepperView::around(&ids, at, "K", "J"))
+        };
+        let toolbar_stepper = stepper.as_ref().filter(|s| s.can_step()).map(|s| {
+            s.toolbar("project", |direction| Intent::ProjectDetail {
+                input: ProjectDetailInput::Step { direction },
+            })
+        });
+        let properties = summary.map_or_else(Vec::new, |s| {
+            let badge = badge_of(&s.project);
+            let mut rows = vec![
+                PropertyRowView::at("Created", s.project.created_at.0),
+                PropertyRowView::at("Updated", s.project.updated_at.0),
+                PropertyRowView::new("Plans", s.plan_count.to_string()),
+                PropertyRowView::new("Repositories", s.repository_ids.len().to_string()),
+            ];
+            if let Some(folders) = self.folders.folder_list() {
+                rows.push(PropertyRowView::new("Folders", folders.len().to_string()));
+            }
+            if let Some(at) = s.activity.last_activity_at {
+                rows.push(PropertyRowView::at("Last activity", at.0));
+            }
+            rows.push(PropertyRowView::new("Abbreviation", badge.abbreviation));
+            rows.push(PropertyRowView::new("Color", badge.color_hex));
+            rows
+        });
+        let project_name = summary.map_or_else(|| "Project".to_owned(), |s| s.project.name.clone());
+        let toolbar = {
+            let mut delete = ToolbarActionView::new(
+                "Delete project",
+                Intent::ProjectDetail {
+                    input: ProjectDetailInput::AskDelete,
+                },
+            );
+            if let Some(reason) = &block {
+                delete = delete.disabled(reason.clone());
+            }
+            let mut edit = ToolbarActionView::new(
+                "Edit",
+                Intent::OpenProjectEditor {
+                    project_id: Some(self.project_id.to_string()),
+                    seed: 0,
+                },
+            );
+            if let Some(reason) = &block {
+                edit = edit.disabled(reason.clone());
+            }
+            let mut new_plan =
+                ToolbarActionView::new("New plan", Intent::OpenChat { chat_id: None });
+            if let Some(reason) = &new_plan_block {
+                new_plan = new_plan.disabled(reason.clone());
+            }
+            RouteToolbarView {
+                breadcrumb: Some(BreadcrumbView::new(
+                    vec![CrumbView::new(
+                        "Projects",
+                        Intent::OpenTab { tab: Tab::Projects },
+                    )],
+                    project_name,
+                )),
+                stepper: toolbar_stepper.clone(),
+                secondary: vec![
+                    ToolbarActionView::new(
+                        "Copy id",
+                        Intent::CopyText {
+                            text: self.project_id.to_string(),
+                            label: "project id".to_owned(),
+                        },
+                    ),
+                    edit,
+                ],
+                more: vec![delete],
+                primary: Some(PrimaryActionView::new(new_plan)),
+                ..RouteToolbarView::default()
+            }
+        };
+        let delete_confirm = self.confirming_delete.then(|| ProjectDeleteConfirmView {
+            title: "Delete this project?".to_owned(),
+            message: "Its plans stay, without a project.".to_owned(),
+            confirm_label: "Delete project".to_owned(),
+        });
         ProjectDetailView {
             project_id: self.project_id.to_string(),
             name: summary.map_or_else(
@@ -416,18 +535,36 @@ impl ProjectDetailScreen {
                 |s| badge_of(&s.project),
             ),
             description: summary.and_then(|s| s.project.description.clone()),
+            repositories_empty_label: repositories
+                .is_empty()
+                .then(|| "None linked yet".to_owned()),
             repositories,
             can_link: link_block.is_none(),
             link_disabled_reason: link_block,
             linkable_repositories,
-            folders: self.folders.view(catalog),
-            plans: self
-                .plans
-                .iter()
-                .flatten()
-                .map(|item| plan_row(item, catalog))
-                .collect(),
-            plans_label: count_of(summary.map_or(0, |s| s.plan_count), "plan", "plans"),
+            folders: folders_view,
+            plan_groups: if setup.is_some() {
+                Vec::new()
+            } else {
+                page::plan_groups(&plan_rows, self.completed_open)
+            },
+            completed_expanded: self.completed_open,
+            properties,
+            stepper,
+            toolbar_stepper,
+            key_hints: vec![
+                ProjectKeyHintView::new("K", "previous project"),
+                ProjectKeyHintView::new("J", "next project"),
+                ProjectKeyHintView::new("N", "new plan"),
+                ProjectKeyHintView::new("Esc", "back"),
+            ],
+            setup,
+            toolbar,
+            delete_confirm,
+            can_new_plan: new_plan_block.is_none(),
+            new_plan_disabled_reason: new_plan_block,
+            plans: plan_rows,
+            plans_label: count_of(plan_count, "plan", "plans"),
             can_edit: block.is_none(),
             edit_disabled_reason: block.clone(),
             can_delete: block.is_none(),
@@ -483,6 +620,7 @@ mod tests {
             },
             repository_ids: repositories.iter().map(|r| r.id).collect(),
             plan_count: plans,
+            activity: ot_client::PlanActivity::default(),
         }
     }
 
@@ -511,13 +649,18 @@ mod tests {
     fn the_list_has_a_badge_and_counts_per_project() {
         let apex = repo("apex", false);
         let p = summary("OpenThrottle Apex", &[&apex], 3);
-        let view = list_view(&catalog(vec![p], vec![apex]), true);
+        let view = list_view(
+            &catalog(vec![p], vec![apex]),
+            &ProjectsList::default(),
+            true,
+            0,
+        );
         let row = &view.rows[0];
         assert_eq!(row.badge.abbreviation, "OA");
         assert_eq!(row.repositories_label, "1 repository");
         assert_eq!(row.plans_label, "3 plans");
         assert!(view.can_create);
-        assert!(!list_view(&Catalog::default(), false).can_create);
+        assert!(!list_view(&Catalog::default(), &ProjectsList::default(), false, 0).can_create);
     }
 
     #[test]
@@ -542,7 +685,7 @@ mod tests {
             },
             true,
         );
-        let view = screen.view(&catalog);
+        let view = screen.view(&catalog, &ProjectsList::default());
         assert_eq!(view.plans.len(), 2);
         assert_eq!(
             view.linkable_repositories
@@ -580,14 +723,14 @@ mod tests {
                 write: ProjectWrite::Link(other.id)
             }]
         );
-        assert!(screen.view(&catalog).working);
+        assert!(screen.view(&catalog, &ProjectsList::default()).working);
         let effects = screen.update(
             Event::WriteFailed {
                 failure: ClientFailure::new(crate::client::FailureKind::Conflict, "refused"),
             },
             true,
         );
-        assert_eq!(screen.view(&catalog).banner, None);
+        assert_eq!(screen.view(&catalog, &ProjectsList::default()).banner, None);
         assert_eq!(
             effects,
             [Effect::Toast(
@@ -602,15 +745,327 @@ mod tests {
         );
     }
 
+    fn plan_with(
+        id: ProjectId,
+        status: ot_client::domain::WorkStatus,
+        done: usize,
+        total: usize,
+    ) -> PlanListItem {
+        use ot_client::domain::{TaskId, WorkStatus};
+        let mut item = plan_in(id, None);
+        item.plan.status = status;
+        item.tasks = (0..total)
+            .map(|i| {
+                (
+                    TaskId::new_v7(),
+                    if i < done {
+                        WorkStatus::Completed
+                    } else {
+                        WorkStatus::Pending
+                    },
+                )
+            })
+            .collect();
+        item
+    }
+
+    fn loaded_screen(p: &ProjectSummary, items: Vec<PlanListItem>) -> ProjectDetailScreen {
+        let mut screen = ProjectDetailScreen::new(p.project.id);
+        screen.set_online(true);
+        screen.update(Event::Opened, true);
+        screen.update(
+            Event::PlansLoaded {
+                project_id: p.project.id,
+                items,
+            },
+            true,
+        );
+        screen
+    }
+
+    #[test]
+    fn plans_group_running_needs_you_up_next_and_a_collapsed_completed_tail() {
+        use ot_client::domain::WorkStatus::{Blocked, Completed, InProgress, Pending};
+        let apex = repo("apex", false);
+        let p = summary("P", &[&apex], 5);
+        let id = p.project.id;
+        let catalog = catalog(vec![p.clone()], vec![apex]);
+        let mut screen = loaded_screen(
+            &p,
+            vec![
+                plan_with(id, Completed, 2, 2),
+                plan_with(id, InProgress, 1, 4),
+                plan_with(id, Blocked, 0, 2),
+                plan_with(id, Pending, 0, 0),
+                plan_with(id, Completed, 1, 1),
+            ],
+        );
+        let view = screen.view(&catalog, &ProjectsList::default());
+        let labels: Vec<(&str, u32, bool)> = view
+            .plan_groups
+            .iter()
+            .map(|g| (g.label.as_str(), g.count, g.collapsed))
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                ("Running", 1, false),
+                ("Needs you", 1, false),
+                ("Up next", 1, false),
+                ("Completed", 2, true)
+            ]
+        );
+        let running = &view.plan_groups[0].rows[0];
+        let progress = running.progress.as_ref().expect("has tasks");
+        assert_eq!(
+            (progress.done, progress.total, progress.tone),
+            (1, 4, Tone::Active)
+        );
+        assert_eq!(
+            view.plan_groups[1].rows[0]
+                .progress
+                .as_ref()
+                .map(|p| p.tone),
+            Some(Tone::Warning)
+        );
+        assert_eq!(
+            view.plan_groups[2].rows[0].progress, None,
+            "no tasks, no progress"
+        );
+        let tail = &view.plan_groups[3];
+        assert!(tail.rows.is_empty() && tail.can_toggle);
+        assert!(!view.plan_groups[0].can_toggle);
+
+        screen.update(Event::ToggleCompleted, true);
+        let view = screen.view(&catalog, &ProjectsList::default());
+        let tail = &view.plan_groups[3];
+        assert!(!tail.collapsed && view.completed_expanded);
+        assert_eq!(tail.rows.len(), 2);
+        assert_eq!(
+            tail.rows[0].progress.as_ref().map(|p| p.tone),
+            Some(Tone::Success)
+        );
+    }
+
+    #[test]
+    fn a_project_with_no_repository_shows_the_setup_steps() {
+        let p = summary("P", &[], 0);
+        let id = p.project.id;
+        let catalog = catalog(vec![p.clone()], Vec::new());
+        let mut screen = loaded_screen(&p, Vec::new());
+        screen.update(
+            Event::Folders(project_folders::Event::Loaded {
+                project_id: id,
+                folders: Vec::new(),
+                checkouts: Vec::new(),
+            }),
+            true,
+        );
+        let view = screen.view(&catalog, &ProjectsList::default());
+        let setup = view.setup.as_ref().expect("setup state");
+        assert!(view.plan_groups.is_empty());
+        let steps: Vec<(&str, bool, bool)> = setup
+            .steps
+            .iter()
+            .map(|s| (s.title.as_str(), s.done, s.available))
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                ("Link a repository", false, false),
+                ("Add a folder", false, true),
+                ("Write the first plan", false, false)
+            ],
+            "nothing to link yet, so linking is unavailable too"
+        );
+        assert_eq!(
+            setup.steps[0].disabled_reason.as_deref(),
+            Some("Every repository is already linked")
+        );
+        assert_eq!(
+            setup.steps[2].disabled_reason.as_deref(),
+            Some("Link a repository first")
+        );
+        assert_eq!(setup.suggested_repository, None);
+        assert_eq!(setup.missing_folder, None);
+        assert!(!view.can_new_plan);
+        assert_eq!(
+            view.new_plan_disabled_reason.as_deref(),
+            Some("Link a repository first")
+        );
+    }
+
+    #[test]
+    fn setup_marks_a_folder_done_and_names_a_missing_one_beside_delete() {
+        use ot_client::domain::{ProjectFolder, ProjectFolderId, ProjectFolderKind};
+        let other = repo("other", false);
+        let p = summary("P", &[], 0);
+        let id = p.project.id;
+        let catalog = catalog(vec![p.clone()], vec![other]);
+        let mut screen = loaded_screen(&p, Vec::new());
+        let folder = |path: &str, missing: bool| ProjectFolder {
+            id: ProjectFolderId::new_v7(),
+            project_id: id,
+            path: path.to_owned(),
+            kind: ProjectFolderKind::Root,
+            created_at: ot_client::domain::UnixMillis(1),
+            missing,
+        };
+        screen.update(
+            Event::Folders(project_folders::Event::Loaded {
+                project_id: id,
+                folders: vec![folder("/gone", true), folder("/here", false)],
+                checkouts: Vec::new(),
+            }),
+            true,
+        );
+        let view = screen.view(&catalog, &ProjectsList::default());
+        let setup = view.setup.expect("setup state");
+        assert!(setup.steps[1].done && !setup.steps[1].available);
+        assert!(setup.steps[0].available, "a repository can be linked");
+        let notice = setup.missing_folder.expect("a folder is missing");
+        assert_eq!(notice.path, "/gone");
+        assert_eq!(notice.message, "The folder /gone is no longer on disk.");
+        assert!(notice.can_delete);
+        assert_eq!(notice.delete_disabled_reason, None);
+        assert_eq!(
+            screen.update(Event::DeleteTapped, true),
+            [Effect::WriteProject {
+                project_id: id,
+                write: ProjectWrite::Delete
+            }],
+            "the existing delete event still works"
+        );
+    }
+
+    #[test]
+    fn a_folder_gone_from_disk_does_not_complete_the_folder_step() {
+        use ot_client::domain::{ProjectFolder, ProjectFolderId, ProjectFolderKind};
+        let p = summary("P", &[], 0);
+        let id = p.project.id;
+        let catalog = catalog(vec![p.clone()], Vec::new());
+        let mut screen = loaded_screen(&p, Vec::new());
+        screen.update(
+            Event::Folders(project_folders::Event::Loaded {
+                project_id: id,
+                folders: vec![ProjectFolder {
+                    id: ProjectFolderId::new_v7(),
+                    project_id: id,
+                    path: "/gone".to_owned(),
+                    kind: ProjectFolderKind::Root,
+                    created_at: ot_client::domain::UnixMillis(1),
+                    missing: true,
+                }],
+                checkouts: Vec::new(),
+            }),
+            true,
+        );
+        let view = screen.view(&catalog, &ProjectsList::default());
+        let setup = view.setup.expect("setup state");
+        assert!(!setup.steps[1].done, "only a folder on disk counts");
+        assert!(setup.missing_folder.is_some());
+        let new_plan = view.toolbar.primary.expect("new plan").action;
+        assert_eq!(
+            new_plan.intent,
+            Intent::OpenChat { chat_id: None },
+            "plans are drafted in a new thread"
+        );
+    }
+
+    #[test]
+    fn a_project_with_a_repository_has_no_setup_state_and_a_first_plan_step_is_not_offered() {
+        let apex = repo("apex", false);
+        let p = summary("P", &[&apex], 1);
+        let catalog = catalog(vec![p.clone()], vec![apex]);
+        let screen = loaded_screen(&p, Vec::new());
+        let view = screen.view(&catalog, &ProjectsList::default());
+        assert!(view.setup.is_none());
+        assert!(view.can_new_plan);
+    }
+
+    #[test]
+    fn previous_and_next_step_along_the_lists_order_and_wrap() {
+        let apex = repo("apex", false);
+        let (a, b, c) = (
+            summary("Alpha", &[&apex], 0),
+            summary("Beta", &[&apex], 0),
+            summary("Gamma", &[], 0),
+        );
+        let ids = [a.project.id, b.project.id, c.project.id];
+        let catalog = catalog(vec![a, b, c.clone()], vec![apex]);
+        let list = ProjectsList::default();
+        // Grouped: "Needs setup" (Gamma) first, then the owner-less "Local" group (Alpha, Beta).
+        let step = |id: ProjectId| {
+            let view = ProjectDetailScreen::new(id).view(&catalog, &list);
+            let s = view.stepper.expect("in the list");
+            (
+                s.position,
+                s.prev_id,
+                s.next_id,
+                view.toolbar_stepper.is_some(),
+            )
+        };
+        assert_eq!(
+            step(ids[2]),
+            (1, Some(ids[1].to_string()), Some(ids[0].to_string()), true)
+        );
+        assert_eq!(
+            step(ids[0]),
+            (2, Some(ids[2].to_string()), Some(ids[1].to_string()), true)
+        );
+        // A filter that hides the project leaves it without a stepper.
+        let mut narrowed = ProjectsList::default();
+        narrowed.update(ProjectsInput::SetTab {
+            tab: ProjectsTab::NeedsSetup,
+        });
+        assert!(
+            ProjectDetailScreen::new(ids[0])
+                .view(&catalog, &narrowed)
+                .stepper
+                .is_none()
+        );
+        let only = ProjectDetailScreen::new(c.project.id).view(&catalog, &narrowed);
+        assert!(only.toolbar_stepper.is_none(), "nowhere to step to");
+    }
+
+    #[test]
+    fn properties_list_the_projects_facts() {
+        let apex = repo("apex", false);
+        let p = summary("Apex", &[&apex], 3);
+        let catalog = catalog(vec![p.clone()], vec![apex]);
+        let screen = loaded_screen(&p, Vec::new());
+        let view = screen.view(&catalog, &ProjectsList::default());
+        let labels: Vec<&str> = view.properties.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Created",
+                "Updated",
+                "Plans",
+                "Repositories",
+                "Abbreviation",
+                "Color"
+            ]
+        );
+        assert_eq!(view.properties[2].value, "3");
+        assert_eq!(view.key_hints[0].keys, "K");
+    }
+
     #[test]
     fn a_project_that_is_gone_says_so_once_the_catalog_is_current() {
         let mut catalog = catalog(Vec::new(), Vec::new());
         let screen = ProjectDetailScreen::new(ProjectId::new_v7());
         assert_eq!(
-            screen.view(&catalog).banner.as_deref(),
+            screen
+                .view(&catalog, &ProjectsList::default())
+                .banner
+                .as_deref(),
             Some("That project no longer exists")
         );
         catalog.mark_stale();
-        assert_eq!(screen.view(&catalog).name, "Loading…");
+        assert_eq!(
+            screen.view(&catalog, &ProjectsList::default()).name,
+            "Loading…"
+        );
     }
 }

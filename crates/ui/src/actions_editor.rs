@@ -4,10 +4,12 @@
 //! [`Intent::Actions`].
 
 use dioxus::prelude::*;
-use ot_app_core::{ActionFormView, ActionSettingsRowView, ActionsInput, ActionsSettingsView};
+use ot_app_core::{
+    ActionFormView, ActionSettingsRowView, ActionsInput, ActionsLabelsView, ActionsSettingsView,
+};
 use ot_app_core::{Intent, Tone};
 
-use crate::common::{ActionButton, Banner, Empty, Icon, send};
+use crate::common::{ActionButton, Banner, Icon, send};
 
 const ICON_UP: &str = "M6 15l6-6 6 6";
 const ICON_DOWN: &str = "M6 9l6 6 6-6";
@@ -20,44 +22,52 @@ fn actions(repository_id: &str, input: ActionsInput) {
     });
 }
 
-/// The Actions section of a repository's screen.
+/// The Actions card of a repository's page: the actions in order with their shortcuts, the form
+/// to add or change one, and "Add action".
 #[component]
 pub fn ActionsBlock(view: ActionsSettingsView) -> Element {
     let repository_id = view.repository_id.clone();
     rsx! {
-        h3 { class: "section",
-            "Actions"
-            span { class: "tag", "{view.count_label}" }
-        }
-        if view.loading {
-            Empty { text: "Loading actions…" }
-        } else if view.rows.is_empty() && view.form.is_none() {
-            Empty { text: "No actions yet: add a command to run in this repository's checkout" }
-        } else if !view.rows.is_empty() {
-            ul { class: "card list",
-                for row in view.rows.iter() {
-                    ActionRow {
-                        key: "{row.action_id}",
-                        repository_id: repository_id.clone(),
-                        row: row.clone(),
+        section { class: "pg-card", aria_label: "{view.labels.title}",
+            div { class: "pg-card-head",
+                h2 { class: "pg-card-title", "{view.labels.title}" }
+                span { class: "pg-card-sub", "{view.labels.note}" }
+                span { class: "pg-card-count", "{view.count_label}" }
+            }
+            if view.loading {
+                div { class: "pg-card-body pg-card-text", "{view.labels.loading}" }
+            } else if view.rows.is_empty() && view.form.is_none() {
+                div { class: "pg-card-body pg-card-text", "{view.labels.empty}" }
+            } else if !view.rows.is_empty() {
+                ul { class: "list",
+                    for row in view.rows.iter() {
+                        ActionRow {
+                            key: "{row.action_id}",
+                            repository_id: repository_id.clone(),
+                            row: row.clone(),
+                            labels: view.labels.clone(),
+                        }
                     }
                 }
             }
-        }
-        if let Some(form) = &view.form {
-            ActionForm {
-                key: "{form.action_id.clone().unwrap_or_default()}",
-                repository_id: repository_id.clone(),
-                form: form.clone(),
-                working: view.working,
-            }
-        } else {
-            div { class: "actions",
-                ActionButton {
-                    label: "Add action",
-                    enabled: view.can_add,
-                    reason: view.add_disabled_reason.clone(),
-                    onclick: move |()| actions(&repository_id, ActionsInput::New),
+            if let Some(form) = &view.form {
+                ActionForm {
+                    key: "{form.action_id.clone().unwrap_or_default()}",
+                    repository_id: repository_id.clone(),
+                    form: form.clone(),
+                    labels: view.labels.clone(),
+                    working: view.working,
+                }
+            } else {
+                div { class: "pg-card-body",
+                    div { class: "pg-card-row",
+                        ActionButton {
+                            label: view.labels.add.clone(),
+                            enabled: view.can_add,
+                            reason: view.add_disabled_reason.clone(),
+                            onclick: move |()| actions(&repository_id, ActionsInput::New),
+                        }
+                    }
                 }
             }
         }
@@ -65,7 +75,11 @@ pub fn ActionsBlock(view: ActionsSettingsView) -> Element {
 }
 
 #[component]
-fn ActionRow(repository_id: String, row: ActionSettingsRowView) -> Element {
+fn ActionRow(
+    repository_id: String,
+    row: ActionSettingsRowView,
+    labels: ActionsLabelsView,
+) -> Element {
     let (edit_repo, up_repo, down_repo, delete_repo) = (
         repository_id.clone(),
         repository_id.clone(),
@@ -83,7 +97,7 @@ fn ActionRow(repository_id: String, row: ActionSettingsRowView) -> Element {
             button {
                 class: "row-open",
                 disabled: !row.can_edit,
-                title: "Edit {row.name}",
+                title: "{row.edit_help}",
                 onclick: move |_| actions(&edit_repo, ActionsInput::Edit { action_id: edit_id.clone() }),
                 span { class: "row-title",
                     "{row.name}"
@@ -96,24 +110,24 @@ fn ActionRow(repository_id: String, row: ActionSettingsRowView) -> Element {
             div { class: "row-controls",
                 button {
                     class: "icon-btn",
-                    aria_label: "Move {row.name} up",
-                    title: "Move up",
+                    aria_label: "{row.move_up_label}",
+                    title: "{labels.move_up_help}",
                     disabled: !row.can_move_up,
                     onclick: move |_| actions(&up_repo, ActionsInput::MoveUp { action_id: up_id.clone() }),
                     Icon { d: ICON_UP }
                 }
                 button {
                     class: "icon-btn",
-                    aria_label: "Move {row.name} down",
-                    title: "Move down",
+                    aria_label: "{row.move_down_label}",
+                    title: "{labels.move_down_help}",
                     disabled: !row.can_move_down,
                     onclick: move |_| actions(&down_repo, ActionsInput::MoveDown { action_id: down_id.clone() }),
                     Icon { d: ICON_DOWN }
                 }
                 button {
                     class: "icon-btn",
-                    aria_label: "Delete {row.name}",
-                    title: "Delete",
+                    aria_label: "{row.delete_label}",
+                    title: "{labels.delete_help}",
                     disabled: !row.can_delete,
                     onclick: move |_| actions(&delete_repo, ActionsInput::Delete { action_id: delete_id.clone() }),
                     Icon { d: ICON_DELETE }
@@ -124,7 +138,12 @@ fn ActionRow(repository_id: String, row: ActionSettingsRowView) -> Element {
 }
 
 #[component]
-fn ActionForm(repository_id: String, form: ActionFormView, working: bool) -> Element {
+fn ActionForm(
+    repository_id: String,
+    form: ActionFormView,
+    labels: ActionsLabelsView,
+    working: bool,
+) -> Element {
     let (name_repo, command_repo, shortcut_repo, save_repo, cancel_repo) = (
         repository_id.clone(),
         repository_id.clone(),
@@ -133,15 +152,15 @@ fn ActionForm(repository_id: String, form: ActionFormView, working: bool) -> Ele
         repository_id,
     );
     rsx! {
-        section { class: "card pad form",
+        section { class: "pg-card-body form",
             h4 { class: "h2", "{form.title}" }
             label { class: "form-field",
-                span { class: "field-label", "Name" }
+                span { class: "field-label", "{labels.name}" }
                 input {
                     class: "input",
                     // Uncontrolled: the view lags typing by a frame, and re-setting the value would move the caret.
                     initial_value: "{form.name}",
-                    placeholder: "Run tests",
+                    placeholder: "{labels.name_placeholder}",
                     autofocus: true,
                     oninput: move |e| actions(&name_repo, ActionsInput::SetName { text: e.value() }),
                 }
@@ -150,28 +169,28 @@ fn ActionForm(repository_id: String, form: ActionFormView, working: bool) -> Ele
                 }
             }
             label { class: "form-field",
-                span { class: "field-label", "Command" }
+                span { class: "field-label", "{labels.command}" }
                 textarea {
                     class: "input code area",
                     rows: "3",
                     spellcheck: false,
                     initial_value: "{form.command}",
-                    placeholder: "cargo nextest run",
+                    placeholder: "{labels.command_placeholder}",
                     oninput: move |e| actions(&command_repo, ActionsInput::SetCommand { text: e.value() }),
                 }
                 if let Some(error) = &form.command_error {
                     span { class: "caption error", "{error}" }
                 } else {
-                    span { class: "caption", "Runs in a shell, in the repository's checkout." }
+                    span { class: "caption", "{labels.command_hint}" }
                 }
             }
             label { class: "form-field",
-                span { class: "field-label", "Shortcut" }
+                span { class: "field-label", "{labels.shortcut}" }
                 div { class: "colour-row",
                     input {
                         class: "input shortcut",
                         initial_value: "{form.shortcut}",
-                        placeholder: "cmd+alt+r",
+                        placeholder: "{labels.shortcut_placeholder}",
                         spellcheck: false,
                         oninput: move |e| actions(&shortcut_repo, ActionsInput::SetShortcut { text: e.value() }),
                     }
@@ -182,7 +201,7 @@ fn ActionForm(repository_id: String, form: ActionFormView, working: bool) -> Ele
                 if let Some(error) = &form.shortcut_error {
                     span { class: "caption error", "{error}" }
                 } else {
-                    span { class: "caption", "Optional: ⌘ plus ⌥, ⇧ or ⌃ and a key, such as cmd+alt+r." }
+                    span { class: "caption", "{labels.shortcut_hint}" }
                 }
             }
             if let Some(error) = &form.error {
@@ -194,12 +213,12 @@ fn ActionForm(repository_id: String, form: ActionFormView, working: bool) -> Ele
                     disabled: !form.can_save || working,
                     title: form.save_disabled_reason.clone().unwrap_or_default(),
                     onclick: move |_| actions(&save_repo, ActionsInput::Save),
-                    "Save"
+                    "{labels.save}"
                 }
                 button {
                     class: "btn",
                     onclick: move |_| actions(&cancel_repo, ActionsInput::Cancel),
-                    "Cancel"
+                    "{labels.cancel}"
                 }
             }
             if !form.can_save && let Some(reason) = &form.save_disabled_reason {

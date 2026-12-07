@@ -5,8 +5,8 @@
 //! Archived repositories are loaded too (`repository.list(include_archived)`): the repositories
 //! list hides them behind a toggle, and a plan that ran in one still names it.
 
-use ot_client::ProjectSummary;
 use ot_client::domain::{Project, ProjectId, Repository, RepositoryId};
+use ot_client::{ProjectSummary, RepositoryActivity};
 use serde::{Deserialize, Serialize};
 
 use crate::client::ClientFailure;
@@ -16,6 +16,10 @@ use crate::client::ClientFailure;
 pub struct CatalogSnapshot {
     pub projects: Vec<ProjectSummary>,
     pub repositories: Vec<Repository>,
+    /// Per repository: its checkout counts and open plans (`repository.activity`). Empty until
+    /// loaded, and when the daemon could not say.
+    #[serde(default)]
+    pub activity: Vec<RepositoryActivity>,
 }
 
 /// What can happen to the catalog.
@@ -24,6 +28,10 @@ pub enum Event {
     Loaded {
         projects: Vec<ProjectSummary>,
         repositories: Vec<Repository>,
+    },
+    /// `repository.activity` answered; empty when it failed (the catalog itself loaded).
+    ActivityLoaded {
+        activity: Vec<RepositoryActivity>,
     },
     LoadFailed {
         failure: ClientFailure,
@@ -59,10 +67,12 @@ impl Catalog {
                 self.data = CatalogSnapshot {
                     projects,
                     repositories,
+                    activity: std::mem::take(&mut self.data.activity),
                 };
                 self.fresh = true;
                 self.error = None;
             }
+            Event::ActivityLoaded { activity } => self.data.activity = activity,
             Event::LoadFailed { failure } => self.error = failure.display(),
         }
     }
@@ -87,6 +97,11 @@ impl Catalog {
 
     pub(crate) fn repositories(&self) -> &[Repository] {
         &self.data.repositories
+    }
+
+    /// A repository's checkout counts and open plans, once loaded.
+    pub(crate) fn repository_activity(&self, id: RepositoryId) -> Option<&RepositoryActivity> {
+        self.data.activity.iter().find(|a| a.repository_id == id)
     }
 
     pub(crate) fn project(&self, id: ProjectId) -> Option<&ProjectSummary> {

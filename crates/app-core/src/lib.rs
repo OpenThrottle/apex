@@ -131,7 +131,9 @@ pub mod projects;
 pub mod properties;
 pub mod publish;
 pub mod rail;
+mod remote;
 pub mod repositories;
+pub mod repository_skills;
 pub mod rewind;
 pub mod route_toolbar;
 pub mod run_config;
@@ -170,7 +172,7 @@ pub mod worktree_settings;
 
 pub use actions::{
     ActionFormView, ActionRunRowView, ActionRunState, ActionSettingsRowView, ActionsInput,
-    ActionsSettingsView,
+    ActionsLabelsView, ActionsSettingsView,
 };
 pub use add_repository::{
     AddAction, AddActionView, AddFolderView, AddRepositoryInput, AddRepositoryView,
@@ -278,8 +280,8 @@ pub use mcp_import::{
     McpImportEvent, McpImportInput, McpImportRenameView, McpImportRowView, McpImportView,
 };
 pub use mcp_settings::{
-    McpBadgeView, McpChoiceView, McpConnectForm, McpConnectView, McpEntryForm, McpInput,
-    McpManageView, McpOAuthClientEntry, McpOAuthView, McpOpenUrlView, McpOverrideRowView,
+    McpAddByUrlView, McpBadgeView, McpChoiceView, McpConnectForm, McpConnectView, McpEntryForm,
+    McpInput, McpManageView, McpOAuthClientEntry, McpOAuthView, McpOpenUrlView, McpOverrideRowView,
     McpPresetView, McpRepositoryView, McpScopeOptionView, McpSecretEntry, McpSecretFieldView,
     McpSecretRowView, McpServerRowView, McpSettingsView, McpToolsView, McpTransportKind,
     McpTransportOverrideView, OAUTH_REDIRECT_URL, name_problem as mcp_name_problem,
@@ -329,13 +331,30 @@ pub use project_picker::{
     project_items,
 };
 pub use projects::{
-    ProjectDetailView, ProjectRepositoryRowView, ProjectRowView, ProjectsView, RepositoryChoiceView,
+    ProjectColumnsView, ProjectCompactRowView, ProjectDeleteConfirmView, ProjectDetailInput,
+    ProjectDetailView, ProjectGroupView, ProjectKeyHintView, ProjectMissingFolderView,
+    ProjectOpenWorkView, ProjectPlanGroupView, ProjectPlanProgressView, ProjectPlanRowView,
+    ProjectRepositoryRowView, ProjectRowView, ProjectSetupStepKind, ProjectSetupStepView,
+    ProjectSetupView, ProjectsGroupBy, ProjectsGroupChoiceView, ProjectsInput, ProjectsSort,
+    ProjectsSortChoiceView, ProjectsTab, ProjectsTabView, ProjectsView, RepositoryChoiceView,
 };
 pub use properties::{PropertyPickerView, PropertyRowView};
 pub use publish::{PublishIncompleteView, PublishInput, PublishView};
 pub use rail::{RailGroupView, RailRowView, RailView};
 pub use repositories::{
-    CheckoutRowView, RepositoriesView, RepositoryDetailView, RepositoryRowView,
+    CheckoutRowView, RepositoriesGroupBy, RepositoriesGroupChoiceView, RepositoriesInput,
+    RepositoriesSort, RepositoriesSortChoiceView, RepositoriesTab, RepositoriesTabView,
+    RepositoriesView, RepositoryAddToProjectView, RepositoryColumnsView, RepositoryCompactRowView,
+    RepositoryDeleteConfirmView, RepositoryDetailInput, RepositoryDetailLabelsView,
+    RepositoryDetailView, RepositoryGroupView, RepositoryKeyHintView, RepositoryMetaItemView,
+    RepositoryOpenWorkView, RepositoryProjectChoiceView, RepositoryPropertiesView,
+    RepositoryRowView, RepositoryTab, RepositoryTabView,
+};
+pub use repository_skills::{
+    RepositorySkillDetailView, RepositorySkillsInput, RepositorySkillsView, SkillChoiceBlockView,
+    SkillContentKind, SkillContentView, SkillFieldView, SkillFileRowView, SkillGroupKind,
+    SkillGroupView, SkillModeChoiceView, SkillRowView, SkillSourceLineView, SkillSourceView,
+    SkillsCardView, SkillsSummaryView, choice_intent,
 };
 pub use rewind::{
     RewindInput, RewindRepoView, RewindResultView, RewindScopeView, RewindStage, RewindUndoRowView,

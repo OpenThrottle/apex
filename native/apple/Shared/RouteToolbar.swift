@@ -232,3 +232,20 @@ private struct PrimaryActionControl: View {
         }
     }
 }
+
+extension RouteToolbarView {
+    /// A phone leaves out what acts on the Mac's disk: a skill's Reveal in Finder and Open in editor.
+    func forThisDevice() -> RouteToolbarView {
+        #if os(iOS)
+        let onDisk: [Intent] = [
+            .repositorySkills(input: .revealInFinder), .repositorySkills(input: .openInEditor),
+        ]
+        var copy = self
+        copy.secondary.removeAll { onDisk.contains($0.intent) }
+        copy.more.removeAll { onDisk.contains($0.intent) }
+        return copy
+        #else
+        return self
+        #endif
+    }
+}

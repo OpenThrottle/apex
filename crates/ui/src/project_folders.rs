@@ -7,7 +7,7 @@
 use dioxus::prelude::*;
 use ot_app_core::{FolderInput, FolderResultView, FolderRowView, Intent, ProjectFoldersView, Tone};
 
-use crate::common::{Banner, Empty, Modal, send};
+use crate::common::{Banner, Modal, send};
 use crate::repository_sheets::{FolderPanel, WorkspacePanel};
 
 fn folders(input: FolderInput) {
@@ -66,22 +66,35 @@ pub fn ProjectFolders(view: ProjectFoldersView) -> Element {
     } else {
         view.rescan_disabled_reason.clone().unwrap_or_default()
     };
+    let empty = view
+        .empty_message
+        .clone()
+        .unwrap_or_else(|| "No folders yet".to_owned());
     let path = typed();
     let has_path = !path.trim().is_empty();
     rsx! {
-        h3 { class: "section", "Folders" }
-        div { class: "folders",
-            if view.loading {
-                div { class: "caption", "Loading folders…" }
-            } else if view.folders.is_empty() {
-                Empty { text: view.empty_message.clone().unwrap_or_else(|| "No folders yet".to_owned()) }
-            } else {
-                ul { class: "card list", aria_label: "Project folders",
-                    for row in view.folders.iter() {
-                        FolderRow { key: "{row.id}", row: row.clone() }
-                    }
+        section { class: "pg-rail-sec", aria_label: "Project folders",
+            div { class: "pg-rail-head",
+                h2 { "Folders" }
+                button {
+                    r#type: "button",
+                    class: "link",
+                    disabled: !view.can_rescan,
+                    title: "{rescan_tip}",
+                    onclick: move |_| folders(FolderInput::Rescan),
+                    "Rescan"
                 }
-                div { class: "caption", "{view.folders_label}" }
+            }
+            if view.loading {
+                span { class: "pg-muted", "Loading folders…" }
+            } else if view.folders.is_empty() {
+                span { class: "pg-muted",
+                    "{empty}"
+                }
+            } else {
+                for row in view.folders.iter() {
+                    FolderRow { key: "{row.id}", row: row.clone() }
+                }
             }
             if let Some(error) = &view.error {
                 Banner { text: error.clone(), tone: Tone::Danger }
@@ -92,6 +105,7 @@ pub fn ProjectFolders(view: ProjectFoldersView) -> Element {
             if !view.uses_panel {
                 // Not on the daemon's machine: no native panel, so the path is typed.
                 input {
+                    id: PATH_ID,
                     class: "field",
                     r#type: "text",
                     aria_label: "Folder or workspace path",
@@ -101,9 +115,9 @@ pub fn ProjectFolders(view: ProjectFoldersView) -> Element {
                     oninput: move |e| typed.set(e.value()),
                 }
             }
-            div { class: "actions",
+            div { class: "pg-rail-grid",
                 button {
-                    class: "btn",
+                    class: "btn toolbar-btn",
                     disabled: !view.can_add || (!view.uses_panel && !has_path),
                     title: "{add_tip}",
                     onclick: {
@@ -120,7 +134,7 @@ pub fn ProjectFolders(view: ProjectFoldersView) -> Element {
                     "Add folder"
                 }
                 button {
-                    class: "btn",
+                    class: "btn toolbar-btn",
                     disabled: !view.can_import || (!view.uses_panel && !has_path),
                     title: "{add_tip}",
                     onclick: {
@@ -136,19 +150,15 @@ pub fn ProjectFolders(view: ProjectFoldersView) -> Element {
                     },
                     "Import workspace"
                 }
-                button {
-                    class: "btn",
-                    disabled: !view.can_rescan,
-                    title: "{rescan_tip}",
-                    onclick: move |_| folders(FolderInput::Rescan),
-                    "Rescan"
-                }
-                if let Some(working) = &view.working {
-                    span { class: "spinner", "{working}" }
-                }
+            }
+            if let Some(working) = &view.working {
+                span { class: "spinner", "{working}" }
             }
             if !view.can_add && let Some(reason) = &view.add_disabled_reason {
-                div { class: "caption", "{reason}" }
+                span { class: "caption", "{reason}" }
+            }
+            if !view.can_rescan && let Some(reason) = &view.rescan_disabled_reason {
+                span { class: "caption", "{reason}" }
             }
             if let Some(confirm) = &view.remove_confirm {
                 Modal {
@@ -176,6 +186,27 @@ pub fn ProjectFolders(view: ProjectFoldersView) -> Element {
     }
 }
 
+/// The path field's id: with no native panel the setup card's buttons send you to it.
+const PATH_ID: &str = "project-folder-path";
+
+/// Add folder from the setup card: the native panel, or the typed path's field in the rail.
+pub(crate) fn add_folder(uses_panel: bool) {
+    if uses_panel {
+        folders(FolderInput::AddFolder);
+    } else {
+        document::eval(&format!("document.getElementById('{PATH_ID}')?.focus();"));
+    }
+}
+
+/// Import workspace from the setup card: as [`add_folder`].
+pub(crate) fn import_workspace(uses_panel: bool) {
+    if uses_panel {
+        folders(FolderInput::ImportWorkspace);
+    } else {
+        document::eval(&format!("document.getElementById('{PATH_ID}')?.focus();"));
+    }
+}
+
 #[component]
 fn FolderRow(row: FolderRowView) -> Element {
     let id = row.id.clone();
@@ -184,24 +215,38 @@ fn FolderRow(row: FolderRowView) -> Element {
     } else {
         row.remove_disabled_reason.clone().unwrap_or_default()
     };
+    let class = if row.missing {
+        "pg-rail-card warn"
+    } else {
+        "pg-rail-card"
+    };
     rsx! {
-        li { class: "row compact split",
-            div { class: "row-main",
-                div { class: "row-title", title: "{row.path}",
-                    span { class: "mono", "{row.path}" }
-                    span { class: "tag", "{row.kind_label}" }
+        div { class: "{class}",
+            span {
+                class: if row.missing { "mono pg-rail-path pg-muted" } else { "mono pg-rail-path" },
+                title: "{row.path}",
+                "{row.path}"
+            }
+            div { class: "pg-rail-foot",
+                if let Some(missing) = &row.missing_label {
+                    span { class: "t-warning pg-rail-status", "{missing}" }
+                } else if let Some(label) = &row.repositories_label {
+                    span { class: "pg-muted", "{row.kind_label} \u{b7} {label}" }
+                } else {
+                    span { class: "pg-muted", "{row.kind_label}" }
                 }
-                if let Some(label) = &row.repositories_label {
-                    div { class: "row-sub", "{label}" }
+                button {
+                    r#type: "button",
+                    class: "link",
+                    disabled: !row.can_remove,
+                    title: "{tip}",
+                    aria_label: "Remove folder {row.path}",
+                    onclick: move |_| folders(FolderInput::RemoveFolder { folder_id: id.clone() }),
+                    "Remove"
                 }
             }
-            button {
-                class: "btn danger",
-                disabled: !row.can_remove,
-                title: "{tip}",
-                aria_label: "Remove folder {row.path}",
-                onclick: move |_| folders(FolderInput::RemoveFolder { folder_id: id.clone() }),
-                "Remove"
+            if !row.can_remove && let Some(reason) = &row.remove_disabled_reason {
+                span { class: "caption", "{reason}" }
             }
         }
     }

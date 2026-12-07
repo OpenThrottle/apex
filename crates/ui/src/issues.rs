@@ -18,7 +18,7 @@ use ot_app_core::{
 };
 
 use crate::chat_list::{ChoiceButton, ICON_MORE};
-use crate::common::{Banner, Disclosure, Dot, Icon, Modal, Wide, copy, send, tone};
+use crate::common::{Banner, Disclosure, Dot, Icon, KeyHints, Modal, Wide, copy, send, tone};
 use crate::inspector::DetailLayout;
 use crate::markdown::Markdown;
 use crate::picker::{PickerShell, ViewRow};
@@ -155,9 +155,18 @@ fn ListKeys() -> Element {
     rsx! {}
 }
 
-/// The filter box: edits a local draft and commits on Enter or blur; Esc leaves it.
+/// The filter box: edits a local draft and commits on Enter or blur; Esc leaves it. Shared with
+/// the Projects list: `id` is the field's DOM id (`/` focuses it, see `shortcuts.rs`) and
+/// `oncommit` gets the text.
 #[component]
-fn FilterBox(label: String, value: String, placeholder: String, focus: u64) -> Element {
+pub(crate) fn FilterBox(
+    id: &'static str,
+    label: String,
+    value: String,
+    placeholder: String,
+    focus: u64,
+    oncommit: EventHandler<String>,
+) -> Element {
     let mut draft = use_signal(|| value.clone());
     let mut base = use_signal(|| value.clone());
     use_effect(use_reactive!(|value| {
@@ -167,7 +176,7 @@ fn FilterBox(label: String, value: String, placeholder: String, focus: u64) -> E
     use_effect(use_reactive!(|focus| {
         if focus > 0 {
             document::eval(&format!(
-                "const f = document.getElementById('{FILTER_ID}'); if (f) {{ f.focus(); f.select(); }}"
+                "const f = document.getElementById('{id}'); if (f) {{ f.focus(); f.select(); }}"
             ));
         }
     }));
@@ -175,14 +184,14 @@ fn FilterBox(label: String, value: String, placeholder: String, focus: u64) -> E
         let text = draft.peek().clone();
         if text != *base.peek() {
             base.set(text.clone());
-            input(IssuesInput::QueryCommitted { text });
+            oncommit.call(text);
         }
     };
     rsx! {
         label { class: "plans-filter issues-filter",
             Icon { d: ICON_SEARCH }
             input {
-                id: FILTER_ID,
+                id,
                 r#type: "text",
                 value: "{draft}",
                 placeholder: "{placeholder}",
@@ -195,7 +204,7 @@ fn FilterBox(label: String, value: String, placeholder: String, focus: u64) -> E
                 onkeydown: move |event| match event.key() {
                     Key::Enter => commit(),
                     Key::Escape => {
-                        document::eval(&format!("document.getElementById('{FILTER_ID}')?.blur();"));
+                        document::eval(&format!("document.getElementById('{id}')?.blur();"));
                     }
                     _ => {}
                 },
@@ -205,7 +214,7 @@ fn FilterBox(label: String, value: String, placeholder: String, focus: u64) -> E
     }
 }
 
-const ICON_SEARCH: &str = "M11 4a7 7 0 100 14 7 7 0 000-14zM20 20l-4-4";
+pub(crate) const ICON_SEARCH: &str = "M11 4a7 7 0 100 14 7 7 0 000-14zM20 20l-4-4";
 const ICON_REFRESH: &str = "M20 12a8 8 0 11-2.5-5.8M20 4v5h-5";
 
 /// The header row: the repository, the filter box, then how fresh the rows are, Refresh, Group,
@@ -232,10 +241,12 @@ fn TopBar(view: IssuesView) -> Element {
                 span { class: "h2", "{view.repository_name}" }
             }
             FilterBox {
+                id: FILTER_ID,
                 label: "Filter issues",
                 value: view.query.clone(),
                 placeholder: view.query_placeholder.clone(),
                 focus: view.filter_focus,
+                oncommit: |text: String| input(IssuesInput::QueryCommitted { text }),
             }
             div { class: "plans-toolbar-actions",
                 if let Some(synced) = &view.synced_label {
@@ -611,16 +622,9 @@ fn Who(user: IssueUserView) -> Element {
 #[component]
 fn KeyStrip(view: IssuesView) -> Element {
     rsx! {
-        div { class: "issues-keys",
-            for hint in view.key_strip.iter() {
-                span { key: "{hint.keys}",
-                    kbd { class: "issues-kbd", "{hint.keys}" }
-                    " {hint.label}"
-                }
-            }
-            if let Some(footer) = &view.footer_label {
-                span { class: "issues-keys-end", "{footer}" }
-            }
+        KeyHints {
+            hints: view.key_strip.iter().map(|h| (h.keys.clone(), h.label.clone())).collect::<Vec<_>>(),
+            end: view.footer_label.clone(),
         }
     }
 }

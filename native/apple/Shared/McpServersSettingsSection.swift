@@ -78,53 +78,117 @@ struct McpServersSettingsSection: View {
     }
 }
 
-/// The MCP block of a repository's screen: every server with the same override control as the
-/// manage panel. Draws nothing until the servers have arrived.
+/// The MCP servers card of a repository's page (board 4): the heading with how many are on, the
+/// notice for servers the repository configures itself, one row per server with its Inherit / On /
+/// Off control, and "Add a server by URL". Draws nothing until the servers have arrived.
 struct McpRepositoryBlock: View {
     let view: McpRepositoryView
     let send: (Intent) -> Void
 
     var body: some View {
         if view.loaded || view.error != nil {
-            OTVStack(alignment: .leading, spacing: .sm) {
-                Text(view.heading).otFont(.headline).foregroundStyle(Tokens.Colors.text)
-                    .accessibilityAddTraits(.isHeader)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                muted(view.note)
-                if let error = view.error { Banner(text: error, tone: .danger) }
-                if let reason = view.disabledReason { muted(reason) }
+            PageCard(title: view.heading, note: view.note, count: view.summary) {
+                if let error = view.error {
+                    McpRow { Banner(text: error, tone: .danger) }
+                }
+                if let reason = view.disabledReason { McpRow { mcpDesc(reason) } }
                 if !mcpReadOnly {
                     McpImportBlock(view: view.import) { send(.mcp(input: .import($0))) }
                 }
-                if let message = view.emptyMessage { muted(message) }
-                if !view.rows.isEmpty {
-                    SettingsCard {
-                        ForEach(view.rows, id: \.instanceId) { row in
-                            McpOverrideRow(row: row) { enabled in
-                                send(.mcp(input: .setRepository(
-                                    instanceId: row.instanceId, repositoryId: row.repositoryId,
-                                    enabled: enabled
-                                )))
-                            }
-                            if let transport = row.transport, !mcpReadOnly {
-                                McpTransportOverrideRow(transport: transport) { text in
-                                    send(.mcp(input: .setRepositoryTransport(
-                                        instanceId: row.instanceId, repositoryId: row.repositoryId,
-                                        text: text
-                                    )))
-                                }
-                            }
+                if let message = view.emptyMessage { McpRow { mcpDesc(message) } }
+                ForEach(view.rows, id: \.instanceId) { row in
+                    McpOverrideRow(row: row, segmented: true) { enabled in
+                        send(.mcp(input: .setRepository(
+                            instanceId: row.instanceId, repositoryId: row.repositoryId,
+                            enabled: enabled
+                        )))
+                    }
+                    if let transport = row.transport, !mcpReadOnly {
+                        McpTransportOverrideRow(transport: transport) { text in
+                            send(.mcp(input: .setRepositoryTransport(
+                                instanceId: row.instanceId, repositoryId: row.repositoryId,
+                                text: text
+                            )))
                         }
                     }
+                }
+                if !mcpReadOnly {
+                    McpAddByUrl(
+                        repositoryId: view.import.repositoryId, taken: view.rows.map(\.name),
+                        enabled: view.canChange, labels: view.addByUrl, send: send
+                    )
                 }
             }
         }
     }
+}
 
-    private func muted(_ text: String) -> some View {
-        Text(text).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
+/// "Add a server by URL": a name and a URL, added for this repository only (off everywhere else).
+private struct McpAddByUrl: View {
+    let repositoryId: String
+    let taken: [String]
+    let enabled: Bool
+    let labels: McpAddByUrlView
+    let send: (Intent) -> Void
+    @State private var open = false
+    @State private var name = ""
+    @State private var url = ""
+
+    private var trimmedName: String { name.trimmingCharacters(in: .whitespaces) }
+    private var trimmedUrl: String { url.trimmingCharacters(in: .whitespaces) }
+    private var problem: String? { trimmedName.isEmpty ? nil : mcpNameProblem(name: trimmedName, taken: taken) }
+    private var ready: Bool { enabled && !trimmedName.isEmpty && problem == nil && !trimmedUrl.isEmpty }
+
+    private func submit() {
+        guard ready else { return }
+        send(.mcp(input: .openConnect(presetKey: nil)))
+        send(.mcp(input: .connect(form: McpConnectForm(
+            presetKey: nil, name: trimmedName, kind: .http, command: "", args: "", url: trimmedUrl,
+            entries: [], secrets: [], oauth: false, repositoryId: repositoryId
+        ))))
+        name = ""
+        url = ""
+        open = false
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider().overlay(Tokens.Colors.border)
+            Button { open.toggle() } label: {
+                OTHStack(spacing: .sm) {
+                    Image(systemName: "plus")
+                    Text(labels.label)
+                    OTSpacer(minLength: .sm)
+                }
+                .otFont(.caption)
+                .foregroundStyle(OTTheme.toneActive)
+                .otPadding(.horizontal, .lg)
+                .otPadding(.vertical, .md)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!enabled)
+            .opacity(enabled ? 1 : Tokens.Opacity.disabled)
+            .accessibilityValue(open ? labels.expandedLabel : labels.collapsedLabel)
+            if open {
+                Divider().overlay(Tokens.Colors.border)
+                OTVStack(alignment: .leading, spacing: .sm) {
+                    OTHStack(spacing: .sm) {
+                        TextField(labels.nameLabel, text: $name, prompt: Text(labels.namePlaceholder))
+                            .otField().autocorrectionDisabled()
+                        TextField(labels.urlLabel, text: $url, prompt: Text(labels.urlPlaceholder))
+                            .otField().autocorrectionDisabled()
+                            .onSubmit { submit() }
+                        Button(labels.submitLabel) { submit() }
+                            .buttonStyle(.bordered)
+                            .disabled(!ready)
+                    }
+                    if let problem { mcpError(problem) }
+                }
+                .otPadding(.horizontal, .lg)
+                .otPadding(.vertical, .md)
+            }
+        }
     }
 }
 
@@ -136,14 +200,14 @@ private struct McpImportBlock: View {
 
     var body: some View {
         if view.available || view.notice != nil || view.error != nil {
-            OTVStack(alignment: .leading, spacing: .sm) {
-                if let notice = view.notice { Banner(text: notice, tone: .success) }
-                if let error = view.error { Banner(text: error, tone: .danger) }
-                SettingsCard {
+            VStack(spacing: 0) {
+                if let notice = view.notice { McpRow { Banner(text: notice, tone: .success) } }
+                if let error = view.error { McpRow { Banner(text: error, tone: .danger) } }
+                VStack(spacing: 0) {
                     McpRow {
                         OTVStack(alignment: .leading, spacing: .xs) {
                             OTHStack(spacing: .sm) {
-                                mcpTitle("Servers this repository configures")
+                                mcpTitle(view.title)
                                 if let badge = view.changedBadge {
                                     SoftPill(text: badge, tone: .warning)
                                 }
@@ -152,7 +216,7 @@ private struct McpImportBlock: View {
                         }
                     } trailing: {
                         if view.open {
-                            Button("Cancel") { send(.close) }.buttonStyle(.bordered)
+                            Button(view.cancelLabel) { send(.close) }.buttonStyle(.bordered)
                         } else {
                             Button(view.actionLabel) {
                                 send(.open(repositoryId: view.repositoryId))
@@ -169,16 +233,15 @@ private struct McpImportBlock: View {
                             McpRow { Text(problem).otFont(.caption).foregroundStyle(Tone.warning.color) }
                         }
                         McpRow {
-                            mcpDesc(
-                                "Each server is turned on for this repository only. Secrets move into the Keychain."
-                            )
+                            mcpDesc(view.hint)
                         } trailing: {
-                            Button(view.importing ? "Importing…" : view.importLabel) { send(.import) }
+                            Button(view.importLabel) { send(.import) }
                                 .buttonStyle(.borderedProminent)
                                 .disabled(!view.canImport)
                         }
                     }
                 }
+                .background(OTTheme.toneActive.opacity(Tokens.Opacity.wash))
             }
         }
     }
@@ -217,7 +280,7 @@ private struct McpImportRow: View {
         } trailing: {
             if let rename = row.rename {
                 TextField(
-                    "Import \(row.key) as",
+                    row.renameLabel,
                     text: Binding(
                         get: { rename.text },
                         set: { send(.rename(rowId: row.rowId, name: $0)) }
@@ -896,20 +959,32 @@ private struct McpToolsEditor: View {
 /// One tri-state row: the name, whether it is on now and where that comes from, and the menu.
 private struct McpOverrideRow: View {
     let row: McpOverrideRowView
+    /// Inherit / On / Off as a segmented control (a repository's page) rather than a menu.
+    var segmented = false
     let onChoose: (Bool?) -> Void
 
     var body: some View {
         McpRow {
-            OTVStack(alignment: .leading, spacing: .xs) {
-                OTHStack(spacing: .sm) {
-                    mcpTitle(row.name)
-                    if let detail = row.detail { SoftPill(text: detail, tone: .neutral) }
-                    McpBadges(badges: row.badges)
+            OTHStack(alignment: .top, spacing: .md) {
+                if segmented {
+                    Circle()
+                        .strokeBorder(row.effectiveOn ? Tone.success.color : Tokens.Colors.textMuted, lineWidth: 2)
+                        .background(Circle().fill(row.effectiveOn ? Tone.success.color : Color.clear))
+                        .frame(width: Tokens.Layout.dot, height: Tokens.Layout.dot)
+                        .otPadding(.top, .xs)
+                        .accessibilityHidden(true)
                 }
-                (Text(row.statusLabel)
-                    .foregroundColor(row.effectiveOn ? Tone.success.color : Tokens.Colors.textMuted)
-                    + Text(" · \(row.sourceLabel)").foregroundColor(Tokens.Colors.textMuted))
-                    .otFont(.caption)
+                OTVStack(alignment: .leading, spacing: .xs) {
+                    OTHStack(spacing: .sm) {
+                        mcpTitle(row.name)
+                        if let detail = row.detail { SoftPill(text: detail, tone: .neutral) }
+                        McpBadges(badges: row.badges)
+                    }
+                    (Text(row.statusLabel)
+                        .foregroundColor(row.effectiveOn ? Tone.success.color : Tokens.Colors.textMuted)
+                        + Text(" · \(row.sourceLabel)").foregroundColor(Tokens.Colors.textMuted))
+                        .otFont(.caption)
+                }
             }
         } trailing: {
             if mcpReadOnly {
@@ -917,7 +992,7 @@ private struct McpOverrideRow: View {
                     .otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
             } else {
                 Picker(
-                    "\(row.name): inherit, on or off",
+                    row.groupLabel,
                     selection: Binding(
                         get: { row.options.firstIndex(where: \.selected) ?? 0 },
                         set: { index in
@@ -932,14 +1007,25 @@ private struct McpOverrideRow: View {
                     }
                 }
                 .labelsHidden()
-                .pickerStyle(.menu)
-                .fixedSize()
+                .modifier(OverridePickerStyle(segmented: segmented))
                 .disabled(!row.canChange)
             }
         }
     }
 }
 
+/// A segmented control for a repository page's three-way choice, a menu elsewhere.
+private struct OverridePickerStyle: ViewModifier {
+    let segmented: Bool
+
+    func body(content: Content) -> some View {
+        if segmented {
+            content.pickerStyle(.segmented).fixedSize()
+        } else {
+            content.pickerStyle(.menu).fixedSize()
+        }
+    }
+}
 
 /// The per-repository transport override under an override row: a collapsed disclosure holding the
 /// URL or command text. The box keeps unsent text; it follows `text` when the daemon changes it.
@@ -948,7 +1034,13 @@ private struct McpTransportOverrideRow: View {
     let send: (String?) -> Void
 
     @State private var draft = ""
-    @State private var open = false
+    @State private var open: Bool
+
+    init(transport: McpTransportOverrideView, send: @escaping (String?) -> Void) {
+        self.transport = transport
+        self.send = send
+        _open = State(initialValue: transport.overridden)
+    }
 
     var body: some View {
         McpRow {
@@ -967,12 +1059,13 @@ private struct McpTransportOverrideRow: View {
                                 .disabled(!transport.canChange)
                         }
                     }
-                    mcpDesc(transport.statusLabel)
                     mcpDesc(transport.help)
                 }
                 .otPadding(.top, .xs)
             } label: {
-                mcpTitle(transport.label)
+                (Text(transport.label).foregroundColor(Tokens.Colors.text)
+                    + Text(" · \(transport.statusLabel)").foregroundColor(Tokens.Colors.textMuted))
+                    .otFont(.caption)
             }
         }
         .onAppear { draft = transport.text }
@@ -1033,99 +1126,6 @@ private struct SkillsSettingsBlock: View {
                         .disabled(!view.canChange || trimmed.isEmpty || problem != nil)
                     }
                 }
-            }
-        }
-    }
-}
-
-/// The skills block of a repository's screen: each hidden or overridden skill with the same
-/// inherit / shown / hidden menu as an MCP override row. Draws nothing until loaded.
-struct SkillsRepositoryBlock: View {
-    let view: SkillsRepositoryView
-    let repositoryId: String
-    let send: (Intent) -> Void
-
-    @State private var name = ""
-
-    private var trimmed: String { name.trimmingCharacters(in: .whitespaces) }
-    private var problem: String? { trimmed.isEmpty ? nil : skillNameProblem(name: trimmed) }
-
-    private func set(_ name: String, _ repositoryId: String, _ hidden: Bool?) {
-        send(.mcp(input: .skills(.setRepository(name: name, repositoryId: repositoryId, hidden: hidden))))
-    }
-
-    var body: some View {
-        if view.loaded {
-            OTVStack(alignment: .leading, spacing: .sm) {
-                Text(view.heading).otFont(.headline).foregroundStyle(Tokens.Colors.text)
-                    .accessibilityAddTraits(.isHeader)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                mcpDesc(view.note).frame(maxWidth: .infinity, alignment: .leading)
-                if let error = view.error { Banner(text: error, tone: .danger) }
-                if let reason = view.disabledReason { mcpDesc(reason) }
-                if let message = view.emptyMessage { mcpDesc(message) }
-                SettingsCard {
-                    ForEach(view.rows, id: \.name) { row in
-                        SkillOverrideRow(row: row) { hidden in set(row.name, row.repositoryId, hidden) }
-                    }
-                    if !mcpReadOnly {
-                        McpRow {
-                            OTVStack(alignment: .leading, spacing: .xs) {
-                                TextField(view.addLabel, text: $name, prompt: Text(view.addPlaceholder))
-                                    .otField().autocorrectionDisabled()
-                                    .disabled(!view.canChange)
-                                if let problem { mcpError(problem) }
-                            }
-                        } trailing: {
-                            Button(view.addLabel) {
-                                set(trimmed, repositoryId, true)
-                                name = ""
-                            }
-                            .buttonStyle(.bordered)
-                            .disabled(!view.canChange || trimmed.isEmpty || problem != nil)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-private struct SkillOverrideRow: View {
-    let row: SkillOverrideRowView
-    let onChoose: (Bool?) -> Void
-
-    var body: some View {
-        McpRow {
-            OTVStack(alignment: .leading, spacing: .xs) {
-                mcpTitle(row.name)
-                (Text(row.statusLabel)
-                    .foregroundColor(row.hidden ? Tokens.Colors.textMuted : Tone.success.color)
-                    + Text(" · \(row.sourceLabel)").foregroundColor(Tokens.Colors.textMuted))
-                    .otFont(.caption)
-            }
-        } trailing: {
-            if mcpReadOnly {
-                Text(row.options.first(where: \.selected)?.label ?? "")
-                    .otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
-            } else {
-                Picker(
-                    "\(row.name): inherit, shown or hidden",
-                    selection: Binding(
-                        get: { row.options.firstIndex(where: \.selected) ?? 0 },
-                        set: { index in
-                            if row.options.indices.contains(index) { onChoose(row.options[index].hidden) }
-                        }
-                    )
-                ) {
-                    ForEach(Array(row.options.enumerated()), id: \.offset) { index, option in
-                        Text(option.label).tag(index)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .fixedSize()
-                .disabled(!row.canChange)
             }
         }
     }

@@ -518,6 +518,19 @@ impl IssueSettings {
         self.current().and_then(|s| s.tracker.value)
     }
 
+    /// The tracker a repository's issues come from, as a label, when the section has read that
+    /// repository's setting; `None` otherwise.
+    pub(crate) fn tracker_label(&self, repository: RepositoryId) -> Option<String> {
+        if self.scope != SettingsScope::Repository(repository) {
+            return None;
+        }
+        let status = self.current()?;
+        Some(status.tracker.value.map_or_else(
+            || "Follows the forge".to_owned(),
+            |k| k.display_name().to_owned(),
+        ))
+    }
+
     fn can_edit(&self) -> bool {
         self.online && self.read_only.is_none() && self.current().is_some()
     }

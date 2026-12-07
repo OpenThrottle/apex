@@ -40,14 +40,15 @@ use ot_api::{
     ModelFetchEvent, ModelFetchStart, ModelStatus, NewAgentClient, NewMcpInstance, NewWorktree,
     OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PathInfo, PathUpdate,
     PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, PrunedBranch,
-    ResolvedItem, RpcResult, RunTarget, ScheduleListChanged, ScheduleListItem, SchedulePreview,
-    ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, SessionActivity, SessionContext,
-    SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry,
-    SourceControlStatus, TerminalId, TerminalScreenText, TerminalSearchResult, TerminalSummary,
-    TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid,
-    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
-    WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit,
-    id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
+    RepositoryActivity, RepositorySkills, ResolvedItem, RpcResult, RunTarget, ScheduleListChanged,
+    ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
+    ScheduledWorktreeSize, SessionActivity, SessionContext, SessionCost, SessionSettings,
+    SessionTarget, SessionToolCall, SettingEntry, SkillFolder, SourceControlStatus, TerminalId,
+    TerminalScreenText, TerminalSearchResult, TerminalSummary, TextGenConfig, TextGenState,
+    TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate,
+    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState,
+    chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit, id_resolve_limit,
+    item_resolve_ids, plan_page_limit, schedule_runs_limit,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
@@ -1806,6 +1807,23 @@ impl OtApiServer for Service {
             .map_err(store_error)
     }
 
+    async fn repository_activity(&self) -> RpcResult<Vec<RepositoryActivity>> {
+        self.store.repository_activity().await.map_err(store_error)
+    }
+
+    async fn repository_skills(&self, repository_id: RepositoryId) -> RpcResult<RepositorySkills> {
+        Self::repository_skills(self, repository_id).await
+    }
+
+    async fn repository_read_skill(
+        &self,
+        repository_id: RepositoryId,
+        skill_path: String,
+        file: Option<String>,
+    ) -> RpcResult<SkillFolder> {
+        Self::read_repository_skill(self, repository_id, skill_path, file).await
+    }
+
     async fn repository_update(
         &self,
         id: RepositoryId,
@@ -1907,10 +1925,16 @@ impl OtApiServer for Service {
     }
 
     async fn project_list_folders(&self, project_id: ProjectId) -> RpcResult<Vec<ProjectFolder>> {
-        self.store
+        let mut folders = self
+            .store
             .list_project_folders(project_id)
             .await
-            .map_err(store_error)
+            .map_err(store_error)?;
+        // A stat per folder, bounded by the 128-folder cap: what the needs-setup notice reads.
+        for folder in &mut folders {
+            folder.missing = !tokio::fs::try_exists(&folder.path).await.unwrap_or(true);
+        }
+        Ok(folders)
     }
 
     async fn project_remove_folder(

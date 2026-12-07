@@ -2100,6 +2100,7 @@ mod tests {
             },
             repository_ids: repositories.to_vec(),
             plan_count: 0,
+            activity: ot_client::PlanActivity::default(),
         }
     }
 

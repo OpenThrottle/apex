@@ -364,6 +364,65 @@ pub struct ActionSettingsRowView {
     pub can_delete: bool,
     pub can_move_up: bool,
     pub can_move_down: bool,
+    /// The row button's tooltip: "Edit Run tests".
+    pub edit_help: String,
+    /// The accessible names of the three icon buttons: "Move Run tests up".
+    pub move_up_label: String,
+    pub move_down_label: String,
+    pub delete_label: String,
+}
+
+/// Every fixed word of the Actions card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActionsLabelsView {
+    /// The card's title: "Actions".
+    pub title: String,
+    pub note: String,
+    /// While the list has not arrived: "Loading actions…".
+    pub loading: String,
+    /// With no action and no form open.
+    pub empty: String,
+    /// The button that opens the form: "Add action".
+    pub add: String,
+    /// The icon buttons' tooltips.
+    pub move_up_help: String,
+    pub move_down_help: String,
+    pub delete_help: String,
+    pub name: String,
+    pub name_placeholder: String,
+    pub command: String,
+    pub command_placeholder: String,
+    pub command_hint: String,
+    pub shortcut: String,
+    pub shortcut_placeholder: String,
+    pub shortcut_hint: String,
+    pub save: String,
+    pub cancel: String,
+}
+
+impl ActionsLabelsView {
+    pub(crate) fn new() -> Self {
+        Self {
+            title: "Actions".to_owned(),
+            note: "A command you run in this repository's checkout with one click".to_owned(),
+            loading: "Loading actions\u{2026}".to_owned(),
+            empty: "No actions yet: add a command to run in this repository's checkout, such as the dev server or the test suite.".to_owned(),
+            add: "Add action".to_owned(),
+            move_up_help: "Move up".to_owned(),
+            move_down_help: "Move down".to_owned(),
+            delete_help: "Delete".to_owned(),
+            name: "Name".to_owned(),
+            name_placeholder: "Run tests".to_owned(),
+            command: "Command".to_owned(),
+            command_placeholder: "cargo nextest run".to_owned(),
+            command_hint: "Runs in a shell, in the repository's checkout.".to_owned(),
+            shortcut: "Shortcut".to_owned(),
+            shortcut_placeholder: "cmd+alt+r".to_owned(),
+            shortcut_hint: "Optional: \u{2318} plus \u{2325}, \u{21e7} or \u{2303} and a key, such as cmd+alt+r.".to_owned(),
+            save: "Save".to_owned(),
+            cancel: "Cancel".to_owned(),
+        }
+    }
 }
 
 /// The add or edit form.
@@ -405,6 +464,7 @@ pub struct ActionsSettingsView {
     pub loading: bool,
     /// The daemon cannot be reached: nothing can be changed.
     pub stale: bool,
+    pub labels: ActionsLabelsView,
 }
 
 /// The editor of `repository_id` over `actions`, with `state` when the user has it open. Without
@@ -434,6 +494,10 @@ pub fn view(
             can_delete: can_change,
             can_move_up: can_change && at > 0,
             can_move_down: can_change && at < last,
+            edit_help: format!("Edit {}", action.name),
+            move_up_label: format!("Move {} up", action.name),
+            move_down_label: format!("Move {} down", action.name),
+            delete_label: format!("Delete {}", action.name),
         })
         .collect();
     let (can_add, add_disabled_reason) = if at_cap {
@@ -456,6 +520,7 @@ pub fn view(
         working,
         loading: !loaded,
         stale: !online,
+        labels: ActionsLabelsView::new(),
     }
 }
 
@@ -524,5 +589,36 @@ fn form_view(
         .cloned(),
         can_save: save_disabled_reason.is_none(),
         save_disabled_reason,
+    }
+}
+
+#[cfg(test)]
+mod label_tests {
+    use ot_client::domain::{ProjectActionId, UnixMillis};
+
+    use super::*;
+
+    #[test]
+    fn the_card_and_its_rows_carry_every_word() {
+        let repository = RepositoryId::new_v7();
+        let action = ProjectAction {
+            id: ProjectActionId::new_v7(),
+            repository_id: repository,
+            name: "Run tests".to_owned(),
+            command: "cargo nextest run".to_owned(),
+            shortcut: None,
+            sort_order: 1,
+            created_at: UnixMillis(1),
+            updated_at: UnixMillis(1),
+        };
+        let view = view(None, repository, std::slice::from_ref(&action), true, true);
+        assert_eq!(view.labels.title, "Actions");
+        assert_eq!(view.labels.add, "Add action");
+        assert_eq!(view.labels.loading, "Loading actions\u{2026}");
+        let row = &view.rows[0];
+        assert_eq!(row.edit_help, "Edit Run tests");
+        assert_eq!(row.move_up_label, "Move Run tests up");
+        assert_eq!(row.move_down_label, "Move Run tests down");
+        assert_eq!(row.delete_label, "Delete Run tests");
     }
 }

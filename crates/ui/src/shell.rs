@@ -14,7 +14,9 @@ use crate::common::{Banner, Dot, Icon, Pill, Wide, control_tooltip, send};
 use crate::drawer::{Drawer, DrawerSheet};
 use crate::scheduled::ScheduledLayout;
 use crate::stepper::Stepper;
-use crate::{commander, detail, issues, plans, projects, run, search, settings, task, usage};
+use crate::{
+    commander, detail, issues, plans, projects, repositories, run, search, settings, task, usage,
+};
 use ot_app_core::{ChatListView, ChatView};
 
 /// Tells the page's width class (the `700px` breakpoint of `app.css`) to Rust.
@@ -353,11 +355,16 @@ pub fn Shell(view: AppView) -> Element {
         _ => None,
     };
     let on_issues = matches!(view.screen, ScreenView::Issues { .. });
-    let content_class = if on_chats || on_schedules || on_issues || inspector.is_some() {
-        "content fill"
-    } else {
-        "content"
-    };
+    let on_projects = matches!(
+        view.screen,
+        ScreenView::Projects { .. } | ScreenView::ProjectDetail { .. }
+    );
+    let content_class =
+        if on_chats || on_schedules || on_issues || on_projects || inspector.is_some() {
+            "content fill"
+        } else {
+            "content"
+        };
     let online = view.connection.online;
     let commander = view.commander.clone();
     let toasts = view.toasts.clone();
@@ -422,8 +429,8 @@ pub fn Shell(view: AppView) -> Element {
                         ScreenView::Projects { view } => rsx! { projects::ProjectsScreen { view } },
                         ScreenView::ProjectDetail { view } => rsx! { projects::ProjectDetailScreen { view } },
                         ScreenView::ProjectEditor { view } => rsx! { projects::ProjectEditorScreen { view } },
-                        ScreenView::Repositories { view } => rsx! { projects::RepositoriesScreen { view } },
-                        ScreenView::RepositoryDetail { view } => rsx! { projects::RepositoryDetailScreen { view } },
+                        ScreenView::Repositories { view } => rsx! { repositories::RepositoriesScreen { view } },
+                        ScreenView::RepositoryDetail { view } => rsx! { repositories::RepositoryDetailScreen { view } },
                         ScreenView::Issues { view } => rsx! { issues::IssuesScreen { view } },
                         ScreenView::Search { view } => rsx! { search::SearchScreen { view } },
                         ScreenView::Usage { view } => rsx! { usage::UsageScreen { view } },

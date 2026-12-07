@@ -152,6 +152,7 @@ pub(crate) fn catalog_with_project(names: &[&str], linked: usize) -> (Catalog, V
             },
             repository_ids: ids[..linked].to_vec(),
             plan_count: 0,
+            activity: ot_client::PlanActivity::default(),
         }],
         repositories,
     });

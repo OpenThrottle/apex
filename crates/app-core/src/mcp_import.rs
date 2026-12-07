@@ -48,6 +48,8 @@ pub struct McpImportRowView {
     /// The name box: shown when the proposed name is taken.
     pub rename: Option<McpImportRenameView>,
     pub warnings: Vec<String>,
+    /// The rename box's accessible name: "Import github as".
+    pub rename_label: String,
 }
 
 /// The rename box of a row whose name is taken.
@@ -85,6 +87,12 @@ pub struct McpImportView {
     pub error: Option<String>,
     /// "Imported tools and remote-api. They are on for this repository."
     pub notice: Option<String>,
+    /// The block's title: "Servers this repository configures".
+    pub title: String,
+    /// The button that closes the open list: "Cancel".
+    pub cancel_label: String,
+    /// Under the open list: what importing does.
+    pub hint: String,
 }
 
 /// What the user can do with the import list. Sent as `McpInput::Import`.
@@ -377,6 +385,11 @@ impl McpImport {
         let mut view = McpImportView {
             repository_id: repository.to_string(),
             action_label: "Import from .mcp.json".to_owned(),
+            title: "Servers this repository configures".to_owned(),
+            cancel_label: "Cancel".to_owned(),
+            hint:
+                "Each server is turned on for this repository only. Secrets move into the Keychain."
+                    .to_owned(),
             ..McpImportView::default()
         };
         if self.repository != Some(repository) {
@@ -443,6 +456,7 @@ impl McpImport {
                     picked,
                     rename,
                     warnings: candidate.warnings.clone(),
+                    rename_label: format!("Import {} as", candidate.key),
                 }
             })
             .collect();
@@ -458,10 +472,14 @@ impl McpImport {
             })
             .collect();
         let count = view.rows.iter().filter(|r| r.picked).count();
-        view.import_label = match count {
-            0 => "Import".to_owned(),
-            1 => "Import 1 server".to_owned(),
-            n => format!("Import {n} servers"),
+        view.import_label = if self.importing {
+            "Importing\u{2026}".to_owned()
+        } else {
+            match count {
+                0 => "Import".to_owned(),
+                1 => "Import 1 server".to_owned(),
+                n => format!("Import {n} servers"),
+            }
         };
         view.importing = self.importing;
         view.can_import =
@@ -631,6 +649,27 @@ mod tests {
         );
         // Another repository's screen sees nothing of it.
         assert!(!model.view(RepositoryId::new_v7(), false).available);
+    }
+
+    #[test]
+    fn the_block_carries_its_own_words_and_names_each_rename_box() {
+        let (mut model, repo) = opened();
+        let closed = model.view(repo, false);
+        assert_eq!(closed.title, "Servers this repository configures");
+        assert_eq!(closed.cancel_label, "Cancel");
+        assert!(closed.hint.starts_with("Each server is turned on"));
+        open(&mut model, repo);
+        let view = model.view(repo, false);
+        assert_eq!(view.rows[0].rename_label, "Import linear as");
+    }
+
+    #[test]
+    fn the_import_button_says_importing_while_it_works() {
+        let (mut model, repo) = opened();
+        open(&mut model, repo);
+        model.importing = true;
+        let view = model.view(repo, false);
+        assert_eq!(view.import_label, "Importing\u{2026}");
     }
 
     #[test]

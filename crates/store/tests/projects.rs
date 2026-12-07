@@ -774,3 +774,99 @@ async fn changes_are_recorded_durably_and_published() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn lists_carry_open_plan_activity_and_checkout_counts() -> anyhow::Result<()> {
+    use ot_api::domain::WorkStatus;
+    let (dir, store) = store().await?;
+    let alpha = project(&store, "Alpha").await?;
+    let idle = project(&store, "Idle").await?;
+    let repo = repository(&store, "repo").await?;
+    let other = repository(&store, "other").await?;
+    store.link_repository(alpha.id, repo.id).await?;
+    let mut statuses = Vec::new();
+    for status in [
+        WorkStatus::InProgress,
+        WorkStatus::Blocked,
+        WorkStatus::Pending,
+        WorkStatus::Completed,
+    ] {
+        let plan = store
+            .create_plan(new_plan(Some(alpha.id), Some(&repo)))
+            .await?;
+        let plan = store
+            .update_plan(
+                plan.id,
+                PlanPatch {
+                    status: Some(status),
+                    ..PlanPatch::default()
+                },
+            )
+            .await?;
+        statuses.push(plan);
+    }
+    let newest = statuses.iter().map(|p| p.updated_at).max();
+
+    let listed = store.list_projects().await?;
+    let alpha_row = listed
+        .iter()
+        .find(|p| p.project.id == alpha.id)
+        .expect("alpha");
+    assert_eq!(alpha_row.plan_count, 4);
+    assert_eq!(alpha_row.activity.open, 3, "pending, running and blocked");
+    assert_eq!(alpha_row.activity.running, 1);
+    assert_eq!(alpha_row.activity.blocked, 1);
+    assert!(alpha_row.activity.last_activity_at >= newest);
+    assert_eq!(store.get_project(alpha.id).await?.as_ref(), Some(alpha_row));
+    let idle_row = listed
+        .iter()
+        .find(|p| p.project.id == idle.id)
+        .expect("idle");
+    assert_eq!(idle_row.activity.open, 0);
+    assert_eq!(
+        idle_row.activity.last_activity_at,
+        Some(idle.updated_at),
+        "with no plans it is the project's own time"
+    );
+
+    for name in ["main", "wt"] {
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(&path)?;
+        store
+            .register_checkout(NewCheckout {
+                repository_id: repo.id,
+                kind: if name == "main" {
+                    CheckoutKind::Primary
+                } else {
+                    CheckoutKind::Worktree
+                },
+                path: path.to_string_lossy().into_owned(),
+                branch: None,
+                display_name: None,
+                foreign_skill_injection_enabled: false,
+                managed: false,
+            })
+            .await?;
+    }
+    let checkouts = store.list_checkouts(Some(repo.id)).await?;
+    let worktree = checkouts
+        .iter()
+        .find(|c| c.kind == CheckoutKind::Worktree)
+        .expect("worktree");
+    store
+        .set_checkout_missing_since(worktree.id, Some(ot_api::domain::UnixMillis(7)))
+        .await?;
+
+    let activity = store.repository_activity().await?;
+    let names: Vec<_> = activity.iter().map(|a| a.repository_id).collect();
+    assert_eq!(names, [other.id, repo.id], "by name");
+    let row = &activity[1];
+    assert_eq!(row.checkout_count, 2);
+    assert_eq!(row.missing_checkout_count, 1);
+    assert_eq!(row.plans.open, 3);
+    assert_eq!(row.plans.running, 1);
+    assert_eq!(row.plans.blocked, 1);
+    assert_eq!(activity[0].checkout_count, 0);
+    assert_eq!(activity[0].plans.open, 0);
+    Ok(())
+}

@@ -1,0 +1,637 @@
+//! `repository.skills` and `repository.readSkill`: the skills on disk a run in a repository could
+//! load, and one skill's files, read-only.
+//!
+//! Discovery is pure over a primary checkout and a home folder, so tests use fixtures; the daemon
+//! passes `$HOME`. A skill folder is served only when discovery lists it for the repository.
+
+use std::collections::HashSet;
+use std::path::{Component, Path, PathBuf};
+use std::str::FromStr as _;
+
+use ot_api::domain::CheckoutKind;
+use ot_api::domain::{RepositoryId, SkillName};
+use ot_api::{
+    ApiError, DiscoveredSkill, RepositorySkills, RpcResult, SKILL_DEPTH_MAX, SKILL_FILE_MAX_BYTES,
+    SKILL_FILES_MAX, SkillFileBody, SkillFileContent, SkillFileEntry, SkillFolder,
+    SkillFrontmatterField, SkillSource,
+};
+
+use crate::Service;
+use crate::rpc::store_error;
+
+const SKILL_FILE: &str = "SKILL.md";
+
+impl Service {
+    pub(crate) async fn repository_skills(
+        &self,
+        repository_id: RepositoryId,
+    ) -> RpcResult<RepositorySkills> {
+        let skills = self.discover_for(repository_id).await?;
+        Ok(RepositorySkills {
+            skills,
+            scanned_at: self.now(),
+        })
+    }
+
+    pub(crate) async fn read_repository_skill(
+        &self,
+        repository_id: RepositoryId,
+        skill_path: String,
+        file: Option<String>,
+    ) -> RpcResult<SkillFolder> {
+        let skills = self.discover_for(repository_id).await?;
+        let skill = skills
+            .into_iter()
+            .find(|skill| skill.path == skill_path)
+            .ok_or_else(|| ApiError::NotFound(format!("skill folder {skill_path}")))?;
+        let file = file.unwrap_or_else(|| SKILL_FILE.to_owned());
+        tokio::task::spawn_blocking(move || read_skill(Path::new(&skill.path), &file))
+            .await
+            .map_err(|err| ApiError::Internal(err.to_string()))?
+            .map_err(Into::into)
+    }
+
+    async fn discover_for(&self, repository_id: RepositoryId) -> RpcResult<Vec<DiscoveredSkill>> {
+        self.store
+            .get_repository(repository_id)
+            .await
+            .map_err(store_error)?
+            .ok_or_else(|| ApiError::NotFound(format!("repository {repository_id}")))?;
+        let primary = self
+            .store
+            .list_checkouts(Some(repository_id))
+            .await
+            .map_err(store_error)?
+            .into_iter()
+            .find(|checkout| checkout.kind == CheckoutKind::Primary)
+            .map(|checkout| PathBuf::from(checkout.path));
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        tokio::task::spawn_blocking(move || discover(primary.as_deref(), home.as_deref()))
+            .await
+            .map_err(|err| ApiError::Internal(err.to_string()).into())
+    }
+}
+
+/// Every skill a run in a repository with this primary checkout could load, in source order.
+pub(crate) fn discover(primary: Option<&Path>, home: Option<&Path>) -> Vec<DiscoveredSkill> {
+    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    if let Some(primary) = primary {
+        for dir in [".claude/skills", ".agents/skills"] {
+            scan(
+                &primary.join(dir),
+                SkillSource::Repository,
+                None,
+                &mut seen,
+                &mut found,
+            );
+        }
+    }
+    if let Some(home) = home {
+        for dir in [".claude/skills", ".agents/skills"] {
+            scan(
+                &home.join(dir),
+                SkillSource::Mac,
+                None,
+                &mut seen,
+                &mut found,
+            );
+        }
+        for (plugin, install) in plugins(primary, Some(home)) {
+            scan(
+                &install.join("skills"),
+                SkillSource::Plugin,
+                Some(&plugin),
+                &mut seen,
+                &mut found,
+            );
+        }
+    }
+    found
+}
+
+/// The installed plugins that apply to `primary`: `(plugin name, install path)`.
+fn plugins(primary: Option<&Path>, home: Option<&Path>) -> Vec<(String, PathBuf)> {
+    let Some(home) = home else {
+        return Vec::new();
+    };
+    let read = |path: PathBuf| -> Option<serde_json::Value> {
+        serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    };
+    let Some(index) = read(home.join(".claude/plugins/installed_plugins.json")) else {
+        return Vec::new();
+    };
+    let settings = read(home.join(".claude/settings.json"));
+    let primary_canonical = primary.and_then(|path| path.canonicalize().ok());
+    let same_project = |project: &str| {
+        let project = Path::new(project);
+        primary.is_some_and(|primary| project == primary)
+            || primary_canonical
+                .as_ref()
+                .is_some_and(|primary| project.canonicalize().ok().as_ref() == Some(primary))
+    };
+    let Some(plugins) = index.get("plugins").and_then(|v| v.as_object()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (key, installs) in plugins {
+        let disabled = settings
+            .as_ref()
+            .and_then(|s| s.get("enabledPlugins"))
+            .and_then(|e| e.get(key))
+            .and_then(serde_json::Value::as_bool)
+            == Some(false);
+        if disabled {
+            continue;
+        }
+        let name = key.split('@').next().unwrap_or(key).to_owned();
+        for install in installs.as_array().into_iter().flatten() {
+            let applies = match install.get("scope").and_then(|v| v.as_str()) {
+                Some("user") => true,
+                Some("project") => install
+                    .get("projectPath")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(same_project),
+                _ => false,
+            };
+            if let Some(path) = install
+                .get("installPath")
+                .and_then(|v| v.as_str())
+                .filter(|_| applies)
+            {
+                out.push((name.clone(), PathBuf::from(path)));
+            }
+        }
+    }
+    out
+}
+
+fn scan(
+    root: &Path,
+    source: SkillSource,
+    plugin: Option<&str>,
+    seen: &mut HashSet<PathBuf>,
+    out: &mut Vec<DiscoveredSkill>,
+) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+        .map(|entry| entry.path())
+        .collect();
+    dirs.sort();
+    for dir in dirs {
+        let skill_file = dir.join(SKILL_FILE);
+        let (Ok(canonical), true) = (dir.canonicalize(), skill_file.is_file()) else {
+            continue;
+        };
+        if !canonical.is_dir() || !seen.insert(canonical) {
+            continue;
+        }
+        let text = std::fs::read(&skill_file)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .unwrap_or_default();
+        let fields = frontmatter(&text);
+        let field = |key: &str| {
+            fields
+                .iter()
+                .find(|f| f.key == key)
+                .map(|f| f.value.trim().to_owned())
+                .filter(|v| !v.is_empty())
+        };
+        let folder = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let base = field("name").unwrap_or(folder);
+        let name = match plugin {
+            Some(plugin) => format!("{plugin}:{base}"),
+            None => base,
+        };
+        out.push(DiscoveredSkill {
+            valid_name: SkillName::from_str(&name).is_ok(),
+            name,
+            description: field("description"),
+            source,
+            path: dir.to_string_lossy().into_owned(),
+            skill_file: skill_file.to_string_lossy().into_owned(),
+            plugin: plugin.map(str::to_owned),
+        });
+    }
+}
+
+/// The `key: value` fields of a leading `---` block: quoted values unquoted, a folded or literal
+/// block (`>`, `|`) or indented continuation joined. Not a full YAML parser.
+pub(crate) fn frontmatter(text: &str) -> Vec<SkillFrontmatterField> {
+    let mut lines = text.trim_start_matches('\u{feff}').lines();
+    if lines.next().map(str::trim_end) != Some("---") {
+        return Vec::new();
+    }
+    let mut fields: Vec<(String, Vec<String>, bool)> = Vec::new();
+    for line in lines {
+        if line.trim_end() == "---" {
+            break;
+        }
+        let indented = line.starts_with(' ') || line.starts_with('\t');
+        if !indented && let Some((key, value)) = line.split_once(':') {
+            let key = key.trim();
+            if !key.is_empty() && !key.contains(' ') {
+                let value = value.trim();
+                let block = matches!(value.chars().next(), Some('>' | '|'));
+                let first = if block {
+                    String::new()
+                } else {
+                    value.to_owned()
+                };
+                fields.push((key.to_owned(), vec![first], block && value.starts_with('|')));
+                continue;
+            }
+        }
+        if let Some((_, parts, _)) = fields.last_mut() {
+            parts.push(line.trim().to_owned());
+        }
+    }
+    fields
+        .into_iter()
+        .map(|(key, parts, literal)| {
+            let joined = if literal {
+                parts.join("\n")
+            } else {
+                parts
+                    .iter()
+                    .filter(|p| !p.is_empty())
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            SkillFrontmatterField {
+                key,
+                value: unquote(joined.trim()),
+            }
+        })
+        .collect()
+}
+
+fn unquote(value: &str) -> String {
+    for quote in ['"', '\''] {
+        if value.len() >= 2 && value.starts_with(quote) && value.ends_with(quote) {
+            return value[1..value.len() - 1].to_owned();
+        }
+    }
+    value.to_owned()
+}
+
+/// UTF-8 text without a NUL byte, or `None`.
+fn as_text(bytes: Vec<u8>) -> Option<String> {
+    if bytes.contains(&0) {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+fn count_lines(text: &str) -> u32 {
+    u32::try_from(text.lines().count()).unwrap_or(u32::MAX)
+}
+
+/// Lists `folder` and reads `file` (relative) from it, refusing a file outside the folder.
+pub(crate) fn read_skill(folder: &Path, file: &str) -> Result<SkillFolder, ApiError> {
+    let root = folder
+        .canonicalize()
+        .map_err(|err| ApiError::NotFound(format!("skill folder {}: {err}", folder.display())))?;
+    let relative = Path::new(file);
+    if file.is_empty()
+        || relative
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_)))
+    {
+        return Err(ApiError::Invalid(format!(
+            "`{file}` is not a path inside the skill folder"
+        )));
+    }
+    let target = root
+        .join(relative)
+        .canonicalize()
+        .map_err(|_| ApiError::NotFound(format!("file {file}")))?;
+    if !target.starts_with(&root) {
+        return Err(ApiError::Invalid(format!(
+            "`{file}` leaves the skill folder"
+        )));
+    }
+    if !target.is_file() {
+        return Err(ApiError::NotFound(format!("file {file}")));
+    }
+
+    let (files, truncated) = list_files(&root);
+    let content = describe(&target, file.replace('\\', "/"), true)?;
+    let frontmatter = std::fs::read(root.join(SKILL_FILE))
+        .ok()
+        .and_then(as_text)
+        .map(|text| frontmatter(&text))
+        .unwrap_or_default();
+    Ok(SkillFolder {
+        path: folder.to_string_lossy().into_owned(),
+        files,
+        truncated,
+        frontmatter,
+        file: content,
+    })
+}
+
+fn describe(path: &Path, rel: String, keep_text: bool) -> Result<SkillFileContent, ApiError> {
+    let bytes = std::fs::metadata(path)
+        .map_err(|err| ApiError::Internal(format!("{rel}: {err}")))?
+        .len();
+    if bytes > SKILL_FILE_MAX_BYTES {
+        return Ok(SkillFileContent {
+            path: rel,
+            bytes,
+            lines: None,
+            body: SkillFileBody::TooLarge,
+        });
+    }
+    let data = std::fs::read(path).map_err(|err| ApiError::Internal(format!("{rel}: {err}")))?;
+    Ok(match as_text(data) {
+        Some(text) => SkillFileContent {
+            path: rel,
+            bytes,
+            lines: Some(count_lines(&text)),
+            body: if keep_text {
+                SkillFileBody::Text { text }
+            } else {
+                SkillFileBody::Text {
+                    text: String::new(),
+                }
+            },
+        },
+        None => SkillFileContent {
+            path: rel,
+            bytes,
+            lines: None,
+            body: SkillFileBody::NotPreviewable,
+        },
+    })
+}
+
+/// The files below `root` (dot entries and symlinks skipped, bounded), `SKILL.md` first.
+fn list_files(root: &Path) -> (Vec<SkillFileEntry>, bool) {
+    let mut found: Vec<(String, PathBuf)> = Vec::new();
+    let mut truncated = false;
+    let mut stack = vec![(root.to_path_buf(), String::new(), 0usize)];
+    while let Some((dir, prefix, depth)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if name.starts_with('.') || kind.is_symlink() {
+                continue;
+            }
+            let rel = format!("{prefix}{name}");
+            if kind.is_dir() {
+                if depth + 1 < SKILL_DEPTH_MAX {
+                    stack.push((entry.path(), format!("{rel}/"), depth + 1));
+                }
+            } else if kind.is_file() {
+                found.push((rel, entry.path()));
+            }
+        }
+    }
+    found.sort_by(|a, b| (a.0 != SKILL_FILE, &a.0).cmp(&(b.0 != SKILL_FILE, &b.0)));
+    if found.len() > SKILL_FILES_MAX {
+        found.truncate(SKILL_FILES_MAX);
+        truncated = true;
+    }
+    let files = found
+        .into_iter()
+        .filter_map(|(rel, path)| {
+            describe(&path, rel, false).ok().map(|c| SkillFileEntry {
+                path: c.path,
+                bytes: c.bytes,
+                lines: c.lines,
+            })
+        })
+        .collect();
+    (files, truncated)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn skill(dir: &Path, folder: &str, body: &str) {
+        let d = dir.join(folder);
+        fs::create_dir_all(&d).expect("mkdir");
+        fs::write(d.join(SKILL_FILE), body).expect("write");
+    }
+
+    struct Fixture {
+        _dir: tempfile::TempDir,
+        repo: PathBuf,
+        home: PathBuf,
+    }
+
+    fn fixture() -> Fixture {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonical");
+        let (repo, home) = (root.join("repo"), root.join("home"));
+        skill(
+            &repo.join(".agents/skills"),
+            "loop",
+            "---\nname: ot-loop\ndescription: >\n  Drive a plan\n  to a PR.\n---\n# Loop\n",
+        );
+        std::os::unix::fs::symlink(repo.join(".agents/skills/loop"), {
+            fs::create_dir_all(repo.join(".claude/skills")).expect("mkdir");
+            repo.join(".claude/skills/loop")
+        })
+        .expect("symlink");
+        skill(
+            &repo.join(".claude/skills"),
+            "plain",
+            "No frontmatter here\n",
+        );
+        skill(
+            &repo.join(".claude/skills"),
+            ".hidden",
+            "---\nname: x\n---\n",
+        );
+        skill(
+            &home.join(".claude/skills"),
+            "Bad Name",
+            "---\nname: Bad Name\ndescription: \"quoted\"\n---\n",
+        );
+        skill(
+            &home.join(".agents/skills"),
+            "plain",
+            "---\nname: plain\n---\n",
+        );
+        let install = home.join("plugins/docs");
+        skill(
+            &install.join("skills"),
+            "docx",
+            "---\nname: docx\ndescription: Word\n---\n",
+        );
+        let off = home.join("plugins/off");
+        skill(&off.join("skills"), "nope", "---\nname: nope\n---\n");
+        let other = home.join("plugins/other");
+        skill(
+            &other.join("skills"),
+            "elsewhere",
+            "---\nname: elsewhere\n---\n",
+        );
+        fs::create_dir_all(home.join(".claude/plugins")).expect("mkdir");
+        fs::write(
+            home.join(".claude/plugins/installed_plugins.json"),
+            serde_json::json!({"version": 2, "plugins": {
+                "docs@market": [{"scope": "user", "installPath": install}],
+                "off@market": [{"scope": "user", "installPath": off}],
+                "other@market": [{"scope": "project", "projectPath": "/somewhere/else", "installPath": other}],
+            }})
+            .to_string(),
+        )
+        .expect("write");
+        fs::write(
+            home.join(".claude/settings.json"),
+            r#"{"enabledPlugins": {"off@market": false}}"#,
+        )
+        .expect("write");
+        Fixture {
+            _dir: dir,
+            repo,
+            home,
+        }
+    }
+
+    #[test]
+    fn discovers_repo_mac_and_plugin_skills_once_each() {
+        let f = fixture();
+        let found = discover(Some(&f.repo), Some(&f.home));
+        let names: Vec<(&str, SkillSource)> =
+            found.iter().map(|s| (s.name.as_str(), s.source)).collect();
+        assert_eq!(
+            names,
+            [
+                ("ot-loop", SkillSource::Repository),
+                ("plain", SkillSource::Repository),
+                ("Bad Name", SkillSource::Mac),
+                ("plain", SkillSource::Mac),
+                ("docs:docx", SkillSource::Plugin),
+            ]
+        );
+        assert_eq!(
+            found[0].description.as_deref(),
+            Some("Drive a plan to a PR.")
+        );
+        // The symlink in `.claude/skills` was reached first only through `.claude`; one entry.
+        assert!(found[0].path.ends_with(".claude/skills/loop"));
+        assert!(!found[2].valid_name);
+        assert_eq!(found[2].description.as_deref(), Some("quoted"));
+        assert!(found[4].valid_name);
+        assert_eq!(found[4].plugin.as_deref(), Some("docs"));
+    }
+
+    #[test]
+    fn a_project_plugin_applies_to_its_project_only() {
+        let f = fixture();
+        let index = f.home.join(".claude/plugins/installed_plugins.json");
+        let text = fs::read_to_string(&index)
+            .expect("read")
+            .replace("/somewhere/else", &f.repo.to_string_lossy());
+        fs::write(&index, text).expect("write");
+        let found = discover(Some(&f.repo), Some(&f.home));
+        assert!(found.iter().any(|s| s.name == "other:elsewhere"));
+        assert!(!found.iter().any(|s| s.name.starts_with("off:")));
+    }
+
+    #[test]
+    fn missing_folders_are_skipped() {
+        assert!(
+            discover(
+                Some(Path::new("/nonexistent/x")),
+                Some(Path::new("/nonexistent/y"))
+            )
+            .is_empty()
+        );
+        assert!(discover(None, None).is_empty());
+    }
+
+    #[test]
+    fn reads_a_file_and_lists_the_folder() -> Result<(), ApiError> {
+        let f = fixture();
+        let folder = f.repo.join(".agents/skills/loop");
+        fs::create_dir_all(folder.join("scripts")).expect("mkdir");
+        fs::write(folder.join("scripts/check.sh"), "echo a\necho b\n").expect("write");
+        fs::write(folder.join("blob.bin"), [0u8, 1, 2]).expect("write");
+        fs::write(folder.join("big.txt"), vec![b'a'; 600 * 1024]).expect("write");
+        let read = read_skill(&folder, "SKILL.md")?;
+        let paths: Vec<&str> = read.files.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            ["SKILL.md", "big.txt", "blob.bin", "scripts/check.sh"]
+        );
+        assert_eq!(read.frontmatter[0].key, "name");
+        assert!(matches!(&read.file.body, SkillFileBody::Text { text } if text.contains("# Loop")));
+        assert_eq!(read.files[3].lines, Some(2));
+
+        let script = read_skill(&folder, "scripts/check.sh")?;
+        assert!(
+            matches!(&script.file.body, SkillFileBody::Text { text } if text == "echo a\necho b\n")
+        );
+        assert_eq!(script.file.lines, Some(2));
+        let blob = read_skill(&folder, "blob.bin")?;
+        assert_eq!(blob.file.body, SkillFileBody::NotPreviewable);
+        assert_eq!(blob.file.bytes, 3);
+        let big = read_skill(&folder, "big.txt")?;
+        assert_eq!(big.file.body, SkillFileBody::TooLarge);
+        assert_eq!(big.file.bytes, 600 * 1024);
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_parent_paths_and_symlinks_out_of_the_folder() {
+        let f = fixture();
+        let folder = f.repo.join(".agents/skills/loop");
+        fs::write(f.repo.join("secret.txt"), "secret").expect("write");
+        std::os::unix::fs::symlink(f.repo.join("secret.txt"), folder.join("link.txt"))
+            .expect("symlink");
+        for bad in [
+            "../../../secret.txt",
+            "/etc/passwd",
+            "scripts/../../x",
+            "link.txt",
+            "",
+        ] {
+            assert!(
+                matches!(
+                    read_skill(&folder, bad),
+                    Err(ApiError::Invalid(_) | ApiError::NotFound(_))
+                ),
+                "{bad}"
+            );
+        }
+        assert!(matches!(
+            read_skill(&folder, "link.txt"),
+            Err(ApiError::Invalid(_))
+        ));
+        // The escaping link is not listed either.
+        let read = read_skill(&folder, "SKILL.md").expect("read");
+        assert!(read.files.iter().all(|e| e.path != "link.txt"));
+    }
+
+    #[test]
+    fn frontmatter_handles_block_scalars_and_quotes() {
+        let fields = frontmatter("---\nname: 'a'\nnote: |\n  l1\n  l2\nx: y\n---\nbody");
+        let pairs: Vec<(&str, &str)> = fields
+            .iter()
+            .map(|f| (f.key.as_str(), f.value.as_str()))
+            .collect();
+        assert_eq!(pairs, [("name", "a"), ("note", "l1\nl2"), ("x", "y")]);
+        assert!(frontmatter("no front").is_empty());
+    }
+}

@@ -54,6 +54,7 @@ mod multi_repo;
 mod onboarding;
 pub use onboarding::DemoOnboarding;
 mod scheduling;
+mod skills;
 mod source_control;
 mod usage;
 
@@ -464,6 +465,7 @@ impl MemoryDaemon {
         daemon.seed_chats();
         daemon.seed_multi_repo_chat();
         multi_repo::seed(&mut daemon.state());
+        skills::seed(&mut daemon.state());
         daemon.seed_schedules();
         daemon.seed_mcp();
         onboarding::seed(&mut daemon.state());
@@ -2799,6 +2801,54 @@ impl AppClient for MemoryDaemon {
         Ok(found)
     }
 
+    async fn repository_skills(
+        &self,
+        repository_id: RepositoryId,
+    ) -> Fallible<ot_client::RepositorySkills> {
+        self.reach()?;
+        self.repository_skills_now(repository_id)
+    }
+
+    async fn repository_read_skill(
+        &self,
+        repository_id: RepositoryId,
+        skill_path: String,
+        file: Option<String>,
+    ) -> Fallible<ot_client::SkillFolder> {
+        self.reach()?;
+        self.read_skill_now(repository_id, &skill_path, file.as_deref())
+    }
+
+    async fn repository_activity(&self) -> Fallible<Vec<ot_client::RepositoryActivity>> {
+        self.reach()?;
+        let state = self.state();
+        Ok(state
+            .repositories
+            .iter()
+            .map(|r| {
+                let checkouts: Vec<&Checkout> = state
+                    .checkouts
+                    .iter()
+                    .filter(|c| c.repository_id == r.id)
+                    .collect();
+                ot_client::RepositoryActivity {
+                    repository_id: r.id,
+                    checkout_count: checkouts.len() as u32,
+                    missing_checkout_count: checkouts
+                        .iter()
+                        .filter(|c| c.missing_since.is_some())
+                        .count() as u32,
+                    plans: plan_activity(
+                        state
+                            .plans
+                            .iter()
+                            .filter(|p| p.repository_id.as_deref() == Some(&r.id.to_string())),
+                    ),
+                }
+            })
+            .collect())
+    }
+
     async fn repository_list(&self, include_archived: bool) -> Fallible<Vec<Repository>> {
         self.reach()?;
         let mut repositories: Vec<Repository> = self
@@ -3871,6 +3921,21 @@ fn seed_projects(state: &mut State, now: i64) {
     );
     let (apex_id, monorepo_id, site_id) = (apex.id, monorepo.id, site.id);
     state.repositories.extend([apex, monorepo, site]);
+    // Other owners, so the Repositories list groups: one in a project, one in none.
+    let shiftsmart = repository(
+        11,
+        "native-apps",
+        "https://github.com/shiftsmartinc/native-apps",
+        false,
+    );
+    let visor = repository(
+        12,
+        "typescript",
+        "git@github.com:visormatt/typescript.git",
+        false,
+    );
+    let (shiftsmart_id, visor_id) = (shiftsmart.id, visor.id);
+    state.repositories.extend([shiftsmart, visor]);
     for (n, repository_id, kind, path, branch, busy) in [
         (
             1,
@@ -3893,6 +3958,22 @@ fn seed_projects(state: &mut State, now: i64) {
             monorepo_id,
             CheckoutKind::Primary,
             "/Users/demo/code/openthrottle",
+            "main",
+            false,
+        ),
+        (
+            11,
+            shiftsmart_id,
+            CheckoutKind::Primary,
+            "/Users/demo/code/native-apps",
+            "main",
+            false,
+        ),
+        (
+            12,
+            visor_id,
+            CheckoutKind::Primary,
+            "/Users/demo/code/typescript",
             "main",
             false,
         ),
@@ -3945,6 +4026,9 @@ fn seed_projects(state: &mut State, now: i64) {
         (platform_id, site_id),
     ]);
     // A repository in several projects, so the Repositories list shows its capped badge stack.
+    state
+        .links
+        .push((ProjectId::from(id(5_204)), shiftsmart_id));
     for (n, name) in [
         (3, "Docs site"),
         (4, "Mobile apps"),
@@ -3954,6 +4038,18 @@ fn seed_projects(state: &mut State, now: i64) {
         let extra = project(n, name, None);
         state.links.push((extra.id, monorepo_id));
         state.projects.push(extra);
+    }
+    // Projects with no repository: the Needs setup tab and the project page's setup state. The
+    // first has a folder that is gone (seeded with the folders in `multi_repo`).
+    for (n, name, description) in [
+        (7, "loop-plan-slash-commands", None),
+        (
+            8,
+            "example-folder",
+            Some("From the folder ~/Desktop/example-folder"),
+        ),
+    ] {
+        state.projects.push(project(n, name, description));
     }
     for plan in state.plans.iter_mut().take(8) {
         plan.project_id = Some(rebuild_id);
@@ -4000,7 +4096,37 @@ fn summarize(state: &State, project: &Project) -> Option<ProjectSummary> {
             .iter()
             .filter(|p| p.project_id == Some(project.id))
             .count() as u32,
+        activity: plan_activity(
+            state
+                .plans
+                .iter()
+                .filter(|p| p.project_id == Some(project.id)),
+        ),
     })
+}
+
+/// What a set of plans says about open work: the running and the blocked, and the last change.
+fn plan_activity<'a>(plans: impl Iterator<Item = &'a Plan>) -> ot_client::PlanActivity {
+    use ot_client::domain::WorkStatus;
+    let mut activity = ot_client::PlanActivity::default();
+    for plan in plans {
+        activity.last_activity_at = activity
+            .last_activity_at
+            .max(Some(plan.updated_at))
+            .or(Some(plan.updated_at));
+        match plan.status {
+            WorkStatus::InProgress => {
+                activity.open += 1;
+                activity.running += 1;
+            }
+            WorkStatus::Blocked => {
+                activity.open += 1;
+                activity.blocked += 1;
+            }
+            _ => {}
+        }
+    }
+    activity
 }
 
 impl MemoryDaemon {

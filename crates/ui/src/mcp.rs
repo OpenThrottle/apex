@@ -1,7 +1,7 @@
 //! MCP servers (OT plan c95247a4): the Settings section ("MCP & Skills": your servers, the catalog,
 //! the connect form with its scope picker, a manage panel per server and the hidden skills, drawn by
-//! `mcp_skills`) and the block on a repository's screen (each server's override, with a collapsed
-//! "runs differently here" box for its own URL or command, then the repository's skills). Every word, flag
+//! `mcp_skills`) and the card on a repository's page (each server's Inherit / On / Off, with a
+//! collapsed "runs differently here" box for its own URL or command, and add-by-URL). Every word, flag
 //! and hint comes from app-core's `McpSettingsView` and `McpRepositoryView`; a box that has not been
 //! sent yet keeps its text here, and a secret box empties itself the moment it is sent: a saved
 //! value never comes back to the screen, only its masked hint does.
@@ -10,15 +10,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    Intent, McpBadgeView, McpConnectForm, McpConnectView, McpEntryForm, McpImportInput,
-    McpImportRowView, McpImportView, McpInput, McpManageView, McpOAuthClientEntry, McpOAuthView,
-    McpOpenUrlView, McpOverrideRowView, McpPresetView, McpRepositoryView, McpSecretEntry,
-    McpSecretRowView, McpServerRowView, McpSettingsView, McpToolsView, McpTransportKind,
-    McpTransportOverrideView, Tone, mcp_name_problem,
+    Intent, McpAddByUrlView, McpBadgeView, McpConnectForm, McpConnectView, McpEntryForm,
+    McpImportInput, McpImportRowView, McpImportView, McpInput, McpManageView, McpOAuthClientEntry,
+    McpOAuthView, McpOpenUrlView, McpOverrideRowView, McpPresetView, McpRepositoryView,
+    McpSecretEntry, McpSecretRowView, McpServerRowView, McpSettingsView, McpToolsView,
+    McpTransportKind, McpTransportOverrideView, Tone, mcp_name_problem,
 };
 
-use crate::common::{Banner, Pill, Segmented, Switch, send};
-use crate::mcp_skills::{SkillsRepositoryBlock, SkillsSection};
+use crate::common::{Banner, Icon, Pill, Segmented, Switch, send};
+use crate::mcp_skills::SkillsSection;
 use crate::settings_rows::{Chevron, SettingsSection};
 
 fn mcp(input: McpInput) {
@@ -938,52 +938,51 @@ fn ToolsEditor(instance_id: String, tools: McpToolsView) -> Element {
     }
 }
 
-/// One tri-state row: the name, whether it is on now and where that comes from, and the select.
+/// One server of the card: a dot (green while it is on here), its name and kind, where the setting
+/// comes from, and the Inherit / On / Off control.
 #[component]
 fn OverrideRow(row: McpOverrideRowView) -> Element {
     let options = row.options.clone();
     let instance_id = row.instance_id.clone();
     let repository_id = row.repository_id.clone();
     rsx! {
-        div { class: "ws-row mcp-override", "data-override": "{row.name}",
-            div { class: "ws-row-text",
-                div { class: "title-row",
-                    span { class: "ws-row-title", "{row.name}" }
+        div { class: "mcp-server", "data-override": "{row.name}",
+            span { class: if row.effective_on { "mcp-server-dot on" } else { "mcp-server-dot" }, aria_hidden: "true" }
+            div { class: "mcp-server-text",
+                div { class: "mcp-server-name",
+                    "{row.name}"
                     if let Some(detail) = &row.detail {
-                        Pill { label: detail.clone(), tone: Tone::Neutral }
+                        span { class: "mcp-server-kind", "{detail}" }
                     }
                     Badges { badges: row.badges.clone() }
                 }
-                div { class: "ws-row-desc",
-                    span { class: if row.effective_on { "mcp-on" } else { "mcp-off" }, "{row.status_label}" }
-                    " · {row.source_label}"
+                span { class: "caption pg-card-text",
+                    "{row.status_label} \u{b7} {row.source_label}"
                 }
             }
-            div { class: "ws-row-control",
-                span { class: "ws-select compact",
-                    select {
-                        aria_label: "{row.name}: inherit, on or off",
-                        disabled: !row.can_change,
-                        onchange: move |event| {
-                            let value = event.value();
-                            if let Some(option) = options.iter().find(|o| choice_value(o.enabled) == value) {
-                                mcp(McpInput::SetRepository {
+            div {
+                class: "seg",
+                role: "group",
+                aria_label: "{row.group_label}",
+                for option in options.iter().cloned() {
+                    {
+                        let instance_id = instance_id.clone();
+                        let repository_id = repository_id.clone();
+                        rsx! {
+                            button {
+                                key: "{choice_value(option.enabled)}",
+                                r#type: "button",
+                                aria_pressed: "{option.selected}",
+                                disabled: !row.can_change,
+                                onclick: move |_| mcp(McpInput::SetRepository {
                                     instance_id: instance_id.clone(),
                                     repository_id: repository_id.clone(),
                                     enabled: option.enabled,
-                                });
-                            }
-                        },
-                        for option in row.options.iter() {
-                            option {
-                                key: "{choice_value(option.enabled)}",
-                                value: "{choice_value(option.enabled)}",
-                                selected: option.selected,
+                                }),
                                 "{option.label}"
                             }
                         }
                     }
-                    Chevron { down: true }
                 }
             }
         }
@@ -1064,36 +1063,137 @@ fn TransportOverride(
     }
 }
 
-/// The MCP block of a repository's screen: every server with the same override control as the
-/// manage panel. Draws nothing until the servers have arrived.
+/// The MCP servers card of a repository's page (board 4): the heading with how many are on, the
+/// notice for servers the repository configures itself, one row per server with its Inherit / On /
+/// Off control, and "Add a server by URL". Draws nothing until the servers have arrived. The
+/// hidden-skills card is its own block: it does not wait for the servers.
 #[component]
 pub fn McpRepositoryBlock(view: McpRepositoryView) -> Element {
     if !view.loaded && view.error.is_none() {
         return rsx! {};
     }
+    let taken: Vec<String> = view.rows.iter().map(|r| r.name.clone()).collect();
     rsx! {
-        h3 { class: "section", "{view.heading}" }
-        div { class: "ws-page",
-            div { class: "subtitle", "{view.note}" }
+        section { class: "pg-card", aria_label: "{view.heading}",
+            div { class: "pg-card-head",
+                h2 { class: "pg-card-title", "{view.heading}" }
+                span { class: "pg-card-sub", "{view.note}" }
+                if !view.summary.is_empty() {
+                    span { class: "pg-card-count", "{view.summary}" }
+                }
+            }
             if let Some(error) = &view.error {
-                Banner { text: error.clone(), tone: Tone::Danger }
+                div { class: "pg-card-body",
+                    Banner { text: error.clone(), tone: Tone::Danger }
+                }
             }
             if let Some(reason) = &view.disabled_reason {
-                div { class: "subtitle", "{reason}" }
+                div { class: "pg-card-body pg-card-text", "{reason}" }
             }
             ImportBlock { view: view.import.clone() }
             if let Some(message) = &view.empty_message {
-                div { class: "subtitle", "{message}" }
+                div { class: "pg-card-body pg-card-text", "{message}" }
             }
-            if !view.rows.is_empty() {
-                div { class: "ws-card",
-                    for row in view.rows.iter() {
-                        OverrideRow { key: "{row.instance_id}", row: row.clone() }
-                    }
+            for row in view.rows.iter() {
+                OverrideRow { key: "{row.instance_id}", row: row.clone() }
+            }
+            AddByUrl {
+                repository_id: view.import.repository_id.clone(),
+                taken,
+                enabled: view.can_change,
+                labels: view.add_by_url.clone(),
+            }
+        }
+    }
+}
+
+/// "Add a server by URL": a name and a URL, added for this repository only (off everywhere else).
+#[component]
+fn AddByUrl(
+    repository_id: String,
+    taken: Vec<String>,
+    enabled: bool,
+    labels: McpAddByUrlView,
+) -> Element {
+    let mut open = use_signal(|| false);
+    let mut name = use_signal(String::new);
+    let mut url = use_signal(String::new);
+    let typed = name();
+    let problem = if typed.trim().is_empty() {
+        None
+    } else {
+        mcp_name_problem(&typed, &taken)
+    };
+    let ready =
+        enabled && !typed.trim().is_empty() && problem.is_none() && !url().trim().is_empty();
+    let submit = use_callback(move |()| {
+        mcp(McpInput::OpenConnect { preset_key: None });
+        mcp(McpInput::Connect {
+            form: McpConnectForm {
+                preset_key: None,
+                name: name().trim().to_owned(),
+                kind: McpTransportKind::Http,
+                command: String::new(),
+                args: String::new(),
+                url: url().trim().to_owned(),
+                entries: Vec::new(),
+                secrets: Vec::new(),
+                oauth: false,
+                repository_id: Some(repository_id.clone()),
+            },
+        });
+        name.set(String::new());
+        url.set(String::new());
+        open.set(false);
+    });
+    rsx! {
+        button {
+            r#type: "button",
+            class: "pg-card-foot",
+            aria_expanded: "{open()}",
+            disabled: !enabled,
+            onclick: move |_| open.toggle(),
+            Icon { d: "M12 5v14M5 12h14" }
+            "{labels.label}"
+        }
+        if open() {
+            div { class: "pg-card-form",
+                input {
+                    r#type: "text",
+                    class: "field",
+                    aria_label: "{labels.name_label}",
+                    placeholder: "{labels.name_placeholder}",
+                    value: "{name}",
+                    spellcheck: false,
+                    aria_invalid: problem.is_some(),
+                    oninput: move |event| name.set(event.value()),
+                }
+                input {
+                    r#type: "url",
+                    class: "field",
+                    aria_label: "{labels.url_label}",
+                    placeholder: "{labels.url_placeholder}",
+                    value: "{url}",
+                    spellcheck: false,
+                    oninput: move |event| url.set(event.value()),
+                    onkeydown: move |event| {
+                        if event.key() == Key::Enter && ready {
+                            submit.call(());
+                        }
+                    },
+                }
+                button {
+                    r#type: "button",
+                    class: "btn",
+                    disabled: !ready,
+                    onclick: move |_| submit.call(()),
+                    "{labels.submit_label}"
+                }
+                if let Some(problem) = &problem {
+                    div { class: "ws-error", role: "alert", "{problem}" }
                 }
             }
         }
-        SkillsRepositoryBlock { view: view.skills.clone(), repository_id: view.import.repository_id.clone() }
     }
 }
 
@@ -1116,11 +1216,11 @@ fn ImportBlock(view: McpImportView) -> Element {
         if let Some(error) = &view.error {
             Banner { text: error.clone(), tone: Tone::Danger }
         }
-        div { class: "ws-card mcp-import", "data-import": "{view.repository_id}",
+        div { class: "pg-import mcp-import", "data-import": "{view.repository_id}",
             div { class: "ws-row",
                 div { class: "ws-row-text",
                     div { class: "title-row",
-                        span { class: "ws-row-title", "Servers this repository configures" }
+                        span { class: "ws-row-title", "{view.title}" }
                         if let Some(badge) = &view.changed_badge {
                             Pill { label: badge.clone(), tone: Tone::Warning }
                         }
@@ -1135,7 +1235,7 @@ fn ImportBlock(view: McpImportView) -> Element {
                             r#type: "button",
                             class: "btn",
                             onclick: move |_| import(McpImportInput::Close),
-                            "Cancel"
+                            "{view.cancel_label}"
                         }
                     } else {
                         button {
@@ -1159,9 +1259,7 @@ fn ImportBlock(view: McpImportView) -> Element {
                 }
                 div { class: "ws-row",
                     div { class: "ws-row-text",
-                        div { class: "ws-row-desc",
-                            "Each server is turned on for this repository only. Secrets move into the Keychain."
-                        }
+                        div { class: "ws-row-desc", "{view.hint}" }
                     }
                     div { class: "ws-row-control",
                         button {
@@ -1169,7 +1267,7 @@ fn ImportBlock(view: McpImportView) -> Element {
                             class: "btn primary",
                             disabled: !view.can_import,
                             onclick: move |_| import(McpImportInput::Import),
-                            if view.importing { "Importing…" } else { "{view.import_label}" }
+                            "{view.import_label}"
                         }
                     }
                 }
@@ -1222,7 +1320,7 @@ fn ImportRow(row: McpImportRowView) -> Element {
                     input {
                         r#type: "text",
                         class: "field ws-input",
-                        aria_label: "Import {row.key} as",
+                        aria_label: "{row.rename_label}",
                         value: "{rename.text}",
                         placeholder: "{rename.placeholder}",
                         spellcheck: false,
@@ -1252,8 +1350,10 @@ mod tests {
             name: "linear".to_owned(),
             detail: Some("Linear".to_owned()),
             effective_on: true,
+            inherited_on: true,
             status_label: "On".to_owned(),
             source_label: "Follows the global setting".to_owned(),
+            group_label: "linear in this repository".to_owned(),
             badges: vec![McpBadgeView {
                 label: "needs uv".to_owned(),
                 tone: Tone::Warning,
@@ -1261,7 +1361,7 @@ mod tests {
             options: vec![
                 McpChoiceView {
                     enabled: None,
-                    label: "Inherit (on)".to_owned(),
+                    label: "Inherit (On)".to_owned(),
                     selected: true,
                 },
                 McpChoiceView {

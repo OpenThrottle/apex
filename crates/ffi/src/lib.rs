@@ -28,62 +28,77 @@ use ot_app_core::markdown::{
 use ot_app_core::pairing::{self, PairScreen};
 use ot_app_core::{
     AccessChoiceView, ActionFormView, ActionRunRowView, ActionRunState, ActionSettingsRowView,
-    ActionsInput, ActionsSettingsView, ActivityCountView, ActivityDetailView, ActivityFailureView,
-    ActivityGroupView, ActivityKind, ActivityLiveView, ActivityStepView, ActivityView, AddAction,
-    AddActionView, AddFolderView, AddRepositoryInput, AddRepositoryView, AgentChoiceView,
-    AgentClientRowView, AgentClientsInput, AgentClientsSettingsView, AgentInstallView,
-    AgentPathNoteView, AgentRowView, AgentSetupView, AgentTestView, AlreadyClonedView, AppAskView,
-    AppDecidedView, AppSurfaceView, AppView, ArchivedBarView, AvatarImage, AvatarRef, AvatarState,
-    BreadcrumbView, ChatDropTarget, ChatGrouping, ChatGroupingOptionView, ChatInlineAction,
-    ChatInlineActionView, ChatListView, ChatPhase, ChatRowState, ChatRowView, ChatSectionKind,
-    ChatSectionView, ChatSortOptionView, ChatTab, ChatView, CheckoutRowView, ChildAgentRowView,
-    ChoiceView, CloneProgressView, CloneView, CloseOutView, CommanderGroupView, CommanderRowKind,
-    CommanderRowView, CommanderView, ComposerView, ConnectionAction, ConnectionBanner,
-    ConnectionStatus, ConnectionView, ContextView, CostView, Credentials, CrumbView,
-    DaemonLifecycle, DeviceRowView, DictationModelStatus, DictationModelView, DictationPhase,
-    DictationSettingsView, DictationView, DrawerView, DriverChoiceView, EnvironmentRow,
-    ExtraPathView, FileMentionKind, FileMentionView, FilterChipView, FolderBrowserView,
-    FolderEntryView, ForgeTabView, GroupTargetKind, GroupTargetView, HighlightRange, InFlightView,
-    InitialiseView, Intent, IntervalUnitChoiceView, IssuedTokenView, LastRunView, LivePlanView,
-    LiveThreadView, LocalChoiceView, LocalModelsInput, LocalModelsSettingsView,
-    LocalModelsTestView, LoopActionView, LoopCardState, LoopCardView, LoopPhase, LoopQueueInput,
-    LoopQueuePanelView, LoopSegmentView, LoopSettingsView, LoopStopConfirmView, MentionKey,
-    MisfireChoiceView, ModelDownloadState, ModelDownloadView, NeedsYouOptionView,
-    NeedsYouPermissionView, NeedsYouQuestionView, NeedsYouReplyView, NeedsYouRequestView,
-    NeedsYouView, NewGroupView, NewProjectView, NewThreadIssueView, NewThreadIssuesView,
-    NewThreadView, OpenLinkView, OwnerChoiceView, PairView, PairingView, PanelNoticeView,
-    PermissionCardView, PermissionOutcome, PhoneAccessView, PlanDetailView, PlanFilter, PlanGroup,
-    PlanGroupView, PlanProjectEditView, PlanRowActionKind, PlanRowActionView, PlanRowView,
-    PlanState, PlanStateKind, PlanTab, PlanTaskRowView, PlansView, PreviewFireView,
-    PrimaryActionView, ProjectBadge, ProjectChoice, ProjectChoiceView, ProjectDetailView,
-    ProjectEditorView, ProjectRefView, ProjectRepositoryRowView, ProjectRowView, ProjectsView,
-    PropertyRowView, PublishIncompleteView, PublishInput, PublishView, QuestionCardView,
-    QuestionOptionView, QuestionOutcome, QuestionReply, QuestionView, QueueHeaderView,
-    QueuedTurnView, RecentThreadView, RecentThreadsView, ReferenceKind, ReferenceView,
-    RemoteRepositoryRowView, RepositoriesView, RepositoryChoiceView, RepositoryDetailView,
-    RepositoryRowView, RouteToolbarView, RowAction, RowActionView, RunBannerView, RunConfigView,
-    RunRowView, RunView, ScheduleAccessChoiceView, ScheduleDestinationChoiceView,
+    ActionsInput, ActionsLabelsView, ActionsSettingsView, ActivityCountView, ActivityDetailView,
+    ActivityFailureView, ActivityGroupView, ActivityKind, ActivityLiveView, ActivityStepView,
+    ActivityView, AddAction, AddActionView, AddFolderView, AddRepositoryInput, AddRepositoryView,
+    AgentChoiceView, AgentClientRowView, AgentClientsInput, AgentClientsSettingsView,
+    AgentInstallView, AgentPathNoteView, AgentRowView, AgentSetupView, AgentTestView,
+    AlreadyClonedView, AppAskView, AppDecidedView, AppSurfaceView, AppView, ArchivedBarView,
+    AvatarImage, AvatarRef, AvatarState, BreadcrumbView, ChatDropTarget, ChatGrouping,
+    ChatGroupingOptionView, ChatInlineAction, ChatInlineActionView, ChatListView, ChatPhase,
+    ChatRowState, ChatRowView, ChatSectionKind, ChatSectionView, ChatSortOptionView, ChatTab,
+    ChatView, CheckoutRowView, ChildAgentRowView, ChoiceView, CloneProgressView, CloneView,
+    CloseOutView, CommanderGroupView, CommanderRowKind, CommanderRowView, CommanderView,
+    ComposerView, ConnectionAction, ConnectionBanner, ConnectionStatus, ConnectionView,
+    ContextView, CostView, Credentials, CrumbView, DaemonLifecycle, DeviceRowView,
+    DictationModelStatus, DictationModelView, DictationPhase, DictationSettingsView, DictationView,
+    DrawerView, DriverChoiceView, EnvironmentRow, ExtraPathView, FileMentionKind, FileMentionView,
+    FilterChipView, FolderBrowserView, FolderEntryView, ForgeTabView, GroupTargetKind,
+    GroupTargetView, HighlightRange, InFlightView, InitialiseView, Intent, IntervalUnitChoiceView,
+    IssuedTokenView, LastRunView, LivePlanView, LiveThreadView, LocalChoiceView, LocalModelsInput,
+    LocalModelsSettingsView, LocalModelsTestView, LoopActionView, LoopCardState, LoopCardView,
+    LoopPhase, LoopQueueInput, LoopQueuePanelView, LoopSegmentView, LoopSettingsView,
+    LoopStopConfirmView, McpAddByUrlView, MentionKey, MisfireChoiceView, ModelDownloadState,
+    ModelDownloadView, NeedsYouOptionView, NeedsYouPermissionView, NeedsYouQuestionView,
+    NeedsYouReplyView, NeedsYouRequestView, NeedsYouView, NewGroupView, NewProjectView,
+    NewThreadIssueView, NewThreadIssuesView, NewThreadView, OpenLinkView, OwnerChoiceView,
+    PairView, PairingView, PanelNoticeView, PermissionCardView, PermissionOutcome, PhoneAccessView,
+    PlanDetailView, PlanFilter, PlanGroup, PlanGroupView, PlanProjectEditView, PlanRowActionKind,
+    PlanRowActionView, PlanRowView, PlanState, PlanStateKind, PlanTab, PlanTaskRowView, PlansView,
+    PreviewFireView, PrimaryActionView, ProjectBadge, ProjectChoice, ProjectChoiceView,
+    ProjectColumnsView, ProjectCompactRowView, ProjectDeleteConfirmView, ProjectDetailInput,
+    ProjectDetailView, ProjectEditorView, ProjectGroupView, ProjectKeyHintView,
+    ProjectMissingFolderView, ProjectOpenWorkView, ProjectPlanGroupView, ProjectPlanProgressView,
+    ProjectPlanRowView, ProjectRefView, ProjectRepositoryRowView, ProjectRowView,
+    ProjectSetupStepKind, ProjectSetupStepView, ProjectSetupView, ProjectsGroupBy,
+    ProjectsGroupChoiceView, ProjectsInput, ProjectsSort, ProjectsSortChoiceView, ProjectsTab,
+    ProjectsTabView, ProjectsView, PropertyRowView, PublishIncompleteView, PublishInput,
+    PublishView, QuestionCardView, QuestionOptionView, QuestionOutcome, QuestionReply,
+    QuestionView, QueueHeaderView, QueuedTurnView, RecentThreadView, RecentThreadsView,
+    ReferenceKind, ReferenceView, RemoteRepositoryRowView, RepositoriesGroupBy,
+    RepositoriesGroupChoiceView, RepositoriesInput, RepositoriesSort, RepositoriesSortChoiceView,
+    RepositoriesTab, RepositoriesTabView, RepositoriesView, RepositoryAddToProjectView,
+    RepositoryChoiceView, RepositoryColumnsView, RepositoryCompactRowView,
+    RepositoryDeleteConfirmView, RepositoryDetailInput, RepositoryDetailLabelsView,
+    RepositoryDetailView, RepositoryGroupView, RepositoryKeyHintView, RepositoryMetaItemView,
+    RepositoryOpenWorkView, RepositoryProjectChoiceView, RepositoryPropertiesView,
+    RepositoryRowView, RepositorySkillDetailView, RepositorySkillsInput, RepositorySkillsView,
+    RepositoryTab, RepositoryTabView, RouteToolbarView, RowAction, RowActionView, RunBannerView,
+    RunConfigView, RunRowView, RunView, ScheduleAccessChoiceView, ScheduleDestinationChoiceView,
     ScheduleDetailView, ScheduleEditorView, ScheduleKind, ScheduleKindChoiceView, ScheduleRowView,
     ScheduleRunRowView, ScheduleWorkspaceChoiceView, ScheduledView, ScheduledWorktreeGroupView,
     ScheduledWorktreeInput, ScheduledWorktreeRowView, ScheduledWorktreesView, ScreenProblem,
     ScreenView, SearchGroupView, SearchHitView, SearchView, SegmentView, SessionActionView,
     SessionCommand, SessionDividerKind, SessionDividerView, SessionView, SettingsPage,
-    SettingsPageEntry, SettingsReveal, SettingsView, SetupCell, SetupCellView, SlashCommandView,
-    SortOptionView, SourceKind, StagedIssueView, StepperView, SwatchView, Tab, TabEntry,
-    TargetChoiceView, TargetGroupView, TaskDetailRowView, TaskDetailView, TaskGroupView,
-    TaskMessageView, TaskPanelView, TaskRefView, TaskRowView, TaskTab, TerminalBytes,
-    TerminalPanelView, TerminalSearchHit, TerminalSearchView, TerminalTabView, TerminalView,
-    TextGenChoiceView, TextGenInput, TextGenRowView, TextGenSettingsView, TextGenTestView,
-    TextScale, ToastActionView, ToastTone, ToastView, TokenRow, Tone, ToolCallView, ToolCategory,
-    ToolbarActionView, ToolbarMenuView, ToolbarStepperView, TurnItemView, TurnView,
-    UnderlineTabView, UndoView, UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView,
-    UsageMetric, UsageMetricChoiceView, UsageProviderRowView, UsageRangeChoiceView,
-    UsageScreenView, UsageTileView, UsageView, WakeView, WeekdayChipView, WidthClass,
-    WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeCleanNowView,
-    WorktreeCleanupLogRowView, WorktreeCleanupLogView, WorktreeField, WorktreeFieldInfo,
-    WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,
-    WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView,
-    WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
+    SettingsPageEntry, SettingsReveal, SettingsView, SetupCell, SetupCellView,
+    SkillChoiceBlockView, SkillContentKind, SkillContentView, SkillFieldView, SkillFileRowView,
+    SkillGroupKind, SkillGroupView, SkillModeChoiceView, SkillRowView, SkillSourceLineView,
+    SkillSourceView, SkillsCardView, SkillsSummaryView, SlashCommandView, SortOptionView,
+    SourceKind, StagedIssueView, StepperView, SwatchView, Tab, TabEntry, TargetChoiceView,
+    TargetGroupView, TaskDetailRowView, TaskDetailView, TaskGroupView, TaskMessageView,
+    TaskPanelView, TaskRefView, TaskRowView, TaskTab, TerminalBytes, TerminalPanelView,
+    TerminalSearchHit, TerminalSearchView, TerminalTabView, TerminalView, TextGenChoiceView,
+    TextGenInput, TextGenRowView, TextGenSettingsView, TextGenTestView, TextScale, ToastActionView,
+    ToastTone, ToastView, TokenRow, Tone, ToolCallView, ToolCategory, ToolbarActionView,
+    ToolbarMenuView, ToolbarStepperView, TurnItemView, TurnView, UnderlineTabView, UndoView,
+    UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView, UsageMetric,
+    UsageMetricChoiceView, UsageProviderRowView, UsageRangeChoiceView, UsageScreenView,
+    UsageTileView, UsageView, WakeView, WeekdayChipView, WidthClass, WorktreeAdvancedView,
+    WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeCleanNowView, WorktreeCleanupLogRowView,
+    WorktreeCleanupLogView, WorktreeField, WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView,
+    WorktreeInput, WorktreePreviewRowView, WorktreePreviewView, WorktreeScopeGroupView,
+    WorktreeScopeOptionView, WorktreeSettingsView, WorktreeSourceKind, WorktreeTextView,
+    WorktreeToggleView,
 };
 use ot_app_core::{
     AllowedRuleView, BranchRowView, ChangedFileRowView, ThreadPropertiesView, ThreadStatusView,
@@ -578,6 +593,8 @@ pub struct FolderRowView {
     pub is_root: bool,
     pub repository_count: Option<u32>,
     pub repositories_label: Option<String>,
+    pub missing: bool,
+    pub missing_label: Option<String>,
     pub can_remove: bool,
     pub remove_disabled_reason: Option<String>,
 }
@@ -1081,6 +1098,12 @@ pub struct WorktreeCommandRowView {
 
 #[uniffi::remote(Enum)]
 pub enum Intent {
+    Projects {
+        input: ProjectsInput,
+    },
+    ProjectDetail {
+        input: ProjectDetailInput,
+    },
     ProjectFolders {
         input: FolderInput,
     },
@@ -1209,8 +1232,14 @@ pub enum Intent {
         breakdown: UsageBreakdown,
     },
     RefreshUsage,
-    SetShowArchivedRepositories {
-        show: bool,
+    Repositories {
+        input: RepositoriesInput,
+    },
+    RepositoryDetail {
+        input: RepositoryDetailInput,
+    },
+    RepositorySkills {
+        input: RepositorySkillsInput,
     },
     RenameRepository {
         name: String,
@@ -3152,6 +3181,32 @@ pub struct ActionSettingsRowView {
     pub can_delete: bool,
     pub can_move_up: bool,
     pub can_move_down: bool,
+    pub edit_help: String,
+    pub move_up_label: String,
+    pub move_down_label: String,
+    pub delete_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct ActionsLabelsView {
+    pub title: String,
+    pub note: String,
+    pub loading: String,
+    pub empty: String,
+    pub add: String,
+    pub move_up_help: String,
+    pub move_down_help: String,
+    pub delete_help: String,
+    pub name: String,
+    pub name_placeholder: String,
+    pub command: String,
+    pub command_placeholder: String,
+    pub command_hint: String,
+    pub shortcut: String,
+    pub shortcut_placeholder: String,
+    pub shortcut_hint: String,
+    pub save: String,
+    pub cancel: String,
 }
 
 #[uniffi::remote(Record)]
@@ -3182,6 +3237,7 @@ pub struct ActionsSettingsView {
     pub working: bool,
     pub loading: bool,
     pub stale: bool,
+    pub labels: ActionsLabelsView,
 }
 
 #[uniffi::remote(Record)]
@@ -3941,6 +3997,90 @@ pub struct PlanProjectEditView {
     pub saving: bool,
 }
 
+#[uniffi::remote(Enum)]
+pub enum ProjectsTab {
+    All,
+    WithOpenPlans,
+    NeedsSetup,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ProjectsGroupBy {
+    Owner,
+    None,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ProjectsSort {
+    Name,
+    Updated,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ProjectsInput {
+    SetTab { tab: ProjectsTab },
+    SetFilter { text: String },
+    SetGroupBy { group_by: ProjectsGroupBy },
+    SetSort { sort: ProjectsSort },
+}
+
+#[uniffi::remote(Enum)]
+pub enum ProjectDetailInput {
+    ToggleCompleted,
+    Step { direction: StepDirection },
+    AskDelete,
+    CancelDelete,
+}
+
+#[uniffi::remote(Record)]
+pub struct ProjectDeleteConfirmView {
+    pub title: String,
+    pub message: String,
+    pub confirm_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct ProjectsTabView {
+    pub tab: ProjectsTab,
+    pub label: String,
+    pub count: u32,
+    pub tone: Tone,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct ProjectsGroupChoiceView {
+    pub group_by: ProjectsGroupBy,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct ProjectsSortChoiceView {
+    pub sort: ProjectsSort,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct ProjectKeyHintView {
+    pub keys: String,
+    pub label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct ProjectOpenWorkView {
+    pub label: String,
+    pub tone: Tone,
+}
+
+#[uniffi::remote(Record)]
+pub struct ProjectCompactRowView {
+    pub name: String,
+    pub open_work: Option<ProjectOpenWorkView>,
+    pub plans_label: String,
+}
+
 #[uniffi::remote(Record)]
 pub struct ProjectRowView {
     pub id: String,
@@ -3949,17 +4089,115 @@ pub struct ProjectRowView {
     pub description: Option<String>,
     pub repositories_label: String,
     pub plans_label: String,
+    pub plan_count: u32,
+    pub needs_setup: bool,
+    pub open_work: Option<ProjectOpenWorkView>,
+    pub repository_label: Option<String>,
+    pub updated_label: Option<String>,
+    pub updated_at_ms: Option<i64>,
+    pub compact: ProjectCompactRowView,
+}
+
+#[uniffi::remote(Record)]
+pub struct ProjectGroupView {
+    pub label: String,
+    pub show_header: bool,
+    pub tone: Tone,
+    pub count: u32,
+    pub note: Option<String>,
+    pub rows: Vec<ProjectRowView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ProjectColumnsView {
+    pub open_work: bool,
+    pub repository: bool,
+    pub plans: bool,
+    pub updated: bool,
 }
 
 #[uniffi::remote(Record)]
 pub struct ProjectsView {
     pub rows: Vec<ProjectRowView>,
+    pub groups: Vec<ProjectGroupView>,
+    pub tabs: Vec<ProjectsTabView>,
+    pub tab: ProjectsTab,
+    pub filter: String,
+    pub group_by: ProjectsGroupBy,
+    pub sort: ProjectsSort,
+    pub group_choices: Vec<ProjectsGroupChoiceView>,
+    pub sort_choices: Vec<ProjectsSortChoiceView>,
+    pub columns: ProjectColumnsView,
+    pub key_hints: Vec<ProjectKeyHintView>,
     pub can_create: bool,
     pub create_disabled_reason: Option<String>,
     pub empty_message: Option<String>,
     pub stale: bool,
     pub banner: Option<String>,
     pub banner_tone: Tone,
+    pub add: Option<AddRepositoryView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ProjectPlanProgressView {
+    pub done: u32,
+    pub total: u32,
+    pub fraction: f32,
+    pub label: String,
+    pub tone: Tone,
+}
+
+#[uniffi::remote(Record)]
+pub struct ProjectPlanRowView {
+    pub row: PlanRowView,
+    pub progress: Option<ProjectPlanProgressView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ProjectPlanGroupView {
+    pub group: PlanGroup,
+    pub label: String,
+    pub tone: Tone,
+    pub count: u32,
+    pub collapsed: bool,
+    pub can_toggle: bool,
+    pub rows: Vec<ProjectPlanRowView>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ProjectSetupStepKind {
+    LinkRepository,
+    AddFolder,
+    WriteFirstPlan,
+}
+
+#[uniffi::remote(Record)]
+pub struct ProjectSetupStepView {
+    pub kind: ProjectSetupStepKind,
+    pub title: String,
+    pub detail: String,
+    pub action_label: String,
+    pub done: bool,
+    pub available: bool,
+    pub disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ProjectMissingFolderView {
+    pub path: String,
+    pub message: String,
+    pub can_delete: bool,
+    pub delete_disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ProjectSetupView {
+    pub label: String,
+    pub title: String,
+    pub progress_label: String,
+    pub steps: Vec<ProjectSetupStepView>,
+    pub suggested_repository: Option<RepositoryChoiceView>,
+    pub missing_folder: Option<ProjectMissingFolderView>,
 }
 
 #[uniffi::remote(Record)]
@@ -3982,10 +4220,22 @@ pub struct ProjectDetailView {
     pub badge: ProjectBadge,
     pub description: Option<String>,
     pub repositories: Vec<ProjectRepositoryRowView>,
+    pub repositories_empty_label: Option<String>,
     pub linkable_repositories: Vec<RepositoryChoiceView>,
     pub can_link: bool,
     pub link_disabled_reason: Option<String>,
     pub plans: Vec<PlanRowView>,
+    pub plan_groups: Vec<ProjectPlanGroupView>,
+    pub completed_expanded: bool,
+    pub properties: Vec<PropertyRowView>,
+    pub stepper: Option<StepperView>,
+    pub toolbar_stepper: Option<ToolbarStepperView>,
+    pub key_hints: Vec<ProjectKeyHintView>,
+    pub setup: Option<ProjectSetupView>,
+    pub toolbar: RouteToolbarView,
+    pub delete_confirm: Option<ProjectDeleteConfirmView>,
+    pub can_new_plan: bool,
+    pub new_plan_disabled_reason: Option<String>,
     pub plans_label: String,
     pub can_edit: bool,
     pub edit_disabled_reason: Option<String>,
@@ -4038,31 +4288,247 @@ pub struct ProjectEditorView {
     pub stale: bool,
 }
 
+#[uniffi::remote(Enum)]
+pub enum RepositoriesTab {
+    All,
+    InAProject,
+    NoProject,
+    Archived,
+}
+
+#[uniffi::remote(Enum)]
+pub enum RepositoriesGroupBy {
+    Owner,
+    None,
+}
+
+#[uniffi::remote(Enum)]
+pub enum RepositoriesSort {
+    Name,
+    Updated,
+}
+
+#[uniffi::remote(Enum)]
+pub enum RepositoriesInput {
+    SetTab {
+        tab: RepositoriesTab,
+    },
+    SetFilter {
+        text: String,
+    },
+    SetGroupBy {
+        group_by: RepositoriesGroupBy,
+    },
+    SetSort {
+        sort: RepositoriesSort,
+    },
+    AddToProject {
+        repository_id: String,
+        project_id: String,
+    },
+}
+
+#[uniffi::remote(Enum)]
+pub enum RepositoryTab {
+    AgentSetup,
+    Skills,
+    Checkouts,
+}
+
+#[uniffi::remote(Enum)]
+pub enum RepositoryDetailInput {
+    SetTab { tab: RepositoryTab },
+    Step { direction: StepDirection },
+    AskDelete,
+    CancelDelete,
+}
+
+#[uniffi::remote(Record)]
+pub struct RepositoriesTabView {
+    pub tab: RepositoriesTab,
+    pub label: String,
+    pub count: u32,
+    pub tone: Tone,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct RepositoriesGroupChoiceView {
+    pub group_by: RepositoriesGroupBy,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct RepositoriesSortChoiceView {
+    pub sort: RepositoriesSort,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct RepositoryKeyHintView {
+    pub keys: String,
+    pub label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct RepositoryOpenWorkView {
+    pub label: String,
+    pub tone: Tone,
+}
+
+#[uniffi::remote(Record)]
+pub struct RepositoryCompactRowView {
+    pub owner: Option<String>,
+    pub name: String,
+    pub open_work: Option<RepositoryOpenWorkView>,
+    pub checkouts_label: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct RepositoryAddToProjectView {
+    pub label: String,
+    pub enabled: bool,
+    pub disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct RepositoryProjectChoiceView {
+    pub project_id: String,
+    pub name: String,
+    pub badge: ProjectBadge,
+}
+
 #[uniffi::remote(Record)]
 pub struct RepositoryRowView {
     pub id: String,
     pub name: String,
+    pub owner: Option<String>,
     pub remote_url: Option<String>,
     pub default_branch: Option<String>,
     pub archived: bool,
     pub meta: String,
+    pub open_work: Option<RepositoryOpenWorkView>,
+    pub checkouts_label: Option<String>,
+    pub checkout_count: u32,
+    pub missing_checkout_count: u32,
     pub visible_projects: Vec<ProjectBadge>,
     pub more_projects: u32,
     pub project_names: Vec<String>,
+    pub in_no_project: bool,
+    pub add_to_project: Option<RepositoryAddToProjectView>,
+    pub updated_label: Option<String>,
+    pub updated_at_ms: Option<i64>,
+    pub compact: RepositoryCompactRowView,
+}
+
+#[uniffi::remote(Record)]
+pub struct RepositoryGroupView {
+    pub label: String,
+    pub show_header: bool,
+    pub tone: Tone,
+    pub count: u32,
+    pub rows: Vec<RepositoryRowView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct RepositoryColumnsView {
+    pub open_work: bool,
+    pub default_branch: bool,
+    pub checkouts: bool,
+    pub projects: bool,
+    pub updated: bool,
 }
 
 #[uniffi::remote(Record)]
 pub struct RepositoriesView {
     pub rows: Vec<RepositoryRowView>,
-    pub show_archived: bool,
-    pub archived_count: u32,
+    pub groups: Vec<RepositoryGroupView>,
+    pub tabs: Vec<RepositoriesTabView>,
+    pub tab: RepositoriesTab,
+    pub filter: String,
+    pub group_by: RepositoriesGroupBy,
+    pub sort: RepositoriesSort,
+    pub group_choices: Vec<RepositoriesGroupChoiceView>,
+    pub sort_choices: Vec<RepositoriesSortChoiceView>,
+    pub columns: RepositoryColumnsView,
+    pub key_hints: Vec<RepositoryKeyHintView>,
+    pub project_choices: Vec<RepositoryProjectChoiceView>,
     pub empty_message: Option<String>,
     pub add_actions: Vec<AddActionView>,
+    pub add_primary: AddActionView,
+    pub add_secondary: Vec<AddActionView>,
     pub empty_actions: Vec<AddActionView>,
     pub add: Option<AddRepositoryView>,
     pub stale: bool,
     pub banner: Option<String>,
     pub banner_tone: Tone,
+    pub filter_label: String,
+    pub filter_placeholder: String,
+    pub group_label: String,
+    pub sort_label: String,
+    pub tabs_label: String,
+    pub archived_label: String,
+    pub more_add_label: String,
+    pub open_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct RepositoryTabView {
+    pub tab: RepositoryTab,
+    pub label: String,
+    pub count: Option<u32>,
+    pub selected: bool,
+    pub placeholder: bool,
+    pub placeholder_message: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct RepositoryPropertiesView {
+    pub name: String,
+    pub can_rename: bool,
+    pub rename_disabled_reason: Option<String>,
+    pub host: String,
+    pub default_branch: Option<String>,
+    pub issue_tracker: Option<String>,
+    pub remote_url: Option<String>,
+    pub can_copy_remote: bool,
+    pub copy_remote_label: String,
+    pub copy_remote_accessibility: String,
+    pub copy_remote_name: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct RepositoryMetaItemView {
+    pub text: String,
+    pub mono: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct RepositoryDetailLabelsView {
+    pub archived: String,
+    pub working: String,
+    pub tabs: String,
+    pub checkouts_title: String,
+    pub checkouts_empty: String,
+    pub in_use: String,
+    pub rail: String,
+    pub properties_title: String,
+    pub name: String,
+    pub rename: String,
+    pub rename_field: String,
+    pub save: String,
+    pub host: String,
+    pub default_branch: String,
+    pub issue_tracker: String,
+    pub projects_title: String,
+    pub projects_empty: String,
+    pub rail_checkouts_empty: String,
+    pub archive: String,
+    pub unarchive: String,
+    pub delete: String,
+    pub action_notes: Vec<String>,
 }
 
 #[uniffi::remote(Enum)]
@@ -4452,6 +4918,8 @@ pub struct CheckoutRowView {
     pub path: String,
     pub kind_label: String,
     pub branch: Option<String>,
+    pub branch_label: Option<String>,
+    pub rail_detail: String,
     pub busy: bool,
 }
 
@@ -4459,6 +4927,7 @@ pub struct CheckoutRowView {
 pub struct RepositoryDetailView {
     pub repository_id: String,
     pub name: String,
+    pub owner: Option<String>,
     pub remote_url: Option<String>,
     pub default_branch: Option<String>,
     pub archived: bool,
@@ -4482,6 +4951,215 @@ pub struct RepositoryDetailView {
     pub mcp: McpRepositoryView,
     pub actions: ActionsSettingsView,
     pub publish: Option<PublishView>,
+    pub tab: RepositoryTab,
+    pub tabs: Vec<RepositoryTabView>,
+    pub properties: RepositoryPropertiesView,
+    pub stepper: Option<StepperView>,
+    pub toolbar_stepper: Option<ToolbarStepperView>,
+    pub key_hints: Vec<RepositoryKeyHintView>,
+    pub toolbar: RouteToolbarView,
+    pub delete_confirm: Option<RepositoryDeleteConfirmView>,
+    pub skills: RepositorySkillsView,
+    pub skills_card: SkillsCardView,
+    pub skill: Option<RepositorySkillDetailView>,
+    pub meta: Vec<RepositoryMetaItemView>,
+    pub labels: RepositoryDetailLabelsView,
+}
+
+#[uniffi::remote(Enum)]
+pub enum RepositorySkillsInput {
+    SetFilter { text: String },
+    SetHiddenOnly { hidden_only: bool },
+    Rescan,
+    Open { path: String },
+    Step { direction: StepDirection },
+    SelectFile { path: String },
+    SetRendered { rendered: bool },
+    CopyPath,
+    RevealInFinder,
+    OpenInEditor,
+    BackToList,
+    BackToRepository,
+}
+
+#[uniffi::remote(Enum)]
+pub enum SkillGroupKind {
+    Repository,
+    Mac,
+    Plugins,
+    NotFound,
+}
+
+#[uniffi::remote(Enum)]
+pub enum SkillContentKind {
+    Loading,
+    Failed,
+    Markdown,
+    Source,
+    TooLarge,
+    NotPreviewable,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillRowView {
+    pub key: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub found: bool,
+    pub loaded: bool,
+    pub state_label: String,
+    pub note: Option<String>,
+    pub note_tone: Tone,
+    pub options: Vec<SkillChoiceView>,
+    pub repository_id: String,
+    pub can_change: bool,
+    pub disabled_reason: Option<String>,
+    pub current: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillGroupView {
+    pub kind: SkillGroupKind,
+    pub label: String,
+    pub count: u32,
+    pub path_hint: String,
+    pub rows: Vec<SkillRowView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillsSummaryView {
+    pub loaded: u32,
+    pub hidden_here: u32,
+    pub hidden_in_settings: u32,
+    pub total: u32,
+    pub headline: String,
+    pub rows: Vec<PropertyRowView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillSourceView {
+    pub path: String,
+    pub detail: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct RepositorySkillsView {
+    pub repository_id: String,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub empty_message: Option<String>,
+    pub filter: String,
+    pub filter_placeholder: String,
+    pub hidden_only: bool,
+    pub hidden_only_label: String,
+    pub rescan_label: String,
+    pub can_rescan: bool,
+    pub summary: SkillsSummaryView,
+    pub groups: Vec<SkillGroupView>,
+    pub sources_heading: String,
+    pub sources: Vec<SkillSourceView>,
+    pub scanned_note: Option<String>,
+    pub settings_action: ToolbarActionView,
+    pub key_hints: Vec<PropertyRowView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillsCardView {
+    pub title: String,
+    pub headline: Option<String>,
+    pub detail: Option<String>,
+    pub hidden_detail: Option<String>,
+    pub message: Option<String>,
+    pub action_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillSourceLineView {
+    pub number: u32,
+    pub text: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillModeChoiceView {
+    pub rendered: bool,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillContentView {
+    pub kind: SkillContentKind,
+    pub path: String,
+    pub header: String,
+    pub is_other_file: bool,
+    pub back_label: Option<String>,
+    pub markdown: Option<Document>,
+    pub source_lines: Vec<SkillSourceLineView>,
+    pub rendered: bool,
+    pub modes: Vec<SkillModeChoiceView>,
+    pub notice: Option<String>,
+    pub notice_action_label: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillFileRowView {
+    pub path: String,
+    pub detail: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillFieldView {
+    pub key: String,
+    pub value: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillChoiceBlockView {
+    pub heading: String,
+    pub name: String,
+    pub repository_id: String,
+    pub options: Vec<SkillChoiceView>,
+    pub explanation: String,
+    pub can_change: bool,
+    pub disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct RepositorySkillDetailView {
+    pub repository_id: String,
+    pub path: String,
+    pub name: String,
+    pub loaded: bool,
+    pub state_label: String,
+    pub state_tone: Tone,
+    pub source_label: String,
+    pub folder_label: String,
+    pub slash_label: String,
+    pub files_label: String,
+    pub rail: Vec<SkillGroupView>,
+    pub rail_heading: String,
+    pub frontmatter: Vec<SkillFieldView>,
+    pub choice: SkillChoiceBlockView,
+    pub properties_heading: String,
+    pub properties: Vec<PropertyRowView>,
+    pub files_heading: String,
+    pub files: Vec<SkillFileRowView>,
+    pub files_note: Option<String>,
+    pub content: SkillContentView,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub stepper: Option<StepperView>,
+    pub toolbar: RouteToolbarView,
+    pub key_hints: Vec<PropertyRowView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct RepositoryDeleteConfirmView {
+    pub title: String,
+    pub message: String,
+    pub confirm_label: String,
+    pub cancel_label: String,
 }
 
 #[uniffi::remote(Record)]
@@ -8112,6 +8790,7 @@ pub struct McpImportRowView {
     pub picked: bool,
     pub rename: Option<McpImportRenameView>,
     pub warnings: Vec<String>,
+    pub rename_label: String,
 }
 
 #[uniffi::remote(Record)]
@@ -8130,6 +8809,9 @@ pub struct McpImportView {
     pub importing: bool,
     pub error: Option<String>,
     pub notice: Option<String>,
+    pub title: String,
+    pub cancel_label: String,
+    pub hint: String,
 }
 
 #[uniffi::remote(Record)]
@@ -8239,12 +8921,14 @@ pub struct McpOverrideRowView {
     pub name: String,
     pub detail: Option<String>,
     pub effective_on: bool,
+    pub inherited_on: bool,
     pub status_label: String,
     pub source_label: String,
     pub badges: Vec<McpBadgeView>,
     pub options: Vec<McpChoiceView>,
     pub can_change: bool,
     pub transport: Option<McpTransportOverrideView>,
+    pub group_label: String,
 }
 
 #[uniffi::remote(Record)]
@@ -8325,6 +9009,10 @@ pub struct McpRepositoryView {
     pub heading: String,
     pub note: String,
     pub rows: Vec<McpOverrideRowView>,
+    pub summary: String,
+    pub on_count: u32,
+    pub off_count: u32,
+    pub overridden_count: u32,
     pub loaded: bool,
     pub empty_message: Option<String>,
     pub can_change: bool,
@@ -8332,4 +9020,17 @@ pub struct McpRepositoryView {
     pub error: Option<String>,
     pub import: McpImportView,
     pub skills: SkillsRepositoryView,
+    pub add_by_url: McpAddByUrlView,
+}
+
+#[uniffi::remote(Record)]
+pub struct McpAddByUrlView {
+    pub label: String,
+    pub expanded_label: String,
+    pub collapsed_label: String,
+    pub name_label: String,
+    pub name_placeholder: String,
+    pub url_label: String,
+    pub url_placeholder: String,
+    pub submit_label: String,
 }

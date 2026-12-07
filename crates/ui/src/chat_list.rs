@@ -322,7 +322,7 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
 /// option, and a radio menu. Closes on a pick, a click outside and Escape.
 #[component]
 pub(crate) fn ChoiceButton(
-    label: &'static str,
+    label: String,
     /// Each choice's text and whether it is the chosen one.
     options: Vec<(String, bool)>,
     onpick: EventHandler<usize>,

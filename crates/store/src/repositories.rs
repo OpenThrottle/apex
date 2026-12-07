@@ -6,6 +6,7 @@ use ot_api::domain::{
     Checkout, CheckoutId, CheckoutKind, NewCheckout, NewRepository, Repository, RepositoryId,
     RepositoryPatch, ResolvedCheckout, UnixMillis, normalize_path, normalize_remote_url,
 };
+use ot_api::{PlanActivity, RepositoryActivity};
 use sqlx::SqliteConnection;
 
 use crate::events::{Change, EntityChanged, record_change};
@@ -446,6 +447,45 @@ impl Store {
         .await?
         .into_iter()
         .map(Repository::try_from)
+        .collect()
+    }
+
+    /// Per repository, archived ones included and by name: checkout counts and where the plans
+    /// that run in it stand. One query, so the list never asks per row.
+    pub async fn repository_activity(&self) -> Result<Vec<RepositoryActivity>, StoreError> {
+        sqlx::query!(
+            r#"SELECT r.id AS "id!",
+                      (SELECT count(*) FROM repository_checkouts WHERE repository_id = r.id) AS "checkouts!: i64",
+                      (SELECT count(*) FROM repository_checkouts WHERE repository_id = r.id
+                         AND missing_since IS NOT NULL) AS "missing!: i64",
+                      (SELECT count(*) FROM plans WHERE repository_id = r.id
+                         AND status IN ('PENDING', 'QUEUED', 'IN_PROGRESS', 'BLOCKED')) AS "open!: i64",
+                      (SELECT count(*) FROM plans WHERE repository_id = r.id
+                         AND status = 'IN_PROGRESS') AS "running!: i64",
+                      (SELECT count(*) FROM plans WHERE repository_id = r.id
+                         AND status = 'BLOCKED') AS "blocked!: i64",
+                      max(r.updated_at, coalesce((SELECT max(updated_at) FROM plans WHERE repository_id = r.id), 0))
+                         AS "last_activity_at!: i64"
+               FROM repositories r
+               ORDER BY r.name, r.id"#,
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(|row| {
+            let count = |n: i64| u32::try_from(n).map_err(StoreError::corrupt);
+            Ok(RepositoryActivity {
+                repository_id: row.id.parse().map_err(StoreError::corrupt)?,
+                checkout_count: count(row.checkouts)?,
+                missing_checkout_count: count(row.missing)?,
+                plans: PlanActivity {
+                    open: count(row.open)?,
+                    running: count(row.running)?,
+                    blocked: count(row.blocked)?,
+                    last_activity_at: Some(UnixMillis(row.last_activity_at)),
+                },
+            })
+        })
         .collect()
     }
 

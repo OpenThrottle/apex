@@ -98,3 +98,123 @@ struct FieldError: View {
 
 /// A random seed for the model's shuffles and new-project colours.
 func newSeed() -> UInt64 { UInt64.random(in: UInt64.min...UInt64.max) }
+
+/// The key strip under a Projects or Repositories list or page: each key as a cap with what it does.
+/// The hints come from the model; the strip is left out on iOS.
+struct KeyStrip: View {
+    let hints: [(keys: String, label: String)]
+    private let scale = OTScale()
+
+    var body: some View {
+        OTHStack(spacing: .lg) {
+            ForEach(Array(hints.enumerated()), id: \.offset) { _, hint in
+                OTHStack(spacing: .xs) {
+                    ForEach(Array(hint.keys.split(separator: " ").enumerated()), id: \.offset) { _, key in
+                        // A "/" between two keys ("J / K") is the word between them, not a key.
+                        if key == "/" { Text("/") } else { Keycap(text: String(key)) }
+                    }
+                    Text(hint.label)
+                }
+            }
+            OTSpacer(minLength: .sm)
+        }
+        .otFont(.caption)
+        .foregroundStyle(Tokens.Colors.textMuted)
+        .lineLimit(1)
+        .otPadding(.horizontal, .lg)
+        .frame(minHeight: scale(34))
+        .overlay(alignment: .top) { Rectangle().fill(Tokens.Colors.border).frame(height: 1) }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct ProjectKeyStrip: View {
+    let hints: [ProjectKeyHintView]
+
+    var body: some View { KeyStrip(hints: hints.map { ($0.keys, $0.label) }) }
+}
+
+/// A page card (the Repository page's MCP servers, Actions and Skills cards): a heading row with
+/// the title, a muted note and a trailing count, over its rows. A row draws its own top hairline.
+struct PageCard<Content: View>: View {
+    let title: String
+    var note: String?
+    var count: String?
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        SettingsCard {
+            OTHStack(spacing: .md) {
+                Text(title).otFont(.caption, weight: .semibold).foregroundStyle(Tokens.Colors.text)
+                    .accessibilityAddTraits(.isHeader)
+                if let note, !note.isEmpty {
+                    Text(note).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted).lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                OTSpacer(minLength: .sm)
+                if let count, !count.isEmpty {
+                    Text(count).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted).lineLimit(1)
+                        .fixedSize()
+                }
+            }
+            .otPadding(.horizontal, .lg)
+            .otPadding(.vertical, .md)
+            content
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(title)
+    }
+}
+
+/// A text-style button in the accent colour (a rail's "Rescan", "Remove", "Unlink").
+struct RailLink: View {
+    let title: String
+    var enabled = true
+    var reason: String?
+    var label: String?
+    let action: () -> Void
+
+    var body: some View {
+        Button(title, action: action)
+            .buttonStyle(.plain)
+            .otFont(.body)
+            .foregroundStyle(OTTheme.toneActive)
+            .opacity(enabled ? 1 : Tokens.Opacity.disabled)
+            .disabled(!enabled)
+            .help(enabled ? "" : reason ?? "")
+            .accessibilityLabel(label ?? title)
+            .accessibilityHint(enabled ? "" : reason ?? "")
+    }
+}
+
+/// A rail section's heading: the title with a trailing count or control.
+struct RailHead<Trailing: View>: View {
+    let title: String
+    @ViewBuilder var trailing: Trailing
+
+    var body: some View {
+        OTHStack(spacing: .sm) {
+            Text(title).otFont(.body, weight: .semibold).foregroundStyle(Tokens.Colors.textMuted)
+                .accessibilityAddTraits(.isHeader)
+            OTSpacer(minLength: .sm)
+            trailing
+        }
+    }
+}
+
+/// A raised card for the rail: surface, border and a warning border when `warn`.
+struct RailCard<Content: View>: View {
+    var warn = false
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        content
+            .otPadding(.md)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Tokens.Colors.surfaceRaised, in: RoundedRectangle(cornerRadius: Tokens.Radius.md))
+            .overlay(
+                RoundedRectangle(cornerRadius: Tokens.Radius.md)
+                    .stroke(warn ? Tokens.Colors.toneWarning.opacity(Tokens.Opacity.outline) : Tokens.Colors.border)
+            )
+    }
+}

@@ -80,7 +80,7 @@ window.addEventListener('keydown', (event) => {
     const typing = active && active.closest
       && active.closest('input, textarea, select, [contenteditable]:not([contenteditable=false])');
     const field = document.getElementById('plans-filter') || document.getElementById('chat-filter')
-      || document.getElementById('issues-filter');
+      || document.getElementById('issues-filter') || document.getElementById('projects-filter') || document.getElementById('repositories-filter') || document.getElementById('skills-filter');
     if (!typing && field) {
       event.preventDefault();
       event.stopPropagation();

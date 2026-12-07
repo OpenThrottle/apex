@@ -39,6 +39,7 @@ use crate::project_editor::{self, AvatarChange, ProjectSave};
 use crate::projects::{self, ProjectWrite};
 use crate::publish;
 use crate::repositories::{self, RepositoryWrite};
+use crate::repository_skills;
 use crate::run_config;
 use crate::run_screen::{self, TaskSnapshot};
 use crate::schedule_detail;
@@ -1806,7 +1807,13 @@ pub(crate) async fn perform<C: AppClient>(
                     catalog::Event::LoadFailed { failure }
                 }
             };
+            let loaded_ok = matches!(event, catalog::Event::Loaded { .. });
             out.send(Event::Catalog(event));
+            if loaded_ok {
+                // A failed activity load is not a failed catalog: the list just shows no counts.
+                let activity = client.repository_activity().await.unwrap_or_default();
+                out.send(Event::Catalog(catalog::Event::ActivityLoaded { activity }));
+            }
         }
         Effect::LoadCheckouts { repository_id } => {
             let event = match client.checkout_list(Some(repository_id)).await {
@@ -1823,6 +1830,36 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Repository(event));
+        }
+        Effect::LoadRepositorySkills { repository_id } => {
+            let outcome = client.repository_skills(repository_id).await;
+            if let Err(failure) = &outcome {
+                out.failed(failure);
+            }
+            out.send(Event::RepositorySkills(repository_skills::Event::Loaded {
+                repository_id,
+                outcome,
+            }));
+        }
+        Effect::ReadRepositorySkill {
+            repository_id,
+            skill_path,
+            file,
+        } => {
+            let outcome = client
+                .repository_read_skill(repository_id, skill_path.clone(), file.clone())
+                .await;
+            if let Err(failure) = &outcome {
+                out.failed(failure);
+            }
+            out.send(Event::RepositorySkills(
+                repository_skills::Event::FileLoaded {
+                    repository_id,
+                    skill_path,
+                    file: file.unwrap_or_else(|| repository_skills::SKILL_FILE.to_owned()),
+                    outcome,
+                },
+            ));
         }
         Effect::WriteRepository {
             repository_id,
@@ -2313,6 +2350,8 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::Toast(_)
         | Effect::ToastTimer { .. }
         | Effect::CopyText { .. }
+        | Effect::RevealPath { .. }
+        | Effect::OpenInEditor { .. }
         | Effect::OpenUrl { .. }
         | Effect::Reconnect
         | Effect::RetryPace { .. }

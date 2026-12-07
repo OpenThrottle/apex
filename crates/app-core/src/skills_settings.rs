@@ -156,6 +156,11 @@ pub(crate) struct SkillsBlock {
 }
 
 impl SkillsBlock {
+    /// Every skill someone set the visibility of, once read.
+    pub(crate) fn visibility(&self) -> Option<&[SkillVisibility]> {
+        self.skills.as_deref()
+    }
+
     pub(crate) fn loaded(&mut self, skills: Vec<SkillVisibility>) {
         self.skills = Some(skills);
         self.error = None;

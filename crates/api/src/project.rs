@@ -2,7 +2,7 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use ot_domain::{AvatarMime, Project, ProjectId, Repository, RepositoryId};
+use ot_domain::{AvatarMime, Project, ProjectId, Repository, RepositoryId, UnixMillis};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// A project with its repositories and how many plans belong to it.
@@ -13,6 +13,36 @@ pub struct ProjectSummary {
     /// The linked repositories by name, archived ones included (a link outlives archiving).
     pub repository_ids: Vec<RepositoryId>,
     pub plan_count: u32,
+    /// Where the project's plans stand, for the list's open-work and updated columns.
+    #[serde(default)]
+    pub activity: PlanActivity,
+}
+
+/// How many of a set of plans (a project's, or those that run in a repository) are still open,
+/// and when the set last changed. Computed in the list query itself, never per row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanActivity {
+    /// `PENDING`, `QUEUED`, `IN_PROGRESS` and `BLOCKED` plans.
+    pub open: u32,
+    /// `IN_PROGRESS` plans.
+    pub running: u32,
+    /// `BLOCKED` plans: the ones that need the user.
+    pub blocked: u32,
+    /// The newest `updated_at` of the owner itself and of its plans.
+    pub last_activity_at: Option<UnixMillis>,
+}
+
+/// What `repository.activity` returns per repository: its checkouts and the plans that run in it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepositoryActivity {
+    pub repository_id: RepositoryId,
+    /// Every registered checkout (primary, worktrees and clones), missing ones included.
+    pub checkout_count: u32,
+    /// Checkouts whose folder is gone (`Checkout::missing_since`).
+    pub missing_checkout_count: u32,
+    pub plans: PlanActivity,
 }
 
 /// Bytes that travel as a standard-alphabet, padded base64 string.
