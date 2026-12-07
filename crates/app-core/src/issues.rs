@@ -3484,7 +3484,7 @@ mod tests {
     use crate::{Intent, RetryTarget};
     use ot_client::domain::{
         CheckoutId, HideReason, IssueCapabilities, IssueCount, IssuePermissions, IssueStateFilter,
-        IssueType, LinkedWorkEntry, Repository, SettingKey, UnixMillis,
+        LinkedWorkEntry, Repository, SettingKey, UnixMillis,
     };
     use serde_json::json;
 
@@ -6496,21 +6496,7 @@ mod tests {
     fn a_jira_issue_shows_type_assignee_priority_sprint_story_points_and_parent() {
         let mut rig = Rig::new();
         use_jira(&mut rig);
-        let key = open_first(&mut rig);
-        // The type is what the tracker reports for the issue.
-        let token = rig.screen.detail.as_ref().map(|d| d.token).expect("open");
-        let mut issue = rig.daemon.issues_get_now(rig.apex, &key).expect("issue");
-        issue.issue_type = Some(IssueType {
-            id: "10001".to_owned(),
-            name: "Story".to_owned(),
-            description: None,
-            color: None,
-        });
-        let effects = rig.screen.update(Event::IssueLoaded {
-            token,
-            result: Ok(Box::new(issue)),
-        });
-        rig.run(effects);
+        open_first(&mut rig);
         let d = detail(&rig);
         assert_eq!(
             property_labels(&d),
@@ -6526,7 +6512,13 @@ mod tests {
                 "Labels"
             ]
         );
-        assert_eq!(property(&d, "Type").value, "Story");
+        // The demo board's issues carry Jira's own types; Jira reads a type but cannot change it.
+        assert!(
+            ["Story", "Bug", "Task"].contains(&property(&d, "Type").value.as_str()),
+            "{}",
+            property(&d, "Type").value
+        );
+        assert!(property(&d, "Type").picker.is_none());
         assert!(
             property(&d, "Sprint").value.starts_with("Sprint 12"),
             "{}",
