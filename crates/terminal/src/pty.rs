@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::{Notify, broadcast, watch};
 
+use crate::screen::Screen;
 use crate::{Limits, Scrollback, TerminalError};
 
 /// How long the exit is held back for the reader to drain the PTY's last output.
@@ -97,7 +98,7 @@ pub struct TerminalSpec {
     pub shell_args: Vec<String>,
     /// Initial size; `None` is 24 rows by 80 columns.
     pub size: Option<(u16, u16)>,
-    /// Scrollback bounds.
+    /// History bounds.
     pub limits: Limits,
     /// How long `stop` waits after SIGTERM before SIGKILL.
     pub stop_grace: Duration,
@@ -153,20 +154,32 @@ impl TerminalSpec {
     }
 }
 
-/// History plus the live stream, taken atomically by [`Terminal::attach`].
+/// The screen plus the live stream, taken atomically by [`Terminal::attach`].
 #[derive(Debug)]
 pub struct Attach {
-    /// The scrollback at the moment of attaching.
+    /// With `start` `None`: the screen and its history at the moment of attaching, rendered as
+    /// output that rebuilds them in a fresh terminal of the same size (plan 01a2445b). Not the
+    /// bytes the program printed: its size follows the grid, not how much was printed to draw it.
+    ///
+    /// With `start`: the raw bytes printed from offset `start` on, for a reader that already holds
+    /// everything before it.
     pub snapshot: Vec<u8>,
-    /// The offset of `snapshot[0]` in everything the terminal has printed (plan a80e5bd0): a client
-    /// that kept an earlier snapshot and its chunks adds only what follows its own end.
-    pub start: u64,
+    /// Where raw `snapshot` bytes begin; `None` for a rendered snapshot.
+    pub start: Option<u64>,
+    /// How many bytes the terminal had printed when the snapshot was taken: the offset, in
+    /// everything it printed, of the first byte of `live` (plan a80e5bd0). A client that already
+    /// drew up to exactly this offset can keep what it drew.
+    pub end: u64,
     /// Every chunk after the snapshot, in order, none repeated. On `RecvError::Lagged` chunks were
     /// lost: attach again. It closes when the terminal exits and its output is drained.
     pub live: broadcast::Receiver<Arc<[u8]>>,
 }
 
 struct Output {
+    /// Everything printed, parsed (plan 01a2445b). Fed under this lock, so a snapshot and the live
+    /// stream split the output at one byte.
+    screen: Screen,
+    /// The newest raw bytes, for a reader catching up.
     scrollback: Scrollback,
     /// Dropped at exit, which closes every receiver.
     live: Option<broadcast::Sender<Arc<[u8]>>>,
@@ -193,6 +206,9 @@ struct Inner {
     exit: watch::Sender<Option<Finished>>,
     /// Pinged on every chunk of input and output: the cue to look at [`Terminal::is_busy`] again.
     activity: Notify,
+    /// The name of the last foreground group leader looked up, so a steady program costs no
+    /// lookup per read.
+    program: Mutex<Option<(i32, Option<String>)>>,
 }
 
 /// One running or finished command under a PTY. Cheap to clone; clones share the terminal.
@@ -218,6 +234,26 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn io_err(e: impl fmt::Display) -> TerminalError {
     TerminalError::Io(e.to_string())
+}
+
+/// The name of process `pid` (`vim`, not `/usr/bin/vim`), or `None` when it is gone or unreadable.
+fn process_name(pid: i32) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    let raw = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    #[cfg(not(target_os = "linux"))]
+    let raw = {
+        // `ps` prints the executable's path on macOS and its name elsewhere.
+        let out = std::process::Command::new("/bin/ps")
+            .args(["-o", "comm=", "-p", &pid.to_string()])
+            .output()
+            .ok()?;
+        String::from_utf8(out.stdout).ok()?
+    };
+    let raw = raw.trim();
+    let name = Path::new(raw).file_name()?.to_string_lossy();
+    // A login shell's `argv[0]` is `-zsh`; the program is `zsh`.
+    let name = name.trim_start_matches('-');
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 /// Orders finishes across terminals, for "oldest finished first".
@@ -276,6 +312,7 @@ impl Terminal {
             stop_grace: spec.stop_grace,
             pid: child.process_id(),
             output: Mutex::new(Output {
+                screen: Screen::new(rows, cols, spec.limits.max_lines),
                 scrollback: Scrollback::new(spec.limits),
                 live: Some(live),
             }),
@@ -283,6 +320,7 @@ impl Terminal {
             writer: Mutex::new(writer),
             exit,
             activity: Notify::new(),
+            program: Mutex::new(None),
         });
 
         let (drained_tx, drained_rx) = mpsc::channel::<()>();
@@ -300,8 +338,9 @@ impl Terminal {
                 let chunk: Arc<[u8]> = Arc::from(&buf[..n]);
                 reading.activity.notify_one();
                 let mut out = lock(&reading.output);
+                out.screen.feed(&chunk);
                 out.scrollback.push(&chunk);
-                // No receivers is fine: the scrollback has it.
+                // No receivers is fine: the screen has it.
                 if let Some(live) = &out.live {
                     let _ = live.send(chunk);
                 }
@@ -404,6 +443,37 @@ impl Terminal {
             .is_some_and(|foreground| foreground != shell)
     }
 
+    /// The title the program set with OSC 0 or 2 (a shell's prompt, vim, ssh); `None` when it set
+    /// none, reset it, or cleared it.
+    #[must_use]
+    pub fn title(&self) -> Option<String> {
+        lock(&self.inner.output).screen.title()
+    }
+
+    /// The name of the program in the foreground of an interactive shell (`vim`, `cargo`): its
+    /// foreground process group's leader, read as [`Terminal::is_busy`] does. `None` for a command
+    /// terminal, an idle shell, an ended terminal, or when the name cannot be read.
+    #[must_use]
+    pub fn foreground_program(&self) -> Option<String> {
+        if !self.inner.interactive || !self.is_running() {
+            return None;
+        }
+        let shell = self.inner.pid.and_then(|p| i32::try_from(p).ok())?;
+        let leader = lock(&self.inner.master).process_group_leader()?;
+        if leader == shell {
+            return None;
+        }
+        let mut last = lock(&self.inner.program);
+        if let Some((pid, name)) = last.as_ref()
+            && *pid == leader
+        {
+            return name.clone();
+        }
+        let name = process_name(leader);
+        *last = Some((leader, name.clone()));
+        name
+    }
+
     /// Resolves after input or output since the last call returned (one wake-up is kept, so a
     /// burst is one). The cue to look at [`Terminal::is_busy`] again.
     pub async fn activity(&self) {
@@ -415,20 +485,40 @@ impl Terminal {
         self.inner.exit.borrow().as_ref().map(|f| f.seq)
     }
 
-    /// The history and the live stream, atomically: the receiver is created while the buffer lock
-    /// is held, and the reader thread appends and broadcasts under that same lock, so the snapshot
+    /// The screen and the live stream, atomically: the receiver is created while the output lock
+    /// is held, and the reader thread parses and broadcasts under that same lock, so the snapshot
     /// and the receiver neither miss nor repeat a byte.
     #[must_use]
     pub fn attach(&self) -> Attach {
+        self.attach_from(None)
+    }
+
+    /// [`Terminal::attach`] for a reader that holds everything printed before offset `from`: it
+    /// gets the raw bytes after it while the [`Scrollback`] still keeps them all, and the rendered
+    /// screen otherwise.
+    #[must_use]
+    pub fn attach_from(&self, from: Option<u64>) -> Attach {
         let out = lock(&self.inner.output);
         let live = match &out.live {
             Some(tx) => tx.subscribe(),
             // Finished: hand back a receiver that is already closed.
             None => broadcast::channel(1).1,
         };
+        let end = out.scrollback.end();
+        if let Some((start, bytes)) = from.and_then(|f| Some((f, out.scrollback.since(f)?))) {
+            return Attach {
+                snapshot: bytes,
+                start: Some(start),
+                end,
+                live,
+            };
+        }
+        let snapshot = out.screen.snapshot();
+        tracing::debug!(target: "ot_timing", hop = "pty.snapshot", bytes = snapshot.len());
         Attach {
-            snapshot: out.scrollback.snapshot(),
-            start: out.scrollback.start(),
+            snapshot,
+            start: None,
+            end,
             live,
         }
     }
@@ -455,10 +545,10 @@ impl Terminal {
         wrote
     }
 
-    /// Resizes the terminal.
+    /// Resizes the terminal, and its parsed screen with it.
     ///
     /// # Errors
-    /// [`TerminalError::Io`] if the PTY refuses.
+    /// [`TerminalError::Io`] if the PTY refuses; the parsed screen keeps its size then.
     pub fn resize(&self, rows: u16, cols: u16) -> Result<(), TerminalError> {
         lock(&self.inner.master)
             .resize(PtySize {
@@ -467,7 +557,35 @@ impl Terminal {
                 pixel_width: 0,
                 pixel_height: 0,
             })
-            .map_err(io_err)
+            .map_err(io_err)?;
+        lock(&self.inner.output).screen.resize(rows, cols);
+        Ok(())
+    }
+
+    /// Searches the scrollback and the screen for the regex `query`; see [`crate::SearchHit`] for
+    /// the coordinates. Holds the output lock while it scans, so the match count is capped
+    /// (`max_matches`, at most [`crate::MAX_SEARCH_MATCHES`]).
+    ///
+    /// # Errors
+    /// [`TerminalError::InvalidQuery`] when `query` is not a valid regular expression.
+    pub fn search(
+        &self,
+        query: &str,
+        case_sensitive: bool,
+        max_matches: usize,
+    ) -> Result<crate::SearchResult, TerminalError> {
+        self.with_screen(|screen| crate::search::run(screen, query, case_sensitive, max_matches))
+    }
+
+    /// The visible rows, and the last `scrollback` lines of history above them, as plain text; see
+    /// [`crate::ScreenText`]. `scrollback` is capped at the history kept.
+    pub fn read_screen(&self, scrollback: usize) -> crate::ScreenText {
+        self.with_screen(|screen| crate::read::read(screen, scrollback))
+    }
+
+    /// Runs `f` on the parsed screen, under the lock the reader feeds it under.
+    pub(crate) fn with_screen<R>(&self, f: impl FnOnce(&Screen) -> R) -> R {
+        f(&lock(&self.inner.output).screen)
     }
 
     /// Waits until the process has exited (and its output is drained) and returns how.
@@ -551,4 +669,89 @@ enum Sig {
     Hup,
     Term,
     Kill,
+}
+
+#[cfg(test)]
+mod tests {
+    use alacritty_terminal::grid::Dimensions;
+    use alacritty_terminal::index::{Column, Line};
+
+    use super::*;
+
+    fn spec(command: &str) -> TerminalSpec {
+        let mut spec = TerminalSpec::new(command, std::env::temp_dir());
+        spec.shell = Some("/bin/sh".into());
+        // A login shell reads the profile; a home with none keeps its output off the screen.
+        spec.env = BTreeMap::from([
+            ("PATH".to_string(), "/usr/bin:/bin".to_string()),
+            (
+                "HOME".to_string(),
+                std::env::temp_dir().to_string_lossy().into_owned(),
+            ),
+        ]);
+        spec.size = Some((5, 20));
+        spec
+    }
+
+    fn row(t: &Terminal, line: i32) -> String {
+        t.with_screen(|s| {
+            let grid = s.term().grid();
+            (0..grid.columns())
+                .map(|c| grid[Line(line)][Column(c)].c)
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        })
+    }
+
+    #[tokio::test]
+    async fn the_screen_holds_what_the_pty_printed() {
+        let t = Terminal::spawn("k", spec("printf 'one\\ntwo'")).expect("spawn");
+        assert!(t.wait_exit().await.success());
+        assert_eq!(
+            (row(&t, 0), row(&t, 1)),
+            ("one".to_owned(), "two".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn search_reads_the_live_screen_and_its_history() {
+        // A 5-row screen: the first lines scroll into history.
+        let t = Terminal::spawn("k", spec("for i in 1 2 3 4 5 6 7 8; do echo line$i; done"))
+            .expect("spawn");
+        assert!(t.wait_exit().await.success());
+        let r = t.search("LINE[2-7]", false, 100).expect("search");
+        assert_eq!(r.hits.len(), 6);
+        assert_eq!(r.hits[0].text, "line2");
+        assert!(t.search("LINE", true, 100).expect("search").hits.is_empty());
+        assert!(matches!(
+            t.search("[", false, 10),
+            Err(TerminalError::InvalidQuery(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn read_screen_returns_the_rows_and_asked_for_history() {
+        let t = Terminal::spawn("k", spec("for i in 1 2 3 4 5 6 7 8; do echo line$i; done"))
+            .expect("spawn");
+        assert!(t.wait_exit().await.success());
+        let screen = t.read_screen(0);
+        assert_eq!(screen.rows, 5);
+        assert_eq!(screen.lines.len(), 5);
+        assert!(screen.lines.iter().any(|l| l == "line8"));
+        assert!(!screen.lines.iter().any(|l| l == "line1"));
+        let more = t.read_screen(100);
+        assert_eq!(more.lines.first().map(String::as_str), Some("line1"));
+        assert_eq!(more.lines.len(), 5 + more.scrollback_lines as usize);
+    }
+
+    #[tokio::test]
+    async fn resize_reaches_the_screen() {
+        let t = Terminal::spawn("k", spec("sleep 5")).expect("spawn");
+        t.resize(10, 40).expect("resize");
+        let (rows, cols) =
+            t.with_screen(|s| (s.term().grid().screen_lines(), s.term().grid().columns()));
+        assert_eq!((rows, cols), (10, 40));
+        t.stop().await;
+    }
 }

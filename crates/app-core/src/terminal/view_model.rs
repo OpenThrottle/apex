@@ -180,6 +180,11 @@ impl TerminalViewModel {
     }
 
     /// The daemon says it became busy or idle (a `busy` event).
+    pub(crate) fn set_title(&mut self, title: String, program: Option<String>) {
+        self.summary.title = title;
+        self.summary.program = program;
+    }
+
     pub(crate) const fn set_busy(&mut self, busy: bool) {
         self.summary.busy = busy;
     }
@@ -224,9 +229,14 @@ impl TerminalViewModel {
         self.generation = generation;
         self.attach = Attach::Attaching;
         self.error = None;
+        let from = {
+            let buffer = self.lock();
+            buffer.printed().filter(|_| !buffer.is_empty())
+        };
         vec![Effect::SubscribeTerminalOutput {
             terminal_id: self.summary.id.clone(),
             generation,
+            from,
         }]
     }
 
@@ -242,8 +252,8 @@ impl TerminalViewModel {
             return false;
         }
         match item {
-            TerminalOutput::Snapshot { data, start } => {
-                self.lock().snapshot(start, &data.0);
+            TerminalOutput::Snapshot { data, start, end } => {
+                self.lock().snapshot(start, end, &data.0);
                 self.attach = Attach::Attached;
                 self.error = None;
             }
@@ -317,6 +327,12 @@ impl TerminalViewModel {
         vec![Effect::RestartTerminal {
             terminal_id: self.summary.id.clone(),
         }]
+    }
+
+    /// Where the buffer stands, `(epoch, end offset)`: it moves whenever output arrives.
+    pub(crate) fn mark(&self) -> (u64, u64) {
+        let buffer = self.lock();
+        (buffer.epoch(), buffer.end())
     }
 
     /// Drop the shared bytes: the terminal is gone.

@@ -1053,6 +1053,9 @@ pub enum Effect {
     SubscribeTerminalOutput {
         terminal_id: TerminalId,
         generation: u64,
+        /// How much of the output the client's buffer has seen (plan 01a2445b): the daemon sends
+        /// what followed instead of the rendered screen while it still can. `None`: nothing held.
+        from: Option<u64>,
     },
     UnsubscribeTerminalOutput,
     /// Keystrokes or a paste for a running terminal.
@@ -1073,6 +1076,19 @@ pub enum Effect {
     },
     DismissTerminal {
         terminal_id: TerminalId,
+    },
+    /// After `delay`, report the find bar's `SearchDebounced { token }`.
+    TerminalSearchDebounce {
+        token: u64,
+        delay: Duration,
+    },
+    /// `terminals.search` with `query`, a regex. `generation` is echoed back so an answer to an
+    /// older search is dropped.
+    SearchTerminal {
+        terminal_id: TerminalId,
+        query: String,
+        case_sensitive: bool,
+        generation: u64,
     },
     /// Read `terminal.shell` and `terminal.shellArgs` (global) for Settings › Terminal.
     LoadTerminalSettings,

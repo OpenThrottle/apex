@@ -132,6 +132,23 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
                 outcome,
             }));
         }
+        Effect::SearchTerminal {
+            terminal_id,
+            query,
+            case_sensitive,
+            generation,
+        } => {
+            let outcome = settle(
+                out,
+                client
+                    .terminals_search(terminal_id, query, case_sensitive, None)
+                    .await,
+            );
+            out.send(terminal_event(terminal::Event::Searched {
+                generation,
+                outcome,
+            }));
+        }
         Effect::LoadTerminalSettings => {
             let shell = client
                 .get_setting(SettingsScope::Global, SettingKey::TerminalShell)

@@ -531,6 +531,24 @@ pub enum Intent {
     DismissTerminal {
         terminal_id: String,
     },
+    /// ⌘F (Ctrl+Shift+F off macOS) in the terminal panel: open the find bar over the focused
+    /// terminal, or put the keyboard back in its field.
+    OpenTerminalSearch,
+    /// Esc in the find bar.
+    CloseTerminalSearch,
+    /// The find field's text.
+    SetTerminalSearchQuery {
+        query: String,
+    },
+    /// The find bar's Match case toggle.
+    SetTerminalSearchCaseSensitive {
+        case_sensitive: bool,
+    },
+    /// Enter (`Next`: the older match, up) or ⇧Enter (`Previous`: the newer one, down) in the find
+    /// bar, wrapping.
+    StepTerminalSearch {
+        direction: StepDirection,
+    },
 
     // ----- chat (ADR-24) -----
     /// Show a conversation by pushing it over the chat list (the compact layout). `None` is a new
@@ -4234,7 +4252,12 @@ impl App {
             | Intent::ResizeTerminal { .. }
             | Intent::StopTerminal { .. }
             | Intent::RestartTerminal { .. }
-            | Intent::DismissTerminal { .. } => self.actions_intent(intent),
+            | Intent::DismissTerminal { .. }
+            | Intent::OpenTerminalSearch
+            | Intent::CloseTerminalSearch
+            | Intent::SetTerminalSearchQuery { .. }
+            | Intent::SetTerminalSearchCaseSensitive { .. }
+            | Intent::StepTerminalSearch { .. } => self.actions_intent(intent),
             intent => self.schedule_intent(intent),
         }
     }

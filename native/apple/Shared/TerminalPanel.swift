@@ -5,6 +5,12 @@
 // `AppHandle.terminalBytes` and feeds them in, and sends keystrokes (`terminalInput`) and its grid
 // size (`resizeTerminal`) back. Only the focused terminal has a widget: a tab switch draws the new
 // one from the newest lines of its buffer.
+//
+// The find bar (`TerminalFindBar`, plan 01a2445b) draws app-core's `TerminalSearchView` under the
+// tabs, as the Dioxus one does: ⌘F in the terminal opens it, Return and ⇧Return step, Esc closes.
+// The current match arrives as rows above the last row; the coordinator turns that into a SwiftTerm
+// buffer row, selects the match (`setSelectionRange`) and scrolls it to the middle when it is out of
+// view. A match older than the widget's own scrollback is counted but neither selected nor shown.
 
 #if os(macOS)
 import AppKit
@@ -32,8 +38,11 @@ struct TerminalPanel: View {
         VStack(spacing: 0) {
             bar
             if let banner = panel.banner { Banner(text: banner, tone: .danger) }
+            if let search = panel.search, panel.terminal != nil {
+                TerminalFindBar(search: search, send: model.send)
+            }
             if let terminal = panel.terminal {
-                TerminalBody(terminal: terminal, model: model)
+                TerminalBody(terminal: terminal, search: panel.search, model: model)
                 if !terminal.running, let exit = terminal.exitLabel {
                     TerminalEndedBar(terminal: terminal, exit: exit, send: model.send)
                 }
@@ -75,6 +84,15 @@ struct TerminalPanel: View {
             .disabled(!panel.canNewTerminal)
             .help(panel.newTerminalDisabledReason ?? "\(panel.newTerminalLabel) (\(panel.newTerminalShortcut))")
             .accessibilityLabel(panel.newTerminalLabel)
+            Button { model.send(.openTerminalSearch) } label: {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(panel.search != nil ? Tokens.Colors.text : Tokens.Colors.textMuted)
+            }
+            .buttonStyle(.borderless)
+            .disabled(!panel.canFind)
+            .help("Find (\(panel.findShortcut))")
+            .accessibilityLabel("Find")
+            .accessibilityAddTraits(panel.search != nil ? .isSelected : [])
             // While it runs. A shell has no Stop (closing its tab stops it), and an ended action's
             // Restart is in the bar under its output (plan a80e5bd0).
             if let terminal = panel.terminal, terminal.running {
@@ -126,6 +144,82 @@ struct TerminalPanel: View {
     }
 }
 
+/// The find bar under the tabs: the field, the count, Match case, older and newer, and close. The
+/// field keeps its own draft so typing never waits on a view; app-core debounces the search.
+private struct TerminalFindBar: View {
+    let search: TerminalSearchView
+    let send: (Intent) -> Void
+    @State private var draft: String
+    @FocusState private var focused: Bool
+    private let scale = OTScale()
+
+    init(search: TerminalSearchView, send: @escaping (Intent) -> Void) {
+        self.search = search
+        self.send = send
+        _draft = State(initialValue: search.query)
+    }
+
+    var body: some View {
+        OTHStack(spacing: .xs) {
+            TextField(search.placeholder, text: $draft)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: scale(240))
+                .focused($focused)
+                .accessibilityLabel("Find in terminal")
+                .onChange(of: draft) { _, query in send(.setTerminalSearchQuery(query: query)) }
+                .onSubmit { send(.stepTerminalSearch(direction: .next)) }
+                .onKeyPress(.return, phases: .down) { press in
+                    guard press.modifiers.contains(.shift) else { return .ignored }
+                    send(.stepTerminalSearch(direction: .previous))
+                    return .handled
+                }
+                .onExitCommand { send(.closeTerminalSearch) }
+            Text(search.error ?? search.countLabel)
+                .monospacedDigit()
+                .lineLimit(1)
+                .foregroundStyle(search.error == nil ? Tokens.Colors.textMuted : Tokens.Colors.toneDanger)
+                .frame(minWidth: scale(72), alignment: .leading)
+            Toggle(isOn: Binding(
+                get: { search.caseSensitive },
+                set: { send(.setTerminalSearchCaseSensitive(caseSensitive: $0)) }
+            )) { Text("Aa") }
+                .toggleStyle(.button)
+                .help(search.caseLabel)
+                .accessibilityLabel(search.caseLabel)
+            Button { send(.stepTerminalSearch(direction: .next)) } label: {
+                Image(systemName: "chevron.up")
+            }
+            .buttonStyle(.borderless)
+            .disabled(!search.canStep)
+            .help(search.nextLabel)
+            .accessibilityLabel(search.nextLabel)
+            Button { send(.stepTerminalSearch(direction: .previous)) } label: {
+                Image(systemName: "chevron.down")
+            }
+            .buttonStyle(.borderless)
+            .disabled(!search.canStep)
+            .help(search.previousLabel)
+            .accessibilityLabel(search.previousLabel)
+            OTSpacer(minLength: .sm)
+            Button { send(.closeTerminalSearch) } label: {
+                Image(systemName: "xmark")
+            }
+            .buttonStyle(.borderless)
+            .help(search.closeLabel)
+            .accessibilityLabel(search.closeLabel)
+        }
+        .controlSize(.small)
+        .otFont(.caption)
+        .otPadding(.vertical, .xs)
+        .otPadding(.horizontal, .md)
+        .overlay(alignment: .bottom) { Divider() }
+        .accessibilityElement(children: .contain)
+        // Every ⌘F puts the keyboard in the field.
+        .onAppear { focused = true }
+        .onChange(of: search.focusRequest) { _, _ in focused = true }
+    }
+}
+
 private struct TerminalTabButton: View {
     let tab: TerminalTabView
     let send: (Intent) -> Void
@@ -136,11 +230,19 @@ private struct TerminalTabButton: View {
                 OTHStack(spacing: .sm) {
                     StatusDot(tone: tab.tone, active: tab.busy)
                     Text(tab.title).lineLimit(1)
+                    if let program = tab.program {
+                        Text(program)
+                            .otFont(.caption, design: .monospaced)
+                            .foregroundStyle(Tokens.Colors.textMuted)
+                            .lineLimit(1)
+                    }
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(tab.subtitle.map { "\($0) · \(tab.statusLabel)" } ?? tab.statusLabel)
+            .help(
+                [tab.program, tab.subtitle, tab.statusLabel].compactMap { $0 }.joined(separator: " · ")
+            )
             Button { send(.dismissTerminal(terminalId: tab.terminalId)) } label: {
                 Image(systemName: "xmark").font(.system(size: Tokens.FontSize.caption - 2, weight: .semibold))
             }
@@ -217,12 +319,13 @@ private struct TerminalStatusLine: View {
 
 private struct TerminalBody: View {
     let terminal: TerminalView
+    let search: TerminalSearchView?
     @ObservedObject var model: AppModel
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
             // Keyed by the terminal, so a tab switch mounts a fresh widget.
-            TerminalWidget(view: terminal, model: model)
+            TerminalWidget(view: terminal, hit: search?.current, finding: search != nil, model: model)
                 .id(terminal.terminalId)
                 .otPadding(.leading, .sm)
                 .otPadding(.top, .xs)
@@ -252,6 +355,8 @@ private struct TerminalBody: View {
 final class OTTerminalView: SwiftTerm.TerminalView, OTTerminalResponder {
     /// Take the keyboard the first time the view is in a window: a new or focused tab.
     var focusWhenInWindow = true
+    /// ⌘F while this view has the keyboard: open the find bar.
+    var onFind: (() -> Void)?
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -298,6 +403,11 @@ final class OTTerminalView: SwiftTerm.TerminalView, OTTerminalResponder {
     /// Whether `event` is a chord in the table, which it then performs.
     private func runChord(_ event: NSEvent) -> Bool {
         let held = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        // ⌘F (the F key, whatever the layout types) opens the find bar.
+        if held == .command && event.keyCode == 3, let onFind {
+            onFind()
+            return true
+        }
         guard held == .command || held == .option else { return false }
         let key: ChordKey
         switch event.keyCode {
@@ -321,6 +431,9 @@ final class OTTerminalView: SwiftTerm.TerminalView, OTTerminalResponder {
 
 private struct TerminalWidget: NSViewRepresentable {
     let view: TerminalView
+    /// The find bar's current match, and whether the bar is open.
+    let hit: TerminalSearchHit?
+    let finding: Bool
     let model: AppModel
     // Read so a light/dark switch or a change on Settings › Terminal re-runs `updateNSView`, which
     // re-themes the widget.
@@ -333,6 +446,7 @@ private struct TerminalWidget: NSViewRepresentable {
         TerminalTiming.log("widget.make")
         let widget = OTTerminalView(frame: .zero)
         widget.terminalDelegate = context.coordinator
+        widget.onFind = { [model] in model.send(.openTerminalSearch) }
         context.coordinator.widget = widget
         context.coordinator.startPulling()
         // Option stays Option, so the keyboard layout composes its characters; ⌥← and ⌥→ are in
@@ -352,6 +466,7 @@ private struct TerminalWidget: NSViewRepresentable {
         theme(widget, context.coordinator)
         TerminalTiming.log("update.themed")
         context.coordinator.update(view)
+        context.coordinator.show(hit: hit, finding: finding)
     }
 
     static func dismantleNSView(_ widget: OTTerminalView, coordinator: Coordinator) {
@@ -482,6 +597,54 @@ private struct TerminalWidget: NSViewRepresentable {
             TerminalTiming.log("fed", data.count)
             awaitingPaint = TerminalTiming.on
             return true
+        }
+
+        /// The `seq` of the match selected last, so a redraw does not select it again.
+        private var shownSeq: UInt64?
+        private var wasFinding = false
+
+        /// The find bar's current match: selected and scrolled to when it is new (a new `seq`);
+        /// the selection goes when the match does. Closing the bar gives the keyboard back.
+        func show(hit: TerminalSearchHit?, finding: Bool) {
+            guard let widget else { return }
+            if let hit {
+                if hit.seq != shownSeq {
+                    shownSeq = hit.seq
+                    select(widget, hit)
+                }
+            } else if shownSeq != nil {
+                shownSeq = nil
+                widget.selectNone()
+            }
+            if wasFinding && !finding { widget.window?.makeFirstResponder(widget) }
+            wasFinding = finding
+        }
+
+        /// Rows count up from the last row, which is the daemon's last screen row too. SwiftTerm
+        /// does not say how many rows it holds, so the view goes to the bottom to read it (the top
+        /// row there is the history's length), then back to where it was or to the match.
+        private func select(_ widget: OTTerminalView, _ hit: TerminalSearchHit) {
+            let top = widget.terminalStateSnapshot().viewportRow
+            widget.scrollTo(row: Int.max, notifyAccessibility: false)
+            let bottom = widget.terminalStateSnapshot()
+            let rows = bottom.dimensions.rows
+            let last = bottom.viewportRow + rows - 1
+            let row = last - Int(hit.rowsFromBottom)
+            guard rows > 0, row >= 0 else {
+                // Older than this widget's scrollback: counted, not shown.
+                widget.selectNone()
+                widget.scrollTo(row: top, notifyAccessibility: false)
+                return
+            }
+            let endRow = last - Int(hit.endRowsFromBottom)
+            widget.setSelectionRange(
+                start: SwiftTerm.Position(col: Int(hit.startCol), row: row),
+                end: SwiftTerm.Position(col: Int(hit.endCol) + 1, row: endRow))
+            if row >= top && endRow < top + rows {
+                widget.scrollTo(row: top)
+            } else {
+                widget.scrollTo(row: max(0, row - rows / 2))
+            }
         }
 
         func sizeChanged(source: SwiftTerm.TerminalView, newCols: Int, newRows: Int) {

@@ -65,8 +65,9 @@ use ot_domain::{
 };
 
 pub use actions::{
-    MAX_RUNNING_SHELLS, TerminalEvent, TerminalExit, TerminalId, TerminalKind, TerminalOutput,
-    TerminalStatus, TerminalSummary,
+    MAX_RUNNING_SHELLS, TERMINAL_READ_MAX_SCROLLBACK, TERMINAL_SEARCH_MAX_MATCHES, TerminalEvent,
+    TerminalExit, TerminalId, TerminalKind, TerminalOutput, TerminalScreenText,
+    TerminalSearchMatch, TerminalSearchResult, TerminalStatus, TerminalSummary,
 };
 pub use chat::{
     AgentSessionChange, CHAT_PAGE_DEFAULT, CHAT_PAGE_MAX, CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX,
@@ -2464,20 +2465,56 @@ pub trait OtApi {
     #[method(name = "terminals.restart", param_kind = map)]
     async fn terminals_restart(&self, terminal_id: TerminalId) -> RpcResult<TerminalSummary>;
 
-    /// Follow a terminal's output: first a `snapshot` of the scrollback, then `data` chunks with
-    /// none missed or repeated, then `exited` and the end of the stream. A finished terminal
-    /// gets its snapshot and `exited`. A client that falls behind gets a fresh `snapshot`.
+    /// Follow a terminal's output: first a `snapshot`, then `data` chunks with none missed or
+    /// repeated, then `exited` and the end of the stream. A finished terminal gets its snapshot and
+    /// `exited`. A client that falls behind gets a fresh `snapshot`.
+    ///
+    /// The snapshot is the screen rendered as output (plan 01a2445b), except for a client that says
+    /// it holds everything printed before offset `from` (a tab it followed before): while the
+    /// daemon still keeps the raw bytes after `from`, it gets those instead, so it adds only what
+    /// it missed and keeps what it drew.
     #[subscription(
         name = "terminals.subscribeOutput" => "terminals.output",
         unsubscribe = "terminals.unsubscribeOutput",
         item = TerminalOutput,
         param_kind = map
     )]
-    async fn terminals_subscribe_output(&self, terminal_id: TerminalId) -> SubscriptionResult;
+    async fn terminals_subscribe_output(
+        &self,
+        terminal_id: TerminalId,
+        from: Option<u64>,
+    ) -> SubscriptionResult;
 
     /// Send keystrokes or a paste to a running terminal (local clients only).
     #[method(name = "terminals.input", param_kind = map)]
     async fn terminals_input(&self, terminal_id: TerminalId, data: Base64Bytes) -> RpcResult<()>;
+
+    /// Search a terminal's scrollback and screen (a running or finished one) for the regex `query`.
+    /// `caseSensitive` is exact: false matches any case, true only the case written. At most
+    /// `maxMatches` (default and cap [`TERMINAL_SEARCH_MAX_MATCHES`]) come back, with `truncated`
+    /// set when there were more. Lines count from the oldest kept line (see
+    /// [`TerminalSearchMatch`]). An empty query finds nothing; a query that is not a valid regex is
+    /// `INVALID`.
+    #[method(name = "terminals.search", param_kind = map)]
+    async fn terminals_search(
+        &self,
+        terminal_id: TerminalId,
+        query: String,
+        case_sensitive: bool,
+        max_matches: Option<u32>,
+    ) -> RpcResult<TerminalSearchResult>;
+
+    /// A terminal's text as plain characters (a running or finished one): the visible rows, and
+    /// with `scrollbackLines` the last that many lines of history above them, capped at the
+    /// history kept and [`TERMINAL_READ_MAX_SCROLLBACK`]. No escape codes; see
+    /// [`TerminalScreenText`] for wrapped lines, the cursor and `altScreen`. Read-only: it never
+    /// changes the terminal, and agents may call it.
+    #[method(name = "terminals.readScreen", param_kind = map)]
+    async fn terminals_read_screen(
+        &self,
+        terminal_id: TerminalId,
+        scrollback_lines: Option<u32>,
+    ) -> RpcResult<TerminalScreenText>;
 
     /// Resize a running terminal's window (local clients only).
     #[method(name = "terminals.resize", param_kind = map)]

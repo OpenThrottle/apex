@@ -90,10 +90,17 @@ async fn event_for(
                 TerminalEvent::Started { terminal } => &terminal.id,
                 TerminalEvent::Exited { id, .. }
                 | TerminalEvent::Dismissed { id }
-                | TerminalEvent::Busy { id, .. } => id,
+                | TerminalEvent::Busy { id, .. }
+                | TerminalEvent::Retitled { id, .. } => id,
             };
-            // Busy flips are asserted by their own test; the rest follow the lifecycle.
-            if about == id && !matches!(event, TerminalEvent::Busy { .. }) {
+            // Busy and title changes are asserted by their own tests; the rest follow the
+            // lifecycle.
+            if about == id
+                && !matches!(
+                    event,
+                    TerminalEvent::Busy { .. } | TerminalEvent::Retitled { .. }
+                )
+            {
                 return Ok(event);
             }
         }
@@ -140,7 +147,9 @@ async fn a_shell_opens_in_the_checkout_takes_input_and_closes_on_a_clean_exit() 
     assert_ne!(second.id, shell.id);
     client.terminals_dismiss(second.id).await?;
 
-    let mut output = client.terminals_subscribe_output(shell.id.clone()).await?;
+    let mut output = client
+        .terminals_subscribe_output(shell.id.clone(), None)
+        .await?;
     let seen = type_and_wait(
         &client,
         &shell.id,
@@ -286,5 +295,174 @@ async fn a_shell_reports_busy_only_while_a_foreground_job_runs() -> anyhow::Resu
         .map_err(|_| anyhow::anyhow!("no busy event in time"))??;
         assert_eq!(flip, want);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_shell_retitles_when_its_program_sets_a_title_or_takes_the_foreground()
+-> anyhow::Result<()> {
+    let (dir, home) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    let otd = daemon(dir.path(), home.path()).await?;
+    let client = otd.unix().await?;
+    let mut events = client.terminals_subscribe().await?;
+
+    let shell = client.terminals_open(None).await?;
+    let opened = shell.title.clone();
+    assert_eq!(shell.program, None);
+
+    client
+        .terminals_input(
+            shell.id.clone(),
+            Base64Bytes(b"printf '\\033]0;live title\\007'; sleep 2\n".to_vec()),
+        )
+        .await?;
+    let (title, program) = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let event = events
+                .next()
+                .await
+                .ok_or_else(|| anyhow::anyhow!("subscription ended"))??;
+            if let TerminalEvent::Retitled { id, title, program } = event
+                && id == shell.id
+                && title == "live title"
+                && program.is_some()
+            {
+                return anyhow::Ok((title, program));
+            }
+        }
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("no retitle event in time"))??;
+    assert_eq!(title, "live title");
+    assert_eq!(program.as_deref(), Some("sleep"));
+    let listed = client.terminals_list().await?;
+    assert_ne!(opened, "live title");
+    assert!(
+        listed
+            .iter()
+            .any(|t| t.id == shell.id && t.title == "live title")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_shells_scrollback_and_screen_are_searchable() -> anyhow::Result<()> {
+    let (dir, home) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    let otd = daemon(dir.path(), home.path()).await?;
+    let client = otd.unix().await?;
+    let shell = client.terminals_open(None).await?;
+    client.terminals_resize(shell.id.clone(), 5, 60).await?;
+    let mut output = client
+        .terminals_subscribe_output(shell.id.clone(), None)
+        .await?;
+    // More lines than the five rows, so the first scroll into history.
+    type_and_wait(
+        &client,
+        &shell.id,
+        &mut output,
+        "for i in 1 2 3 4 5 6 7 8; do echo Needle-$i; done; echo done-$((6*7))\n",
+        "done-42",
+    )
+    .await?;
+
+    let found = client
+        .terminals_search(shell.id.clone(), "needle-[0-9]".to_owned(), false, None)
+        .await?;
+    // The command line echoes `Needle-$i` too, which does not match `[0-9]`.
+    assert_eq!(found.matches.len(), 8, "{found:?}");
+    assert!(!found.truncated);
+    assert_eq!(found.matches[0].text, "Needle-1");
+    assert_eq!(found.matches[0].start_col, 0);
+    assert!(found.total_lines > 5);
+    assert!(
+        found
+            .matches
+            .windows(2)
+            .all(|w| w[0].start_line < w[1].start_line)
+    );
+    assert!(found.matches[7].start_line < found.total_lines);
+
+    let exact = client
+        .terminals_search(shell.id.clone(), "needle".to_owned(), true, None)
+        .await?;
+    assert!(exact.matches.is_empty());
+
+    let capped = client
+        .terminals_search(shell.id.clone(), "Needle-[0-9]".to_owned(), true, Some(3))
+        .await?;
+    assert_eq!(capped.matches.len(), 3);
+    assert!(capped.truncated);
+
+    let bad = client
+        .terminals_search(shell.id.clone(), "(".to_owned(), true, None)
+        .await;
+    assert!(
+        matches!(&bad, Err(ot_client::ClientError::Call(e)) if e.code() == codes::INVALID),
+        "{bad:?}"
+    );
+    let missing = client
+        .terminals_search(TerminalId("nope".to_owned()), "x".to_owned(), true, None)
+        .await;
+    assert!(
+        matches!(&missing, Err(ot_client::ClientError::Call(e)) if e.code() == codes::NOT_FOUND),
+        "{missing:?}"
+    );
+
+    client.terminals_dismiss(shell.id).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_shells_screen_and_scrollback_are_readable_as_text() -> anyhow::Result<()> {
+    let (dir, home) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    let otd = daemon(dir.path(), home.path()).await?;
+    let client = otd.unix().await?;
+    let shell = client.terminals_open(None).await?;
+    client.terminals_resize(shell.id.clone(), 5, 40).await?;
+    let mut output = client
+        .terminals_subscribe_output(shell.id.clone(), None)
+        .await?;
+    type_and_wait(
+        &client,
+        &shell.id,
+        &mut output,
+        "for i in 1 2 3 4 5 6 7 8; do echo Row-$i; done; echo done-$((6*7))\n",
+        "done-42",
+    )
+    .await?;
+
+    let screen = client.terminals_read_screen(shell.id.clone(), None).await?;
+    assert_eq!((screen.rows, screen.cols), (5, 40));
+    assert_eq!(screen.lines.len(), 5, "{screen:?}");
+    assert_eq!(screen.scrollback_lines, 0);
+    assert!(!screen.alt_screen);
+    assert!(screen.lines.iter().any(|l| l == "done-42"), "{screen:?}");
+    assert!(!screen.lines.iter().any(|l| l == "Row-1"));
+    assert!(screen.lines.iter().all(|l| l == l.trim_end()));
+    assert!(screen.lines.iter().all(|l| !l.contains('\x1b')));
+    assert_eq!(screen.wrapped.len(), screen.lines.len());
+
+    let more = client
+        .terminals_read_screen(shell.id.clone(), Some(100))
+        .await?;
+    assert!(more.scrollback_lines > 0);
+    assert_eq!(more.lines.len(), 5 + more.scrollback_lines as usize);
+    assert!(more.lines.iter().any(|l| l == "Row-1"), "{more:?}");
+    let rows: Vec<&String> = more
+        .lines
+        .iter()
+        .filter(|l| l.starts_with("Row-"))
+        .collect();
+    assert_eq!(rows.len(), 8, "{more:?}");
+
+    let missing = client
+        .terminals_read_screen(TerminalId("nope".to_owned()), None)
+        .await;
+    assert!(
+        matches!(&missing, Err(ot_client::ClientError::Call(e)) if e.code() == codes::NOT_FOUND),
+        "{missing:?}"
+    );
+
+    client.terminals_dismiss(shell.id).await?;
     Ok(())
 }

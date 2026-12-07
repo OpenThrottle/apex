@@ -20,8 +20,10 @@ use ot_api::domain::{
     Checkout, CheckoutId, ProjectAction, ProjectActionId, SettingKey, SettingsScope, shell_args,
 };
 use ot_api::{
-    ApiError, Base64Bytes, MAX_RUNNING_SHELLS, RpcResult, TerminalEvent, TerminalExit, TerminalId,
-    TerminalKind, TerminalOutput, TerminalStatus, TerminalSummary,
+    ApiError, Base64Bytes, MAX_RUNNING_SHELLS, RpcResult, TERMINAL_READ_MAX_SCROLLBACK,
+    TERMINAL_SEARCH_MAX_MATCHES, TerminalEvent, TerminalExit, TerminalId, TerminalKind,
+    TerminalOutput, TerminalScreenText, TerminalSearchMatch, TerminalSearchResult, TerminalStatus,
+    TerminalSummary,
 };
 use ot_terminal::{
     ExitStatus, Terminal, TerminalError, TerminalInfo, TerminalRegistry, TerminalSpec,
@@ -173,7 +175,9 @@ fn summary_of(info: &TerminalInfo, meta: Option<Meta>) -> TerminalSummary {
     TerminalSummary {
         id: TerminalId(info.id.to_string()),
         kind: meta.kind,
-        title: meta.title,
+        // The program's own title wins while it holds one.
+        title: info.title.clone().unwrap_or(meta.title),
+        program: info.program.clone(),
         action_id: meta.action_id,
         checkout_id: meta.checkout_id,
         command: info.command.clone(),
@@ -189,15 +193,18 @@ fn summary_of(info: &TerminalInfo, meta: Option<Meta>) -> TerminalSummary {
     }
 }
 
-/// Sends a [`TerminalEvent::Busy`] each time `terminal` flips between busy and idle, until it
-/// exits. It reads the state on a slow tick and, shortly after input or output (debounced), so a
-/// typed command shows at once without a read per byte.
+/// Sends a [`TerminalEvent::Busy`] each time `terminal` flips between busy and idle, and a
+/// [`TerminalEvent::Retitled`] each time its title or foreground program changes, until it exits.
+/// It reads the state on a slow tick and, shortly after input or output (debounced), so a typed
+/// command shows at once without a read per byte.
 async fn watch_busy(
     terminal: Terminal,
     mut busy: bool,
     id: TerminalId,
+    started_title: String,
     events: broadcast::Sender<TerminalEvent>,
 ) {
+    let mut shown = (started_title.clone(), terminal.foreground_program());
     let mut tick = tokio::time::interval(BUSY_TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -216,6 +223,22 @@ async fn watch_busy(
                 busy,
             });
         }
+        // Naming a program may read its process, so it stays off the async threads.
+        let read = terminal.clone();
+        let Ok((title, program)) =
+            tokio::task::spawn_blocking(move || (read.title(), read.foreground_program())).await
+        else {
+            continue;
+        };
+        let now = (title.unwrap_or_else(|| started_title.clone()), program);
+        if now != shown {
+            shown = now.clone();
+            let _ = events.send(TerminalEvent::Retitled {
+                id: id.clone(),
+                title: now.0,
+                program: now.1,
+            });
+        }
     }
 }
 
@@ -223,6 +246,7 @@ fn terminal_error(err: TerminalError) -> jsonrpsee::types::ErrorObjectOwned {
     match err {
         TerminalError::NotFound(id) => ApiError::NotFound(format!("terminal {id}")),
         TerminalError::Exited => ApiError::Invalid("the terminal has exited".to_owned()),
+        TerminalError::InvalidQuery(why) => ApiError::Invalid(format!("invalid search: {why}")),
         other => {
             tracing::error!(err = %other, "terminal call failed");
             ApiError::Internal(other.to_string())
@@ -417,6 +441,7 @@ impl Service {
     /// until the app, which closes every ended shell tab, dismisses it (plan a80e5bd0).
     fn announce(&self, terminal: Terminal, meta: Meta) -> TerminalSummary {
         let dismiss_on_success = meta.kind == TerminalKind::Shell;
+        let meta_title = meta.title.clone();
         self.terminals
             .meta()
             .insert(terminal.id().to_string(), meta);
@@ -430,6 +455,7 @@ impl Service {
             terminal.clone(),
             summary.busy,
             id.clone(),
+            meta_title,
             terminals.events.clone(),
         ));
         tokio::spawn(async move {
@@ -598,6 +624,68 @@ impl Service {
         written
     }
 
+    /// Searches the parsed screen and its history on a blocking thread: the scan holds the lock the
+    /// terminal's reader feeds the screen under, so it is capped.
+    pub(crate) async fn terminals_search_impl(
+        &self,
+        terminal_id: TerminalId,
+        query: String,
+        case_sensitive: bool,
+        max_matches: Option<u32>,
+    ) -> RpcResult<TerminalSearchResult> {
+        let terminal = self.terminal(&terminal_id)?;
+        let cap = max_matches
+            .unwrap_or(TERMINAL_SEARCH_MAX_MATCHES)
+            .min(TERMINAL_SEARCH_MAX_MATCHES);
+        let found = tokio::task::spawn_blocking(move || {
+            terminal.search(&query, case_sensitive, cap as usize)
+        })
+        .await
+        .map_err(|e| ApiError::Internal(format!("terminal search failed: {e}")))?
+        .map_err(terminal_error)?;
+        Ok(TerminalSearchResult {
+            matches: found
+                .hits
+                .into_iter()
+                .map(|h| TerminalSearchMatch {
+                    start_line: h.start_line,
+                    start_col: h.start_col,
+                    end_line: h.end_line,
+                    end_col: h.end_col,
+                    text: h.text,
+                    line_text: h.line_text,
+                })
+                .collect(),
+            truncated: found.truncated,
+            total_lines: found.total_lines,
+        })
+    }
+
+    /// Reads the parsed screen (and history) as text on a blocking thread, under the screen's lock.
+    pub(crate) async fn terminals_read_screen_impl(
+        &self,
+        terminal_id: TerminalId,
+        scrollback_lines: Option<u32>,
+    ) -> RpcResult<TerminalScreenText> {
+        let terminal = self.terminal(&terminal_id)?;
+        let scrollback = scrollback_lines
+            .unwrap_or(0)
+            .min(TERMINAL_READ_MAX_SCROLLBACK);
+        let text = tokio::task::spawn_blocking(move || terminal.read_screen(scrollback as usize))
+            .await
+            .map_err(|e| ApiError::Internal(format!("terminal read failed: {e}")))?;
+        Ok(TerminalScreenText {
+            lines: text.lines,
+            wrapped: text.wrapped,
+            rows: text.rows,
+            cols: text.cols,
+            cursor_row: text.cursor_row,
+            cursor_col: text.cursor_col,
+            scrollback_lines: text.scrollback_lines,
+            alt_screen: text.alt_screen,
+        })
+    }
+
     pub(crate) fn terminals_resize_impl(
         &self,
         terminal_id: TerminalId,
@@ -639,6 +727,7 @@ impl Service {
         &self,
         pending: PendingSubscriptionSink,
         terminal_id: TerminalId,
+        from: Option<u64>,
     ) -> SubscriptionResult {
         let terminal = match self.terminal(&terminal_id) {
             Ok(terminal) => terminal,
@@ -649,20 +738,24 @@ impl Service {
         };
         let sink = pending.accept().await?;
         let send = |item: TerminalOutput| serde_json::value::to_raw_value(&item);
-        let mut attach = terminal.attach();
+        let mut attach = terminal.attach_from(from);
         let snapshot = std::mem::take(&mut attach.snapshot);
         tracing::debug!(target: "ot_timing", hop = "rpc.output.attached", bytes = snapshot.len());
         sink.send(send(TerminalOutput::Snapshot {
             data: Base64Bytes(snapshot),
-            start: Some(attach.start),
+            start: attach.start,
+            end: Some(attach.end),
         })?)
         .await?;
+        // How much of the output this client has been given: where it catches up from if it lags.
+        let mut sent = attach.end;
         tracing::debug!(target: "ot_timing", hop = "rpc.output.snapshot_sent");
         loop {
             tokio::select! {
                 () = sink.closed() => return Ok(()),
                 chunk = attach.live.recv() => match chunk {
                     Ok(bytes) => {
+                        sent += bytes.len() as u64;
                         tracing::debug!(target: "ot_timing", hop = "rpc.output.broadcast_recv", bytes = bytes.len());
                         sink.send(send(TerminalOutput::Data { data: Base64Bytes(bytes.to_vec()) })?)
                             .await?;
@@ -670,12 +763,14 @@ impl Service {
                     }
                     Err(RecvError::Lagged(missed)) => {
                         tracing::debug!(missed, "terminal subscriber lagged; sending a snapshot");
-                        attach = terminal.attach();
+                        attach = terminal.attach_from(Some(sent));
                         sink.send(send(TerminalOutput::Snapshot {
                             data: Base64Bytes(std::mem::take(&mut attach.snapshot)),
-                            start: Some(attach.start),
+                            start: attach.start,
+                            end: Some(attach.end),
                         })?)
                         .await?;
+                        sent = attach.end;
                     }
                     Err(RecvError::Closed) => break,
                 },

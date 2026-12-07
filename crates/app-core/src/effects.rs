@@ -2259,6 +2259,7 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::StopTerminal { .. }
         | Effect::RestartTerminal { .. }
         | Effect::DismissTerminal { .. }
+        | Effect::SearchTerminal { .. }
         | Effect::LoadTerminalSettings
         | Effect::WriteTerminalSetting { .. }) => actions::perform(client, effect, out).await,
         effect @ (Effect::LoadProjectFolders { .. }
@@ -2329,6 +2330,7 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::CommanderDebounce { .. }
         | Effect::ChatFilterDebounce { .. }
         | Effect::FileMentionDebounce { .. }
+        | Effect::TerminalSearchDebounce { .. }
         | Effect::SaveCommanderPrefs { .. }
         | Effect::StartDictation { .. }
         | Effect::StopDictation { .. }

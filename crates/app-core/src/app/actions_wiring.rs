@@ -159,6 +159,16 @@ impl App {
             Intent::StopTerminal { terminal_id: id } => self.terminals.stop(&terminal_id(id)),
             Intent::RestartTerminal { terminal_id: id } => self.terminals.restart(&terminal_id(id)),
             Intent::DismissTerminal { terminal_id: id } => self.terminals.dismiss(&terminal_id(id)),
+            Intent::OpenTerminalSearch => self.terminals.open_search(),
+            Intent::CloseTerminalSearch => {
+                self.terminals.close_search();
+                Vec::new()
+            }
+            Intent::SetTerminalSearchQuery { query } => self.terminals.set_search_query(query),
+            Intent::SetTerminalSearchCaseSensitive { case_sensitive } => {
+                self.terminals.set_search_case_sensitive(case_sensitive)
+            }
+            Intent::StepTerminalSearch { direction } => self.terminals.step_search(direction),
             _ => Vec::new(),
         }
     }

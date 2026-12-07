@@ -15,6 +15,7 @@ mod phone_access;
 mod project;
 mod repo;
 mod settings;
+mod terminal;
 mod thread;
 mod thread_changes;
 mod triage;
@@ -99,6 +100,12 @@ enum Command {
     Project {
         #[command(subcommand)]
         action: project::Action,
+    },
+    /// Read the terminals the daemon holds: list them, or print what one shows as plain text
+    /// (OT plan 01a2445b). Read-only.
+    Terminal {
+        #[command(subcommand)]
+        action: terminal::Action,
     },
     /// Drive chats from a shell or script: list, read, start, send and wait (plan 01a23a7f), and
     /// see a chat's per-repository changes or rewind them (OT plan a2a61f62). A wait's exit code
@@ -208,6 +215,7 @@ fn main() -> anyhow::Result<()> {
         Command::Cli { action } => cli_tools::run(action),
         Command::Repo { action } => repo::run(action),
         Command::Project { action } => project::run(action),
+        Command::Terminal { action } => terminal::run(action),
         Command::Thread { action } => match thread::run(action)? {
             0 => Ok(()),
             code => std::process::exit(i32::from(code)),

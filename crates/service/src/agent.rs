@@ -52,6 +52,11 @@ pub(crate) const AGENT_READ: &[&str] = &[
     "chat.changes",
     "chat.rewindPreview",
     "events.list",
+    // A terminal's text is read like a chat transcript is: `terminals.list` finds the id,
+    // `terminals.readScreen` reads it. Every other `terminals.*` method (input, open, restart,
+    // stop, resize, search, the live subscriptions) stays the user's.
+    "terminals.list",
+    "terminals.readScreen",
     "scheduling.list",
     "scheduling.get",
 ];
@@ -325,10 +330,10 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "task.unsubscribeStatus",
     "terminals.dismiss",
     "terminals.input",
-    "terminals.list",
     "terminals.open",
     "terminals.restart",
     "terminals.resize",
+    "terminals.search",
     "terminals.stop",
     "terminals.subscribe",
     "terminals.subscribeOutput",
@@ -457,6 +462,12 @@ mod tests {
             "agentClient.issue",
             "agentClient.setTier",
             "agentClient.revoke",
+            "terminals.input",
+            "terminals.open",
+            "terminals.restart",
+            "terminals.stop",
+            "terminals.dismiss",
+            "terminals.resize",
         ] {
             anyhow::ensure!(!got.contains(&denied), "{denied} reachable by an agent");
         }
@@ -474,5 +485,15 @@ mod tests {
             assert!(allows(AgentTier::Full, full), "{full} needs full");
         }
         assert!(allows(AgentTier::ReadOnly, "plan.get"));
+    }
+
+    #[test]
+    fn an_agent_of_any_tier_reads_a_terminal_and_types_into_none() {
+        for tier in [AgentTier::ReadOnly, AgentTier::Launch, AgentTier::Full] {
+            assert!(allows(tier, "terminals.list"));
+            assert!(allows(tier, "terminals.readScreen"));
+            assert!(!allows(tier, "terminals.input"));
+            assert!(!allows(tier, "terminals.subscribeOutput"));
+        }
     }
 }

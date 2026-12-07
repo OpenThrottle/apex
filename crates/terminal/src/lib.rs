@@ -1,14 +1,18 @@
 //! Daemon-hosted PTY terminals (plan 69db36ec): a login shell running one command, or an
-//! interactive login shell (plan 74423800), under a pseudo-terminal, with bounded scrollback, a
-//! replay-then-live attach and a registry of running and finished terminals.
+//! interactive login shell (plan 74423800), under a pseudo-terminal, with a parsed screen and bounded
+//! history, a snapshot-then-live attach and a registry of running and finished terminals.
 //!
 //! A leaf crate: it depends on no internal crate and reads no configuration. The caller builds the
 //! full environment ([`TerminalSpec::env`]) and the crate hands it to the shell untouched.
 //!
-//! - [`Scrollback`]: raw bytes bounded by lines and bytes ([`Limits`]).
-//! - [`Terminal`]: one spawned command. [`Terminal::attach`] returns the history and a receiver of
-//!   later chunks atomically, so a reader sees no gap and no duplicate. A receiver that falls too far
-//!   behind gets `RecvError::Lagged`; the caller re-attaches for a fresh snapshot.
+//! - A parsed screen (plan 01a2445b): every chunk is fed to an `alacritty_terminal` state machine
+//!   holding the grid and up to [`Limits::max_lines`] lines of history.
+//! - [`Scrollback`]: the newest raw bytes, bounded by lines and bytes ([`Limits`]), so a client
+//!   that fell a little behind catches up on what it missed instead of redrawing the screen.
+//! - [`Terminal`]: one spawned command. [`Terminal::attach`] returns the screen rendered as output
+//!   that rebuilds it (or the raw bytes after a given offset, while they are kept), and a receiver of later chunks atomically, so a reader sees no gap and no
+//!   duplicate. A receiver that falls too far behind gets `RecvError::Lagged`; the caller
+//!   re-attaches for a fresh snapshot.
 //! - [`TerminalRegistry`]: terminals by id, each with a caller-supplied opaque key. Finished terminals
 //!   are kept until dismissed or replaced, up to a cap.
 //!
@@ -17,10 +21,16 @@
 
 mod error;
 mod pty;
+mod read;
 mod registry;
+mod screen;
 mod scrollback;
+mod search;
+mod snapshot;
 
 pub use error::TerminalError;
 pub use pty::{Attach, ExitStatus, Launch, Terminal, TerminalId, TerminalSpec, TerminalState};
+pub use read::ScreenText;
 pub use registry::{RegistryConfig, TerminalInfo, TerminalRegistry};
 pub use scrollback::{Limits, Scrollback};
+pub use search::{MAX_SEARCH_MATCHES, SearchHit, SearchResult};

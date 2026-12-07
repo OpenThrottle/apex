@@ -115,6 +115,14 @@ The feed is also the resource **`openthrottle://events`**. A client that subscri
 new events land, then reads the resource (the newest 50 since this server first looked, with `next`) or
 calls `get_events`. `otd` has no push for the feed, so a subscription polls it every two seconds.
 
+## Reading terminals (plan 01a2445b)
+
+**`list_terminals`** and **`read_terminal`** (`terminalId`, optional `scrollbackLines`) let an agent read what
+one of the user's terminals shows, as plain text, through `terminals.list` and `terminals.readScreen`. Both
+are in `AGENT_READ` for every tier, like a chat transcript. Every other `terminals.*` method (input, open,
+restart, stop, resize, search, the live subscriptions) stays out of `otd`'s agent surface, so an agent never
+types into a terminal.
+
 ## Opt-in toolsets
 
 A toolset is off until the launcher asks for it: `--toolsets scheduling` or

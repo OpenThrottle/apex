@@ -28921,10 +28921,13 @@ public struct TerminalPanelView: Equatable, Hashable {
     public var newTerminalDisabledReason: String?
     public var canCloseFocused: Bool
     public var canStep: Bool
+    public var canFind: Bool
+    public var findShortcut: String
+    public var search: TerminalSearchView?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(`open`: Bool, tabs: [TerminalTabView], focused: String?, terminal: TerminalView?, runningCount: UInt32, banner: String?, stale: Bool, emptyText: String, newTerminalLabel: String, newTerminalShortcut: String, canNewTerminal: Bool, newTerminalDisabledReason: String?, canCloseFocused: Bool, canStep: Bool) {
+    public init(`open`: Bool, tabs: [TerminalTabView], focused: String?, terminal: TerminalView?, runningCount: UInt32, banner: String?, stale: Bool, emptyText: String, newTerminalLabel: String, newTerminalShortcut: String, canNewTerminal: Bool, newTerminalDisabledReason: String?, canCloseFocused: Bool, canStep: Bool, canFind: Bool, findShortcut: String, search: TerminalSearchView?) {
         self.`open` = `open`
         self.tabs = tabs
         self.focused = focused
@@ -28939,6 +28942,9 @@ public struct TerminalPanelView: Equatable, Hashable {
         self.newTerminalDisabledReason = newTerminalDisabledReason
         self.canCloseFocused = canCloseFocused
         self.canStep = canStep
+        self.canFind = canFind
+        self.findShortcut = findShortcut
+        self.search = search
     }
 
     
@@ -28970,7 +28976,10 @@ public struct FfiConverterTypeTerminalPanelView: FfiConverterRustBuffer {
                 canNewTerminal: FfiConverterBool.read(from: &buf), 
                 newTerminalDisabledReason: FfiConverterOptionString.read(from: &buf), 
                 canCloseFocused: FfiConverterBool.read(from: &buf), 
-                canStep: FfiConverterBool.read(from: &buf)
+                canStep: FfiConverterBool.read(from: &buf), 
+                canFind: FfiConverterBool.read(from: &buf), 
+                findShortcut: FfiConverterString.read(from: &buf), 
+                search: FfiConverterOptionTypeTerminalSearchView.read(from: &buf)
         )
     }
 
@@ -28989,6 +28998,9 @@ public struct FfiConverterTypeTerminalPanelView: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.newTerminalDisabledReason, into: &buf)
         FfiConverterBool.write(value.canCloseFocused, into: &buf)
         FfiConverterBool.write(value.canStep, into: &buf)
+        FfiConverterBool.write(value.canFind, into: &buf)
+        FfiConverterString.write(value.findShortcut, into: &buf)
+        FfiConverterOptionTypeTerminalSearchView.write(value.search, into: &buf)
     }
 }
 
@@ -29005,6 +29017,174 @@ public func FfiConverterTypeTerminalPanelView_lift(_ buf: RustBuffer) throws -> 
 #endif
 @Sendable public func FfiConverterTypeTerminalPanelView_lower(_ value: TerminalPanelView) -> RustBuffer {
     return FfiConverterTypeTerminalPanelView.lower(value)
+}
+
+
+public struct TerminalSearchHit: Equatable, Hashable {
+    public var rowsFromBottom: UInt32
+    public var startCol: UInt16
+    public var endRowsFromBottom: UInt32
+    public var endCol: UInt16
+    public var seq: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(rowsFromBottom: UInt32, startCol: UInt16, endRowsFromBottom: UInt32, endCol: UInt16, seq: UInt64) {
+        self.rowsFromBottom = rowsFromBottom
+        self.startCol = startCol
+        self.endRowsFromBottom = endRowsFromBottom
+        self.endCol = endCol
+        self.seq = seq
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TerminalSearchHit: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTerminalSearchHit: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TerminalSearchHit {
+        return
+            try TerminalSearchHit(
+                rowsFromBottom: FfiConverterUInt32.read(from: &buf), 
+                startCol: FfiConverterUInt16.read(from: &buf), 
+                endRowsFromBottom: FfiConverterUInt32.read(from: &buf), 
+                endCol: FfiConverterUInt16.read(from: &buf), 
+                seq: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TerminalSearchHit, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.rowsFromBottom, into: &buf)
+        FfiConverterUInt16.write(value.startCol, into: &buf)
+        FfiConverterUInt32.write(value.endRowsFromBottom, into: &buf)
+        FfiConverterUInt16.write(value.endCol, into: &buf)
+        FfiConverterUInt64.write(value.seq, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTerminalSearchHit_lift(_ buf: RustBuffer) throws -> TerminalSearchHit {
+    return try FfiConverterTypeTerminalSearchHit.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTerminalSearchHit_lower(_ value: TerminalSearchHit) -> RustBuffer {
+    return FfiConverterTypeTerminalSearchHit.lower(value)
+}
+
+
+public struct TerminalSearchView: Equatable, Hashable {
+    public var terminalId: String?
+    public var query: String
+    public var placeholder: String
+    public var caseSensitive: Bool
+    public var caseLabel: String
+    public var countLabel: String
+    public var searching: Bool
+    public var error: String?
+    public var canStep: Bool
+    public var nextLabel: String
+    public var previousLabel: String
+    public var closeLabel: String
+    public var focusRequest: UInt64
+    public var current: TerminalSearchHit?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(terminalId: String?, query: String, placeholder: String, caseSensitive: Bool, caseLabel: String, countLabel: String, searching: Bool, error: String?, canStep: Bool, nextLabel: String, previousLabel: String, closeLabel: String, focusRequest: UInt64, current: TerminalSearchHit?) {
+        self.terminalId = terminalId
+        self.query = query
+        self.placeholder = placeholder
+        self.caseSensitive = caseSensitive
+        self.caseLabel = caseLabel
+        self.countLabel = countLabel
+        self.searching = searching
+        self.error = error
+        self.canStep = canStep
+        self.nextLabel = nextLabel
+        self.previousLabel = previousLabel
+        self.closeLabel = closeLabel
+        self.focusRequest = focusRequest
+        self.current = current
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TerminalSearchView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTerminalSearchView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TerminalSearchView {
+        return
+            try TerminalSearchView(
+                terminalId: FfiConverterOptionString.read(from: &buf), 
+                query: FfiConverterString.read(from: &buf), 
+                placeholder: FfiConverterString.read(from: &buf), 
+                caseSensitive: FfiConverterBool.read(from: &buf), 
+                caseLabel: FfiConverterString.read(from: &buf), 
+                countLabel: FfiConverterString.read(from: &buf), 
+                searching: FfiConverterBool.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf), 
+                canStep: FfiConverterBool.read(from: &buf), 
+                nextLabel: FfiConverterString.read(from: &buf), 
+                previousLabel: FfiConverterString.read(from: &buf), 
+                closeLabel: FfiConverterString.read(from: &buf), 
+                focusRequest: FfiConverterUInt64.read(from: &buf), 
+                current: FfiConverterOptionTypeTerminalSearchHit.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TerminalSearchView, into buf: inout [UInt8]) {
+        FfiConverterOptionString.write(value.terminalId, into: &buf)
+        FfiConverterString.write(value.query, into: &buf)
+        FfiConverterString.write(value.placeholder, into: &buf)
+        FfiConverterBool.write(value.caseSensitive, into: &buf)
+        FfiConverterString.write(value.caseLabel, into: &buf)
+        FfiConverterString.write(value.countLabel, into: &buf)
+        FfiConverterBool.write(value.searching, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+        FfiConverterBool.write(value.canStep, into: &buf)
+        FfiConverterString.write(value.nextLabel, into: &buf)
+        FfiConverterString.write(value.previousLabel, into: &buf)
+        FfiConverterString.write(value.closeLabel, into: &buf)
+        FfiConverterUInt64.write(value.focusRequest, into: &buf)
+        FfiConverterOptionTypeTerminalSearchHit.write(value.current, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTerminalSearchView_lift(_ buf: RustBuffer) throws -> TerminalSearchView {
+    return try FfiConverterTypeTerminalSearchView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTerminalSearchView_lower(_ value: TerminalSearchView) -> RustBuffer {
+    return FfiConverterTypeTerminalSearchView.lower(value)
 }
 
 
@@ -29179,6 +29359,7 @@ public struct TerminalTabView: Equatable, Hashable {
     public var terminalId: String
     public var title: String
     public var subtitle: String?
+    public var program: String?
     public var running: Bool
     public var busy: Bool
     public var statusLabel: String
@@ -29188,10 +29369,11 @@ public struct TerminalTabView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(terminalId: String, title: String, subtitle: String?, running: Bool, busy: Bool, statusLabel: String, tone: Tone, focused: Bool, canDismiss: Bool) {
+    public init(terminalId: String, title: String, subtitle: String?, program: String?, running: Bool, busy: Bool, statusLabel: String, tone: Tone, focused: Bool, canDismiss: Bool) {
         self.terminalId = terminalId
         self.title = title
         self.subtitle = subtitle
+        self.program = program
         self.running = running
         self.busy = busy
         self.statusLabel = statusLabel
@@ -29219,6 +29401,7 @@ public struct FfiConverterTypeTerminalTabView: FfiConverterRustBuffer {
                 terminalId: FfiConverterString.read(from: &buf), 
                 title: FfiConverterString.read(from: &buf), 
                 subtitle: FfiConverterOptionString.read(from: &buf), 
+                program: FfiConverterOptionString.read(from: &buf), 
                 running: FfiConverterBool.read(from: &buf), 
                 busy: FfiConverterBool.read(from: &buf), 
                 statusLabel: FfiConverterString.read(from: &buf), 
@@ -29232,6 +29415,7 @@ public struct FfiConverterTypeTerminalTabView: FfiConverterRustBuffer {
         FfiConverterString.write(value.terminalId, into: &buf)
         FfiConverterString.write(value.title, into: &buf)
         FfiConverterOptionString.write(value.subtitle, into: &buf)
+        FfiConverterOptionString.write(value.program, into: &buf)
         FfiConverterBool.write(value.running, into: &buf)
         FfiConverterBool.write(value.busy, into: &buf)
         FfiConverterString.write(value.statusLabel, into: &buf)
@@ -38182,6 +38366,14 @@ public enum Intent: Equatable, Hashable {
     )
     case dismissTerminal(terminalId: String
     )
+    case openTerminalSearch
+    case closeTerminalSearch
+    case setTerminalSearchQuery(query: String
+    )
+    case setTerminalSearchCaseSensitive(caseSensitive: Bool
+    )
+    case stepTerminalSearch(direction: StepDirection
+    )
     case openChat(chatId: String?
     )
     case reviewChat(chatId: String
@@ -38780,417 +38972,430 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
         case 116: return .dismissTerminal(terminalId: try FfiConverterString.read(from: &buf)
         )
         
-        case 117: return .openChat(chatId: try FfiConverterOptionString.read(from: &buf)
+        case 117: return .openTerminalSearch
+        
+        case 118: return .closeTerminalSearch
+        
+        case 119: return .setTerminalSearchQuery(query: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 120: return .setTerminalSearchCaseSensitive(caseSensitive: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 121: return .stepTerminalSearch(direction: try FfiConverterTypeStepDirection.read(from: &buf)
+        )
+        
+        case 122: return .openChat(chatId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 118: return .reviewChat(chatId: try FfiConverterString.read(from: &buf)
+        case 123: return .reviewChat(chatId: try FfiConverterString.read(from: &buf)
         )
         
-        case 119: return .selectChat(chatId: try FfiConverterOptionString.read(from: &buf)
+        case 124: return .selectChat(chatId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 120: return .renameChat(chatId: try FfiConverterString.read(from: &buf), title: try FfiConverterString.read(from: &buf)
+        case 125: return .renameChat(chatId: try FfiConverterString.read(from: &buf), title: try FfiConverterString.read(from: &buf)
         )
         
-        case 121: return .pinChat(chatId: try FfiConverterString.read(from: &buf), pinned: try FfiConverterBool.read(from: &buf)
+        case 126: return .pinChat(chatId: try FfiConverterString.read(from: &buf), pinned: try FfiConverterBool.read(from: &buf)
         )
         
-        case 122: return .deleteChat(chatId: try FfiConverterString.read(from: &buf)
+        case 127: return .deleteChat(chatId: try FfiConverterString.read(from: &buf)
         )
         
-        case 123: return .undoDeleteChat
+        case 128: return .undoDeleteChat
         
-        case 124: return .loadMoreChats
+        case 129: return .loadMoreChats
         
-        case 125: return .toggleArchivedChats
+        case 130: return .toggleArchivedChats
         
-        case 126: return .setChatTab(tab: try FfiConverterTypeChatTab.read(from: &buf)
+        case 131: return .setChatTab(tab: try FfiConverterTypeChatTab.read(from: &buf)
         )
         
-        case 127: return .setChatSort(sort: try FfiConverterTypeChatSort.read(from: &buf)
+        case 132: return .setChatSort(sort: try FfiConverterTypeChatSort.read(from: &buf)
         )
         
-        case 128: return .setChatTitleFilter(title: try FfiConverterString.read(from: &buf)
+        case 133: return .setChatTitleFilter(title: try FfiConverterString.read(from: &buf)
         )
         
-        case 129: return .setChatProjectFilter(projectId: try FfiConverterOptionString.read(from: &buf)
+        case 134: return .setChatProjectFilter(projectId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 130: return .setChatGrouping(grouping: try FfiConverterTypeChatGrouping.read(from: &buf)
+        case 135: return .setChatGrouping(grouping: try FfiConverterTypeChatGrouping.read(from: &buf)
         )
         
-        case 131: return .toggleSettledChats
+        case 136: return .toggleSettledChats
         
-        case 132: return .loadMoreSettledChats
+        case 137: return .loadMoreSettledChats
         
-        case 133: return .dropChat(chatId: try FfiConverterString.read(from: &buf), target: try FfiConverterTypeChatDropTarget.read(from: &buf)
+        case 138: return .dropChat(chatId: try FfiConverterString.read(from: &buf), target: try FfiConverterTypeChatDropTarget.read(from: &buf)
         )
         
-        case 134: return .unarchiveChat(chatId: try FfiConverterString.read(from: &buf)
+        case 139: return .unarchiveChat(chatId: try FfiConverterString.read(from: &buf)
         )
         
-        case 135: return .chatRowAction(chatId: try FfiConverterString.read(from: &buf), action: try FfiConverterTypeRowAction.read(from: &buf)
+        case 140: return .chatRowAction(chatId: try FfiConverterString.read(from: &buf), action: try FfiConverterTypeRowAction.read(from: &buf)
         )
         
-        case 136: return .needsYouStep(direction: try FfiConverterTypeStepDirection.read(from: &buf)
+        case 141: return .needsYouStep(direction: try FfiConverterTypeStepDirection.read(from: &buf)
         )
         
-        case 137: return .needsYouAllow(requestId: try FfiConverterString.read(from: &buf)
+        case 142: return .needsYouAllow(requestId: try FfiConverterString.read(from: &buf)
         )
         
-        case 138: return .needsYouAlwaysAllow(requestId: try FfiConverterString.read(from: &buf)
+        case 143: return .needsYouAlwaysAllow(requestId: try FfiConverterString.read(from: &buf)
         )
         
-        case 139: return .needsYouDeny(requestId: try FfiConverterString.read(from: &buf)
+        case 144: return .needsYouDeny(requestId: try FfiConverterString.read(from: &buf)
         )
         
-        case 140: return .needsYouPick(requestId: try FfiConverterString.read(from: &buf), index: try FfiConverterUInt32.read(from: &buf)
+        case 145: return .needsYouPick(requestId: try FfiConverterString.read(from: &buf), index: try FfiConverterUInt32.read(from: &buf)
         )
         
-        case 141: return .needsYouReply(requestId: try FfiConverterString.read(from: &buf), text: try FfiConverterString.read(from: &buf)
+        case 146: return .needsYouReply(requestId: try FfiConverterString.read(from: &buf), text: try FfiConverterString.read(from: &buf)
         )
         
-        case 142: return .chatShortcut(key: try FfiConverterString.read(from: &buf)
+        case 147: return .chatShortcut(key: try FfiConverterString.read(from: &buf)
         )
         
-        case 143: return .setChatFilter(query: try FfiConverterString.read(from: &buf)
+        case 148: return .setChatFilter(query: try FfiConverterString.read(from: &buf)
         )
         
-        case 144: return .cancelRenameChat
+        case 149: return .cancelRenameChat
         
-        case 145: return .moveChatToGroup(chatId: try FfiConverterString.read(from: &buf), groupId: try FfiConverterOptionString.read(from: &buf)
+        case 150: return .moveChatToGroup(chatId: try FfiConverterString.read(from: &buf), groupId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 146: return .startNewChatGroup(chatId: try FfiConverterOptionString.read(from: &buf)
+        case 151: return .startNewChatGroup(chatId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 147: return .cancelNewChatGroup
+        case 152: return .cancelNewChatGroup
         
-        case 148: return .createChatGroup(name: try FfiConverterString.read(from: &buf)
+        case 153: return .createChatGroup(name: try FfiConverterString.read(from: &buf)
         )
         
-        case 149: return .toggleChatGroup(groupId: try FfiConverterString.read(from: &buf)
+        case 154: return .toggleChatGroup(groupId: try FfiConverterString.read(from: &buf)
         )
         
-        case 150: return .startRenameChatGroup(groupId: try FfiConverterString.read(from: &buf)
+        case 155: return .startRenameChatGroup(groupId: try FfiConverterString.read(from: &buf)
         )
         
-        case 151: return .cancelRenameChatGroup
+        case 156: return .cancelRenameChatGroup
         
-        case 152: return .renameChatGroup(groupId: try FfiConverterString.read(from: &buf), name: try FfiConverterString.read(from: &buf)
+        case 157: return .renameChatGroup(groupId: try FfiConverterString.read(from: &buf), name: try FfiConverterString.read(from: &buf)
         )
         
-        case 153: return .deleteChatGroup(groupId: try FfiConverterString.read(from: &buf)
+        case 158: return .deleteChatGroup(groupId: try FfiConverterString.read(from: &buf)
         )
         
-        case 154: return .moveChatGroup(groupId: try FfiConverterString.read(from: &buf), targetId: try FfiConverterString.read(from: &buf)
+        case 159: return .moveChatGroup(groupId: try FfiConverterString.read(from: &buf), targetId: try FfiConverterString.read(from: &buf)
         )
         
-        case 155: return .stopChat
+        case 160: return .stopChat
         
-        case 156: return .loadEarlierTurns
+        case 161: return .loadEarlierTurns
         
-        case 157: return .surfaceMessage(callId: try FfiConverterString.read(from: &buf), json: try FfiConverterString.read(from: &buf), dark: try FfiConverterBool.read(from: &buf)
+        case 162: return .surfaceMessage(callId: try FfiConverterString.read(from: &buf), json: try FfiConverterString.read(from: &buf), dark: try FfiConverterBool.read(from: &buf)
         )
         
-        case 158: return .answerAppAsk(callId: try FfiConverterString.read(from: &buf), askId: try FfiConverterUInt64.read(from: &buf), choice: try FfiConverterTypePermissionChoice.read(from: &buf)
+        case 163: return .answerAppAsk(callId: try FfiConverterString.read(from: &buf), askId: try FfiConverterUInt64.read(from: &buf), choice: try FfiConverterTypePermissionChoice.read(from: &buf)
         )
         
-        case 159: return .answerPermission(turnId: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), choice: try FfiConverterTypePermissionChoice.read(from: &buf), message: try FfiConverterOptionString.read(from: &buf)
+        case 164: return .answerPermission(turnId: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), choice: try FfiConverterTypePermissionChoice.read(from: &buf), message: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 160: return .revokeAllowedRule(ruleId: try FfiConverterString.read(from: &buf)
+        case 165: return .revokeAllowedRule(ruleId: try FfiConverterString.read(from: &buf)
         )
         
-        case 161: return .answerChildPermission(childChatId: try FfiConverterString.read(from: &buf), childTurnId: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), choice: try FfiConverterTypePermissionChoice.read(from: &buf)
+        case 166: return .answerChildPermission(childChatId: try FfiConverterString.read(from: &buf), childTurnId: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), choice: try FfiConverterTypePermissionChoice.read(from: &buf)
         )
         
-        case 162: return .answerQuestion(turnId: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), answers: try FfiConverterOptionSequenceTypeQuestionReply.read(from: &buf)
+        case 167: return .answerQuestion(turnId: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), answers: try FfiConverterOptionSequenceTypeQuestionReply.read(from: &buf)
         )
         
-        case 163: return .editQueuedTurn(turnId: try FfiConverterString.read(from: &buf), prompt: try FfiConverterString.read(from: &buf)
+        case 168: return .editQueuedTurn(turnId: try FfiConverterString.read(from: &buf), prompt: try FfiConverterString.read(from: &buf)
         )
         
-        case 164: return .removeQueuedTurn(turnId: try FfiConverterString.read(from: &buf)
+        case 169: return .removeQueuedTurn(turnId: try FfiConverterString.read(from: &buf)
         )
         
-        case 165: return .sendQueuedTurnNow(turnId: try FfiConverterString.read(from: &buf)
+        case 170: return .sendQueuedTurnNow(turnId: try FfiConverterString.read(from: &buf)
         )
         
-        case 166: return .retryTurn(turnId: try FfiConverterString.read(from: &buf)
+        case 171: return .retryTurn(turnId: try FfiConverterString.read(from: &buf)
         )
         
-        case 167: return .setChatDraft(text: try FfiConverterString.read(from: &buf)
+        case 172: return .setChatDraft(text: try FfiConverterString.read(from: &buf)
         )
         
-        case 168: return .setChatCaret(position: try FfiConverterUInt32.read(from: &buf)
+        case 173: return .setChatCaret(position: try FfiConverterUInt32.read(from: &buf)
         )
         
-        case 169: return .mentionKey(key: try FfiConverterTypeMentionKey.read(from: &buf)
+        case 174: return .mentionKey(key: try FfiConverterTypeMentionKey.read(from: &buf)
         )
         
-        case 170: return .pickMention(index: try FfiConverterUInt32.read(from: &buf)
+        case 175: return .pickMention(index: try FfiConverterUInt32.read(from: &buf)
         )
         
-        case 171: return .setChatDriver(driver: try FfiConverterString.read(from: &buf)
+        case 176: return .setChatDriver(driver: try FfiConverterString.read(from: &buf)
         )
         
-        case 172: return .setChatModel(model: try FfiConverterString.read(from: &buf)
+        case 177: return .setChatModel(model: try FfiConverterString.read(from: &buf)
         )
         
-        case 173: return .setChatEffort(effort: try FfiConverterString.read(from: &buf)
+        case 178: return .setChatEffort(effort: try FfiConverterString.read(from: &buf)
         )
         
-        case 174: return .setChatAccess(access: try FfiConverterTypeChatAccess.read(from: &buf)
+        case 179: return .setChatAccess(access: try FfiConverterTypeChatAccess.read(from: &buf)
         )
         
-        case 175: return .toggleChatTarget(checkoutId: try FfiConverterString.read(from: &buf)
+        case 180: return .toggleChatTarget(checkoutId: try FfiConverterString.read(from: &buf)
         )
         
-        case 176: return .setChatPrimaryTarget(checkoutId: try FfiConverterString.read(from: &buf)
+        case 181: return .setChatPrimaryTarget(checkoutId: try FfiConverterString.read(from: &buf)
         )
         
-        case 177: return .setChatTargetFilter(text: try FfiConverterString.read(from: &buf)
+        case 182: return .setChatTargetFilter(text: try FfiConverterString.read(from: &buf)
         )
         
-        case 178: return .toggleChatTargetGroup(repositoryId: try FfiConverterOptionString.read(from: &buf)
+        case 183: return .toggleChatTargetGroup(repositoryId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 179: return .setChatRemember(remember: try FfiConverterBool.read(from: &buf)
+        case 184: return .setChatRemember(remember: try FfiConverterBool.read(from: &buf)
         )
         
-        case 180: return .setLiveMarkdown(enabled: try FfiConverterBool.read(from: &buf)
+        case 185: return .setLiveMarkdown(enabled: try FfiConverterBool.read(from: &buf)
         )
         
-        case 181: return .sendChat
+        case 186: return .sendChat
         
-        case 182: return .runSessionCommand(command: try FfiConverterTypeSessionCommand.read(from: &buf)
+        case 187: return .runSessionCommand(command: try FfiConverterTypeSessionCommand.read(from: &buf)
         )
         
-        case 183: return .startDictation
+        case 188: return .startDictation
         
-        case 184: return .stopDictation
+        case 189: return .stopDictation
         
-        case 185: return .cancelDictation
+        case 190: return .cancelDictation
         
-        case 186: return .toggleDictation
+        case 191: return .toggleDictation
         
-        case 187: return .checkDictationModel
+        case 192: return .checkDictationModel
         
-        case 188: return .installDictationModel
+        case 193: return .installDictationModel
         
-        case 189: return .openDictationSettings
+        case 194: return .openDictationSettings
         
-        case 190: return .openLocalModelsSettings
+        case 195: return .openLocalModelsSettings
         
-        case 191: return .openMcpSettings
+        case 196: return .openMcpSettings
         
-        case 192: return .openSettingsPage(page: try FfiConverterTypeSettingsPage.read(from: &buf)
+        case 197: return .openSettingsPage(page: try FfiConverterTypeSettingsPage.read(from: &buf)
         )
         
-        case 193: return .toggleChatDrawer
+        case 198: return .toggleChatDrawer
         
-        case 194: return .toggleInspector
+        case 199: return .toggleInspector
         
-        case 195: return .setInspectorOpen(open: try FfiConverterBool.read(from: &buf)
+        case 200: return .setInspectorOpen(open: try FfiConverterBool.read(from: &buf)
         )
         
-        case 196: return .toggleChatDock
+        case 201: return .toggleChatDock
         
-        case 197: return .setChatDockExpanded(expanded: try FfiConverterBool.read(from: &buf)
+        case 202: return .setChatDockExpanded(expanded: try FfiConverterBool.read(from: &buf)
         )
         
-        case 198: return .sendDockChat
+        case 203: return .sendDockChat
         
-        case 199: return .clearDockSubject
+        case 204: return .clearDockSubject
         
-        case 200: return .openDockChat
+        case 205: return .openDockChat
         
-        case 201: return .toggleSidebar
+        case 206: return .toggleSidebar
         
-        case 202: return .toggleSettingsGroup
+        case 207: return .toggleSettingsGroup
         
-        case 203: return .setSidebarHidden(hidden: try FfiConverterBool.read(from: &buf)
+        case 208: return .setSidebarHidden(hidden: try FfiConverterBool.read(from: &buf)
         )
         
-        case 204: return .setWidthClass(width: try FfiConverterTypeWidthClass.read(from: &buf)
+        case 209: return .setWidthClass(width: try FfiConverterTypeWidthClass.read(from: &buf)
         )
         
-        case 205: return .setUtcOffset(seconds: try FfiConverterInt32.read(from: &buf)
+        case 210: return .setUtcOffset(seconds: try FfiConverterInt32.read(from: &buf)
         )
         
-        case 206: return .openCommander
+        case 211: return .openCommander
         
-        case 207: return .closeCommander
+        case 212: return .closeCommander
         
-        case 208: return .toggleCommander
+        case 213: return .toggleCommander
         
-        case 209: return .setCommanderQuery(query: try FfiConverterString.read(from: &buf)
+        case 214: return .setCommanderQuery(query: try FfiConverterString.read(from: &buf)
         )
         
-        case 210: return .moveCommanderSelection(delta: try FfiConverterInt32.read(from: &buf)
+        case 215: return .moveCommanderSelection(delta: try FfiConverterInt32.read(from: &buf)
         )
         
-        case 211: return .activateCommanderRow(rowId: try FfiConverterString.read(from: &buf)
+        case 216: return .activateCommanderRow(rowId: try FfiConverterString.read(from: &buf)
         )
         
-        case 212: return .activateCommanderSelection
+        case 217: return .activateCommanderSelection
         
-        case 213: return .toastAction(toastId: try FfiConverterUInt64.read(from: &buf), actionId: try FfiConverterUInt8.read(from: &buf)
+        case 218: return .toastAction(toastId: try FfiConverterUInt64.read(from: &buf), actionId: try FfiConverterUInt8.read(from: &buf)
         )
         
-        case 214: return .dismissToast(toastId: try FfiConverterUInt64.read(from: &buf)
+        case 219: return .dismissToast(toastId: try FfiConverterUInt64.read(from: &buf)
         )
         
-        case 215: return .setToastHovered(toastId: try FfiConverterUInt64.read(from: &buf), hovered: try FfiConverterBool.read(from: &buf)
+        case 220: return .setToastHovered(toastId: try FfiConverterUInt64.read(from: &buf), hovered: try FfiConverterBool.read(from: &buf)
         )
         
-        case 216: return .copyText(text: try FfiConverterString.read(from: &buf), label: try FfiConverterString.read(from: &buf)
+        case 221: return .copyText(text: try FfiConverterString.read(from: &buf), label: try FfiConverterString.read(from: &buf)
         )
         
-        case 217: return .selectRunTask(taskId: try FfiConverterString.read(from: &buf)
+        case 222: return .selectRunTask(taskId: try FfiConverterString.read(from: &buf)
         )
         
-        case 218: return .setRunTaskOnly(taskOnly: try FfiConverterBool.read(from: &buf)
+        case 223: return .setRunTaskOnly(taskOnly: try FfiConverterBool.read(from: &buf)
         )
         
-        case 219: return .setRunFind(query: try FfiConverterString.read(from: &buf)
+        case 224: return .setRunFind(query: try FfiConverterString.read(from: &buf)
         )
         
-        case 220: return .setRunFollow(follow: try FfiConverterBool.read(from: &buf)
+        case 225: return .setRunFollow(follow: try FfiConverterBool.read(from: &buf)
         )
         
-        case 221: return .setRunRailOpen(open: try FfiConverterBool.read(from: &buf)
+        case 226: return .setRunRailOpen(open: try FfiConverterBool.read(from: &buf)
         )
         
-        case 222: return .setTaskRailOpen(open: try FfiConverterBool.read(from: &buf)
+        case 227: return .setTaskRailOpen(open: try FfiConverterBool.read(from: &buf)
         )
         
-        case 223: return .setTaskTab(tab: try FfiConverterTypeTaskTab.read(from: &buf)
+        case 228: return .setTaskTab(tab: try FfiConverterTypeTaskTab.read(from: &buf)
         )
         
-        case 224: return .setTaskStatus(taskId: try FfiConverterString.read(from: &buf), status: try FfiConverterString.read(from: &buf)
+        case 229: return .setTaskStatus(taskId: try FfiConverterString.read(from: &buf), status: try FfiConverterString.read(from: &buf)
         )
         
-        case 225: return .copyRunOutput
+        case 230: return .copyRunOutput
         
-        case 226: return .openRunWorktree
+        case 231: return .openRunWorktree
         
-        case 227: return .openThreadWorktree
+        case 232: return .openThreadWorktree
         
-        case 228: return .openUrl(url: try FfiConverterString.read(from: &buf)
+        case 233: return .openUrl(url: try FfiConverterString.read(from: &buf)
         )
         
-        case 229: return .showSampleToasts
+        case 234: return .showSampleToasts
         
-        case 230: return .openSchedule(scheduleId: try FfiConverterString.read(from: &buf)
+        case 235: return .openSchedule(scheduleId: try FfiConverterString.read(from: &buf)
         )
         
-        case 231: return .openScheduleEditor(scheduleId: try FfiConverterOptionString.read(from: &buf)
+        case 236: return .openScheduleEditor(scheduleId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 232: return .setScheduleEnabled(scheduleId: try FfiConverterString.read(from: &buf), enabled: try FfiConverterBool.read(from: &buf)
+        case 237: return .setScheduleEnabled(scheduleId: try FfiConverterString.read(from: &buf), enabled: try FfiConverterBool.read(from: &buf)
         )
         
-        case 233: return .approveSchedule
+        case 238: return .approveSchedule
         
-        case 234: return .runScheduleNow
+        case 239: return .runScheduleNow
         
-        case 235: return .duplicateSchedule
+        case 240: return .duplicateSchedule
         
-        case 236: return .deleteSchedule
+        case 241: return .deleteSchedule
         
-        case 237: return .confirmDeleteSchedule
+        case 242: return .confirmDeleteSchedule
         
-        case 238: return .cancelDeleteSchedule
+        case 243: return .cancelDeleteSchedule
         
-        case 239: return .loadMoreScheduleRuns
+        case 244: return .loadMoreScheduleRuns
         
-        case 240: return .setDeviceTimezone(timezone: try FfiConverterString.read(from: &buf)
+        case 245: return .setDeviceTimezone(timezone: try FfiConverterString.read(from: &buf)
         )
         
-        case 241: return .setScheduleName(name: try FfiConverterString.read(from: &buf)
+        case 246: return .setScheduleName(name: try FfiConverterString.read(from: &buf)
         )
         
-        case 242: return .setSchedulePrompt(prompt: try FfiConverterString.read(from: &buf)
+        case 247: return .setSchedulePrompt(prompt: try FfiConverterString.read(from: &buf)
         )
         
-        case 243: return .setScheduleDestination(destination: try FfiConverterTypeDestination.read(from: &buf)
+        case 248: return .setScheduleDestination(destination: try FfiConverterTypeDestination.read(from: &buf)
         )
         
-        case 244: return .setScheduleProject(projectId: try FfiConverterOptionString.read(from: &buf)
+        case 249: return .setScheduleProject(projectId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 245: return .setScheduleRepository(repositoryId: try FfiConverterString.read(from: &buf)
+        case 250: return .setScheduleRepository(repositoryId: try FfiConverterString.read(from: &buf)
         )
         
-        case 246: return .setScheduleWorkspace(checkoutId: try FfiConverterOptionString.read(from: &buf)
+        case 251: return .setScheduleWorkspace(checkoutId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 247: return .setScheduleBaseBranch(branch: try FfiConverterString.read(from: &buf)
+        case 252: return .setScheduleBaseBranch(branch: try FfiConverterString.read(from: &buf)
         )
         
-        case 248: return .setScheduleDriver(driver: try FfiConverterString.read(from: &buf)
+        case 253: return .setScheduleDriver(driver: try FfiConverterString.read(from: &buf)
         )
         
-        case 249: return .setScheduleModel(model: try FfiConverterString.read(from: &buf)
+        case 254: return .setScheduleModel(model: try FfiConverterString.read(from: &buf)
         )
         
-        case 250: return .setScheduleEffort(effort: try FfiConverterString.read(from: &buf)
+        case 255: return .setScheduleEffort(effort: try FfiConverterString.read(from: &buf)
         )
         
-        case 251: return .setScheduleAccess(access: try FfiConverterTypeChatAccess.read(from: &buf)
+        case 256: return .setScheduleAccess(access: try FfiConverterTypeChatAccess.read(from: &buf)
         )
         
-        case 252: return .setScheduleKind(kind: try FfiConverterTypeScheduleKind.read(from: &buf)
+        case 257: return .setScheduleKind(kind: try FfiConverterTypeScheduleKind.read(from: &buf)
         )
         
-        case 253: return .setScheduleTime(time: try FfiConverterString.read(from: &buf)
+        case 258: return .setScheduleTime(time: try FfiConverterString.read(from: &buf)
         )
         
-        case 254: return .toggleScheduleWeekday(weekday: try FfiConverterTypeWeekday.read(from: &buf)
+        case 259: return .toggleScheduleWeekday(weekday: try FfiConverterTypeWeekday.read(from: &buf)
         )
         
-        case 255: return .setScheduleOnceDate(date: try FfiConverterString.read(from: &buf)
+        case 260: return .setScheduleOnceDate(date: try FfiConverterString.read(from: &buf)
         )
         
-        case 256: return .setScheduleOnceTime(time: try FfiConverterString.read(from: &buf)
+        case 261: return .setScheduleOnceTime(time: try FfiConverterString.read(from: &buf)
         )
         
-        case 257: return .setScheduleInterval(every: try FfiConverterString.read(from: &buf)
+        case 262: return .setScheduleInterval(every: try FfiConverterString.read(from: &buf)
         )
         
-        case 258: return .setScheduleIntervalUnit(unit: try FfiConverterTypeIntervalUnit.read(from: &buf)
+        case 263: return .setScheduleIntervalUnit(unit: try FfiConverterTypeIntervalUnit.read(from: &buf)
         )
         
-        case 259: return .setScheduleCron(expression: try FfiConverterString.read(from: &buf)
+        case 264: return .setScheduleCron(expression: try FfiConverterString.read(from: &buf)
         )
         
-        case 260: return .setScheduleTimezone(timezone: try FfiConverterString.read(from: &buf)
+        case 265: return .setScheduleTimezone(timezone: try FfiConverterString.read(from: &buf)
         )
         
-        case 261: return .setScheduleMisfire(policy: try FfiConverterTypeMisfirePolicy.read(from: &buf)
+        case 266: return .setScheduleMisfire(policy: try FfiConverterTypeMisfirePolicy.read(from: &buf)
         )
         
-        case 262: return .setScheduleTimeout(minutes: try FfiConverterString.read(from: &buf)
+        case 267: return .setScheduleTimeout(minutes: try FfiConverterString.read(from: &buf)
         )
         
-        case 263: return .setScheduleNotifyOnSuccess(enabled: try FfiConverterBool.read(from: &buf)
+        case 268: return .setScheduleNotifyOnSuccess(enabled: try FfiConverterBool.read(from: &buf)
         )
         
-        case 264: return .setScheduleAllowedCommands(text: try FfiConverterString.read(from: &buf)
+        case 269: return .setScheduleAllowedCommands(text: try FfiConverterString.read(from: &buf)
         )
         
-        case 265: return .setScheduleKeepWorktrees(text: try FfiConverterString.read(from: &buf)
+        case 270: return .setScheduleKeepWorktrees(text: try FfiConverterString.read(from: &buf)
         )
         
-        case 266: return .setScheduleKeepDays(text: try FfiConverterString.read(from: &buf)
+        case 271: return .setScheduleKeepDays(text: try FfiConverterString.read(from: &buf)
         )
         
-        case 267: return .setScheduleDraftEnabled(enabled: try FfiConverterBool.read(from: &buf)
+        case 272: return .setScheduleDraftEnabled(enabled: try FfiConverterBool.read(from: &buf)
         )
         
-        case 268: return .saveSchedule
+        case 273: return .saveSchedule
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -39761,221 +39966,244 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
             FfiConverterString.write(terminalId, into: &buf)
             
         
-        case let .openChat(chatId):
+        case .openTerminalSearch:
             writeInt(&buf, Int32(117))
+        
+        
+        case .closeTerminalSearch:
+            writeInt(&buf, Int32(118))
+        
+        
+        case let .setTerminalSearchQuery(query):
+            writeInt(&buf, Int32(119))
+            FfiConverterString.write(query, into: &buf)
+            
+        
+        case let .setTerminalSearchCaseSensitive(caseSensitive):
+            writeInt(&buf, Int32(120))
+            FfiConverterBool.write(caseSensitive, into: &buf)
+            
+        
+        case let .stepTerminalSearch(direction):
+            writeInt(&buf, Int32(121))
+            FfiConverterTypeStepDirection.write(direction, into: &buf)
+            
+        
+        case let .openChat(chatId):
+            writeInt(&buf, Int32(122))
             FfiConverterOptionString.write(chatId, into: &buf)
             
         
         case let .reviewChat(chatId):
-            writeInt(&buf, Int32(118))
+            writeInt(&buf, Int32(123))
             FfiConverterString.write(chatId, into: &buf)
             
         
         case let .selectChat(chatId):
-            writeInt(&buf, Int32(119))
+            writeInt(&buf, Int32(124))
             FfiConverterOptionString.write(chatId, into: &buf)
             
         
         case let .renameChat(chatId,title):
-            writeInt(&buf, Int32(120))
+            writeInt(&buf, Int32(125))
             FfiConverterString.write(chatId, into: &buf)
             FfiConverterString.write(title, into: &buf)
             
         
         case let .pinChat(chatId,pinned):
-            writeInt(&buf, Int32(121))
+            writeInt(&buf, Int32(126))
             FfiConverterString.write(chatId, into: &buf)
             FfiConverterBool.write(pinned, into: &buf)
             
         
         case let .deleteChat(chatId):
-            writeInt(&buf, Int32(122))
+            writeInt(&buf, Int32(127))
             FfiConverterString.write(chatId, into: &buf)
             
         
         case .undoDeleteChat:
-            writeInt(&buf, Int32(123))
+            writeInt(&buf, Int32(128))
         
         
         case .loadMoreChats:
-            writeInt(&buf, Int32(124))
+            writeInt(&buf, Int32(129))
         
         
         case .toggleArchivedChats:
-            writeInt(&buf, Int32(125))
+            writeInt(&buf, Int32(130))
         
         
         case let .setChatTab(tab):
-            writeInt(&buf, Int32(126))
+            writeInt(&buf, Int32(131))
             FfiConverterTypeChatTab.write(tab, into: &buf)
             
         
         case let .setChatSort(sort):
-            writeInt(&buf, Int32(127))
+            writeInt(&buf, Int32(132))
             FfiConverterTypeChatSort.write(sort, into: &buf)
             
         
         case let .setChatTitleFilter(title):
-            writeInt(&buf, Int32(128))
+            writeInt(&buf, Int32(133))
             FfiConverterString.write(title, into: &buf)
             
         
         case let .setChatProjectFilter(projectId):
-            writeInt(&buf, Int32(129))
+            writeInt(&buf, Int32(134))
             FfiConverterOptionString.write(projectId, into: &buf)
             
         
         case let .setChatGrouping(grouping):
-            writeInt(&buf, Int32(130))
+            writeInt(&buf, Int32(135))
             FfiConverterTypeChatGrouping.write(grouping, into: &buf)
             
         
         case .toggleSettledChats:
-            writeInt(&buf, Int32(131))
+            writeInt(&buf, Int32(136))
         
         
         case .loadMoreSettledChats:
-            writeInt(&buf, Int32(132))
+            writeInt(&buf, Int32(137))
         
         
         case let .dropChat(chatId,target):
-            writeInt(&buf, Int32(133))
+            writeInt(&buf, Int32(138))
             FfiConverterString.write(chatId, into: &buf)
             FfiConverterTypeChatDropTarget.write(target, into: &buf)
             
         
         case let .unarchiveChat(chatId):
-            writeInt(&buf, Int32(134))
+            writeInt(&buf, Int32(139))
             FfiConverterString.write(chatId, into: &buf)
             
         
         case let .chatRowAction(chatId,action):
-            writeInt(&buf, Int32(135))
+            writeInt(&buf, Int32(140))
             FfiConverterString.write(chatId, into: &buf)
             FfiConverterTypeRowAction.write(action, into: &buf)
             
         
         case let .needsYouStep(direction):
-            writeInt(&buf, Int32(136))
+            writeInt(&buf, Int32(141))
             FfiConverterTypeStepDirection.write(direction, into: &buf)
             
         
         case let .needsYouAllow(requestId):
-            writeInt(&buf, Int32(137))
+            writeInt(&buf, Int32(142))
             FfiConverterString.write(requestId, into: &buf)
             
         
         case let .needsYouAlwaysAllow(requestId):
-            writeInt(&buf, Int32(138))
+            writeInt(&buf, Int32(143))
             FfiConverterString.write(requestId, into: &buf)
             
         
         case let .needsYouDeny(requestId):
-            writeInt(&buf, Int32(139))
+            writeInt(&buf, Int32(144))
             FfiConverterString.write(requestId, into: &buf)
             
         
         case let .needsYouPick(requestId,index):
-            writeInt(&buf, Int32(140))
+            writeInt(&buf, Int32(145))
             FfiConverterString.write(requestId, into: &buf)
             FfiConverterUInt32.write(index, into: &buf)
             
         
         case let .needsYouReply(requestId,text):
-            writeInt(&buf, Int32(141))
+            writeInt(&buf, Int32(146))
             FfiConverterString.write(requestId, into: &buf)
             FfiConverterString.write(text, into: &buf)
             
         
         case let .chatShortcut(key):
-            writeInt(&buf, Int32(142))
+            writeInt(&buf, Int32(147))
             FfiConverterString.write(key, into: &buf)
             
         
         case let .setChatFilter(query):
-            writeInt(&buf, Int32(143))
+            writeInt(&buf, Int32(148))
             FfiConverterString.write(query, into: &buf)
             
         
         case .cancelRenameChat:
-            writeInt(&buf, Int32(144))
+            writeInt(&buf, Int32(149))
         
         
         case let .moveChatToGroup(chatId,groupId):
-            writeInt(&buf, Int32(145))
+            writeInt(&buf, Int32(150))
             FfiConverterString.write(chatId, into: &buf)
             FfiConverterOptionString.write(groupId, into: &buf)
             
         
         case let .startNewChatGroup(chatId):
-            writeInt(&buf, Int32(146))
+            writeInt(&buf, Int32(151))
             FfiConverterOptionString.write(chatId, into: &buf)
             
         
         case .cancelNewChatGroup:
-            writeInt(&buf, Int32(147))
+            writeInt(&buf, Int32(152))
         
         
         case let .createChatGroup(name):
-            writeInt(&buf, Int32(148))
+            writeInt(&buf, Int32(153))
             FfiConverterString.write(name, into: &buf)
             
         
         case let .toggleChatGroup(groupId):
-            writeInt(&buf, Int32(149))
+            writeInt(&buf, Int32(154))
             FfiConverterString.write(groupId, into: &buf)
             
         
         case let .startRenameChatGroup(groupId):
-            writeInt(&buf, Int32(150))
+            writeInt(&buf, Int32(155))
             FfiConverterString.write(groupId, into: &buf)
             
         
         case .cancelRenameChatGroup:
-            writeInt(&buf, Int32(151))
+            writeInt(&buf, Int32(156))
         
         
         case let .renameChatGroup(groupId,name):
-            writeInt(&buf, Int32(152))
+            writeInt(&buf, Int32(157))
             FfiConverterString.write(groupId, into: &buf)
             FfiConverterString.write(name, into: &buf)
             
         
         case let .deleteChatGroup(groupId):
-            writeInt(&buf, Int32(153))
+            writeInt(&buf, Int32(158))
             FfiConverterString.write(groupId, into: &buf)
             
         
         case let .moveChatGroup(groupId,targetId):
-            writeInt(&buf, Int32(154))
+            writeInt(&buf, Int32(159))
             FfiConverterString.write(groupId, into: &buf)
             FfiConverterString.write(targetId, into: &buf)
             
         
         case .stopChat:
-            writeInt(&buf, Int32(155))
+            writeInt(&buf, Int32(160))
         
         
         case .loadEarlierTurns:
-            writeInt(&buf, Int32(156))
+            writeInt(&buf, Int32(161))
         
         
         case let .surfaceMessage(callId,json,dark):
-            writeInt(&buf, Int32(157))
+            writeInt(&buf, Int32(162))
             FfiConverterString.write(callId, into: &buf)
             FfiConverterString.write(json, into: &buf)
             FfiConverterBool.write(dark, into: &buf)
             
         
         case let .answerAppAsk(callId,askId,choice):
-            writeInt(&buf, Int32(158))
+            writeInt(&buf, Int32(163))
             FfiConverterString.write(callId, into: &buf)
             FfiConverterUInt64.write(askId, into: &buf)
             FfiConverterTypePermissionChoice.write(choice, into: &buf)
             
         
         case let .answerPermission(turnId,requestId,choice,message):
-            writeInt(&buf, Int32(159))
+            writeInt(&buf, Int32(164))
             FfiConverterString.write(turnId, into: &buf)
             FfiConverterString.write(requestId, into: &buf)
             FfiConverterTypePermissionChoice.write(choice, into: &buf)
@@ -39983,12 +40211,12 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
             
         
         case let .revokeAllowedRule(ruleId):
-            writeInt(&buf, Int32(160))
+            writeInt(&buf, Int32(165))
             FfiConverterString.write(ruleId, into: &buf)
             
         
         case let .answerChildPermission(childChatId,childTurnId,requestId,choice):
-            writeInt(&buf, Int32(161))
+            writeInt(&buf, Int32(166))
             FfiConverterString.write(childChatId, into: &buf)
             FfiConverterString.write(childTurnId, into: &buf)
             FfiConverterString.write(requestId, into: &buf)
@@ -39996,512 +40224,512 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
             
         
         case let .answerQuestion(turnId,requestId,answers):
-            writeInt(&buf, Int32(162))
+            writeInt(&buf, Int32(167))
             FfiConverterString.write(turnId, into: &buf)
             FfiConverterString.write(requestId, into: &buf)
             FfiConverterOptionSequenceTypeQuestionReply.write(answers, into: &buf)
             
         
         case let .editQueuedTurn(turnId,prompt):
-            writeInt(&buf, Int32(163))
+            writeInt(&buf, Int32(168))
             FfiConverterString.write(turnId, into: &buf)
             FfiConverterString.write(prompt, into: &buf)
             
         
         case let .removeQueuedTurn(turnId):
-            writeInt(&buf, Int32(164))
+            writeInt(&buf, Int32(169))
             FfiConverterString.write(turnId, into: &buf)
             
         
         case let .sendQueuedTurnNow(turnId):
-            writeInt(&buf, Int32(165))
+            writeInt(&buf, Int32(170))
             FfiConverterString.write(turnId, into: &buf)
             
         
         case let .retryTurn(turnId):
-            writeInt(&buf, Int32(166))
+            writeInt(&buf, Int32(171))
             FfiConverterString.write(turnId, into: &buf)
             
         
         case let .setChatDraft(text):
-            writeInt(&buf, Int32(167))
+            writeInt(&buf, Int32(172))
             FfiConverterString.write(text, into: &buf)
             
         
         case let .setChatCaret(position):
-            writeInt(&buf, Int32(168))
+            writeInt(&buf, Int32(173))
             FfiConverterUInt32.write(position, into: &buf)
             
         
         case let .mentionKey(key):
-            writeInt(&buf, Int32(169))
+            writeInt(&buf, Int32(174))
             FfiConverterTypeMentionKey.write(key, into: &buf)
             
         
         case let .pickMention(index):
-            writeInt(&buf, Int32(170))
+            writeInt(&buf, Int32(175))
             FfiConverterUInt32.write(index, into: &buf)
             
         
         case let .setChatDriver(driver):
-            writeInt(&buf, Int32(171))
+            writeInt(&buf, Int32(176))
             FfiConverterString.write(driver, into: &buf)
             
         
         case let .setChatModel(model):
-            writeInt(&buf, Int32(172))
+            writeInt(&buf, Int32(177))
             FfiConverterString.write(model, into: &buf)
             
         
         case let .setChatEffort(effort):
-            writeInt(&buf, Int32(173))
+            writeInt(&buf, Int32(178))
             FfiConverterString.write(effort, into: &buf)
             
         
         case let .setChatAccess(access):
-            writeInt(&buf, Int32(174))
+            writeInt(&buf, Int32(179))
             FfiConverterTypeChatAccess.write(access, into: &buf)
             
         
         case let .toggleChatTarget(checkoutId):
-            writeInt(&buf, Int32(175))
+            writeInt(&buf, Int32(180))
             FfiConverterString.write(checkoutId, into: &buf)
             
         
         case let .setChatPrimaryTarget(checkoutId):
-            writeInt(&buf, Int32(176))
+            writeInt(&buf, Int32(181))
             FfiConverterString.write(checkoutId, into: &buf)
             
         
         case let .setChatTargetFilter(text):
-            writeInt(&buf, Int32(177))
+            writeInt(&buf, Int32(182))
             FfiConverterString.write(text, into: &buf)
             
         
         case let .toggleChatTargetGroup(repositoryId):
-            writeInt(&buf, Int32(178))
+            writeInt(&buf, Int32(183))
             FfiConverterOptionString.write(repositoryId, into: &buf)
             
         
         case let .setChatRemember(remember):
-            writeInt(&buf, Int32(179))
+            writeInt(&buf, Int32(184))
             FfiConverterBool.write(remember, into: &buf)
             
         
         case let .setLiveMarkdown(enabled):
-            writeInt(&buf, Int32(180))
+            writeInt(&buf, Int32(185))
             FfiConverterBool.write(enabled, into: &buf)
             
         
         case .sendChat:
-            writeInt(&buf, Int32(181))
+            writeInt(&buf, Int32(186))
         
         
         case let .runSessionCommand(command):
-            writeInt(&buf, Int32(182))
+            writeInt(&buf, Int32(187))
             FfiConverterTypeSessionCommand.write(command, into: &buf)
             
         
         case .startDictation:
-            writeInt(&buf, Int32(183))
-        
-        
-        case .stopDictation:
-            writeInt(&buf, Int32(184))
-        
-        
-        case .cancelDictation:
-            writeInt(&buf, Int32(185))
-        
-        
-        case .toggleDictation:
-            writeInt(&buf, Int32(186))
-        
-        
-        case .checkDictationModel:
-            writeInt(&buf, Int32(187))
-        
-        
-        case .installDictationModel:
             writeInt(&buf, Int32(188))
         
         
-        case .openDictationSettings:
+        case .stopDictation:
             writeInt(&buf, Int32(189))
         
         
-        case .openLocalModelsSettings:
+        case .cancelDictation:
             writeInt(&buf, Int32(190))
         
         
-        case .openMcpSettings:
+        case .toggleDictation:
             writeInt(&buf, Int32(191))
         
         
-        case let .openSettingsPage(page):
+        case .checkDictationModel:
             writeInt(&buf, Int32(192))
+        
+        
+        case .installDictationModel:
+            writeInt(&buf, Int32(193))
+        
+        
+        case .openDictationSettings:
+            writeInt(&buf, Int32(194))
+        
+        
+        case .openLocalModelsSettings:
+            writeInt(&buf, Int32(195))
+        
+        
+        case .openMcpSettings:
+            writeInt(&buf, Int32(196))
+        
+        
+        case let .openSettingsPage(page):
+            writeInt(&buf, Int32(197))
             FfiConverterTypeSettingsPage.write(page, into: &buf)
             
         
         case .toggleChatDrawer:
-            writeInt(&buf, Int32(193))
+            writeInt(&buf, Int32(198))
         
         
         case .toggleInspector:
-            writeInt(&buf, Int32(194))
+            writeInt(&buf, Int32(199))
         
         
         case let .setInspectorOpen(`open`):
-            writeInt(&buf, Int32(195))
+            writeInt(&buf, Int32(200))
             FfiConverterBool.write(`open`, into: &buf)
             
         
         case .toggleChatDock:
-            writeInt(&buf, Int32(196))
+            writeInt(&buf, Int32(201))
         
         
         case let .setChatDockExpanded(expanded):
-            writeInt(&buf, Int32(197))
+            writeInt(&buf, Int32(202))
             FfiConverterBool.write(expanded, into: &buf)
             
         
         case .sendDockChat:
-            writeInt(&buf, Int32(198))
+            writeInt(&buf, Int32(203))
         
         
         case .clearDockSubject:
-            writeInt(&buf, Int32(199))
+            writeInt(&buf, Int32(204))
         
         
         case .openDockChat:
-            writeInt(&buf, Int32(200))
+            writeInt(&buf, Int32(205))
         
         
         case .toggleSidebar:
-            writeInt(&buf, Int32(201))
+            writeInt(&buf, Int32(206))
         
         
         case .toggleSettingsGroup:
-            writeInt(&buf, Int32(202))
+            writeInt(&buf, Int32(207))
         
         
         case let .setSidebarHidden(hidden):
-            writeInt(&buf, Int32(203))
+            writeInt(&buf, Int32(208))
             FfiConverterBool.write(hidden, into: &buf)
             
         
         case let .setWidthClass(width):
-            writeInt(&buf, Int32(204))
+            writeInt(&buf, Int32(209))
             FfiConverterTypeWidthClass.write(width, into: &buf)
             
         
         case let .setUtcOffset(seconds):
-            writeInt(&buf, Int32(205))
+            writeInt(&buf, Int32(210))
             FfiConverterInt32.write(seconds, into: &buf)
             
         
         case .openCommander:
-            writeInt(&buf, Int32(206))
+            writeInt(&buf, Int32(211))
         
         
         case .closeCommander:
-            writeInt(&buf, Int32(207))
+            writeInt(&buf, Int32(212))
         
         
         case .toggleCommander:
-            writeInt(&buf, Int32(208))
+            writeInt(&buf, Int32(213))
         
         
         case let .setCommanderQuery(query):
-            writeInt(&buf, Int32(209))
+            writeInt(&buf, Int32(214))
             FfiConverterString.write(query, into: &buf)
             
         
         case let .moveCommanderSelection(delta):
-            writeInt(&buf, Int32(210))
+            writeInt(&buf, Int32(215))
             FfiConverterInt32.write(delta, into: &buf)
             
         
         case let .activateCommanderRow(rowId):
-            writeInt(&buf, Int32(211))
+            writeInt(&buf, Int32(216))
             FfiConverterString.write(rowId, into: &buf)
             
         
         case .activateCommanderSelection:
-            writeInt(&buf, Int32(212))
+            writeInt(&buf, Int32(217))
         
         
         case let .toastAction(toastId,actionId):
-            writeInt(&buf, Int32(213))
+            writeInt(&buf, Int32(218))
             FfiConverterUInt64.write(toastId, into: &buf)
             FfiConverterUInt8.write(actionId, into: &buf)
             
         
         case let .dismissToast(toastId):
-            writeInt(&buf, Int32(214))
+            writeInt(&buf, Int32(219))
             FfiConverterUInt64.write(toastId, into: &buf)
             
         
         case let .setToastHovered(toastId,hovered):
-            writeInt(&buf, Int32(215))
+            writeInt(&buf, Int32(220))
             FfiConverterUInt64.write(toastId, into: &buf)
             FfiConverterBool.write(hovered, into: &buf)
             
         
         case let .copyText(text,label):
-            writeInt(&buf, Int32(216))
+            writeInt(&buf, Int32(221))
             FfiConverterString.write(text, into: &buf)
             FfiConverterString.write(label, into: &buf)
             
         
         case let .selectRunTask(taskId):
-            writeInt(&buf, Int32(217))
+            writeInt(&buf, Int32(222))
             FfiConverterString.write(taskId, into: &buf)
             
         
         case let .setRunTaskOnly(taskOnly):
-            writeInt(&buf, Int32(218))
+            writeInt(&buf, Int32(223))
             FfiConverterBool.write(taskOnly, into: &buf)
             
         
         case let .setRunFind(query):
-            writeInt(&buf, Int32(219))
+            writeInt(&buf, Int32(224))
             FfiConverterString.write(query, into: &buf)
             
         
         case let .setRunFollow(follow):
-            writeInt(&buf, Int32(220))
+            writeInt(&buf, Int32(225))
             FfiConverterBool.write(follow, into: &buf)
             
         
         case let .setRunRailOpen(`open`):
-            writeInt(&buf, Int32(221))
+            writeInt(&buf, Int32(226))
             FfiConverterBool.write(`open`, into: &buf)
             
         
         case let .setTaskRailOpen(`open`):
-            writeInt(&buf, Int32(222))
+            writeInt(&buf, Int32(227))
             FfiConverterBool.write(`open`, into: &buf)
             
         
         case let .setTaskTab(tab):
-            writeInt(&buf, Int32(223))
+            writeInt(&buf, Int32(228))
             FfiConverterTypeTaskTab.write(tab, into: &buf)
             
         
         case let .setTaskStatus(taskId,status):
-            writeInt(&buf, Int32(224))
+            writeInt(&buf, Int32(229))
             FfiConverterString.write(taskId, into: &buf)
             FfiConverterString.write(status, into: &buf)
             
         
         case .copyRunOutput:
-            writeInt(&buf, Int32(225))
+            writeInt(&buf, Int32(230))
         
         
         case .openRunWorktree:
-            writeInt(&buf, Int32(226))
+            writeInt(&buf, Int32(231))
         
         
         case .openThreadWorktree:
-            writeInt(&buf, Int32(227))
+            writeInt(&buf, Int32(232))
         
         
         case let .openUrl(url):
-            writeInt(&buf, Int32(228))
+            writeInt(&buf, Int32(233))
             FfiConverterString.write(url, into: &buf)
             
         
         case .showSampleToasts:
-            writeInt(&buf, Int32(229))
+            writeInt(&buf, Int32(234))
         
         
         case let .openSchedule(scheduleId):
-            writeInt(&buf, Int32(230))
+            writeInt(&buf, Int32(235))
             FfiConverterString.write(scheduleId, into: &buf)
             
         
         case let .openScheduleEditor(scheduleId):
-            writeInt(&buf, Int32(231))
+            writeInt(&buf, Int32(236))
             FfiConverterOptionString.write(scheduleId, into: &buf)
             
         
         case let .setScheduleEnabled(scheduleId,enabled):
-            writeInt(&buf, Int32(232))
+            writeInt(&buf, Int32(237))
             FfiConverterString.write(scheduleId, into: &buf)
             FfiConverterBool.write(enabled, into: &buf)
             
         
         case .approveSchedule:
-            writeInt(&buf, Int32(233))
-        
-        
-        case .runScheduleNow:
-            writeInt(&buf, Int32(234))
-        
-        
-        case .duplicateSchedule:
-            writeInt(&buf, Int32(235))
-        
-        
-        case .deleteSchedule:
-            writeInt(&buf, Int32(236))
-        
-        
-        case .confirmDeleteSchedule:
-            writeInt(&buf, Int32(237))
-        
-        
-        case .cancelDeleteSchedule:
             writeInt(&buf, Int32(238))
         
         
-        case .loadMoreScheduleRuns:
+        case .runScheduleNow:
             writeInt(&buf, Int32(239))
         
         
-        case let .setDeviceTimezone(timezone):
+        case .duplicateSchedule:
             writeInt(&buf, Int32(240))
+        
+        
+        case .deleteSchedule:
+            writeInt(&buf, Int32(241))
+        
+        
+        case .confirmDeleteSchedule:
+            writeInt(&buf, Int32(242))
+        
+        
+        case .cancelDeleteSchedule:
+            writeInt(&buf, Int32(243))
+        
+        
+        case .loadMoreScheduleRuns:
+            writeInt(&buf, Int32(244))
+        
+        
+        case let .setDeviceTimezone(timezone):
+            writeInt(&buf, Int32(245))
             FfiConverterString.write(timezone, into: &buf)
             
         
         case let .setScheduleName(name):
-            writeInt(&buf, Int32(241))
+            writeInt(&buf, Int32(246))
             FfiConverterString.write(name, into: &buf)
             
         
         case let .setSchedulePrompt(prompt):
-            writeInt(&buf, Int32(242))
+            writeInt(&buf, Int32(247))
             FfiConverterString.write(prompt, into: &buf)
             
         
         case let .setScheduleDestination(destination):
-            writeInt(&buf, Int32(243))
+            writeInt(&buf, Int32(248))
             FfiConverterTypeDestination.write(destination, into: &buf)
             
         
         case let .setScheduleProject(projectId):
-            writeInt(&buf, Int32(244))
+            writeInt(&buf, Int32(249))
             FfiConverterOptionString.write(projectId, into: &buf)
             
         
         case let .setScheduleRepository(repositoryId):
-            writeInt(&buf, Int32(245))
+            writeInt(&buf, Int32(250))
             FfiConverterString.write(repositoryId, into: &buf)
             
         
         case let .setScheduleWorkspace(checkoutId):
-            writeInt(&buf, Int32(246))
+            writeInt(&buf, Int32(251))
             FfiConverterOptionString.write(checkoutId, into: &buf)
             
         
         case let .setScheduleBaseBranch(branch):
-            writeInt(&buf, Int32(247))
+            writeInt(&buf, Int32(252))
             FfiConverterString.write(branch, into: &buf)
             
         
         case let .setScheduleDriver(driver):
-            writeInt(&buf, Int32(248))
+            writeInt(&buf, Int32(253))
             FfiConverterString.write(driver, into: &buf)
             
         
         case let .setScheduleModel(model):
-            writeInt(&buf, Int32(249))
+            writeInt(&buf, Int32(254))
             FfiConverterString.write(model, into: &buf)
             
         
         case let .setScheduleEffort(effort):
-            writeInt(&buf, Int32(250))
+            writeInt(&buf, Int32(255))
             FfiConverterString.write(effort, into: &buf)
             
         
         case let .setScheduleAccess(access):
-            writeInt(&buf, Int32(251))
+            writeInt(&buf, Int32(256))
             FfiConverterTypeChatAccess.write(access, into: &buf)
             
         
         case let .setScheduleKind(kind):
-            writeInt(&buf, Int32(252))
+            writeInt(&buf, Int32(257))
             FfiConverterTypeScheduleKind.write(kind, into: &buf)
             
         
         case let .setScheduleTime(time):
-            writeInt(&buf, Int32(253))
+            writeInt(&buf, Int32(258))
             FfiConverterString.write(time, into: &buf)
             
         
         case let .toggleScheduleWeekday(weekday):
-            writeInt(&buf, Int32(254))
+            writeInt(&buf, Int32(259))
             FfiConverterTypeWeekday.write(weekday, into: &buf)
             
         
         case let .setScheduleOnceDate(date):
-            writeInt(&buf, Int32(255))
+            writeInt(&buf, Int32(260))
             FfiConverterString.write(date, into: &buf)
             
         
         case let .setScheduleOnceTime(time):
-            writeInt(&buf, Int32(256))
+            writeInt(&buf, Int32(261))
             FfiConverterString.write(time, into: &buf)
             
         
         case let .setScheduleInterval(every):
-            writeInt(&buf, Int32(257))
+            writeInt(&buf, Int32(262))
             FfiConverterString.write(every, into: &buf)
             
         
         case let .setScheduleIntervalUnit(unit):
-            writeInt(&buf, Int32(258))
+            writeInt(&buf, Int32(263))
             FfiConverterTypeIntervalUnit.write(unit, into: &buf)
             
         
         case let .setScheduleCron(expression):
-            writeInt(&buf, Int32(259))
+            writeInt(&buf, Int32(264))
             FfiConverterString.write(expression, into: &buf)
             
         
         case let .setScheduleTimezone(timezone):
-            writeInt(&buf, Int32(260))
+            writeInt(&buf, Int32(265))
             FfiConverterString.write(timezone, into: &buf)
             
         
         case let .setScheduleMisfire(policy):
-            writeInt(&buf, Int32(261))
+            writeInt(&buf, Int32(266))
             FfiConverterTypeMisfirePolicy.write(policy, into: &buf)
             
         
         case let .setScheduleTimeout(minutes):
-            writeInt(&buf, Int32(262))
+            writeInt(&buf, Int32(267))
             FfiConverterString.write(minutes, into: &buf)
             
         
         case let .setScheduleNotifyOnSuccess(enabled):
-            writeInt(&buf, Int32(263))
+            writeInt(&buf, Int32(268))
             FfiConverterBool.write(enabled, into: &buf)
             
         
         case let .setScheduleAllowedCommands(text):
-            writeInt(&buf, Int32(264))
+            writeInt(&buf, Int32(269))
             FfiConverterString.write(text, into: &buf)
             
         
         case let .setScheduleKeepWorktrees(text):
-            writeInt(&buf, Int32(265))
+            writeInt(&buf, Int32(270))
             FfiConverterString.write(text, into: &buf)
             
         
         case let .setScheduleKeepDays(text):
-            writeInt(&buf, Int32(266))
+            writeInt(&buf, Int32(271))
             FfiConverterString.write(text, into: &buf)
             
         
         case let .setScheduleDraftEnabled(enabled):
-            writeInt(&buf, Int32(267))
+            writeInt(&buf, Int32(272))
             FfiConverterBool.write(enabled, into: &buf)
             
         
         case .saveSchedule:
-            writeInt(&buf, Int32(268))
+            writeInt(&buf, Int32(273))
         
         }
     }
@@ -50412,6 +50640,54 @@ fileprivate struct FfiConverterOptionTypeTerminalBytes: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeTerminalBytes.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeTerminalSearchHit: FfiConverterRustBuffer {
+    typealias SwiftType = TerminalSearchHit?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeTerminalSearchHit.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeTerminalSearchHit.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeTerminalSearchView: FfiConverterRustBuffer {
+    typealias SwiftType = TerminalSearchView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeTerminalSearchView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeTerminalSearchView.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }

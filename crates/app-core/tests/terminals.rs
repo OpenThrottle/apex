@@ -199,6 +199,30 @@ async fn data_appends_and_a_fresh_snapshot_replaces_the_buffer() -> anyhow::Resu
     assert!(read.reset, "a reader of the old epoch starts over");
     assert_eq!(read.bytes, b"fresh\r\n");
     assert_eq!((now.start_offset, now.end_offset), (1000, 1007));
+
+    // A rendered snapshot (plan 01a2445b) taken after output the client never saw replaces it too:
+    // the widget redraws from the screen, not from everything printed.
+    daemon.terminal_rendered_snapshot(&terminal_id, 50_000, b"\x1b[1mscreen\x1b[0m\r\n$ ");
+    let view = frames
+        .until("the rendered epoch", |v| {
+            terminal(v).is_some_and(|t| t.epoch == shown.epoch + 2)
+        })
+        .await?;
+    let now = terminal(&view).ok_or_else(|| anyhow::anyhow!("terminal"))?;
+    let read = controller
+        .terminal_bytes(&now.terminal_id, shown.epoch + 1, 1007)
+        .ok_or_else(|| anyhow::anyhow!("read"))?;
+    assert!(read.reset);
+    assert_eq!(read.bytes, b"\x1b[1mscreen\x1b[0m\r\n$ ");
+    // Output after it is added to it, and the same snapshot sent again changes nothing.
+    daemon.terminal_print(&terminal_id, b"ls");
+    daemon.terminal_rendered_snapshot(&terminal_id, 50_002, b"rendered again");
+    daemon.terminal_print(&terminal_id, b"\r\n");
+    buffer_reaches(&controller, &now.terminal_id, now.epoch, now.end_offset + 4).await?;
+    let read = controller
+        .terminal_bytes(&now.terminal_id, now.epoch, now.end_offset)
+        .ok_or_else(|| anyhow::anyhow!("read"))?;
+    assert_eq!((read.reset, read.bytes.as_slice()), (false, &b"ls\r\n"[..]));
     Ok(())
 }
 
@@ -562,6 +586,37 @@ async fn an_idle_shell_is_open_and_only_a_busy_terminal_pulses_and_counts() -> a
     frames
         .until("none busy", |v| v.terminal_panel.running_count == 0)
         .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_retitle_reaches_the_tab_and_the_title_returns_when_the_program_clears_it()
+-> anyhow::Result<()> {
+    let daemon = quick();
+    let (controller, frames) = start(&daemon);
+    let view = new_terminal(&controller, &frames, 0).await?;
+    let tab = &view.terminal_panel.tabs[0];
+    let shell = TerminalId(tab.terminal_id.clone());
+    let opened = tab.title.clone();
+    assert_eq!(tab.program, None);
+
+    daemon.terminal_retitled(&shell, "vim notes.md", Some("vim"));
+    let view = frames
+        .until("retitled", |v| {
+            v.terminal_panel.tabs[0].program.as_deref() == Some("vim")
+        })
+        .await?;
+    assert_eq!(view.terminal_panel.tabs[0].title, "vim notes.md");
+    assert!(terminal(&view).is_some_and(|t| t.title == "vim notes.md"));
+
+    // The program ends: the daemon sends the title the shell started with.
+    daemon.terminal_retitled(&shell, &opened, None);
+    let view = frames
+        .until("title restored", |v| {
+            v.terminal_panel.tabs[0].program.is_none()
+        })
+        .await?;
+    assert_eq!(view.terminal_panel.tabs[0].title, opened);
     Ok(())
 }
 
@@ -1104,6 +1159,11 @@ async fn switching_back_to_a_tab_keeps_what_its_widget_drew() -> anyhow::Result<
         })
         .await?;
     let again = terminal(&view).ok_or_else(|| anyhow::anyhow!("terminal"))?;
+    // The client said how much it held (plan 01a2445b), so the daemon sent only what followed.
+    assert_eq!(
+        daemon.terminal_output_from().last().copied().flatten(),
+        Some(first.end_offset + 6)
+    );
     assert_eq!(
         again.epoch, first.epoch,
         "the snapshot lined up: no new epoch"
@@ -1145,5 +1205,157 @@ async fn a_widget_mounted_late_is_given_the_newest_lines_from_a_line_start() -> 
         .terminal_bytes(&shown.terminal_id, late.epoch, late.end)
         .ok_or_else(|| anyhow::anyhow!("read"))?;
     assert!(!current.reset && current.bytes.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_demo_daemon_searches_a_terminals_printed_lines() -> anyhow::Result<()> {
+    use ot_app_core::client::AppClient as _;
+
+    let daemon = quick();
+    let (controller, frames) = start(&daemon);
+    run(&daemon, &controller, &frames, "Tests", "run").await?;
+    let terminal_id = daemon.terminals_now()[0].id.clone();
+    daemon.terminal_print(&terminal_id, b"Error one\r\nok\r\nerror two\r\n");
+
+    let any_case = daemon
+        .terminals_search(terminal_id.clone(), "ERROR".to_owned(), false, None)
+        .await?;
+    let lines: Vec<(u32, u16)> = any_case
+        .matches
+        .iter()
+        .map(|m| (m.start_line, m.start_col))
+        .collect();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(any_case.matches[1].line_text, "error two");
+    assert!(!any_case.truncated);
+
+    let exact = daemon
+        .terminals_search(terminal_id.clone(), "error".to_owned(), true, None)
+        .await?;
+    assert_eq!(exact.matches.len(), 1);
+
+    let capped = daemon
+        .terminals_search(terminal_id, "error".to_owned(), false, Some(1))
+        .await?;
+    assert!(capped.truncated && capped.matches.len() == 1);
+    Ok(())
+}
+
+fn find_count(view: &AppView) -> Option<&str> {
+    view.terminal_panel
+        .search
+        .as_ref()
+        .map(|s| s.count_label.as_str())
+}
+
+#[tokio::test]
+async fn the_find_bar_searches_the_focused_terminal_and_steps_through_its_matches()
+-> anyhow::Result<()> {
+    let daemon = quick();
+    let (controller, frames) = start(&daemon);
+    let view = run(&daemon, &controller, &frames, "Tests", "run").await?;
+    assert!(view.terminal_panel.can_find && view.terminal_panel.search.is_none());
+    assert_eq!(view.terminal_panel.find_shortcut, "⌘F");
+    let terminal_id = daemon.terminals_now()[0].id.clone();
+    // Lines 0 to 4: the command, three lines, and the empty row the cursor sits on.
+    daemon.terminal_print(&terminal_id, b"Error: one (x)\r\nok\r\nerror: two (x)\r\n");
+
+    controller.intent(Intent::OpenTerminalSearch);
+    let view = frames
+        .until("the find bar", |v| v.terminal_panel.search.is_some())
+        .await?;
+    let search = view.terminal_panel.search.as_ref().expect("search");
+    assert_eq!(
+        (search.query.as_str(), search.count_label.as_str()),
+        ("", "")
+    );
+    assert_eq!(search.focus_request, 1);
+
+    // Searched literally: the parentheses are text, not a group.
+    controller.intent(Intent::SetTerminalSearchQuery {
+        query: "(x)".to_owned(),
+    });
+    let view = frames
+        .until("two matches", |v| find_count(v) == Some("1 of 2"))
+        .await?;
+    let current = view
+        .terminal_panel
+        .search
+        .as_ref()
+        .and_then(|s| s.current.clone())
+        .expect("current");
+    // The newest match, on line 3 of 5: one row above the last.
+    assert_eq!((current.rows_from_bottom, current.start_col), (1, 11));
+
+    controller.intent(Intent::StepTerminalSearch {
+        direction: StepDirection::Next,
+    });
+    let view = frames
+        .until("the older match", |v| find_count(v) == Some("2 of 2"))
+        .await?;
+    let current = view
+        .terminal_panel
+        .search
+        .as_ref()
+        .and_then(|s| s.current.clone())
+        .expect("current");
+    assert_eq!(current.rows_from_bottom, 3);
+
+    controller.intent(Intent::SetTerminalSearchCaseSensitive {
+        case_sensitive: true,
+    });
+    controller.intent(Intent::SetTerminalSearchQuery {
+        query: "error".to_owned(),
+    });
+    frames
+        .until("one exact match", |v| find_count(v) == Some("1 of 1"))
+        .await?;
+    controller.intent(Intent::SetTerminalSearchQuery {
+        query: "nothing here".to_owned(),
+    });
+    frames
+        .until("no matches", |v| find_count(v) == Some("No matches"))
+        .await?;
+
+    controller.intent(Intent::CloseTerminalSearch);
+    frames
+        .until("the bar closed", |v| v.terminal_panel.search.is_none())
+        .await?;
+    // ⌘F again searches the kept query afresh.
+    daemon.terminal_print(&terminal_id, b"nothing here\r\n");
+    controller.intent(Intent::OpenTerminalSearch);
+    let view = frames
+        .until("the reopened bar's answer", |v| {
+            find_count(v) == Some("1 of 1")
+        })
+        .await?;
+    let search = view.terminal_panel.search.as_ref().expect("search");
+    assert_eq!(search.query, "nothing here");
+    assert_eq!(search.focus_request, 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn find_opens_a_hidden_panel_and_hiding_the_panel_closes_the_bar() -> anyhow::Result<()> {
+    let daemon = quick();
+    let (controller, frames) = start(&daemon);
+    run(&daemon, &controller, &frames, "Tests", "run").await?;
+    controller.intent(Intent::ToggleTerminalPanel);
+    frames
+        .until("the panel hidden", |v| !v.terminal_panel.open)
+        .await?;
+    controller.intent(Intent::OpenTerminalSearch);
+    frames
+        .until("the panel and the bar", |v| {
+            v.terminal_panel.open && v.terminal_panel.search.is_some()
+        })
+        .await?;
+    controller.intent(Intent::ToggleTerminalPanel);
+    frames
+        .until("both hidden", |v| {
+            !v.terminal_panel.open && v.terminal_panel.search.is_none()
+        })
+        .await?;
     Ok(())
 }
