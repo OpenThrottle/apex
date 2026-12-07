@@ -2066,8 +2066,10 @@ pub trait OtApi {
     async fn issues_counts(&self, repository_id: RepositoryId) -> RpcResult<IssueCounts>;
 
     /// The OpenThrottle work linked to each of up to 100 issue keys of a repository, in one
-    /// call: one entry per key given (in that order, duplicates once), each listing every thread
-    /// the issue is linked to with its title, run state and first pull request. A key nothing is
+    /// call: one entry per key given (in that order, duplicates once), each listing the plans the
+    /// issue is linked to (title, status, completed and total tasks), then every thread it is
+    /// linked to with its title, run state and first pull request, oldest link first within each
+    /// kind. Nothing is written back to the tracker. A key nothing is
     /// linked to has no entries. More than 100 keys is `INVALID`. A read.
     #[method(name = "issues.linkedWork", param_kind = map)]
     async fn issues_linked_work(
