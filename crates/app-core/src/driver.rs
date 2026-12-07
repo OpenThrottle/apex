@@ -922,6 +922,8 @@ impl<K: Connector> Shared<K> {
                 Some(platform) => platform.copy_text(&text),
                 None => tracing::info!(target: "ot::platform", "no clipboard to copy to"),
             },
+            Effect::RevealPath { path } => open_with_system(&["-R"], path),
+            Effect::OpenInEditor { path } => open_with_system(&["-t"], path),
             Effect::OpenUrl { url } => match &self.options.platform {
                 Some(platform) => platform.open_url(&url),
                 None => {
@@ -1263,6 +1265,28 @@ async fn run<K: Connector>(
     shared.stop_subscription();
     if persist_pending && let Some(dir) = cache_dir {
         let _ = cache::save(&dir, &app.snapshot(now_ms()));
+    }
+}
+
+/// Hands `path` to macOS `open` (`-R` reveals it in Finder, `-t` opens it in the default text
+/// editor). Elsewhere there is no such tool, so it is logged and dropped.
+fn open_with_system(flags: &'static [&'static str], path: String) {
+    #[cfg(target_os = "macos")]
+    {
+        tokio::task::spawn_blocking(move || {
+            let status = std::process::Command::new("/usr/bin/open")
+                .args(flags)
+                .arg(&path)
+                .status();
+            if !status.is_ok_and(|s| s.success()) {
+                tracing::warn!(target: "ot::platform", %path, "could not open the path");
+            }
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = flags;
+        tracing::info!(target: "ot::platform", %path, "no file manager to open a path in");
     }
 }
 

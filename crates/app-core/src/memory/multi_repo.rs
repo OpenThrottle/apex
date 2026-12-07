@@ -87,6 +87,7 @@ pub(super) fn seed(state: &mut State) {
         path: path.to_owned(),
         kind,
         created_at: now,
+        missing: false,
     };
     state.multi.folders = vec![
         folder(1, "/Users/demo/Development", ProjectFolderKind::Root),
@@ -96,6 +97,18 @@ pub(super) fn seed(state: &mut State) {
             ProjectFolderKind::External,
         ),
     ];
+    // A project with no repository whose folder is gone: the page's setup state and notice.
+    let lost = ProjectId::from(super::id(5_207));
+    if state.projects.iter().any(|p| p.id == lost) {
+        state.multi.folders.push(ProjectFolder {
+            id: id_of(3),
+            project_id: lost,
+            path: "/Users/demo/.openthrottle/worktrees/loop-plan-slash-commands".to_owned(),
+            kind: ProjectFolderKind::Root,
+            created_at: now,
+            missing: true,
+        });
+    }
     if let Some(apex) = state.repositories.first() {
         state.multi.commands.push(CommandRow {
             repository_id: apex.id,
@@ -273,6 +286,7 @@ impl MemoryDaemon {
             path: path.to_owned(),
             kind,
             created_at: UnixMillis::now(),
+            missing: false,
         };
         state.multi.folders.push(folder.clone());
         Ok(folder)

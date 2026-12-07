@@ -461,37 +461,3 @@ private struct PlanDrag: ViewModifier {
     }
 }
 
-struct PlanRow: View {
-    let row: PlanRowView
-
-    var body: some View {
-        Card {
-            OTVStack(alignment: .leading, spacing: .sm) {
-                OTHStack(alignment: .firstTextBaseline, spacing: .sm) {
-                    StatusDot(tone: row.tone, active: row.isActive)
-                    Text(row.title)
-                        .otFont(.headline)
-                        .foregroundStyle(Tokens.Colors.text)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                    OTSpacer(minLength: .sm)
-                    if let project = row.project {
-                        ProjectBadgeView(badge: project.badge, size: .small)
-                            .help(project.name)
-                    }
-                    SoftPill(text: row.statusLabel, tone: row.tone)
-                }
-                ProgressBar(value: row.progress, tone: row.tone == .neutral ? .active : row.tone)
-                HStack {
-                    Text(row.category)
-                    Spacer()
-                    Text(row.progressLabel)
-                }
-                .otFont(.caption)
-                .foregroundStyle(Tokens.Colors.textMuted)
-            }
-            .otPadding(.md)
-            .contentShape(Rectangle())
-        }
-    }
-}

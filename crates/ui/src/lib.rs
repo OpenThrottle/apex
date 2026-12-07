@@ -32,6 +32,7 @@ mod mcp_skills;
 mod model_download;
 mod needs_you;
 mod new_thread;
+mod page;
 mod pairing;
 mod phone;
 mod picker;
@@ -40,6 +41,7 @@ mod popover_list;
 mod project_folders;
 mod projects;
 mod properties;
+mod repositories;
 mod repository_sheets;
 mod rewind;
 mod run;
@@ -51,6 +53,8 @@ mod settings;
 mod settings_rows;
 mod shell;
 mod shortcuts;
+mod skill_detail;
+mod skills_tab;
 mod source_control;
 mod stepper;
 mod target_picker;
@@ -74,8 +78,9 @@ use ot_app_core::driver::{Controller, Options, Source, ViewSink};
 pub use ot_app_core::{
     ActionsInput, AddAction, AddRepositoryInput, DictationEngine, DictationSink, Intent,
     IssueCredentialInput, IssuePickerKind, IssueSettingsInput, IssuesInput, McpImportInput,
-    McpInput, ModelAvailability, ModelSink, PublishInput, RewindInput, SettingsPage, SourceError,
-    Tab, ThreadRepositoriesInput, WidthClass, demo_tracker_intents, source_from_env,
+    McpInput, ModelAvailability, ModelSink, PublishInput, RepositoryDetailInput,
+    RepositorySkillsInput, RepositoryTab, RewindInput, SettingsPage, SourceError, Tab,
+    ThreadRepositoriesInput, WidthClass, demo_tracker_intents, source_from_env,
 };
 pub use repository_sheets::{FolderPanel, PanelFuture, WorkspacePanel};
 pub use shortcuts::{

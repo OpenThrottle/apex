@@ -134,6 +134,22 @@ final class AppModel: ObservableObject {
                 try? await Task.sleep(nanoseconds: 2_500_000_000)
             }
             if let projectId = env["OT_APP_OPEN_PROJECT"] { send(.openProject(projectId: projectId)) }
+            // `OT_APP_REPOSITORY_TAB=skills|checkouts` opens that tab of the repository, `OT_APP_OPEN_SKILL=<folder>`
+            // a skill's screen and `OT_APP_SKILL_FILE=<path>` one of its files, as the Dioxus app does (screenshots).
+            if let tab = env["OT_APP_REPOSITORY_TAB"] {
+                switch tab {
+                case "skills": send(.repositoryDetail(input: .setTab(tab: .skills)))
+                case "checkouts": send(.repositoryDetail(input: .setTab(tab: .checkouts)))
+                default: break
+                }
+            }
+            if let folder = env["OT_APP_OPEN_SKILL"] {
+                send(.repositorySkills(input: .open(path: folder)))
+                if let file = env["OT_APP_SKILL_FILE"] {
+                    try? await Task.sleep(nanoseconds: 800_000_000)
+                    send(.repositorySkills(input: .selectFile(path: file)))
+                }
+            }
             if let chat = env["OT_APP_OPEN_CHAT"] {
                 let chatId = chat == "new" ? nil : chat
                 send(.openChat(chatId: chatId))

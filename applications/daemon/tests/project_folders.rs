@@ -110,6 +110,11 @@ async fn otd_decides_whether_a_folder_is_external_or_a_root() -> anyhow::Result<
         .ok_or_else(|| anyhow::anyhow!("project"))?;
     assert_eq!(summary.repository_ids.len(), 1);
     assert_eq!(client.repository_list(None).await?.len(), 1);
+    // `repository.activity` counts the external folder's primary checkout.
+    let activity = client.repository_activity().await?;
+    assert_eq!(activity.len(), 1);
+    assert_eq!(activity[0].checkout_count, 1);
+    assert_eq!(activity[0].plans.open, 0);
     // Adding it again returns the same folder.
     let again = client
         .project_add_folder(project.id, path_str(&repository))
@@ -124,6 +129,19 @@ async fn otd_decides_whether_a_folder_is_external_or_a_root() -> anyhow::Result<
     assert!(summary.repository_ids.is_empty());
     let left = client.project_list_folders(project.id).await?;
     assert_eq!(left.len(), 2);
+    assert!(left.iter().all(|f| !f.missing), "every folder is on disk");
+    // A folder deleted from disk lists as missing, and is still listed.
+    std::fs::remove_dir_all(&inside)?;
+    let after = client.project_list_folders(project.id).await?;
+    assert_eq!(after.len(), 2);
+    assert_eq!(
+        after
+            .iter()
+            .filter(|f| f.missing)
+            .map(|f| f.id)
+            .collect::<Vec<_>>(),
+        [subfolder.id]
+    );
     assert!(
         client
             .project_add_folder(project.id, "/no/such/folder".to_owned())

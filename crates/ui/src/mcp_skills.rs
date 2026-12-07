@@ -1,30 +1,19 @@
 //! Hidden skills (OT plan 01a23a7f), drawn beside the MCP servers: the Settings block that hides a
-//! skill from every run, and the block on a repository's screen that hides or shows one there. Every
-//! word and flag comes from app-core's `SkillsView` and `SkillsRepositoryView`; the only state kept
+//! skill from every run. (A repository's own choices are `skills_tab.rs`.) Every word and flag comes
+//! from app-core's `SkillsView`; the only state kept
 //! here is the add box's unsent text, which empties the moment it is sent.
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    HiddenSkillRowView, Intent, McpInput, SkillOverrideRowView, SkillsInput, SkillsRepositoryView,
-    SkillsView, Tone, skill_name_problem,
+    HiddenSkillRowView, Intent, McpInput, SkillsInput, SkillsView, skill_name_problem,
 };
 
-use crate::common::Banner;
-use crate::settings_rows::{Chevron, SettingsSection};
+use crate::settings_rows::SettingsSection;
 
 fn skills(input: SkillsInput) {
     crate::common::send(Intent::Mcp {
         input: McpInput::Skills(input),
     });
-}
-
-/// The `<option>` values of the tri-state select.
-fn choice_value(hidden: Option<bool>) -> &'static str {
-    match hidden {
-        None => "inherit",
-        Some(true) => "hidden",
-        Some(false) => "shown",
-    }
 }
 
 /// The add box and its button; `onadd` gets the trimmed name once it passes the name check.
@@ -150,109 +139,12 @@ fn HiddenRow(row: HiddenSkillRowView) -> Element {
     }
 }
 
-/// The skills block of a repository's screen. Draws nothing until the skills have arrived.
-#[component]
-pub fn SkillsRepositoryBlock(view: SkillsRepositoryView, repository_id: String) -> Element {
-    if !view.loaded && view.error.is_none() {
-        return rsx! {};
-    }
-    let known = !repository_id.is_empty();
-    rsx! {
-        h3 { class: "section", "{view.heading}" }
-        div { class: "ws-page",
-            div { class: "subtitle", "{view.note}" }
-            if let Some(error) = &view.error {
-                Banner { text: error.clone(), tone: Tone::Danger }
-            }
-            if let Some(reason) = &view.disabled_reason {
-                div { class: "subtitle", "{reason}" }
-            }
-            if let Some(message) = &view.empty_message {
-                div { class: "subtitle", "{message}" }
-            }
-            if !view.rows.is_empty() {
-                div { class: "ws-card",
-                    for row in view.rows.iter() {
-                        SkillOverrideRow { key: "{row.name}", row: row.clone() }
-                    }
-                }
-            }
-            div { class: "ws-card",
-                AddBox {
-                    placeholder: view.add_placeholder.clone(),
-                    label: view.add_label.clone(),
-                    enabled: view.can_change && known,
-                    onadd: move |name| skills(SkillsInput::SetRepository {
-                        name,
-                        repository_id: repository_id.clone(),
-                        hidden: Some(true),
-                    }),
-                }
-            }
-        }
-    }
-}
-
-/// One tri-state row: the skill, whether it is hidden here and why, and the select.
-#[component]
-fn SkillOverrideRow(row: SkillOverrideRowView) -> Element {
-    let options = row.options.clone();
-    let name = row.name.clone();
-    let repository_id = row.repository_id.clone();
-    rsx! {
-        div { class: "ws-row mcp-override", "data-skill": "{row.name}",
-            div { class: "ws-row-text",
-                span { class: "ws-row-title mcp-transport", "{row.name}" }
-                div { class: "ws-row-desc",
-                    span { class: if row.hidden { "mcp-off" } else { "mcp-on" }, "{row.status_label}" }
-                    " · {row.source_label}"
-                }
-            }
-            div { class: "ws-row-control",
-                span { class: "ws-select compact",
-                    select {
-                        aria_label: "{row.name}: follow Settings, hidden or shown",
-                        disabled: !row.can_change,
-                        onchange: move |event| {
-                            let value = event.value();
-                            if let Some(option) = options.iter().find(|o| choice_value(o.hidden) == value) {
-                                skills(SkillsInput::SetRepository {
-                                    name: name.clone(),
-                                    repository_id: repository_id.clone(),
-                                    hidden: option.hidden,
-                                });
-                            }
-                        },
-                        for option in row.options.iter() {
-                            option {
-                                key: "{choice_value(option.hidden)}",
-                                value: "{choice_value(option.hidden)}",
-                                selected: option.selected,
-                                "{option.label}"
-                            }
-                        }
-                    }
-                    Chevron { down: true }
-                }
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use ot_app_core::SkillChoiceView;
-
     use super::*;
 
     #[test]
-    fn the_tri_state_values_are_distinct() {
-        assert_ne!(choice_value(None), choice_value(Some(true)));
-        assert_ne!(choice_value(Some(true)), choice_value(Some(false)));
-    }
-
-    #[test]
-    fn both_skill_blocks_build_without_panicking() {
+    fn the_settings_block_builds_without_panicking() {
         fn page() -> Element {
             let settings = SkillsView {
                 heading: "Hidden skills".to_owned(),
@@ -270,35 +162,8 @@ mod tests {
                 disabled_reason: None,
                 error: Some("nope".to_owned()),
             };
-            let repository = SkillsRepositoryView {
-                heading: "Skills".to_owned(),
-                note: "note".to_owned(),
-                rows: vec![SkillOverrideRowView {
-                    name: "grilling".to_owned(),
-                    repository_id: "r".to_owned(),
-                    hidden: true,
-                    status_label: "Hidden".to_owned(),
-                    source_label: "Follows Settings".to_owned(),
-                    options: vec![SkillChoiceView {
-                        hidden: None,
-                        label: "Follow Settings (hidden)".to_owned(),
-                        selected: true,
-                    }],
-                    can_change: true,
-                }],
-                loaded: true,
-                add_placeholder: "Skill name".to_owned(),
-                add_label: "Hide here".to_owned(),
-                can_change: true,
-                ..SkillsRepositoryView::default()
-            };
             rsx! {
                 SkillsSection { view: settings }
-                SkillsRepositoryBlock { view: repository, repository_id: "r".to_owned() }
-                SkillsRepositoryBlock {
-                    view: SkillsRepositoryView::default(),
-                    repository_id: String::new(),
-                }
             }
         }
         let mut dom = VirtualDom::new(page);

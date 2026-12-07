@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT p.id AS \"id!\", p.name AS \"name!\", p.description, p.abbreviation,\n                      p.color AS \"color!\", CASE WHEN EXISTS (SELECT 1 FROM project_avatars WHERE project_id = p.id)\n                       THEN p.avatar_version END AS \"avatar_version?: i64\",\n                      p.created_at AS \"created_at!\", p.updated_at AS \"updated_at!\",\n                      (SELECT count(*) FROM plans WHERE project_id = p.id) AS \"plan_count!: i64\"\n               FROM projects p\n               ORDER BY p.name COLLATE NOCASE, p.id",
+  "query": "SELECT p.id AS \"id!\", p.name AS \"name!\", p.description, p.abbreviation,\n                  p.color AS \"color!\", CASE WHEN EXISTS (SELECT 1 FROM project_avatars WHERE project_id = p.id)\n                       THEN p.avatar_version END AS \"avatar_version?: i64\",\n                  p.created_at AS \"created_at!\", p.updated_at AS \"updated_at!\",\n                  (SELECT count(*) FROM plans WHERE project_id = p.id) AS \"plan_count!: i64\",\n                  (SELECT count(*) FROM plans WHERE project_id = p.id\n                     AND status IN ('PENDING', 'QUEUED', 'IN_PROGRESS', 'BLOCKED')) AS \"open_count!: i64\",\n                  (SELECT count(*) FROM plans WHERE project_id = p.id\n                     AND status = 'IN_PROGRESS') AS \"running_count!: i64\",\n                  (SELECT count(*) FROM plans WHERE project_id = p.id\n                     AND status = 'BLOCKED') AS \"blocked_count!: i64\",\n                  max(p.updated_at, coalesce((SELECT max(updated_at) FROM plans WHERE project_id = p.id), 0))\n                     AS \"last_activity_at!: i64\"\n           FROM projects p WHERE p.id = ?1",
   "describe": {
     "columns": [
       {
@@ -91,10 +91,34 @@
         "ordinal": 8,
         "type_info": "Integer",
         "origin": "Expression"
+      },
+      {
+        "name": "open_count!: i64",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "running_count!: i64",
+        "ordinal": 10,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "blocked_count!: i64",
+        "ordinal": 11,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "last_activity_at!: i64",
+        "ordinal": 12,
+        "type_info": "Null",
+        "origin": "Expression"
       }
     ],
     "parameters": {
-      "Right": 0
+      "Right": 1
     },
     "nullable": [
       false,
@@ -105,8 +129,12 @@
       true,
       false,
       false,
-      false
+      false,
+      false,
+      false,
+      false,
+      null
     ]
   },
-  "hash": "95cd2a5a564e1a3f2f82b956017a70ebfd0161de784d5eded21a87a90dffad72"
+  "hash": "e8cfb74a8e8bcac4987aa8e37335b79a94ca8741905f44be9b1c50ed274e6ee2"
 }

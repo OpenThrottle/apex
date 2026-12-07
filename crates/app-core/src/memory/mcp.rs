@@ -99,6 +99,11 @@ impl Default for McpState {
 }
 
 impl McpState {
+    /// The demo's own overrides, put in before anyone looks.
+    pub(super) fn seed_skills(&mut self, skills: Vec<SkillVisibility>) {
+        self.skills = skills;
+    }
+
     fn missing_for(&self, instance: &McpInstance) -> Vec<McpRuntime> {
         let Some(preset) = instance
             .preset_key

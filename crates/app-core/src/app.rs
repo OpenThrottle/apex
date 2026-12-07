@@ -56,12 +56,16 @@ use crate::plans::{self, PlanFilter, PlansScreen, PlansView};
 use crate::problem::ScreenProblem;
 use crate::project_editor::{self, ProjectEditorScreen, ProjectEditorView};
 use crate::project_folders::{self, FolderInput};
-use crate::projects::{self, ProjectDetailScreen, ProjectDetailView, ProjectsView};
+use crate::projects::{
+    self, ProjectDetailInput, ProjectDetailScreen, ProjectDetailView, ProjectsInput, ProjectsList,
+    ProjectsView,
+};
 use crate::publish::{self, PublishInput};
 use crate::repositories::{
-    self, ListEvent, RepositoriesScreen, RepositoriesView, RepositoryDetailScreen,
-    RepositoryDetailView,
+    self, RepositoriesInput, RepositoriesScreen, RepositoriesView, RepositoryDetailInput,
+    RepositoryDetailScreen, RepositoryDetailView,
 };
+use crate::repository_skills::{self, RepositorySkillsInput, RepositorySkillsScreen};
 use crate::rewind::RewindInput;
 use crate::route_toolbar::RouteToolbarView;
 use crate::run_screen::{self, POLL_INTERVAL, RunScreen, RunView};
@@ -74,6 +78,7 @@ use crate::session_commands::SessionCommand;
 use crate::settings::{self, SettingsPage, SettingsPageEntry, SettingsScreen, SettingsView};
 use crate::sidebar::{self, LivePlanView, LivePlans, LiveThreadView, LiveThreads};
 use crate::source_control::{self, SourceControlInput};
+use crate::stepper::StepperView;
 use crate::task::{self, StepDirection, TaskDetailView};
 use crate::task_panel::{self, TaskPanel, TaskTab};
 use crate::terminal::{self, TerminalBuffers, TerminalPanelView, Terminals};
@@ -131,8 +136,9 @@ pub struct TabEntry {
     /// Repositories only. `None` when it is zero or not known yet (nothing is drawn), and for
     /// the other tabs.
     pub count: Option<u32>,
-    /// "2 need you" on the Threads row while any thread does: drawn in the warning tone in place
-    /// of the count. `None` for every other tab.
+    /// "2 need you" on the Threads row while any thread does, and "1 need setup" on the Projects
+    /// row while any project has no repository: drawn in the warning tone in place of the count.
+    /// `None` for every other tab.
     pub alert: Option<String>,
 }
 
@@ -249,6 +255,14 @@ pub enum Intent {
     ResumePlan {
         plan_id: String,
     },
+    /// Something on the Projects list (see [`ProjectsInput`]).
+    Projects {
+        input: ProjectsInput,
+    },
+    /// Something on a project's page (see [`ProjectDetailInput`]).
+    ProjectDetail {
+        input: ProjectDetailInput,
+    },
     /// Push a project's detail.
     OpenProject {
         project_id: String,
@@ -281,9 +295,19 @@ pub enum Intent {
     },
     /// On the usage screen: scan the agents' transcripts now, then reload.
     RefreshUsage,
-    /// On the repositories list: show or hide archived repositories.
-    SetShowArchivedRepositories {
-        show: bool,
+    /// Something on the Repositories list (see [`RepositoriesInput`]).
+    Repositories {
+        input: RepositoriesInput,
+    },
+    /// Something on a repository's page (see [`RepositoryDetailInput`]).
+    RepositoryDetail {
+        input: RepositoryDetailInput,
+    },
+    /// Something on a repository's Skills tab or on a skill's screen (see
+    /// [`RepositorySkillsInput`]). Choosing Inherit, Shown or Hidden is `Intent::Mcp`'s
+    /// `SkillsInput::SetRepository`.
+    RepositorySkills {
+        input: RepositorySkillsInput,
     },
     /// On a repository's detail.
     RenameRepository {
@@ -1275,6 +1299,8 @@ pub enum Event {
     Terminal(terminal::Event),
     /// A repository's checkouts loaded.
     Repository(repositories::Event),
+    /// A repository's skills, or one skill's files, were read.
+    RepositorySkills(repository_skills::Event),
     /// Something came back for an add flow (folder, clone, new project).
     AddRepository(add_repository::Event),
     /// Something came back for a repository's Publish form.
@@ -1418,6 +1444,11 @@ enum Route {
     ProjectEditor,
     Repositories,
     Repository(RepositoryId),
+    /// One skill of a repository over its page: `path` is the skill's folder.
+    Skill {
+        repository_id: RepositoryId,
+        path: String,
+    },
     Issues,
     /// One issue over the list (`IssuesView::detail`).
     Issue {
@@ -1450,7 +1481,7 @@ impl Route {
         match self {
             Self::Plans | Self::Detail(_) | Self::Task { .. } | Self::Run { .. } => Tab::Plans,
             Self::Projects | Self::Project(_) | Self::ProjectEditor => Tab::Projects,
-            Self::Repositories | Self::Repository(_) => Tab::Repositories,
+            Self::Repositories | Self::Repository(_) | Self::Skill { .. } => Tab::Repositories,
             Self::Issues | Self::Issue { .. } => Tab::Issues,
             Self::Search => Tab::Search,
             Self::Usage => Tab::Usage,
@@ -1637,6 +1668,8 @@ pub struct App {
     catalog: Catalog,
     repositories: RepositoriesScreen,
     repository: Option<RepositoryDetailScreen>,
+    /// The skills of the repository on top (or the one its skill screen is over).
+    repo_skills: Option<RepositorySkillsScreen>,
     /// The Issues tab (OT plan 01a2344c).
     issues: IssuesScreen,
     /// The new thread page: the open issues it offers and the one staged (see [`crate::new_thread`]).
@@ -1644,6 +1677,8 @@ pub struct App {
     /// The Add menu's flows, drawn as a sheet over the repositories list.
     add: AddRepository,
     project: Option<ProjectDetailScreen>,
+    /// What the user picked on the Projects list; the project page steps along its order.
+    projects_list: ProjectsList,
     editor: Option<ProjectEditorScreen>,
     /// The avatars in the avatar cache, and the ones already asked for (a failed ask is not
     /// repeated until the next connection).
@@ -1850,8 +1885,10 @@ impl App {
             catalog,
             repositories: RepositoriesScreen::new(),
             repository: None,
+            repo_skills: None,
             add: AddRepository::new(config_same_host, config_debounce),
             project: None,
+            projects_list: ProjectsList::default(),
             editor: None,
             avatars: HashSet::new(),
             avatars_asked: HashSet::new(),
@@ -2249,6 +2286,12 @@ impl App {
                 }
                 None => Vec::new(),
             },
+            Event::RepositorySkills(event) => {
+                if let Some(screen) = self.repo_skills.as_mut() {
+                    screen.update(event);
+                }
+                Vec::new()
+            }
             Event::RepositoryWritten {
                 repository_id,
                 outcome,
@@ -2514,6 +2557,14 @@ impl App {
             effects.extend(repository.update(repositories::Event::Refresh, known));
             // Its MCP block (and `.mcp.json` scan) too: opened offline, it asked for nothing.
             effects.extend(self.settings.mcp_opened_for_repository(id));
+            let online = self.online();
+            if self
+                .repo_skills
+                .as_ref()
+                .is_some_and(|s| s.repository_id() == id && s.detail_path().is_none())
+            {
+                effects.extend(self.skills_screen(id).load(online));
+            }
         }
         if let Some(project) = self.project.as_mut().filter(|p| {
             in_stack(
@@ -3185,6 +3236,148 @@ impl App {
         }
     }
 
+    /// The skills screen of repository `id`, made when another repository's (or none) is held.
+    fn skills_screen(&mut self, id: RepositoryId) -> &mut RepositorySkillsScreen {
+        if self
+            .repo_skills
+            .as_ref()
+            .map(RepositorySkillsScreen::repository_id)
+            != Some(id)
+        {
+            self.repo_skills = Some(RepositorySkillsScreen::new(id));
+        }
+        self.repo_skills
+            .get_or_insert_with(|| RepositorySkillsScreen::new(id))
+    }
+
+    /// A repository's page opened or refreshed: read its skills (and the visibility Settings
+    /// keeps, which `mcp_opened_for_repository` asks for).
+    fn skills_opened(&mut self, id: RepositoryId) -> Vec<Effect> {
+        let online = self.online();
+        let screen = self.skills_screen(id);
+        screen.close_detail();
+        screen.load(online)
+    }
+
+    /// An intent for the Skills tab or a skill's screen.
+    fn skills_intent(&mut self, input: RepositorySkillsInput) -> Vec<Effect> {
+        let (id, on_skill) = match self.stack.last() {
+            Some(Route::Repository(id)) => (*id, false),
+            Some(Route::Skill { repository_id, .. }) => (*repository_id, true),
+            _ => return Vec::new(),
+        };
+        let online = self.online();
+        match input {
+            RepositorySkillsInput::SetFilter { text } => {
+                self.skills_screen(id).set_filter(text);
+                Vec::new()
+            }
+            RepositorySkillsInput::SetHiddenOnly { hidden_only } => {
+                self.skills_screen(id).set_hidden_only(hidden_only);
+                Vec::new()
+            }
+            RepositorySkillsInput::Rescan => {
+                let screen = self.skills_screen(id);
+                if on_skill {
+                    let path = screen.detail_path().map(str::to_owned);
+                    let mut effects = screen.load(online);
+                    if let Some(path) = path {
+                        effects.extend(screen.open_detail(&path, online));
+                    }
+                    effects
+                } else {
+                    screen.load(online)
+                }
+            }
+            RepositorySkillsInput::Open { path } => {
+                if on_skill {
+                    return Vec::new();
+                }
+                let known = self.skills_screen(id).order().contains(&path);
+                if !known {
+                    return Vec::new();
+                }
+                self.stack.push(Route::Skill {
+                    repository_id: id,
+                    path,
+                });
+                self.enter()
+            }
+            RepositorySkillsInput::Step { direction } => {
+                if !on_skill {
+                    return Vec::new();
+                }
+                let screen = self.skills_screen(id);
+                let order = screen.order();
+                let Some(at) = screen
+                    .detail_path()
+                    .and_then(|path| order.iter().position(|p| p == path))
+                else {
+                    return Vec::new();
+                };
+                let Some(stepper) = StepperView::around(&order, at, "K", "J") else {
+                    return Vec::new();
+                };
+                let Some(next) = (match direction {
+                    StepDirection::Previous => stepper.prev_id,
+                    StepDirection::Next => stepper.next_id,
+                }) else {
+                    return Vec::new();
+                };
+                if let Some(top) = self.stack.last_mut() {
+                    *top = Route::Skill {
+                        repository_id: id,
+                        path: next,
+                    };
+                }
+                self.enter()
+            }
+            RepositorySkillsInput::SelectFile { path } => {
+                if !on_skill {
+                    return Vec::new();
+                }
+                self.skills_screen(id).select_file(path, online)
+            }
+            RepositorySkillsInput::SetRendered { rendered } => {
+                self.skills_screen(id).set_rendered(rendered);
+                Vec::new()
+            }
+            RepositorySkillsInput::CopyPath => self
+                .skills_screen(id)
+                .selected_path()
+                .filter(|_| on_skill)
+                .map_or_else(Vec::new, |text| {
+                    crate::app::toasts::copy_text_effects(text, "path")
+                }),
+            RepositorySkillsInput::RevealInFinder => self
+                .skills_screen(id)
+                .selected_path()
+                .filter(|_| on_skill)
+                .map_or_else(Vec::new, |path| vec![Effect::RevealPath { path }]),
+            RepositorySkillsInput::OpenInEditor => self
+                .skills_screen(id)
+                .selected_path()
+                .filter(|_| on_skill)
+                .map_or_else(Vec::new, |path| vec![Effect::OpenInEditor { path }]),
+            RepositorySkillsInput::BackToList | RepositorySkillsInput::BackToRepository => {
+                if !on_skill {
+                    return Vec::new();
+                }
+                let tab = if input == RepositorySkillsInput::BackToList {
+                    repositories::RepositoryTab::Skills
+                } else {
+                    repositories::RepositoryTab::AgentSetup
+                };
+                self.stack.pop();
+                let effects = self.enter();
+                if let Some(screen) = self.repository.as_mut().filter(|r| r.repository_id() == id) {
+                    screen.set_tab(tab);
+                }
+                effects
+            }
+        }
+    }
+
     /// An intent for a repository's detail, when it is on top.
     fn repository_intent(&mut self, event: repositories::Event) -> Vec<Effect> {
         match (self.stack.last(), self.repository.as_mut()) {
@@ -3194,6 +3387,84 @@ impl App {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// A choice on the repositories list; "Add to a project" is a write.
+    fn repositories_intent(&mut self, input: RepositoriesInput) -> Vec<Effect> {
+        if let RepositoriesInput::AddToProject {
+            repository_id,
+            project_id,
+        } = &input
+        {
+            let (Ok(repository_id), Ok(project_id)) = (repository_id.parse(), project_id.parse())
+            else {
+                return Vec::new();
+            };
+            if !self.online()
+                || self.catalog.repository(repository_id).is_none()
+                || self.catalog.project(project_id).is_none()
+            {
+                return Vec::new();
+            }
+            return vec![Effect::WriteProject {
+                project_id,
+                write: projects::ProjectWrite::Link(repository_id),
+            }];
+        }
+        self.repositories.update(input)
+    }
+
+    /// Replace the repository page on top with the previous or next repository in the list's
+    /// order.
+    fn step_repository(&mut self, direction: StepDirection) -> Vec<Effect> {
+        let Some(Route::Repository(id)) = self.stack.last().cloned() else {
+            return Vec::new();
+        };
+        let ids = repositories::ordered_ids(&self.catalog, self.repositories.list());
+        let text = id.to_string();
+        let Some(at) = ids.iter().position(|i| *i == text) else {
+            return Vec::new();
+        };
+        let Some(stepper) = StepperView::around(&ids, at, "K", "J") else {
+            return Vec::new();
+        };
+        let target = match direction {
+            StepDirection::Previous => stepper.prev_id,
+            StepDirection::Next => stepper.next_id,
+        };
+        let Some(next) = target.and_then(|t| t.parse().ok()) else {
+            return Vec::new();
+        };
+        if let Some(top) = self.stack.last_mut() {
+            *top = Route::Repository(next);
+        }
+        self.enter()
+    }
+
+    /// Replace the project page on top with the previous or next project in the list's order.
+    fn step_project(&mut self, direction: StepDirection) -> Vec<Effect> {
+        let Some(Route::Project(id)) = self.stack.last().cloned() else {
+            return Vec::new();
+        };
+        let ids = projects::ordered_ids(&self.catalog, &self.projects_list);
+        let text = id.to_string();
+        let Some(at) = ids.iter().position(|i| *i == text) else {
+            return Vec::new();
+        };
+        let Some(stepper) = StepperView::around(&ids, at, "K", "J") else {
+            return Vec::new();
+        };
+        let target = match direction {
+            StepDirection::Previous => stepper.prev_id,
+            StepDirection::Next => stepper.next_id,
+        };
+        let Some(next) = target.and_then(|t| t.parse().ok()) else {
+            return Vec::new();
+        };
+        if let Some(top) = self.stack.last_mut() {
+            *top = Route::Project(next);
+        }
+        self.enter()
     }
 
     /// An intent for a project's detail, when it is on top.
@@ -3386,6 +3657,20 @@ impl App {
                 self.stack.push(Route::Run { plan_id, run_id });
                 self.enter()
             }
+            Intent::Projects { input } => {
+                self.projects_list.update(input);
+                Vec::new()
+            }
+            Intent::ProjectDetail { input } => match input {
+                ProjectDetailInput::ToggleCompleted => {
+                    self.project_intent(projects::Event::ToggleCompleted)
+                }
+                ProjectDetailInput::Step { direction } => self.step_project(direction),
+                ProjectDetailInput::AskDelete => self.project_intent(projects::Event::AskDelete),
+                ProjectDetailInput::CancelDelete => {
+                    self.project_intent(projects::Event::CancelDelete)
+                }
+            },
             Intent::OpenProject { project_id } => match project_id.parse() {
                 Ok(id) => {
                     self.stack.push(Route::Project(id));
@@ -3441,6 +3726,7 @@ impl App {
             },
             Intent::RetryConnection => self.link.retry(),
             Intent::Refresh => match self.stack.last().cloned() {
+                Some(Route::Skill { .. }) => self.skills_intent(RepositorySkillsInput::Rescan),
                 Some(Route::Plans) => self.plans.update(plans::Event::Refresh),
                 Some(Route::Detail(_) | Route::Task { .. }) => self
                     .detail
@@ -3531,9 +3817,28 @@ impl App {
             },
             Intent::LoadMorePlans => self.plans.update(plans::Event::LoadMore),
             Intent::LoopQueue { input } => self.loop_queue.update(loop_queue::Event::Input(input)),
-            Intent::SetShowArchivedRepositories { show } => {
-                self.repositories.update(ListEvent::SetShowArchived(show))
-            }
+            Intent::Repositories { input } => self.repositories_intent(input),
+            Intent::RepositoryDetail { input } => match input {
+                RepositoryDetailInput::SetTab { tab } => {
+                    match (self.stack.last(), self.repository.as_mut()) {
+                        (Some(Route::Repository(id)), Some(screen))
+                            if screen.repository_id() == *id =>
+                        {
+                            screen.set_tab(tab);
+                        }
+                        _ => {}
+                    }
+                    Vec::new()
+                }
+                RepositoryDetailInput::Step { direction } => self.step_repository(direction),
+                RepositoryDetailInput::AskDelete => {
+                    self.repository_intent(repositories::Event::AskDelete)
+                }
+                RepositoryDetailInput::CancelDelete => {
+                    self.repository_intent(repositories::Event::CancelDelete)
+                }
+            },
+            Intent::RepositorySkills { input } => self.skills_intent(input),
             Intent::RenameRepository { name } => {
                 self.repository_intent(repositories::Event::RenameTapped { name })
             }
@@ -3543,9 +3848,12 @@ impl App {
             }
             Intent::DeleteRepository => self.repository_intent(repositories::Event::DeleteTapped),
             Intent::AddRepository { input } => {
-                // A flow opens over the repositories list only.
+                // A flow opens over the repositories list or the projects list only.
                 if matches!(input, AddRepositoryInput::Open { .. })
-                    && self.stack.last() != Some(&Route::Repositories)
+                    && !matches!(
+                        self.stack.last(),
+                        Some(Route::Repositories | Route::Projects)
+                    )
                 {
                     return Vec::new();
                 }
@@ -4679,6 +4987,28 @@ impl App {
                 }
                 // Its MCP servers block reads the same servers Settings does.
                 effects.extend(self.settings.mcp_opened_for_repository(id));
+                effects.extend(self.skills_opened(id));
+                effects
+            }
+            Some(Route::Skill {
+                repository_id: id,
+                path,
+            }) => {
+                let online = self.online();
+                if self
+                    .repository
+                    .as_ref()
+                    .map(RepositoryDetailScreen::repository_id)
+                    != Some(id)
+                {
+                    let mut screen = RepositoryDetailScreen::new(id);
+                    screen.set_online(online);
+                    self.repository = Some(screen);
+                }
+                let mut effects = self.load_catalog();
+                effects.extend(self.settings.mcp_opened_for_repository(id));
+                let screen = self.skills_screen(id);
+                effects.extend(screen.open_detail(&path, online));
                 effects
             }
             Some(Route::ProjectEditor) => {
@@ -5072,10 +5402,10 @@ impl App {
                 .map(|tab| TabEntry {
                     tab,
                     count: self.tab_count(tab),
-                    alert: if tab == Tab::Chats {
-                        self.live_threads.needs_you_note()
-                    } else {
-                        None
+                    alert: match tab {
+                        Tab::Chats => self.live_threads.needs_you_note(),
+                        Tab::Projects => crate::projects::needs_setup_note(self.catalog.projects()),
+                        _ => None,
                     },
                 })
                 .collect(),
@@ -5093,6 +5423,50 @@ impl App {
         }
     }
 
+    /// A repository's page, with what the settings and actions models add.
+    fn repository_view(&self, id: RepositoryId) -> RepositoryDetailView {
+        let mut view = match self.repository.as_ref().filter(|r| r.repository_id() == id) {
+            Some(screen) => screen.view(&self.catalog, self.repositories.list()),
+            None => RepositoryDetailScreen::new(id).view(&self.catalog, self.repositories.list()),
+        };
+        view.mcp = self.settings.mcp_repository_view(id);
+        view.properties.issue_tracker = self.settings.issue_tracker_label(id);
+        view.refresh_meta();
+        view.actions = self.actions_settings_view(id);
+        self.fill_skills(&mut view, id);
+        view
+    }
+
+    /// The skills parts of a repository's page and of a skill's screen.
+    fn fill_skills(&self, view: &mut RepositoryDetailView, id: RepositoryId) {
+        let Some(screen) = self
+            .repo_skills
+            .as_ref()
+            .filter(|s| s.repository_id() == id)
+        else {
+            return;
+        };
+        let visibility = self.settings.skill_visibility();
+        let block = self.settings.skills_block();
+        let now = self.config.clock.now_ms();
+        view.skills = screen.list_view(visibility, block.as_deref(), now);
+        view.skills_card = screen.card_view(visibility);
+        if let Some(tab) = view
+            .tabs
+            .iter_mut()
+            .find(|t| t.tab == repositories::RepositoryTab::Skills)
+        {
+            tab.count = screen.count();
+        }
+        if matches!(self.stack.last(), Some(Route::Skill { repository_id, .. }) if *repository_id == id)
+        {
+            view.skill = screen.detail_view(visibility, block.as_deref(), &view.name, now);
+            if let Some(skill) = &view.skill {
+                view.toolbar = skill.toolbar.clone();
+            }
+        }
+    }
+
     /// [`AppView::toolbar`]: the plan detail's or the run's, while it is on top.
     fn toolbar_view(&self) -> Option<RouteToolbarView> {
         match self.stack.last() {
@@ -5102,6 +5476,19 @@ impl App {
                 .filter(|d| d.plan_id() == *id)
                 .map(PlanDetailScreen::toolbar),
             Some(Route::Run { .. }) => self.run_on_top().map(RunScreen::toolbar),
+            Some(Route::Project(id)) => Some(
+                match self.project.as_ref().filter(|p| p.project_id() == *id) {
+                    Some(screen) => screen.view(&self.catalog, &self.projects_list),
+                    None => ProjectDetailScreen::new(*id).view(&self.catalog, &self.projects_list),
+                }
+                .toolbar,
+            ),
+            Some(
+                Route::Repository(id)
+                | Route::Skill {
+                    repository_id: id, ..
+                },
+            ) => Some(self.repository_view(*id).toolbar),
             Some(Route::Task { plan_id, task_id }) => self
                 .detail
                 .as_ref()
@@ -5186,16 +5573,20 @@ impl App {
                 );
                 (ScreenView::Run { view }, "Run".to_owned())
             }
-            Route::Projects => (
-                ScreenView::Projects {
-                    view: projects::list_view(&self.catalog, self.online()),
-                },
-                "Projects".to_owned(),
-            ),
+            Route::Projects => {
+                let mut view = projects::list_view(
+                    &self.catalog,
+                    &self.projects_list,
+                    self.online(),
+                    self.config.clock.now_ms(),
+                );
+                view.add = self.add.view();
+                (ScreenView::Projects { view }, "Projects".to_owned())
+            }
             Route::Project(id) => {
                 let view = match self.project.as_ref().filter(|p| p.project_id() == *id) {
-                    Some(screen) => screen.view(&self.catalog),
-                    None => ProjectDetailScreen::new(*id).view(&self.catalog),
+                    Some(screen) => screen.view(&self.catalog, &self.projects_list),
+                    None => ProjectDetailScreen::new(*id).view(&self.catalog, &self.projects_list),
                 };
                 let title = view.name.clone();
                 (ScreenView::ProjectDetail { view }, title)
@@ -5211,22 +5602,25 @@ impl App {
                 (ScreenView::ProjectEditor { view }, title)
             }
             Route::Repositories => {
-                let mut view = self.repositories.view(&self.catalog, self.online());
+                let mut view = self.repositories.view(
+                    &self.catalog,
+                    self.online(),
+                    self.config.clock.now_ms(),
+                );
                 view.add = self.add.view();
                 (ScreenView::Repositories { view }, "Repositories".to_owned())
             }
             Route::Repository(id) => {
-                let mut view = match self
-                    .repository
-                    .as_ref()
-                    .filter(|r| r.repository_id() == *id)
-                {
-                    Some(screen) => screen.view(&self.catalog),
-                    None => RepositoryDetailScreen::new(*id).view(&self.catalog),
-                };
-                view.mcp = self.settings.mcp_repository_view(*id);
-                view.actions = self.actions_settings_view(*id);
+                let view = self.repository_view(*id);
                 let title = view.name.clone();
+                (ScreenView::RepositoryDetail { view }, title)
+            }
+            Route::Skill { repository_id, .. } => {
+                let view = self.repository_view(*repository_id);
+                let title = view
+                    .skill
+                    .as_ref()
+                    .map_or_else(|| view.name.clone(), |skill| skill.name.clone());
                 (ScreenView::RepositoryDetail { view }, title)
             }
             Route::Issues | Route::Issue { .. } => {
@@ -6302,6 +6696,54 @@ mod tests {
             repositories: Vec::new(),
         }));
         assert!(app.view().tabs.iter().all(|entry| entry.count.is_none()));
+    }
+
+    #[test]
+    fn the_projects_row_says_how_many_need_setup_and_follows_the_catalog() {
+        let (mut app, ..) = followed_app();
+        let alert_of = |app: &App, tab| {
+            app.view()
+                .tabs
+                .into_iter()
+                .find(|entry| entry.tab == tab)
+                .and_then(|entry| entry.alert)
+        };
+        let linked = || {
+            let mut summary = summary_with_avatar(None);
+            summary.repository_ids = vec![RepositoryId::new_v7()];
+            summary
+        };
+        let loaded = |projects| {
+            Event::Catalog(catalog::Event::Loaded {
+                projects,
+                repositories: Vec::new(),
+            })
+        };
+        app.update(loaded(vec![
+            summary_with_avatar(None),
+            summary_with_avatar(None),
+            linked(),
+        ]));
+        assert_eq!(
+            alert_of(&app, Tab::Projects).as_deref(),
+            Some("2 need setup")
+        );
+        assert_eq!(
+            count_of(&app, Tab::Projects),
+            Some(3),
+            "the count is kept for the fallback"
+        );
+        assert_eq!(alert_of(&app, Tab::Repositories), None);
+        // A repository linked: the daemon's change reloads the catalog.
+        app.update(loaded(vec![summary_with_avatar(None), linked(), linked()]));
+        assert_eq!(
+            alert_of(&app, Tab::Projects).as_deref(),
+            Some("1 need setup")
+        );
+        // The last one deleted: the plain count comes back.
+        app.update(loaded(vec![linked(), linked()]));
+        assert_eq!(alert_of(&app, Tab::Projects), None);
+        assert_eq!(count_of(&app, Tab::Projects), Some(2));
     }
 
     #[test]
@@ -8255,6 +8697,7 @@ mod tests {
             },
             repository_ids: Vec::new(),
             plan_count: 0,
+            activity: ot_client::PlanActivity::default(),
         }
     }
 
@@ -8326,6 +8769,9 @@ mod tests {
                 Effect::LoadMcpServers,
                 Effect::LoadSkills,
                 Effect::ScanMcpImport { repository },
+                Effect::LoadRepositorySkills {
+                    repository_id: repository
+                },
                 // Its actions editor reads the repository's actions and where they run.
                 Effect::LoadActionCheckouts,
                 Effect::LoadProjectActions {
@@ -8693,6 +9139,153 @@ mod tests {
             view.stale,
             "restored data is stale until the daemon answers"
         );
+    }
+
+    #[test]
+    fn the_project_page_steps_along_the_lists_filtered_order() {
+        let mut app = app();
+        let named = |name: &str| {
+            let mut s = summary_with_avatar(None);
+            s.project.name = name.to_owned();
+            s
+        };
+        let (a, b, c) = (named("Alpha"), named("Beta"), named("Gamma"));
+        let ids = [a.project.id, b.project.id, c.project.id];
+        app.update(Event::Catalog(catalog::Event::Loaded {
+            projects: vec![a, b, c],
+            repositories: Vec::new(),
+        }));
+        intent(&mut app, Intent::OpenTab { tab: Tab::Projects });
+        intent(
+            &mut app,
+            Intent::Projects {
+                input: ProjectsInput::SetFilter {
+                    text: "a".to_owned(),
+                },
+            },
+        );
+        // All three names contain "a": the filter keeps them, in name order.
+        intent(
+            &mut app,
+            Intent::OpenProject {
+                project_id: ids[0].to_string(),
+            },
+        );
+        let detail = |app: &App| match app.view().screen {
+            ScreenView::ProjectDetail { view } => view,
+            _ => panic!("expected a project page"),
+        };
+        let view = detail(&app);
+        let stepper = view.stepper.as_ref().expect("in the list");
+        assert_eq!((stepper.position, stepper.total), (1, 3));
+        intent(
+            &mut app,
+            Intent::ProjectDetail {
+                input: ProjectDetailInput::Step {
+                    direction: StepDirection::Next,
+                },
+            },
+        );
+        assert_eq!(detail(&app).project_id, ids[1].to_string());
+        intent(
+            &mut app,
+            Intent::ProjectDetail {
+                input: ProjectDetailInput::Step {
+                    direction: StepDirection::Previous,
+                },
+            },
+        );
+        intent(
+            &mut app,
+            Intent::ProjectDetail {
+                input: ProjectDetailInput::Step {
+                    direction: StepDirection::Previous,
+                },
+            },
+        );
+        assert_eq!(detail(&app).project_id, ids[2].to_string(), "wraps");
+    }
+
+    #[test]
+    fn the_repository_page_steps_along_the_lists_order_and_add_to_a_project_links() {
+        let mut app = app();
+        let repo = |name: &str| Repository {
+            id: RepositoryId::new_v7(),
+            name: name.to_owned(),
+            remote_url: None,
+            default_branch: None,
+            created_at: ot_client::domain::UnixMillis(1),
+            updated_at: ot_client::domain::UnixMillis(1),
+            archived_at: None,
+        };
+        let (a, b, c) = (repo("alpha"), repo("beta"), repo("gamma"));
+        let ids = [a.id, b.id, c.id];
+        let project = summary_with_avatar(None);
+        let project_id = project.project.id;
+        app.update(Event::Catalog(catalog::Event::Loaded {
+            projects: vec![project],
+            repositories: vec![a, b, c],
+        }));
+        intent(
+            &mut app,
+            Intent::OpenTab {
+                tab: Tab::Repositories,
+            },
+        );
+        let list = |app: &App| match app.view().screen {
+            ScreenView::Repositories { view } => view,
+            _ => panic!("expected the repositories list"),
+        };
+        assert_eq!(list(&app).tabs[0].count, 3);
+        intent(
+            &mut app,
+            Intent::OpenRepository {
+                repository_id: ids[0].to_string(),
+            },
+        );
+        let detail = |app: &App| match app.view().screen {
+            ScreenView::RepositoryDetail { view } => view,
+            _ => panic!("expected a repository page"),
+        };
+        let step = |app: &mut App, direction| {
+            intent(
+                app,
+                Intent::RepositoryDetail {
+                    input: RepositoryDetailInput::Step { direction },
+                },
+            );
+        };
+        step(&mut app, StepDirection::Next);
+        assert_eq!(detail(&app).repository_id, ids[1].to_string());
+        step(&mut app, StepDirection::Previous);
+        step(&mut app, StepDirection::Previous);
+        assert_eq!(detail(&app).repository_id, ids[2].to_string(), "wraps");
+        intent(
+            &mut app,
+            Intent::RepositoryDetail {
+                input: RepositoryDetailInput::SetTab {
+                    tab: repositories::RepositoryTab::Checkouts,
+                },
+            },
+        );
+        assert_eq!(detail(&app).tab, repositories::RepositoryTab::Checkouts);
+
+        // Offline nothing is written; online, "Add to a project" links the repository.
+        intent(&mut app, Intent::Back);
+        let add = Intent::Repositories {
+            input: RepositoriesInput::AddToProject {
+                repository_id: ids[1].to_string(),
+                project_id: project_id.to_string(),
+            },
+        };
+        let effects = intent(&mut app, add);
+        assert!(effects.iter().any(|e| matches!(
+            e,
+            Effect::WriteProject {
+                write: projects::ProjectWrite::Link(id),
+                ..
+            } if *id == ids[1]
+        )));
     }
 
     // ----- navigation history -----

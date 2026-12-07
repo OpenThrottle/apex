@@ -63,6 +63,9 @@ pub struct ProjectFolder {
     pub path: String,
     pub kind: ProjectFolderKind,
     pub created_at: UnixMillis,
+    /// Derived, never stored: the folder is not on disk when the daemon listed it.
+    #[serde(default)]
+    pub missing: bool,
 }
 
 /// What one pass over a project folder found (OT plan a2a61f62): `project.rescanFolders` returns one

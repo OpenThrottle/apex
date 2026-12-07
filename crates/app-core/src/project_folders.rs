@@ -157,6 +157,10 @@ pub struct FolderRowView {
     pub repository_count: Option<u32>,
     /// "3 repositories".
     pub repositories_label: Option<String>,
+    /// The folder is gone from disk.
+    pub missing: bool,
+    /// "Not found on disk" when it is.
+    pub missing_label: Option<String>,
     pub can_remove: bool,
     pub remove_disabled_reason: Option<String>,
 }
@@ -291,6 +295,11 @@ impl ProjectFolders {
             self.working = None;
             self.pending_remove = None;
         }
+    }
+
+    /// The folders as last read; `None` before they have loaded.
+    pub(crate) fn folder_list(&self) -> Option<&[ProjectFolder]> {
+        self.folders.as_deref()
     }
 
     /// The checkouts as last read, for the project screen's "Missing" marks and pickers.
@@ -599,6 +608,8 @@ impl ProjectFolders {
                     is_root: folder.kind == ProjectFolderKind::Root,
                     repository_count: count,
                     repositories_label: count.map(|n| count_of(n, "repository", "repositories")),
+                    missing: folder.missing,
+                    missing_label: folder.missing.then(|| "Not found on disk".to_owned()),
                     can_remove: block.is_none(),
                     remove_disabled_reason: block.clone(),
                 }
@@ -863,6 +874,7 @@ mod tests {
             path: path.to_owned(),
             kind,
             created_at: UnixMillis(1),
+            missing: false,
         }
     }
 
@@ -1090,6 +1102,7 @@ mod tests {
                 },
                 repository_ids: vec![a, b, c],
                 plan_count: 0,
+                activity: ot_client::PlanActivity::default(),
             }],
             repositories: Vec::new(),
         });

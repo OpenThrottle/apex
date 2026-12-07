@@ -1571,6 +1571,7 @@ mod tests {
             },
             repository_ids: vec![apex.id],
             plan_count: 0,
+            activity: ot_client::PlanActivity::default(),
         };
         let mut catalog = Catalog::default();
         catalog.update(CatalogEvent::Loaded {

@@ -85,6 +85,17 @@ pub enum Effect {
         repository_id: RepositoryId,
         write: RepositoryWrite,
     },
+    /// The skills on disk a run in the repository could load (`repository.skills`).
+    LoadRepositorySkills {
+        repository_id: RepositoryId,
+    },
+    /// One skill's files and one file of it (`repository.readSkill`); `file` is relative to the
+    /// folder, `SKILL.md` without one.
+    ReadRepositorySkill {
+        repository_id: RepositoryId,
+        skill_path: String,
+        file: Option<String>,
+    },
     // ----- adding a repository: add folder, clone, new project, publish -----
     /// Which forges work on this machine (`sourceControl.status`). Reports the flow's
     /// `ForgeEvent::Status`.
@@ -984,6 +995,16 @@ pub enum Effect {
     /// Put `text` on the system clipboard (`Platform::copy_text`).
     CopyText {
         text: String,
+    },
+    /// Reveal `path` in the file manager (Finder). The driver does it on macOS and ignores it
+    /// elsewhere.
+    RevealPath {
+        path: String,
+    },
+    /// Open `path` in the user's editor (the default app for the file). The driver does it on
+    /// macOS and ignores it elsewhere.
+    OpenInEditor {
+        path: String,
     },
     /// Open `url` in the default browser (`Platform::open_url`). Only a link
     /// `ot_markdown::is_safe_link` accepts is ever asked for.

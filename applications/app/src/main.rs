@@ -42,6 +42,10 @@
 //! - `OT_APP_OPEN_REPOSITORY=<id>` opens a repository's screen, and `OT_APP_MCP_IMPORT=1` also
 //!   opens its "Import from .mcp.json" list (screenshots; the demo's apex repository is
 //!   `00000000-0000-7000-8000-000000001389`).
+//! - `OT_APP_REPOSITORY_TAB=skills|checkouts` opens that tab of the repository `OT_APP_OPEN_REPOSITORY` opened,
+//!   `OT_APP_OPEN_SKILL=<skill folder>` opens a skill's screen (the demo's first is
+//!   `/Users/demo/code/apex/.claude/skills/github-pull-request`) and `OT_APP_SKILL_FILE=<path>` shows one of its
+//!   files, such as `scripts/check.sh` (screenshots; use with `OT_APP_STEP_DELAY_MS`).
 //! - `OT_APP_ACTIONS_FORM=new` opens the actions editor's form on that repository, `OT_APP_RUN_ACTION=<id>`
 //!   runs an action (a terminal opens), and `OT_APP_PALETTE=<query>` opens the palette on it (screenshots).
 //! - `OT_APP_CHAT_DRIVER=<driver id>` picks the agent in that chat's composer, such as `local`
@@ -50,7 +54,8 @@
 //! - `OT_APP_REPOSITORY_FLOW`, `OT_APP_STEP_DELAY_MS` and `OT_DEMO_ONBOARDING` stage the Repositories
 //!   screen's Add and Publish sheets (screenshots; see `repository_flow`).
 //! - `OT_APP_OPEN_PROJECT=<id>` opens a project's screen (the demo's first is
-//!   `00000000-0000-7000-8000-000000001450`, with a root and an external folder);
+//!   `00000000-0000-7000-8000-000000001451`, with a root and an external folder and plans in every
+//!   state; `…001457` has no repository and a folder gone from disk: the needs-setup state);
 //!   `OT_APP_WORKTREE_APPROVAL=<repository id>` opens Settings on that repository's worktree commands;
 //!   `OT_APP_NEW_CHAT_WORKTREE=<id>,<id>` ticks repositories in a new chat's worktree picker (with
 //!   `OT_APP_OPEN_CHAT=new`); `OT_APP_ADD_REPOSITORIES=1` opens a running thread's add-repositories
@@ -296,6 +301,26 @@ fn start_intents() -> Vec<Intent> {
             intents.push(Intent::Mcp {
                 input: ot_ui::McpInput::Import(ot_ui::McpImportInput::Open { repository_id }),
             });
+        }
+    }
+    if let Some(tab) = var("OT_APP_REPOSITORY_TAB") {
+        let tab = match tab.as_str() {
+            "skills" => Some(ot_ui::RepositoryTab::Skills),
+            "checkouts" => Some(ot_ui::RepositoryTab::Checkouts),
+            _ => None,
+        };
+        if let Some(tab) = tab {
+            intents.push(Intent::RepositoryDetail {
+                input: ot_ui::RepositoryDetailInput::SetTab { tab },
+            });
+        }
+    }
+    if let Some(path) = var("OT_APP_OPEN_SKILL") {
+        use ot_ui::RepositorySkillsInput;
+        let skills = |input| Intent::RepositorySkills { input };
+        intents.push(skills(RepositorySkillsInput::Open { path }));
+        if let Some(path) = var("OT_APP_SKILL_FILE") {
+            intents.push(skills(RepositorySkillsInput::SelectFile { path }));
         }
     }
     if var("OT_APP_ACTIONS_FORM").is_some()

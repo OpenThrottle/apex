@@ -547,3 +547,22 @@ mod tests {
         assert_eq!(date_time(1_700_000_000_000), "2023-11-14 22:13");
     }
 }
+
+/// The key strip under a list or page: each hint is its keys and what they do, then an optional
+/// note at the far end (a count, how far a listing went). Draws what the model gives it.
+#[component]
+pub(crate) fn KeyHints(hints: Vec<(String, String)>, end: Option<String>) -> Element {
+    rsx! {
+        div { class: "issues-keys",
+            for (keys , label) in hints.iter() {
+                span { key: "{keys}",
+                    kbd { class: "issues-kbd", "{keys}" }
+                    " {label}"
+                }
+            }
+            if let Some(end) = end {
+                span { class: "issues-keys-end", "{end}" }
+            }
+        }
+    }
+}

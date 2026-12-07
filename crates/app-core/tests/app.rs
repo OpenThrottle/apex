@@ -13,7 +13,7 @@ use ot_app_core::driver::{self, Controller, Demo, Options, ViewSink};
 use ot_app_core::memory::MemoryDaemon;
 use ot_app_core::{
     AppConfig, ConnectionStatus, Intent, ModelDownloadState, OFFLINE_REASON, PlanFilter,
-    ScreenView, SettingsPage, Tab, Tone,
+    RepositoriesInput, RepositoriesTab, ScreenView, SettingsPage, Tab, Tone,
 };
 
 fn quick_demo() -> Demo {
@@ -1117,7 +1117,7 @@ async fn the_projects_tab_lists_projects_with_badges_and_opens_a_detail() -> any
             .iter()
             .map(|r| r.name.as_str())
             .collect::<Vec<_>>(),
-        ["openthrottle"]
+        ["native-apps", "openthrottle", "typescript"]
     );
 
     // Link it and unlink it again: the plans run in apex, so apex itself cannot be unlinked.
@@ -1371,16 +1371,45 @@ async fn the_repositories_tab_hides_archived_ones_and_explains_a_refused_delete(
             .iter()
             .map(|r| r.name.as_str())
             .collect::<Vec<_>>(),
-        ["apex", "openthrottle"],
+        ["apex", "openthrottle", "native-apps", "typescript"],
         "docs-site is archived"
     );
-    assert_eq!(list.archived_count, 1);
-    controller.intent(Intent::SetShowArchivedRepositories { show: true });
-    frames
+    assert_eq!(
+        list.tabs
+            .iter()
+            .map(|t| (t.tab, t.count))
+            .collect::<Vec<_>>(),
+        [
+            (RepositoriesTab::All, 4),
+            (RepositoriesTab::InAProject, 3),
+            (RepositoriesTab::NoProject, 1),
+            (RepositoriesTab::Archived, 1),
+        ]
+    );
+    controller.intent(Intent::Repositories {
+        input: RepositoriesInput::SetTab {
+            tab: RepositoriesTab::Archived,
+        },
+    });
+    let view = frames
         .until("archived shown", |v| {
-            common::repositories(v).is_some_and(|r| r.rows.len() == 3)
+            common::repositories(v).is_some_and(|r| r.tab == RepositoriesTab::Archived)
         })
         .await?;
+    let archived = common::repositories(&view).ok_or_else(|| anyhow::anyhow!("list"))?;
+    assert_eq!(
+        archived
+            .rows
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect::<Vec<_>>(),
+        ["docs-site"]
+    );
+    controller.intent(Intent::Repositories {
+        input: RepositoriesInput::SetTab {
+            tab: RepositoriesTab::All,
+        },
+    });
 
     // A repository with only ledger history: the checkouts say it may go, the daemon says no.
     let ledger = daemon.add_repository("ledgered", None);
@@ -1422,7 +1451,11 @@ async fn the_repositories_tab_hides_archived_ones_and_explains_a_refused_delete(
         })
         .await?;
     controller.intent(Intent::Back);
-    controller.intent(Intent::SetShowArchivedRepositories { show: false });
+    controller.intent(Intent::Repositories {
+        input: RepositoriesInput::SetTab {
+            tab: RepositoriesTab::All,
+        },
+    });
     frames
         .until("hidden again", |v| {
             common::repositories(v).is_some_and(|r| r.rows.iter().all(|row| row.name != "ledgered"))
@@ -1614,7 +1647,7 @@ async fn a_plan_names_its_project_and_repository_and_moves_to_another_project() 
     let picker = detail(&view)
         .and_then(|d| d.project_edit.as_ref())
         .ok_or_else(|| anyhow::anyhow!("picker"))?;
-    assert_eq!(picker.projects.len(), 6, "the demo seeds six projects");
+    assert_eq!(picker.projects.len(), 8, "the demo seeds eight projects");
     assert!(!picker.can_save, "nothing changed yet");
     let platform = picker
         .projects

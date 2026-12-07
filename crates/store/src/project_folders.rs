@@ -34,6 +34,7 @@ impl TryFrom<FolderRow> for ProjectFolder {
             path: row.path,
             kind: row.kind.parse().map_err(StoreError::corrupt)?,
             created_at: UnixMillis(row.created_at),
+            missing: false,
         })
     }
 }
@@ -179,6 +180,7 @@ impl Store {
             path,
             kind,
             created_at: now,
+            missing: false,
         })
     }
 

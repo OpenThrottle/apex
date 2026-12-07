@@ -265,6 +265,22 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         include_archived: bool,
     ) -> impl Future<Output = Fallible<Vec<Repository>>> + Send;
+    /// Per repository, archived ones included: its checkout counts and where its plans stand.
+    fn repository_activity(
+        &self,
+    ) -> impl Future<Output = Fallible<Vec<ot_client::RepositoryActivity>>> + Send;
+    /// The skills on disk a run in the repository could load (`repository.skills`).
+    fn repository_skills(
+        &self,
+        repository_id: RepositoryId,
+    ) -> impl Future<Output = Fallible<ot_client::RepositorySkills>> + Send;
+    /// One skill's files and one file of it (`repository.readSkill`).
+    fn repository_read_skill(
+        &self,
+        repository_id: RepositoryId,
+        skill_path: String,
+        file: Option<String>,
+    ) -> impl Future<Output = Fallible<ot_client::SkillFolder>> + Send;
     fn repository_update(
         &self,
         id: RepositoryId,
@@ -1507,6 +1523,32 @@ impl AppClient for ot_client::Client {
 
     async fn repository_list(&self, include_archived: bool) -> Fallible<Vec<Repository>> {
         OtApiClient::repository_list(self, Some(include_archived))
+            .await
+            .map_err(failure)
+    }
+
+    async fn repository_activity(&self) -> Fallible<Vec<ot_client::RepositoryActivity>> {
+        OtApiClient::repository_activity(self)
+            .await
+            .map_err(failure)
+    }
+
+    async fn repository_skills(
+        &self,
+        repository_id: RepositoryId,
+    ) -> Fallible<ot_client::RepositorySkills> {
+        OtApiClient::repository_skills(self, repository_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn repository_read_skill(
+        &self,
+        repository_id: RepositoryId,
+        skill_path: String,
+        file: Option<String>,
+    ) -> Fallible<ot_client::SkillFolder> {
+        OtApiClient::repository_read_skill(self, repository_id, skill_path, file)
             .await
             .map_err(failure)
     }

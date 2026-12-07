@@ -1,0 +1,68 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT r.id AS \"id!\",\n                      (SELECT count(*) FROM repository_checkouts WHERE repository_id = r.id) AS \"checkouts!: i64\",\n                      (SELECT count(*) FROM repository_checkouts WHERE repository_id = r.id\n                         AND missing_since IS NOT NULL) AS \"missing!: i64\",\n                      (SELECT count(*) FROM plans WHERE repository_id = r.id\n                         AND status IN ('PENDING', 'QUEUED', 'IN_PROGRESS', 'BLOCKED')) AS \"open!: i64\",\n                      (SELECT count(*) FROM plans WHERE repository_id = r.id\n                         AND status = 'IN_PROGRESS') AS \"running!: i64\",\n                      (SELECT count(*) FROM plans WHERE repository_id = r.id\n                         AND status = 'BLOCKED') AS \"blocked!: i64\",\n                      max(r.updated_at, coalesce((SELECT max(updated_at) FROM plans WHERE repository_id = r.id), 0))\n                         AS \"last_activity_at!: i64\"\n               FROM repositories r\n               ORDER BY r.name, r.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repositories",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "checkouts!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "missing!: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "open!: i64",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "running!: i64",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "blocked!: i64",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "last_activity_at!: i64",
+        "ordinal": 6,
+        "type_info": "Null",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "87fddc840ee76e84e8f74ab80db78d0cef5699e420fa661acaccd35ff89ddc96"
+}

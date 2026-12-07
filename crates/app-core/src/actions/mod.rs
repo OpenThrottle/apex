@@ -22,7 +22,8 @@ use ot_client::domain::{Patch, RepositoryId};
 pub use checkout::resolve_checkout;
 pub use rows::{ActionRunRowView, ActionRunState};
 pub use settings::{
-    ActionFormView, ActionSettingsRowView, ActionsInput, ActionsSettings, ActionsSettingsView,
+    ActionFormView, ActionSettingsRowView, ActionsInput, ActionsLabelsView, ActionsSettings,
+    ActionsSettingsView,
 };
 pub use shortcut::shortcut_hint;
 pub use store::Actions;

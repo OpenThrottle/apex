@@ -3318,10 +3318,14 @@ public struct ActionSettingsRowView: Equatable, Hashable {
     public var canDelete: Bool
     public var canMoveUp: Bool
     public var canMoveDown: Bool
+    public var editHelp: String
+    public var moveUpLabel: String
+    public var moveDownLabel: String
+    public var deleteLabel: String
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(actionId: String, name: String, command: String, shortcut: String?, shortcutHint: String?, canEdit: Bool, canDelete: Bool, canMoveUp: Bool, canMoveDown: Bool) {
+    public init(actionId: String, name: String, command: String, shortcut: String?, shortcutHint: String?, canEdit: Bool, canDelete: Bool, canMoveUp: Bool, canMoveDown: Bool, editHelp: String, moveUpLabel: String, moveDownLabel: String, deleteLabel: String) {
         self.actionId = actionId
         self.name = name
         self.command = command
@@ -3331,6 +3335,10 @@ public struct ActionSettingsRowView: Equatable, Hashable {
         self.canDelete = canDelete
         self.canMoveUp = canMoveUp
         self.canMoveDown = canMoveDown
+        self.editHelp = editHelp
+        self.moveUpLabel = moveUpLabel
+        self.moveDownLabel = moveDownLabel
+        self.deleteLabel = deleteLabel
     }
 
     
@@ -3357,7 +3365,11 @@ public struct FfiConverterTypeActionSettingsRowView: FfiConverterRustBuffer {
                 canEdit: FfiConverterBool.read(from: &buf), 
                 canDelete: FfiConverterBool.read(from: &buf), 
                 canMoveUp: FfiConverterBool.read(from: &buf), 
-                canMoveDown: FfiConverterBool.read(from: &buf)
+                canMoveDown: FfiConverterBool.read(from: &buf), 
+                editHelp: FfiConverterString.read(from: &buf), 
+                moveUpLabel: FfiConverterString.read(from: &buf), 
+                moveDownLabel: FfiConverterString.read(from: &buf), 
+                deleteLabel: FfiConverterString.read(from: &buf)
         )
     }
 
@@ -3371,6 +3383,10 @@ public struct FfiConverterTypeActionSettingsRowView: FfiConverterRustBuffer {
         FfiConverterBool.write(value.canDelete, into: &buf)
         FfiConverterBool.write(value.canMoveUp, into: &buf)
         FfiConverterBool.write(value.canMoveDown, into: &buf)
+        FfiConverterString.write(value.editHelp, into: &buf)
+        FfiConverterString.write(value.moveUpLabel, into: &buf)
+        FfiConverterString.write(value.moveDownLabel, into: &buf)
+        FfiConverterString.write(value.deleteLabel, into: &buf)
     }
 }
 
@@ -3390,6 +3406,124 @@ public func FfiConverterTypeActionSettingsRowView_lift(_ buf: RustBuffer) throws
 }
 
 
+public struct ActionsLabelsView: Equatable, Hashable {
+    public var title: String
+    public var note: String
+    public var loading: String
+    public var empty: String
+    public var add: String
+    public var moveUpHelp: String
+    public var moveDownHelp: String
+    public var deleteHelp: String
+    public var name: String
+    public var namePlaceholder: String
+    public var command: String
+    public var commandPlaceholder: String
+    public var commandHint: String
+    public var shortcut: String
+    public var shortcutPlaceholder: String
+    public var shortcutHint: String
+    public var save: String
+    public var cancel: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(title: String, note: String, loading: String, empty: String, add: String, moveUpHelp: String, moveDownHelp: String, deleteHelp: String, name: String, namePlaceholder: String, command: String, commandPlaceholder: String, commandHint: String, shortcut: String, shortcutPlaceholder: String, shortcutHint: String, save: String, cancel: String) {
+        self.title = title
+        self.note = note
+        self.loading = loading
+        self.empty = empty
+        self.add = add
+        self.moveUpHelp = moveUpHelp
+        self.moveDownHelp = moveDownHelp
+        self.deleteHelp = deleteHelp
+        self.name = name
+        self.namePlaceholder = namePlaceholder
+        self.command = command
+        self.commandPlaceholder = commandPlaceholder
+        self.commandHint = commandHint
+        self.shortcut = shortcut
+        self.shortcutPlaceholder = shortcutPlaceholder
+        self.shortcutHint = shortcutHint
+        self.save = save
+        self.cancel = cancel
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ActionsLabelsView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeActionsLabelsView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ActionsLabelsView {
+        return
+            try ActionsLabelsView(
+                title: FfiConverterString.read(from: &buf), 
+                note: FfiConverterString.read(from: &buf), 
+                loading: FfiConverterString.read(from: &buf), 
+                empty: FfiConverterString.read(from: &buf), 
+                add: FfiConverterString.read(from: &buf), 
+                moveUpHelp: FfiConverterString.read(from: &buf), 
+                moveDownHelp: FfiConverterString.read(from: &buf), 
+                deleteHelp: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                namePlaceholder: FfiConverterString.read(from: &buf), 
+                command: FfiConverterString.read(from: &buf), 
+                commandPlaceholder: FfiConverterString.read(from: &buf), 
+                commandHint: FfiConverterString.read(from: &buf), 
+                shortcut: FfiConverterString.read(from: &buf), 
+                shortcutPlaceholder: FfiConverterString.read(from: &buf), 
+                shortcutHint: FfiConverterString.read(from: &buf), 
+                save: FfiConverterString.read(from: &buf), 
+                cancel: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ActionsLabelsView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterString.write(value.note, into: &buf)
+        FfiConverterString.write(value.loading, into: &buf)
+        FfiConverterString.write(value.empty, into: &buf)
+        FfiConverterString.write(value.add, into: &buf)
+        FfiConverterString.write(value.moveUpHelp, into: &buf)
+        FfiConverterString.write(value.moveDownHelp, into: &buf)
+        FfiConverterString.write(value.deleteHelp, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.namePlaceholder, into: &buf)
+        FfiConverterString.write(value.command, into: &buf)
+        FfiConverterString.write(value.commandPlaceholder, into: &buf)
+        FfiConverterString.write(value.commandHint, into: &buf)
+        FfiConverterString.write(value.shortcut, into: &buf)
+        FfiConverterString.write(value.shortcutPlaceholder, into: &buf)
+        FfiConverterString.write(value.shortcutHint, into: &buf)
+        FfiConverterString.write(value.save, into: &buf)
+        FfiConverterString.write(value.cancel, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeActionsLabelsView_lift(_ buf: RustBuffer) throws -> ActionsLabelsView {
+    return try FfiConverterTypeActionsLabelsView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeActionsLabelsView_lower(_ value: ActionsLabelsView) -> RustBuffer {
+    return FfiConverterTypeActionsLabelsView.lower(value)
+}
+
+
 public struct ActionsSettingsView: Equatable, Hashable {
     public var repositoryId: String
     public var rows: [ActionSettingsRowView]
@@ -3401,10 +3535,11 @@ public struct ActionsSettingsView: Equatable, Hashable {
     public var working: Bool
     public var loading: Bool
     public var stale: Bool
+    public var labels: ActionsLabelsView
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(repositoryId: String, rows: [ActionSettingsRowView], countLabel: String, atCap: Bool, canAdd: Bool, addDisabledReason: String?, form: ActionFormView?, working: Bool, loading: Bool, stale: Bool) {
+    public init(repositoryId: String, rows: [ActionSettingsRowView], countLabel: String, atCap: Bool, canAdd: Bool, addDisabledReason: String?, form: ActionFormView?, working: Bool, loading: Bool, stale: Bool, labels: ActionsLabelsView) {
         self.repositoryId = repositoryId
         self.rows = rows
         self.countLabel = countLabel
@@ -3415,6 +3550,7 @@ public struct ActionsSettingsView: Equatable, Hashable {
         self.working = working
         self.loading = loading
         self.stale = stale
+        self.labels = labels
     }
 
     
@@ -3442,7 +3578,8 @@ public struct FfiConverterTypeActionsSettingsView: FfiConverterRustBuffer {
                 form: FfiConverterOptionTypeActionFormView.read(from: &buf), 
                 working: FfiConverterBool.read(from: &buf), 
                 loading: FfiConverterBool.read(from: &buf), 
-                stale: FfiConverterBool.read(from: &buf)
+                stale: FfiConverterBool.read(from: &buf), 
+                labels: FfiConverterTypeActionsLabelsView.read(from: &buf)
         )
     }
 
@@ -3457,6 +3594,7 @@ public struct FfiConverterTypeActionsSettingsView: FfiConverterRustBuffer {
         FfiConverterBool.write(value.working, into: &buf)
         FfiConverterBool.write(value.loading, into: &buf)
         FfiConverterBool.write(value.stale, into: &buf)
+        FfiConverterTypeActionsLabelsView.write(value.labels, into: &buf)
     }
 }
 
@@ -7291,16 +7429,20 @@ public struct CheckoutRowView: Equatable, Hashable {
     public var path: String
     public var kindLabel: String
     public var branch: String?
+    public var branchLabel: String?
+    public var railDetail: String
     public var busy: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, name: String, path: String, kindLabel: String, branch: String?, busy: Bool) {
+    public init(id: String, name: String, path: String, kindLabel: String, branch: String?, branchLabel: String?, railDetail: String, busy: Bool) {
         self.id = id
         self.name = name
         self.path = path
         self.kindLabel = kindLabel
         self.branch = branch
+        self.branchLabel = branchLabel
+        self.railDetail = railDetail
         self.busy = busy
     }
 
@@ -7325,6 +7467,8 @@ public struct FfiConverterTypeCheckoutRowView: FfiConverterRustBuffer {
                 path: FfiConverterString.read(from: &buf), 
                 kindLabel: FfiConverterString.read(from: &buf), 
                 branch: FfiConverterOptionString.read(from: &buf), 
+                branchLabel: FfiConverterOptionString.read(from: &buf), 
+                railDetail: FfiConverterString.read(from: &buf), 
                 busy: FfiConverterBool.read(from: &buf)
         )
     }
@@ -7335,6 +7479,8 @@ public struct FfiConverterTypeCheckoutRowView: FfiConverterRustBuffer {
         FfiConverterString.write(value.path, into: &buf)
         FfiConverterString.write(value.kindLabel, into: &buf)
         FfiConverterOptionString.write(value.branch, into: &buf)
+        FfiConverterOptionString.write(value.branchLabel, into: &buf)
+        FfiConverterString.write(value.railDetail, into: &buf)
         FfiConverterBool.write(value.busy, into: &buf)
     }
 }
@@ -10399,18 +10545,22 @@ public struct FolderRowView: Equatable, Hashable {
     public var isRoot: Bool
     public var repositoryCount: UInt32?
     public var repositoriesLabel: String?
+    public var missing: Bool
+    public var missingLabel: String?
     public var canRemove: Bool
     public var removeDisabledReason: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, path: String, kindLabel: String, isRoot: Bool, repositoryCount: UInt32?, repositoriesLabel: String?, canRemove: Bool, removeDisabledReason: String?) {
+    public init(id: String, path: String, kindLabel: String, isRoot: Bool, repositoryCount: UInt32?, repositoriesLabel: String?, missing: Bool, missingLabel: String?, canRemove: Bool, removeDisabledReason: String?) {
         self.id = id
         self.path = path
         self.kindLabel = kindLabel
         self.isRoot = isRoot
         self.repositoryCount = repositoryCount
         self.repositoriesLabel = repositoriesLabel
+        self.missing = missing
+        self.missingLabel = missingLabel
         self.canRemove = canRemove
         self.removeDisabledReason = removeDisabledReason
     }
@@ -10437,6 +10587,8 @@ public struct FfiConverterTypeFolderRowView: FfiConverterRustBuffer {
                 isRoot: FfiConverterBool.read(from: &buf), 
                 repositoryCount: FfiConverterOptionUInt32.read(from: &buf), 
                 repositoriesLabel: FfiConverterOptionString.read(from: &buf), 
+                missing: FfiConverterBool.read(from: &buf), 
+                missingLabel: FfiConverterOptionString.read(from: &buf), 
                 canRemove: FfiConverterBool.read(from: &buf), 
                 removeDisabledReason: FfiConverterOptionString.read(from: &buf)
         )
@@ -10449,6 +10601,8 @@ public struct FfiConverterTypeFolderRowView: FfiConverterRustBuffer {
         FfiConverterBool.write(value.isRoot, into: &buf)
         FfiConverterOptionUInt32.write(value.repositoryCount, into: &buf)
         FfiConverterOptionString.write(value.repositoriesLabel, into: &buf)
+        FfiConverterBool.write(value.missing, into: &buf)
+        FfiConverterOptionString.write(value.missingLabel, into: &buf)
         FfiConverterBool.write(value.canRemove, into: &buf)
         FfiConverterOptionString.write(value.removeDisabledReason, into: &buf)
     }
@@ -16200,6 +16354,84 @@ public func FfiConverterTypeLoopStopConfirmView_lift(_ buf: RustBuffer) throws -
 }
 
 
+public struct McpAddByUrlView: Equatable, Hashable {
+    public var label: String
+    public var expandedLabel: String
+    public var collapsedLabel: String
+    public var nameLabel: String
+    public var namePlaceholder: String
+    public var urlLabel: String
+    public var urlPlaceholder: String
+    public var submitLabel: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(label: String, expandedLabel: String, collapsedLabel: String, nameLabel: String, namePlaceholder: String, urlLabel: String, urlPlaceholder: String, submitLabel: String) {
+        self.label = label
+        self.expandedLabel = expandedLabel
+        self.collapsedLabel = collapsedLabel
+        self.nameLabel = nameLabel
+        self.namePlaceholder = namePlaceholder
+        self.urlLabel = urlLabel
+        self.urlPlaceholder = urlPlaceholder
+        self.submitLabel = submitLabel
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension McpAddByUrlView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMcpAddByUrlView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> McpAddByUrlView {
+        return
+            try McpAddByUrlView(
+                label: FfiConverterString.read(from: &buf), 
+                expandedLabel: FfiConverterString.read(from: &buf), 
+                collapsedLabel: FfiConverterString.read(from: &buf), 
+                nameLabel: FfiConverterString.read(from: &buf), 
+                namePlaceholder: FfiConverterString.read(from: &buf), 
+                urlLabel: FfiConverterString.read(from: &buf), 
+                urlPlaceholder: FfiConverterString.read(from: &buf), 
+                submitLabel: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: McpAddByUrlView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterString.write(value.expandedLabel, into: &buf)
+        FfiConverterString.write(value.collapsedLabel, into: &buf)
+        FfiConverterString.write(value.nameLabel, into: &buf)
+        FfiConverterString.write(value.namePlaceholder, into: &buf)
+        FfiConverterString.write(value.urlLabel, into: &buf)
+        FfiConverterString.write(value.urlPlaceholder, into: &buf)
+        FfiConverterString.write(value.submitLabel, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpAddByUrlView_lift(_ buf: RustBuffer) throws -> McpAddByUrlView {
+    return try FfiConverterTypeMcpAddByUrlView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeMcpAddByUrlView_lower(_ value: McpAddByUrlView) -> RustBuffer {
+    return FfiConverterTypeMcpAddByUrlView.lower(value)
+}
+
+
 public struct McpBadgeView: Equatable, Hashable {
     public var label: String
     public var tone: Tone
@@ -16668,10 +16900,11 @@ public struct McpImportRowView: Equatable, Hashable {
     public var picked: Bool
     public var rename: McpImportRenameView?
     public var warnings: [String]
+    public var renameLabel: String
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(rowId: String, source: String, key: String, title: String, transport: String, secrets: [String], envNote: String?, existing: String?, picked: Bool, rename: McpImportRenameView?, warnings: [String]) {
+    public init(rowId: String, source: String, key: String, title: String, transport: String, secrets: [String], envNote: String?, existing: String?, picked: Bool, rename: McpImportRenameView?, warnings: [String], renameLabel: String) {
         self.rowId = rowId
         self.source = source
         self.key = key
@@ -16683,6 +16916,7 @@ public struct McpImportRowView: Equatable, Hashable {
         self.picked = picked
         self.rename = rename
         self.warnings = warnings
+        self.renameLabel = renameLabel
     }
 
     
@@ -16711,7 +16945,8 @@ public struct FfiConverterTypeMcpImportRowView: FfiConverterRustBuffer {
                 existing: FfiConverterOptionString.read(from: &buf), 
                 picked: FfiConverterBool.read(from: &buf), 
                 rename: FfiConverterOptionTypeMcpImportRenameView.read(from: &buf), 
-                warnings: FfiConverterSequenceString.read(from: &buf)
+                warnings: FfiConverterSequenceString.read(from: &buf), 
+                renameLabel: FfiConverterString.read(from: &buf)
         )
     }
 
@@ -16727,6 +16962,7 @@ public struct FfiConverterTypeMcpImportRowView: FfiConverterRustBuffer {
         FfiConverterBool.write(value.picked, into: &buf)
         FfiConverterOptionTypeMcpImportRenameView.write(value.rename, into: &buf)
         FfiConverterSequenceString.write(value.warnings, into: &buf)
+        FfiConverterString.write(value.renameLabel, into: &buf)
     }
 }
 
@@ -16761,10 +16997,13 @@ public struct McpImportView: Equatable, Hashable {
     public var importing: Bool
     public var error: String?
     public var notice: String?
+    public var title: String
+    public var cancelLabel: String
+    public var hint: String
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(repositoryId: String, available: Bool, actionLabel: String, summary: String?, changedBadge: String?, `open`: Bool, loading: Bool, rows: [McpImportRowView], problems: [String], importLabel: String, canImport: Bool, importing: Bool, error: String?, notice: String?) {
+    public init(repositoryId: String, available: Bool, actionLabel: String, summary: String?, changedBadge: String?, `open`: Bool, loading: Bool, rows: [McpImportRowView], problems: [String], importLabel: String, canImport: Bool, importing: Bool, error: String?, notice: String?, title: String, cancelLabel: String, hint: String) {
         self.repositoryId = repositoryId
         self.available = available
         self.actionLabel = actionLabel
@@ -16779,6 +17018,9 @@ public struct McpImportView: Equatable, Hashable {
         self.importing = importing
         self.error = error
         self.notice = notice
+        self.title = title
+        self.cancelLabel = cancelLabel
+        self.hint = hint
     }
 
     
@@ -16810,7 +17052,10 @@ public struct FfiConverterTypeMcpImportView: FfiConverterRustBuffer {
                 canImport: FfiConverterBool.read(from: &buf), 
                 importing: FfiConverterBool.read(from: &buf), 
                 error: FfiConverterOptionString.read(from: &buf), 
-                notice: FfiConverterOptionString.read(from: &buf)
+                notice: FfiConverterOptionString.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                cancelLabel: FfiConverterString.read(from: &buf), 
+                hint: FfiConverterString.read(from: &buf)
         )
     }
 
@@ -16829,6 +17074,9 @@ public struct FfiConverterTypeMcpImportView: FfiConverterRustBuffer {
         FfiConverterBool.write(value.importing, into: &buf)
         FfiConverterOptionString.write(value.error, into: &buf)
         FfiConverterOptionString.write(value.notice, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterString.write(value.cancelLabel, into: &buf)
+        FfiConverterString.write(value.hint, into: &buf)
     }
 }
 
@@ -17202,27 +17450,31 @@ public struct McpOverrideRowView: Equatable, Hashable {
     public var name: String
     public var detail: String?
     public var effectiveOn: Bool
+    public var inheritedOn: Bool
     public var statusLabel: String
     public var sourceLabel: String
     public var badges: [McpBadgeView]
     public var options: [McpChoiceView]
     public var canChange: Bool
     public var transport: McpTransportOverrideView?
+    public var groupLabel: String
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(instanceId: String, repositoryId: String, name: String, detail: String?, effectiveOn: Bool, statusLabel: String, sourceLabel: String, badges: [McpBadgeView], options: [McpChoiceView], canChange: Bool, transport: McpTransportOverrideView?) {
+    public init(instanceId: String, repositoryId: String, name: String, detail: String?, effectiveOn: Bool, inheritedOn: Bool, statusLabel: String, sourceLabel: String, badges: [McpBadgeView], options: [McpChoiceView], canChange: Bool, transport: McpTransportOverrideView?, groupLabel: String) {
         self.instanceId = instanceId
         self.repositoryId = repositoryId
         self.name = name
         self.detail = detail
         self.effectiveOn = effectiveOn
+        self.inheritedOn = inheritedOn
         self.statusLabel = statusLabel
         self.sourceLabel = sourceLabel
         self.badges = badges
         self.options = options
         self.canChange = canChange
         self.transport = transport
+        self.groupLabel = groupLabel
     }
 
     
@@ -17246,12 +17498,14 @@ public struct FfiConverterTypeMcpOverrideRowView: FfiConverterRustBuffer {
                 name: FfiConverterString.read(from: &buf), 
                 detail: FfiConverterOptionString.read(from: &buf), 
                 effectiveOn: FfiConverterBool.read(from: &buf), 
+                inheritedOn: FfiConverterBool.read(from: &buf), 
                 statusLabel: FfiConverterString.read(from: &buf), 
                 sourceLabel: FfiConverterString.read(from: &buf), 
                 badges: FfiConverterSequenceTypeMcpBadgeView.read(from: &buf), 
                 options: FfiConverterSequenceTypeMcpChoiceView.read(from: &buf), 
                 canChange: FfiConverterBool.read(from: &buf), 
-                transport: FfiConverterOptionTypeMcpTransportOverrideView.read(from: &buf)
+                transport: FfiConverterOptionTypeMcpTransportOverrideView.read(from: &buf), 
+                groupLabel: FfiConverterString.read(from: &buf)
         )
     }
 
@@ -17261,12 +17515,14 @@ public struct FfiConverterTypeMcpOverrideRowView: FfiConverterRustBuffer {
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterOptionString.write(value.detail, into: &buf)
         FfiConverterBool.write(value.effectiveOn, into: &buf)
+        FfiConverterBool.write(value.inheritedOn, into: &buf)
         FfiConverterString.write(value.statusLabel, into: &buf)
         FfiConverterString.write(value.sourceLabel, into: &buf)
         FfiConverterSequenceTypeMcpBadgeView.write(value.badges, into: &buf)
         FfiConverterSequenceTypeMcpChoiceView.write(value.options, into: &buf)
         FfiConverterBool.write(value.canChange, into: &buf)
         FfiConverterOptionTypeMcpTransportOverrideView.write(value.transport, into: &buf)
+        FfiConverterString.write(value.groupLabel, into: &buf)
     }
 }
 
@@ -17368,6 +17624,10 @@ public struct McpRepositoryView: Equatable, Hashable {
     public var heading: String
     public var note: String
     public var rows: [McpOverrideRowView]
+    public var summary: String
+    public var onCount: UInt32
+    public var offCount: UInt32
+    public var overriddenCount: UInt32
     public var loaded: Bool
     public var emptyMessage: String?
     public var canChange: Bool
@@ -17375,13 +17635,18 @@ public struct McpRepositoryView: Equatable, Hashable {
     public var error: String?
     public var `import`: McpImportView
     public var skills: SkillsRepositoryView
+    public var addByUrl: McpAddByUrlView
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(heading: String, note: String, rows: [McpOverrideRowView], loaded: Bool, emptyMessage: String?, canChange: Bool, disabledReason: String?, error: String?, `import`: McpImportView, skills: SkillsRepositoryView) {
+    public init(heading: String, note: String, rows: [McpOverrideRowView], summary: String, onCount: UInt32, offCount: UInt32, overriddenCount: UInt32, loaded: Bool, emptyMessage: String?, canChange: Bool, disabledReason: String?, error: String?, `import`: McpImportView, skills: SkillsRepositoryView, addByUrl: McpAddByUrlView) {
         self.heading = heading
         self.note = note
         self.rows = rows
+        self.summary = summary
+        self.onCount = onCount
+        self.offCount = offCount
+        self.overriddenCount = overriddenCount
         self.loaded = loaded
         self.emptyMessage = emptyMessage
         self.canChange = canChange
@@ -17389,6 +17654,7 @@ public struct McpRepositoryView: Equatable, Hashable {
         self.error = error
         self.`import` = `import`
         self.skills = skills
+        self.addByUrl = addByUrl
     }
 
     
@@ -17410,13 +17676,18 @@ public struct FfiConverterTypeMcpRepositoryView: FfiConverterRustBuffer {
                 heading: FfiConverterString.read(from: &buf), 
                 note: FfiConverterString.read(from: &buf), 
                 rows: FfiConverterSequenceTypeMcpOverrideRowView.read(from: &buf), 
+                summary: FfiConverterString.read(from: &buf), 
+                onCount: FfiConverterUInt32.read(from: &buf), 
+                offCount: FfiConverterUInt32.read(from: &buf), 
+                overriddenCount: FfiConverterUInt32.read(from: &buf), 
                 loaded: FfiConverterBool.read(from: &buf), 
                 emptyMessage: FfiConverterOptionString.read(from: &buf), 
                 canChange: FfiConverterBool.read(from: &buf), 
                 disabledReason: FfiConverterOptionString.read(from: &buf), 
                 error: FfiConverterOptionString.read(from: &buf), 
                 import: FfiConverterTypeMcpImportView.read(from: &buf), 
-                skills: FfiConverterTypeSkillsRepositoryView.read(from: &buf)
+                skills: FfiConverterTypeSkillsRepositoryView.read(from: &buf), 
+                addByUrl: FfiConverterTypeMcpAddByUrlView.read(from: &buf)
         )
     }
 
@@ -17424,6 +17695,10 @@ public struct FfiConverterTypeMcpRepositoryView: FfiConverterRustBuffer {
         FfiConverterString.write(value.heading, into: &buf)
         FfiConverterString.write(value.note, into: &buf)
         FfiConverterSequenceTypeMcpOverrideRowView.write(value.rows, into: &buf)
+        FfiConverterString.write(value.summary, into: &buf)
+        FfiConverterUInt32.write(value.onCount, into: &buf)
+        FfiConverterUInt32.write(value.offCount, into: &buf)
+        FfiConverterUInt32.write(value.overriddenCount, into: &buf)
         FfiConverterBool.write(value.loaded, into: &buf)
         FfiConverterOptionString.write(value.emptyMessage, into: &buf)
         FfiConverterBool.write(value.canChange, into: &buf)
@@ -17431,6 +17706,7 @@ public struct FfiConverterTypeMcpRepositoryView: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.error, into: &buf)
         FfiConverterTypeMcpImportView.write(value.`import`, into: &buf)
         FfiConverterTypeSkillsRepositoryView.write(value.skills, into: &buf)
+        FfiConverterTypeMcpAddByUrlView.write(value.addByUrl, into: &buf)
     }
 }
 
@@ -21430,6 +21706,184 @@ public func FfiConverterTypeProjectChoiceView_lift(_ buf: RustBuffer) throws -> 
 }
 
 
+public struct ProjectColumnsView: Equatable, Hashable {
+    public var openWork: Bool
+    public var repository: Bool
+    public var plans: Bool
+    public var updated: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(openWork: Bool, repository: Bool, plans: Bool, updated: Bool) {
+        self.openWork = openWork
+        self.repository = repository
+        self.plans = plans
+        self.updated = updated
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ProjectColumnsView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeProjectColumnsView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProjectColumnsView {
+        return
+            try ProjectColumnsView(
+                openWork: FfiConverterBool.read(from: &buf), 
+                repository: FfiConverterBool.read(from: &buf), 
+                plans: FfiConverterBool.read(from: &buf), 
+                updated: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ProjectColumnsView, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.openWork, into: &buf)
+        FfiConverterBool.write(value.repository, into: &buf)
+        FfiConverterBool.write(value.plans, into: &buf)
+        FfiConverterBool.write(value.updated, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProjectColumnsView_lift(_ buf: RustBuffer) throws -> ProjectColumnsView {
+    return try FfiConverterTypeProjectColumnsView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeProjectColumnsView_lower(_ value: ProjectColumnsView) -> RustBuffer {
+    return FfiConverterTypeProjectColumnsView.lower(value)
+}
+
+
+public struct ProjectCompactRowView: Equatable, Hashable {
+    public var name: String
+    public var openWork: ProjectOpenWorkView?
+    public var plansLabel: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(name: String, openWork: ProjectOpenWorkView?, plansLabel: String) {
+        self.name = name
+        self.openWork = openWork
+        self.plansLabel = plansLabel
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ProjectCompactRowView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeProjectCompactRowView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProjectCompactRowView {
+        return
+            try ProjectCompactRowView(
+                name: FfiConverterString.read(from: &buf), 
+                openWork: FfiConverterOptionTypeProjectOpenWorkView.read(from: &buf), 
+                plansLabel: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ProjectCompactRowView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterOptionTypeProjectOpenWorkView.write(value.openWork, into: &buf)
+        FfiConverterString.write(value.plansLabel, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProjectCompactRowView_lift(_ buf: RustBuffer) throws -> ProjectCompactRowView {
+    return try FfiConverterTypeProjectCompactRowView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeProjectCompactRowView_lower(_ value: ProjectCompactRowView) -> RustBuffer {
+    return FfiConverterTypeProjectCompactRowView.lower(value)
+}
+
+
+public struct ProjectDeleteConfirmView: Equatable, Hashable {
+    public var title: String
+    public var message: String
+    public var confirmLabel: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(title: String, message: String, confirmLabel: String) {
+        self.title = title
+        self.message = message
+        self.confirmLabel = confirmLabel
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ProjectDeleteConfirmView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeProjectDeleteConfirmView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProjectDeleteConfirmView {
+        return
+            try ProjectDeleteConfirmView(
+                title: FfiConverterString.read(from: &buf), 
+                message: FfiConverterString.read(from: &buf), 
+                confirmLabel: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ProjectDeleteConfirmView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterString.write(value.message, into: &buf)
+        FfiConverterString.write(value.confirmLabel, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProjectDeleteConfirmView_lift(_ buf: RustBuffer) throws -> ProjectDeleteConfirmView {
+    return try FfiConverterTypeProjectDeleteConfirmView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeProjectDeleteConfirmView_lower(_ value: ProjectDeleteConfirmView) -> RustBuffer {
+    return FfiConverterTypeProjectDeleteConfirmView.lower(value)
+}
+
+
 public struct ProjectDetailView: Equatable, Hashable {
     public var folders: ProjectFoldersView
     public var projectId: String
@@ -21437,10 +21891,22 @@ public struct ProjectDetailView: Equatable, Hashable {
     public var badge: ProjectBadge
     public var description: String?
     public var repositories: [ProjectRepositoryRowView]
+    public var repositoriesEmptyLabel: String?
     public var linkableRepositories: [RepositoryChoiceView]
     public var canLink: Bool
     public var linkDisabledReason: String?
     public var plans: [PlanRowView]
+    public var planGroups: [ProjectPlanGroupView]
+    public var completedExpanded: Bool
+    public var properties: [PropertyRowView]
+    public var stepper: StepperView?
+    public var toolbarStepper: ToolbarStepperView?
+    public var keyHints: [ProjectKeyHintView]
+    public var setup: ProjectSetupView?
+    public var toolbar: RouteToolbarView
+    public var deleteConfirm: ProjectDeleteConfirmView?
+    public var canNewPlan: Bool
+    public var newPlanDisabledReason: String?
     public var plansLabel: String
     public var canEdit: Bool
     public var editDisabledReason: String?
@@ -21454,17 +21920,29 @@ public struct ProjectDetailView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(folders: ProjectFoldersView, projectId: String, name: String, badge: ProjectBadge, description: String?, repositories: [ProjectRepositoryRowView], linkableRepositories: [RepositoryChoiceView], canLink: Bool, linkDisabledReason: String?, plans: [PlanRowView], plansLabel: String, canEdit: Bool, editDisabledReason: String?, canDelete: Bool, deleteDisabledReason: String?, working: Bool, loading: Bool, stale: Bool, banner: String?, bannerTone: Tone) {
+    public init(folders: ProjectFoldersView, projectId: String, name: String, badge: ProjectBadge, description: String?, repositories: [ProjectRepositoryRowView], repositoriesEmptyLabel: String?, linkableRepositories: [RepositoryChoiceView], canLink: Bool, linkDisabledReason: String?, plans: [PlanRowView], planGroups: [ProjectPlanGroupView], completedExpanded: Bool, properties: [PropertyRowView], stepper: StepperView?, toolbarStepper: ToolbarStepperView?, keyHints: [ProjectKeyHintView], setup: ProjectSetupView?, toolbar: RouteToolbarView, deleteConfirm: ProjectDeleteConfirmView?, canNewPlan: Bool, newPlanDisabledReason: String?, plansLabel: String, canEdit: Bool, editDisabledReason: String?, canDelete: Bool, deleteDisabledReason: String?, working: Bool, loading: Bool, stale: Bool, banner: String?, bannerTone: Tone) {
         self.folders = folders
         self.projectId = projectId
         self.name = name
         self.badge = badge
         self.description = description
         self.repositories = repositories
+        self.repositoriesEmptyLabel = repositoriesEmptyLabel
         self.linkableRepositories = linkableRepositories
         self.canLink = canLink
         self.linkDisabledReason = linkDisabledReason
         self.plans = plans
+        self.planGroups = planGroups
+        self.completedExpanded = completedExpanded
+        self.properties = properties
+        self.stepper = stepper
+        self.toolbarStepper = toolbarStepper
+        self.keyHints = keyHints
+        self.setup = setup
+        self.toolbar = toolbar
+        self.deleteConfirm = deleteConfirm
+        self.canNewPlan = canNewPlan
+        self.newPlanDisabledReason = newPlanDisabledReason
         self.plansLabel = plansLabel
         self.canEdit = canEdit
         self.editDisabledReason = editDisabledReason
@@ -21499,10 +21977,22 @@ public struct FfiConverterTypeProjectDetailView: FfiConverterRustBuffer {
                 badge: FfiConverterTypeProjectBadge.read(from: &buf), 
                 description: FfiConverterOptionString.read(from: &buf), 
                 repositories: FfiConverterSequenceTypeProjectRepositoryRowView.read(from: &buf), 
+                repositoriesEmptyLabel: FfiConverterOptionString.read(from: &buf), 
                 linkableRepositories: FfiConverterSequenceTypeRepositoryChoiceView.read(from: &buf), 
                 canLink: FfiConverterBool.read(from: &buf), 
                 linkDisabledReason: FfiConverterOptionString.read(from: &buf), 
                 plans: FfiConverterSequenceTypePlanRowView.read(from: &buf), 
+                planGroups: FfiConverterSequenceTypeProjectPlanGroupView.read(from: &buf), 
+                completedExpanded: FfiConverterBool.read(from: &buf), 
+                properties: FfiConverterSequenceTypePropertyRowView.read(from: &buf), 
+                stepper: FfiConverterOptionTypeStepperView.read(from: &buf), 
+                toolbarStepper: FfiConverterOptionTypeToolbarStepperView.read(from: &buf), 
+                keyHints: FfiConverterSequenceTypeProjectKeyHintView.read(from: &buf), 
+                setup: FfiConverterOptionTypeProjectSetupView.read(from: &buf), 
+                toolbar: FfiConverterTypeRouteToolbarView.read(from: &buf), 
+                deleteConfirm: FfiConverterOptionTypeProjectDeleteConfirmView.read(from: &buf), 
+                canNewPlan: FfiConverterBool.read(from: &buf), 
+                newPlanDisabledReason: FfiConverterOptionString.read(from: &buf), 
                 plansLabel: FfiConverterString.read(from: &buf), 
                 canEdit: FfiConverterBool.read(from: &buf), 
                 editDisabledReason: FfiConverterOptionString.read(from: &buf), 
@@ -21523,10 +22013,22 @@ public struct FfiConverterTypeProjectDetailView: FfiConverterRustBuffer {
         FfiConverterTypeProjectBadge.write(value.badge, into: &buf)
         FfiConverterOptionString.write(value.description, into: &buf)
         FfiConverterSequenceTypeProjectRepositoryRowView.write(value.repositories, into: &buf)
+        FfiConverterOptionString.write(value.repositoriesEmptyLabel, into: &buf)
         FfiConverterSequenceTypeRepositoryChoiceView.write(value.linkableRepositories, into: &buf)
         FfiConverterBool.write(value.canLink, into: &buf)
         FfiConverterOptionString.write(value.linkDisabledReason, into: &buf)
         FfiConverterSequenceTypePlanRowView.write(value.plans, into: &buf)
+        FfiConverterSequenceTypeProjectPlanGroupView.write(value.planGroups, into: &buf)
+        FfiConverterBool.write(value.completedExpanded, into: &buf)
+        FfiConverterSequenceTypePropertyRowView.write(value.properties, into: &buf)
+        FfiConverterOptionTypeStepperView.write(value.stepper, into: &buf)
+        FfiConverterOptionTypeToolbarStepperView.write(value.toolbarStepper, into: &buf)
+        FfiConverterSequenceTypeProjectKeyHintView.write(value.keyHints, into: &buf)
+        FfiConverterOptionTypeProjectSetupView.write(value.setup, into: &buf)
+        FfiConverterTypeRouteToolbarView.write(value.toolbar, into: &buf)
+        FfiConverterOptionTypeProjectDeleteConfirmView.write(value.deleteConfirm, into: &buf)
+        FfiConverterBool.write(value.canNewPlan, into: &buf)
+        FfiConverterOptionString.write(value.newPlanDisabledReason, into: &buf)
         FfiConverterString.write(value.plansLabel, into: &buf)
         FfiConverterBool.write(value.canEdit, into: &buf)
         FfiConverterOptionString.write(value.editDisabledReason, into: &buf)
@@ -21800,6 +22302,440 @@ public func FfiConverterTypeProjectFoldersView_lift(_ buf: RustBuffer) throws ->
 }
 
 
+public struct ProjectGroupView: Equatable, Hashable {
+    public var label: String
+    public var showHeader: Bool
+    public var tone: Tone
+    public var count: UInt32
+    public var note: String?
+    public var rows: [ProjectRowView]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(label: String, showHeader: Bool, tone: Tone, count: UInt32, note: String?, rows: [ProjectRowView]) {
+        self.label = label
+        self.showHeader = showHeader
+        self.tone = tone
+        self.count = count
+        self.note = note
+        self.rows = rows
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ProjectGroupView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeProjectGroupView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProjectGroupView {
+        return
+            try ProjectGroupView(
+                label: FfiConverterString.read(from: &buf), 
+                showHeader: FfiConverterBool.read(from: &buf), 
+                tone: FfiConverterTypeTone.read(from: &buf), 
+                count: FfiConverterUInt32.read(from: &buf), 
+                note: FfiConverterOptionString.read(from: &buf), 
+                rows: FfiConverterSequenceTypeProjectRowView.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ProjectGroupView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterBool.write(value.showHeader, into: &buf)
+        FfiConverterTypeTone.write(value.tone, into: &buf)
+        FfiConverterUInt32.write(value.count, into: &buf)
+        FfiConverterOptionString.write(value.note, into: &buf)
+        FfiConverterSequenceTypeProjectRowView.write(value.rows, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProjectGroupView_lift(_ buf: RustBuffer) throws -> ProjectGroupView {
+    return try FfiConverterTypeProjectGroupView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeProjectGroupView_lower(_ value: ProjectGroupView) -> RustBuffer {
+    return FfiConverterTypeProjectGroupView.lower(value)
+}
+
+
+public struct ProjectKeyHintView: Equatable, Hashable {
+    public var keys: String
+    public var label: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(keys: String, label: String) {
+        self.keys = keys
+        self.label = label
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ProjectKeyHintView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeProjectKeyHintView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProjectKeyHintView {
+        return
+            try ProjectKeyHintView(
+                keys: FfiConverterString.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ProjectKeyHintView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.keys, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProjectKeyHintView_lift(_ buf: RustBuffer) throws -> ProjectKeyHintView {
+    return try FfiConverterTypeProjectKeyHintView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeProjectKeyHintView_lower(_ value: ProjectKeyHintView) -> RustBuffer {
+    return FfiConverterTypeProjectKeyHintView.lower(value)
+}
+
+
+public struct ProjectMissingFolderView: Equatable, Hashable {
+    public var path: String
+    public var message: String
+    public var canDelete: Bool
+    public var deleteDisabledReason: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(path: String, message: String, canDelete: Bool, deleteDisabledReason: String?) {
+        self.path = path
+        self.message = message
+        self.canDelete = canDelete
+        self.deleteDisabledReason = deleteDisabledReason
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ProjectMissingFolderView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeProjectMissingFolderView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProjectMissingFolderView {
+        return
+            try ProjectMissingFolderView(
+                path: FfiConverterString.read(from: &buf), 
+                message: FfiConverterString.read(from: &buf), 
+                canDelete: FfiConverterBool.read(from: &buf), 
+                deleteDisabledReason: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ProjectMissingFolderView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.path, into: &buf)
+        FfiConverterString.write(value.message, into: &buf)
+        FfiConverterBool.write(value.canDelete, into: &buf)
+        FfiConverterOptionString.write(value.deleteDisabledReason, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProjectMissingFolderView_lift(_ buf: RustBuffer) throws -> ProjectMissingFolderView {
+    return try FfiConverterTypeProjectMissingFolderView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeProjectMissingFolderView_lower(_ value: ProjectMissingFolderView) -> RustBuffer {
+    return FfiConverterTypeProjectMissingFolderView.lower(value)
+}
+
+
+public struct ProjectOpenWorkView: Equatable, Hashable {
+    public var label: String
+    public var tone: Tone
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(label: String, tone: Tone) {
+        self.label = label
+        self.tone = tone
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ProjectOpenWorkView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeProjectOpenWorkView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProjectOpenWorkView {
+        return
+            try ProjectOpenWorkView(
+                label: FfiConverterString.read(from: &buf), 
+                tone: FfiConverterTypeTone.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ProjectOpenWorkView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterTypeTone.write(value.tone, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProjectOpenWorkView_lift(_ buf: RustBuffer) throws -> ProjectOpenWorkView {
+    return try FfiConverterTypeProjectOpenWorkView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeProjectOpenWorkView_lower(_ value: ProjectOpenWorkView) -> RustBuffer {
+    return FfiConverterTypeProjectOpenWorkView.lower(value)
+}
+
+
+public struct ProjectPlanGroupView: Equatable, Hashable {
+    public var group: PlanGroup
+    public var label: String
+    public var tone: Tone
+    public var count: UInt32
+    public var collapsed: Bool
+    public var canToggle: Bool
+    public var rows: [ProjectPlanRowView]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(group: PlanGroup, label: String, tone: Tone, count: UInt32, collapsed: Bool, canToggle: Bool, rows: [ProjectPlanRowView]) {
+        self.group = group
+        self.label = label
+        self.tone = tone
+        self.count = count
+        self.collapsed = collapsed
+        self.canToggle = canToggle
+        self.rows = rows
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ProjectPlanGroupView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeProjectPlanGroupView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProjectPlanGroupView {
+        return
+            try ProjectPlanGroupView(
+                group: FfiConverterTypePlanGroup.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                tone: FfiConverterTypeTone.read(from: &buf), 
+                count: FfiConverterUInt32.read(from: &buf), 
+                collapsed: FfiConverterBool.read(from: &buf), 
+                canToggle: FfiConverterBool.read(from: &buf), 
+                rows: FfiConverterSequenceTypeProjectPlanRowView.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ProjectPlanGroupView, into buf: inout [UInt8]) {
+        FfiConverterTypePlanGroup.write(value.group, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterTypeTone.write(value.tone, into: &buf)
+        FfiConverterUInt32.write(value.count, into: &buf)
+        FfiConverterBool.write(value.collapsed, into: &buf)
+        FfiConverterBool.write(value.canToggle, into: &buf)
+        FfiConverterSequenceTypeProjectPlanRowView.write(value.rows, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProjectPlanGroupView_lift(_ buf: RustBuffer) throws -> ProjectPlanGroupView {
+    return try FfiConverterTypeProjectPlanGroupView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeProjectPlanGroupView_lower(_ value: ProjectPlanGroupView) -> RustBuffer {
+    return FfiConverterTypeProjectPlanGroupView.lower(value)
+}
+
+
+public struct ProjectPlanProgressView: Equatable, Hashable {
+    public var done: UInt32
+    public var total: UInt32
+    public var fraction: Float
+    public var label: String
+    public var tone: Tone
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(done: UInt32, total: UInt32, fraction: Float, label: String, tone: Tone) {
+        self.done = done
+        self.total = total
+        self.fraction = fraction
+        self.label = label
+        self.tone = tone
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ProjectPlanProgressView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeProjectPlanProgressView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProjectPlanProgressView {
+        return
+            try ProjectPlanProgressView(
+                done: FfiConverterUInt32.read(from: &buf), 
+                total: FfiConverterUInt32.read(from: &buf), 
+                fraction: FfiConverterFloat.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                tone: FfiConverterTypeTone.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ProjectPlanProgressView, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.done, into: &buf)
+        FfiConverterUInt32.write(value.total, into: &buf)
+        FfiConverterFloat.write(value.fraction, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterTypeTone.write(value.tone, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProjectPlanProgressView_lift(_ buf: RustBuffer) throws -> ProjectPlanProgressView {
+    return try FfiConverterTypeProjectPlanProgressView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeProjectPlanProgressView_lower(_ value: ProjectPlanProgressView) -> RustBuffer {
+    return FfiConverterTypeProjectPlanProgressView.lower(value)
+}
+
+
+public struct ProjectPlanRowView: Equatable, Hashable {
+    public var row: PlanRowView
+    public var progress: ProjectPlanProgressView?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(row: PlanRowView, progress: ProjectPlanProgressView?) {
+        self.row = row
+        self.progress = progress
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ProjectPlanRowView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeProjectPlanRowView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProjectPlanRowView {
+        return
+            try ProjectPlanRowView(
+                row: FfiConverterTypePlanRowView.read(from: &buf), 
+                progress: FfiConverterOptionTypeProjectPlanProgressView.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ProjectPlanRowView, into buf: inout [UInt8]) {
+        FfiConverterTypePlanRowView.write(value.row, into: &buf)
+        FfiConverterOptionTypeProjectPlanProgressView.write(value.progress, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProjectPlanRowView_lift(_ buf: RustBuffer) throws -> ProjectPlanRowView {
+    return try FfiConverterTypeProjectPlanRowView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeProjectPlanRowView_lower(_ value: ProjectPlanRowView) -> RustBuffer {
+    return FfiConverterTypeProjectPlanRowView.lower(value)
+}
+
+
 public struct ProjectRefView: Equatable, Hashable {
     public var id: String
     public var name: String
@@ -21943,16 +22879,30 @@ public struct ProjectRowView: Equatable, Hashable {
     public var description: String?
     public var repositoriesLabel: String
     public var plansLabel: String
+    public var planCount: UInt32
+    public var needsSetup: Bool
+    public var openWork: ProjectOpenWorkView?
+    public var repositoryLabel: String?
+    public var updatedLabel: String?
+    public var updatedAtMs: Int64?
+    public var compact: ProjectCompactRowView
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, name: String, badge: ProjectBadge, description: String?, repositoriesLabel: String, plansLabel: String) {
+    public init(id: String, name: String, badge: ProjectBadge, description: String?, repositoriesLabel: String, plansLabel: String, planCount: UInt32, needsSetup: Bool, openWork: ProjectOpenWorkView?, repositoryLabel: String?, updatedLabel: String?, updatedAtMs: Int64?, compact: ProjectCompactRowView) {
         self.id = id
         self.name = name
         self.badge = badge
         self.description = description
         self.repositoriesLabel = repositoriesLabel
         self.plansLabel = plansLabel
+        self.planCount = planCount
+        self.needsSetup = needsSetup
+        self.openWork = openWork
+        self.repositoryLabel = repositoryLabel
+        self.updatedLabel = updatedLabel
+        self.updatedAtMs = updatedAtMs
+        self.compact = compact
     }
 
     
@@ -21976,7 +22926,14 @@ public struct FfiConverterTypeProjectRowView: FfiConverterRustBuffer {
                 badge: FfiConverterTypeProjectBadge.read(from: &buf), 
                 description: FfiConverterOptionString.read(from: &buf), 
                 repositoriesLabel: FfiConverterString.read(from: &buf), 
-                plansLabel: FfiConverterString.read(from: &buf)
+                plansLabel: FfiConverterString.read(from: &buf), 
+                planCount: FfiConverterUInt32.read(from: &buf), 
+                needsSetup: FfiConverterBool.read(from: &buf), 
+                openWork: FfiConverterOptionTypeProjectOpenWorkView.read(from: &buf), 
+                repositoryLabel: FfiConverterOptionString.read(from: &buf), 
+                updatedLabel: FfiConverterOptionString.read(from: &buf), 
+                updatedAtMs: FfiConverterOptionInt64.read(from: &buf), 
+                compact: FfiConverterTypeProjectCompactRowView.read(from: &buf)
         )
     }
 
@@ -21987,6 +22944,13 @@ public struct FfiConverterTypeProjectRowView: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.description, into: &buf)
         FfiConverterString.write(value.repositoriesLabel, into: &buf)
         FfiConverterString.write(value.plansLabel, into: &buf)
+        FfiConverterUInt32.write(value.planCount, into: &buf)
+        FfiConverterBool.write(value.needsSetup, into: &buf)
+        FfiConverterOptionTypeProjectOpenWorkView.write(value.openWork, into: &buf)
+        FfiConverterOptionString.write(value.repositoryLabel, into: &buf)
+        FfiConverterOptionString.write(value.updatedLabel, into: &buf)
+        FfiConverterOptionInt64.write(value.updatedAtMs, into: &buf)
+        FfiConverterTypeProjectCompactRowView.write(value.compact, into: &buf)
     }
 }
 
@@ -22006,25 +22970,373 @@ public func FfiConverterTypeProjectRowView_lift(_ buf: RustBuffer) throws -> Pro
 }
 
 
+public struct ProjectSetupStepView: Equatable, Hashable {
+    public var kind: ProjectSetupStepKind
+    public var title: String
+    public var detail: String
+    public var actionLabel: String
+    public var done: Bool
+    public var available: Bool
+    public var disabledReason: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(kind: ProjectSetupStepKind, title: String, detail: String, actionLabel: String, done: Bool, available: Bool, disabledReason: String?) {
+        self.kind = kind
+        self.title = title
+        self.detail = detail
+        self.actionLabel = actionLabel
+        self.done = done
+        self.available = available
+        self.disabledReason = disabledReason
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ProjectSetupStepView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeProjectSetupStepView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProjectSetupStepView {
+        return
+            try ProjectSetupStepView(
+                kind: FfiConverterTypeProjectSetupStepKind.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                detail: FfiConverterString.read(from: &buf), 
+                actionLabel: FfiConverterString.read(from: &buf), 
+                done: FfiConverterBool.read(from: &buf), 
+                available: FfiConverterBool.read(from: &buf), 
+                disabledReason: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ProjectSetupStepView, into buf: inout [UInt8]) {
+        FfiConverterTypeProjectSetupStepKind.write(value.kind, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterString.write(value.detail, into: &buf)
+        FfiConverterString.write(value.actionLabel, into: &buf)
+        FfiConverterBool.write(value.done, into: &buf)
+        FfiConverterBool.write(value.available, into: &buf)
+        FfiConverterOptionString.write(value.disabledReason, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProjectSetupStepView_lift(_ buf: RustBuffer) throws -> ProjectSetupStepView {
+    return try FfiConverterTypeProjectSetupStepView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeProjectSetupStepView_lower(_ value: ProjectSetupStepView) -> RustBuffer {
+    return FfiConverterTypeProjectSetupStepView.lower(value)
+}
+
+
+public struct ProjectSetupView: Equatable, Hashable {
+    public var label: String
+    public var title: String
+    public var progressLabel: String
+    public var steps: [ProjectSetupStepView]
+    public var suggestedRepository: RepositoryChoiceView?
+    public var missingFolder: ProjectMissingFolderView?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(label: String, title: String, progressLabel: String, steps: [ProjectSetupStepView], suggestedRepository: RepositoryChoiceView?, missingFolder: ProjectMissingFolderView?) {
+        self.label = label
+        self.title = title
+        self.progressLabel = progressLabel
+        self.steps = steps
+        self.suggestedRepository = suggestedRepository
+        self.missingFolder = missingFolder
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ProjectSetupView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeProjectSetupView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProjectSetupView {
+        return
+            try ProjectSetupView(
+                label: FfiConverterString.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                progressLabel: FfiConverterString.read(from: &buf), 
+                steps: FfiConverterSequenceTypeProjectSetupStepView.read(from: &buf), 
+                suggestedRepository: FfiConverterOptionTypeRepositoryChoiceView.read(from: &buf), 
+                missingFolder: FfiConverterOptionTypeProjectMissingFolderView.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ProjectSetupView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterString.write(value.progressLabel, into: &buf)
+        FfiConverterSequenceTypeProjectSetupStepView.write(value.steps, into: &buf)
+        FfiConverterOptionTypeRepositoryChoiceView.write(value.suggestedRepository, into: &buf)
+        FfiConverterOptionTypeProjectMissingFolderView.write(value.missingFolder, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProjectSetupView_lift(_ buf: RustBuffer) throws -> ProjectSetupView {
+    return try FfiConverterTypeProjectSetupView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeProjectSetupView_lower(_ value: ProjectSetupView) -> RustBuffer {
+    return FfiConverterTypeProjectSetupView.lower(value)
+}
+
+
+public struct ProjectsGroupChoiceView: Equatable, Hashable {
+    public var groupBy: ProjectsGroupBy
+    public var label: String
+    public var selected: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(groupBy: ProjectsGroupBy, label: String, selected: Bool) {
+        self.groupBy = groupBy
+        self.label = label
+        self.selected = selected
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ProjectsGroupChoiceView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeProjectsGroupChoiceView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProjectsGroupChoiceView {
+        return
+            try ProjectsGroupChoiceView(
+                groupBy: FfiConverterTypeProjectsGroupBy.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                selected: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ProjectsGroupChoiceView, into buf: inout [UInt8]) {
+        FfiConverterTypeProjectsGroupBy.write(value.groupBy, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterBool.write(value.selected, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProjectsGroupChoiceView_lift(_ buf: RustBuffer) throws -> ProjectsGroupChoiceView {
+    return try FfiConverterTypeProjectsGroupChoiceView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeProjectsGroupChoiceView_lower(_ value: ProjectsGroupChoiceView) -> RustBuffer {
+    return FfiConverterTypeProjectsGroupChoiceView.lower(value)
+}
+
+
+public struct ProjectsSortChoiceView: Equatable, Hashable {
+    public var sort: ProjectsSort
+    public var label: String
+    public var selected: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(sort: ProjectsSort, label: String, selected: Bool) {
+        self.sort = sort
+        self.label = label
+        self.selected = selected
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ProjectsSortChoiceView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeProjectsSortChoiceView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProjectsSortChoiceView {
+        return
+            try ProjectsSortChoiceView(
+                sort: FfiConverterTypeProjectsSort.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                selected: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ProjectsSortChoiceView, into buf: inout [UInt8]) {
+        FfiConverterTypeProjectsSort.write(value.sort, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterBool.write(value.selected, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProjectsSortChoiceView_lift(_ buf: RustBuffer) throws -> ProjectsSortChoiceView {
+    return try FfiConverterTypeProjectsSortChoiceView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeProjectsSortChoiceView_lower(_ value: ProjectsSortChoiceView) -> RustBuffer {
+    return FfiConverterTypeProjectsSortChoiceView.lower(value)
+}
+
+
+public struct ProjectsTabView: Equatable, Hashable {
+    public var tab: ProjectsTab
+    public var label: String
+    public var count: UInt32
+    public var tone: Tone
+    public var selected: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(tab: ProjectsTab, label: String, count: UInt32, tone: Tone, selected: Bool) {
+        self.tab = tab
+        self.label = label
+        self.count = count
+        self.tone = tone
+        self.selected = selected
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ProjectsTabView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeProjectsTabView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProjectsTabView {
+        return
+            try ProjectsTabView(
+                tab: FfiConverterTypeProjectsTab.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                count: FfiConverterUInt32.read(from: &buf), 
+                tone: FfiConverterTypeTone.read(from: &buf), 
+                selected: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ProjectsTabView, into buf: inout [UInt8]) {
+        FfiConverterTypeProjectsTab.write(value.tab, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterUInt32.write(value.count, into: &buf)
+        FfiConverterTypeTone.write(value.tone, into: &buf)
+        FfiConverterBool.write(value.selected, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProjectsTabView_lift(_ buf: RustBuffer) throws -> ProjectsTabView {
+    return try FfiConverterTypeProjectsTabView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeProjectsTabView_lower(_ value: ProjectsTabView) -> RustBuffer {
+    return FfiConverterTypeProjectsTabView.lower(value)
+}
+
+
 public struct ProjectsView: Equatable, Hashable {
     public var rows: [ProjectRowView]
+    public var groups: [ProjectGroupView]
+    public var tabs: [ProjectsTabView]
+    public var tab: ProjectsTab
+    public var filter: String
+    public var groupBy: ProjectsGroupBy
+    public var sort: ProjectsSort
+    public var groupChoices: [ProjectsGroupChoiceView]
+    public var sortChoices: [ProjectsSortChoiceView]
+    public var columns: ProjectColumnsView
+    public var keyHints: [ProjectKeyHintView]
     public var canCreate: Bool
     public var createDisabledReason: String?
     public var emptyMessage: String?
     public var stale: Bool
     public var banner: String?
     public var bannerTone: Tone
+    public var add: AddRepositoryView?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(rows: [ProjectRowView], canCreate: Bool, createDisabledReason: String?, emptyMessage: String?, stale: Bool, banner: String?, bannerTone: Tone) {
+    public init(rows: [ProjectRowView], groups: [ProjectGroupView], tabs: [ProjectsTabView], tab: ProjectsTab, filter: String, groupBy: ProjectsGroupBy, sort: ProjectsSort, groupChoices: [ProjectsGroupChoiceView], sortChoices: [ProjectsSortChoiceView], columns: ProjectColumnsView, keyHints: [ProjectKeyHintView], canCreate: Bool, createDisabledReason: String?, emptyMessage: String?, stale: Bool, banner: String?, bannerTone: Tone, add: AddRepositoryView?) {
         self.rows = rows
+        self.groups = groups
+        self.tabs = tabs
+        self.tab = tab
+        self.filter = filter
+        self.groupBy = groupBy
+        self.sort = sort
+        self.groupChoices = groupChoices
+        self.sortChoices = sortChoices
+        self.columns = columns
+        self.keyHints = keyHints
         self.canCreate = canCreate
         self.createDisabledReason = createDisabledReason
         self.emptyMessage = emptyMessage
         self.stale = stale
         self.banner = banner
         self.bannerTone = bannerTone
+        self.add = add
     }
 
     
@@ -22044,23 +23356,45 @@ public struct FfiConverterTypeProjectsView: FfiConverterRustBuffer {
         return
             try ProjectsView(
                 rows: FfiConverterSequenceTypeProjectRowView.read(from: &buf), 
+                groups: FfiConverterSequenceTypeProjectGroupView.read(from: &buf), 
+                tabs: FfiConverterSequenceTypeProjectsTabView.read(from: &buf), 
+                tab: FfiConverterTypeProjectsTab.read(from: &buf), 
+                filter: FfiConverterString.read(from: &buf), 
+                groupBy: FfiConverterTypeProjectsGroupBy.read(from: &buf), 
+                sort: FfiConverterTypeProjectsSort.read(from: &buf), 
+                groupChoices: FfiConverterSequenceTypeProjectsGroupChoiceView.read(from: &buf), 
+                sortChoices: FfiConverterSequenceTypeProjectsSortChoiceView.read(from: &buf), 
+                columns: FfiConverterTypeProjectColumnsView.read(from: &buf), 
+                keyHints: FfiConverterSequenceTypeProjectKeyHintView.read(from: &buf), 
                 canCreate: FfiConverterBool.read(from: &buf), 
                 createDisabledReason: FfiConverterOptionString.read(from: &buf), 
                 emptyMessage: FfiConverterOptionString.read(from: &buf), 
                 stale: FfiConverterBool.read(from: &buf), 
                 banner: FfiConverterOptionString.read(from: &buf), 
-                bannerTone: FfiConverterTypeTone.read(from: &buf)
+                bannerTone: FfiConverterTypeTone.read(from: &buf), 
+                add: FfiConverterOptionTypeAddRepositoryView.read(from: &buf)
         )
     }
 
     public static func write(_ value: ProjectsView, into buf: inout [UInt8]) {
         FfiConverterSequenceTypeProjectRowView.write(value.rows, into: &buf)
+        FfiConverterSequenceTypeProjectGroupView.write(value.groups, into: &buf)
+        FfiConverterSequenceTypeProjectsTabView.write(value.tabs, into: &buf)
+        FfiConverterTypeProjectsTab.write(value.tab, into: &buf)
+        FfiConverterString.write(value.filter, into: &buf)
+        FfiConverterTypeProjectsGroupBy.write(value.groupBy, into: &buf)
+        FfiConverterTypeProjectsSort.write(value.sort, into: &buf)
+        FfiConverterSequenceTypeProjectsGroupChoiceView.write(value.groupChoices, into: &buf)
+        FfiConverterSequenceTypeProjectsSortChoiceView.write(value.sortChoices, into: &buf)
+        FfiConverterTypeProjectColumnsView.write(value.columns, into: &buf)
+        FfiConverterSequenceTypeProjectKeyHintView.write(value.keyHints, into: &buf)
         FfiConverterBool.write(value.canCreate, into: &buf)
         FfiConverterOptionString.write(value.createDisabledReason, into: &buf)
         FfiConverterOptionString.write(value.emptyMessage, into: &buf)
         FfiConverterBool.write(value.stale, into: &buf)
         FfiConverterOptionString.write(value.banner, into: &buf)
         FfiConverterTypeTone.write(value.bannerTone, into: &buf)
+        FfiConverterOptionTypeAddRepositoryView.write(value.add, into: &buf)
     }
 }
 
@@ -23342,31 +24676,251 @@ public func FfiConverterTypeRemoteRepositoryRowView_lift(_ buf: RustBuffer) thro
 }
 
 
+public struct RepositoriesGroupChoiceView: Equatable, Hashable {
+    public var groupBy: RepositoriesGroupBy
+    public var label: String
+    public var selected: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(groupBy: RepositoriesGroupBy, label: String, selected: Bool) {
+        self.groupBy = groupBy
+        self.label = label
+        self.selected = selected
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RepositoriesGroupChoiceView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepositoriesGroupChoiceView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepositoriesGroupChoiceView {
+        return
+            try RepositoriesGroupChoiceView(
+                groupBy: FfiConverterTypeRepositoriesGroupBy.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                selected: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RepositoriesGroupChoiceView, into buf: inout [UInt8]) {
+        FfiConverterTypeRepositoriesGroupBy.write(value.groupBy, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterBool.write(value.selected, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepositoriesGroupChoiceView_lift(_ buf: RustBuffer) throws -> RepositoriesGroupChoiceView {
+    return try FfiConverterTypeRepositoriesGroupChoiceView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeRepositoriesGroupChoiceView_lower(_ value: RepositoriesGroupChoiceView) -> RustBuffer {
+    return FfiConverterTypeRepositoriesGroupChoiceView.lower(value)
+}
+
+
+public struct RepositoriesSortChoiceView: Equatable, Hashable {
+    public var sort: RepositoriesSort
+    public var label: String
+    public var selected: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(sort: RepositoriesSort, label: String, selected: Bool) {
+        self.sort = sort
+        self.label = label
+        self.selected = selected
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RepositoriesSortChoiceView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepositoriesSortChoiceView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepositoriesSortChoiceView {
+        return
+            try RepositoriesSortChoiceView(
+                sort: FfiConverterTypeRepositoriesSort.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                selected: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RepositoriesSortChoiceView, into buf: inout [UInt8]) {
+        FfiConverterTypeRepositoriesSort.write(value.sort, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterBool.write(value.selected, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepositoriesSortChoiceView_lift(_ buf: RustBuffer) throws -> RepositoriesSortChoiceView {
+    return try FfiConverterTypeRepositoriesSortChoiceView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeRepositoriesSortChoiceView_lower(_ value: RepositoriesSortChoiceView) -> RustBuffer {
+    return FfiConverterTypeRepositoriesSortChoiceView.lower(value)
+}
+
+
+public struct RepositoriesTabView: Equatable, Hashable {
+    public var tab: RepositoriesTab
+    public var label: String
+    public var count: UInt32
+    public var tone: Tone
+    public var selected: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(tab: RepositoriesTab, label: String, count: UInt32, tone: Tone, selected: Bool) {
+        self.tab = tab
+        self.label = label
+        self.count = count
+        self.tone = tone
+        self.selected = selected
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RepositoriesTabView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepositoriesTabView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepositoriesTabView {
+        return
+            try RepositoriesTabView(
+                tab: FfiConverterTypeRepositoriesTab.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                count: FfiConverterUInt32.read(from: &buf), 
+                tone: FfiConverterTypeTone.read(from: &buf), 
+                selected: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RepositoriesTabView, into buf: inout [UInt8]) {
+        FfiConverterTypeRepositoriesTab.write(value.tab, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterUInt32.write(value.count, into: &buf)
+        FfiConverterTypeTone.write(value.tone, into: &buf)
+        FfiConverterBool.write(value.selected, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepositoriesTabView_lift(_ buf: RustBuffer) throws -> RepositoriesTabView {
+    return try FfiConverterTypeRepositoriesTabView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeRepositoriesTabView_lower(_ value: RepositoriesTabView) -> RustBuffer {
+    return FfiConverterTypeRepositoriesTabView.lower(value)
+}
+
+
 public struct RepositoriesView: Equatable, Hashable {
     public var rows: [RepositoryRowView]
-    public var showArchived: Bool
-    public var archivedCount: UInt32
+    public var groups: [RepositoryGroupView]
+    public var tabs: [RepositoriesTabView]
+    public var tab: RepositoriesTab
+    public var filter: String
+    public var groupBy: RepositoriesGroupBy
+    public var sort: RepositoriesSort
+    public var groupChoices: [RepositoriesGroupChoiceView]
+    public var sortChoices: [RepositoriesSortChoiceView]
+    public var columns: RepositoryColumnsView
+    public var keyHints: [RepositoryKeyHintView]
+    public var projectChoices: [RepositoryProjectChoiceView]
     public var emptyMessage: String?
     public var addActions: [AddActionView]
+    public var addPrimary: AddActionView
+    public var addSecondary: [AddActionView]
     public var emptyActions: [AddActionView]
     public var add: AddRepositoryView?
     public var stale: Bool
     public var banner: String?
     public var bannerTone: Tone
+    public var filterLabel: String
+    public var filterPlaceholder: String
+    public var groupLabel: String
+    public var sortLabel: String
+    public var tabsLabel: String
+    public var archivedLabel: String
+    public var moreAddLabel: String
+    public var openLabel: String
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(rows: [RepositoryRowView], showArchived: Bool, archivedCount: UInt32, emptyMessage: String?, addActions: [AddActionView], emptyActions: [AddActionView], add: AddRepositoryView?, stale: Bool, banner: String?, bannerTone: Tone) {
+    public init(rows: [RepositoryRowView], groups: [RepositoryGroupView], tabs: [RepositoriesTabView], tab: RepositoriesTab, filter: String, groupBy: RepositoriesGroupBy, sort: RepositoriesSort, groupChoices: [RepositoriesGroupChoiceView], sortChoices: [RepositoriesSortChoiceView], columns: RepositoryColumnsView, keyHints: [RepositoryKeyHintView], projectChoices: [RepositoryProjectChoiceView], emptyMessage: String?, addActions: [AddActionView], addPrimary: AddActionView, addSecondary: [AddActionView], emptyActions: [AddActionView], add: AddRepositoryView?, stale: Bool, banner: String?, bannerTone: Tone, filterLabel: String, filterPlaceholder: String, groupLabel: String, sortLabel: String, tabsLabel: String, archivedLabel: String, moreAddLabel: String, openLabel: String) {
         self.rows = rows
-        self.showArchived = showArchived
-        self.archivedCount = archivedCount
+        self.groups = groups
+        self.tabs = tabs
+        self.tab = tab
+        self.filter = filter
+        self.groupBy = groupBy
+        self.sort = sort
+        self.groupChoices = groupChoices
+        self.sortChoices = sortChoices
+        self.columns = columns
+        self.keyHints = keyHints
+        self.projectChoices = projectChoices
         self.emptyMessage = emptyMessage
         self.addActions = addActions
+        self.addPrimary = addPrimary
+        self.addSecondary = addSecondary
         self.emptyActions = emptyActions
         self.add = add
         self.stale = stale
         self.banner = banner
         self.bannerTone = bannerTone
+        self.filterLabel = filterLabel
+        self.filterPlaceholder = filterPlaceholder
+        self.groupLabel = groupLabel
+        self.sortLabel = sortLabel
+        self.tabsLabel = tabsLabel
+        self.archivedLabel = archivedLabel
+        self.moreAddLabel = moreAddLabel
+        self.openLabel = openLabel
     }
 
     
@@ -23386,29 +24940,67 @@ public struct FfiConverterTypeRepositoriesView: FfiConverterRustBuffer {
         return
             try RepositoriesView(
                 rows: FfiConverterSequenceTypeRepositoryRowView.read(from: &buf), 
-                showArchived: FfiConverterBool.read(from: &buf), 
-                archivedCount: FfiConverterUInt32.read(from: &buf), 
+                groups: FfiConverterSequenceTypeRepositoryGroupView.read(from: &buf), 
+                tabs: FfiConverterSequenceTypeRepositoriesTabView.read(from: &buf), 
+                tab: FfiConverterTypeRepositoriesTab.read(from: &buf), 
+                filter: FfiConverterString.read(from: &buf), 
+                groupBy: FfiConverterTypeRepositoriesGroupBy.read(from: &buf), 
+                sort: FfiConverterTypeRepositoriesSort.read(from: &buf), 
+                groupChoices: FfiConverterSequenceTypeRepositoriesGroupChoiceView.read(from: &buf), 
+                sortChoices: FfiConverterSequenceTypeRepositoriesSortChoiceView.read(from: &buf), 
+                columns: FfiConverterTypeRepositoryColumnsView.read(from: &buf), 
+                keyHints: FfiConverterSequenceTypeRepositoryKeyHintView.read(from: &buf), 
+                projectChoices: FfiConverterSequenceTypeRepositoryProjectChoiceView.read(from: &buf), 
                 emptyMessage: FfiConverterOptionString.read(from: &buf), 
                 addActions: FfiConverterSequenceTypeAddActionView.read(from: &buf), 
+                addPrimary: FfiConverterTypeAddActionView.read(from: &buf), 
+                addSecondary: FfiConverterSequenceTypeAddActionView.read(from: &buf), 
                 emptyActions: FfiConverterSequenceTypeAddActionView.read(from: &buf), 
                 add: FfiConverterOptionTypeAddRepositoryView.read(from: &buf), 
                 stale: FfiConverterBool.read(from: &buf), 
                 banner: FfiConverterOptionString.read(from: &buf), 
-                bannerTone: FfiConverterTypeTone.read(from: &buf)
+                bannerTone: FfiConverterTypeTone.read(from: &buf), 
+                filterLabel: FfiConverterString.read(from: &buf), 
+                filterPlaceholder: FfiConverterString.read(from: &buf), 
+                groupLabel: FfiConverterString.read(from: &buf), 
+                sortLabel: FfiConverterString.read(from: &buf), 
+                tabsLabel: FfiConverterString.read(from: &buf), 
+                archivedLabel: FfiConverterString.read(from: &buf), 
+                moreAddLabel: FfiConverterString.read(from: &buf), 
+                openLabel: FfiConverterString.read(from: &buf)
         )
     }
 
     public static func write(_ value: RepositoriesView, into buf: inout [UInt8]) {
         FfiConverterSequenceTypeRepositoryRowView.write(value.rows, into: &buf)
-        FfiConverterBool.write(value.showArchived, into: &buf)
-        FfiConverterUInt32.write(value.archivedCount, into: &buf)
+        FfiConverterSequenceTypeRepositoryGroupView.write(value.groups, into: &buf)
+        FfiConverterSequenceTypeRepositoriesTabView.write(value.tabs, into: &buf)
+        FfiConverterTypeRepositoriesTab.write(value.tab, into: &buf)
+        FfiConverterString.write(value.filter, into: &buf)
+        FfiConverterTypeRepositoriesGroupBy.write(value.groupBy, into: &buf)
+        FfiConverterTypeRepositoriesSort.write(value.sort, into: &buf)
+        FfiConverterSequenceTypeRepositoriesGroupChoiceView.write(value.groupChoices, into: &buf)
+        FfiConverterSequenceTypeRepositoriesSortChoiceView.write(value.sortChoices, into: &buf)
+        FfiConverterTypeRepositoryColumnsView.write(value.columns, into: &buf)
+        FfiConverterSequenceTypeRepositoryKeyHintView.write(value.keyHints, into: &buf)
+        FfiConverterSequenceTypeRepositoryProjectChoiceView.write(value.projectChoices, into: &buf)
         FfiConverterOptionString.write(value.emptyMessage, into: &buf)
         FfiConverterSequenceTypeAddActionView.write(value.addActions, into: &buf)
+        FfiConverterTypeAddActionView.write(value.addPrimary, into: &buf)
+        FfiConverterSequenceTypeAddActionView.write(value.addSecondary, into: &buf)
         FfiConverterSequenceTypeAddActionView.write(value.emptyActions, into: &buf)
         FfiConverterOptionTypeAddRepositoryView.write(value.add, into: &buf)
         FfiConverterBool.write(value.stale, into: &buf)
         FfiConverterOptionString.write(value.banner, into: &buf)
         FfiConverterTypeTone.write(value.bannerTone, into: &buf)
+        FfiConverterString.write(value.filterLabel, into: &buf)
+        FfiConverterString.write(value.filterPlaceholder, into: &buf)
+        FfiConverterString.write(value.groupLabel, into: &buf)
+        FfiConverterString.write(value.sortLabel, into: &buf)
+        FfiConverterString.write(value.tabsLabel, into: &buf)
+        FfiConverterString.write(value.archivedLabel, into: &buf)
+        FfiConverterString.write(value.moreAddLabel, into: &buf)
+        FfiConverterString.write(value.openLabel, into: &buf)
     }
 }
 
@@ -23425,6 +25017,64 @@ public func FfiConverterTypeRepositoriesView_lift(_ buf: RustBuffer) throws -> R
 #endif
 @Sendable public func FfiConverterTypeRepositoriesView_lower(_ value: RepositoriesView) -> RustBuffer {
     return FfiConverterTypeRepositoriesView.lower(value)
+}
+
+
+public struct RepositoryAddToProjectView: Equatable, Hashable {
+    public var label: String
+    public var enabled: Bool
+    public var disabledReason: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(label: String, enabled: Bool, disabledReason: String?) {
+        self.label = label
+        self.enabled = enabled
+        self.disabledReason = disabledReason
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RepositoryAddToProjectView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepositoryAddToProjectView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepositoryAddToProjectView {
+        return
+            try RepositoryAddToProjectView(
+                label: FfiConverterString.read(from: &buf), 
+                enabled: FfiConverterBool.read(from: &buf), 
+                disabledReason: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RepositoryAddToProjectView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterBool.write(value.enabled, into: &buf)
+        FfiConverterOptionString.write(value.disabledReason, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepositoryAddToProjectView_lift(_ buf: RustBuffer) throws -> RepositoryAddToProjectView {
+    return try FfiConverterTypeRepositoryAddToProjectView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeRepositoryAddToProjectView_lower(_ value: RepositoryAddToProjectView) -> RustBuffer {
+    return FfiConverterTypeRepositoryAddToProjectView.lower(value)
 }
 
 
@@ -23486,9 +25136,334 @@ public func FfiConverterTypeRepositoryChoiceView_lift(_ buf: RustBuffer) throws 
 }
 
 
+public struct RepositoryColumnsView: Equatable, Hashable {
+    public var openWork: Bool
+    public var defaultBranch: Bool
+    public var checkouts: Bool
+    public var projects: Bool
+    public var updated: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(openWork: Bool, defaultBranch: Bool, checkouts: Bool, projects: Bool, updated: Bool) {
+        self.openWork = openWork
+        self.defaultBranch = defaultBranch
+        self.checkouts = checkouts
+        self.projects = projects
+        self.updated = updated
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RepositoryColumnsView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepositoryColumnsView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepositoryColumnsView {
+        return
+            try RepositoryColumnsView(
+                openWork: FfiConverterBool.read(from: &buf), 
+                defaultBranch: FfiConverterBool.read(from: &buf), 
+                checkouts: FfiConverterBool.read(from: &buf), 
+                projects: FfiConverterBool.read(from: &buf), 
+                updated: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RepositoryColumnsView, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.openWork, into: &buf)
+        FfiConverterBool.write(value.defaultBranch, into: &buf)
+        FfiConverterBool.write(value.checkouts, into: &buf)
+        FfiConverterBool.write(value.projects, into: &buf)
+        FfiConverterBool.write(value.updated, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepositoryColumnsView_lift(_ buf: RustBuffer) throws -> RepositoryColumnsView {
+    return try FfiConverterTypeRepositoryColumnsView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeRepositoryColumnsView_lower(_ value: RepositoryColumnsView) -> RustBuffer {
+    return FfiConverterTypeRepositoryColumnsView.lower(value)
+}
+
+
+public struct RepositoryCompactRowView: Equatable, Hashable {
+    public var owner: String?
+    public var name: String
+    public var openWork: RepositoryOpenWorkView?
+    public var checkoutsLabel: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(owner: String?, name: String, openWork: RepositoryOpenWorkView?, checkoutsLabel: String?) {
+        self.owner = owner
+        self.name = name
+        self.openWork = openWork
+        self.checkoutsLabel = checkoutsLabel
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RepositoryCompactRowView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepositoryCompactRowView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepositoryCompactRowView {
+        return
+            try RepositoryCompactRowView(
+                owner: FfiConverterOptionString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                openWork: FfiConverterOptionTypeRepositoryOpenWorkView.read(from: &buf), 
+                checkoutsLabel: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RepositoryCompactRowView, into buf: inout [UInt8]) {
+        FfiConverterOptionString.write(value.owner, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterOptionTypeRepositoryOpenWorkView.write(value.openWork, into: &buf)
+        FfiConverterOptionString.write(value.checkoutsLabel, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepositoryCompactRowView_lift(_ buf: RustBuffer) throws -> RepositoryCompactRowView {
+    return try FfiConverterTypeRepositoryCompactRowView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeRepositoryCompactRowView_lower(_ value: RepositoryCompactRowView) -> RustBuffer {
+    return FfiConverterTypeRepositoryCompactRowView.lower(value)
+}
+
+
+public struct RepositoryDeleteConfirmView: Equatable, Hashable {
+    public var title: String
+    public var message: String
+    public var confirmLabel: String
+    public var cancelLabel: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(title: String, message: String, confirmLabel: String, cancelLabel: String) {
+        self.title = title
+        self.message = message
+        self.confirmLabel = confirmLabel
+        self.cancelLabel = cancelLabel
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RepositoryDeleteConfirmView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepositoryDeleteConfirmView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepositoryDeleteConfirmView {
+        return
+            try RepositoryDeleteConfirmView(
+                title: FfiConverterString.read(from: &buf), 
+                message: FfiConverterString.read(from: &buf), 
+                confirmLabel: FfiConverterString.read(from: &buf), 
+                cancelLabel: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RepositoryDeleteConfirmView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterString.write(value.message, into: &buf)
+        FfiConverterString.write(value.confirmLabel, into: &buf)
+        FfiConverterString.write(value.cancelLabel, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepositoryDeleteConfirmView_lift(_ buf: RustBuffer) throws -> RepositoryDeleteConfirmView {
+    return try FfiConverterTypeRepositoryDeleteConfirmView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeRepositoryDeleteConfirmView_lower(_ value: RepositoryDeleteConfirmView) -> RustBuffer {
+    return FfiConverterTypeRepositoryDeleteConfirmView.lower(value)
+}
+
+
+public struct RepositoryDetailLabelsView: Equatable, Hashable {
+    public var archived: String
+    public var working: String
+    public var tabs: String
+    public var checkoutsTitle: String
+    public var checkoutsEmpty: String
+    public var inUse: String
+    public var rail: String
+    public var propertiesTitle: String
+    public var name: String
+    public var rename: String
+    public var renameField: String
+    public var save: String
+    public var host: String
+    public var defaultBranch: String
+    public var issueTracker: String
+    public var projectsTitle: String
+    public var projectsEmpty: String
+    public var railCheckoutsEmpty: String
+    public var archive: String
+    public var unarchive: String
+    public var delete: String
+    public var actionNotes: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(archived: String, working: String, tabs: String, checkoutsTitle: String, checkoutsEmpty: String, inUse: String, rail: String, propertiesTitle: String, name: String, rename: String, renameField: String, save: String, host: String, defaultBranch: String, issueTracker: String, projectsTitle: String, projectsEmpty: String, railCheckoutsEmpty: String, archive: String, unarchive: String, delete: String, actionNotes: [String]) {
+        self.archived = archived
+        self.working = working
+        self.tabs = tabs
+        self.checkoutsTitle = checkoutsTitle
+        self.checkoutsEmpty = checkoutsEmpty
+        self.inUse = inUse
+        self.rail = rail
+        self.propertiesTitle = propertiesTitle
+        self.name = name
+        self.rename = rename
+        self.renameField = renameField
+        self.save = save
+        self.host = host
+        self.defaultBranch = defaultBranch
+        self.issueTracker = issueTracker
+        self.projectsTitle = projectsTitle
+        self.projectsEmpty = projectsEmpty
+        self.railCheckoutsEmpty = railCheckoutsEmpty
+        self.archive = archive
+        self.unarchive = unarchive
+        self.delete = delete
+        self.actionNotes = actionNotes
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RepositoryDetailLabelsView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepositoryDetailLabelsView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepositoryDetailLabelsView {
+        return
+            try RepositoryDetailLabelsView(
+                archived: FfiConverterString.read(from: &buf), 
+                working: FfiConverterString.read(from: &buf), 
+                tabs: FfiConverterString.read(from: &buf), 
+                checkoutsTitle: FfiConverterString.read(from: &buf), 
+                checkoutsEmpty: FfiConverterString.read(from: &buf), 
+                inUse: FfiConverterString.read(from: &buf), 
+                rail: FfiConverterString.read(from: &buf), 
+                propertiesTitle: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                rename: FfiConverterString.read(from: &buf), 
+                renameField: FfiConverterString.read(from: &buf), 
+                save: FfiConverterString.read(from: &buf), 
+                host: FfiConverterString.read(from: &buf), 
+                defaultBranch: FfiConverterString.read(from: &buf), 
+                issueTracker: FfiConverterString.read(from: &buf), 
+                projectsTitle: FfiConverterString.read(from: &buf), 
+                projectsEmpty: FfiConverterString.read(from: &buf), 
+                railCheckoutsEmpty: FfiConverterString.read(from: &buf), 
+                archive: FfiConverterString.read(from: &buf), 
+                unarchive: FfiConverterString.read(from: &buf), 
+                delete: FfiConverterString.read(from: &buf), 
+                actionNotes: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RepositoryDetailLabelsView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.archived, into: &buf)
+        FfiConverterString.write(value.working, into: &buf)
+        FfiConverterString.write(value.tabs, into: &buf)
+        FfiConverterString.write(value.checkoutsTitle, into: &buf)
+        FfiConverterString.write(value.checkoutsEmpty, into: &buf)
+        FfiConverterString.write(value.inUse, into: &buf)
+        FfiConverterString.write(value.rail, into: &buf)
+        FfiConverterString.write(value.propertiesTitle, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.rename, into: &buf)
+        FfiConverterString.write(value.renameField, into: &buf)
+        FfiConverterString.write(value.save, into: &buf)
+        FfiConverterString.write(value.host, into: &buf)
+        FfiConverterString.write(value.defaultBranch, into: &buf)
+        FfiConverterString.write(value.issueTracker, into: &buf)
+        FfiConverterString.write(value.projectsTitle, into: &buf)
+        FfiConverterString.write(value.projectsEmpty, into: &buf)
+        FfiConverterString.write(value.railCheckoutsEmpty, into: &buf)
+        FfiConverterString.write(value.archive, into: &buf)
+        FfiConverterString.write(value.unarchive, into: &buf)
+        FfiConverterString.write(value.delete, into: &buf)
+        FfiConverterSequenceString.write(value.actionNotes, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepositoryDetailLabelsView_lift(_ buf: RustBuffer) throws -> RepositoryDetailLabelsView {
+    return try FfiConverterTypeRepositoryDetailLabelsView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeRepositoryDetailLabelsView_lower(_ value: RepositoryDetailLabelsView) -> RustBuffer {
+    return FfiConverterTypeRepositoryDetailLabelsView.lower(value)
+}
+
+
 public struct RepositoryDetailView: Equatable, Hashable {
     public var repositoryId: String
     public var name: String
+    public var owner: String?
     public var remoteUrl: String?
     public var defaultBranch: String?
     public var archived: Bool
@@ -23512,12 +25487,26 @@ public struct RepositoryDetailView: Equatable, Hashable {
     public var mcp: McpRepositoryView
     public var actions: ActionsSettingsView
     public var publish: PublishView?
+    public var tab: RepositoryTab
+    public var tabs: [RepositoryTabView]
+    public var properties: RepositoryPropertiesView
+    public var stepper: StepperView?
+    public var toolbarStepper: ToolbarStepperView?
+    public var keyHints: [RepositoryKeyHintView]
+    public var toolbar: RouteToolbarView
+    public var deleteConfirm: RepositoryDeleteConfirmView?
+    public var skills: RepositorySkillsView
+    public var skillsCard: SkillsCardView
+    public var skill: RepositorySkillDetailView?
+    public var meta: [RepositoryMetaItemView]
+    public var labels: RepositoryDetailLabelsView
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(repositoryId: String, name: String, remoteUrl: String?, defaultBranch: String?, archived: Bool, checkouts: [CheckoutRowView], busy: Bool, busyLabel: String?, projects: [ProjectRefView], canRename: Bool, renameDisabledReason: String?, canArchive: Bool, archiveDisabledReason: String?, canUnarchive: Bool, unarchiveDisabledReason: String?, canDelete: Bool, deleteDisabledReason: String?, working: Bool, loading: Bool, stale: Bool, banner: String?, bannerTone: Tone, mcp: McpRepositoryView, actions: ActionsSettingsView, publish: PublishView?) {
+    public init(repositoryId: String, name: String, owner: String?, remoteUrl: String?, defaultBranch: String?, archived: Bool, checkouts: [CheckoutRowView], busy: Bool, busyLabel: String?, projects: [ProjectRefView], canRename: Bool, renameDisabledReason: String?, canArchive: Bool, archiveDisabledReason: String?, canUnarchive: Bool, unarchiveDisabledReason: String?, canDelete: Bool, deleteDisabledReason: String?, working: Bool, loading: Bool, stale: Bool, banner: String?, bannerTone: Tone, mcp: McpRepositoryView, actions: ActionsSettingsView, publish: PublishView?, tab: RepositoryTab, tabs: [RepositoryTabView], properties: RepositoryPropertiesView, stepper: StepperView?, toolbarStepper: ToolbarStepperView?, keyHints: [RepositoryKeyHintView], toolbar: RouteToolbarView, deleteConfirm: RepositoryDeleteConfirmView?, skills: RepositorySkillsView, skillsCard: SkillsCardView, skill: RepositorySkillDetailView?, meta: [RepositoryMetaItemView], labels: RepositoryDetailLabelsView) {
         self.repositoryId = repositoryId
         self.name = name
+        self.owner = owner
         self.remoteUrl = remoteUrl
         self.defaultBranch = defaultBranch
         self.archived = archived
@@ -23541,6 +25530,19 @@ public struct RepositoryDetailView: Equatable, Hashable {
         self.mcp = mcp
         self.actions = actions
         self.publish = publish
+        self.tab = tab
+        self.tabs = tabs
+        self.properties = properties
+        self.stepper = stepper
+        self.toolbarStepper = toolbarStepper
+        self.keyHints = keyHints
+        self.toolbar = toolbar
+        self.deleteConfirm = deleteConfirm
+        self.skills = skills
+        self.skillsCard = skillsCard
+        self.skill = skill
+        self.meta = meta
+        self.labels = labels
     }
 
     
@@ -23561,6 +25563,7 @@ public struct FfiConverterTypeRepositoryDetailView: FfiConverterRustBuffer {
             try RepositoryDetailView(
                 repositoryId: FfiConverterString.read(from: &buf), 
                 name: FfiConverterString.read(from: &buf), 
+                owner: FfiConverterOptionString.read(from: &buf), 
                 remoteUrl: FfiConverterOptionString.read(from: &buf), 
                 defaultBranch: FfiConverterOptionString.read(from: &buf), 
                 archived: FfiConverterBool.read(from: &buf), 
@@ -23583,13 +25586,27 @@ public struct FfiConverterTypeRepositoryDetailView: FfiConverterRustBuffer {
                 bannerTone: FfiConverterTypeTone.read(from: &buf), 
                 mcp: FfiConverterTypeMcpRepositoryView.read(from: &buf), 
                 actions: FfiConverterTypeActionsSettingsView.read(from: &buf), 
-                publish: FfiConverterOptionTypePublishView.read(from: &buf)
+                publish: FfiConverterOptionTypePublishView.read(from: &buf), 
+                tab: FfiConverterTypeRepositoryTab.read(from: &buf), 
+                tabs: FfiConverterSequenceTypeRepositoryTabView.read(from: &buf), 
+                properties: FfiConverterTypeRepositoryPropertiesView.read(from: &buf), 
+                stepper: FfiConverterOptionTypeStepperView.read(from: &buf), 
+                toolbarStepper: FfiConverterOptionTypeToolbarStepperView.read(from: &buf), 
+                keyHints: FfiConverterSequenceTypeRepositoryKeyHintView.read(from: &buf), 
+                toolbar: FfiConverterTypeRouteToolbarView.read(from: &buf), 
+                deleteConfirm: FfiConverterOptionTypeRepositoryDeleteConfirmView.read(from: &buf), 
+                skills: FfiConverterTypeRepositorySkillsView.read(from: &buf), 
+                skillsCard: FfiConverterTypeSkillsCardView.read(from: &buf), 
+                skill: FfiConverterOptionTypeRepositorySkillDetailView.read(from: &buf), 
+                meta: FfiConverterSequenceTypeRepositoryMetaItemView.read(from: &buf), 
+                labels: FfiConverterTypeRepositoryDetailLabelsView.read(from: &buf)
         )
     }
 
     public static func write(_ value: RepositoryDetailView, into buf: inout [UInt8]) {
         FfiConverterString.write(value.repositoryId, into: &buf)
         FfiConverterString.write(value.name, into: &buf)
+        FfiConverterOptionString.write(value.owner, into: &buf)
         FfiConverterOptionString.write(value.remoteUrl, into: &buf)
         FfiConverterOptionString.write(value.defaultBranch, into: &buf)
         FfiConverterBool.write(value.archived, into: &buf)
@@ -23613,6 +25630,19 @@ public struct FfiConverterTypeRepositoryDetailView: FfiConverterRustBuffer {
         FfiConverterTypeMcpRepositoryView.write(value.mcp, into: &buf)
         FfiConverterTypeActionsSettingsView.write(value.actions, into: &buf)
         FfiConverterOptionTypePublishView.write(value.publish, into: &buf)
+        FfiConverterTypeRepositoryTab.write(value.tab, into: &buf)
+        FfiConverterSequenceTypeRepositoryTabView.write(value.tabs, into: &buf)
+        FfiConverterTypeRepositoryPropertiesView.write(value.properties, into: &buf)
+        FfiConverterOptionTypeStepperView.write(value.stepper, into: &buf)
+        FfiConverterOptionTypeToolbarStepperView.write(value.toolbarStepper, into: &buf)
+        FfiConverterSequenceTypeRepositoryKeyHintView.write(value.keyHints, into: &buf)
+        FfiConverterTypeRouteToolbarView.write(value.toolbar, into: &buf)
+        FfiConverterOptionTypeRepositoryDeleteConfirmView.write(value.deleteConfirm, into: &buf)
+        FfiConverterTypeRepositorySkillsView.write(value.skills, into: &buf)
+        FfiConverterTypeSkillsCardView.write(value.skillsCard, into: &buf)
+        FfiConverterOptionTypeRepositorySkillDetailView.write(value.skill, into: &buf)
+        FfiConverterSequenceTypeRepositoryMetaItemView.write(value.meta, into: &buf)
+        FfiConverterTypeRepositoryDetailLabelsView.write(value.labels, into: &buf)
     }
 }
 
@@ -23632,29 +25662,425 @@ public func FfiConverterTypeRepositoryDetailView_lift(_ buf: RustBuffer) throws 
 }
 
 
+public struct RepositoryGroupView: Equatable, Hashable {
+    public var label: String
+    public var showHeader: Bool
+    public var tone: Tone
+    public var count: UInt32
+    public var rows: [RepositoryRowView]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(label: String, showHeader: Bool, tone: Tone, count: UInt32, rows: [RepositoryRowView]) {
+        self.label = label
+        self.showHeader = showHeader
+        self.tone = tone
+        self.count = count
+        self.rows = rows
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RepositoryGroupView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepositoryGroupView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepositoryGroupView {
+        return
+            try RepositoryGroupView(
+                label: FfiConverterString.read(from: &buf), 
+                showHeader: FfiConverterBool.read(from: &buf), 
+                tone: FfiConverterTypeTone.read(from: &buf), 
+                count: FfiConverterUInt32.read(from: &buf), 
+                rows: FfiConverterSequenceTypeRepositoryRowView.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RepositoryGroupView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterBool.write(value.showHeader, into: &buf)
+        FfiConverterTypeTone.write(value.tone, into: &buf)
+        FfiConverterUInt32.write(value.count, into: &buf)
+        FfiConverterSequenceTypeRepositoryRowView.write(value.rows, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepositoryGroupView_lift(_ buf: RustBuffer) throws -> RepositoryGroupView {
+    return try FfiConverterTypeRepositoryGroupView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeRepositoryGroupView_lower(_ value: RepositoryGroupView) -> RustBuffer {
+    return FfiConverterTypeRepositoryGroupView.lower(value)
+}
+
+
+public struct RepositoryKeyHintView: Equatable, Hashable {
+    public var keys: String
+    public var label: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(keys: String, label: String) {
+        self.keys = keys
+        self.label = label
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RepositoryKeyHintView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepositoryKeyHintView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepositoryKeyHintView {
+        return
+            try RepositoryKeyHintView(
+                keys: FfiConverterString.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RepositoryKeyHintView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.keys, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepositoryKeyHintView_lift(_ buf: RustBuffer) throws -> RepositoryKeyHintView {
+    return try FfiConverterTypeRepositoryKeyHintView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeRepositoryKeyHintView_lower(_ value: RepositoryKeyHintView) -> RustBuffer {
+    return FfiConverterTypeRepositoryKeyHintView.lower(value)
+}
+
+
+public struct RepositoryMetaItemView: Equatable, Hashable {
+    public var text: String
+    public var mono: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(text: String, mono: Bool) {
+        self.text = text
+        self.mono = mono
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RepositoryMetaItemView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepositoryMetaItemView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepositoryMetaItemView {
+        return
+            try RepositoryMetaItemView(
+                text: FfiConverterString.read(from: &buf), 
+                mono: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RepositoryMetaItemView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.text, into: &buf)
+        FfiConverterBool.write(value.mono, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepositoryMetaItemView_lift(_ buf: RustBuffer) throws -> RepositoryMetaItemView {
+    return try FfiConverterTypeRepositoryMetaItemView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeRepositoryMetaItemView_lower(_ value: RepositoryMetaItemView) -> RustBuffer {
+    return FfiConverterTypeRepositoryMetaItemView.lower(value)
+}
+
+
+public struct RepositoryOpenWorkView: Equatable, Hashable {
+    public var label: String
+    public var tone: Tone
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(label: String, tone: Tone) {
+        self.label = label
+        self.tone = tone
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RepositoryOpenWorkView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepositoryOpenWorkView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepositoryOpenWorkView {
+        return
+            try RepositoryOpenWorkView(
+                label: FfiConverterString.read(from: &buf), 
+                tone: FfiConverterTypeTone.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RepositoryOpenWorkView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterTypeTone.write(value.tone, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepositoryOpenWorkView_lift(_ buf: RustBuffer) throws -> RepositoryOpenWorkView {
+    return try FfiConverterTypeRepositoryOpenWorkView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeRepositoryOpenWorkView_lower(_ value: RepositoryOpenWorkView) -> RustBuffer {
+    return FfiConverterTypeRepositoryOpenWorkView.lower(value)
+}
+
+
+public struct RepositoryProjectChoiceView: Equatable, Hashable {
+    public var projectId: String
+    public var name: String
+    public var badge: ProjectBadge
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(projectId: String, name: String, badge: ProjectBadge) {
+        self.projectId = projectId
+        self.name = name
+        self.badge = badge
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RepositoryProjectChoiceView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepositoryProjectChoiceView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepositoryProjectChoiceView {
+        return
+            try RepositoryProjectChoiceView(
+                projectId: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                badge: FfiConverterTypeProjectBadge.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RepositoryProjectChoiceView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.projectId, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterTypeProjectBadge.write(value.badge, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepositoryProjectChoiceView_lift(_ buf: RustBuffer) throws -> RepositoryProjectChoiceView {
+    return try FfiConverterTypeRepositoryProjectChoiceView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeRepositoryProjectChoiceView_lower(_ value: RepositoryProjectChoiceView) -> RustBuffer {
+    return FfiConverterTypeRepositoryProjectChoiceView.lower(value)
+}
+
+
+public struct RepositoryPropertiesView: Equatable, Hashable {
+    public var name: String
+    public var canRename: Bool
+    public var renameDisabledReason: String?
+    public var host: String
+    public var defaultBranch: String?
+    public var issueTracker: String?
+    public var remoteUrl: String?
+    public var canCopyRemote: Bool
+    public var copyRemoteLabel: String
+    public var copyRemoteAccessibility: String
+    public var copyRemoteName: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(name: String, canRename: Bool, renameDisabledReason: String?, host: String, defaultBranch: String?, issueTracker: String?, remoteUrl: String?, canCopyRemote: Bool, copyRemoteLabel: String, copyRemoteAccessibility: String, copyRemoteName: String) {
+        self.name = name
+        self.canRename = canRename
+        self.renameDisabledReason = renameDisabledReason
+        self.host = host
+        self.defaultBranch = defaultBranch
+        self.issueTracker = issueTracker
+        self.remoteUrl = remoteUrl
+        self.canCopyRemote = canCopyRemote
+        self.copyRemoteLabel = copyRemoteLabel
+        self.copyRemoteAccessibility = copyRemoteAccessibility
+        self.copyRemoteName = copyRemoteName
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RepositoryPropertiesView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepositoryPropertiesView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepositoryPropertiesView {
+        return
+            try RepositoryPropertiesView(
+                name: FfiConverterString.read(from: &buf), 
+                canRename: FfiConverterBool.read(from: &buf), 
+                renameDisabledReason: FfiConverterOptionString.read(from: &buf), 
+                host: FfiConverterString.read(from: &buf), 
+                defaultBranch: FfiConverterOptionString.read(from: &buf), 
+                issueTracker: FfiConverterOptionString.read(from: &buf), 
+                remoteUrl: FfiConverterOptionString.read(from: &buf), 
+                canCopyRemote: FfiConverterBool.read(from: &buf), 
+                copyRemoteLabel: FfiConverterString.read(from: &buf), 
+                copyRemoteAccessibility: FfiConverterString.read(from: &buf), 
+                copyRemoteName: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RepositoryPropertiesView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterBool.write(value.canRename, into: &buf)
+        FfiConverterOptionString.write(value.renameDisabledReason, into: &buf)
+        FfiConverterString.write(value.host, into: &buf)
+        FfiConverterOptionString.write(value.defaultBranch, into: &buf)
+        FfiConverterOptionString.write(value.issueTracker, into: &buf)
+        FfiConverterOptionString.write(value.remoteUrl, into: &buf)
+        FfiConverterBool.write(value.canCopyRemote, into: &buf)
+        FfiConverterString.write(value.copyRemoteLabel, into: &buf)
+        FfiConverterString.write(value.copyRemoteAccessibility, into: &buf)
+        FfiConverterString.write(value.copyRemoteName, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepositoryPropertiesView_lift(_ buf: RustBuffer) throws -> RepositoryPropertiesView {
+    return try FfiConverterTypeRepositoryPropertiesView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeRepositoryPropertiesView_lower(_ value: RepositoryPropertiesView) -> RustBuffer {
+    return FfiConverterTypeRepositoryPropertiesView.lower(value)
+}
+
+
 public struct RepositoryRowView: Equatable, Hashable {
     public var id: String
     public var name: String
+    public var owner: String?
     public var remoteUrl: String?
     public var defaultBranch: String?
     public var archived: Bool
     public var meta: String
+    public var openWork: RepositoryOpenWorkView?
+    public var checkoutsLabel: String?
+    public var checkoutCount: UInt32
+    public var missingCheckoutCount: UInt32
     public var visibleProjects: [ProjectBadge]
     public var moreProjects: UInt32
     public var projectNames: [String]
+    public var inNoProject: Bool
+    public var addToProject: RepositoryAddToProjectView?
+    public var updatedLabel: String?
+    public var updatedAtMs: Int64?
+    public var compact: RepositoryCompactRowView
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, name: String, remoteUrl: String?, defaultBranch: String?, archived: Bool, meta: String, visibleProjects: [ProjectBadge], moreProjects: UInt32, projectNames: [String]) {
+    public init(id: String, name: String, owner: String?, remoteUrl: String?, defaultBranch: String?, archived: Bool, meta: String, openWork: RepositoryOpenWorkView?, checkoutsLabel: String?, checkoutCount: UInt32, missingCheckoutCount: UInt32, visibleProjects: [ProjectBadge], moreProjects: UInt32, projectNames: [String], inNoProject: Bool, addToProject: RepositoryAddToProjectView?, updatedLabel: String?, updatedAtMs: Int64?, compact: RepositoryCompactRowView) {
         self.id = id
         self.name = name
+        self.owner = owner
         self.remoteUrl = remoteUrl
         self.defaultBranch = defaultBranch
         self.archived = archived
         self.meta = meta
+        self.openWork = openWork
+        self.checkoutsLabel = checkoutsLabel
+        self.checkoutCount = checkoutCount
+        self.missingCheckoutCount = missingCheckoutCount
         self.visibleProjects = visibleProjects
         self.moreProjects = moreProjects
         self.projectNames = projectNames
+        self.inNoProject = inNoProject
+        self.addToProject = addToProject
+        self.updatedLabel = updatedLabel
+        self.updatedAtMs = updatedAtMs
+        self.compact = compact
     }
 
     
@@ -23675,26 +26101,46 @@ public struct FfiConverterTypeRepositoryRowView: FfiConverterRustBuffer {
             try RepositoryRowView(
                 id: FfiConverterString.read(from: &buf), 
                 name: FfiConverterString.read(from: &buf), 
+                owner: FfiConverterOptionString.read(from: &buf), 
                 remoteUrl: FfiConverterOptionString.read(from: &buf), 
                 defaultBranch: FfiConverterOptionString.read(from: &buf), 
                 archived: FfiConverterBool.read(from: &buf), 
                 meta: FfiConverterString.read(from: &buf), 
+                openWork: FfiConverterOptionTypeRepositoryOpenWorkView.read(from: &buf), 
+                checkoutsLabel: FfiConverterOptionString.read(from: &buf), 
+                checkoutCount: FfiConverterUInt32.read(from: &buf), 
+                missingCheckoutCount: FfiConverterUInt32.read(from: &buf), 
                 visibleProjects: FfiConverterSequenceTypeProjectBadge.read(from: &buf), 
                 moreProjects: FfiConverterUInt32.read(from: &buf), 
-                projectNames: FfiConverterSequenceString.read(from: &buf)
+                projectNames: FfiConverterSequenceString.read(from: &buf), 
+                inNoProject: FfiConverterBool.read(from: &buf), 
+                addToProject: FfiConverterOptionTypeRepositoryAddToProjectView.read(from: &buf), 
+                updatedLabel: FfiConverterOptionString.read(from: &buf), 
+                updatedAtMs: FfiConverterOptionInt64.read(from: &buf), 
+                compact: FfiConverterTypeRepositoryCompactRowView.read(from: &buf)
         )
     }
 
     public static func write(_ value: RepositoryRowView, into buf: inout [UInt8]) {
         FfiConverterString.write(value.id, into: &buf)
         FfiConverterString.write(value.name, into: &buf)
+        FfiConverterOptionString.write(value.owner, into: &buf)
         FfiConverterOptionString.write(value.remoteUrl, into: &buf)
         FfiConverterOptionString.write(value.defaultBranch, into: &buf)
         FfiConverterBool.write(value.archived, into: &buf)
         FfiConverterString.write(value.meta, into: &buf)
+        FfiConverterOptionTypeRepositoryOpenWorkView.write(value.openWork, into: &buf)
+        FfiConverterOptionString.write(value.checkoutsLabel, into: &buf)
+        FfiConverterUInt32.write(value.checkoutCount, into: &buf)
+        FfiConverterUInt32.write(value.missingCheckoutCount, into: &buf)
         FfiConverterSequenceTypeProjectBadge.write(value.visibleProjects, into: &buf)
         FfiConverterUInt32.write(value.moreProjects, into: &buf)
         FfiConverterSequenceString.write(value.projectNames, into: &buf)
+        FfiConverterBool.write(value.inNoProject, into: &buf)
+        FfiConverterOptionTypeRepositoryAddToProjectView.write(value.addToProject, into: &buf)
+        FfiConverterOptionString.write(value.updatedLabel, into: &buf)
+        FfiConverterOptionInt64.write(value.updatedAtMs, into: &buf)
+        FfiConverterTypeRepositoryCompactRowView.write(value.compact, into: &buf)
     }
 }
 
@@ -23711,6 +26157,336 @@ public func FfiConverterTypeRepositoryRowView_lift(_ buf: RustBuffer) throws -> 
 #endif
 @Sendable public func FfiConverterTypeRepositoryRowView_lower(_ value: RepositoryRowView) -> RustBuffer {
     return FfiConverterTypeRepositoryRowView.lower(value)
+}
+
+
+public struct RepositorySkillDetailView: Equatable, Hashable {
+    public var repositoryId: String
+    public var path: String
+    public var name: String
+    public var loaded: Bool
+    public var stateLabel: String
+    public var stateTone: Tone
+    public var sourceLabel: String
+    public var folderLabel: String
+    public var slashLabel: String
+    public var filesLabel: String
+    public var rail: [SkillGroupView]
+    public var railHeading: String
+    public var frontmatter: [SkillFieldView]
+    public var choice: SkillChoiceBlockView
+    public var propertiesHeading: String
+    public var properties: [PropertyRowView]
+    public var filesHeading: String
+    public var files: [SkillFileRowView]
+    public var filesNote: String?
+    public var content: SkillContentView
+    public var loading: Bool
+    public var error: String?
+    public var stepper: StepperView?
+    public var toolbar: RouteToolbarView
+    public var keyHints: [PropertyRowView]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(repositoryId: String, path: String, name: String, loaded: Bool, stateLabel: String, stateTone: Tone, sourceLabel: String, folderLabel: String, slashLabel: String, filesLabel: String, rail: [SkillGroupView], railHeading: String, frontmatter: [SkillFieldView], choice: SkillChoiceBlockView, propertiesHeading: String, properties: [PropertyRowView], filesHeading: String, files: [SkillFileRowView], filesNote: String?, content: SkillContentView, loading: Bool, error: String?, stepper: StepperView?, toolbar: RouteToolbarView, keyHints: [PropertyRowView]) {
+        self.repositoryId = repositoryId
+        self.path = path
+        self.name = name
+        self.loaded = loaded
+        self.stateLabel = stateLabel
+        self.stateTone = stateTone
+        self.sourceLabel = sourceLabel
+        self.folderLabel = folderLabel
+        self.slashLabel = slashLabel
+        self.filesLabel = filesLabel
+        self.rail = rail
+        self.railHeading = railHeading
+        self.frontmatter = frontmatter
+        self.choice = choice
+        self.propertiesHeading = propertiesHeading
+        self.properties = properties
+        self.filesHeading = filesHeading
+        self.files = files
+        self.filesNote = filesNote
+        self.content = content
+        self.loading = loading
+        self.error = error
+        self.stepper = stepper
+        self.toolbar = toolbar
+        self.keyHints = keyHints
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RepositorySkillDetailView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepositorySkillDetailView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepositorySkillDetailView {
+        return
+            try RepositorySkillDetailView(
+                repositoryId: FfiConverterString.read(from: &buf), 
+                path: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                loaded: FfiConverterBool.read(from: &buf), 
+                stateLabel: FfiConverterString.read(from: &buf), 
+                stateTone: FfiConverterTypeTone.read(from: &buf), 
+                sourceLabel: FfiConverterString.read(from: &buf), 
+                folderLabel: FfiConverterString.read(from: &buf), 
+                slashLabel: FfiConverterString.read(from: &buf), 
+                filesLabel: FfiConverterString.read(from: &buf), 
+                rail: FfiConverterSequenceTypeSkillGroupView.read(from: &buf), 
+                railHeading: FfiConverterString.read(from: &buf), 
+                frontmatter: FfiConverterSequenceTypeSkillFieldView.read(from: &buf), 
+                choice: FfiConverterTypeSkillChoiceBlockView.read(from: &buf), 
+                propertiesHeading: FfiConverterString.read(from: &buf), 
+                properties: FfiConverterSequenceTypePropertyRowView.read(from: &buf), 
+                filesHeading: FfiConverterString.read(from: &buf), 
+                files: FfiConverterSequenceTypeSkillFileRowView.read(from: &buf), 
+                filesNote: FfiConverterOptionString.read(from: &buf), 
+                content: FfiConverterTypeSkillContentView.read(from: &buf), 
+                loading: FfiConverterBool.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf), 
+                stepper: FfiConverterOptionTypeStepperView.read(from: &buf), 
+                toolbar: FfiConverterTypeRouteToolbarView.read(from: &buf), 
+                keyHints: FfiConverterSequenceTypePropertyRowView.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RepositorySkillDetailView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.repositoryId, into: &buf)
+        FfiConverterString.write(value.path, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterBool.write(value.loaded, into: &buf)
+        FfiConverterString.write(value.stateLabel, into: &buf)
+        FfiConverterTypeTone.write(value.stateTone, into: &buf)
+        FfiConverterString.write(value.sourceLabel, into: &buf)
+        FfiConverterString.write(value.folderLabel, into: &buf)
+        FfiConverterString.write(value.slashLabel, into: &buf)
+        FfiConverterString.write(value.filesLabel, into: &buf)
+        FfiConverterSequenceTypeSkillGroupView.write(value.rail, into: &buf)
+        FfiConverterString.write(value.railHeading, into: &buf)
+        FfiConverterSequenceTypeSkillFieldView.write(value.frontmatter, into: &buf)
+        FfiConverterTypeSkillChoiceBlockView.write(value.choice, into: &buf)
+        FfiConverterString.write(value.propertiesHeading, into: &buf)
+        FfiConverterSequenceTypePropertyRowView.write(value.properties, into: &buf)
+        FfiConverterString.write(value.filesHeading, into: &buf)
+        FfiConverterSequenceTypeSkillFileRowView.write(value.files, into: &buf)
+        FfiConverterOptionString.write(value.filesNote, into: &buf)
+        FfiConverterTypeSkillContentView.write(value.content, into: &buf)
+        FfiConverterBool.write(value.loading, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+        FfiConverterOptionTypeStepperView.write(value.stepper, into: &buf)
+        FfiConverterTypeRouteToolbarView.write(value.toolbar, into: &buf)
+        FfiConverterSequenceTypePropertyRowView.write(value.keyHints, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepositorySkillDetailView_lift(_ buf: RustBuffer) throws -> RepositorySkillDetailView {
+    return try FfiConverterTypeRepositorySkillDetailView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeRepositorySkillDetailView_lower(_ value: RepositorySkillDetailView) -> RustBuffer {
+    return FfiConverterTypeRepositorySkillDetailView.lower(value)
+}
+
+
+public struct RepositorySkillsView: Equatable, Hashable {
+    public var repositoryId: String
+    public var loading: Bool
+    public var error: String?
+    public var emptyMessage: String?
+    public var filter: String
+    public var filterPlaceholder: String
+    public var hiddenOnly: Bool
+    public var hiddenOnlyLabel: String
+    public var rescanLabel: String
+    public var canRescan: Bool
+    public var summary: SkillsSummaryView
+    public var groups: [SkillGroupView]
+    public var sourcesHeading: String
+    public var sources: [SkillSourceView]
+    public var scannedNote: String?
+    public var settingsAction: ToolbarActionView
+    public var keyHints: [PropertyRowView]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(repositoryId: String, loading: Bool, error: String?, emptyMessage: String?, filter: String, filterPlaceholder: String, hiddenOnly: Bool, hiddenOnlyLabel: String, rescanLabel: String, canRescan: Bool, summary: SkillsSummaryView, groups: [SkillGroupView], sourcesHeading: String, sources: [SkillSourceView], scannedNote: String?, settingsAction: ToolbarActionView, keyHints: [PropertyRowView]) {
+        self.repositoryId = repositoryId
+        self.loading = loading
+        self.error = error
+        self.emptyMessage = emptyMessage
+        self.filter = filter
+        self.filterPlaceholder = filterPlaceholder
+        self.hiddenOnly = hiddenOnly
+        self.hiddenOnlyLabel = hiddenOnlyLabel
+        self.rescanLabel = rescanLabel
+        self.canRescan = canRescan
+        self.summary = summary
+        self.groups = groups
+        self.sourcesHeading = sourcesHeading
+        self.sources = sources
+        self.scannedNote = scannedNote
+        self.settingsAction = settingsAction
+        self.keyHints = keyHints
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RepositorySkillsView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepositorySkillsView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepositorySkillsView {
+        return
+            try RepositorySkillsView(
+                repositoryId: FfiConverterString.read(from: &buf), 
+                loading: FfiConverterBool.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf), 
+                emptyMessage: FfiConverterOptionString.read(from: &buf), 
+                filter: FfiConverterString.read(from: &buf), 
+                filterPlaceholder: FfiConverterString.read(from: &buf), 
+                hiddenOnly: FfiConverterBool.read(from: &buf), 
+                hiddenOnlyLabel: FfiConverterString.read(from: &buf), 
+                rescanLabel: FfiConverterString.read(from: &buf), 
+                canRescan: FfiConverterBool.read(from: &buf), 
+                summary: FfiConverterTypeSkillsSummaryView.read(from: &buf), 
+                groups: FfiConverterSequenceTypeSkillGroupView.read(from: &buf), 
+                sourcesHeading: FfiConverterString.read(from: &buf), 
+                sources: FfiConverterSequenceTypeSkillSourceView.read(from: &buf), 
+                scannedNote: FfiConverterOptionString.read(from: &buf), 
+                settingsAction: FfiConverterTypeToolbarActionView.read(from: &buf), 
+                keyHints: FfiConverterSequenceTypePropertyRowView.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RepositorySkillsView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.repositoryId, into: &buf)
+        FfiConverterBool.write(value.loading, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+        FfiConverterOptionString.write(value.emptyMessage, into: &buf)
+        FfiConverterString.write(value.filter, into: &buf)
+        FfiConverterString.write(value.filterPlaceholder, into: &buf)
+        FfiConverterBool.write(value.hiddenOnly, into: &buf)
+        FfiConverterString.write(value.hiddenOnlyLabel, into: &buf)
+        FfiConverterString.write(value.rescanLabel, into: &buf)
+        FfiConverterBool.write(value.canRescan, into: &buf)
+        FfiConverterTypeSkillsSummaryView.write(value.summary, into: &buf)
+        FfiConverterSequenceTypeSkillGroupView.write(value.groups, into: &buf)
+        FfiConverterString.write(value.sourcesHeading, into: &buf)
+        FfiConverterSequenceTypeSkillSourceView.write(value.sources, into: &buf)
+        FfiConverterOptionString.write(value.scannedNote, into: &buf)
+        FfiConverterTypeToolbarActionView.write(value.settingsAction, into: &buf)
+        FfiConverterSequenceTypePropertyRowView.write(value.keyHints, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepositorySkillsView_lift(_ buf: RustBuffer) throws -> RepositorySkillsView {
+    return try FfiConverterTypeRepositorySkillsView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeRepositorySkillsView_lower(_ value: RepositorySkillsView) -> RustBuffer {
+    return FfiConverterTypeRepositorySkillsView.lower(value)
+}
+
+
+public struct RepositoryTabView: Equatable, Hashable {
+    public var tab: RepositoryTab
+    public var label: String
+    public var count: UInt32?
+    public var selected: Bool
+    public var placeholder: Bool
+    public var placeholderMessage: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(tab: RepositoryTab, label: String, count: UInt32?, selected: Bool, placeholder: Bool, placeholderMessage: String?) {
+        self.tab = tab
+        self.label = label
+        self.count = count
+        self.selected = selected
+        self.placeholder = placeholder
+        self.placeholderMessage = placeholderMessage
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RepositoryTabView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepositoryTabView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepositoryTabView {
+        return
+            try RepositoryTabView(
+                tab: FfiConverterTypeRepositoryTab.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                count: FfiConverterOptionUInt32.read(from: &buf), 
+                selected: FfiConverterBool.read(from: &buf), 
+                placeholder: FfiConverterBool.read(from: &buf), 
+                placeholderMessage: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RepositoryTabView, into buf: inout [UInt8]) {
+        FfiConverterTypeRepositoryTab.write(value.tab, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterOptionUInt32.write(value.count, into: &buf)
+        FfiConverterBool.write(value.selected, into: &buf)
+        FfiConverterBool.write(value.placeholder, into: &buf)
+        FfiConverterOptionString.write(value.placeholderMessage, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepositoryTabView_lift(_ buf: RustBuffer) throws -> RepositoryTabView {
+    return try FfiConverterTypeRepositoryTabView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeRepositoryTabView_lower(_ value: RepositoryTabView) -> RustBuffer {
+    return FfiConverterTypeRepositoryTabView.lower(value)
 }
 
 
@@ -27899,6 +30675,80 @@ public func FfiConverterTypeSetupCellView_lift(_ buf: RustBuffer) throws -> Setu
 }
 
 
+public struct SkillChoiceBlockView: Equatable, Hashable {
+    public var heading: String
+    public var name: String
+    public var repositoryId: String
+    public var options: [SkillChoiceView]
+    public var explanation: String
+    public var canChange: Bool
+    public var disabledReason: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(heading: String, name: String, repositoryId: String, options: [SkillChoiceView], explanation: String, canChange: Bool, disabledReason: String?) {
+        self.heading = heading
+        self.name = name
+        self.repositoryId = repositoryId
+        self.options = options
+        self.explanation = explanation
+        self.canChange = canChange
+        self.disabledReason = disabledReason
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SkillChoiceBlockView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSkillChoiceBlockView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SkillChoiceBlockView {
+        return
+            try SkillChoiceBlockView(
+                heading: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                repositoryId: FfiConverterString.read(from: &buf), 
+                options: FfiConverterSequenceTypeSkillChoiceView.read(from: &buf), 
+                explanation: FfiConverterString.read(from: &buf), 
+                canChange: FfiConverterBool.read(from: &buf), 
+                disabledReason: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SkillChoiceBlockView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.heading, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.repositoryId, into: &buf)
+        FfiConverterSequenceTypeSkillChoiceView.write(value.options, into: &buf)
+        FfiConverterString.write(value.explanation, into: &buf)
+        FfiConverterBool.write(value.canChange, into: &buf)
+        FfiConverterOptionString.write(value.disabledReason, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSkillChoiceBlockView_lift(_ buf: RustBuffer) throws -> SkillChoiceBlockView {
+    return try FfiConverterTypeSkillChoiceBlockView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSkillChoiceBlockView_lower(_ value: SkillChoiceBlockView) -> RustBuffer {
+    return FfiConverterTypeSkillChoiceBlockView.lower(value)
+}
+
+
 public struct SkillChoiceView: Equatable, Hashable {
     public var hidden: Bool?
     public var label: String
@@ -27954,6 +30804,332 @@ public func FfiConverterTypeSkillChoiceView_lift(_ buf: RustBuffer) throws -> Sk
 #endif
 @Sendable public func FfiConverterTypeSkillChoiceView_lower(_ value: SkillChoiceView) -> RustBuffer {
     return FfiConverterTypeSkillChoiceView.lower(value)
+}
+
+
+public struct SkillContentView: Equatable, Hashable {
+    public var kind: SkillContentKind
+    public var path: String
+    public var header: String
+    public var isOtherFile: Bool
+    public var backLabel: String?
+    public var markdown: Document?
+    public var sourceLines: [SkillSourceLineView]
+    public var rendered: Bool
+    public var modes: [SkillModeChoiceView]
+    public var notice: String?
+    public var noticeActionLabel: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(kind: SkillContentKind, path: String, header: String, isOtherFile: Bool, backLabel: String?, markdown: Document?, sourceLines: [SkillSourceLineView], rendered: Bool, modes: [SkillModeChoiceView], notice: String?, noticeActionLabel: String?) {
+        self.kind = kind
+        self.path = path
+        self.header = header
+        self.isOtherFile = isOtherFile
+        self.backLabel = backLabel
+        self.markdown = markdown
+        self.sourceLines = sourceLines
+        self.rendered = rendered
+        self.modes = modes
+        self.notice = notice
+        self.noticeActionLabel = noticeActionLabel
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SkillContentView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSkillContentView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SkillContentView {
+        return
+            try SkillContentView(
+                kind: FfiConverterTypeSkillContentKind.read(from: &buf), 
+                path: FfiConverterString.read(from: &buf), 
+                header: FfiConverterString.read(from: &buf), 
+                isOtherFile: FfiConverterBool.read(from: &buf), 
+                backLabel: FfiConverterOptionString.read(from: &buf), 
+                markdown: FfiConverterOptionTypeDocument.read(from: &buf), 
+                sourceLines: FfiConverterSequenceTypeSkillSourceLineView.read(from: &buf), 
+                rendered: FfiConverterBool.read(from: &buf), 
+                modes: FfiConverterSequenceTypeSkillModeChoiceView.read(from: &buf), 
+                notice: FfiConverterOptionString.read(from: &buf), 
+                noticeActionLabel: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SkillContentView, into buf: inout [UInt8]) {
+        FfiConverterTypeSkillContentKind.write(value.kind, into: &buf)
+        FfiConverterString.write(value.path, into: &buf)
+        FfiConverterString.write(value.header, into: &buf)
+        FfiConverterBool.write(value.isOtherFile, into: &buf)
+        FfiConverterOptionString.write(value.backLabel, into: &buf)
+        FfiConverterOptionTypeDocument.write(value.markdown, into: &buf)
+        FfiConverterSequenceTypeSkillSourceLineView.write(value.sourceLines, into: &buf)
+        FfiConverterBool.write(value.rendered, into: &buf)
+        FfiConverterSequenceTypeSkillModeChoiceView.write(value.modes, into: &buf)
+        FfiConverterOptionString.write(value.notice, into: &buf)
+        FfiConverterOptionString.write(value.noticeActionLabel, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSkillContentView_lift(_ buf: RustBuffer) throws -> SkillContentView {
+    return try FfiConverterTypeSkillContentView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSkillContentView_lower(_ value: SkillContentView) -> RustBuffer {
+    return FfiConverterTypeSkillContentView.lower(value)
+}
+
+
+public struct SkillFieldView: Equatable, Hashable {
+    public var key: String
+    public var value: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(key: String, value: String) {
+        self.key = key
+        self.value = value
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SkillFieldView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSkillFieldView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SkillFieldView {
+        return
+            try SkillFieldView(
+                key: FfiConverterString.read(from: &buf), 
+                value: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SkillFieldView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.key, into: &buf)
+        FfiConverterString.write(value.value, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSkillFieldView_lift(_ buf: RustBuffer) throws -> SkillFieldView {
+    return try FfiConverterTypeSkillFieldView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSkillFieldView_lower(_ value: SkillFieldView) -> RustBuffer {
+    return FfiConverterTypeSkillFieldView.lower(value)
+}
+
+
+public struct SkillFileRowView: Equatable, Hashable {
+    public var path: String
+    public var detail: String
+    public var selected: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(path: String, detail: String, selected: Bool) {
+        self.path = path
+        self.detail = detail
+        self.selected = selected
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SkillFileRowView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSkillFileRowView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SkillFileRowView {
+        return
+            try SkillFileRowView(
+                path: FfiConverterString.read(from: &buf), 
+                detail: FfiConverterString.read(from: &buf), 
+                selected: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SkillFileRowView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.path, into: &buf)
+        FfiConverterString.write(value.detail, into: &buf)
+        FfiConverterBool.write(value.selected, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSkillFileRowView_lift(_ buf: RustBuffer) throws -> SkillFileRowView {
+    return try FfiConverterTypeSkillFileRowView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSkillFileRowView_lower(_ value: SkillFileRowView) -> RustBuffer {
+    return FfiConverterTypeSkillFileRowView.lower(value)
+}
+
+
+public struct SkillGroupView: Equatable, Hashable {
+    public var kind: SkillGroupKind
+    public var label: String
+    public var count: UInt32
+    public var pathHint: String
+    public var rows: [SkillRowView]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(kind: SkillGroupKind, label: String, count: UInt32, pathHint: String, rows: [SkillRowView]) {
+        self.kind = kind
+        self.label = label
+        self.count = count
+        self.pathHint = pathHint
+        self.rows = rows
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SkillGroupView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSkillGroupView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SkillGroupView {
+        return
+            try SkillGroupView(
+                kind: FfiConverterTypeSkillGroupKind.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                count: FfiConverterUInt32.read(from: &buf), 
+                pathHint: FfiConverterString.read(from: &buf), 
+                rows: FfiConverterSequenceTypeSkillRowView.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SkillGroupView, into buf: inout [UInt8]) {
+        FfiConverterTypeSkillGroupKind.write(value.kind, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterUInt32.write(value.count, into: &buf)
+        FfiConverterString.write(value.pathHint, into: &buf)
+        FfiConverterSequenceTypeSkillRowView.write(value.rows, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSkillGroupView_lift(_ buf: RustBuffer) throws -> SkillGroupView {
+    return try FfiConverterTypeSkillGroupView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSkillGroupView_lower(_ value: SkillGroupView) -> RustBuffer {
+    return FfiConverterTypeSkillGroupView.lower(value)
+}
+
+
+public struct SkillModeChoiceView: Equatable, Hashable {
+    public var rendered: Bool
+    public var label: String
+    public var selected: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(rendered: Bool, label: String, selected: Bool) {
+        self.rendered = rendered
+        self.label = label
+        self.selected = selected
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SkillModeChoiceView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSkillModeChoiceView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SkillModeChoiceView {
+        return
+            try SkillModeChoiceView(
+                rendered: FfiConverterBool.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                selected: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SkillModeChoiceView, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.rendered, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterBool.write(value.selected, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSkillModeChoiceView_lift(_ buf: RustBuffer) throws -> SkillModeChoiceView {
+    return try FfiConverterTypeSkillModeChoiceView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSkillModeChoiceView_lower(_ value: SkillModeChoiceView) -> RustBuffer {
+    return FfiConverterTypeSkillModeChoiceView.lower(value)
 }
 
 
@@ -28028,6 +31204,282 @@ public func FfiConverterTypeSkillOverrideRowView_lift(_ buf: RustBuffer) throws 
 #endif
 @Sendable public func FfiConverterTypeSkillOverrideRowView_lower(_ value: SkillOverrideRowView) -> RustBuffer {
     return FfiConverterTypeSkillOverrideRowView.lower(value)
+}
+
+
+public struct SkillRowView: Equatable, Hashable {
+    public var key: String
+    public var name: String
+    public var description: String?
+    public var found: Bool
+    public var loaded: Bool
+    public var stateLabel: String
+    public var note: String?
+    public var noteTone: Tone
+    public var options: [SkillChoiceView]
+    public var repositoryId: String
+    public var canChange: Bool
+    public var disabledReason: String?
+    public var current: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(key: String, name: String, description: String?, found: Bool, loaded: Bool, stateLabel: String, note: String?, noteTone: Tone, options: [SkillChoiceView], repositoryId: String, canChange: Bool, disabledReason: String?, current: Bool) {
+        self.key = key
+        self.name = name
+        self.description = description
+        self.found = found
+        self.loaded = loaded
+        self.stateLabel = stateLabel
+        self.note = note
+        self.noteTone = noteTone
+        self.options = options
+        self.repositoryId = repositoryId
+        self.canChange = canChange
+        self.disabledReason = disabledReason
+        self.current = current
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SkillRowView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSkillRowView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SkillRowView {
+        return
+            try SkillRowView(
+                key: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                description: FfiConverterOptionString.read(from: &buf), 
+                found: FfiConverterBool.read(from: &buf), 
+                loaded: FfiConverterBool.read(from: &buf), 
+                stateLabel: FfiConverterString.read(from: &buf), 
+                note: FfiConverterOptionString.read(from: &buf), 
+                noteTone: FfiConverterTypeTone.read(from: &buf), 
+                options: FfiConverterSequenceTypeSkillChoiceView.read(from: &buf), 
+                repositoryId: FfiConverterString.read(from: &buf), 
+                canChange: FfiConverterBool.read(from: &buf), 
+                disabledReason: FfiConverterOptionString.read(from: &buf), 
+                current: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SkillRowView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.key, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterOptionString.write(value.description, into: &buf)
+        FfiConverterBool.write(value.found, into: &buf)
+        FfiConverterBool.write(value.loaded, into: &buf)
+        FfiConverterString.write(value.stateLabel, into: &buf)
+        FfiConverterOptionString.write(value.note, into: &buf)
+        FfiConverterTypeTone.write(value.noteTone, into: &buf)
+        FfiConverterSequenceTypeSkillChoiceView.write(value.options, into: &buf)
+        FfiConverterString.write(value.repositoryId, into: &buf)
+        FfiConverterBool.write(value.canChange, into: &buf)
+        FfiConverterOptionString.write(value.disabledReason, into: &buf)
+        FfiConverterBool.write(value.current, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSkillRowView_lift(_ buf: RustBuffer) throws -> SkillRowView {
+    return try FfiConverterTypeSkillRowView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSkillRowView_lower(_ value: SkillRowView) -> RustBuffer {
+    return FfiConverterTypeSkillRowView.lower(value)
+}
+
+
+public struct SkillSourceLineView: Equatable, Hashable {
+    public var number: UInt32
+    public var text: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(number: UInt32, text: String) {
+        self.number = number
+        self.text = text
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SkillSourceLineView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSkillSourceLineView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SkillSourceLineView {
+        return
+            try SkillSourceLineView(
+                number: FfiConverterUInt32.read(from: &buf), 
+                text: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SkillSourceLineView, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.number, into: &buf)
+        FfiConverterString.write(value.text, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSkillSourceLineView_lift(_ buf: RustBuffer) throws -> SkillSourceLineView {
+    return try FfiConverterTypeSkillSourceLineView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSkillSourceLineView_lower(_ value: SkillSourceLineView) -> RustBuffer {
+    return FfiConverterTypeSkillSourceLineView.lower(value)
+}
+
+
+public struct SkillSourceView: Equatable, Hashable {
+    public var path: String
+    public var detail: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(path: String, detail: String) {
+        self.path = path
+        self.detail = detail
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SkillSourceView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSkillSourceView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SkillSourceView {
+        return
+            try SkillSourceView(
+                path: FfiConverterString.read(from: &buf), 
+                detail: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SkillSourceView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.path, into: &buf)
+        FfiConverterString.write(value.detail, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSkillSourceView_lift(_ buf: RustBuffer) throws -> SkillSourceView {
+    return try FfiConverterTypeSkillSourceView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSkillSourceView_lower(_ value: SkillSourceView) -> RustBuffer {
+    return FfiConverterTypeSkillSourceView.lower(value)
+}
+
+
+public struct SkillsCardView: Equatable, Hashable {
+    public var title: String
+    public var headline: String?
+    public var detail: String?
+    public var hiddenDetail: String?
+    public var message: String?
+    public var actionLabel: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(title: String, headline: String?, detail: String?, hiddenDetail: String?, message: String?, actionLabel: String) {
+        self.title = title
+        self.headline = headline
+        self.detail = detail
+        self.hiddenDetail = hiddenDetail
+        self.message = message
+        self.actionLabel = actionLabel
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SkillsCardView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSkillsCardView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SkillsCardView {
+        return
+            try SkillsCardView(
+                title: FfiConverterString.read(from: &buf), 
+                headline: FfiConverterOptionString.read(from: &buf), 
+                detail: FfiConverterOptionString.read(from: &buf), 
+                hiddenDetail: FfiConverterOptionString.read(from: &buf), 
+                message: FfiConverterOptionString.read(from: &buf), 
+                actionLabel: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SkillsCardView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterOptionString.write(value.headline, into: &buf)
+        FfiConverterOptionString.write(value.detail, into: &buf)
+        FfiConverterOptionString.write(value.hiddenDetail, into: &buf)
+        FfiConverterOptionString.write(value.message, into: &buf)
+        FfiConverterString.write(value.actionLabel, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSkillsCardView_lift(_ buf: RustBuffer) throws -> SkillsCardView {
+    return try FfiConverterTypeSkillsCardView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSkillsCardView_lower(_ value: SkillsCardView) -> RustBuffer {
+    return FfiConverterTypeSkillsCardView.lower(value)
 }
 
 
@@ -28114,6 +31566,76 @@ public func FfiConverterTypeSkillsRepositoryView_lift(_ buf: RustBuffer) throws 
 #endif
 @Sendable public func FfiConverterTypeSkillsRepositoryView_lower(_ value: SkillsRepositoryView) -> RustBuffer {
     return FfiConverterTypeSkillsRepositoryView.lower(value)
+}
+
+
+public struct SkillsSummaryView: Equatable, Hashable {
+    public var loaded: UInt32
+    public var hiddenHere: UInt32
+    public var hiddenInSettings: UInt32
+    public var total: UInt32
+    public var headline: String
+    public var rows: [PropertyRowView]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(loaded: UInt32, hiddenHere: UInt32, hiddenInSettings: UInt32, total: UInt32, headline: String, rows: [PropertyRowView]) {
+        self.loaded = loaded
+        self.hiddenHere = hiddenHere
+        self.hiddenInSettings = hiddenInSettings
+        self.total = total
+        self.headline = headline
+        self.rows = rows
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SkillsSummaryView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSkillsSummaryView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SkillsSummaryView {
+        return
+            try SkillsSummaryView(
+                loaded: FfiConverterUInt32.read(from: &buf), 
+                hiddenHere: FfiConverterUInt32.read(from: &buf), 
+                hiddenInSettings: FfiConverterUInt32.read(from: &buf), 
+                total: FfiConverterUInt32.read(from: &buf), 
+                headline: FfiConverterString.read(from: &buf), 
+                rows: FfiConverterSequenceTypePropertyRowView.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SkillsSummaryView, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.loaded, into: &buf)
+        FfiConverterUInt32.write(value.hiddenHere, into: &buf)
+        FfiConverterUInt32.write(value.hiddenInSettings, into: &buf)
+        FfiConverterUInt32.write(value.total, into: &buf)
+        FfiConverterString.write(value.headline, into: &buf)
+        FfiConverterSequenceTypePropertyRowView.write(value.rows, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSkillsSummaryView_lift(_ buf: RustBuffer) throws -> SkillsSummaryView {
+    return try FfiConverterTypeSkillsSummaryView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSkillsSummaryView_lower(_ value: SkillsSummaryView) -> RustBuffer {
+    return FfiConverterTypeSkillsSummaryView.lower(value)
 }
 
 
@@ -39385,6 +42907,10 @@ public func FfiConverterTypeInline_lift(_ buf: RustBuffer) throws -> Inline {
 
 public enum Intent: Equatable, Hashable {
     
+    case projects(input: ProjectsInput
+    )
+    case projectDetail(input: ProjectDetailInput
+    )
     case projectFolders(input: FolderInput
     )
     case changes(input: ChangesInput
@@ -39469,7 +42995,11 @@ public enum Intent: Equatable, Hashable {
     case setUsageBreakdown(breakdown: UsageBreakdown
     )
     case refreshUsage
-    case setShowArchivedRepositories(show: Bool
+    case repositories(input: RepositoriesInput
+    )
+    case repositoryDetail(input: RepositoryDetailInput
+    )
+    case repositorySkills(input: RepositorySkillsInput
     )
     case renameRepository(name: String
     )
@@ -39875,747 +43405,759 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
         let variant: Int32 = try readInt(&buf)
         switch variant {
         
-        case 1: return .projectFolders(input: try FfiConverterTypeFolderInput.read(from: &buf)
+        case 1: return .projects(input: try FfiConverterTypeProjectsInput.read(from: &buf)
         )
         
-        case 2: return .changes(input: try FfiConverterTypeChangesInput.read(from: &buf)
+        case 2: return .projectDetail(input: try FfiConverterTypeProjectDetailInput.read(from: &buf)
         )
         
-        case 3: return .rewind(input: try FfiConverterTypeRewindInput.read(from: &buf)
+        case 3: return .projectFolders(input: try FfiConverterTypeFolderInput.read(from: &buf)
         )
         
-        case 4: return .threadRepositories(input: try FfiConverterTypeThreadRepositoriesInput.read(from: &buf)
+        case 4: return .changes(input: try FfiConverterTypeChangesInput.read(from: &buf)
         )
         
-        case 5: return .toggleWorktreeRepository(repositoryId: try FfiConverterString.read(from: &buf)
+        case 5: return .rewind(input: try FfiConverterTypeRewindInput.read(from: &buf)
         )
         
-        case 6: return .setWorktreePrimary(repositoryId: try FfiConverterString.read(from: &buf)
+        case 6: return .threadRepositories(input: try FfiConverterTypeThreadRepositoriesInput.read(from: &buf)
         )
         
-        case 7: return .openWorktreeApproval(repositoryId: try FfiConverterString.read(from: &buf)
+        case 7: return .toggleWorktreeRepository(repositoryId: try FfiConverterString.read(from: &buf)
         )
         
-        case 8: return .dismissWorktreePrompt(repositoryId: try FfiConverterString.read(from: &buf)
+        case 8: return .setWorktreePrimary(repositoryId: try FfiConverterString.read(from: &buf)
         )
         
-        case 9: return .toggleActivityGroup(groupId: try FfiConverterString.read(from: &buf)
+        case 9: return .openWorktreeApproval(repositoryId: try FfiConverterString.read(from: &buf)
         )
         
-        case 10: return .toggleActivityStep(groupId: try FfiConverterString.read(from: &buf), stepId: try FfiConverterString.read(from: &buf)
+        case 10: return .dismissWorktreePrompt(repositoryId: try FfiConverterString.read(from: &buf)
         )
         
-        case 11: return .toggleAllActivityGroups
+        case 11: return .toggleActivityGroup(groupId: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 12: return .toggleActivityStep(groupId: try FfiConverterString.read(from: &buf), stepId: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 13: return .toggleAllActivityGroups
         
-        case 12: return .toggleResolvedCard(cardId: try FfiConverterString.read(from: &buf)
+        case 14: return .toggleResolvedCard(cardId: try FfiConverterString.read(from: &buf)
         )
         
-        case 13: return .openTab(tab: try FfiConverterTypeTab.read(from: &buf)
+        case 15: return .openTab(tab: try FfiConverterTypeTab.read(from: &buf)
         )
         
-        case 14: return .openIssues(repositoryId: try FfiConverterOptionString.read(from: &buf)
+        case 16: return .openIssues(repositoryId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 15: return .issues(input: try FfiConverterTypeIssuesInput.read(from: &buf)
+        case 17: return .issues(input: try FfiConverterTypeIssuesInput.read(from: &buf)
         )
         
-        case 16: return .issueSettings(input: try FfiConverterTypeIssueSettingsInput.read(from: &buf)
+        case 18: return .issueSettings(input: try FfiConverterTypeIssueSettingsInput.read(from: &buf)
         )
         
-        case 17: return .linkPastedIssue(url: try FfiConverterString.read(from: &buf)
+        case 19: return .linkPastedIssue(url: try FfiConverterString.read(from: &buf)
         )
         
-        case 18: return .startThreadFromIssue(key: try FfiConverterString.read(from: &buf)
+        case 20: return .startThreadFromIssue(key: try FfiConverterString.read(from: &buf)
         )
         
-        case 19: return .clearThreadIssue
+        case 21: return .clearThreadIssue
         
-        case 20: return .unlinkChatIssue(repositoryId: try FfiConverterString.read(from: &buf), key: try FfiConverterString.read(from: &buf)
+        case 22: return .unlinkChatIssue(repositoryId: try FfiConverterString.read(from: &buf), key: try FfiConverterString.read(from: &buf)
         )
         
-        case 21: return .openLinkedIssue(repositoryId: try FfiConverterString.read(from: &buf), key: try FfiConverterString.read(from: &buf)
+        case 23: return .openLinkedIssue(repositoryId: try FfiConverterString.read(from: &buf), key: try FfiConverterString.read(from: &buf)
         )
         
-        case 22: return .openPlan(planId: try FfiConverterString.read(from: &buf)
+        case 24: return .openPlan(planId: try FfiConverterString.read(from: &buf)
         )
         
-        case 23: return .openTask(planId: try FfiConverterString.read(from: &buf), taskId: try FfiConverterString.read(from: &buf)
+        case 25: return .openTask(planId: try FfiConverterString.read(from: &buf), taskId: try FfiConverterString.read(from: &buf)
         )
         
-        case 24: return .stepTask(direction: try FfiConverterTypeStepDirection.read(from: &buf)
+        case 26: return .stepTask(direction: try FfiConverterTypeStepDirection.read(from: &buf)
         )
         
-        case 25: return .openReference(id: try FfiConverterString.read(from: &buf)
+        case 27: return .openReference(id: try FfiConverterString.read(from: &buf)
         )
         
-        case 26: return .openRun(planId: try FfiConverterString.read(from: &buf), runId: try FfiConverterOptionString.read(from: &buf)
+        case 28: return .openRun(planId: try FfiConverterString.read(from: &buf), runId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 27: return .back
+        case 29: return .back
         
-        case 28: return .historyBack
+        case 30: return .historyBack
         
-        case 29: return .historyForward
+        case 31: return .historyForward
         
-        case 30: return .refresh
+        case 32: return .refresh
         
-        case 31: return .retryConnection
+        case 33: return .retryConnection
         
-        case 32: return .setPlanFilter(filter: try FfiConverterTypePlanFilter.read(from: &buf)
+        case 34: return .setPlanFilter(filter: try FfiConverterTypePlanFilter.read(from: &buf)
         )
         
-        case 33: return .setPlanProjectFilter(projectId: try FfiConverterOptionString.read(from: &buf)
+        case 35: return .setPlanProjectFilter(projectId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 34: return .setPlanNoProjectFilter(noProject: try FfiConverterBool.read(from: &buf)
+        case 36: return .setPlanNoProjectFilter(noProject: try FfiConverterBool.read(from: &buf)
         )
         
-        case 35: return .setPlanTitleFilter(title: try FfiConverterString.read(from: &buf)
+        case 37: return .setPlanTitleFilter(title: try FfiConverterString.read(from: &buf)
         )
         
-        case 36: return .setPlanSort(sort: try FfiConverterTypePlanSort.read(from: &buf)
+        case 38: return .setPlanSort(sort: try FfiConverterTypePlanSort.read(from: &buf)
         )
         
-        case 37: return .setPlansGrouped(grouped: try FfiConverterBool.read(from: &buf)
+        case 39: return .setPlansGrouped(grouped: try FfiConverterBool.read(from: &buf)
         )
         
-        case 38: return .resumePlan(planId: try FfiConverterString.read(from: &buf)
+        case 40: return .resumePlan(planId: try FfiConverterString.read(from: &buf)
         )
         
-        case 39: return .openProject(projectId: try FfiConverterString.read(from: &buf)
+        case 41: return .openProject(projectId: try FfiConverterString.read(from: &buf)
         )
         
-        case 40: return .openProjectEditor(projectId: try FfiConverterOptionString.read(from: &buf), seed: try FfiConverterUInt64.read(from: &buf)
+        case 42: return .openProjectEditor(projectId: try FfiConverterOptionString.read(from: &buf), seed: try FfiConverterUInt64.read(from: &buf)
         )
         
-        case 41: return .openRepository(repositoryId: try FfiConverterString.read(from: &buf)
+        case 43: return .openRepository(repositoryId: try FfiConverterString.read(from: &buf)
         )
         
-        case 42: return .setUsageRange(range: try FfiConverterTypeUsageRange.read(from: &buf)
+        case 44: return .setUsageRange(range: try FfiConverterTypeUsageRange.read(from: &buf)
         )
         
-        case 43: return .setUsageProvider(provider: try FfiConverterOptionString.read(from: &buf)
+        case 45: return .setUsageProvider(provider: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 44: return .setUsageMetric(metric: try FfiConverterTypeUsageMetric.read(from: &buf)
+        case 46: return .setUsageMetric(metric: try FfiConverterTypeUsageMetric.read(from: &buf)
         )
         
-        case 45: return .setUsageBreakdown(breakdown: try FfiConverterTypeUsageBreakdown.read(from: &buf)
+        case 47: return .setUsageBreakdown(breakdown: try FfiConverterTypeUsageBreakdown.read(from: &buf)
         )
         
-        case 46: return .refreshUsage
+        case 48: return .refreshUsage
+        
+        case 49: return .repositories(input: try FfiConverterTypeRepositoriesInput.read(from: &buf)
+        )
+        
+        case 50: return .repositoryDetail(input: try FfiConverterTypeRepositoryDetailInput.read(from: &buf)
+        )
         
-        case 47: return .setShowArchivedRepositories(show: try FfiConverterBool.read(from: &buf)
+        case 51: return .repositorySkills(input: try FfiConverterTypeRepositorySkillsInput.read(from: &buf)
         )
         
-        case 48: return .renameRepository(name: try FfiConverterString.read(from: &buf)
+        case 52: return .renameRepository(name: try FfiConverterString.read(from: &buf)
         )
         
-        case 49: return .archiveRepository
+        case 53: return .archiveRepository
         
-        case 50: return .unarchiveRepository
+        case 54: return .unarchiveRepository
         
-        case 51: return .deleteRepository
+        case 55: return .deleteRepository
         
-        case 52: return .linkRepository(repositoryId: try FfiConverterString.read(from: &buf)
+        case 56: return .linkRepository(repositoryId: try FfiConverterString.read(from: &buf)
         )
         
-        case 53: return .unlinkRepository(repositoryId: try FfiConverterString.read(from: &buf)
+        case 57: return .unlinkRepository(repositoryId: try FfiConverterString.read(from: &buf)
         )
         
-        case 54: return .addRepository(input: try FfiConverterTypeAddRepositoryInput.read(from: &buf)
+        case 58: return .addRepository(input: try FfiConverterTypeAddRepositoryInput.read(from: &buf)
         )
         
-        case 55: return .publish(input: try FfiConverterTypePublishInput.read(from: &buf)
+        case 59: return .publish(input: try FfiConverterTypePublishInput.read(from: &buf)
         )
         
-        case 56: return .deleteProject
+        case 60: return .deleteProject
         
-        case 57: return .setProjectName(name: try FfiConverterString.read(from: &buf)
+        case 61: return .setProjectName(name: try FfiConverterString.read(from: &buf)
         )
         
-        case 58: return .setProjectDescription(description: try FfiConverterString.read(from: &buf)
+        case 62: return .setProjectDescription(description: try FfiConverterString.read(from: &buf)
         )
         
-        case 59: return .setProjectAbbreviation(abbreviation: try FfiConverterString.read(from: &buf)
+        case 63: return .setProjectAbbreviation(abbreviation: try FfiConverterString.read(from: &buf)
         )
         
-        case 60: return .setProjectColor(hex: try FfiConverterString.read(from: &buf)
+        case 64: return .setProjectColor(hex: try FfiConverterString.read(from: &buf)
         )
         
-        case 61: return .shuffleProjectColor(seed: try FfiConverterUInt64.read(from: &buf)
+        case 65: return .shuffleProjectColor(seed: try FfiConverterUInt64.read(from: &buf)
         )
         
-        case 62: return .setProjectAvatar(mime: try FfiConverterString.read(from: &buf), bytes: try FfiConverterData.read(from: &buf)
+        case 66: return .setProjectAvatar(mime: try FfiConverterString.read(from: &buf), bytes: try FfiConverterData.read(from: &buf)
         )
         
-        case 63: return .removeProjectAvatar
+        case 67: return .removeProjectAvatar
         
-        case 64: return .saveProject
+        case 68: return .saveProject
         
-        case 65: return .setPlanTab(tab: try FfiConverterTypePlanTab.read(from: &buf)
+        case 69: return .setPlanTab(tab: try FfiConverterTypePlanTab.read(from: &buf)
         )
         
-        case 66: return .changePlanProject
+        case 70: return .changePlanProject
         
-        case 67: return .pickPlanProject(projectId: try FfiConverterOptionString.read(from: &buf)
+        case 71: return .pickPlanProject(projectId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 68: return .pickPlanRepository(repositoryId: try FfiConverterOptionString.read(from: &buf)
+        case 72: return .pickPlanRepository(repositoryId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 69: return .savePlanProject
+        case 73: return .savePlanProject
         
-        case 70: return .cancelPlanProject
+        case 74: return .cancelPlanProject
         
-        case 71: return .loadMorePlans
+        case 75: return .loadMorePlans
         
-        case 72: return .loopQueue(input: try FfiConverterTypeLoopQueueInput.read(from: &buf)
+        case 76: return .loopQueue(input: try FfiConverterTypeLoopQueueInput.read(from: &buf)
         )
         
-        case 73: return .setPlanRunDriver(driver: try FfiConverterString.read(from: &buf)
+        case 77: return .setPlanRunDriver(driver: try FfiConverterString.read(from: &buf)
         )
         
-        case 74: return .setPlanRunModel(model: try FfiConverterOptionString.read(from: &buf)
+        case 78: return .setPlanRunModel(model: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 75: return .setPlanRunEffort(effort: try FfiConverterOptionString.read(from: &buf)
+        case 79: return .setPlanRunEffort(effort: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 76: return .refreshAgents
+        case 80: return .refreshAgents
         
-        case 77: return .downloadModel
+        case 81: return .downloadModel
         
-        case 78: return .cancelModelDownload
+        case 82: return .cancelModelDownload
         
-        case 79: return .addExtraPath(folder: try FfiConverterString.read(from: &buf)
+        case 83: return .addExtraPath(folder: try FfiConverterString.read(from: &buf)
         )
         
-        case 80: return .removeExtraPath(folder: try FfiConverterString.read(from: &buf)
+        case 84: return .removeExtraPath(folder: try FfiConverterString.read(from: &buf)
         )
         
-        case 81: return .startRun
+        case 85: return .startRun
         
-        case 82: return .cancelRun
+        case 86: return .cancelRun
         
-        case 83: return .closeOutRun
+        case 87: return .closeOutRun
         
-        case 84: return .closeOutRunAs(status: try FfiConverterString.read(from: &buf)
+        case 88: return .closeOutRunAs(status: try FfiConverterString.read(from: &buf)
         )
         
-        case 85: return .cancelCloseOutRun
+        case 89: return .cancelCloseOutRun
         
-        case 86: return .setQuery(query: try FfiConverterString.read(from: &buf)
+        case 90: return .setQuery(query: try FfiConverterString.read(from: &buf)
         )
         
-        case 87: return .submitQuery
+        case 91: return .submitQuery
         
-        case 88: return .startPairing
+        case 92: return .startPairing
         
-        case 89: return .dismissPairing
+        case 93: return .dismissPairing
         
-        case 90: return .revokeDevice(deviceId: try FfiConverterString.read(from: &buf)
+        case 94: return .revokeDevice(deviceId: try FfiConverterString.read(from: &buf)
         )
         
-        case 91: return .setWakeForSchedules(enabled: try FfiConverterBool.read(from: &buf)
+        case 95: return .setWakeForSchedules(enabled: try FfiConverterBool.read(from: &buf)
         )
         
-        case 92: return .setNotificationsEnabled(enabled: try FfiConverterBool.read(from: &buf)
+        case 96: return .setNotificationsEnabled(enabled: try FfiConverterBool.read(from: &buf)
         )
         
-        case 93: return .setNotifyEveryRun(everyRun: try FfiConverterBool.read(from: &buf)
+        case 97: return .setNotifyEveryRun(everyRun: try FfiConverterBool.read(from: &buf)
         )
         
-        case 94: return .setPhoneAccess(enabled: try FfiConverterBool.read(from: &buf)
+        case 98: return .setPhoneAccess(enabled: try FfiConverterBool.read(from: &buf)
         )
         
-        case 95: return .setPhoneAddresses(bind: try FfiConverterString.read(from: &buf), advertise: try FfiConverterString.read(from: &buf)
+        case 99: return .setPhoneAddresses(bind: try FfiConverterString.read(from: &buf), advertise: try FfiConverterString.read(from: &buf)
         )
         
-        case 96: return .sourceControl(input: try FfiConverterTypeSourceControlInput.read(from: &buf)
+        case 100: return .sourceControl(input: try FfiConverterTypeSourceControlInput.read(from: &buf)
         )
         
-        case 97: return .worktrees(input: try FfiConverterTypeWorktreeInput.read(from: &buf)
+        case 101: return .worktrees(input: try FfiConverterTypeWorktreeInput.read(from: &buf)
         )
         
-        case 98: return .scheduledWorktrees(input: try FfiConverterTypeScheduledWorktreeInput.read(from: &buf)
+        case 102: return .scheduledWorktrees(input: try FfiConverterTypeScheduledWorktreeInput.read(from: &buf)
         )
         
-        case 99: return .terminalSettings(input: try FfiConverterTypeTerminalSettingsInput.read(from: &buf)
+        case 103: return .terminalSettings(input: try FfiConverterTypeTerminalSettingsInput.read(from: &buf)
         )
         
-        case 100: return .textGen(input: try FfiConverterTypeTextGenInput.read(from: &buf)
+        case 104: return .textGen(input: try FfiConverterTypeTextGenInput.read(from: &buf)
         )
         
-        case 101: return .localModels(input: try FfiConverterTypeLocalModelsInput.read(from: &buf)
+        case 105: return .localModels(input: try FfiConverterTypeLocalModelsInput.read(from: &buf)
         )
         
-        case 102: return .agentClients(input: try FfiConverterTypeAgentClientsInput.read(from: &buf)
+        case 106: return .agentClients(input: try FfiConverterTypeAgentClientsInput.read(from: &buf)
         )
         
-        case 103: return .mcp(input: try FfiConverterTypeMcpInput.read(from: &buf)
+        case 107: return .mcp(input: try FfiConverterTypeMcpInput.read(from: &buf)
         )
         
-        case 104: return .actions(repositoryId: try FfiConverterString.read(from: &buf), input: try FfiConverterTypeActionsInput.read(from: &buf)
+        case 108: return .actions(repositoryId: try FfiConverterString.read(from: &buf), input: try FfiConverterTypeActionsInput.read(from: &buf)
         )
         
-        case 105: return .runAction(actionId: try FfiConverterString.read(from: &buf)
+        case 109: return .runAction(actionId: try FfiConverterString.read(from: &buf)
         )
         
-        case 106: return .runActionShortcut(chord: try FfiConverterString.read(from: &buf)
+        case 110: return .runActionShortcut(chord: try FfiConverterString.read(from: &buf)
         )
         
-        case 107: return .toggleTerminalPanel
+        case 111: return .toggleTerminalPanel
         
-        case 108: return .newTerminal
+        case 112: return .newTerminal
         
-        case 109: return .stepTerminal(direction: try FfiConverterTypeStepDirection.read(from: &buf)
+        case 113: return .stepTerminal(direction: try FfiConverterTypeStepDirection.read(from: &buf)
         )
         
-        case 110: return .closeFocusedTerminal
+        case 114: return .closeFocusedTerminal
         
-        case 111: return .focusTerminal(terminalId: try FfiConverterString.read(from: &buf)
+        case 115: return .focusTerminal(terminalId: try FfiConverterString.read(from: &buf)
         )
         
-        case 112: return .terminalInput(terminalId: try FfiConverterString.read(from: &buf), data: try FfiConverterData.read(from: &buf)
+        case 116: return .terminalInput(terminalId: try FfiConverterString.read(from: &buf), data: try FfiConverterData.read(from: &buf)
         )
         
-        case 113: return .resizeTerminal(terminalId: try FfiConverterString.read(from: &buf), rows: try FfiConverterUInt16.read(from: &buf), cols: try FfiConverterUInt16.read(from: &buf)
+        case 117: return .resizeTerminal(terminalId: try FfiConverterString.read(from: &buf), rows: try FfiConverterUInt16.read(from: &buf), cols: try FfiConverterUInt16.read(from: &buf)
         )
         
-        case 114: return .stopTerminal(terminalId: try FfiConverterString.read(from: &buf)
+        case 118: return .stopTerminal(terminalId: try FfiConverterString.read(from: &buf)
         )
         
-        case 115: return .restartTerminal(terminalId: try FfiConverterString.read(from: &buf)
+        case 119: return .restartTerminal(terminalId: try FfiConverterString.read(from: &buf)
         )
         
-        case 116: return .dismissTerminal(terminalId: try FfiConverterString.read(from: &buf)
+        case 120: return .dismissTerminal(terminalId: try FfiConverterString.read(from: &buf)
         )
         
-        case 117: return .openTerminalSearch
+        case 121: return .openTerminalSearch
         
-        case 118: return .closeTerminalSearch
+        case 122: return .closeTerminalSearch
         
-        case 119: return .setTerminalSearchQuery(query: try FfiConverterString.read(from: &buf)
+        case 123: return .setTerminalSearchQuery(query: try FfiConverterString.read(from: &buf)
         )
         
-        case 120: return .setTerminalSearchCaseSensitive(caseSensitive: try FfiConverterBool.read(from: &buf)
+        case 124: return .setTerminalSearchCaseSensitive(caseSensitive: try FfiConverterBool.read(from: &buf)
         )
         
-        case 121: return .stepTerminalSearch(direction: try FfiConverterTypeStepDirection.read(from: &buf)
+        case 125: return .stepTerminalSearch(direction: try FfiConverterTypeStepDirection.read(from: &buf)
         )
         
-        case 122: return .openChat(chatId: try FfiConverterOptionString.read(from: &buf)
+        case 126: return .openChat(chatId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 123: return .reviewChat(chatId: try FfiConverterString.read(from: &buf)
+        case 127: return .reviewChat(chatId: try FfiConverterString.read(from: &buf)
         )
         
-        case 124: return .selectChat(chatId: try FfiConverterOptionString.read(from: &buf)
+        case 128: return .selectChat(chatId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 125: return .renameChat(chatId: try FfiConverterString.read(from: &buf), title: try FfiConverterString.read(from: &buf)
+        case 129: return .renameChat(chatId: try FfiConverterString.read(from: &buf), title: try FfiConverterString.read(from: &buf)
         )
         
-        case 126: return .pinChat(chatId: try FfiConverterString.read(from: &buf), pinned: try FfiConverterBool.read(from: &buf)
+        case 130: return .pinChat(chatId: try FfiConverterString.read(from: &buf), pinned: try FfiConverterBool.read(from: &buf)
         )
         
-        case 127: return .deleteChat(chatId: try FfiConverterString.read(from: &buf)
+        case 131: return .deleteChat(chatId: try FfiConverterString.read(from: &buf)
         )
         
-        case 128: return .undoDeleteChat
+        case 132: return .undoDeleteChat
         
-        case 129: return .loadMoreChats
+        case 133: return .loadMoreChats
         
-        case 130: return .toggleArchivedChats
+        case 134: return .toggleArchivedChats
         
-        case 131: return .setChatTab(tab: try FfiConverterTypeChatTab.read(from: &buf)
+        case 135: return .setChatTab(tab: try FfiConverterTypeChatTab.read(from: &buf)
         )
         
-        case 132: return .setChatSort(sort: try FfiConverterTypeChatSort.read(from: &buf)
+        case 136: return .setChatSort(sort: try FfiConverterTypeChatSort.read(from: &buf)
         )
         
-        case 133: return .setChatTitleFilter(title: try FfiConverterString.read(from: &buf)
+        case 137: return .setChatTitleFilter(title: try FfiConverterString.read(from: &buf)
         )
         
-        case 134: return .setChatProjectFilter(projectId: try FfiConverterOptionString.read(from: &buf)
+        case 138: return .setChatProjectFilter(projectId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 135: return .setChatGrouping(grouping: try FfiConverterTypeChatGrouping.read(from: &buf)
+        case 139: return .setChatGrouping(grouping: try FfiConverterTypeChatGrouping.read(from: &buf)
         )
         
-        case 136: return .toggleSettledChats
+        case 140: return .toggleSettledChats
         
-        case 137: return .loadMoreSettledChats
+        case 141: return .loadMoreSettledChats
         
-        case 138: return .dropChat(chatId: try FfiConverterString.read(from: &buf), target: try FfiConverterTypeChatDropTarget.read(from: &buf)
+        case 142: return .dropChat(chatId: try FfiConverterString.read(from: &buf), target: try FfiConverterTypeChatDropTarget.read(from: &buf)
         )
         
-        case 139: return .unarchiveChat(chatId: try FfiConverterString.read(from: &buf)
+        case 143: return .unarchiveChat(chatId: try FfiConverterString.read(from: &buf)
         )
         
-        case 140: return .chatRowAction(chatId: try FfiConverterString.read(from: &buf), action: try FfiConverterTypeRowAction.read(from: &buf)
+        case 144: return .chatRowAction(chatId: try FfiConverterString.read(from: &buf), action: try FfiConverterTypeRowAction.read(from: &buf)
         )
         
-        case 141: return .needsYouStep(direction: try FfiConverterTypeStepDirection.read(from: &buf)
+        case 145: return .needsYouStep(direction: try FfiConverterTypeStepDirection.read(from: &buf)
         )
         
-        case 142: return .needsYouAllow(requestId: try FfiConverterString.read(from: &buf)
+        case 146: return .needsYouAllow(requestId: try FfiConverterString.read(from: &buf)
         )
         
-        case 143: return .needsYouAlwaysAllow(requestId: try FfiConverterString.read(from: &buf)
+        case 147: return .needsYouAlwaysAllow(requestId: try FfiConverterString.read(from: &buf)
         )
         
-        case 144: return .needsYouDeny(requestId: try FfiConverterString.read(from: &buf)
+        case 148: return .needsYouDeny(requestId: try FfiConverterString.read(from: &buf)
         )
         
-        case 145: return .needsYouPick(requestId: try FfiConverterString.read(from: &buf), index: try FfiConverterUInt32.read(from: &buf)
+        case 149: return .needsYouPick(requestId: try FfiConverterString.read(from: &buf), index: try FfiConverterUInt32.read(from: &buf)
         )
         
-        case 146: return .needsYouReply(requestId: try FfiConverterString.read(from: &buf), text: try FfiConverterString.read(from: &buf)
+        case 150: return .needsYouReply(requestId: try FfiConverterString.read(from: &buf), text: try FfiConverterString.read(from: &buf)
         )
         
-        case 147: return .chatShortcut(key: try FfiConverterString.read(from: &buf)
+        case 151: return .chatShortcut(key: try FfiConverterString.read(from: &buf)
         )
         
-        case 148: return .setChatFilter(query: try FfiConverterString.read(from: &buf)
+        case 152: return .setChatFilter(query: try FfiConverterString.read(from: &buf)
         )
         
-        case 149: return .cancelRenameChat
+        case 153: return .cancelRenameChat
         
-        case 150: return .moveChatToGroup(chatId: try FfiConverterString.read(from: &buf), groupId: try FfiConverterOptionString.read(from: &buf)
+        case 154: return .moveChatToGroup(chatId: try FfiConverterString.read(from: &buf), groupId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 151: return .startNewChatGroup(chatId: try FfiConverterOptionString.read(from: &buf)
+        case 155: return .startNewChatGroup(chatId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 152: return .cancelNewChatGroup
+        case 156: return .cancelNewChatGroup
         
-        case 153: return .createChatGroup(name: try FfiConverterString.read(from: &buf)
+        case 157: return .createChatGroup(name: try FfiConverterString.read(from: &buf)
         )
         
-        case 154: return .toggleChatGroup(groupId: try FfiConverterString.read(from: &buf)
+        case 158: return .toggleChatGroup(groupId: try FfiConverterString.read(from: &buf)
         )
         
-        case 155: return .startRenameChatGroup(groupId: try FfiConverterString.read(from: &buf)
+        case 159: return .startRenameChatGroup(groupId: try FfiConverterString.read(from: &buf)
         )
         
-        case 156: return .cancelRenameChatGroup
+        case 160: return .cancelRenameChatGroup
         
-        case 157: return .renameChatGroup(groupId: try FfiConverterString.read(from: &buf), name: try FfiConverterString.read(from: &buf)
+        case 161: return .renameChatGroup(groupId: try FfiConverterString.read(from: &buf), name: try FfiConverterString.read(from: &buf)
         )
         
-        case 158: return .deleteChatGroup(groupId: try FfiConverterString.read(from: &buf)
+        case 162: return .deleteChatGroup(groupId: try FfiConverterString.read(from: &buf)
         )
         
-        case 159: return .moveChatGroup(groupId: try FfiConverterString.read(from: &buf), targetId: try FfiConverterString.read(from: &buf)
+        case 163: return .moveChatGroup(groupId: try FfiConverterString.read(from: &buf), targetId: try FfiConverterString.read(from: &buf)
         )
         
-        case 160: return .stopChat
+        case 164: return .stopChat
         
-        case 161: return .loadEarlierTurns
+        case 165: return .loadEarlierTurns
         
-        case 162: return .surfaceMessage(callId: try FfiConverterString.read(from: &buf), json: try FfiConverterString.read(from: &buf), dark: try FfiConverterBool.read(from: &buf)
+        case 166: return .surfaceMessage(callId: try FfiConverterString.read(from: &buf), json: try FfiConverterString.read(from: &buf), dark: try FfiConverterBool.read(from: &buf)
         )
         
-        case 163: return .answerAppAsk(callId: try FfiConverterString.read(from: &buf), askId: try FfiConverterUInt64.read(from: &buf), choice: try FfiConverterTypePermissionChoice.read(from: &buf)
+        case 167: return .answerAppAsk(callId: try FfiConverterString.read(from: &buf), askId: try FfiConverterUInt64.read(from: &buf), choice: try FfiConverterTypePermissionChoice.read(from: &buf)
         )
         
-        case 164: return .answerPermission(turnId: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), choice: try FfiConverterTypePermissionChoice.read(from: &buf), message: try FfiConverterOptionString.read(from: &buf)
+        case 168: return .answerPermission(turnId: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), choice: try FfiConverterTypePermissionChoice.read(from: &buf), message: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 165: return .revokeAllowedRule(ruleId: try FfiConverterString.read(from: &buf)
+        case 169: return .revokeAllowedRule(ruleId: try FfiConverterString.read(from: &buf)
         )
         
-        case 166: return .answerChildPermission(childChatId: try FfiConverterString.read(from: &buf), childTurnId: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), choice: try FfiConverterTypePermissionChoice.read(from: &buf)
+        case 170: return .answerChildPermission(childChatId: try FfiConverterString.read(from: &buf), childTurnId: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), choice: try FfiConverterTypePermissionChoice.read(from: &buf)
         )
         
-        case 167: return .answerQuestion(turnId: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), answers: try FfiConverterOptionSequenceTypeQuestionReply.read(from: &buf)
+        case 171: return .answerQuestion(turnId: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), answers: try FfiConverterOptionSequenceTypeQuestionReply.read(from: &buf)
         )
         
-        case 168: return .editQueuedTurn(turnId: try FfiConverterString.read(from: &buf), prompt: try FfiConverterString.read(from: &buf)
+        case 172: return .editQueuedTurn(turnId: try FfiConverterString.read(from: &buf), prompt: try FfiConverterString.read(from: &buf)
         )
         
-        case 169: return .removeQueuedTurn(turnId: try FfiConverterString.read(from: &buf)
+        case 173: return .removeQueuedTurn(turnId: try FfiConverterString.read(from: &buf)
         )
         
-        case 170: return .sendQueuedTurnNow(turnId: try FfiConverterString.read(from: &buf)
+        case 174: return .sendQueuedTurnNow(turnId: try FfiConverterString.read(from: &buf)
         )
         
-        case 171: return .retryTurn(turnId: try FfiConverterString.read(from: &buf)
+        case 175: return .retryTurn(turnId: try FfiConverterString.read(from: &buf)
         )
         
-        case 172: return .setChatDraft(text: try FfiConverterString.read(from: &buf)
+        case 176: return .setChatDraft(text: try FfiConverterString.read(from: &buf)
         )
         
-        case 173: return .setChatCaret(position: try FfiConverterUInt32.read(from: &buf)
+        case 177: return .setChatCaret(position: try FfiConverterUInt32.read(from: &buf)
         )
         
-        case 174: return .mentionKey(key: try FfiConverterTypeMentionKey.read(from: &buf)
+        case 178: return .mentionKey(key: try FfiConverterTypeMentionKey.read(from: &buf)
         )
         
-        case 175: return .pickMention(index: try FfiConverterUInt32.read(from: &buf)
+        case 179: return .pickMention(index: try FfiConverterUInt32.read(from: &buf)
         )
         
-        case 176: return .setChatDriver(driver: try FfiConverterString.read(from: &buf)
+        case 180: return .setChatDriver(driver: try FfiConverterString.read(from: &buf)
         )
         
-        case 177: return .setChatModel(model: try FfiConverterString.read(from: &buf)
+        case 181: return .setChatModel(model: try FfiConverterString.read(from: &buf)
         )
         
-        case 178: return .setChatEffort(effort: try FfiConverterString.read(from: &buf)
+        case 182: return .setChatEffort(effort: try FfiConverterString.read(from: &buf)
         )
         
-        case 179: return .setChatAccess(access: try FfiConverterTypeChatAccess.read(from: &buf)
+        case 183: return .setChatAccess(access: try FfiConverterTypeChatAccess.read(from: &buf)
         )
         
-        case 180: return .toggleChatTarget(checkoutId: try FfiConverterString.read(from: &buf)
+        case 184: return .toggleChatTarget(checkoutId: try FfiConverterString.read(from: &buf)
         )
         
-        case 181: return .setChatPrimaryTarget(checkoutId: try FfiConverterString.read(from: &buf)
+        case 185: return .setChatPrimaryTarget(checkoutId: try FfiConverterString.read(from: &buf)
         )
         
-        case 182: return .setChatTargetFilter(text: try FfiConverterString.read(from: &buf)
+        case 186: return .setChatTargetFilter(text: try FfiConverterString.read(from: &buf)
         )
         
-        case 183: return .toggleChatTargetGroup(repositoryId: try FfiConverterOptionString.read(from: &buf)
+        case 187: return .toggleChatTargetGroup(repositoryId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 184: return .setChatRemember(remember: try FfiConverterBool.read(from: &buf)
+        case 188: return .setChatRemember(remember: try FfiConverterBool.read(from: &buf)
         )
         
-        case 185: return .setLiveMarkdown(enabled: try FfiConverterBool.read(from: &buf)
+        case 189: return .setLiveMarkdown(enabled: try FfiConverterBool.read(from: &buf)
         )
         
-        case 186: return .sendChat
+        case 190: return .sendChat
         
-        case 187: return .runSessionCommand(command: try FfiConverterTypeSessionCommand.read(from: &buf)
+        case 191: return .runSessionCommand(command: try FfiConverterTypeSessionCommand.read(from: &buf)
         )
         
-        case 188: return .startDictation
+        case 192: return .startDictation
         
-        case 189: return .stopDictation
+        case 193: return .stopDictation
         
-        case 190: return .cancelDictation
+        case 194: return .cancelDictation
         
-        case 191: return .toggleDictation
+        case 195: return .toggleDictation
         
-        case 192: return .checkDictationModel
+        case 196: return .checkDictationModel
         
-        case 193: return .installDictationModel
+        case 197: return .installDictationModel
         
-        case 194: return .openDictationSettings
+        case 198: return .openDictationSettings
         
-        case 195: return .openLocalModelsSettings
+        case 199: return .openLocalModelsSettings
         
-        case 196: return .openMcpSettings
+        case 200: return .openMcpSettings
         
-        case 197: return .openSettingsPage(page: try FfiConverterTypeSettingsPage.read(from: &buf)
+        case 201: return .openSettingsPage(page: try FfiConverterTypeSettingsPage.read(from: &buf)
         )
         
-        case 198: return .toggleChatDrawer
+        case 202: return .toggleChatDrawer
         
-        case 199: return .toggleInspector
+        case 203: return .toggleInspector
         
-        case 200: return .setInspectorOpen(open: try FfiConverterBool.read(from: &buf)
+        case 204: return .setInspectorOpen(open: try FfiConverterBool.read(from: &buf)
         )
         
-        case 201: return .toggleChatDock
+        case 205: return .toggleChatDock
         
-        case 202: return .setChatDockExpanded(expanded: try FfiConverterBool.read(from: &buf)
+        case 206: return .setChatDockExpanded(expanded: try FfiConverterBool.read(from: &buf)
         )
         
-        case 203: return .sendDockChat
+        case 207: return .sendDockChat
         
-        case 204: return .clearDockSubject
+        case 208: return .clearDockSubject
         
-        case 205: return .openDockChat
+        case 209: return .openDockChat
         
-        case 206: return .toggleSidebar
+        case 210: return .toggleSidebar
         
-        case 207: return .toggleSettingsGroup
+        case 211: return .toggleSettingsGroup
         
-        case 208: return .setSidebarHidden(hidden: try FfiConverterBool.read(from: &buf)
+        case 212: return .setSidebarHidden(hidden: try FfiConverterBool.read(from: &buf)
         )
         
-        case 209: return .setWidthClass(width: try FfiConverterTypeWidthClass.read(from: &buf)
+        case 213: return .setWidthClass(width: try FfiConverterTypeWidthClass.read(from: &buf)
         )
         
-        case 210: return .setUtcOffset(seconds: try FfiConverterInt32.read(from: &buf)
+        case 214: return .setUtcOffset(seconds: try FfiConverterInt32.read(from: &buf)
         )
         
-        case 211: return .openCommander
+        case 215: return .openCommander
         
-        case 212: return .closeCommander
+        case 216: return .closeCommander
         
-        case 213: return .toggleCommander
+        case 217: return .toggleCommander
         
-        case 214: return .setCommanderQuery(query: try FfiConverterString.read(from: &buf)
+        case 218: return .setCommanderQuery(query: try FfiConverterString.read(from: &buf)
         )
         
-        case 215: return .moveCommanderSelection(delta: try FfiConverterInt32.read(from: &buf)
+        case 219: return .moveCommanderSelection(delta: try FfiConverterInt32.read(from: &buf)
         )
         
-        case 216: return .activateCommanderRow(rowId: try FfiConverterString.read(from: &buf)
+        case 220: return .activateCommanderRow(rowId: try FfiConverterString.read(from: &buf)
         )
         
-        case 217: return .activateCommanderSelection
+        case 221: return .activateCommanderSelection
         
-        case 218: return .toastAction(toastId: try FfiConverterUInt64.read(from: &buf), actionId: try FfiConverterUInt8.read(from: &buf)
+        case 222: return .toastAction(toastId: try FfiConverterUInt64.read(from: &buf), actionId: try FfiConverterUInt8.read(from: &buf)
         )
         
-        case 219: return .dismissToast(toastId: try FfiConverterUInt64.read(from: &buf)
+        case 223: return .dismissToast(toastId: try FfiConverterUInt64.read(from: &buf)
         )
         
-        case 220: return .setToastHovered(toastId: try FfiConverterUInt64.read(from: &buf), hovered: try FfiConverterBool.read(from: &buf)
+        case 224: return .setToastHovered(toastId: try FfiConverterUInt64.read(from: &buf), hovered: try FfiConverterBool.read(from: &buf)
         )
         
-        case 221: return .copyText(text: try FfiConverterString.read(from: &buf), label: try FfiConverterString.read(from: &buf)
+        case 225: return .copyText(text: try FfiConverterString.read(from: &buf), label: try FfiConverterString.read(from: &buf)
         )
         
-        case 222: return .selectRunTask(taskId: try FfiConverterString.read(from: &buf)
+        case 226: return .selectRunTask(taskId: try FfiConverterString.read(from: &buf)
         )
         
-        case 223: return .setRunTaskOnly(taskOnly: try FfiConverterBool.read(from: &buf)
+        case 227: return .setRunTaskOnly(taskOnly: try FfiConverterBool.read(from: &buf)
         )
         
-        case 224: return .setRunFind(query: try FfiConverterString.read(from: &buf)
+        case 228: return .setRunFind(query: try FfiConverterString.read(from: &buf)
         )
         
-        case 225: return .setRunFollow(follow: try FfiConverterBool.read(from: &buf)
+        case 229: return .setRunFollow(follow: try FfiConverterBool.read(from: &buf)
         )
         
-        case 226: return .setRunRailOpen(open: try FfiConverterBool.read(from: &buf)
+        case 230: return .setRunRailOpen(open: try FfiConverterBool.read(from: &buf)
         )
         
-        case 227: return .setTaskRailOpen(open: try FfiConverterBool.read(from: &buf)
+        case 231: return .setTaskRailOpen(open: try FfiConverterBool.read(from: &buf)
         )
         
-        case 228: return .setTaskTab(tab: try FfiConverterTypeTaskTab.read(from: &buf)
+        case 232: return .setTaskTab(tab: try FfiConverterTypeTaskTab.read(from: &buf)
         )
         
-        case 229: return .setTaskStatus(taskId: try FfiConverterString.read(from: &buf), status: try FfiConverterString.read(from: &buf)
+        case 233: return .setTaskStatus(taskId: try FfiConverterString.read(from: &buf), status: try FfiConverterString.read(from: &buf)
         )
         
-        case 230: return .copyRunOutput
+        case 234: return .copyRunOutput
         
-        case 231: return .openRunWorktree
+        case 235: return .openRunWorktree
         
-        case 232: return .openThreadWorktree
+        case 236: return .openThreadWorktree
         
-        case 233: return .openUrl(url: try FfiConverterString.read(from: &buf)
+        case 237: return .openUrl(url: try FfiConverterString.read(from: &buf)
         )
         
-        case 234: return .showSampleToasts
+        case 238: return .showSampleToasts
         
-        case 235: return .openSchedule(scheduleId: try FfiConverterString.read(from: &buf)
+        case 239: return .openSchedule(scheduleId: try FfiConverterString.read(from: &buf)
         )
         
-        case 236: return .openScheduleEditor(scheduleId: try FfiConverterOptionString.read(from: &buf)
+        case 240: return .openScheduleEditor(scheduleId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 237: return .setScheduleEnabled(scheduleId: try FfiConverterString.read(from: &buf), enabled: try FfiConverterBool.read(from: &buf)
+        case 241: return .setScheduleEnabled(scheduleId: try FfiConverterString.read(from: &buf), enabled: try FfiConverterBool.read(from: &buf)
         )
         
-        case 238: return .approveSchedule
+        case 242: return .approveSchedule
         
-        case 239: return .runScheduleNow
+        case 243: return .runScheduleNow
         
-        case 240: return .duplicateSchedule
+        case 244: return .duplicateSchedule
         
-        case 241: return .deleteSchedule
+        case 245: return .deleteSchedule
         
-        case 242: return .confirmDeleteSchedule
+        case 246: return .confirmDeleteSchedule
         
-        case 243: return .cancelDeleteSchedule
+        case 247: return .cancelDeleteSchedule
         
-        case 244: return .loadMoreScheduleRuns
+        case 248: return .loadMoreScheduleRuns
         
-        case 245: return .setDeviceTimezone(timezone: try FfiConverterString.read(from: &buf)
+        case 249: return .setDeviceTimezone(timezone: try FfiConverterString.read(from: &buf)
         )
         
-        case 246: return .setScheduleName(name: try FfiConverterString.read(from: &buf)
+        case 250: return .setScheduleName(name: try FfiConverterString.read(from: &buf)
         )
         
-        case 247: return .setSchedulePrompt(prompt: try FfiConverterString.read(from: &buf)
+        case 251: return .setSchedulePrompt(prompt: try FfiConverterString.read(from: &buf)
         )
         
-        case 248: return .setScheduleDestination(destination: try FfiConverterTypeDestination.read(from: &buf)
+        case 252: return .setScheduleDestination(destination: try FfiConverterTypeDestination.read(from: &buf)
         )
         
-        case 249: return .setScheduleProject(projectId: try FfiConverterOptionString.read(from: &buf)
+        case 253: return .setScheduleProject(projectId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 250: return .setScheduleRepository(repositoryId: try FfiConverterString.read(from: &buf)
+        case 254: return .setScheduleRepository(repositoryId: try FfiConverterString.read(from: &buf)
         )
         
-        case 251: return .setScheduleWorkspace(checkoutId: try FfiConverterOptionString.read(from: &buf)
+        case 255: return .setScheduleWorkspace(checkoutId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 252: return .setScheduleBaseBranch(branch: try FfiConverterString.read(from: &buf)
+        case 256: return .setScheduleBaseBranch(branch: try FfiConverterString.read(from: &buf)
         )
         
-        case 253: return .setScheduleDriver(driver: try FfiConverterString.read(from: &buf)
+        case 257: return .setScheduleDriver(driver: try FfiConverterString.read(from: &buf)
         )
         
-        case 254: return .setScheduleModel(model: try FfiConverterString.read(from: &buf)
+        case 258: return .setScheduleModel(model: try FfiConverterString.read(from: &buf)
         )
         
-        case 255: return .setScheduleEffort(effort: try FfiConverterString.read(from: &buf)
+        case 259: return .setScheduleEffort(effort: try FfiConverterString.read(from: &buf)
         )
         
-        case 256: return .setScheduleAccess(access: try FfiConverterTypeChatAccess.read(from: &buf)
+        case 260: return .setScheduleAccess(access: try FfiConverterTypeChatAccess.read(from: &buf)
         )
         
-        case 257: return .setScheduleKind(kind: try FfiConverterTypeScheduleKind.read(from: &buf)
+        case 261: return .setScheduleKind(kind: try FfiConverterTypeScheduleKind.read(from: &buf)
         )
         
-        case 258: return .setScheduleTime(time: try FfiConverterString.read(from: &buf)
+        case 262: return .setScheduleTime(time: try FfiConverterString.read(from: &buf)
         )
         
-        case 259: return .toggleScheduleWeekday(weekday: try FfiConverterTypeWeekday.read(from: &buf)
+        case 263: return .toggleScheduleWeekday(weekday: try FfiConverterTypeWeekday.read(from: &buf)
         )
         
-        case 260: return .setScheduleOnceDate(date: try FfiConverterString.read(from: &buf)
+        case 264: return .setScheduleOnceDate(date: try FfiConverterString.read(from: &buf)
         )
         
-        case 261: return .setScheduleOnceTime(time: try FfiConverterString.read(from: &buf)
+        case 265: return .setScheduleOnceTime(time: try FfiConverterString.read(from: &buf)
         )
         
-        case 262: return .setScheduleInterval(every: try FfiConverterString.read(from: &buf)
+        case 266: return .setScheduleInterval(every: try FfiConverterString.read(from: &buf)
         )
         
-        case 263: return .setScheduleIntervalUnit(unit: try FfiConverterTypeIntervalUnit.read(from: &buf)
+        case 267: return .setScheduleIntervalUnit(unit: try FfiConverterTypeIntervalUnit.read(from: &buf)
         )
         
-        case 264: return .setScheduleCron(expression: try FfiConverterString.read(from: &buf)
+        case 268: return .setScheduleCron(expression: try FfiConverterString.read(from: &buf)
         )
         
-        case 265: return .setScheduleTimezone(timezone: try FfiConverterString.read(from: &buf)
+        case 269: return .setScheduleTimezone(timezone: try FfiConverterString.read(from: &buf)
         )
         
-        case 266: return .setScheduleMisfire(policy: try FfiConverterTypeMisfirePolicy.read(from: &buf)
+        case 270: return .setScheduleMisfire(policy: try FfiConverterTypeMisfirePolicy.read(from: &buf)
         )
         
-        case 267: return .setScheduleTimeout(minutes: try FfiConverterString.read(from: &buf)
+        case 271: return .setScheduleTimeout(minutes: try FfiConverterString.read(from: &buf)
         )
         
-        case 268: return .setScheduleNotifyOnSuccess(enabled: try FfiConverterBool.read(from: &buf)
+        case 272: return .setScheduleNotifyOnSuccess(enabled: try FfiConverterBool.read(from: &buf)
         )
         
-        case 269: return .setScheduleAllowedCommands(text: try FfiConverterString.read(from: &buf)
+        case 273: return .setScheduleAllowedCommands(text: try FfiConverterString.read(from: &buf)
         )
         
-        case 270: return .setScheduleKeepWorktrees(text: try FfiConverterString.read(from: &buf)
+        case 274: return .setScheduleKeepWorktrees(text: try FfiConverterString.read(from: &buf)
         )
         
-        case 271: return .setScheduleKeepDays(text: try FfiConverterString.read(from: &buf)
+        case 275: return .setScheduleKeepDays(text: try FfiConverterString.read(from: &buf)
         )
         
-        case 272: return .setScheduleDraftEnabled(enabled: try FfiConverterBool.read(from: &buf)
+        case 276: return .setScheduleDraftEnabled(enabled: try FfiConverterBool.read(from: &buf)
         )
         
-        case 273: return .saveSchedule
+        case 277: return .saveSchedule
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -40625,805 +44167,825 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
         switch value {
         
         
-        case let .projectFolders(input):
+        case let .projects(input):
             writeInt(&buf, Int32(1))
+            FfiConverterTypeProjectsInput.write(input, into: &buf)
+            
+        
+        case let .projectDetail(input):
+            writeInt(&buf, Int32(2))
+            FfiConverterTypeProjectDetailInput.write(input, into: &buf)
+            
+        
+        case let .projectFolders(input):
+            writeInt(&buf, Int32(3))
             FfiConverterTypeFolderInput.write(input, into: &buf)
             
         
         case let .changes(input):
-            writeInt(&buf, Int32(2))
+            writeInt(&buf, Int32(4))
             FfiConverterTypeChangesInput.write(input, into: &buf)
             
         
         case let .rewind(input):
-            writeInt(&buf, Int32(3))
+            writeInt(&buf, Int32(5))
             FfiConverterTypeRewindInput.write(input, into: &buf)
             
         
         case let .threadRepositories(input):
-            writeInt(&buf, Int32(4))
+            writeInt(&buf, Int32(6))
             FfiConverterTypeThreadRepositoriesInput.write(input, into: &buf)
             
         
         case let .toggleWorktreeRepository(repositoryId):
-            writeInt(&buf, Int32(5))
-            FfiConverterString.write(repositoryId, into: &buf)
-            
-        
-        case let .setWorktreePrimary(repositoryId):
-            writeInt(&buf, Int32(6))
-            FfiConverterString.write(repositoryId, into: &buf)
-            
-        
-        case let .openWorktreeApproval(repositoryId):
             writeInt(&buf, Int32(7))
             FfiConverterString.write(repositoryId, into: &buf)
             
         
-        case let .dismissWorktreePrompt(repositoryId):
+        case let .setWorktreePrimary(repositoryId):
             writeInt(&buf, Int32(8))
             FfiConverterString.write(repositoryId, into: &buf)
             
         
-        case let .toggleActivityGroup(groupId):
+        case let .openWorktreeApproval(repositoryId):
             writeInt(&buf, Int32(9))
+            FfiConverterString.write(repositoryId, into: &buf)
+            
+        
+        case let .dismissWorktreePrompt(repositoryId):
+            writeInt(&buf, Int32(10))
+            FfiConverterString.write(repositoryId, into: &buf)
+            
+        
+        case let .toggleActivityGroup(groupId):
+            writeInt(&buf, Int32(11))
             FfiConverterString.write(groupId, into: &buf)
             
         
         case let .toggleActivityStep(groupId,stepId):
-            writeInt(&buf, Int32(10))
+            writeInt(&buf, Int32(12))
             FfiConverterString.write(groupId, into: &buf)
             FfiConverterString.write(stepId, into: &buf)
             
         
         case .toggleAllActivityGroups:
-            writeInt(&buf, Int32(11))
+            writeInt(&buf, Int32(13))
         
         
         case let .toggleResolvedCard(cardId):
-            writeInt(&buf, Int32(12))
+            writeInt(&buf, Int32(14))
             FfiConverterString.write(cardId, into: &buf)
             
         
         case let .openTab(tab):
-            writeInt(&buf, Int32(13))
+            writeInt(&buf, Int32(15))
             FfiConverterTypeTab.write(tab, into: &buf)
             
         
         case let .openIssues(repositoryId):
-            writeInt(&buf, Int32(14))
+            writeInt(&buf, Int32(16))
             FfiConverterOptionString.write(repositoryId, into: &buf)
             
         
         case let .issues(input):
-            writeInt(&buf, Int32(15))
+            writeInt(&buf, Int32(17))
             FfiConverterTypeIssuesInput.write(input, into: &buf)
             
         
         case let .issueSettings(input):
-            writeInt(&buf, Int32(16))
+            writeInt(&buf, Int32(18))
             FfiConverterTypeIssueSettingsInput.write(input, into: &buf)
             
         
         case let .linkPastedIssue(url):
-            writeInt(&buf, Int32(17))
+            writeInt(&buf, Int32(19))
             FfiConverterString.write(url, into: &buf)
             
         
         case let .startThreadFromIssue(key):
-            writeInt(&buf, Int32(18))
+            writeInt(&buf, Int32(20))
             FfiConverterString.write(key, into: &buf)
             
         
         case .clearThreadIssue:
-            writeInt(&buf, Int32(19))
+            writeInt(&buf, Int32(21))
         
         
         case let .unlinkChatIssue(repositoryId,key):
-            writeInt(&buf, Int32(20))
+            writeInt(&buf, Int32(22))
             FfiConverterString.write(repositoryId, into: &buf)
             FfiConverterString.write(key, into: &buf)
             
         
         case let .openLinkedIssue(repositoryId,key):
-            writeInt(&buf, Int32(21))
+            writeInt(&buf, Int32(23))
             FfiConverterString.write(repositoryId, into: &buf)
             FfiConverterString.write(key, into: &buf)
             
         
         case let .openPlan(planId):
-            writeInt(&buf, Int32(22))
+            writeInt(&buf, Int32(24))
             FfiConverterString.write(planId, into: &buf)
             
         
         case let .openTask(planId,taskId):
-            writeInt(&buf, Int32(23))
+            writeInt(&buf, Int32(25))
             FfiConverterString.write(planId, into: &buf)
             FfiConverterString.write(taskId, into: &buf)
             
         
         case let .stepTask(direction):
-            writeInt(&buf, Int32(24))
+            writeInt(&buf, Int32(26))
             FfiConverterTypeStepDirection.write(direction, into: &buf)
             
         
         case let .openReference(id):
-            writeInt(&buf, Int32(25))
+            writeInt(&buf, Int32(27))
             FfiConverterString.write(id, into: &buf)
             
         
         case let .openRun(planId,runId):
-            writeInt(&buf, Int32(26))
+            writeInt(&buf, Int32(28))
             FfiConverterString.write(planId, into: &buf)
             FfiConverterOptionString.write(runId, into: &buf)
             
         
         case .back:
-            writeInt(&buf, Int32(27))
-        
-        
-        case .historyBack:
-            writeInt(&buf, Int32(28))
-        
-        
-        case .historyForward:
             writeInt(&buf, Int32(29))
         
         
-        case .refresh:
+        case .historyBack:
             writeInt(&buf, Int32(30))
         
         
-        case .retryConnection:
+        case .historyForward:
             writeInt(&buf, Int32(31))
         
         
-        case let .setPlanFilter(filter):
+        case .refresh:
             writeInt(&buf, Int32(32))
+        
+        
+        case .retryConnection:
+            writeInt(&buf, Int32(33))
+        
+        
+        case let .setPlanFilter(filter):
+            writeInt(&buf, Int32(34))
             FfiConverterTypePlanFilter.write(filter, into: &buf)
             
         
         case let .setPlanProjectFilter(projectId):
-            writeInt(&buf, Int32(33))
+            writeInt(&buf, Int32(35))
             FfiConverterOptionString.write(projectId, into: &buf)
             
         
         case let .setPlanNoProjectFilter(noProject):
-            writeInt(&buf, Int32(34))
+            writeInt(&buf, Int32(36))
             FfiConverterBool.write(noProject, into: &buf)
             
         
         case let .setPlanTitleFilter(title):
-            writeInt(&buf, Int32(35))
+            writeInt(&buf, Int32(37))
             FfiConverterString.write(title, into: &buf)
             
         
         case let .setPlanSort(sort):
-            writeInt(&buf, Int32(36))
+            writeInt(&buf, Int32(38))
             FfiConverterTypePlanSort.write(sort, into: &buf)
             
         
         case let .setPlansGrouped(grouped):
-            writeInt(&buf, Int32(37))
+            writeInt(&buf, Int32(39))
             FfiConverterBool.write(grouped, into: &buf)
             
         
         case let .resumePlan(planId):
-            writeInt(&buf, Int32(38))
+            writeInt(&buf, Int32(40))
             FfiConverterString.write(planId, into: &buf)
             
         
         case let .openProject(projectId):
-            writeInt(&buf, Int32(39))
+            writeInt(&buf, Int32(41))
             FfiConverterString.write(projectId, into: &buf)
             
         
         case let .openProjectEditor(projectId,seed):
-            writeInt(&buf, Int32(40))
+            writeInt(&buf, Int32(42))
             FfiConverterOptionString.write(projectId, into: &buf)
             FfiConverterUInt64.write(seed, into: &buf)
             
         
         case let .openRepository(repositoryId):
-            writeInt(&buf, Int32(41))
+            writeInt(&buf, Int32(43))
             FfiConverterString.write(repositoryId, into: &buf)
             
         
         case let .setUsageRange(range):
-            writeInt(&buf, Int32(42))
+            writeInt(&buf, Int32(44))
             FfiConverterTypeUsageRange.write(range, into: &buf)
             
         
         case let .setUsageProvider(provider):
-            writeInt(&buf, Int32(43))
+            writeInt(&buf, Int32(45))
             FfiConverterOptionString.write(provider, into: &buf)
             
         
         case let .setUsageMetric(metric):
-            writeInt(&buf, Int32(44))
+            writeInt(&buf, Int32(46))
             FfiConverterTypeUsageMetric.write(metric, into: &buf)
             
         
         case let .setUsageBreakdown(breakdown):
-            writeInt(&buf, Int32(45))
+            writeInt(&buf, Int32(47))
             FfiConverterTypeUsageBreakdown.write(breakdown, into: &buf)
             
         
         case .refreshUsage:
-            writeInt(&buf, Int32(46))
+            writeInt(&buf, Int32(48))
         
         
-        case let .setShowArchivedRepositories(show):
-            writeInt(&buf, Int32(47))
-            FfiConverterBool.write(show, into: &buf)
+        case let .repositories(input):
+            writeInt(&buf, Int32(49))
+            FfiConverterTypeRepositoriesInput.write(input, into: &buf)
+            
+        
+        case let .repositoryDetail(input):
+            writeInt(&buf, Int32(50))
+            FfiConverterTypeRepositoryDetailInput.write(input, into: &buf)
+            
+        
+        case let .repositorySkills(input):
+            writeInt(&buf, Int32(51))
+            FfiConverterTypeRepositorySkillsInput.write(input, into: &buf)
             
         
         case let .renameRepository(name):
-            writeInt(&buf, Int32(48))
+            writeInt(&buf, Int32(52))
             FfiConverterString.write(name, into: &buf)
             
         
         case .archiveRepository:
-            writeInt(&buf, Int32(49))
+            writeInt(&buf, Int32(53))
         
         
         case .unarchiveRepository:
-            writeInt(&buf, Int32(50))
+            writeInt(&buf, Int32(54))
         
         
         case .deleteRepository:
-            writeInt(&buf, Int32(51))
+            writeInt(&buf, Int32(55))
         
         
         case let .linkRepository(repositoryId):
-            writeInt(&buf, Int32(52))
+            writeInt(&buf, Int32(56))
             FfiConverterString.write(repositoryId, into: &buf)
             
         
         case let .unlinkRepository(repositoryId):
-            writeInt(&buf, Int32(53))
+            writeInt(&buf, Int32(57))
             FfiConverterString.write(repositoryId, into: &buf)
             
         
         case let .addRepository(input):
-            writeInt(&buf, Int32(54))
+            writeInt(&buf, Int32(58))
             FfiConverterTypeAddRepositoryInput.write(input, into: &buf)
             
         
         case let .publish(input):
-            writeInt(&buf, Int32(55))
+            writeInt(&buf, Int32(59))
             FfiConverterTypePublishInput.write(input, into: &buf)
             
         
         case .deleteProject:
-            writeInt(&buf, Int32(56))
+            writeInt(&buf, Int32(60))
         
         
         case let .setProjectName(name):
-            writeInt(&buf, Int32(57))
+            writeInt(&buf, Int32(61))
             FfiConverterString.write(name, into: &buf)
             
         
         case let .setProjectDescription(description):
-            writeInt(&buf, Int32(58))
+            writeInt(&buf, Int32(62))
             FfiConverterString.write(description, into: &buf)
             
         
         case let .setProjectAbbreviation(abbreviation):
-            writeInt(&buf, Int32(59))
+            writeInt(&buf, Int32(63))
             FfiConverterString.write(abbreviation, into: &buf)
             
         
         case let .setProjectColor(hex):
-            writeInt(&buf, Int32(60))
+            writeInt(&buf, Int32(64))
             FfiConverterString.write(hex, into: &buf)
             
         
         case let .shuffleProjectColor(seed):
-            writeInt(&buf, Int32(61))
+            writeInt(&buf, Int32(65))
             FfiConverterUInt64.write(seed, into: &buf)
             
         
         case let .setProjectAvatar(mime,bytes):
-            writeInt(&buf, Int32(62))
+            writeInt(&buf, Int32(66))
             FfiConverterString.write(mime, into: &buf)
             FfiConverterData.write(bytes, into: &buf)
             
         
         case .removeProjectAvatar:
-            writeInt(&buf, Int32(63))
+            writeInt(&buf, Int32(67))
         
         
         case .saveProject:
-            writeInt(&buf, Int32(64))
+            writeInt(&buf, Int32(68))
         
         
         case let .setPlanTab(tab):
-            writeInt(&buf, Int32(65))
+            writeInt(&buf, Int32(69))
             FfiConverterTypePlanTab.write(tab, into: &buf)
             
         
         case .changePlanProject:
-            writeInt(&buf, Int32(66))
+            writeInt(&buf, Int32(70))
         
         
         case let .pickPlanProject(projectId):
-            writeInt(&buf, Int32(67))
+            writeInt(&buf, Int32(71))
             FfiConverterOptionString.write(projectId, into: &buf)
             
         
         case let .pickPlanRepository(repositoryId):
-            writeInt(&buf, Int32(68))
+            writeInt(&buf, Int32(72))
             FfiConverterOptionString.write(repositoryId, into: &buf)
             
         
         case .savePlanProject:
-            writeInt(&buf, Int32(69))
+            writeInt(&buf, Int32(73))
         
         
         case .cancelPlanProject:
-            writeInt(&buf, Int32(70))
+            writeInt(&buf, Int32(74))
         
         
         case .loadMorePlans:
-            writeInt(&buf, Int32(71))
+            writeInt(&buf, Int32(75))
         
         
         case let .loopQueue(input):
-            writeInt(&buf, Int32(72))
+            writeInt(&buf, Int32(76))
             FfiConverterTypeLoopQueueInput.write(input, into: &buf)
             
         
         case let .setPlanRunDriver(driver):
-            writeInt(&buf, Int32(73))
+            writeInt(&buf, Int32(77))
             FfiConverterString.write(driver, into: &buf)
             
         
         case let .setPlanRunModel(model):
-            writeInt(&buf, Int32(74))
+            writeInt(&buf, Int32(78))
             FfiConverterOptionString.write(model, into: &buf)
             
         
         case let .setPlanRunEffort(effort):
-            writeInt(&buf, Int32(75))
+            writeInt(&buf, Int32(79))
             FfiConverterOptionString.write(effort, into: &buf)
             
         
         case .refreshAgents:
-            writeInt(&buf, Int32(76))
+            writeInt(&buf, Int32(80))
         
         
         case .downloadModel:
-            writeInt(&buf, Int32(77))
+            writeInt(&buf, Int32(81))
         
         
         case .cancelModelDownload:
-            writeInt(&buf, Int32(78))
+            writeInt(&buf, Int32(82))
         
         
         case let .addExtraPath(folder):
-            writeInt(&buf, Int32(79))
+            writeInt(&buf, Int32(83))
             FfiConverterString.write(folder, into: &buf)
             
         
         case let .removeExtraPath(folder):
-            writeInt(&buf, Int32(80))
+            writeInt(&buf, Int32(84))
             FfiConverterString.write(folder, into: &buf)
             
         
         case .startRun:
-            writeInt(&buf, Int32(81))
+            writeInt(&buf, Int32(85))
         
         
         case .cancelRun:
-            writeInt(&buf, Int32(82))
+            writeInt(&buf, Int32(86))
         
         
         case .closeOutRun:
-            writeInt(&buf, Int32(83))
+            writeInt(&buf, Int32(87))
         
         
         case let .closeOutRunAs(status):
-            writeInt(&buf, Int32(84))
+            writeInt(&buf, Int32(88))
             FfiConverterString.write(status, into: &buf)
             
         
         case .cancelCloseOutRun:
-            writeInt(&buf, Int32(85))
+            writeInt(&buf, Int32(89))
         
         
         case let .setQuery(query):
-            writeInt(&buf, Int32(86))
+            writeInt(&buf, Int32(90))
             FfiConverterString.write(query, into: &buf)
             
         
         case .submitQuery:
-            writeInt(&buf, Int32(87))
+            writeInt(&buf, Int32(91))
         
         
         case .startPairing:
-            writeInt(&buf, Int32(88))
+            writeInt(&buf, Int32(92))
         
         
         case .dismissPairing:
-            writeInt(&buf, Int32(89))
+            writeInt(&buf, Int32(93))
         
         
         case let .revokeDevice(deviceId):
-            writeInt(&buf, Int32(90))
+            writeInt(&buf, Int32(94))
             FfiConverterString.write(deviceId, into: &buf)
             
         
         case let .setWakeForSchedules(enabled):
-            writeInt(&buf, Int32(91))
+            writeInt(&buf, Int32(95))
             FfiConverterBool.write(enabled, into: &buf)
             
         
         case let .setNotificationsEnabled(enabled):
-            writeInt(&buf, Int32(92))
+            writeInt(&buf, Int32(96))
             FfiConverterBool.write(enabled, into: &buf)
             
         
         case let .setNotifyEveryRun(everyRun):
-            writeInt(&buf, Int32(93))
+            writeInt(&buf, Int32(97))
             FfiConverterBool.write(everyRun, into: &buf)
             
         
         case let .setPhoneAccess(enabled):
-            writeInt(&buf, Int32(94))
+            writeInt(&buf, Int32(98))
             FfiConverterBool.write(enabled, into: &buf)
             
         
         case let .setPhoneAddresses(bind,advertise):
-            writeInt(&buf, Int32(95))
+            writeInt(&buf, Int32(99))
             FfiConverterString.write(bind, into: &buf)
             FfiConverterString.write(advertise, into: &buf)
             
         
         case let .sourceControl(input):
-            writeInt(&buf, Int32(96))
+            writeInt(&buf, Int32(100))
             FfiConverterTypeSourceControlInput.write(input, into: &buf)
             
         
         case let .worktrees(input):
-            writeInt(&buf, Int32(97))
+            writeInt(&buf, Int32(101))
             FfiConverterTypeWorktreeInput.write(input, into: &buf)
             
         
         case let .scheduledWorktrees(input):
-            writeInt(&buf, Int32(98))
+            writeInt(&buf, Int32(102))
             FfiConverterTypeScheduledWorktreeInput.write(input, into: &buf)
             
         
         case let .terminalSettings(input):
-            writeInt(&buf, Int32(99))
+            writeInt(&buf, Int32(103))
             FfiConverterTypeTerminalSettingsInput.write(input, into: &buf)
             
         
         case let .textGen(input):
-            writeInt(&buf, Int32(100))
+            writeInt(&buf, Int32(104))
             FfiConverterTypeTextGenInput.write(input, into: &buf)
             
         
         case let .localModels(input):
-            writeInt(&buf, Int32(101))
+            writeInt(&buf, Int32(105))
             FfiConverterTypeLocalModelsInput.write(input, into: &buf)
             
         
         case let .agentClients(input):
-            writeInt(&buf, Int32(102))
+            writeInt(&buf, Int32(106))
             FfiConverterTypeAgentClientsInput.write(input, into: &buf)
             
         
         case let .mcp(input):
-            writeInt(&buf, Int32(103))
+            writeInt(&buf, Int32(107))
             FfiConverterTypeMcpInput.write(input, into: &buf)
             
         
         case let .actions(repositoryId,input):
-            writeInt(&buf, Int32(104))
+            writeInt(&buf, Int32(108))
             FfiConverterString.write(repositoryId, into: &buf)
             FfiConverterTypeActionsInput.write(input, into: &buf)
             
         
         case let .runAction(actionId):
-            writeInt(&buf, Int32(105))
+            writeInt(&buf, Int32(109))
             FfiConverterString.write(actionId, into: &buf)
             
         
         case let .runActionShortcut(chord):
-            writeInt(&buf, Int32(106))
+            writeInt(&buf, Int32(110))
             FfiConverterString.write(chord, into: &buf)
             
         
         case .toggleTerminalPanel:
-            writeInt(&buf, Int32(107))
+            writeInt(&buf, Int32(111))
         
         
         case .newTerminal:
-            writeInt(&buf, Int32(108))
+            writeInt(&buf, Int32(112))
         
         
         case let .stepTerminal(direction):
-            writeInt(&buf, Int32(109))
+            writeInt(&buf, Int32(113))
             FfiConverterTypeStepDirection.write(direction, into: &buf)
             
         
         case .closeFocusedTerminal:
-            writeInt(&buf, Int32(110))
+            writeInt(&buf, Int32(114))
         
         
         case let .focusTerminal(terminalId):
-            writeInt(&buf, Int32(111))
+            writeInt(&buf, Int32(115))
             FfiConverterString.write(terminalId, into: &buf)
             
         
         case let .terminalInput(terminalId,data):
-            writeInt(&buf, Int32(112))
+            writeInt(&buf, Int32(116))
             FfiConverterString.write(terminalId, into: &buf)
             FfiConverterData.write(data, into: &buf)
             
         
         case let .resizeTerminal(terminalId,rows,cols):
-            writeInt(&buf, Int32(113))
+            writeInt(&buf, Int32(117))
             FfiConverterString.write(terminalId, into: &buf)
             FfiConverterUInt16.write(rows, into: &buf)
             FfiConverterUInt16.write(cols, into: &buf)
             
         
         case let .stopTerminal(terminalId):
-            writeInt(&buf, Int32(114))
+            writeInt(&buf, Int32(118))
             FfiConverterString.write(terminalId, into: &buf)
             
         
         case let .restartTerminal(terminalId):
-            writeInt(&buf, Int32(115))
+            writeInt(&buf, Int32(119))
             FfiConverterString.write(terminalId, into: &buf)
             
         
         case let .dismissTerminal(terminalId):
-            writeInt(&buf, Int32(116))
+            writeInt(&buf, Int32(120))
             FfiConverterString.write(terminalId, into: &buf)
             
         
         case .openTerminalSearch:
-            writeInt(&buf, Int32(117))
+            writeInt(&buf, Int32(121))
         
         
         case .closeTerminalSearch:
-            writeInt(&buf, Int32(118))
+            writeInt(&buf, Int32(122))
         
         
         case let .setTerminalSearchQuery(query):
-            writeInt(&buf, Int32(119))
+            writeInt(&buf, Int32(123))
             FfiConverterString.write(query, into: &buf)
             
         
         case let .setTerminalSearchCaseSensitive(caseSensitive):
-            writeInt(&buf, Int32(120))
+            writeInt(&buf, Int32(124))
             FfiConverterBool.write(caseSensitive, into: &buf)
             
         
         case let .stepTerminalSearch(direction):
-            writeInt(&buf, Int32(121))
+            writeInt(&buf, Int32(125))
             FfiConverterTypeStepDirection.write(direction, into: &buf)
             
         
         case let .openChat(chatId):
-            writeInt(&buf, Int32(122))
+            writeInt(&buf, Int32(126))
             FfiConverterOptionString.write(chatId, into: &buf)
             
         
         case let .reviewChat(chatId):
-            writeInt(&buf, Int32(123))
+            writeInt(&buf, Int32(127))
             FfiConverterString.write(chatId, into: &buf)
             
         
         case let .selectChat(chatId):
-            writeInt(&buf, Int32(124))
+            writeInt(&buf, Int32(128))
             FfiConverterOptionString.write(chatId, into: &buf)
             
         
         case let .renameChat(chatId,title):
-            writeInt(&buf, Int32(125))
+            writeInt(&buf, Int32(129))
             FfiConverterString.write(chatId, into: &buf)
             FfiConverterString.write(title, into: &buf)
             
         
         case let .pinChat(chatId,pinned):
-            writeInt(&buf, Int32(126))
+            writeInt(&buf, Int32(130))
             FfiConverterString.write(chatId, into: &buf)
             FfiConverterBool.write(pinned, into: &buf)
             
         
         case let .deleteChat(chatId):
-            writeInt(&buf, Int32(127))
+            writeInt(&buf, Int32(131))
             FfiConverterString.write(chatId, into: &buf)
             
         
         case .undoDeleteChat:
-            writeInt(&buf, Int32(128))
+            writeInt(&buf, Int32(132))
         
         
         case .loadMoreChats:
-            writeInt(&buf, Int32(129))
+            writeInt(&buf, Int32(133))
         
         
         case .toggleArchivedChats:
-            writeInt(&buf, Int32(130))
+            writeInt(&buf, Int32(134))
         
         
         case let .setChatTab(tab):
-            writeInt(&buf, Int32(131))
+            writeInt(&buf, Int32(135))
             FfiConverterTypeChatTab.write(tab, into: &buf)
             
         
         case let .setChatSort(sort):
-            writeInt(&buf, Int32(132))
+            writeInt(&buf, Int32(136))
             FfiConverterTypeChatSort.write(sort, into: &buf)
             
         
         case let .setChatTitleFilter(title):
-            writeInt(&buf, Int32(133))
+            writeInt(&buf, Int32(137))
             FfiConverterString.write(title, into: &buf)
             
         
         case let .setChatProjectFilter(projectId):
-            writeInt(&buf, Int32(134))
+            writeInt(&buf, Int32(138))
             FfiConverterOptionString.write(projectId, into: &buf)
             
         
         case let .setChatGrouping(grouping):
-            writeInt(&buf, Int32(135))
+            writeInt(&buf, Int32(139))
             FfiConverterTypeChatGrouping.write(grouping, into: &buf)
             
         
         case .toggleSettledChats:
-            writeInt(&buf, Int32(136))
+            writeInt(&buf, Int32(140))
         
         
         case .loadMoreSettledChats:
-            writeInt(&buf, Int32(137))
+            writeInt(&buf, Int32(141))
         
         
         case let .dropChat(chatId,target):
-            writeInt(&buf, Int32(138))
+            writeInt(&buf, Int32(142))
             FfiConverterString.write(chatId, into: &buf)
             FfiConverterTypeChatDropTarget.write(target, into: &buf)
             
         
         case let .unarchiveChat(chatId):
-            writeInt(&buf, Int32(139))
+            writeInt(&buf, Int32(143))
             FfiConverterString.write(chatId, into: &buf)
             
         
         case let .chatRowAction(chatId,action):
-            writeInt(&buf, Int32(140))
+            writeInt(&buf, Int32(144))
             FfiConverterString.write(chatId, into: &buf)
             FfiConverterTypeRowAction.write(action, into: &buf)
             
         
         case let .needsYouStep(direction):
-            writeInt(&buf, Int32(141))
+            writeInt(&buf, Int32(145))
             FfiConverterTypeStepDirection.write(direction, into: &buf)
             
         
         case let .needsYouAllow(requestId):
-            writeInt(&buf, Int32(142))
+            writeInt(&buf, Int32(146))
             FfiConverterString.write(requestId, into: &buf)
             
         
         case let .needsYouAlwaysAllow(requestId):
-            writeInt(&buf, Int32(143))
+            writeInt(&buf, Int32(147))
             FfiConverterString.write(requestId, into: &buf)
             
         
         case let .needsYouDeny(requestId):
-            writeInt(&buf, Int32(144))
+            writeInt(&buf, Int32(148))
             FfiConverterString.write(requestId, into: &buf)
             
         
         case let .needsYouPick(requestId,index):
-            writeInt(&buf, Int32(145))
+            writeInt(&buf, Int32(149))
             FfiConverterString.write(requestId, into: &buf)
             FfiConverterUInt32.write(index, into: &buf)
             
         
         case let .needsYouReply(requestId,text):
-            writeInt(&buf, Int32(146))
+            writeInt(&buf, Int32(150))
             FfiConverterString.write(requestId, into: &buf)
             FfiConverterString.write(text, into: &buf)
             
         
         case let .chatShortcut(key):
-            writeInt(&buf, Int32(147))
+            writeInt(&buf, Int32(151))
             FfiConverterString.write(key, into: &buf)
             
         
         case let .setChatFilter(query):
-            writeInt(&buf, Int32(148))
+            writeInt(&buf, Int32(152))
             FfiConverterString.write(query, into: &buf)
             
         
         case .cancelRenameChat:
-            writeInt(&buf, Int32(149))
+            writeInt(&buf, Int32(153))
         
         
         case let .moveChatToGroup(chatId,groupId):
-            writeInt(&buf, Int32(150))
+            writeInt(&buf, Int32(154))
             FfiConverterString.write(chatId, into: &buf)
             FfiConverterOptionString.write(groupId, into: &buf)
             
         
         case let .startNewChatGroup(chatId):
-            writeInt(&buf, Int32(151))
+            writeInt(&buf, Int32(155))
             FfiConverterOptionString.write(chatId, into: &buf)
             
         
         case .cancelNewChatGroup:
-            writeInt(&buf, Int32(152))
+            writeInt(&buf, Int32(156))
         
         
         case let .createChatGroup(name):
-            writeInt(&buf, Int32(153))
+            writeInt(&buf, Int32(157))
             FfiConverterString.write(name, into: &buf)
             
         
         case let .toggleChatGroup(groupId):
-            writeInt(&buf, Int32(154))
+            writeInt(&buf, Int32(158))
             FfiConverterString.write(groupId, into: &buf)
             
         
         case let .startRenameChatGroup(groupId):
-            writeInt(&buf, Int32(155))
+            writeInt(&buf, Int32(159))
             FfiConverterString.write(groupId, into: &buf)
             
         
         case .cancelRenameChatGroup:
-            writeInt(&buf, Int32(156))
+            writeInt(&buf, Int32(160))
         
         
         case let .renameChatGroup(groupId,name):
-            writeInt(&buf, Int32(157))
+            writeInt(&buf, Int32(161))
             FfiConverterString.write(groupId, into: &buf)
             FfiConverterString.write(name, into: &buf)
             
         
         case let .deleteChatGroup(groupId):
-            writeInt(&buf, Int32(158))
+            writeInt(&buf, Int32(162))
             FfiConverterString.write(groupId, into: &buf)
             
         
         case let .moveChatGroup(groupId,targetId):
-            writeInt(&buf, Int32(159))
+            writeInt(&buf, Int32(163))
             FfiConverterString.write(groupId, into: &buf)
             FfiConverterString.write(targetId, into: &buf)
             
         
         case .stopChat:
-            writeInt(&buf, Int32(160))
+            writeInt(&buf, Int32(164))
         
         
         case .loadEarlierTurns:
-            writeInt(&buf, Int32(161))
+            writeInt(&buf, Int32(165))
         
         
         case let .surfaceMessage(callId,json,dark):
-            writeInt(&buf, Int32(162))
+            writeInt(&buf, Int32(166))
             FfiConverterString.write(callId, into: &buf)
             FfiConverterString.write(json, into: &buf)
             FfiConverterBool.write(dark, into: &buf)
             
         
         case let .answerAppAsk(callId,askId,choice):
-            writeInt(&buf, Int32(163))
+            writeInt(&buf, Int32(167))
             FfiConverterString.write(callId, into: &buf)
             FfiConverterUInt64.write(askId, into: &buf)
             FfiConverterTypePermissionChoice.write(choice, into: &buf)
             
         
         case let .answerPermission(turnId,requestId,choice,message):
-            writeInt(&buf, Int32(164))
+            writeInt(&buf, Int32(168))
             FfiConverterString.write(turnId, into: &buf)
             FfiConverterString.write(requestId, into: &buf)
             FfiConverterTypePermissionChoice.write(choice, into: &buf)
@@ -41431,12 +44993,12 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
             
         
         case let .revokeAllowedRule(ruleId):
-            writeInt(&buf, Int32(165))
+            writeInt(&buf, Int32(169))
             FfiConverterString.write(ruleId, into: &buf)
             
         
         case let .answerChildPermission(childChatId,childTurnId,requestId,choice):
-            writeInt(&buf, Int32(166))
+            writeInt(&buf, Int32(170))
             FfiConverterString.write(childChatId, into: &buf)
             FfiConverterString.write(childTurnId, into: &buf)
             FfiConverterString.write(requestId, into: &buf)
@@ -41444,512 +45006,512 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
             
         
         case let .answerQuestion(turnId,requestId,answers):
-            writeInt(&buf, Int32(167))
+            writeInt(&buf, Int32(171))
             FfiConverterString.write(turnId, into: &buf)
             FfiConverterString.write(requestId, into: &buf)
             FfiConverterOptionSequenceTypeQuestionReply.write(answers, into: &buf)
             
         
         case let .editQueuedTurn(turnId,prompt):
-            writeInt(&buf, Int32(168))
+            writeInt(&buf, Int32(172))
             FfiConverterString.write(turnId, into: &buf)
             FfiConverterString.write(prompt, into: &buf)
             
         
         case let .removeQueuedTurn(turnId):
-            writeInt(&buf, Int32(169))
+            writeInt(&buf, Int32(173))
             FfiConverterString.write(turnId, into: &buf)
             
         
         case let .sendQueuedTurnNow(turnId):
-            writeInt(&buf, Int32(170))
+            writeInt(&buf, Int32(174))
             FfiConverterString.write(turnId, into: &buf)
             
         
         case let .retryTurn(turnId):
-            writeInt(&buf, Int32(171))
+            writeInt(&buf, Int32(175))
             FfiConverterString.write(turnId, into: &buf)
             
         
         case let .setChatDraft(text):
-            writeInt(&buf, Int32(172))
+            writeInt(&buf, Int32(176))
             FfiConverterString.write(text, into: &buf)
             
         
         case let .setChatCaret(position):
-            writeInt(&buf, Int32(173))
+            writeInt(&buf, Int32(177))
             FfiConverterUInt32.write(position, into: &buf)
             
         
         case let .mentionKey(key):
-            writeInt(&buf, Int32(174))
+            writeInt(&buf, Int32(178))
             FfiConverterTypeMentionKey.write(key, into: &buf)
             
         
         case let .pickMention(index):
-            writeInt(&buf, Int32(175))
+            writeInt(&buf, Int32(179))
             FfiConverterUInt32.write(index, into: &buf)
             
         
         case let .setChatDriver(driver):
-            writeInt(&buf, Int32(176))
+            writeInt(&buf, Int32(180))
             FfiConverterString.write(driver, into: &buf)
             
         
         case let .setChatModel(model):
-            writeInt(&buf, Int32(177))
+            writeInt(&buf, Int32(181))
             FfiConverterString.write(model, into: &buf)
             
         
         case let .setChatEffort(effort):
-            writeInt(&buf, Int32(178))
+            writeInt(&buf, Int32(182))
             FfiConverterString.write(effort, into: &buf)
             
         
         case let .setChatAccess(access):
-            writeInt(&buf, Int32(179))
+            writeInt(&buf, Int32(183))
             FfiConverterTypeChatAccess.write(access, into: &buf)
             
         
         case let .toggleChatTarget(checkoutId):
-            writeInt(&buf, Int32(180))
+            writeInt(&buf, Int32(184))
             FfiConverterString.write(checkoutId, into: &buf)
             
         
         case let .setChatPrimaryTarget(checkoutId):
-            writeInt(&buf, Int32(181))
+            writeInt(&buf, Int32(185))
             FfiConverterString.write(checkoutId, into: &buf)
             
         
         case let .setChatTargetFilter(text):
-            writeInt(&buf, Int32(182))
+            writeInt(&buf, Int32(186))
             FfiConverterString.write(text, into: &buf)
             
         
         case let .toggleChatTargetGroup(repositoryId):
-            writeInt(&buf, Int32(183))
+            writeInt(&buf, Int32(187))
             FfiConverterOptionString.write(repositoryId, into: &buf)
             
         
         case let .setChatRemember(remember):
-            writeInt(&buf, Int32(184))
+            writeInt(&buf, Int32(188))
             FfiConverterBool.write(remember, into: &buf)
             
         
         case let .setLiveMarkdown(enabled):
-            writeInt(&buf, Int32(185))
+            writeInt(&buf, Int32(189))
             FfiConverterBool.write(enabled, into: &buf)
             
         
         case .sendChat:
-            writeInt(&buf, Int32(186))
+            writeInt(&buf, Int32(190))
         
         
         case let .runSessionCommand(command):
-            writeInt(&buf, Int32(187))
+            writeInt(&buf, Int32(191))
             FfiConverterTypeSessionCommand.write(command, into: &buf)
             
         
         case .startDictation:
-            writeInt(&buf, Int32(188))
-        
-        
-        case .stopDictation:
-            writeInt(&buf, Int32(189))
-        
-        
-        case .cancelDictation:
-            writeInt(&buf, Int32(190))
-        
-        
-        case .toggleDictation:
-            writeInt(&buf, Int32(191))
-        
-        
-        case .checkDictationModel:
             writeInt(&buf, Int32(192))
         
         
-        case .installDictationModel:
+        case .stopDictation:
             writeInt(&buf, Int32(193))
         
         
-        case .openDictationSettings:
+        case .cancelDictation:
             writeInt(&buf, Int32(194))
         
         
-        case .openLocalModelsSettings:
+        case .toggleDictation:
             writeInt(&buf, Int32(195))
         
         
-        case .openMcpSettings:
+        case .checkDictationModel:
             writeInt(&buf, Int32(196))
         
         
-        case let .openSettingsPage(page):
+        case .installDictationModel:
             writeInt(&buf, Int32(197))
+        
+        
+        case .openDictationSettings:
+            writeInt(&buf, Int32(198))
+        
+        
+        case .openLocalModelsSettings:
+            writeInt(&buf, Int32(199))
+        
+        
+        case .openMcpSettings:
+            writeInt(&buf, Int32(200))
+        
+        
+        case let .openSettingsPage(page):
+            writeInt(&buf, Int32(201))
             FfiConverterTypeSettingsPage.write(page, into: &buf)
             
         
         case .toggleChatDrawer:
-            writeInt(&buf, Int32(198))
+            writeInt(&buf, Int32(202))
         
         
         case .toggleInspector:
-            writeInt(&buf, Int32(199))
+            writeInt(&buf, Int32(203))
         
         
         case let .setInspectorOpen(`open`):
-            writeInt(&buf, Int32(200))
+            writeInt(&buf, Int32(204))
             FfiConverterBool.write(`open`, into: &buf)
             
         
         case .toggleChatDock:
-            writeInt(&buf, Int32(201))
+            writeInt(&buf, Int32(205))
         
         
         case let .setChatDockExpanded(expanded):
-            writeInt(&buf, Int32(202))
+            writeInt(&buf, Int32(206))
             FfiConverterBool.write(expanded, into: &buf)
             
         
         case .sendDockChat:
-            writeInt(&buf, Int32(203))
-        
-        
-        case .clearDockSubject:
-            writeInt(&buf, Int32(204))
-        
-        
-        case .openDockChat:
-            writeInt(&buf, Int32(205))
-        
-        
-        case .toggleSidebar:
-            writeInt(&buf, Int32(206))
-        
-        
-        case .toggleSettingsGroup:
             writeInt(&buf, Int32(207))
         
         
-        case let .setSidebarHidden(hidden):
+        case .clearDockSubject:
             writeInt(&buf, Int32(208))
+        
+        
+        case .openDockChat:
+            writeInt(&buf, Int32(209))
+        
+        
+        case .toggleSidebar:
+            writeInt(&buf, Int32(210))
+        
+        
+        case .toggleSettingsGroup:
+            writeInt(&buf, Int32(211))
+        
+        
+        case let .setSidebarHidden(hidden):
+            writeInt(&buf, Int32(212))
             FfiConverterBool.write(hidden, into: &buf)
             
         
         case let .setWidthClass(width):
-            writeInt(&buf, Int32(209))
+            writeInt(&buf, Int32(213))
             FfiConverterTypeWidthClass.write(width, into: &buf)
             
         
         case let .setUtcOffset(seconds):
-            writeInt(&buf, Int32(210))
+            writeInt(&buf, Int32(214))
             FfiConverterInt32.write(seconds, into: &buf)
             
         
         case .openCommander:
-            writeInt(&buf, Int32(211))
+            writeInt(&buf, Int32(215))
         
         
         case .closeCommander:
-            writeInt(&buf, Int32(212))
+            writeInt(&buf, Int32(216))
         
         
         case .toggleCommander:
-            writeInt(&buf, Int32(213))
+            writeInt(&buf, Int32(217))
         
         
         case let .setCommanderQuery(query):
-            writeInt(&buf, Int32(214))
+            writeInt(&buf, Int32(218))
             FfiConverterString.write(query, into: &buf)
             
         
         case let .moveCommanderSelection(delta):
-            writeInt(&buf, Int32(215))
+            writeInt(&buf, Int32(219))
             FfiConverterInt32.write(delta, into: &buf)
             
         
         case let .activateCommanderRow(rowId):
-            writeInt(&buf, Int32(216))
+            writeInt(&buf, Int32(220))
             FfiConverterString.write(rowId, into: &buf)
             
         
         case .activateCommanderSelection:
-            writeInt(&buf, Int32(217))
+            writeInt(&buf, Int32(221))
         
         
         case let .toastAction(toastId,actionId):
-            writeInt(&buf, Int32(218))
+            writeInt(&buf, Int32(222))
             FfiConverterUInt64.write(toastId, into: &buf)
             FfiConverterUInt8.write(actionId, into: &buf)
             
         
         case let .dismissToast(toastId):
-            writeInt(&buf, Int32(219))
+            writeInt(&buf, Int32(223))
             FfiConverterUInt64.write(toastId, into: &buf)
             
         
         case let .setToastHovered(toastId,hovered):
-            writeInt(&buf, Int32(220))
+            writeInt(&buf, Int32(224))
             FfiConverterUInt64.write(toastId, into: &buf)
             FfiConverterBool.write(hovered, into: &buf)
             
         
         case let .copyText(text,label):
-            writeInt(&buf, Int32(221))
+            writeInt(&buf, Int32(225))
             FfiConverterString.write(text, into: &buf)
             FfiConverterString.write(label, into: &buf)
             
         
         case let .selectRunTask(taskId):
-            writeInt(&buf, Int32(222))
+            writeInt(&buf, Int32(226))
             FfiConverterString.write(taskId, into: &buf)
             
         
         case let .setRunTaskOnly(taskOnly):
-            writeInt(&buf, Int32(223))
+            writeInt(&buf, Int32(227))
             FfiConverterBool.write(taskOnly, into: &buf)
             
         
         case let .setRunFind(query):
-            writeInt(&buf, Int32(224))
+            writeInt(&buf, Int32(228))
             FfiConverterString.write(query, into: &buf)
             
         
         case let .setRunFollow(follow):
-            writeInt(&buf, Int32(225))
+            writeInt(&buf, Int32(229))
             FfiConverterBool.write(follow, into: &buf)
             
         
         case let .setRunRailOpen(`open`):
-            writeInt(&buf, Int32(226))
+            writeInt(&buf, Int32(230))
             FfiConverterBool.write(`open`, into: &buf)
             
         
         case let .setTaskRailOpen(`open`):
-            writeInt(&buf, Int32(227))
+            writeInt(&buf, Int32(231))
             FfiConverterBool.write(`open`, into: &buf)
             
         
         case let .setTaskTab(tab):
-            writeInt(&buf, Int32(228))
+            writeInt(&buf, Int32(232))
             FfiConverterTypeTaskTab.write(tab, into: &buf)
             
         
         case let .setTaskStatus(taskId,status):
-            writeInt(&buf, Int32(229))
+            writeInt(&buf, Int32(233))
             FfiConverterString.write(taskId, into: &buf)
             FfiConverterString.write(status, into: &buf)
             
         
         case .copyRunOutput:
-            writeInt(&buf, Int32(230))
+            writeInt(&buf, Int32(234))
         
         
         case .openRunWorktree:
-            writeInt(&buf, Int32(231))
+            writeInt(&buf, Int32(235))
         
         
         case .openThreadWorktree:
-            writeInt(&buf, Int32(232))
+            writeInt(&buf, Int32(236))
         
         
         case let .openUrl(url):
-            writeInt(&buf, Int32(233))
+            writeInt(&buf, Int32(237))
             FfiConverterString.write(url, into: &buf)
             
         
         case .showSampleToasts:
-            writeInt(&buf, Int32(234))
+            writeInt(&buf, Int32(238))
         
         
         case let .openSchedule(scheduleId):
-            writeInt(&buf, Int32(235))
+            writeInt(&buf, Int32(239))
             FfiConverterString.write(scheduleId, into: &buf)
             
         
         case let .openScheduleEditor(scheduleId):
-            writeInt(&buf, Int32(236))
+            writeInt(&buf, Int32(240))
             FfiConverterOptionString.write(scheduleId, into: &buf)
             
         
         case let .setScheduleEnabled(scheduleId,enabled):
-            writeInt(&buf, Int32(237))
+            writeInt(&buf, Int32(241))
             FfiConverterString.write(scheduleId, into: &buf)
             FfiConverterBool.write(enabled, into: &buf)
             
         
         case .approveSchedule:
-            writeInt(&buf, Int32(238))
-        
-        
-        case .runScheduleNow:
-            writeInt(&buf, Int32(239))
-        
-        
-        case .duplicateSchedule:
-            writeInt(&buf, Int32(240))
-        
-        
-        case .deleteSchedule:
-            writeInt(&buf, Int32(241))
-        
-        
-        case .confirmDeleteSchedule:
             writeInt(&buf, Int32(242))
         
         
-        case .cancelDeleteSchedule:
+        case .runScheduleNow:
             writeInt(&buf, Int32(243))
         
         
-        case .loadMoreScheduleRuns:
+        case .duplicateSchedule:
             writeInt(&buf, Int32(244))
         
         
-        case let .setDeviceTimezone(timezone):
+        case .deleteSchedule:
             writeInt(&buf, Int32(245))
+        
+        
+        case .confirmDeleteSchedule:
+            writeInt(&buf, Int32(246))
+        
+        
+        case .cancelDeleteSchedule:
+            writeInt(&buf, Int32(247))
+        
+        
+        case .loadMoreScheduleRuns:
+            writeInt(&buf, Int32(248))
+        
+        
+        case let .setDeviceTimezone(timezone):
+            writeInt(&buf, Int32(249))
             FfiConverterString.write(timezone, into: &buf)
             
         
         case let .setScheduleName(name):
-            writeInt(&buf, Int32(246))
+            writeInt(&buf, Int32(250))
             FfiConverterString.write(name, into: &buf)
             
         
         case let .setSchedulePrompt(prompt):
-            writeInt(&buf, Int32(247))
+            writeInt(&buf, Int32(251))
             FfiConverterString.write(prompt, into: &buf)
             
         
         case let .setScheduleDestination(destination):
-            writeInt(&buf, Int32(248))
+            writeInt(&buf, Int32(252))
             FfiConverterTypeDestination.write(destination, into: &buf)
             
         
         case let .setScheduleProject(projectId):
-            writeInt(&buf, Int32(249))
+            writeInt(&buf, Int32(253))
             FfiConverterOptionString.write(projectId, into: &buf)
             
         
         case let .setScheduleRepository(repositoryId):
-            writeInt(&buf, Int32(250))
+            writeInt(&buf, Int32(254))
             FfiConverterString.write(repositoryId, into: &buf)
             
         
         case let .setScheduleWorkspace(checkoutId):
-            writeInt(&buf, Int32(251))
+            writeInt(&buf, Int32(255))
             FfiConverterOptionString.write(checkoutId, into: &buf)
             
         
         case let .setScheduleBaseBranch(branch):
-            writeInt(&buf, Int32(252))
+            writeInt(&buf, Int32(256))
             FfiConverterString.write(branch, into: &buf)
             
         
         case let .setScheduleDriver(driver):
-            writeInt(&buf, Int32(253))
+            writeInt(&buf, Int32(257))
             FfiConverterString.write(driver, into: &buf)
             
         
         case let .setScheduleModel(model):
-            writeInt(&buf, Int32(254))
+            writeInt(&buf, Int32(258))
             FfiConverterString.write(model, into: &buf)
             
         
         case let .setScheduleEffort(effort):
-            writeInt(&buf, Int32(255))
+            writeInt(&buf, Int32(259))
             FfiConverterString.write(effort, into: &buf)
             
         
         case let .setScheduleAccess(access):
-            writeInt(&buf, Int32(256))
+            writeInt(&buf, Int32(260))
             FfiConverterTypeChatAccess.write(access, into: &buf)
             
         
         case let .setScheduleKind(kind):
-            writeInt(&buf, Int32(257))
+            writeInt(&buf, Int32(261))
             FfiConverterTypeScheduleKind.write(kind, into: &buf)
             
         
         case let .setScheduleTime(time):
-            writeInt(&buf, Int32(258))
+            writeInt(&buf, Int32(262))
             FfiConverterString.write(time, into: &buf)
             
         
         case let .toggleScheduleWeekday(weekday):
-            writeInt(&buf, Int32(259))
+            writeInt(&buf, Int32(263))
             FfiConverterTypeWeekday.write(weekday, into: &buf)
             
         
         case let .setScheduleOnceDate(date):
-            writeInt(&buf, Int32(260))
+            writeInt(&buf, Int32(264))
             FfiConverterString.write(date, into: &buf)
             
         
         case let .setScheduleOnceTime(time):
-            writeInt(&buf, Int32(261))
+            writeInt(&buf, Int32(265))
             FfiConverterString.write(time, into: &buf)
             
         
         case let .setScheduleInterval(every):
-            writeInt(&buf, Int32(262))
+            writeInt(&buf, Int32(266))
             FfiConverterString.write(every, into: &buf)
             
         
         case let .setScheduleIntervalUnit(unit):
-            writeInt(&buf, Int32(263))
+            writeInt(&buf, Int32(267))
             FfiConverterTypeIntervalUnit.write(unit, into: &buf)
             
         
         case let .setScheduleCron(expression):
-            writeInt(&buf, Int32(264))
+            writeInt(&buf, Int32(268))
             FfiConverterString.write(expression, into: &buf)
             
         
         case let .setScheduleTimezone(timezone):
-            writeInt(&buf, Int32(265))
+            writeInt(&buf, Int32(269))
             FfiConverterString.write(timezone, into: &buf)
             
         
         case let .setScheduleMisfire(policy):
-            writeInt(&buf, Int32(266))
+            writeInt(&buf, Int32(270))
             FfiConverterTypeMisfirePolicy.write(policy, into: &buf)
             
         
         case let .setScheduleTimeout(minutes):
-            writeInt(&buf, Int32(267))
+            writeInt(&buf, Int32(271))
             FfiConverterString.write(minutes, into: &buf)
             
         
         case let .setScheduleNotifyOnSuccess(enabled):
-            writeInt(&buf, Int32(268))
-            FfiConverterBool.write(enabled, into: &buf)
-            
-        
-        case let .setScheduleAllowedCommands(text):
-            writeInt(&buf, Int32(269))
-            FfiConverterString.write(text, into: &buf)
-            
-        
-        case let .setScheduleKeepWorktrees(text):
-            writeInt(&buf, Int32(270))
-            FfiConverterString.write(text, into: &buf)
-            
-        
-        case let .setScheduleKeepDays(text):
-            writeInt(&buf, Int32(271))
-            FfiConverterString.write(text, into: &buf)
-            
-        
-        case let .setScheduleDraftEnabled(enabled):
             writeInt(&buf, Int32(272))
             FfiConverterBool.write(enabled, into: &buf)
             
         
-        case .saveSchedule:
+        case let .setScheduleAllowedCommands(text):
             writeInt(&buf, Int32(273))
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .setScheduleKeepWorktrees(text):
+            writeInt(&buf, Int32(274))
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .setScheduleKeepDays(text):
+            writeInt(&buf, Int32(275))
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .setScheduleDraftEnabled(enabled):
+            writeInt(&buf, Int32(276))
+            FfiConverterBool.write(enabled, into: &buf)
+            
+        
+        case .saveSchedule:
+            writeInt(&buf, Int32(277))
         
         }
     }
@@ -46237,6 +49799,459 @@ public func FfiConverterTypePlanTab_lift(_ buf: RustBuffer) throws -> PlanTab {
 
 
 
+public enum ProjectDetailInput: Equatable, Hashable {
+    
+    case toggleCompleted
+    case step(direction: StepDirection
+    )
+    case askDelete
+    case cancelDelete
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension ProjectDetailInput: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeProjectDetailInput: FfiConverterRustBuffer {
+    typealias SwiftType = ProjectDetailInput
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProjectDetailInput {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .toggleCompleted
+        
+        case 2: return .step(direction: try FfiConverterTypeStepDirection.read(from: &buf)
+        )
+        
+        case 3: return .askDelete
+        
+        case 4: return .cancelDelete
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ProjectDetailInput, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .toggleCompleted:
+            writeInt(&buf, Int32(1))
+        
+        
+        case let .step(direction):
+            writeInt(&buf, Int32(2))
+            FfiConverterTypeStepDirection.write(direction, into: &buf)
+            
+        
+        case .askDelete:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .cancelDelete:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProjectDetailInput_lift(_ buf: RustBuffer) throws -> ProjectDetailInput {
+    return try FfiConverterTypeProjectDetailInput.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeProjectDetailInput_lower(_ value: ProjectDetailInput) -> RustBuffer {
+    return FfiConverterTypeProjectDetailInput.lower(value)
+}
+
+
+
+
+public enum ProjectSetupStepKind: Equatable, Hashable {
+    
+    case linkRepository
+    case addFolder
+    case writeFirstPlan
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension ProjectSetupStepKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeProjectSetupStepKind: FfiConverterRustBuffer {
+    typealias SwiftType = ProjectSetupStepKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProjectSetupStepKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .linkRepository
+        
+        case 2: return .addFolder
+        
+        case 3: return .writeFirstPlan
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ProjectSetupStepKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .linkRepository:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .addFolder:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .writeFirstPlan:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProjectSetupStepKind_lift(_ buf: RustBuffer) throws -> ProjectSetupStepKind {
+    return try FfiConverterTypeProjectSetupStepKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeProjectSetupStepKind_lower(_ value: ProjectSetupStepKind) -> RustBuffer {
+    return FfiConverterTypeProjectSetupStepKind.lower(value)
+}
+
+
+
+
+public enum ProjectsGroupBy: Equatable, Hashable {
+    
+    case owner
+    case none
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension ProjectsGroupBy: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeProjectsGroupBy: FfiConverterRustBuffer {
+    typealias SwiftType = ProjectsGroupBy
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProjectsGroupBy {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .owner
+        
+        case 2: return .none
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ProjectsGroupBy, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .owner:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .none:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProjectsGroupBy_lift(_ buf: RustBuffer) throws -> ProjectsGroupBy {
+    return try FfiConverterTypeProjectsGroupBy.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeProjectsGroupBy_lower(_ value: ProjectsGroupBy) -> RustBuffer {
+    return FfiConverterTypeProjectsGroupBy.lower(value)
+}
+
+
+
+
+public enum ProjectsInput: Equatable, Hashable {
+    
+    case setTab(tab: ProjectsTab
+    )
+    case setFilter(text: String
+    )
+    case setGroupBy(groupBy: ProjectsGroupBy
+    )
+    case setSort(sort: ProjectsSort
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension ProjectsInput: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeProjectsInput: FfiConverterRustBuffer {
+    typealias SwiftType = ProjectsInput
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProjectsInput {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .setTab(tab: try FfiConverterTypeProjectsTab.read(from: &buf)
+        )
+        
+        case 2: return .setFilter(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 3: return .setGroupBy(groupBy: try FfiConverterTypeProjectsGroupBy.read(from: &buf)
+        )
+        
+        case 4: return .setSort(sort: try FfiConverterTypeProjectsSort.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ProjectsInput, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .setTab(tab):
+            writeInt(&buf, Int32(1))
+            FfiConverterTypeProjectsTab.write(tab, into: &buf)
+            
+        
+        case let .setFilter(text):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .setGroupBy(groupBy):
+            writeInt(&buf, Int32(3))
+            FfiConverterTypeProjectsGroupBy.write(groupBy, into: &buf)
+            
+        
+        case let .setSort(sort):
+            writeInt(&buf, Int32(4))
+            FfiConverterTypeProjectsSort.write(sort, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProjectsInput_lift(_ buf: RustBuffer) throws -> ProjectsInput {
+    return try FfiConverterTypeProjectsInput.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeProjectsInput_lower(_ value: ProjectsInput) -> RustBuffer {
+    return FfiConverterTypeProjectsInput.lower(value)
+}
+
+
+
+
+public enum ProjectsSort: Equatable, Hashable {
+    
+    case name
+    case updated
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension ProjectsSort: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeProjectsSort: FfiConverterRustBuffer {
+    typealias SwiftType = ProjectsSort
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProjectsSort {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .name
+        
+        case 2: return .updated
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ProjectsSort, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .name:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .updated:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProjectsSort_lift(_ buf: RustBuffer) throws -> ProjectsSort {
+    return try FfiConverterTypeProjectsSort.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeProjectsSort_lower(_ value: ProjectsSort) -> RustBuffer {
+    return FfiConverterTypeProjectsSort.lower(value)
+}
+
+
+
+
+public enum ProjectsTab: Equatable, Hashable {
+    
+    case all
+    case withOpenPlans
+    case needsSetup
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension ProjectsTab: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeProjectsTab: FfiConverterRustBuffer {
+    typealias SwiftType = ProjectsTab
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProjectsTab {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .all
+        
+        case 2: return .withOpenPlans
+        
+        case 3: return .needsSetup
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ProjectsTab, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .all:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .withOpenPlans:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .needsSetup:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProjectsTab_lift(_ buf: RustBuffer) throws -> ProjectsTab {
+    return try FfiConverterTypeProjectsTab.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeProjectsTab_lower(_ value: ProjectsTab) -> RustBuffer {
+    return FfiConverterTypeProjectsTab.lower(value)
+}
+
+
+
+
 public enum PromptSegment: Equatable, Hashable {
     
     case text(text: String
@@ -46565,6 +50580,634 @@ public func FfiConverterTypeReferenceKind_lift(_ buf: RustBuffer) throws -> Refe
 #endif
 @Sendable public func FfiConverterTypeReferenceKind_lower(_ value: ReferenceKind) -> RustBuffer {
     return FfiConverterTypeReferenceKind.lower(value)
+}
+
+
+
+
+public enum RepositoriesGroupBy: Equatable, Hashable {
+    
+    case owner
+    case none
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension RepositoriesGroupBy: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepositoriesGroupBy: FfiConverterRustBuffer {
+    typealias SwiftType = RepositoriesGroupBy
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepositoriesGroupBy {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .owner
+        
+        case 2: return .none
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: RepositoriesGroupBy, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .owner:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .none:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepositoriesGroupBy_lift(_ buf: RustBuffer) throws -> RepositoriesGroupBy {
+    return try FfiConverterTypeRepositoriesGroupBy.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeRepositoriesGroupBy_lower(_ value: RepositoriesGroupBy) -> RustBuffer {
+    return FfiConverterTypeRepositoriesGroupBy.lower(value)
+}
+
+
+
+
+public enum RepositoriesInput: Equatable, Hashable {
+    
+    case setTab(tab: RepositoriesTab
+    )
+    case setFilter(text: String
+    )
+    case setGroupBy(groupBy: RepositoriesGroupBy
+    )
+    case setSort(sort: RepositoriesSort
+    )
+    case addToProject(repositoryId: String, projectId: String
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension RepositoriesInput: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepositoriesInput: FfiConverterRustBuffer {
+    typealias SwiftType = RepositoriesInput
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepositoriesInput {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .setTab(tab: try FfiConverterTypeRepositoriesTab.read(from: &buf)
+        )
+        
+        case 2: return .setFilter(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 3: return .setGroupBy(groupBy: try FfiConverterTypeRepositoriesGroupBy.read(from: &buf)
+        )
+        
+        case 4: return .setSort(sort: try FfiConverterTypeRepositoriesSort.read(from: &buf)
+        )
+        
+        case 5: return .addToProject(repositoryId: try FfiConverterString.read(from: &buf), projectId: try FfiConverterString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: RepositoriesInput, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .setTab(tab):
+            writeInt(&buf, Int32(1))
+            FfiConverterTypeRepositoriesTab.write(tab, into: &buf)
+            
+        
+        case let .setFilter(text):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .setGroupBy(groupBy):
+            writeInt(&buf, Int32(3))
+            FfiConverterTypeRepositoriesGroupBy.write(groupBy, into: &buf)
+            
+        
+        case let .setSort(sort):
+            writeInt(&buf, Int32(4))
+            FfiConverterTypeRepositoriesSort.write(sort, into: &buf)
+            
+        
+        case let .addToProject(repositoryId,projectId):
+            writeInt(&buf, Int32(5))
+            FfiConverterString.write(repositoryId, into: &buf)
+            FfiConverterString.write(projectId, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepositoriesInput_lift(_ buf: RustBuffer) throws -> RepositoriesInput {
+    return try FfiConverterTypeRepositoriesInput.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeRepositoriesInput_lower(_ value: RepositoriesInput) -> RustBuffer {
+    return FfiConverterTypeRepositoriesInput.lower(value)
+}
+
+
+
+
+public enum RepositoriesSort: Equatable, Hashable {
+    
+    case name
+    case updated
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension RepositoriesSort: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepositoriesSort: FfiConverterRustBuffer {
+    typealias SwiftType = RepositoriesSort
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepositoriesSort {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .name
+        
+        case 2: return .updated
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: RepositoriesSort, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .name:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .updated:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepositoriesSort_lift(_ buf: RustBuffer) throws -> RepositoriesSort {
+    return try FfiConverterTypeRepositoriesSort.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeRepositoriesSort_lower(_ value: RepositoriesSort) -> RustBuffer {
+    return FfiConverterTypeRepositoriesSort.lower(value)
+}
+
+
+
+
+public enum RepositoriesTab: Equatable, Hashable {
+    
+    case all
+    case inAProject
+    case noProject
+    case archived
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension RepositoriesTab: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepositoriesTab: FfiConverterRustBuffer {
+    typealias SwiftType = RepositoriesTab
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepositoriesTab {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .all
+        
+        case 2: return .inAProject
+        
+        case 3: return .noProject
+        
+        case 4: return .archived
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: RepositoriesTab, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .all:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .inAProject:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .noProject:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .archived:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepositoriesTab_lift(_ buf: RustBuffer) throws -> RepositoriesTab {
+    return try FfiConverterTypeRepositoriesTab.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeRepositoriesTab_lower(_ value: RepositoriesTab) -> RustBuffer {
+    return FfiConverterTypeRepositoriesTab.lower(value)
+}
+
+
+
+
+public enum RepositoryDetailInput: Equatable, Hashable {
+    
+    case setTab(tab: RepositoryTab
+    )
+    case step(direction: StepDirection
+    )
+    case askDelete
+    case cancelDelete
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension RepositoryDetailInput: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepositoryDetailInput: FfiConverterRustBuffer {
+    typealias SwiftType = RepositoryDetailInput
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepositoryDetailInput {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .setTab(tab: try FfiConverterTypeRepositoryTab.read(from: &buf)
+        )
+        
+        case 2: return .step(direction: try FfiConverterTypeStepDirection.read(from: &buf)
+        )
+        
+        case 3: return .askDelete
+        
+        case 4: return .cancelDelete
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: RepositoryDetailInput, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .setTab(tab):
+            writeInt(&buf, Int32(1))
+            FfiConverterTypeRepositoryTab.write(tab, into: &buf)
+            
+        
+        case let .step(direction):
+            writeInt(&buf, Int32(2))
+            FfiConverterTypeStepDirection.write(direction, into: &buf)
+            
+        
+        case .askDelete:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .cancelDelete:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepositoryDetailInput_lift(_ buf: RustBuffer) throws -> RepositoryDetailInput {
+    return try FfiConverterTypeRepositoryDetailInput.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeRepositoryDetailInput_lower(_ value: RepositoryDetailInput) -> RustBuffer {
+    return FfiConverterTypeRepositoryDetailInput.lower(value)
+}
+
+
+
+
+public enum RepositorySkillsInput: Equatable, Hashable {
+    
+    case setFilter(text: String
+    )
+    case setHiddenOnly(hiddenOnly: Bool
+    )
+    case rescan
+    case `open`(path: String
+    )
+    case step(direction: StepDirection
+    )
+    case selectFile(path: String
+    )
+    case setRendered(rendered: Bool
+    )
+    case copyPath
+    case revealInFinder
+    case openInEditor
+    case backToList
+    case backToRepository
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension RepositorySkillsInput: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepositorySkillsInput: FfiConverterRustBuffer {
+    typealias SwiftType = RepositorySkillsInput
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepositorySkillsInput {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .setFilter(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 2: return .setHiddenOnly(hiddenOnly: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 3: return .rescan
+        
+        case 4: return .`open`(path: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 5: return .step(direction: try FfiConverterTypeStepDirection.read(from: &buf)
+        )
+        
+        case 6: return .selectFile(path: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 7: return .setRendered(rendered: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 8: return .copyPath
+        
+        case 9: return .revealInFinder
+        
+        case 10: return .openInEditor
+        
+        case 11: return .backToList
+        
+        case 12: return .backToRepository
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: RepositorySkillsInput, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .setFilter(text):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .setHiddenOnly(hiddenOnly):
+            writeInt(&buf, Int32(2))
+            FfiConverterBool.write(hiddenOnly, into: &buf)
+            
+        
+        case .rescan:
+            writeInt(&buf, Int32(3))
+        
+        
+        case let .`open`(path):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(path, into: &buf)
+            
+        
+        case let .step(direction):
+            writeInt(&buf, Int32(5))
+            FfiConverterTypeStepDirection.write(direction, into: &buf)
+            
+        
+        case let .selectFile(path):
+            writeInt(&buf, Int32(6))
+            FfiConverterString.write(path, into: &buf)
+            
+        
+        case let .setRendered(rendered):
+            writeInt(&buf, Int32(7))
+            FfiConverterBool.write(rendered, into: &buf)
+            
+        
+        case .copyPath:
+            writeInt(&buf, Int32(8))
+        
+        
+        case .revealInFinder:
+            writeInt(&buf, Int32(9))
+        
+        
+        case .openInEditor:
+            writeInt(&buf, Int32(10))
+        
+        
+        case .backToList:
+            writeInt(&buf, Int32(11))
+        
+        
+        case .backToRepository:
+            writeInt(&buf, Int32(12))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepositorySkillsInput_lift(_ buf: RustBuffer) throws -> RepositorySkillsInput {
+    return try FfiConverterTypeRepositorySkillsInput.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeRepositorySkillsInput_lower(_ value: RepositorySkillsInput) -> RustBuffer {
+    return FfiConverterTypeRepositorySkillsInput.lower(value)
+}
+
+
+
+
+public enum RepositoryTab: Equatable, Hashable {
+    
+    case agentSetup
+    case skills
+    case checkouts
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension RepositoryTab: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepositoryTab: FfiConverterRustBuffer {
+    typealias SwiftType = RepositoryTab
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepositoryTab {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .agentSetup
+        
+        case 2: return .skills
+        
+        case 3: return .checkouts
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: RepositoryTab, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .agentSetup:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .skills:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .checkouts:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepositoryTab_lift(_ buf: RustBuffer) throws -> RepositoryTab {
+    return try FfiConverterTypeRepositoryTab.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeRepositoryTab_lower(_ value: RepositoryTab) -> RustBuffer {
+    return FfiConverterTypeRepositoryTab.lower(value)
 }
 
 
@@ -47652,6 +52295,180 @@ public func FfiConverterTypeSetupCell_lift(_ buf: RustBuffer) throws -> SetupCel
 #endif
 @Sendable public func FfiConverterTypeSetupCell_lower(_ value: SetupCell) -> RustBuffer {
     return FfiConverterTypeSetupCell.lower(value)
+}
+
+
+
+
+public enum SkillContentKind: Equatable, Hashable {
+    
+    case loading
+    case failed
+    case markdown
+    case source
+    case tooLarge
+    case notPreviewable
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SkillContentKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSkillContentKind: FfiConverterRustBuffer {
+    typealias SwiftType = SkillContentKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SkillContentKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .loading
+        
+        case 2: return .failed
+        
+        case 3: return .markdown
+        
+        case 4: return .source
+        
+        case 5: return .tooLarge
+        
+        case 6: return .notPreviewable
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SkillContentKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .loading:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .failed:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .markdown:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .source:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .tooLarge:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .notPreviewable:
+            writeInt(&buf, Int32(6))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSkillContentKind_lift(_ buf: RustBuffer) throws -> SkillContentKind {
+    return try FfiConverterTypeSkillContentKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSkillContentKind_lower(_ value: SkillContentKind) -> RustBuffer {
+    return FfiConverterTypeSkillContentKind.lower(value)
+}
+
+
+
+
+public enum SkillGroupKind: Equatable, Hashable {
+    
+    case repository
+    case mac
+    case plugins
+    case notFound
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SkillGroupKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSkillGroupKind: FfiConverterRustBuffer {
+    typealias SwiftType = SkillGroupKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SkillGroupKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .repository
+        
+        case 2: return .mac
+        
+        case 3: return .plugins
+        
+        case 4: return .notFound
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SkillGroupKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .repository:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .mac:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .plugins:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .notFound:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSkillGroupKind_lift(_ buf: RustBuffer) throws -> SkillGroupKind {
+    return try FfiConverterTypeSkillGroupKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSkillGroupKind_lower(_ value: SkillGroupKind) -> RustBuffer {
+    return FfiConverterTypeSkillGroupKind.lower(value)
 }
 
 
@@ -52445,6 +57262,102 @@ fileprivate struct FfiConverterOptionTypePrimaryActionView: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeProjectDeleteConfirmView: FfiConverterRustBuffer {
+    typealias SwiftType = ProjectDeleteConfirmView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeProjectDeleteConfirmView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeProjectDeleteConfirmView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeProjectMissingFolderView: FfiConverterRustBuffer {
+    typealias SwiftType = ProjectMissingFolderView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeProjectMissingFolderView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeProjectMissingFolderView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeProjectOpenWorkView: FfiConverterRustBuffer {
+    typealias SwiftType = ProjectOpenWorkView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeProjectOpenWorkView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeProjectOpenWorkView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeProjectPlanProgressView: FfiConverterRustBuffer {
+    typealias SwiftType = ProjectPlanProgressView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeProjectPlanProgressView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeProjectPlanProgressView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeProjectRefView: FfiConverterRustBuffer {
     typealias SwiftType = ProjectRefView?
 
@@ -52461,6 +57374,30 @@ fileprivate struct FfiConverterOptionTypeProjectRefView: FfiConverterRustBuffer 
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeProjectRefView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeProjectSetupView: FfiConverterRustBuffer {
+    typealias SwiftType = ProjectSetupView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeProjectSetupView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeProjectSetupView.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -52629,6 +57566,126 @@ fileprivate struct FfiConverterOptionTypeRecentThreadsView: FfiConverterRustBuff
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeRecentThreadsView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeRepositoryAddToProjectView: FfiConverterRustBuffer {
+    typealias SwiftType = RepositoryAddToProjectView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeRepositoryAddToProjectView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeRepositoryAddToProjectView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeRepositoryChoiceView: FfiConverterRustBuffer {
+    typealias SwiftType = RepositoryChoiceView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeRepositoryChoiceView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeRepositoryChoiceView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeRepositoryDeleteConfirmView: FfiConverterRustBuffer {
+    typealias SwiftType = RepositoryDeleteConfirmView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeRepositoryDeleteConfirmView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeRepositoryDeleteConfirmView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeRepositoryOpenWorkView: FfiConverterRustBuffer {
+    typealias SwiftType = RepositoryOpenWorkView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeRepositoryOpenWorkView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeRepositoryOpenWorkView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeRepositorySkillDetailView: FfiConverterRustBuffer {
+    typealias SwiftType = RepositorySkillDetailView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeRepositorySkillDetailView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeRepositorySkillDetailView.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -56417,6 +61474,106 @@ fileprivate struct FfiConverterSequenceTypeProjectChoiceView: FfiConverterRustBu
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeProjectGroupView: FfiConverterRustBuffer {
+    typealias SwiftType = [ProjectGroupView]
+
+    public static func write(_ value: [ProjectGroupView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeProjectGroupView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ProjectGroupView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ProjectGroupView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeProjectGroupView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeProjectKeyHintView: FfiConverterRustBuffer {
+    typealias SwiftType = [ProjectKeyHintView]
+
+    public static func write(_ value: [ProjectKeyHintView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeProjectKeyHintView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ProjectKeyHintView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ProjectKeyHintView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeProjectKeyHintView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeProjectPlanGroupView: FfiConverterRustBuffer {
+    typealias SwiftType = [ProjectPlanGroupView]
+
+    public static func write(_ value: [ProjectPlanGroupView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeProjectPlanGroupView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ProjectPlanGroupView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ProjectPlanGroupView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeProjectPlanGroupView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeProjectPlanRowView: FfiConverterRustBuffer {
+    typealias SwiftType = [ProjectPlanRowView]
+
+    public static func write(_ value: [ProjectPlanRowView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeProjectPlanRowView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ProjectPlanRowView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ProjectPlanRowView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeProjectPlanRowView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeProjectRefView: FfiConverterRustBuffer {
     typealias SwiftType = [ProjectRefView]
 
@@ -56484,6 +61641,106 @@ fileprivate struct FfiConverterSequenceTypeProjectRowView: FfiConverterRustBuffe
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeProjectRowView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeProjectSetupStepView: FfiConverterRustBuffer {
+    typealias SwiftType = [ProjectSetupStepView]
+
+    public static func write(_ value: [ProjectSetupStepView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeProjectSetupStepView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ProjectSetupStepView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ProjectSetupStepView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeProjectSetupStepView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeProjectsGroupChoiceView: FfiConverterRustBuffer {
+    typealias SwiftType = [ProjectsGroupChoiceView]
+
+    public static func write(_ value: [ProjectsGroupChoiceView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeProjectsGroupChoiceView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ProjectsGroupChoiceView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ProjectsGroupChoiceView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeProjectsGroupChoiceView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeProjectsSortChoiceView: FfiConverterRustBuffer {
+    typealias SwiftType = [ProjectsSortChoiceView]
+
+    public static func write(_ value: [ProjectsSortChoiceView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeProjectsSortChoiceView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ProjectsSortChoiceView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ProjectsSortChoiceView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeProjectsSortChoiceView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeProjectsTabView: FfiConverterRustBuffer {
+    typealias SwiftType = [ProjectsTabView]
+
+    public static func write(_ value: [ProjectsTabView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeProjectsTabView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ProjectsTabView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ProjectsTabView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeProjectsTabView.read(from: &buf))
         }
         return seq
     }
@@ -56742,6 +61999,81 @@ fileprivate struct FfiConverterSequenceTypeRemoteRepositoryRowView: FfiConverter
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeRepositoriesGroupChoiceView: FfiConverterRustBuffer {
+    typealias SwiftType = [RepositoriesGroupChoiceView]
+
+    public static func write(_ value: [RepositoriesGroupChoiceView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeRepositoriesGroupChoiceView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [RepositoriesGroupChoiceView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [RepositoriesGroupChoiceView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeRepositoriesGroupChoiceView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeRepositoriesSortChoiceView: FfiConverterRustBuffer {
+    typealias SwiftType = [RepositoriesSortChoiceView]
+
+    public static func write(_ value: [RepositoriesSortChoiceView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeRepositoriesSortChoiceView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [RepositoriesSortChoiceView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [RepositoriesSortChoiceView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeRepositoriesSortChoiceView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeRepositoriesTabView: FfiConverterRustBuffer {
+    typealias SwiftType = [RepositoriesTabView]
+
+    public static func write(_ value: [RepositoriesTabView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeRepositoriesTabView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [RepositoriesTabView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [RepositoriesTabView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeRepositoriesTabView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeRepositoryChoiceView: FfiConverterRustBuffer {
     typealias SwiftType = [RepositoryChoiceView]
 
@@ -56767,6 +62099,106 @@ fileprivate struct FfiConverterSequenceTypeRepositoryChoiceView: FfiConverterRus
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeRepositoryGroupView: FfiConverterRustBuffer {
+    typealias SwiftType = [RepositoryGroupView]
+
+    public static func write(_ value: [RepositoryGroupView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeRepositoryGroupView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [RepositoryGroupView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [RepositoryGroupView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeRepositoryGroupView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeRepositoryKeyHintView: FfiConverterRustBuffer {
+    typealias SwiftType = [RepositoryKeyHintView]
+
+    public static func write(_ value: [RepositoryKeyHintView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeRepositoryKeyHintView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [RepositoryKeyHintView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [RepositoryKeyHintView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeRepositoryKeyHintView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeRepositoryMetaItemView: FfiConverterRustBuffer {
+    typealias SwiftType = [RepositoryMetaItemView]
+
+    public static func write(_ value: [RepositoryMetaItemView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeRepositoryMetaItemView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [RepositoryMetaItemView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [RepositoryMetaItemView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeRepositoryMetaItemView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeRepositoryProjectChoiceView: FfiConverterRustBuffer {
+    typealias SwiftType = [RepositoryProjectChoiceView]
+
+    public static func write(_ value: [RepositoryProjectChoiceView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeRepositoryProjectChoiceView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [RepositoryProjectChoiceView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [RepositoryProjectChoiceView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeRepositoryProjectChoiceView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeRepositoryRowView: FfiConverterRustBuffer {
     typealias SwiftType = [RepositoryRowView]
 
@@ -56784,6 +62216,31 @@ fileprivate struct FfiConverterSequenceTypeRepositoryRowView: FfiConverterRustBu
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeRepositoryRowView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeRepositoryTabView: FfiConverterRustBuffer {
+    typealias SwiftType = [RepositoryTabView]
+
+    public static func write(_ value: [RepositoryTabView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeRepositoryTabView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [RepositoryTabView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [RepositoryTabView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeRepositoryTabView.read(from: &buf))
         }
         return seq
     }
@@ -57467,6 +62924,106 @@ fileprivate struct FfiConverterSequenceTypeSkillChoiceView: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeSkillFieldView: FfiConverterRustBuffer {
+    typealias SwiftType = [SkillFieldView]
+
+    public static func write(_ value: [SkillFieldView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSkillFieldView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SkillFieldView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SkillFieldView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSkillFieldView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeSkillFileRowView: FfiConverterRustBuffer {
+    typealias SwiftType = [SkillFileRowView]
+
+    public static func write(_ value: [SkillFileRowView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSkillFileRowView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SkillFileRowView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SkillFileRowView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSkillFileRowView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeSkillGroupView: FfiConverterRustBuffer {
+    typealias SwiftType = [SkillGroupView]
+
+    public static func write(_ value: [SkillGroupView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSkillGroupView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SkillGroupView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SkillGroupView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSkillGroupView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeSkillModeChoiceView: FfiConverterRustBuffer {
+    typealias SwiftType = [SkillModeChoiceView]
+
+    public static func write(_ value: [SkillModeChoiceView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSkillModeChoiceView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SkillModeChoiceView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SkillModeChoiceView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSkillModeChoiceView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeSkillOverrideRowView: FfiConverterRustBuffer {
     typealias SwiftType = [SkillOverrideRowView]
 
@@ -57484,6 +63041,81 @@ fileprivate struct FfiConverterSequenceTypeSkillOverrideRowView: FfiConverterRus
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeSkillOverrideRowView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeSkillRowView: FfiConverterRustBuffer {
+    typealias SwiftType = [SkillRowView]
+
+    public static func write(_ value: [SkillRowView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSkillRowView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SkillRowView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SkillRowView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSkillRowView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeSkillSourceLineView: FfiConverterRustBuffer {
+    typealias SwiftType = [SkillSourceLineView]
+
+    public static func write(_ value: [SkillSourceLineView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSkillSourceLineView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SkillSourceLineView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SkillSourceLineView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSkillSourceLineView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeSkillSourceView: FfiConverterRustBuffer {
+    typealias SwiftType = [SkillSourceView]
+
+    public static func write(_ value: [SkillSourceView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSkillSourceView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SkillSourceView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SkillSourceView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSkillSourceView.read(from: &buf))
         }
         return seq
     }

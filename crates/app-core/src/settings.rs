@@ -709,6 +709,24 @@ impl SettingsScreen {
         self.mcp.opened_for_repository(repository)
     }
 
+    /// The issue tracker a repository's issues come from, when Settings has read it.
+    pub(crate) fn issue_tracker_label(
+        &self,
+        repository: ot_client::domain::RepositoryId,
+    ) -> Option<String> {
+        self.issues.tracker_label(repository)
+    }
+
+    /// The visibility Settings last read for skills (`skills.list`); empty until it did.
+    pub(crate) fn skill_visibility(&self) -> &[ot_client::domain::SkillVisibility] {
+        self.mcp.skill_visibility()
+    }
+
+    /// Why a skill's visibility cannot be changed now (offline, another write), when it cannot.
+    pub(crate) fn skills_block(&self) -> Option<String> {
+        self.mcp.skills_block()
+    }
+
     /// The MCP block of a repository's screen.
     pub(crate) fn mcp_repository_view(
         &self,

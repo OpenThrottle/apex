@@ -14,41 +14,49 @@ struct ActionsBlock: View {
     }
 
     var body: some View {
-        OTVStack(alignment: .leading, spacing: .sm) {
-            OTHStack(spacing: .sm) {
-                Text("Actions").otFont(.headline).foregroundStyle(Tokens.Colors.text)
-                Text(view.countLabel).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+        PageCard(
+            title: view.labels.title, note: view.labels.note, count: view.countLabel
+        ) {
             if view.loading {
-                Text("Loading actions…").otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
+                body(view.labels.loading)
             } else if view.rows.isEmpty && view.form == nil {
-                Text("No actions yet: add a command to run in this repository's checkout")
-                    .otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
+                body(view.labels.empty)
             } else if !view.rows.isEmpty {
-                Card {
-                    VStack(spacing: 0) {
-                        ForEach(Array(view.rows.enumerated()), id: \.element.actionId) { index, row in
-                            if index > 0 { Divider().overlay(Tokens.Colors.border) }
-                            ActionRow(row: row, actions: actions)
-                        }
-                    }
+                ForEach(view.rows, id: \.actionId) { row in
+                    Divider().overlay(Tokens.Colors.border)
+                    ActionRow(row: row, labels: view.labels, actions: actions)
                 }
             }
             if let form = view.form {
-                ActionForm(form: form, working: view.working, actions: actions)
+                Divider().overlay(Tokens.Colors.border)
+                ActionForm(form: form, labels: view.labels, working: view.working, actions: actions)
                     .id(form.actionId ?? "")
             } else {
+                Divider().overlay(Tokens.Colors.border)
                 ReasonButton(
-                    title: "Add action", enabled: view.canAdd, reason: view.addDisabledReason
+                    title: view.labels.add, enabled: view.canAdd, reason: view.addDisabledReason
                 ) { actions(.new) }
+                .otPadding(.horizontal, .lg)
+                .otPadding(.vertical, .md)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
+        }
+    }
+
+    private func body(_ text: String) -> some View {
+        VStack(spacing: 0) {
+            Divider().overlay(Tokens.Colors.border)
+            Text(text).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                .otPadding(.horizontal, .lg)
+                .otPadding(.vertical, .md)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }
 
 private struct ActionRow: View {
     let row: ActionSettingsRowView
+    let labels: ActionsLabelsView
     let actions: (ActionsInput) -> Void
 
     var body: some View {
@@ -71,19 +79,19 @@ private struct ActionRow: View {
             }
             .buttonStyle(.plain)
             .disabled(!row.canEdit)
-            .help("Edit \(row.name)")
-            iconButton("chevron.up", label: "Move \(row.name) up", help: "Move up", enabled: row.canMoveUp) {
+            .help(row.editHelp)
+            iconButton("chevron.up", label: row.moveUpLabel, help: labels.moveUpHelp, enabled: row.canMoveUp) {
                 actions(.moveUp(actionId: row.actionId))
             }
-            iconButton("chevron.down", label: "Move \(row.name) down", help: "Move down", enabled: row.canMoveDown) {
+            iconButton("chevron.down", label: row.moveDownLabel, help: labels.moveDownHelp, enabled: row.canMoveDown) {
                 actions(.moveDown(actionId: row.actionId))
             }
-            iconButton("xmark", label: "Delete \(row.name)", help: "Delete", enabled: row.canDelete) {
+            iconButton("xmark", label: row.deleteLabel, help: labels.deleteHelp, enabled: row.canDelete) {
                 actions(.delete(actionId: row.actionId))
             }
         }
         .otPadding(.vertical, .sm)
-        .otPadding(.horizontal, .md)
+        .otPadding(.horizontal, .lg)
     }
 
     private func iconButton(
@@ -114,14 +122,19 @@ struct KeyChip: View {
 
 private struct ActionForm: View {
     let form: ActionFormView
+    let labels: ActionsLabelsView
     let working: Bool
     let actions: (ActionsInput) -> Void
     @State private var name: String
     @State private var command: String
     @State private var shortcut: String
 
-    init(form: ActionFormView, working: Bool, actions: @escaping (ActionsInput) -> Void) {
+    init(
+        form: ActionFormView, labels: ActionsLabelsView, working: Bool,
+        actions: @escaping (ActionsInput) -> Void
+    ) {
         self.form = form
+        self.labels = labels
         self.working = working
         self.actions = actions
         // The model lags typing by a frame, so the fields hold their own text.
@@ -131,27 +144,24 @@ private struct ActionForm: View {
     }
 
     var body: some View {
-        Card {
+        Group {
             OTVStack(alignment: .leading, spacing: .md) {
                 Text(form.title).otFont(.headline).foregroundStyle(Tokens.Colors.text)
-                field("Name", error: form.nameError, hint: nil) {
-                    TextField("Run tests", text: $name)
+                field(labels.name, error: form.nameError, hint: nil) {
+                    TextField(labels.namePlaceholder, text: $name)
                         .textFieldStyle(.roundedBorder)
                         .onChange(of: name) { _, text in actions(.setName(text: text)) }
                 }
-                field("Command", error: form.commandError, hint: "Runs in a shell, in the repository's checkout.") {
-                    TextField("cargo nextest run", text: $command, axis: .vertical)
+                field(labels.command, error: form.commandError, hint: labels.commandHint) {
+                    TextField(labels.commandPlaceholder, text: $command, axis: .vertical)
                         .lineLimit(3...6)
                         .textFieldStyle(.roundedBorder)
                         .font(.otMono(size: Tokens.FontSize.mono))
                         .onChange(of: command) { _, text in actions(.setCommand(text: text)) }
                 }
-                field(
-                    "Shortcut", error: form.shortcutError,
-                    hint: "Optional: ⌘ plus ⌥, ⇧ or ⌃ and a key, such as cmd+alt+r."
-                ) {
+                field(labels.shortcut, error: form.shortcutError, hint: labels.shortcutHint) {
                     OTHStack(spacing: .md) {
-                        TextField("cmd+alt+r", text: $shortcut)
+                        TextField(labels.shortcutPlaceholder, text: $shortcut)
                             .textFieldStyle(.roundedBorder)
                             .font(.otMono(size: Tokens.FontSize.mono))
                             .onChange(of: shortcut) { _, text in actions(.setShortcut(text: text)) }
@@ -160,19 +170,20 @@ private struct ActionForm: View {
                 }
                 if let error = form.error { Banner(text: error, tone: .danger) }
                 OTHStack(spacing: .md) {
-                    Button("Save") { actions(.save) }
+                    Button(labels.save) { actions(.save) }
                         .buttonStyle(.borderedProminent)
                         .tint(OTTheme.toneActive)
                         .disabled(!form.canSave || working)
                         .help(form.saveDisabledReason ?? "")
-                    Button("Cancel") { actions(.cancel) }
+                    Button(labels.cancel) { actions(.cancel) }
                         .buttonStyle(.bordered)
                 }
                 if !form.canSave, let reason = form.saveDisabledReason {
                     Text(reason).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
                 }
             }
-            .otPadding(.md)
+            .otPadding(.horizontal, .lg)
+            .otPadding(.vertical, .md)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }

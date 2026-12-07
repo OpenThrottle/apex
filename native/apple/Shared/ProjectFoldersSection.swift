@@ -1,4 +1,4 @@
-// A project's folders on its detail screen (OT plan a2a61f62): the root and external folders it looks
+// A project's folders in its detail screen's rail (OT plan a2a61f62): the root and external folders it looks
 // for repositories in, Add folder, Import workspace, Rescan, the remove confirmation and the result
 // of the last add or import. It decides nothing: `ProjectFoldersView` carries every label and what
 // is allowed. The Mac opens a system panel whenever a request counter changes and answers the model
@@ -12,6 +12,8 @@ import UniformTypeIdentifiers
 struct ProjectFoldersSection: View {
     let view: ProjectFoldersView
     let send: (Intent) -> Void
+    /// The typed path's field focus, owned by the page so the setup card's buttons can send you to it.
+    var pathFocus: FocusState<Bool>.Binding
     @State private var typed = ""
     #if os(macOS)
     /// The newest request already answered: a request is one panel, however often the view is drawn.
@@ -34,7 +36,11 @@ struct ProjectFoldersSection: View {
 
     var body: some View {
         OTVStack(alignment: .leading, spacing: .sm) {
-            SectionHeader(text: "Folders")
+            RailHead(title: "Folders") {
+                RailLink(
+                    title: "Rescan", enabled: view.canRescan, reason: view.rescanDisabledReason
+                ) { folders(.rescan) }
+            }
             list
             if let error = view.error { Banner(text: error, tone: .danger) }
             if let result = view.result {
@@ -44,6 +50,7 @@ struct ProjectFoldersSection: View {
                 // Not on the daemon's machine: no native panel, so the path is typed.
                 TextField("/path/to/folder or workspace.code-workspace", text: $typed)
                     .otField()
+                    .focused(pathFocus)
                     .autocorrectionDisabled()
                     #if os(iOS)
                     .textInputAutocapitalization(.never)
@@ -51,10 +58,18 @@ struct ProjectFoldersSection: View {
                     .accessibilityLabel("Folder or workspace path")
             }
             actions
+            if let working = view.working {
+                OTHStack(spacing: .sm) {
+                    ProgressView().controlSize(.small)
+                    Text(working).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                }
+            }
             if !view.canAdd, let reason = view.addDisabledReason {
                 Text(reason).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
             }
-            TouchReasons(reasons: [view.canRescan ? nil : view.rescanDisabledReason])
+            if !view.canRescan, let reason = view.rescanDisabledReason {
+                Text(reason).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+            }
         }
         .alert(
             "Remove folder",
@@ -74,47 +89,40 @@ struct ProjectFoldersSection: View {
 
     @ViewBuilder private var list: some View {
         if view.loading {
-            Text("Loading folders…").otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+            Text("Loading folders…").otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
         } else if view.folders.isEmpty {
             Text(view.emptyMessage ?? "No folders yet").otFont(.body)
                 .foregroundStyle(Tokens.Colors.textMuted)
         } else {
-            Card {
-                VStack(spacing: 0) {
-                    ForEach(Array(view.folders.enumerated()), id: \.element.id) { index, row in
-                        if index > 0 { Divider().overlay(Tokens.Colors.border) }
-                        FolderRow(row: row) { folders(.removeFolder(folderId: row.id)) }
-                    }
-                }
+            ForEach(view.folders, id: \.id) { row in
+                FolderRow(row: row) { folders(.removeFolder(folderId: row.id)) }
             }
-            Text(view.foldersLabel).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
         }
     }
 
     private var actions: some View {
-        OTHStack(spacing: .md) {
-            Button("Add folder") {
-                folders(usesPanel ? .addFolder : .folderChosen(path: path))
-            }
-            .buttonStyle(.bordered)
-            .disabled(!view.canAdd || (!usesPanel && path.isEmpty))
-            .otDisabledHelp(enabled: view.canAdd, reason: view.addDisabledReason)
-            Button("Import workspace") {
-                folders(usesPanel ? .importWorkspace : .workspaceChosen(path: path))
-            }
-            .buttonStyle(.bordered)
-            .disabled(!view.canImport || (!usesPanel && path.isEmpty))
-            .otDisabledHelp(enabled: view.canImport, reason: view.addDisabledReason)
-            Button("Rescan") { folders(.rescan) }
-                .buttonStyle(.bordered)
-                .disabled(!view.canRescan)
-                .otDisabledHelp(enabled: view.canRescan, reason: view.rescanDisabledReason)
-            if let working = view.working {
-                ProgressView().controlSize(.small)
-                Text(working).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
-            }
-            Spacer(minLength: 0)
+        ViewThatFits(in: .horizontal) {
+            OTHStack(spacing: .sm) { addButton; importButton }
+            OTVStack(spacing: .sm) { addButton; importButton }
         }
+    }
+
+    private var addButton: some View {
+        Button { folders(usesPanel ? .addFolder : .folderChosen(path: path)) } label: {
+            Text("Add folder").frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+        .disabled(!view.canAdd || (!usesPanel && path.isEmpty))
+        .otDisabledHelp(enabled: view.canAdd, reason: view.addDisabledReason)
+    }
+
+    private var importButton: some View {
+        Button { folders(usesPanel ? .importWorkspace : .workspaceChosen(path: path)) } label: {
+            Text("Import workspace").frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+        .disabled(!view.canImport || (!usesPanel && path.isEmpty))
+        .otDisabledHelp(enabled: view.canImport, reason: view.addDisabledReason)
     }
 
     #if os(macOS)
@@ -165,32 +173,34 @@ private struct FolderRow: View {
     let remove: () -> Void
 
     var body: some View {
-        OTHStack(alignment: .top, spacing: .md) {
-            OTVStack(alignment: .leading, spacing: .xxs) {
+        RailCard(warn: row.missing) {
+            OTVStack(alignment: .leading, spacing: .xs) {
+                Text(row.path)
+                    .otFont(.mono)
+                    .foregroundStyle(row.missing ? Tokens.Colors.textMuted : Tokens.Colors.text)
+                    .lineLimit(2)
+                    .truncationMode(.head)
+                    .help(row.path)
                 OTHStack(spacing: .sm) {
-                    Text(row.path)
-                        .otFont(.mono)
-                        .foregroundStyle(Tokens.Colors.text)
-                        .lineLimit(1)
-                        .truncationMode(.head)
-                        .help(row.path)
-                    SoftPill(text: row.kindLabel, tone: .neutral)
+                    if let missing = row.missingLabel {
+                        Text(missing).otFont(.body).foregroundStyle(Tokens.Colors.toneWarning)
+                    } else if let label = row.repositoriesLabel {
+                        Text("\(row.kindLabel) \u{b7} \(label)").otFont(.body)
+                            .foregroundStyle(Tokens.Colors.textMuted)
+                    } else {
+                        Text(row.kindLabel).otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
+                    }
+                    OTSpacer(minLength: .sm)
+                    RailLink(
+                        title: "Remove", enabled: row.canRemove, reason: row.removeDisabledReason,
+                        label: "Remove folder \(row.path)", action: remove
+                    )
                 }
-                if let label = row.repositoriesLabel {
-                    Text(label).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                if !row.canRemove, let reason = row.removeDisabledReason {
+                    Text(reason).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
                 }
-                if !row.canRemove { TouchReasons(reasons: [row.removeDisabledReason]) }
             }
-            OTSpacer(minLength: .sm)
-            Button("Remove", role: .destructive, action: remove)
-                .buttonStyle(.bordered)
-                .disabled(!row.canRemove)
-                .otDisabledHelp(enabled: row.canRemove, reason: row.removeDisabledReason)
-                .accessibilityLabel("Remove folder \(row.path)")
         }
-        .otPadding(.vertical, .sm)
-        .otPadding(.horizontal, .md)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

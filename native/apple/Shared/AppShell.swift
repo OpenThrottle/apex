@@ -711,7 +711,7 @@ struct ScreenContainer: View {
 
     /// The route toolbar: the screen's own, or an open issue's, which rides on the Issues view.
     private func routeToolbar(_ view: AppView) -> RouteToolbarView? {
-        if let toolbar = view.toolbar { return toolbar }
+        if let toolbar = view.toolbar { return toolbar.forThisDevice() }
         if case let .issues(issues) = view.screen, issues.detail != nil { return issues.toolbar }
         return nil
     }

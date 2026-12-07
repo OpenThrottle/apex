@@ -162,6 +162,7 @@ mod tests {
             },
             repository_ids: repositories.iter().map(|r| r.id).collect(),
             plan_count: 0,
+            activity: ot_client::PlanActivity::default(),
         }
     }
 
