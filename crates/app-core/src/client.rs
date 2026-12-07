@@ -19,11 +19,11 @@ use ot_client::domain::{
     AgentClient, AgentClientId, AgentStatus, AgentTier, AvatarMime, Chat, ChatChild, ChatCounts,
     ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListFilter, ChatListItem,
     ChatListView as ChatListKind, ChatRuleId, ChatTurn, ChatTurnId, Checkout, CheckoutId, Device,
-    DeviceId, DriverCapabilities, NewProject, NewSchedule, OutputChunk, PermissionChoice, Plan,
-    PlanId, PlanMessage, PlanPatch, PlanRun, PlanSort, ProjectId, ProjectPatch, QuestionAnswers,
-    Repository, RepositoryId, RepositoryPatch, RunId, RunStatus, ScheduleDraft, ScheduleId,
-    ScheduleRun, ScheduleSpec, SearchResults, Task, TaskId, TaskPatch, TurnEdit, UsageRange,
-    WorkStatus,
+    DeviceId, DriverCapabilities, NewPlan, NewProject, NewSchedule, OutputChunk, PermissionChoice,
+    Plan, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, ProjectId,
+    ProjectPatch, QuestionAnswers, Repository, RepositoryId, RepositoryPatch, RunId, RunStatus,
+    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchResults, Task, TaskId, TaskPatch,
+    TurnEdit, UsageRange, WorkStatus,
 };
 use ot_client::{
     AgentSessionChange, Base64Bytes, ChangesBase, ChatAppCall, ChatAppResolution, ChatChanges,
@@ -217,6 +217,26 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         ids: Vec<Uuid>,
     ) -> impl Future<Output = Fallible<Vec<ResolvedItem>>> + Send;
+    /// Create a plan (`plan.create`): "Create plan from issue" makes one, then links the issue.
+    fn plan_create(&self, plan: NewPlan) -> impl Future<Output = Fallible<Plan>> + Send;
+    /// Link an issue to a plan by key or URL (`plan.linkIssue`); the plan's links.
+    fn plan_link_issue(
+        &self,
+        plan_id: PlanId,
+        reference: String,
+    ) -> impl Future<Output = Fallible<Vec<PlanIssueLink>>> + Send;
+    /// Unlink an issue from a plan (`plan.unlinkIssue`); the plan's links.
+    fn plan_unlink_issue(
+        &self,
+        plan_id: PlanId,
+        repository_id: RepositoryId,
+        key: String,
+    ) -> impl Future<Output = Fallible<Vec<PlanIssueLink>>> + Send;
+    /// A plan's linked issues (`plan.issueLinks`).
+    fn plan_issue_links(
+        &self,
+        plan_id: PlanId,
+    ) -> impl Future<Output = Fallible<Vec<PlanIssueLink>>> + Send;
     /// Set or clear a plan's project and repository (`plan.update`).
     fn plan_update(
         &self,
@@ -1452,6 +1472,37 @@ impl AppClient for ot_client::Client {
 
     async fn resolve_items(&self, ids: Vec<Uuid>) -> Fallible<Vec<ResolvedItem>> {
         OtApiClient::item_resolve(self, ids).await.map_err(failure)
+    }
+
+    async fn plan_create(&self, plan: NewPlan) -> Fallible<Plan> {
+        OtApiClient::plan_create(self, plan).await.map_err(failure)
+    }
+
+    async fn plan_link_issue(
+        &self,
+        plan_id: PlanId,
+        reference: String,
+    ) -> Fallible<Vec<PlanIssueLink>> {
+        OtApiClient::plan_link_issue(self, plan_id, reference)
+            .await
+            .map_err(failure)
+    }
+
+    async fn plan_unlink_issue(
+        &self,
+        plan_id: PlanId,
+        repository_id: RepositoryId,
+        key: String,
+    ) -> Fallible<Vec<PlanIssueLink>> {
+        OtApiClient::plan_unlink_issue(self, plan_id, repository_id, key)
+            .await
+            .map_err(failure)
+    }
+
+    async fn plan_issue_links(&self, plan_id: PlanId) -> Fallible<Vec<PlanIssueLink>> {
+        OtApiClient::plan_issue_links(self, plan_id)
+            .await
+            .map_err(failure)
     }
 
     async fn plan_update(&self, id: PlanId, patch: PlanPatch) -> Fallible<Plan> {

@@ -73,6 +73,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "get_work_sessions",
     "health",
     "import_project_workspace",
+    "link_plan_issue",
     "list_chats",
     "list_issue_assignees",
     "list_issue_labels",
@@ -906,6 +907,32 @@ async fn every_tool_works_against_a_real_daemon() -> anyhow::Result<()> {
         )
         .await?;
     assert!(missing.contains("not found"), "{missing}");
+
+    // A plan linked to the issue: read from the plan's repository's tracker.
+    let for_issue = direct
+        .plan_create(ot_client::domain::NewPlan {
+            title: "Fix the crash".to_owned(),
+            author: "tester".to_owned(),
+            category: "feature".to_owned(),
+            repository_id: Some(repo_id.clone()),
+            ..ot_client::domain::NewPlan::default()
+        })
+        .await?;
+    let linked = s
+        .ok(
+            "link_plan_issue",
+            json!({ "planId": for_issue.id.to_string(), "issue": format!("#{key}") }),
+        )
+        .await?;
+    assert_eq!(str_at(&linked, "/issues/0/key")?, key);
+    assert_eq!(str_at(&linked, "/issues/0/title")?, "Crash on launch");
+    let no_issue = s
+        .err(
+            "link_plan_issue",
+            json!({ "planId": for_issue.id.to_string(), "issue": "999" }),
+        )
+        .await?;
+    assert!(no_issue.contains("not found"), "{no_issue}");
 
     // --- notes -------------------------------------------------------------------------------
     let note = s

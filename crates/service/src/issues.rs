@@ -13,8 +13,8 @@ use ot_api::domain::{
     ChatId, ChatIssueLink, HideReason, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel,
     IssueMilestone, IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind,
     IssueTransition, IssueType, IssueUser, JiraProject, LINKED_WORK_KEYS_MAX, LinearTeam,
-    LinkedWork, NewIssue, RepositoryId, SettingKey, SettingsScope, UnixMillis, issue_key_from_url,
-    jira_site_host, mask_secret,
+    LinkedWork, NewIssue, PlanId, PlanIssueLink, RepositoryId, SettingKey, SettingsScope,
+    UnixMillis, issue_key_from_url, jira_site_host, mask_secret,
 };
 use ot_api::{
     ApiError, IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuesStatus, Resolved,
@@ -27,6 +27,20 @@ use tokio_util::sync::CancellationToken;
 
 use crate::Service;
 use crate::rpc::store_error;
+use ot_store::{Refusal, StoreError};
+
+/// The tracker key a link names: `reference` is a key (`42`, `#42`, `ENG-42`) or an issue's URL.
+fn issue_reference_key(reference: &str) -> RpcResult<String> {
+    let reference = reference.trim();
+    if reference.is_empty() {
+        return invalid("name an issue: its key (42, #42, ENG-42) or its URL");
+    }
+    match issue_key_from_url(reference) {
+        Some(key) => Ok(key),
+        None if reference.contains("://") => invalid(format!("{reference} is not an issue's URL")),
+        None => Ok(reference.to_owned()),
+    }
+}
 
 fn invalid<T>(why: impl Into<String>) -> RpcResult<T> {
     Err(ApiError::Invalid(why.into()).into())
@@ -830,22 +844,60 @@ impl Service {
         Ok(checkout.repository_id)
     }
 
+    /// The repository a plan's issues are read from: its run target (ADR-25), the plan's own
+    /// repository, else its project's only one. A plan with neither is refused as `INVALID`.
+    async fn plan_repository(&self, plan_id: PlanId) -> RpcResult<RepositoryId> {
+        match self.store.resolve_run_target(plan_id).await {
+            Ok(target) => Ok(target.repository.id),
+            Err(StoreError::Refused(Refusal::RunTargetNone { .. })) => invalid(
+                "this plan has no repository, so it has no tracker to read issues from; \
+                 give it a repository first",
+            ),
+            Err(err) => Err(store_error(err)),
+        }
+    }
+
+    pub(crate) async fn plan_link_issue(
+        &self,
+        plan_id: PlanId,
+        reference: &str,
+    ) -> RpcResult<Vec<PlanIssueLink>> {
+        let key = issue_reference_key(reference)?;
+        let repository_id = self.plan_repository(plan_id).await?;
+        let issue = self.issues_get(repository_id, &key).await?;
+        self.store
+            .link_plan_issue(plan_id, repository_id, &issue.summary)
+            .await
+            .map_err(store_error)
+    }
+
+    pub(crate) async fn plan_unlink_issue(
+        &self,
+        plan_id: PlanId,
+        repository_id: RepositoryId,
+        key: &str,
+    ) -> RpcResult<Vec<PlanIssueLink>> {
+        self.ensure_plan(plan_id).await?;
+        self.store
+            .unlink_plan_issue(plan_id, repository_id, key)
+            .await
+            .map_err(store_error)
+    }
+
+    pub(crate) async fn plan_issue_links(&self, plan_id: PlanId) -> RpcResult<Vec<PlanIssueLink>> {
+        self.ensure_plan(plan_id).await?;
+        self.store
+            .plan_issue_links(plan_id)
+            .await
+            .map_err(store_error)
+    }
+
     pub(crate) async fn chat_link_issue(
         &self,
         chat_id: ChatId,
         reference: &str,
     ) -> RpcResult<Vec<ChatIssueLink>> {
-        let reference = reference.trim();
-        if reference.is_empty() {
-            return invalid("name an issue: its key (42, #42, ENG-42) or its URL");
-        }
-        let key = match issue_key_from_url(reference) {
-            Some(key) => key,
-            None if reference.contains("://") => {
-                return invalid(format!("{reference} is not an issue's URL"));
-            }
-            None => reference.to_owned(),
-        };
+        let key = issue_reference_key(reference)?;
         let repository_id = self.chat_repository(chat_id).await?;
         let issue = self.issues_get(repository_id, &key).await?;
         self.store
@@ -1767,6 +1819,198 @@ mod tests {
                 .is_some_and(|text| text.contains("at most 100")),
             "{err:?}"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn issues_link_to_a_plan_and_show_as_its_linked_work() -> anyhow::Result<()> {
+        use ot_api::domain::{ChatAccess, IssueSummary, NewChat, RepositoryId};
+
+        let h = harness(FakeTracker::new(IssueTrackerKind::GitHub)).await?;
+        let (m, id) = (&h.module, &h.repo);
+        call(
+            m,
+            "issues.create",
+            json!({ "repositoryId": id, "issue": { "title": "Crash" } }),
+        )
+        .await?;
+        let new_plan = |title: &str, repository: Value| {
+            json!({ "plan": {
+                "title": title, "author": "matt", "category": "feature",
+                "repositoryId": repository,
+            } })
+        };
+        let plan = call(m, "plan.create", new_plan("Fix the crash", id.clone())).await?;
+        let plan_id = plan["id"].clone();
+        call(
+            m,
+            "task.create",
+            json!({ "task": { "planId": plan_id, "title": "Reproduce", "category": "fix" } }),
+        )
+        .await?;
+        let done = call(
+            m,
+            "task.create",
+            json!({ "task": { "planId": plan_id, "title": "Patch", "category": "fix" } }),
+        )
+        .await?;
+        call(
+            m,
+            "task.update",
+            json!({ "id": done["id"], "patch": { "status": "COMPLETED" } }),
+        )
+        .await?;
+
+        let links = call(
+            m,
+            "plan.linkIssue",
+            json!({ "planId": plan_id, "reference": "https://github.com/acme/app/issues/1" }),
+        )
+        .await?;
+        assert_eq!(links.as_array().map(Vec::len), Some(1));
+        assert_eq!(links[0]["key"], json!("1"));
+        assert_eq!(links[0]["displayKey"], json!("#1"));
+        assert_eq!(links[0]["title"], json!("Crash"));
+        assert_eq!(links[0]["repositoryId"], *id);
+        let again = call(
+            m,
+            "plan.linkIssue",
+            json!({ "planId": plan_id, "reference": " #1 " }),
+        )
+        .await?;
+        assert_eq!(again, links, "linking again keeps one link");
+        assert_eq!(
+            call(m, "plan.issueLinks", json!({ "planId": plan_id })).await?,
+            links
+        );
+
+        // The issue's linked work: the plan with its progress, before a linked thread.
+        let summary: IssueSummary = serde_json::from_value(
+            call(m, "issues.list", json!({ "repositoryId": id })).await?["issues"][0].clone(),
+        )?;
+        let repository: RepositoryId = serde_json::from_value(id.clone())?;
+        let chat = h
+            .service
+            .store
+            .create_chat(NewChat {
+                id: None,
+                title: "Look into it".to_owned(),
+                title_set_by_user: true,
+                driver: "claude".to_owned(),
+                model: None,
+                effort: None,
+                access: ChatAccess::default(),
+                targets: Vec::new(),
+            })
+            .await?;
+        h.service
+            .store
+            .link_chat_issue(chat.id, repository, &summary)
+            .await?;
+        let work = call(
+            m,
+            "issues.linkedWork",
+            json!({ "repositoryId": id, "keys": ["1"] }),
+        )
+        .await?;
+        let entries = &work[0]["entries"];
+        assert_eq!(entries.as_array().map(Vec::len), Some(2));
+        assert_eq!(entries[0]["kind"], json!("plan"));
+        assert_eq!(entries[0]["planId"], plan_id);
+        assert_eq!(entries[0]["title"], json!("Fix the crash"));
+        assert_eq!(entries[0]["status"], json!("PENDING"));
+        assert_eq!(entries[0]["completedTasks"], json!(1));
+        assert_eq!(entries[0]["totalTasks"], json!(2));
+        assert_eq!(entries[1]["kind"], json!("thread"));
+
+        // An issue the tracker lacks, and a URL that names no issue, are refused.
+        let missing = call(
+            m,
+            "plan.linkIssue",
+            json!({ "planId": plan_id, "reference": "9" }),
+        )
+        .await;
+        assert!(
+            missing
+                .as_ref()
+                .is_err_and(|e| e.to_string().contains("issue 9")),
+            "{missing:?}"
+        );
+        let pull = call(
+            m,
+            "plan.linkIssue",
+            json!({ "planId": plan_id, "reference": "https://github.com/acme/app/pull/1" }),
+        )
+        .await;
+        assert!(pull.is_err(), "{pull:?}");
+
+        // A plan with no repository is refused; one whose project has a single repository
+        // reads that one's tracker.
+        let bare = call(m, "plan.create", new_plan("No home", Value::Null)).await?;
+        let refused = call(
+            m,
+            "plan.linkIssue",
+            json!({ "planId": bare["id"], "reference": "1" }),
+        )
+        .await;
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|e| e.to_string().contains("has no repository")),
+            "{refused:?}"
+        );
+        let project =
+            call(m, "project.create", json!({ "project": { "name": "App" } })).await?["project"]
+                .clone();
+        call(
+            m,
+            "project.linkRepository",
+            json!({ "projectId": project["id"], "repositoryId": id }),
+        )
+        .await?;
+        call(
+            m,
+            "plan.update",
+            json!({ "id": bare["id"], "patch": { "projectId": project["id"] } }),
+        )
+        .await?;
+        let through_project = call(
+            m,
+            "plan.linkIssue",
+            json!({ "planId": bare["id"], "reference": "1" }),
+        )
+        .await?;
+        assert_eq!(through_project[0]["repositoryId"], *id);
+        let work = call(
+            m,
+            "issues.linkedWork",
+            json!({ "repositoryId": id, "keys": ["1"] }),
+        )
+        .await?;
+        let kinds: Vec<&str> = work[0]["entries"]
+            .as_array()
+            .map(|e| e.iter().filter_map(|e| e["kind"].as_str()).collect())
+            .unwrap_or_default();
+        assert_eq!(
+            kinds,
+            ["plan", "plan", "thread"],
+            "plans first, oldest link first"
+        );
+
+        let left = call(
+            m,
+            "plan.unlinkIssue",
+            json!({ "planId": plan_id, "repositoryId": id, "key": "1" }),
+        )
+        .await?;
+        assert_eq!(left, json!([]));
+        let unknown = call(
+            m,
+            "plan.issueLinks",
+            json!({ "planId": "01890000-0000-7000-8000-000000000000" }),
+        )
+        .await;
+        assert!(unknown.is_err(), "{unknown:?}");
         Ok(())
     }
 

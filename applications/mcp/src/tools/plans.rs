@@ -1,5 +1,5 @@
 //! Plan tools: create_plan, create_plans, get_plan, list_plans_by_status, update_plan,
-//! delete_plan.
+//! delete_plan, link_plan_issue.
 
 use std::sync::Arc;
 
@@ -68,6 +68,15 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             "Fetch a plan by id (UUID). Returns the plan row, including its tags (tag, dimension, \
              source), or not found.",
             get_plan,
+        ),
+        tool::<LinkPlanIssue, _, _>(
+            "link_plan_issue",
+            "Link an issue to a plan, so the plan shows as linked work on the issue. Pass planId \
+             (UUID) and issue: its key (42, #42, ENG-42) or its URL on the tracker. The issue is \
+             read from the tracker of the plan's repository (its own, else its project's only \
+             one); a plan with no repository is refused. Linking again refreshes the stored title \
+             and URL. Nothing is written back to the tracker. Returns the plan's linked issues.",
+            link_plan_issue,
         ),
         tool::<ListPlans, _, _>(
             "list_plans_by_status",
@@ -447,6 +456,27 @@ async fn delete_plan(shared: Arc<Shared>, args: IdArgs) -> ToolResult {
         format!("Plan not found or already deleted: {plan_id}")
     };
     Ok(Outcome::new(text, json!({ "deleted": deleted })))
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LinkPlanIssue {
+    plan_id: String,
+    /// The issue's key (`42`, `#42`, `ENG-42`) or its URL on the tracker.
+    issue: String,
+}
+
+async fn link_plan_issue(shared: Arc<Shared>, args: LinkPlanIssue) -> ToolResult {
+    let plan_id: PlanId = id("planId", &args.plan_id)?;
+    let links = shared
+        .client()
+        .await?
+        .plan_link_issue(plan_id, args.issue)
+        .await?;
+    Ok(Outcome::new(
+        format!("Linked issues of plan {plan_id}:\n{}", pretty(&links)),
+        wrap("issues", &links)?,
+    ))
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

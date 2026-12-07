@@ -15,7 +15,10 @@ use ot_app_core::conversation::ChatView;
 use ot_app_core::driver::{self, Controller, Demo, Options, ViewSink};
 use ot_app_core::memory::MemoryDaemon;
 use ot_app_core::{AppConfig, AppView, Intent, IssueDetailView, IssuesInput, ScreenView, Tab};
-use ot_client::domain::{ChatId, Checkout, CheckoutKind, IssueFilter, IssueSummary, RepositoryId};
+use ot_client::domain::{
+    ChatId, Checkout, CheckoutKind, IssueFilter, IssueSummary, LinkedWorkEntry, NewPlan,
+    RepositoryId,
+};
 
 fn start(daemon: &MemoryDaemon) -> (Controller, Arc<Frames>) {
     let frames = Frames::new();
@@ -365,5 +368,63 @@ async fn the_issues_browser_links_an_issue_to_a_chat_of_its_repository_or_a_new_
         .find(|c| c.repository_id == apex.repository_id && c.kind == CheckoutKind::Primary)
         .context("apex's primary checkout")?;
     assert_eq!(created.targets, vec![primary.id]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_plan_created_for_an_issue_links_it_and_leads_its_linked_work() -> anyhow::Result<()> {
+    let daemon = quick();
+    let (chat_id, checkout) = seeded_chat(&daemon, "Fix the flaky run screen test").await?;
+    let repository_id = checkout.repository_id;
+    let issues = open_issues(&daemon, repository_id).await?;
+    let issue = &issues[0];
+    daemon.chat_link_issue(chat_id, issue.key.clone()).await?;
+
+    let bare = daemon
+        .plan_create(NewPlan {
+            title: "No repository".to_owned(),
+            author: "matt".to_owned(),
+            category: "feature".to_owned(),
+            ..NewPlan::default()
+        })
+        .await?;
+    let refused = daemon.plan_link_issue(bare.id, issue.key.clone()).await;
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|e| e.message.contains("no repository")),
+        "{refused:?}"
+    );
+
+    let plan = daemon
+        .plan_create(NewPlan {
+            title: issue.title.clone(),
+            author: "matt".to_owned(),
+            category: "feature".to_owned(),
+            repository_id: Some(repository_id.to_string()),
+            ..NewPlan::default()
+        })
+        .await?;
+    let links = daemon.plan_link_issue(plan.id, issue.url.clone()).await?;
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].key, issue.key);
+    assert_eq!(links[0].display_key, issue.display_key());
+    assert_eq!(daemon.plan_issue_links(plan.id).await?, links);
+
+    let work = daemon
+        .issues_linked_work(repository_id, vec![issue.key.clone()])
+        .await?;
+    let entries = &work[0].entries;
+    assert_eq!(entries.len(), 2);
+    assert!(
+        matches!(&entries[0], LinkedWorkEntry::Plan { plan_id, total_tasks: 0, .. } if *plan_id == plan.id),
+        "{entries:?}"
+    );
+    assert!(matches!(&entries[1], LinkedWorkEntry::Thread { .. }));
+
+    let left = daemon
+        .plan_unlink_issue(plan.id, repository_id, issue.key.clone())
+        .await?;
+    assert!(left.is_empty());
     Ok(())
 }
