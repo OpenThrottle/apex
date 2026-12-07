@@ -3715,6 +3715,14 @@ impl AppClient for MemoryDaemon {
         self.terminal_dismiss_now(&id)
     }
 
+    async fn terminals_foreground(
+        &self,
+        id: ot_client::TerminalId,
+    ) -> Fallible<ot_client::TerminalForeground> {
+        self.reach()?;
+        self.terminal_foreground_now(&id)
+    }
+
     async fn subscribe_terminals(&self) -> Fallible<TerminalEventStream> {
         self.reach()?;
         Ok(self.subscribe_terminals_now())

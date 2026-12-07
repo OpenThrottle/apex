@@ -37,9 +37,10 @@ use ot_client::{
     ProjectAvatar, ProjectSummary, RepoActionResult, ResolvedItem, RewindConfirm, RewindPreview,
     RewindResult, ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
     ScheduledWorktree, ScheduledWorktreeSize, SettingEntry, ShipMessages, SourceControlStatus,
-    TaskStatusChanged, TerminalEvent, TerminalId, TerminalOutput, TerminalSearchResult,
-    TerminalSummary, TurnSettings, UsageSummary, WakeSetting, WakeSettingUpdate,
-    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState, codes,
+    TaskStatusChanged, TerminalEvent, TerminalForeground, TerminalId, TerminalOutput,
+    TerminalSearchResult, TerminalSummary, TurnSettings, UsageSummary, WakeSetting,
+    WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
+    WorktreeSettingsState, codes,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -1237,6 +1238,11 @@ pub trait AppClient: Send + Sync + 'static {
         id: TerminalId,
     ) -> impl Future<Output = Fallible<TerminalSummary>> + Send;
     fn terminals_dismiss(&self, id: TerminalId) -> impl Future<Output = Fallible<()>> + Send;
+    /// Whether closing `id` would end a job the user started (plan 01a2445b).
+    fn terminals_foreground(
+        &self,
+        id: TerminalId,
+    ) -> impl Future<Output = Fallible<TerminalForeground>> + Send;
     fn subscribe_terminals(&self) -> impl Future<Output = Fallible<TerminalEventStream>> + Send;
     /// `from`: how much of the output the client already holds (plan 01a2445b), for a catch-up
     /// instead of the rendered screen.
@@ -3149,6 +3155,12 @@ impl AppClient for ot_client::Client {
 
     async fn terminals_dismiss(&self, id: TerminalId) -> Fallible<()> {
         OtApiClient::terminals_dismiss(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn terminals_foreground(&self, id: TerminalId) -> Fallible<TerminalForeground> {
+        OtApiClient::terminals_foreground(self, id)
             .await
             .map_err(failure)
     }

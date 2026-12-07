@@ -211,6 +211,22 @@ struct Inner {
     program: Mutex<Option<(i32, Option<String>)>>,
 }
 
+/// Who holds a terminal's foreground ([`Terminal::foreground`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Foreground {
+    /// The shell itself: its prompt, nothing running in front of it.
+    Shell,
+    /// A job the shell started leads the foreground process group.
+    Job {
+        /// The group leader's pid.
+        pid: u32,
+        /// Its executable's name (`vim`, `cargo`), or `None` when it cannot be read.
+        name: Option<String>,
+    },
+    /// The terminal exited, it has no pid, or the PTY gave no answer.
+    Unknown,
+}
+
 /// One running or finished command under a PTY. Cheap to clone; clones share the terminal.
 #[derive(Clone)]
 pub struct Terminal {
@@ -450,28 +466,52 @@ impl Terminal {
         lock(&self.inner.output).screen.title()
     }
 
-    /// The name of the program in the foreground of an interactive shell (`vim`, `cargo`): its
-    /// foreground process group's leader, read as [`Terminal::is_busy`] does. `None` for a command
-    /// terminal, an idle shell, an ended terminal, or when the name cannot be read.
+    /// The name of the program in the foreground of an interactive shell (`vim`, `cargo`): the
+    /// name of its [`Foreground::Job`]. `None` for a command terminal, an idle shell, an ended
+    /// terminal, or when the name cannot be read.
     #[must_use]
     pub fn foreground_program(&self) -> Option<String> {
-        if !self.inner.interactive || !self.is_running() {
+        if !self.inner.interactive {
             return None;
         }
-        let shell = self.inner.pid.and_then(|p| i32::try_from(p).ok())?;
-        let leader = lock(&self.inner.master).process_group_leader()?;
+        match self.foreground() {
+            Foreground::Job { name, .. } => name,
+            Foreground::Shell | Foreground::Unknown => None,
+        }
+    }
+
+    /// Who holds the PTY's foreground: the shell itself, or a job it started. The foreground process
+    /// group (`tcgetpgrp` on the master) is compared with the shell's pid; the shell is a session
+    /// leader (portable-pty calls setsid), so its pid is its group id. A job is named by its group
+    /// leader's executable name. [`Foreground::Unknown`] once the terminal exited, when it has no pid,
+    /// or when the PTY gives no answer.
+    #[must_use]
+    pub fn foreground(&self) -> Foreground {
+        if !self.is_running() {
+            return Foreground::Unknown;
+        }
+        let Some(shell) = self.inner.pid.and_then(|p| i32::try_from(p).ok()) else {
+            return Foreground::Unknown;
+        };
+        let Some(leader) = lock(&self.inner.master).process_group_leader() else {
+            return Foreground::Unknown;
+        };
         if leader == shell {
-            return None;
+            return Foreground::Shell;
         }
+        let Ok(pid) = u32::try_from(leader) else {
+            return Foreground::Unknown;
+        };
         let mut last = lock(&self.inner.program);
-        if let Some((pid, name)) = last.as_ref()
-            && *pid == leader
-        {
-            return name.clone();
-        }
-        let name = process_name(leader);
-        *last = Some((leader, name.clone()));
-        name
+        let name = match last.as_ref() {
+            Some((cached, name)) if *cached == leader => name.clone(),
+            _ => {
+                let name = process_name(leader);
+                *last = Some((leader, name.clone()));
+                name
+            }
+        };
+        Foreground::Job { pid, name }
     }
 
     /// Resolves after input or output since the last call returned (one wake-up is kept, so a
@@ -681,16 +721,20 @@ mod tests {
     fn spec(command: &str) -> TerminalSpec {
         let mut spec = TerminalSpec::new(command, std::env::temp_dir());
         spec.shell = Some("/bin/sh".into());
-        // A login shell reads the profile; a home with none keeps its output off the screen.
-        spec.env = BTreeMap::from([
+        spec.env = spec_env();
+        spec.size = Some((5, 20));
+        spec
+    }
+
+    /// A login shell reads the profile; a home with none keeps its output off the screen.
+    fn spec_env() -> BTreeMap<String, String> {
+        BTreeMap::from([
             ("PATH".to_string(), "/usr/bin:/bin".to_string()),
             (
                 "HOME".to_string(),
                 std::env::temp_dir().to_string_lossy().into_owned(),
             ),
-        ]);
-        spec.size = Some((5, 20));
-        spec
+        ])
     }
 
     fn row(t: &Terminal, line: i32) -> String {
@@ -753,5 +797,47 @@ mod tests {
             t.with_screen(|s| (s.term().grid().screen_lines(), s.term().grid().columns()));
         assert_eq!((rows, cols), (10, 40));
         t.stop().await;
+    }
+
+    fn shell_spec() -> TerminalSpec {
+        let mut spec = TerminalSpec::interactive(std::env::temp_dir());
+        spec.shell = Some("/bin/sh".into());
+        spec.env = spec_env();
+        spec.size = Some((5, 40));
+        spec
+    }
+
+    async fn wait_for(t: &Terminal, want: impl Fn(&Foreground) -> bool) -> Foreground {
+        for _ in 0..200 {
+            let now = t.foreground();
+            if want(&now) {
+                return now;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        t.foreground()
+    }
+
+    #[tokio::test]
+    async fn foreground_follows_the_shells_job() {
+        let t = Terminal::spawn("k", shell_spec()).expect("spawn");
+        assert_eq!(
+            wait_for(&t, |f| *f == Foreground::Shell).await,
+            Foreground::Shell
+        );
+        t.write(b"sleep 30\n".to_vec()).await.expect("write");
+        let job = wait_for(&t, |f| matches!(f, Foreground::Job { .. })).await;
+        assert!(
+            matches!(&job, Foreground::Job { name: Some(n), .. } if n == "sleep"),
+            "{job:?}"
+        );
+        assert_eq!(t.foreground_program().as_deref(), Some("sleep"));
+        t.write(vec![0x03]).await.expect("interrupt");
+        assert_eq!(
+            wait_for(&t, |f| *f == Foreground::Shell).await,
+            Foreground::Shell
+        );
+        t.stop().await;
+        assert_eq!(t.foreground(), Foreground::Unknown);
     }
 }

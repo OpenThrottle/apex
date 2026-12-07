@@ -88,8 +88,8 @@ pub use ot_app_core::{
 pub use pair_phone::PairingScreen;
 pub use repository_sheets::{FolderPanel, PanelFuture, WorkspacePanel};
 pub use shortcuts::{
-    close_focused_terminal, new_terminal, terminal_has_focus, toggle_session_details,
-    toggle_sidebar, toggle_terminal,
+    close_focused_terminal, new_terminal, terminal_close_confirm_open, terminal_has_focus,
+    toggle_session_details, toggle_sidebar, toggle_terminal,
 };
 pub use terminal::head as terminal_head;
 pub use text_scale::{TextScale, TextZoom, use_text_scale, zoom};

@@ -3,6 +3,7 @@
 //! data, lag, the cap), input, resize, stop, restart, dismiss and the exit status. Shell terminals
 //! (plan 74423800): New terminal, where it opens, tab stepping, closing the focused tab, and an
 //! ended shell closing its tab. Stop reads "Stopping…" until the exit arrives (plan a80e5bd0).
+//! Closing a busy shell asks first (plan 01a2445b).
 
 mod common;
 
@@ -822,6 +823,203 @@ async fn stopping_a_shell_closes_its_tab_once_it_ends() -> anyhow::Result<()> {
         .await?;
     assert!(terminal(&view).is_none());
     assert!(daemon.terminals_now().is_empty());
+    Ok(())
+}
+
+// ----- confirm before closing a busy shell (plan 01a2445b) -----
+
+/// The open shell `view` shows, as a terminal id.
+fn shell_id(view: &AppView) -> TerminalId {
+    TerminalId(view.terminal_panel.tabs[0].terminal_id.clone())
+}
+
+#[tokio::test]
+async fn an_idle_shell_asks_the_daemon_and_closes_without_a_prompt() -> anyhow::Result<()> {
+    let daemon = quick();
+    let (controller, frames) = start(&daemon);
+    let view = new_terminal(&controller, &frames, 0).await?;
+    let shell = shell_id(&view);
+
+    controller.intent(Intent::CloseFocusedTerminal);
+    let view = frames
+        .until("closed", |v| v.terminal_panel.tabs.is_empty())
+        .await?;
+    assert!(view.terminal_panel.close_confirm.is_none());
+    assert_eq!(daemon.foreground_checks(), [shell]);
+    assert!(daemon.terminals_now().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_busy_shell_asks_first_and_cancel_keeps_it_running() -> anyhow::Result<()> {
+    let daemon = quick();
+    let (controller, frames) = start(&daemon);
+    let view = new_terminal(&controller, &frames, 0).await?;
+    let shell = shell_id(&view);
+    daemon.terminal_retitled(&shell, "vim notes.md", Some("vim"));
+    daemon.terminal_busy(&shell, true);
+    frames
+        .until("busy", |v| v.terminal_panel.running_count == 1)
+        .await?;
+
+    controller.intent(Intent::DismissTerminal {
+        terminal_id: shell.0.clone(),
+    });
+    let view = frames
+        .until("the confirm", |v| v.terminal_panel.close_confirm.is_some())
+        .await?;
+    let confirm = view
+        .terminal_panel
+        .close_confirm
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("confirm"))?;
+    assert_eq!(confirm.terminal_id, shell.0);
+    assert_eq!(confirm.title, "Terminate the running process in this tab?");
+    assert_eq!(confirm.message, "Closing it will end vim.");
+    assert_eq!(confirm.detail, "vim notes.md");
+    assert_eq!(confirm.process.as_deref(), Some("vim"));
+    assert_eq!(
+        (
+            confirm.confirm_label.as_str(),
+            confirm.cancel_label.as_str()
+        ),
+        ("Terminate", "Cancel")
+    );
+    assert_eq!(view.terminal_panel.tabs.len(), 1, "nothing closed yet");
+
+    // Cancel (Esc): the shell runs on.
+    controller.intent(Intent::CancelCloseTerminal {
+        terminal_id: shell.0.clone(),
+    });
+    let view = frames
+        .until("no confirm", |v| v.terminal_panel.close_confirm.is_none())
+        .await?;
+    assert_eq!(view.terminal_panel.tabs.len(), 1);
+    assert_eq!(daemon.terminals_now().len(), 1);
+
+    // ⌘W again, then Terminate: it closes.
+    controller.intent(Intent::CloseFocusedTerminal);
+    frames
+        .until("the confirm again", |v| {
+            v.terminal_panel.close_confirm.is_some()
+        })
+        .await?;
+    controller.intent(Intent::ConfirmCloseTerminal {
+        terminal_id: shell.0.clone(),
+    });
+    let view = frames
+        .until("closed", |v| v.terminal_panel.tabs.is_empty())
+        .await?;
+    assert!(view.terminal_panel.close_confirm.is_none());
+    assert!(daemon.terminals_now().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_check_still_asks_with_a_generic_message() -> anyhow::Result<()> {
+    let daemon = quick();
+    let (controller, frames) = start(&daemon);
+    let view = new_terminal(&controller, &frames, 0).await?;
+    let shell = shell_id(&view);
+    daemon.set_foreground_fails(true);
+
+    controller.intent(Intent::CloseFocusedTerminal);
+    let view = frames
+        .until("the confirm", |v| v.terminal_panel.close_confirm.is_some())
+        .await?;
+    let confirm = view
+        .terminal_panel
+        .close_confirm
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("confirm"))?;
+    assert_eq!(
+        confirm.message,
+        "Closing it will end the process running in it."
+    );
+    assert_eq!(confirm.process, None);
+
+    // A confirm for another terminal does nothing.
+    controller.intent(Intent::ConfirmCloseTerminal {
+        terminal_id: Uuid::nil().to_string(),
+    });
+    controller.intent(Intent::ConfirmCloseTerminal {
+        terminal_id: shell.0.clone(),
+    });
+    frames
+        .until("closed", |v| v.terminal_panel.tabs.is_empty())
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn tmux_and_actions_close_without_asking() -> anyhow::Result<()> {
+    let daemon = quick();
+    let (controller, frames) = start(&daemon);
+    let view = new_terminal(&controller, &frames, 0).await?;
+    let shell = shell_id(&view);
+    daemon.terminal_retitled(&shell, "tmux", Some("tmux"));
+    daemon.terminal_busy(&shell, true);
+    frames
+        .until("busy", |v| v.terminal_panel.running_count == 1)
+        .await?;
+
+    // tmux outlives the tab: no prompt, as in Terminal.app.
+    controller.intent(Intent::CloseFocusedTerminal);
+    let view = frames
+        .until("closed", |v| v.terminal_panel.tabs.is_empty())
+        .await?;
+    assert!(view.terminal_panel.close_confirm.is_none());
+    assert_eq!(daemon.foreground_checks(), [shell]);
+
+    // A running action has its own Stop button: it closes at once, with no check.
+    let view = run(&daemon, &controller, &frames, "Server", "serve").await?;
+    let action = view.terminal_panel.tabs[0].terminal_id.clone();
+    controller.intent(Intent::DismissTerminal {
+        terminal_id: action,
+    });
+    frames
+        .until("action closed", |v| v.terminal_panel.tabs.is_empty())
+        .await?;
+    assert_eq!(daemon.foreground_checks().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_confirm_goes_when_its_shell_ends_or_is_closed_elsewhere() -> anyhow::Result<()> {
+    let daemon = quick();
+    let (controller, frames) = start(&daemon);
+    new_terminal(&controller, &frames, 0).await?;
+    let view = new_terminal(&controller, &frames, 1).await?;
+    let first = shell_id(&view);
+    let second = TerminalId(view.terminal_panel.tabs[1].terminal_id.clone());
+    daemon.set_foreground_fails(true);
+
+    // The shell ends while the confirm is up: the confirm and the tab go.
+    controller.intent(Intent::DismissTerminal {
+        terminal_id: first.0.clone(),
+    });
+    frames
+        .until("the confirm", |v| v.terminal_panel.close_confirm.is_some())
+        .await?;
+    daemon.shell_exit(&first, TerminalExit::Code(0));
+    let view = frames
+        .until("ended", |v| v.terminal_panel.tabs.len() == 1)
+        .await?;
+    assert!(view.terminal_panel.close_confirm.is_none());
+
+    // Closed elsewhere (`ot`, another window) while the confirm is up: it goes too.
+    controller.intent(Intent::DismissTerminal {
+        terminal_id: second.0.clone(),
+    });
+    frames
+        .until("the confirm", |v| v.terminal_panel.close_confirm.is_some())
+        .await?;
+    daemon.set_foreground_fails(false);
+    daemon.dismiss_terminal_elsewhere(&second)?;
+    let view = frames
+        .until("dismissed", |v| v.terminal_panel.tabs.is_empty())
+        .await?;
+    assert!(view.terminal_panel.close_confirm.is_none());
     Ok(())
 }
 

@@ -556,6 +556,14 @@ pub enum Intent {
     DismissTerminal {
         terminal_id: String,
     },
+    /// Terminate in the close confirm (`TerminalPanelView::close_confirm`): close that shell.
+    ConfirmCloseTerminal {
+        terminal_id: String,
+    },
+    /// Cancel or Esc in the close confirm: the shell runs on.
+    CancelCloseTerminal {
+        terminal_id: String,
+    },
     /// ⌘F (Ctrl+Shift+F off macOS) in the terminal panel: open the find bar over the focused
     /// terminal, or put the keyboard back in its field.
     OpenTerminalSearch,
@@ -4643,6 +4651,8 @@ impl App {
             | Intent::StopTerminal { .. }
             | Intent::RestartTerminal { .. }
             | Intent::DismissTerminal { .. }
+            | Intent::ConfirmCloseTerminal { .. }
+            | Intent::CancelCloseTerminal { .. }
             | Intent::OpenTerminalSearch
             | Intent::CloseTerminalSearch
             | Intent::SetTerminalSearchQuery { .. }

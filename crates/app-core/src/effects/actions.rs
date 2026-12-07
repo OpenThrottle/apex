@@ -132,6 +132,13 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
                 outcome,
             }));
         }
+        Effect::CheckTerminalForeground { terminal_id } => {
+            let outcome = settle(out, client.terminals_foreground(terminal_id.clone()).await);
+            out.send(terminal_event(terminal::Event::Foreground {
+                id: terminal_id,
+                outcome,
+            }));
+        }
         Effect::SearchTerminal {
             terminal_id,
             query,

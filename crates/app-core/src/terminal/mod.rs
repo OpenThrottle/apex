@@ -20,7 +20,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ot_client::{
-    TerminalEvent, TerminalExit, TerminalId, TerminalOutput, TerminalStatus, TerminalSummary,
+    TerminalEvent, TerminalExit, TerminalForeground, TerminalId, TerminalOutput, TerminalStatus,
+    TerminalSummary,
 };
 
 pub use buffer::{BUFFER_CAP, ByteBuffer, TerminalBuffers, TerminalBytes};
@@ -140,6 +141,24 @@ pub fn terminal_chord(key: ChordKey, meta: bool, alt: bool) -> Option<ChordActio
         .map(|chord| chord.action)
 }
 
+/// The close confirm's question (decision 6 of plan 01a2445b), as Terminal.app asks it.
+pub const CLOSE_CONFIRM_TITLE: &str = "Terminate the running process in this tab?";
+
+/// The close confirm's destructive, default button.
+pub const CLOSE_CONFIRM_LABEL: &str = "Terminate";
+
+/// The close confirm's Cancel button (Esc).
+pub const CLOSE_CANCEL_LABEL: &str = "Cancel";
+
+/// What the close confirm says closing ends: the job by name (`vim`), else generically.
+#[must_use]
+pub fn close_confirm_message(process: Option<&str>) -> String {
+    match process.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(process) => format!("Closing it will end {process}."),
+        None => "Closing it will end the process running in it.".to_owned(),
+    }
+}
+
 /// How long before the terminal list resubscribes after its stream ended on its own.
 pub const RESUBSCRIBE_DELAY: Duration = Duration::from_secs(1);
 
@@ -182,6 +201,11 @@ pub enum Event {
     Dismissed {
         id: TerminalId,
         outcome: Result<(), ClientFailure>,
+    },
+    /// `terminals.foreground` answered, for closing shell `id`.
+    Foreground {
+        id: TerminalId,
+        outcome: Result<TerminalForeground, ClientFailure>,
     },
     /// Typing or resizing was refused.
     WriteFailed(ClientFailure),
@@ -234,6 +258,27 @@ pub struct TerminalTabView {
     pub can_dismiss: bool,
 }
 
+/// The confirm before closing a shell whose foreground job is not the shell (plan 01a2445b), ready
+/// to draw as a modal: Terminate (destructive, the default: `Intent::ConfirmCloseTerminal`) and
+/// Cancel (Esc: `Intent::CancelCloseTerminal`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalCloseConfirmView {
+    /// The shell it would close, echoed back by both intents.
+    pub terminal_id: String,
+    /// "Terminate the running process in this tab?"
+    pub title: String,
+    /// "Closing it will end vim.", or a generic line when the job has no name.
+    pub message: String,
+    /// The tab it is about, by its title (`zsh · apex`).
+    pub detail: String,
+    /// The job's name (`vim`), when the daemon knows it.
+    pub process: Option<String>,
+    /// "Terminate".
+    pub confirm_label: String,
+    /// "Cancel".
+    pub cancel_label: String,
+}
+
 /// The bottom panel, ready to draw (`AppView::terminal_panel`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TerminalPanelView {
@@ -270,6 +315,15 @@ pub struct TerminalPanelView {
     pub find_shortcut: String,
     /// The find bar, while it is open.
     pub search: Option<TerminalSearchView>,
+    /// Closing a busy shell waits on this answer, while it is asked.
+    pub close_confirm: Option<TerminalCloseConfirmView>,
+}
+
+/// A close waiting on the user's answer: the shell and its foreground job's name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingClose {
+    id: TerminalId,
+    process: Option<String>,
 }
 
 /// What names a terminal's tab: the action and the checkout, when the app knows them.
@@ -305,6 +359,8 @@ pub struct Terminals {
     seen: Option<Seen>,
     banner: Option<String>,
     search: TerminalSearch,
+    /// The close confirm on screen (plan 01a2445b).
+    pending_close: Option<PendingClose>,
 }
 
 impl Terminals {
@@ -323,6 +379,7 @@ impl Terminals {
             seen: None,
             banner: None,
             search: TerminalSearch::default(),
+            pending_close: None,
         }
     }
 
@@ -462,6 +519,7 @@ impl Terminals {
                 }
                 Err(failure) => Toast::action_failed("Could not close the terminal", &failure),
             },
+            Event::Foreground { id, outcome } => self.foreground_answered(id, outcome),
             // Typing or resizing again would fail the same way: one toast, replaced in place.
             Event::WriteFailed(failure) => {
                 if failure.is_unreachable() {
@@ -520,8 +578,52 @@ impl Terminals {
             }
         };
         effects.extend(self.close_ended_shells());
+        self.drop_stale_close();
         effects.extend(self.follow());
         effects
+    }
+
+    /// `terminals.foreground` answered for closing `id`: close an idle shell at once, ask about a
+    /// busy one, and ask too when the daemon could not say (decision 5 of plan 01a2445b). A shell
+    /// that ended or went away meanwhile needs neither.
+    fn foreground_answered(
+        &mut self,
+        id: TerminalId,
+        outcome: Result<TerminalForeground, ClientFailure>,
+    ) -> Vec<Effect> {
+        if !self.model(&id).is_some_and(TerminalViewModel::is_running) {
+            return Vec::new();
+        }
+        match outcome {
+            Ok(foreground) if !foreground.busy => {
+                if self.pending_close.as_ref().is_some_and(|p| p.id == id) {
+                    self.pending_close = None;
+                }
+                self.dismiss_now(&id)
+            }
+            Ok(foreground) => {
+                self.pending_close = Some(PendingClose {
+                    id,
+                    process: foreground.process,
+                });
+                Vec::new()
+            }
+            Err(_) => {
+                self.pending_close = Some(PendingClose { id, process: None });
+                Vec::new()
+            }
+        }
+    }
+
+    /// Forget the close confirm when its shell has ended or gone.
+    fn drop_stale_close(&mut self) {
+        let stale = self
+            .pending_close
+            .as_ref()
+            .is_some_and(|p| !self.model(&p.id).is_some_and(TerminalViewModel::is_running));
+        if stale {
+            self.pending_close = None;
+        }
     }
 
     /// Close the tab of every shell that has ended, by Stop, `exit`, ⌃D or a crash (plan a80e5bd0):
@@ -651,6 +753,9 @@ impl Terminals {
         };
         let model = self.models.remove(at);
         model.close();
+        if self.pending_close.as_ref().is_some_and(|p| p.id == *id) {
+            self.pending_close = None;
+        }
         if self.attached.as_ref() == Some(id) {
             self.attached = None;
         }
@@ -827,13 +932,45 @@ impl Terminals {
             .map_or_else(Vec::new, TerminalViewModel::restart)
     }
 
+    /// Close `id`'s tab. A running shell asks the daemon what holds its foreground first, and
+    /// closes once that says idle or the user confirms (plan 01a2445b); an action, a shell already
+    /// stopping and an ended shell close at once.
     pub(crate) fn dismiss(&self, id: &TerminalId) -> Vec<Effect> {
+        let Some(model) = self.model(id) else {
+            return Vec::new();
+        };
+        if self.online && model.is_shell() && model.is_running() && !model.is_stopping() {
+            vec![Effect::CheckTerminalForeground {
+                terminal_id: id.clone(),
+            }]
+        } else {
+            self.dismiss_now(id)
+        }
+    }
+
+    fn dismiss_now(&self, id: &TerminalId) -> Vec<Effect> {
         if self.online && self.model(id).is_some() {
             vec![Effect::DismissTerminal {
                 terminal_id: id.clone(),
             }]
         } else {
             Vec::new()
+        }
+    }
+
+    /// Terminate in the close confirm: close the shell it asked about.
+    pub(crate) fn confirm_close(&mut self, id: &TerminalId) -> Vec<Effect> {
+        if self.pending_close.as_ref().is_none_or(|p| p.id != *id) {
+            return Vec::new();
+        }
+        self.pending_close = None;
+        self.dismiss_now(id)
+    }
+
+    /// Cancel (or Esc) in the close confirm: the shell runs on.
+    pub(crate) fn cancel_close(&mut self, id: &TerminalId) {
+        if self.pending_close.as_ref().is_some_and(|p| p.id == *id) {
+            self.pending_close = None;
         }
     }
 
@@ -909,7 +1046,22 @@ impl Terminals {
                 .is_some_and(|id| self.model(id).is_some()),
             find_shortcut: find_shortcut(true),
             search: self.search.view(),
+            close_confirm: self.close_confirm_view(labels),
         }
+    }
+
+    fn close_confirm_view(&self, labels: &Labels<'_>) -> Option<TerminalCloseConfirmView> {
+        let pending = self.pending_close.as_ref()?;
+        let summary = self.model(&pending.id)?.summary();
+        Some(TerminalCloseConfirmView {
+            terminal_id: pending.id.to_string(),
+            title: CLOSE_CONFIRM_TITLE.to_owned(),
+            message: close_confirm_message(pending.process.as_deref()),
+            detail: (labels.title)(summary),
+            process: pending.process.clone(),
+            confirm_label: CLOSE_CONFIRM_LABEL.to_owned(),
+            cancel_label: CLOSE_CANCEL_LABEL.to_owned(),
+        })
     }
 }
 
@@ -943,6 +1095,22 @@ mod tests {
         assert_eq!(
             terminal_chord(ChordKey::Down, true, false),
             Some(ChordAction::ScrollToBottom)
+        );
+    }
+
+    #[test]
+    fn the_close_confirm_names_the_job_or_says_it_generically() {
+        assert_eq!(
+            close_confirm_message(Some("vim")),
+            "Closing it will end vim."
+        );
+        assert_eq!(
+            close_confirm_message(None),
+            "Closing it will end the process running in it."
+        );
+        assert_eq!(
+            close_confirm_message(Some("  ")),
+            close_confirm_message(None)
         );
     }
 

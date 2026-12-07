@@ -40,6 +40,10 @@ pub(super) struct ActionState {
     output_from: Vec<Option<u64>>,
     /// How long after `terminals.stop` the process ends, as the real daemon's does.
     stop_delay: std::time::Duration,
+    /// `terminals.foreground` fails, so a test can see the app ask anyway.
+    foreground_fails: bool,
+    /// `terminals.foreground` calls answered, in order.
+    foreground_checks: Vec<TerminalId>,
 }
 
 /// A regex the app escaped to search literally, as the text it matches: `\x` is `x`. The demo
@@ -657,6 +661,41 @@ impl MemoryDaemon {
         Ok(())
     }
 
+    /// As the real daemon: a running shell is busy while a job other than the shell, tmux or
+    /// screen holds its foreground, named by the program the watcher reported.
+    pub(super) fn terminal_foreground_now(
+        &self,
+        id: &TerminalId,
+    ) -> Fallible<ot_client::TerminalForeground> {
+        let mut state = self.state();
+        let terminal = state
+            .actions_state
+            .terminals
+            .iter()
+            .find(|t| t.id == *id)
+            .cloned()
+            .ok_or_else(|| not_found("terminal"))?;
+        state.actions_state.foreground_checks.push(id.clone());
+        if state.actions_state.foreground_fails {
+            return Err(ClientFailure::new(
+                FailureKind::Other,
+                "the foreground could not be read",
+            ));
+        }
+        let ignored = terminal
+            .program
+            .as_deref()
+            .is_some_and(|p| ot_client::TERMINAL_FOREGROUND_IGNORED.contains(&p));
+        let busy = terminal.kind == TerminalKind::Shell
+            && terminal.status == TerminalStatus::Running
+            && terminal.busy
+            && !ignored;
+        Ok(ot_client::TerminalForeground {
+            busy,
+            process: terminal.program.filter(|_| busy),
+        })
+    }
+
     pub(super) fn subscribe_terminals_now(&self) -> TerminalEventStream {
         let (tx, rx) = mpsc::unbounded_channel();
         self.state().actions_state.list_watchers.push(tx);
@@ -718,6 +757,17 @@ impl MemoryDaemon {
     /// How long a stopped terminal takes to end (none by default), so a test can see "Stopping…".
     pub fn set_stop_delay(&self, delay: std::time::Duration) {
         self.state().actions_state.stop_delay = delay;
+    }
+
+    /// Make `terminals.foreground` fail (or answer again).
+    pub fn set_foreground_fails(&self, fails: bool) {
+        self.state().actions_state.foreground_fails = fails;
+    }
+
+    /// The terminals `terminals.foreground` was asked about, in order.
+    #[must_use]
+    pub fn foreground_checks(&self) -> Vec<TerminalId> {
+        self.state().actions_state.foreground_checks.clone()
     }
 
     /// Every terminal, in start order.
@@ -799,6 +849,15 @@ impl MemoryDaemon {
         checkout_id: CheckoutId,
     ) -> Fallible<TerminalSummary> {
         self.action_run_now(action_id, checkout_id)
+    }
+
+    /// Close a terminal as another client would: the same as `terminals.dismiss`.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for a terminal that does not exist.
+    pub fn dismiss_terminal_elsewhere(&self, id: &TerminalId) -> Fallible<()> {
+        self.terminal_dismiss_now(id)
     }
 
     /// A running terminal becomes busy (a foreground job holds it) or idle, with the event the

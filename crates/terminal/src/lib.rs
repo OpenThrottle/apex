@@ -29,7 +29,9 @@ mod search;
 mod snapshot;
 
 pub use error::TerminalError;
-pub use pty::{Attach, ExitStatus, Launch, Terminal, TerminalId, TerminalSpec, TerminalState};
+pub use pty::{
+    Attach, ExitStatus, Foreground, Launch, Terminal, TerminalId, TerminalSpec, TerminalState,
+};
 pub use read::ScreenText;
 pub use registry::{RegistryConfig, TerminalInfo, TerminalRegistry};
 pub use scrollback::{Limits, Scrollback};
