@@ -17,6 +17,9 @@
 //! - `OT_APP_START_TAB=issues` opens the Issues tab and `OT_APP_OPEN_ISSUE=<key>` also opens that issue
 //!   (screenshots; the demo's are `101` to `106`); `OT_APP_ISSUES_STAGE=edit|delete|assignees|labels|type|
 //!   milestone|new-issue|new-issue-labels|duplicate` then stages that state (with `OT_APP_STEP_DELAY_MS`).
+//! - `OT_APP_ISSUES_TRACKER=linear|jira` binds the demo's apex repository to a demo Linear team (`ENG`) or Jira
+//!   project (`OPS`) with a made-up login before the Issues tab opens (screenshots; use with
+//!   `OT_APP_OPEN_ISSUE=<key>` as `ENG-1` or `OPS-1`, and `OT_APP_STEP_DELAY_MS`).
 //! - `OT_APP_USAGE_PROVIDER=<provider>` filters the Usage tab to one provider, such as `codex`
 //!   (screenshots, demos).
 //! - `OT_APP_OPEN_CHAT=<chat id>` (or `new`) opens a chat as its own screen (screenshots,
@@ -154,6 +157,9 @@ fn prefs_path() -> PathBuf {
 fn start_intents() -> Vec<Intent> {
     let var = |name: &str| std::env::var(name).ok();
     let mut intents = Vec::new();
+    if let Some(tracker) = var("OT_APP_ISSUES_TRACKER") {
+        intents.extend(ot_ui::demo_tracker_intents(&tracker));
+    }
     if let Some(tab) = var("OT_APP_START_TAB") {
         let tab = match tab.as_str() {
             "projects" => Tab::Projects,

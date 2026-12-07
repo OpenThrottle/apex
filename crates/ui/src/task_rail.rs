@@ -25,9 +25,13 @@ pub fn TaskRail(
     onselect: EventHandler<String>,
     /// Drawn above the rows (a progress strip); it scrolls with them.
     head: Option<Element>,
+    /// Whether the rail is a column beside the main pane; `None` follows the window's width class
+    /// (a column when wide, a sheet when narrow). A screen short of room for its other columns
+    /// passes `false` to keep the sheet on a wide window.
+    inline: Option<bool>,
 ) -> Element {
     let wide: Wide = use_context();
-    let wide = wide.0();
+    let wide = inline.unwrap_or_else(|| wide.0());
     // Keep the selected row on screen after a step, scrolling only when it is off screen ("nearest"
     // does nothing for a visible row), so the rail keeps the place the reader had in it.
     let selected: Option<String> = view
@@ -109,7 +113,11 @@ fn RailRow(row: RailRowView, onselect: EventHandler<String>) -> Element {
             class: if row.selected { "rail-row selected" } else { "rail-row" },
             aria_current: if row.selected { "true" },
             onclick: move |_| onselect.call(id.clone()),
-            Dot { tone: row.tone, active: false }
+            if let Some(icon) = row.icon {
+                crate::issues::StateIcon { icon, tone: row.tone }
+            } else {
+                Dot { tone: row.tone, active: false }
+            }
             span { class: "rail-key", "{row.key}" }
             span { class: "rail-title", "{row.title}" }
             if let Some(status) = &row.status {

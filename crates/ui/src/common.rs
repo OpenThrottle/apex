@@ -476,6 +476,12 @@ pub fn Icon(d: &'static str, class: Option<&'static str>, filled: Option<bool>) 
 #[derive(Clone, Copy)]
 pub(crate) struct Wide(pub Signal<bool>);
 
+/// Whether the window has room for a screen's three columns (the `1100px` breakpoint of the shell's
+/// listener): below it a screen that keeps a list rail beside its main pane and a properties column
+/// folds the rail into its sheet. A host without the shell's provider reads as `Wide`.
+#[derive(Clone, Copy)]
+pub(crate) struct Roomy(pub Signal<bool>);
+
 /// The current time, ms since the epoch.
 pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()

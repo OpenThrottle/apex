@@ -263,7 +263,7 @@ async fn the_issues_browser_links_an_issue_to_a_chat_of_its_repository_or_a_new_
     });
     frames
         .until("the issues list", |v| match &v.screen {
-            ScreenView::Issues { view } => view.loaded && !view.rows.is_empty(),
+            ScreenView::Issues { view } => view.loaded && !view.rows().is_empty(),
             _ => false,
         })
         .await?;

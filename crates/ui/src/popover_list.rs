@@ -9,6 +9,7 @@ use dioxus::prelude::*;
 use ot_app_core::{PopoverItem, PopoverList, PopoverRowView, UnderlineTabView, step_tab};
 
 use crate::commander::Highlighted;
+use crate::common::tone;
 use crate::picker::PickerShell;
 
 /// Scrolls the highlighted row into view once the new highlight is painted.
@@ -162,8 +163,11 @@ pub(crate) fn UnderlineTabs(
                     aria_label: tab.accessible_label(),
                     tabindex: if tab.selected { "0" } else { "-1" },
                     onclick: move |_| onpick.call(index),
+                    if let Some(dot) = tab.dot {
+                        span { class: "utab-dot {tone(dot)}", aria_hidden: "true" }
+                    }
                     "{tab.label}"
-                    if let Some(count) = tab.count {
+                    if let Some(count) = tab.count_label.clone() {
                         span { class: "utab-count", aria_hidden: "true", "{count}" }
                     }
                 }

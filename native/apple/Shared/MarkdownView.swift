@@ -132,13 +132,11 @@ private struct MarkdownBlock: View, Equatable {
         case let .table(alignments, header, rows):
             MarkdownTable(alignments: alignments, header: header, rows: rows, style: style)
         case let .collapsible(summary, children):
-            // Drawn expanded until the UI plan that folds it.
-            OTVStack(alignment: .leading, spacing: style.blockSpacing) {
-                Text(attributed(summary, size: style.size, weight: .semibold))
-                    .foregroundStyle(style.color)
-                    .fixedSize(horizontal: false, vertical: true)
-                MarkdownBlocks(blocks: children, style: style, depth: depth + 1)
-            }
+            // Drawn collapsed as a disclosure, like the Dioxus `<details>`.
+            MarkdownCollapsible(
+                summary: attributed(summary, size: style.size, weight: .semibold), children: children,
+                style: style, depth: depth
+            )
         case .rule:
             Rectangle().fill(Tokens.Colors.border).frame(height: 1)
         }
@@ -152,6 +150,27 @@ private struct MarkdownBlock: View, Equatable {
 
     private func attributed(_ content: [Inline], size: CGFloat, weight: Font.Weight = .regular) -> AttributedString {
         markdownInlines(content, style: InlineStyle(size: size, monoSize: style.monoSize, weight: weight, references: style.references))
+    }
+}
+
+/// A `Collapsible` block: its summary line over its blocks, folded until opened.
+private struct MarkdownCollapsible: View {
+    let summary: AttributedString
+    let children: [Block]
+    let style: MarkdownStyle
+    let depth: Int
+    @State private var expanded = false
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            MarkdownBlocks(blocks: children, style: style, depth: depth + 1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .otPadding(.top, .xs)
+        } label: {
+            Text(summary)
+                .foregroundStyle(style.color)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 

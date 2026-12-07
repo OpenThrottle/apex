@@ -37,6 +37,54 @@ use crate::source_control::{
 };
 use crate::worktree_settings::{WorktreeScopeGroupView, scope_picker};
 
+/// The demo repository the dev switch `OT_APP_ISSUES_TRACKER` binds to a tracker.
+const DEMO_REPOSITORY_ID: &str = "00000000-0000-7000-8000-000000001389";
+
+/// The intents that bind the demo source's repository to a demo Linear team (`ENG`, issues
+/// `ENG-1`...) or Jira project (`OPS`), for screenshots: the dev switch `OT_APP_ISSUES_TRACKER=linear|jira`
+/// of both apps. Any other name binds Linear's way; the caller sends them in order.
+#[must_use]
+pub fn demo_tracker_intents(tracker: &str) -> Vec<crate::app::Intent> {
+    use crate::app::Intent;
+    let settings = |input| Intent::IssueSettings { input };
+    let mut intents = vec![
+        settings(IssueSettingsInput::Open),
+        settings(IssueSettingsInput::ScopeChanged {
+            repository_id: Some(DEMO_REPOSITORY_ID.to_owned()),
+        }),
+        settings(IssueSettingsInput::TrackerChosen {
+            tracker: tracker.to_owned(),
+        }),
+    ];
+    if tracker == "jira" {
+        intents.push(settings(IssueSettingsInput::JiraSiteCommitted {
+            text: "demo.atlassian.net".to_owned(),
+        }));
+        intents.push(settings(IssueSettingsInput::CredentialSubmitted {
+            tracker: tracker.to_owned(),
+            credential: IssueCredentialInput {
+                username: "demo@example.com".to_owned(),
+                secret: "demo-jira-token-0123456789".to_owned(),
+            },
+        }));
+        intents.push(settings(IssueSettingsInput::JiraProjectChosen {
+            project: Some("OPS".to_owned()),
+        }));
+    } else {
+        intents.push(settings(IssueSettingsInput::CredentialSubmitted {
+            tracker: tracker.to_owned(),
+            credential: IssueCredentialInput {
+                username: String::new(),
+                secret: "lin_api_demo0123456789abcdef".to_owned(),
+            },
+        }));
+        intents.push(settings(IssueSettingsInput::LinearTeamChosen {
+            team: Some("ENG".to_owned()),
+        }));
+    }
+    intents
+}
+
 const READ_ONLY_REASON: &str = "Issue settings can only be changed from the Mac app";
 
 /// The tracker picker's id for "Follow the forge".

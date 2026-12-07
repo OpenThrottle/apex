@@ -36,6 +36,25 @@ fn PropertyRow(row: PropertyRowView) -> Element {
     } else {
         format!("props-value toned {}", tone(row.tone))
     };
+    // A row that opens a picker is one button: the label, the value and the key cap.
+    if let Some(picker) = row.picker.clone() {
+        let intent = picker.intent.clone();
+        return rsx! {
+            button {
+                class: "props-row props-pick",
+                r#type: "button",
+                aria_haspopup: "dialog",
+                disabled: !picker.can_open,
+                title: picker.disabled_reason.clone().unwrap_or_default(),
+                onclick: move |_| send(intent.clone()),
+                span { class: "props-label", "{row.label}" }
+                span { class: "{class}", "{value}" }
+                if let Some(key) = &row.key {
+                    kbd { class: "keycap", "{key}" }
+                }
+            }
+        };
+    }
     rsx! {
         div { class: "props-row",
             span { class: "props-label", "{row.label}" }

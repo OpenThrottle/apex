@@ -12,6 +12,8 @@ struct TaskRailLayout<Main: View, Head: View>: View {
     let wide: Bool
     @Binding var open: Bool
     let onSelect: (String) -> Void
+    /// The column's width on a wide window; the plan and task screens' list width when nil.
+    var railWidth: CGFloat?
     @ViewBuilder let head: Head
     @ViewBuilder let main: Main
 
@@ -19,7 +21,7 @@ struct TaskRailLayout<Main: View, Head: View>: View {
         if wide {
             HStack(spacing: 0) {
                 TaskRail(view: view, title: title, onSelect: onSelect, head: { head })
-                    .frame(width: OTScale()(Tokens.Layout.list))
+                    .frame(width: railWidth ?? OTScale()(Tokens.Layout.list))
                 Divider()
                 main.frame(maxWidth: .infinity)
             }
@@ -48,11 +50,11 @@ struct TaskRailLayout<Main: View, Head: View>: View {
 extension TaskRailLayout where Head == EmptyView {
     init(
         view: RailView, title: String, wide: Bool, open: Binding<Bool>,
-        onSelect: @escaping (String) -> Void, @ViewBuilder main: () -> Main
+        onSelect: @escaping (String) -> Void, railWidth: CGFloat? = nil, @ViewBuilder main: () -> Main
     ) {
         self.init(
             view: view, title: title, wide: wide, open: open, onSelect: onSelect,
-            head: { EmptyView() }, main: main
+            railWidth: railWidth, head: { EmptyView() }, main: main
         )
     }
 }
@@ -116,13 +118,18 @@ private struct RailGroup: View {
 }
 
 private struct RailRow: View {
+    private let scale = OTScale()
     let row: RailRowView
     let select: () -> Void
 
     var body: some View {
         Button(action: select) {
             OTHStack(spacing: .sm) {
-                Circle().fill(row.tone.color).frame(width: Tokens.Layout.dot, height: Tokens.Layout.dot)
+                if let icon = row.icon {
+                    StateIconView(icon: icon, tone: row.tone).frame(width: scale(12), height: scale(12))
+                } else {
+                    Circle().fill(row.tone.color).frame(width: Tokens.Layout.dot, height: Tokens.Layout.dot)
+                }
                 Text(row.key)
                     .otFont(.caption, design: .monospaced)
                     .foregroundStyle(Tokens.Colors.textMuted)

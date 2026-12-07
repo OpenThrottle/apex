@@ -699,11 +699,28 @@ private struct PhoneShell: View {
 /// Title, back button, connection pill and banner around the current screen.
 struct ScreenContainer: View {
     @ObservedObject var model: AppModel
+    /// What the open issue's keys and its Status menu share (the toolbar is drawn from here).
+    @StateObject private var issueKeys = IssueDetailKeys()
+
+    /// The route toolbar: the screen's own, or an open issue's, which rides on the Issues view.
+    private func routeToolbar(_ view: AppView) -> RouteToolbarView? {
+        if let toolbar = view.toolbar { return toolbar }
+        if case let .issues(issues) = view.screen, issues.detail != nil { return issues.toolbar }
+        return nil
+    }
+
+    private func statusMenu(_ view: AppView) -> AnyView? {
+        guard case let .issues(issues) = view.screen, let detail = issues.detail else { return nil }
+        return AnyView(IssueStatusMenu(
+            menu: detail.statusMenu, send: { model.send(.issues(input: $0)) }, keys: issueKeys
+        ))
+    }
 
     var body: some View {
         NavigationStack {
             Group {
                 if let view = model.view {
+                    let toolbar = routeToolbar(view)
                     VStack(spacing: 0) {
                         if view.problem != nil || view.connection.banner != nil {
                             ConnectionBannerView(
@@ -712,12 +729,13 @@ struct ScreenContainer: View {
                             .otPadding([.horizontal, .top], .lg)
                         }
                         ScreenContent(screen: view.screen, send: model.send, online: view.connection.online)
+                            .environmentObject(issueKeys)
                     }
                     #if os(macOS)
                     // The toolbar's breadcrumb already names the route; a title beside it repeats it.
-                    .navigationTitle(view.toolbar?.breadcrumb == nil ? view.title : "")
+                    .navigationTitle(toolbar?.breadcrumb == nil ? view.title : "")
                     #else
-                    .navigationTitle(view.toolbar?.breadcrumb?.current ?? view.title)
+                    .navigationTitle(toolbar?.breadcrumb?.current ?? view.title)
                     #endif
                     #if os(iOS)
                     .navigationBarTitleDisplayMode(.inline)
@@ -730,8 +748,8 @@ struct ScreenContainer: View {
                                 }
                             }
                         }
-                        if let toolbar = view.toolbar {
-                            RouteToolbarContent(toolbar: toolbar, send: model.send)
+                        if let toolbar {
+                            RouteToolbarContent(toolbar: toolbar, send: model.send, extra: statusMenu(view))
                         }
                         #if os(iOS)
                         ToolbarItem(placement: .primaryAction) {

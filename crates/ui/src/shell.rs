@@ -25,6 +25,14 @@ query.addEventListener('change', (event) => dioxus.send(event.matches));
 await new Promise(() => {});
 ";
 
+/// Tells the page when it has room for three columns (the `Roomy` context).
+const ROOMY_LISTENER: &str = r"
+const query = window.matchMedia('(min-width: 1100px)');
+dioxus.send(query.matches);
+query.addEventListener('change', (event) => dioxus.send(event.matches));
+await new Promise(() => {});
+";
+
 /// Cmd/Ctrl+N, Cmd/Ctrl+Shift+M, Esc, the history keys (Cmd+Left/Right on macOS,
 /// Alt+Left/Right elsewhere) and, on the task screen, the plain left and right arrows (and K and J),
 /// which the
@@ -264,6 +272,14 @@ pub fn Shell(view: AppView) -> Element {
     );
     let mut wide = use_signal(|| true);
     use_context_provider(|| Wide(wide));
+    let mut roomy = use_signal(|| true);
+    use_context_provider(|| crate::common::Roomy(roomy));
+    use_future(move || async move {
+        let mut listener = document::eval(ROOMY_LISTENER);
+        while let Ok(now) = listener.recv::<bool>().await {
+            roomy.set(now);
+        }
+    });
     use_effect(|| {
         document::eval(crate::common::PAN_SCRIPT);
     });
@@ -298,11 +314,26 @@ pub fn Shell(view: AppView) -> Element {
     let drawer_open = shown.is_some_and(|chat| chat.drawer_open);
     // A thread's toolbar rides on its chat view (the chat list and the other screens carry
     // theirs on the app view).
-    let toolbar = view.toolbar.clone().or_else(|| {
-        shown
-            .map(|chat| chat.toolbar.clone())
-            .filter(|toolbar| !toolbar.is_empty())
-    });
+    let toolbar = view
+        .toolbar
+        .clone()
+        .or_else(|| {
+            shown
+                .map(|chat| chat.toolbar.clone())
+                .filter(|toolbar| !toolbar.is_empty())
+        })
+        // The open issue's title bar rides on the Issues view, with its status menu.
+        .or_else(|| match &view.screen {
+            ScreenView::Issues { view } => view.detail.as_ref().map(|_| view.toolbar.clone()),
+            _ => None,
+        });
+    let toolbar_extra = match &view.screen {
+        ScreenView::Issues { view } => view
+            .detail
+            .as_ref()
+            .map(|detail| rsx! { issues::StatusMenu { menu: detail.status_menu.clone() } }),
+        _ => None,
+    };
     let review_open = wide() && shown.is_some_and(|chat| chat.changes.review.is_some());
     let sheet_open = !wide() && shown.is_some_and(|chat| chat.drawer_open && chat.drawer.is_some());
     let on_chats = matches!(
@@ -379,6 +410,7 @@ pub fn Shell(view: AppView) -> Element {
                     terminal_open: view.terminal_panel.open,
                     terminal_running: view.terminal_panel.running_count,
                     toolbar,
+                    toolbar_extra,
                 }
                 ConnectionRow { problem: view.problem.clone(), connection: view.connection.clone() }
                 div { class: "{content_class}", "data-pan": "",
@@ -446,6 +478,8 @@ fn Header(
     /// A screen's route toolbar: breadcrumb, secondary actions and the primary action. The
     /// breadcrumb replaces the plain `title`; the plan detail supplies one.
     toolbar: Option<RouteToolbarView>,
+    // A menu the screen draws in the toolbar, after its menus and before the primary action.
+    toolbar_extra: Option<Element>,
 ) -> Element {
     let sidebar = if sidebar_hidden {
         Control::ShowSidebar
@@ -477,7 +511,7 @@ fn Header(
                 button { class: "back", aria_label: "Back", onclick: move |_| send(Intent::Back), "‹" }
             }
             if let Some(toolbar) = toolbar {
-                RouteToolbar { toolbar, title }
+                RouteToolbar { toolbar, title, extra: toolbar_extra }
             } else {
                 h1 { class: "title", "{title}" }
             }
@@ -543,7 +577,7 @@ fn Header(
 /// secondary actions and the primary action, which may be split into an action and a menu. Every
 /// click sends the [`Intent`] the view carries.
 #[component]
-fn RouteToolbar(toolbar: RouteToolbarView, title: String) -> Element {
+fn RouteToolbar(toolbar: RouteToolbarView, title: String, extra: Option<Element>) -> Element {
     rsx! {
         if let Some(crumbs) = &toolbar.breadcrumb {
             nav { class: "breadcrumb", aria_label: "Breadcrumb",
@@ -578,8 +612,9 @@ fn RouteToolbar(toolbar: RouteToolbarView, title: String) -> Element {
         for (at , action) in toolbar.secondary.iter().enumerate() {
             button {
                 key: "{at}",
-                // Past the first, they fold into the more menu on a narrow toolbar.
-                class: if at == 0 { "btn toolbar-btn" } else { "btn toolbar-btn toolbar-fold" },
+                // Past the first, they fold into the more menu on a narrow toolbar; on a tighter
+                // one (a stepper beside them) the first folds too.
+                class: if at == 0 { "btn toolbar-btn toolbar-fold-first" } else { "btn toolbar-btn toolbar-fold" },
                 disabled: !action.enabled(),
                 title: action.disabled_reason.clone().unwrap_or_default(),
                 onclick: {
@@ -599,9 +634,12 @@ fn RouteToolbar(toolbar: RouteToolbarView, title: String) -> Element {
         for (at , menu) in toolbar.menus.iter().enumerate() {
             ChoiceMenu { key: "{at}", menu: menu.clone() }
         }
-        if !toolbar.more.is_empty() || toolbar.secondary.len() > 1 {
+        if let Some(extra) = extra {
+            {extra}
+        }
+        if !toolbar.more.is_empty() || !toolbar.secondary.is_empty() {
             MoreMenu {
-                folded: toolbar.secondary.iter().skip(1).cloned().collect::<Vec<_>>(),
+                folded: toolbar.secondary.clone(),
                 entries: toolbar.more.clone(),
             }
         }
@@ -669,6 +707,9 @@ fn ChoiceMenu(menu: ToolbarMenuView) -> Element {
 #[component]
 fn MoreMenu(folded: Vec<ToolbarActionView>, entries: Vec<ToolbarActionView>) -> Element {
     let mut open = use_signal(|| false);
+    // With one folded action and no menu entries, the button has nothing to show until the
+    // tighter tier folds that first action too.
+    let tight_only = entries.is_empty() && folded.len() <= 1;
     let rows = folded
         .into_iter()
         .map(|entry| (true, entry))
@@ -676,7 +717,13 @@ fn MoreMenu(folded: Vec<ToolbarActionView>, entries: Vec<ToolbarActionView>) -> 
         .collect::<Vec<_>>();
     rsx! {
         div {
-            class: if entries.is_empty() { "split-btn more-fold-only" } else { "split-btn" },
+            class: if tight_only {
+                "split-btn more-fold-only more-fold-tight"
+            } else if entries.is_empty() {
+                "split-btn more-fold-only"
+            } else {
+                "split-btn"
+            },
             onkeydown: move |event| {
                 if *open.peek() && event.key() == Key::Escape {
                     event.prevent_default();
@@ -697,7 +744,7 @@ fn MoreMenu(folded: Vec<ToolbarActionView>, entries: Vec<ToolbarActionView>) -> 
                     for (at , (fold , entry)) in rows.iter().enumerate() {
                         button {
                             key: "{at}",
-                            class: if *fold { "fold-entry" } else { "" },
+                            class: if *fold && at == 0 { "fold-entry fold-entry-first" } else if *fold { "fold-entry" } else { "" },
                             role: "menuitem",
                             disabled: !entry.enabled(),
                             title: entry.disabled_reason.clone().unwrap_or_default(),

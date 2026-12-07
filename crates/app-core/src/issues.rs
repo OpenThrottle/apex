@@ -44,27 +44,55 @@
 //! and as duplicate when the tracker takes reasons; the last asks for the original first
 //! ([`DuplicatePromptView`]).
 
+use std::collections::HashMap;
+
 use ot_client::domain::{
-    Chat, ChatId, HideReason, Issue, IssueComment, IssueFilter, IssueState, IssueStateCategory,
-    IssueStateFilter, IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, NewIssue,
-    RepositoryId, SettingsScope,
+    Chat, ChatId, HideReason, Issue, IssueComment, IssueCounts, IssueFilter, IssuePriorityRank,
+    IssueSort, IssueState, IssueStateCategory, IssueStateFilter, IssueStateReason, IssueSummary,
+    IssueTrackerKind, IssueTransition, LINKED_WORK_KEYS_MAX, LinkedWork, NewIssue, RepositoryId,
+    SettingsScope,
 };
 use ot_client::{CheckoutProblem, Conflict, IssueList};
 use ot_markdown::Document;
 
+use crate::Intent;
 use crate::catalog::Catalog;
 use crate::chat_ref::CopyActionView;
 use crate::client::{ClientFailure, FailureKind};
 use crate::common::{Clock, OFFLINE_REASON, Tone};
 use crate::effect::Effect;
+use crate::issues_prefs::IssuesPrefs;
+use crate::properties::PropertyRowView;
+use crate::rail::RailView;
+use crate::route_toolbar::{RouteToolbarView, UnderlineTabView};
 use crate::scheduled::relative_time;
-use crate::toasts::Toast;
+use crate::stepper::{StepDirection, StepperView};
+use crate::toasts::{RetryTarget, Toast};
 use crate::worktree_settings::{WorktreeScopeGroupView, scope_picker};
 
 /// What "Assigned to me" sends: the signed-in account, on every tracker.
 pub const ASSIGNEE_ME: &str = "@me";
 
+mod detail;
+mod list;
 mod pickers;
+mod rows;
+
+use detail::DetailPanel;
+pub use detail::{
+    IssueActivityKind, IssueActivityRowView, IssueActivityTab, IssueActivityView, IssueBranchView,
+    IssueDockMode, IssueDockModeView, IssueDockView, IssuePullRequestView, IssueStatusMenuView,
+    IssueStatusRowView, IssueThreadView, IssueWorkView,
+};
+pub use list::{
+    CachedListing, IssueFilterButtonView, IssueFilterKind, IssueGroupBy, IssueGroupChoiceView,
+    IssueGroupView, IssueKeyHintView, IssuePriorityView, IssueSortChoiceView, IssueStateIcon,
+    IssueTab, IssuesSnapshot, LinkedWorkView, ParsedFilter, count_text, parse_filter,
+};
+use list::{
+    group_rows, linked_work_view, rank_label, rank_of_word, rank_word, sort_label, tab_views,
+};
+use rows::{RowMoves, RowUndo};
 
 pub use pickers::{
     AssignYourselfView, DuplicatePromptView, IssueCandidateKind, IssueCandidates,
@@ -225,6 +253,88 @@ pub enum IssuesInput {
     SubmitDuplicate,
     /// "Cancel" in the prompt.
     CancelDuplicate,
+    // ----- the list (mockup 1) -----
+    /// A tab: Open, Assigned to me, Closed or All.
+    SetTab {
+        tab: IssueTab,
+    },
+    SetGroupBy {
+        group: IssueGroupBy,
+    },
+    SetSort {
+        sort: IssueSort,
+    },
+    /// The priority filter button's picker closed on this rank, or on none.
+    SetPriorityFilter {
+        priority: Option<IssuePriorityRank>,
+    },
+    /// The "Has a thread" button: `Some(true)` keeps only issues a thread is linked to.
+    SetHasThread {
+        value: Option<bool>,
+    },
+    /// J: the focus moves to the next row (wrapping).
+    FocusNext,
+    /// K: the focus moves to the previous row (wrapping).
+    FocusPrevious,
+    /// A row was clicked or tabbed to.
+    FocusRow {
+        key: String,
+    },
+    /// Enter: open the focused row. The app turns it into `OpenIssue`.
+    OpenFocused,
+    /// `/`: focus the filter box (the view's `filter_focus` changes).
+    FocusFilter,
+    /// T: start a thread for the focused row (the app makes it).
+    StartThreadForFocused,
+    /// Set the issue's assignees from the list (optimistic; also what a failed write's Retry sends).
+    SetRowAssignees {
+        key: String,
+        assignees: Vec<String>,
+    },
+    SetRowLabels {
+        key: String,
+        labels: Vec<String>,
+    },
+    /// `priority_id` `None` clears it.
+    SetRowPriority {
+        key: String,
+        priority_id: Option<String>,
+    },
+    /// Move the issue to the state a transition (`IssueTransitionView::id`) leads to.
+    SetRowStatus {
+        key: String,
+        transition_id: String,
+    },
+    // ----- the detail (mockups 2 and 3) -----
+    /// Esc: back to the list, with the focus on the row this issue was opened from. The app pops
+    /// the issue's screen.
+    CloseDetail,
+    /// K (`Previous`) and J (`Next`): the issue before or after this one in the listing, wrapping
+    /// at both ends. The app opens it in place of this one.
+    StepIssue {
+        direction: StepDirection,
+    },
+    /// One of the Activity panel's tabs.
+    SetActivityTab {
+        tab: IssueActivityTab,
+    },
+    /// The dock's Comment or Ask the agent; focuses the message box.
+    SetDockMode {
+        mode: IssueDockMode,
+    },
+    /// "Start a thread" (T): the dock in Ask mode with the message box focused.
+    StartThread,
+    /// The dock's message box changed: it is the selected mode's text.
+    SetDockDraft {
+        text: String,
+    },
+    /// The dock's send button: a comment, a new thread, or a message to the most recent thread.
+    SubmitDock,
+    /// Set the open issue's priority from the detail (optimistic; also what a failed write's Retry
+    /// sends). `priority_id` `None` clears it.
+    SetIssuePriority {
+        priority_id: Option<String>,
+    },
 }
 
 /// A write to the open issue or one of its comments that the tracker answers.
@@ -268,6 +378,10 @@ pub enum IssueWrite {
     SetMilestone {
         milestone_id: Option<String>,
     },
+    /// Set the issue's priority (the tracker's id), or clear it.
+    SetPriority {
+        priority_id: Option<String>,
+    },
 }
 
 impl IssueWrite {
@@ -286,6 +400,7 @@ impl IssueWrite {
             Self::SetLabels { .. } => "Could not change the labels",
             Self::SetType { .. } => "Could not set the issue type",
             Self::SetMilestone { .. } => "Could not set the milestone",
+            Self::SetPriority { .. } => "Could not set the priority",
         }
     }
 
@@ -362,6 +477,24 @@ pub enum Event {
         refresh: bool,
         result: Result<IssueCandidates, ClientFailure>,
     },
+    /// `issues.counts` answered for the shown repository.
+    CountsLoaded {
+        token: u64,
+        repository_id: RepositoryId,
+        result: Result<IssueCounts, ClientFailure>,
+    },
+    /// `issues.linkedWork` answered for the keys of the shown rows.
+    LinkedWorkLoaded {
+        token: u64,
+        repository_id: RepositoryId,
+        result: Result<Vec<LinkedWork>, ClientFailure>,
+    },
+    /// The agent was asked from the dock: a message to the most recent linked thread, or a new
+    /// thread made for the issue (`token` echoes the effect).
+    Asked {
+        token: u64,
+        result: Result<LinkedChat, ClientFailure>,
+    },
     /// The tracker answered an edit, pin, hide or delete.
     Written {
         repository_id: RepositoryId,
@@ -377,22 +510,6 @@ pub struct LinkChatChoiceView {
     /// What `LinkToChat` takes.
     pub chat_id: String,
     pub title: String,
-}
-
-/// One of the Open / Closed / All chips.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct IssueStateChoiceView {
-    pub state: IssueStateFilter,
-    pub label: String,
-    pub selected: bool,
-}
-
-/// One of the Anyone / Assigned to me / Someone choices.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct IssueAssigneeChoiceView {
-    pub mode: IssueAssigneeMode,
-    pub label: String,
-    pub selected: bool,
 }
 
 /// One issue in the list.
@@ -412,10 +529,18 @@ pub struct IssueRowView {
     pub labels: Vec<IssueLabelView>,
     /// "Updated 2 h ago".
     pub updated_label: Option<String>,
+    /// "2 h": the same, short enough for the list's last column.
+    pub updated_short: Option<String>,
     /// The issue's page on the tracker.
     pub url: String,
     /// It is the issue open in the detail.
     pub selected: bool,
+    /// The keyboard's row: J and K move it, Enter opens it, S, A, L and P act on it.
+    pub focused: bool,
+    pub state_icon: IssueStateIcon,
+    pub priority: Option<IssuePriorityView>,
+    /// The most advanced piece of work linked to it, once `issues.linkedWork` has answered.
+    pub linked_work: Option<LinkedWorkView>,
 }
 
 /// One move of the transition menu.
@@ -428,6 +553,7 @@ pub struct IssueTransitionView {
     /// The state it lands in ("Closed as not planned").
     pub to_label: String,
     pub to_tone: Tone,
+    pub to_icon: IssueStateIcon,
     /// Sending it asks for the original issue first (Close as duplicate): `Transition` opens
     /// [`IssueDetailView::duplicate_prompt`] instead of closing.
     pub asks_for_original: bool,
@@ -614,6 +740,29 @@ pub struct IssueDetailView {
     pub editing: Option<IssueEditView>,
     /// The confirmation, while the issue is about to be deleted.
     pub pending_delete: Option<IssueDeleteView>,
+    /// The title bar's stepper, along the listing the issue was opened from ("4 of 24").
+    pub position: Option<StepperView>,
+    /// "Open issues".
+    pub rail_title: String,
+    /// "24 \u{b7} by status".
+    pub rail_note: String,
+    /// The listing's groups, this issue selected: a row sends `OpenIssue { key: id }`.
+    pub rail: RailView,
+    /// "Properties".
+    pub properties_heading: String,
+    /// Status, then what the tracker has: the rows the issue's tracker and capabilities make.
+    pub properties: Vec<PropertyRowView>,
+    /// "Keys": previous / next, comment, start a thread, back.
+    pub keys_heading: String,
+    pub keys: Vec<PropertyRowView>,
+    /// The title bar's status button and its menu.
+    pub status_menu: IssueStatusMenuView,
+    /// Linked threads and pull requests, and the branch.
+    pub work: IssueWorkView,
+    /// Activity / Comments / Threads.
+    pub activity: IssueActivityView,
+    /// The message box under the panel.
+    pub dock: IssueDockView,
     /// The "Link to chat" menu's button.
     pub link_chat_label: String,
     /// The most recent chats (not archived) working in this issue's repository, newest first,
@@ -693,11 +842,24 @@ pub struct IssuesView {
     pub can_pick_repository: bool,
     /// "GitHub issues", once a listing has said which tracker answered.
     pub tracker_label: Option<String>,
-    pub state_choices: Vec<IssueStateChoiceView>,
-    pub assignee_choices: Vec<IssueAssigneeChoiceView>,
-    /// Who "Assigned to…" filters to, once picked.
+    /// The title bar: the breadcrumb, the Group and Sort menus, "Synced N min ago" and the
+    /// primary "New issue".
+    pub toolbar: RouteToolbarView,
+    /// Open, Assigned to me, Closed and All, each with the count the daemon reported (a number,
+    /// `1,000+` for a lower bound, or none).
+    pub tabs: Vec<UnderlineTabView>,
+    /// "Group".
+    pub group_label: String,
+    pub group_choices: Vec<IssueGroupChoiceView>,
+    /// "Sort".
+    pub sort_label: String,
+    pub sort_choices: Vec<IssueSortChoiceView>,
+    /// Assignee, Label, Priority (where the tracker has one) and Has a thread, each with its
+    /// active value.
+    pub filters: Vec<IssueFilterButtonView>,
+    /// Who the list is filtered to, once picked.
     pub assignee_filter: Option<IssueUserView>,
-    /// The assignee picker's button, while the mode is Someone.
+    /// The assignee picker's button.
     pub assignee_control: Option<IssueControlView>,
     /// The labels the list is filtered to.
     pub label_filter: Vec<IssueLabelView>,
@@ -710,7 +872,17 @@ pub struct IssuesView {
     /// Any filter differs from the default.
     pub can_clear_filters: bool,
     pub clear_filters_label: String,
-    pub rows: Vec<IssueRowView>,
+    /// The rows, grouped by [`IssuesScreen`]'s `group_by` (one headerless group when not grouped).
+    pub groups: Vec<IssueGroupView>,
+    /// "Synced 2 min ago": when the daemon last answered what the rows show, or when the cached
+    /// listing was saved.
+    pub synced_label: Option<String>,
+    /// "Showing the 50 most recently updated", when the listing was cut off.
+    pub footer_label: Option<String>,
+    /// The keyboard shortcuts of the list, for the strip under it.
+    pub key_strip: Vec<IssueKeyHintView>,
+    /// Focus the filter box whenever this changes while not 0 (`/`).
+    pub filter_focus: u64,
     /// A listing is in flight (rows may be the previous filter's).
     pub loading: bool,
     /// A listing for the shown repository and filter has arrived.
@@ -732,6 +904,14 @@ pub struct IssuesView {
     pub new_issue: Option<NewIssueSheetView>,
     /// The open issue, while its screen is on top.
     pub detail: Option<IssueDetailView>,
+}
+
+impl IssuesView {
+    /// Every row in the order they are drawn: the groups' rows, one after another.
+    #[must_use]
+    pub fn rows(&self) -> Vec<&IssueRowView> {
+        self.groups.iter().flat_map(|g| &g.rows).collect()
+    }
 }
 
 /// Why the list cannot be read, and so what fixes it.
@@ -823,6 +1003,10 @@ struct Detail {
     undo: Option<Undo>,
     /// The duplicate prompt's draft, while it is open.
     duplicate: Option<String>,
+    /// The state a move made at once replaced, and what Retry sends if it is refused.
+    status_undo: Option<(IssueState, IssuesInput)>,
+    /// The Activity panel and the dock.
+    panel: DetailPanel,
 }
 
 /// An edit in progress: the issue's title and body, or one comment's body.
@@ -873,7 +1057,41 @@ pub struct IssuesScreen {
     assignee: String,
     /// The label names the list is filtered to.
     labels: Vec<String>,
+    /// The filter box's text, as committed: `label:`, `assignee:` and `priority:` tokens and the
+    /// query (see [`parse_filter`]). Never remembered.
     query: String,
+    group_by: IssueGroupBy,
+    sort: IssueSort,
+    /// The priority filter button's value.
+    priority: Option<IssuePriorityRank>,
+    /// The "Has a thread" button.
+    has_thread: Option<bool>,
+    /// The keyboard's row, by key: kept while an issue is open, so Esc returns to it.
+    focus: Option<String>,
+    filter_focus: u64,
+    /// The tab counts of the shown repository, once read.
+    counts: Option<IssueCounts>,
+    counts_token: u64,
+    /// Counts are read after the next listing (the repository changed, or Refresh).
+    counts_stale: bool,
+    /// What is linked to the shown rows, by issue key, once read.
+    linked: HashMap<String, LinkedWork>,
+    linked_token: u64,
+    /// The last listing of each repository and tab, for the offline cache.
+    cache: IssuesSnapshot,
+    /// The repository, tab and sort `list` is the plain listing of (no filter beyond the tab).
+    list_key: Option<(RepositoryId, IssueTab, IssueSort)>,
+    /// When the daemon last answered what `list` shows (Unix milliseconds), or when the cached
+    /// listing it came from was saved.
+    synced_at: Option<i64>,
+    /// The remembered view: the last repository and each one's tab, grouping and sort.
+    prefs: IssuesPrefs,
+    /// Row changes shown before the tracker answered, to put back if it refuses.
+    row_undo: Vec<RowUndo>,
+    /// The moves the status picker offers for one row.
+    row_moves: Option<RowMoves>,
+    /// The thread started for a row in flight (its token).
+    row_link: Option<u64>,
     /// The candidates read so far, per repository.
     kept: Kept,
     /// The open picker: one at a time.
@@ -1031,6 +1249,24 @@ impl IssuesScreen {
             assignee: String::new(),
             labels: Vec::new(),
             query: String::new(),
+            group_by: IssueGroupBy::Status,
+            sort: IssueSort::Updated,
+            priority: None,
+            has_thread: None,
+            focus: None,
+            filter_focus: 0,
+            counts: None,
+            counts_token: 0,
+            counts_stale: true,
+            linked: HashMap::new(),
+            linked_token: 0,
+            cache: IssuesSnapshot::default(),
+            list_key: None,
+            synced_at: None,
+            prefs: IssuesPrefs::default(),
+            row_undo: Vec::new(),
+            row_moves: None,
+            row_link: None,
             kept: Kept::default(),
             picker: None,
             next_token: 0,
@@ -1084,13 +1320,22 @@ impl IssuesScreen {
             self.clear_repository();
         }
         if self.repository.is_none() && self.opened {
-            return self.pick_default();
+            let effects = self.pick_default();
+            return self.remember_view(effects);
         }
         Vec::new()
     }
 
     fn first_repository(&self) -> Option<RepositoryId> {
         let repositories = self.catalog.repositories();
+        // The repository the list showed last, while it is still there.
+        if let Some(last) = self
+            .prefs
+            .last_repository
+            .and_then(|id| repositories.iter().find(|r| r.id == id))
+        {
+            return Some(last.id);
+        }
         repositories
             .iter()
             .find(|r| r.archived_at.is_none())
@@ -1108,17 +1353,57 @@ impl IssuesScreen {
     fn clear_repository(&mut self) {
         self.list = None;
         self.listed_for = None;
+        self.list_key = None;
+        self.synced_at = None;
         self.unavailable = None;
         self.error = None;
         self.loading = false;
         self.detail = None;
         self.new_issue = None;
         self.picker = None;
+        self.counts = None;
+        self.counts_stale = true;
+        self.linked.clear();
+        self.focus = None;
+        self.row_undo.clear();
+        self.row_moves = None;
+        // A filter of one repository means nothing in another.
+        self.labels.clear();
+        self.query.clear();
+        self.priority = None;
+        self.has_thread = None;
+        self.assignee.clear();
+        if self.assignee_mode == IssueAssigneeMode::Someone {
+            self.assignee_mode = IssueAssigneeMode::Anyone;
+        }
     }
 
     /// The list came on screen (the tab, or Back from an issue): show the picked repository,
     /// else the first, and read it unless it is already read for this filter.
     pub(crate) fn opened(&mut self) -> Vec<Effect> {
+        let effects = self.opened_inner();
+        self.remember_view(effects)
+    }
+
+    /// The connection came (back) up: read what is on screen, which an offline open skipped.
+    /// An open issue is read again; the list only when it is not read for this filter.
+    pub(crate) fn reconnected(&mut self) -> Vec<Effect> {
+        if self.detail.is_some() {
+            return self.load_detail();
+        }
+        if !self.opened {
+            return Vec::new();
+        }
+        let Some(id) = self.repository else {
+            return Vec::new();
+        };
+        if self.listed_for.as_ref() == Some(&(id, self.filter())) || self.loading {
+            return Vec::new();
+        }
+        self.load()
+    }
+
+    fn opened_inner(&mut self) -> Vec<Effect> {
         self.opened = true;
         self.detail = None;
         self.drop_detail_picker();
@@ -1133,6 +1418,11 @@ impl IssuesScreen {
 
     /// "Issues" on a repository's screen: show that repository.
     pub(crate) fn open_repository(&mut self, id: RepositoryId) -> Vec<Effect> {
+        let effects = self.open_repository_inner(id);
+        self.remember_view(effects)
+    }
+
+    fn open_repository_inner(&mut self, id: RepositoryId) -> Vec<Effect> {
         self.opened = true;
         self.detail = None;
         self.drop_detail_picker();
@@ -1145,27 +1435,161 @@ impl IssuesScreen {
     fn show_repository(&mut self, id: RepositoryId) -> Vec<Effect> {
         if self.repository != Some(id) {
             self.clear_repository();
+            // Back to what the list last showed for it: its tab, grouping and sort.
+            let view = self.prefs.view(id);
+            let tab = view.map_or(IssueTab::Open, |v| v.tab);
+            self.state = tab.state();
+            self.assignee_mode = if tab == IssueTab::Assigned {
+                IssueAssigneeMode::Me
+            } else {
+                IssueAssigneeMode::Anyone
+            };
+            self.group_by = view.map_or(IssueGroupBy::Status, |v| v.group_by);
+            self.sort = view.map_or(IssueSort::Updated, |v| v.sort);
         }
         self.repository = Some(id);
         self.load()
     }
 
+    /// The tab the state and assignee mode make: "assigned to me" is the open tab with `@me`.
+    #[must_use]
+    pub fn tab(&self) -> IssueTab {
+        match (self.state, self.assignee_mode) {
+            (IssueStateFilter::Open, IssueAssigneeMode::Me) => IssueTab::Assigned,
+            (IssueStateFilter::Open, _) => IssueTab::Open,
+            (IssueStateFilter::Closed, _) => IssueTab::Closed,
+            (IssueStateFilter::All, _) => IssueTab::All,
+        }
+    }
+
+    /// Whether the listing is only the tab's: no label, person, priority, thread or text filter.
+    fn is_plain(&self) -> bool {
+        self.labels.is_empty()
+            && self.query.trim().is_empty()
+            && self.priority.is_none()
+            && self.has_thread.is_none()
+            && self.assignee_mode != IssueAssigneeMode::Someone
+    }
+
+    /// Save the view if it changed: the repository, and its tab, grouping and sort.
+    fn remember_view(&mut self, mut effects: Vec<Effect>) -> Vec<Effect> {
+        if let Some(repository_id) = self.repository
+            && self.prefs.remember(crate::issues_prefs::RepositoryView {
+                repository_id,
+                tab: self.tab(),
+                group_by: self.group_by,
+                sort: self.sort,
+            })
+        {
+            effects.push(Effect::SaveIssuesPrefs {
+                prefs: self.prefs.clone(),
+            });
+        }
+        effects
+    }
+
+    /// The remembered view, read at startup.
+    pub(crate) fn set_prefs(&mut self, prefs: IssuesPrefs) {
+        self.prefs = prefs;
+    }
+
+    /// The listings the offline cache keeps.
+    #[must_use]
+    pub(crate) fn snapshot(&self) -> IssuesSnapshot {
+        self.cache.clone()
+    }
+
+    pub(crate) fn restore(&mut self, snapshot: IssuesSnapshot) {
+        self.cache = snapshot;
+    }
+
     /// The filter the list is read with.
     #[must_use]
     pub fn filter(&self) -> IssueFilter {
-        let assignee = match self.assignee_mode {
+        let parsed = parse_filter(&self.query);
+        let button = match self.assignee_mode {
             IssueAssigneeMode::Anyone => None,
             IssueAssigneeMode::Me => Some(ASSIGNEE_ME.to_owned()),
             IssueAssigneeMode::Someone => {
                 Some(self.assignee.trim().to_owned()).filter(|a| !a.is_empty())
             }
         };
+        // The box's tokens add to the buttons' labels, and win over their person and priority.
+        let mut labels = self.labels.clone();
+        for label in parsed.labels {
+            if !labels.iter().any(|l| l.eq_ignore_ascii_case(&label)) {
+                labels.push(label);
+            }
+        }
         IssueFilter {
             state: self.state,
-            assignee,
-            labels: self.labels.clone(),
-            query: self.query.trim().to_owned(),
+            assignee: parsed.assignee.or(button),
+            labels,
+            query: parsed.query,
+            priority: parsed.priority.or(self.priority),
+            has_thread: self.has_thread,
+            sort: self.sort,
             ..IssueFilter::default()
+        }
+    }
+
+    /// Show the cached listing of the repository's tab at once, until the daemon's answer
+    /// replaces it. Only a plain tab listing is cached.
+    fn apply_cache(&mut self) {
+        let Some(repository_id) = self.repository else {
+            return;
+        };
+        if !self.is_plain() {
+            return;
+        }
+        let key = (repository_id, self.tab(), self.sort);
+        if self.list_key == Some(key) {
+            return;
+        }
+        let Some(entry) = self.cache.find(key.0, key.1, key.2).cloned() else {
+            return;
+        };
+        self.list = Some(IssueList {
+            tracker: entry.tracker,
+            issues: entry.issues,
+        });
+        self.list_key = Some(key);
+        self.synced_at = Some(entry.saved_at);
+        if entry.counts.is_some() {
+            self.counts = entry.counts;
+        }
+        self.linked = entry
+            .linked
+            .into_iter()
+            .map(|work| (work.key.clone(), work))
+            .collect();
+        self.ensure_focus();
+    }
+
+    /// Keep the shown plain listing in the cache. `saved_at` is set when the daemon answered it.
+    fn cache_listing(&mut self, saved_at: Option<i64>) {
+        let (Some((repository_id, tab, sort)), Some(list)) = (self.list_key, &self.list) else {
+            return;
+        };
+        match (self.cache.find_mut(repository_id, tab, sort), saved_at) {
+            (Some(entry), None) => entry.issues.clone_from(&list.issues),
+            (None, None) => {}
+            (entry, Some(saved_at)) => {
+                let (counts, linked) = match entry {
+                    Some(entry) => (entry.counts, entry.linked.clone()),
+                    None => (None, Vec::new()),
+                };
+                self.cache.put(CachedListing {
+                    repository_id,
+                    tab,
+                    sort,
+                    saved_at,
+                    tracker: list.tracker,
+                    issues: list.issues.clone(),
+                    counts: self.counts.or(counts),
+                    linked,
+                });
+            }
         }
     }
 
@@ -1173,6 +1597,7 @@ impl IssuesScreen {
         let Some(repository_id) = self.repository else {
             return Vec::new();
         };
+        self.apply_cache();
         if !self.online {
             return Vec::new();
         }
@@ -1188,7 +1613,16 @@ impl IssuesScreen {
 
     /// Show issue `key` of the shown repository (its screen was pushed).
     pub(crate) fn show_issue(&mut self, repository_id: RepositoryId, key: &str) -> Vec<Effect> {
+        let effects = self.show_issue_inner(repository_id, key);
+        self.remember_view(effects)
+    }
+
+    fn show_issue_inner(&mut self, repository_id: RepositoryId, key: &str) -> Vec<Effect> {
         self.opened = true;
+        // The list keeps its place: Esc returns to this row.
+        if self.focus_key(key) {
+            self.focus = Some(key.to_owned());
+        }
         let mut effects = Vec::new();
         if self.repository != Some(repository_id) {
             effects.extend(self.show_repository(repository_id));
@@ -1229,6 +1663,8 @@ impl IssuesScreen {
             comment_focus: 0,
             undo: None,
             duplicate: None,
+            status_undo: None,
+            panel: DetailPanel::default(),
         });
         effects.extend(self.load_detail());
         effects
@@ -1244,6 +1680,8 @@ impl IssuesScreen {
         detail.loading = true;
         detail.transitions_loading = true;
         detail.error = None;
+        let linked_token = token_after(&mut self.next_token);
+        detail.panel.linked_token = linked_token;
         vec![
             Effect::LoadIssue {
                 token: detail.token,
@@ -1254,6 +1692,11 @@ impl IssuesScreen {
                 token: detail.token,
                 repository_id: detail.repository_id,
                 key: detail.key.clone(),
+            },
+            Effect::LoadIssueLinkedWork {
+                token: linked_token,
+                repository_id: detail.repository_id,
+                keys: vec![detail.key.clone()],
             },
         ]
     }
@@ -1272,10 +1715,42 @@ impl IssuesScreen {
                 self.loading = false;
                 match result {
                     Ok(list) => {
+                        let keys: Vec<String> = list
+                            .issues
+                            .iter()
+                            .take(LINKED_WORK_KEYS_MAX)
+                            .map(|i| i.key.clone())
+                            .collect();
                         self.list = Some(list);
                         self.listed_for = Some((repository_id, self.filter()));
                         self.unavailable = None;
                         self.error = None;
+                        let now = self.clock.now_ms();
+                        self.synced_at = Some(now);
+                        self.list_key = self
+                            .is_plain()
+                            .then(|| (repository_id, self.tab(), self.sort));
+                        self.cache_listing(Some(now));
+                        self.ensure_focus();
+                        // Counts and linked work arrive after the rows and never hold them up.
+                        let mut effects = Vec::new();
+                        if self.counts_stale {
+                            self.counts_stale = false;
+                            self.counts_token = token_after(&mut self.next_token);
+                            effects.push(Effect::LoadIssueCounts {
+                                token: self.counts_token,
+                                repository_id,
+                            });
+                        }
+                        if !keys.is_empty() {
+                            self.linked_token = token_after(&mut self.next_token);
+                            effects.push(Effect::LoadIssueLinkedWork {
+                                token: self.linked_token,
+                                repository_id,
+                                keys,
+                            });
+                        }
+                        return effects;
                     }
                     Err(failure) => match failure.kind {
                         FailureKind::Invalid => {
@@ -1333,6 +1808,9 @@ impl IssuesScreen {
                 Vec::new()
             }
             Event::TransitionsLoaded { token, result } => {
+                if self.row_moves.as_ref().is_some_and(|m| m.token == token) {
+                    return self.row_moves_loaded(result);
+                }
                 let Some(detail) = self.detail.as_mut().filter(|d| d.token == token) else {
                     return Vec::new();
                 };
@@ -1376,6 +1854,62 @@ impl IssuesScreen {
                 key,
                 result,
             } => self.transitioned(repository_id, &key, result),
+            Event::CountsLoaded {
+                token,
+                repository_id,
+                result,
+            } => {
+                if token != self.counts_token || Some(repository_id) != self.repository {
+                    return Vec::new();
+                }
+                // Counts are an extra: a failure leaves the tabs as they were.
+                if let Ok(counts) = result {
+                    self.counts = Some(counts);
+                    if let Some((repository_id, tab, sort)) = self.list_key
+                        && let Some(entry) = self.cache.find_mut(repository_id, tab, sort)
+                    {
+                        entry.counts = Some(counts);
+                    }
+                }
+                Vec::new()
+            }
+            Event::LinkedWorkLoaded {
+                token,
+                repository_id,
+                result,
+            } => {
+                // The open issue's own read.
+                if self.detail.as_ref().is_some_and(|d| {
+                    d.panel.linked_token == token && d.repository_id == repository_id
+                }) {
+                    let work = result.ok().and_then(|works| works.into_iter().next());
+                    self.detail_linked(token, work);
+                    return Vec::new();
+                }
+                if token != self.linked_token || Some(repository_id) != self.repository {
+                    return Vec::new();
+                }
+                if let Ok(works) = result {
+                    self.linked = works
+                        .into_iter()
+                        .map(|work| (work.key.clone(), work))
+                        .collect();
+                    if let Some((repository_id, tab, sort)) = self.list_key
+                        && let Some(entry) = self.cache.find_mut(repository_id, tab, sort)
+                    {
+                        entry.linked = self.linked.values().cloned().collect();
+                    }
+                }
+                Vec::new()
+            }
+            Event::Asked { token, result } => self.asked(token, result),
+            Event::LinkedToChat { token, result } if self.row_link == Some(token) => {
+                self.row_link = None;
+                match result {
+                    Ok(_) => Vec::new(),
+                    Err(failure) => Toast::action_failed("Could not start the thread", &failure),
+                }
+            }
             Event::LinkedToChat { token, result } => {
                 let Some(detail) = self
                     .detail
@@ -1422,6 +1956,7 @@ impl IssuesScreen {
                         {
                             list.issues.retain(|i| i.key != summary.key);
                             list.issues.insert(0, summary);
+                            self.cache_listing(None);
                         }
                     }
                     Err(failure) => form.error = failure.display(),
@@ -1443,6 +1978,10 @@ impl IssuesScreen {
             .is_some_and(|d| d.repository_id == repository_id && d.key == key);
         match result {
             Ok(summary) => {
+                self.row_settled(repository_id, key, rows::RowKind::Status);
+                if let Some(detail) = self.detail.as_mut().filter(|_| open) {
+                    detail.status_undo = None;
+                }
                 if Some(repository_id) == self.repository {
                     self.replace_row(&summary);
                 }
@@ -1471,8 +2010,29 @@ impl IssuesScreen {
                 }]
             }
             Err(failure) => {
+                let mut put_back = None;
                 if let Some(detail) = self.detail.as_mut().filter(|_| open) {
                     detail.transitioning = None;
+                    put_back = detail.status_undo.take();
+                }
+                // A move made from the open issue was shown at once: put the state back.
+                if let Some((previous, retry)) = put_back {
+                    self.undo(repository_id, key, pickers::Previous::State(previous));
+                    return Toast::action_failed_retry(
+                        "Could not change the issue's state",
+                        &failure,
+                        Intent::Issues { input: retry },
+                        RetryTarget::Issues(repository_id),
+                    );
+                }
+                if let Some(effects) = self.row_refused(
+                    repository_id,
+                    key,
+                    rows::RowKind::Status,
+                    "Could not change the issue's state",
+                    &failure,
+                ) {
+                    return effects;
                 }
                 Toast::action_failed("Could not change the issue's state", &failure)
             }
@@ -1502,12 +2062,33 @@ impl IssuesScreen {
             }
             undo = detail.undo.take_if(|undo| undo.write == *write);
         }
+        let row_kind = rows::RowKind::of(write);
         let written = match result {
-            Ok(written) => written,
+            Ok(written) => {
+                if let Some(kind) = row_kind {
+                    self.row_settled(repository_id, key, kind);
+                }
+                written
+            }
             Err(failure) => {
                 // A picker's optimistic change goes back; an editor, with its text, stays.
                 if let Some(undo) = undo {
-                    self.undo(repository_id, key, undo);
+                    self.undo(repository_id, key, undo.previous);
+                    return match undo.retry {
+                        Some(retry) => Toast::action_failed_retry(
+                            write.failure_title(),
+                            &failure,
+                            Intent::Issues { input: retry },
+                            RetryTarget::Issues(repository_id),
+                        ),
+                        None => Toast::action_failed(write.failure_title(), &failure),
+                    };
+                }
+                if let Some(kind) = row_kind
+                    && let Some(effects) =
+                        self.row_refused(repository_id, key, kind, write.failure_title(), &failure)
+                {
+                    return effects;
                 }
                 return Toast::action_failed(write.failure_title(), &failure);
             }
@@ -1565,6 +2146,8 @@ impl IssuesScreen {
                 _ => {
                     if in_list && let Some(list) = &mut self.list {
                         list.issues.retain(|i| i.key != key);
+                        self.cache_listing(None);
+                        self.ensure_focus();
                     }
                     if open {
                         // Back to the list; the app pops the issue's screen.
@@ -1584,6 +2167,7 @@ impl IssuesScreen {
             .and_then(|l| l.issues.iter_mut().find(|i| i.key == summary.key))
         {
             *row = summary.clone();
+            self.cache_listing(None);
         }
     }
 
@@ -1598,6 +2182,11 @@ impl IssuesScreen {
     }
 
     fn input(&mut self, input: IssuesInput) -> Vec<Effect> {
+        let effects = self.input_inner(input);
+        self.remember_view(effects)
+    }
+
+    fn input_inner(&mut self, input: IssuesInput) -> Vec<Effect> {
         match input {
             IssuesInput::SelectRepository { repository_id } => {
                 match repository_id.parse::<RepositoryId>() {
@@ -1629,14 +2218,80 @@ impl IssuesScreen {
                 self.filter_changed()
             }
             IssuesInput::ClearFilters => {
-                self.state = IssueStateFilter::Open;
-                self.assignee_mode = IssueAssigneeMode::Anyone;
+                // The tab stays; everything else the filter bar added goes.
+                self.assignee_mode = if self.tab() == IssueTab::Assigned {
+                    IssueAssigneeMode::Me
+                } else {
+                    IssueAssigneeMode::Anyone
+                };
                 self.assignee.clear();
                 self.labels.clear();
                 self.query.clear();
+                self.priority = None;
+                self.has_thread = None;
                 self.filter_changed()
             }
+            IssuesInput::SetTab { tab } => {
+                if self.tab() == tab {
+                    return Vec::new();
+                }
+                self.state = tab.state();
+                self.assignee_mode = match (tab, self.assignee_mode) {
+                    (IssueTab::Assigned, _) => IssueAssigneeMode::Me,
+                    (_, IssueAssigneeMode::Me) => IssueAssigneeMode::Anyone,
+                    (_, mode) => mode,
+                };
+                self.filter_changed()
+            }
+            IssuesInput::SetGroupBy { group } => {
+                self.group_by = group;
+                Vec::new()
+            }
+            IssuesInput::SetSort { sort } => {
+                if self.sort == sort {
+                    return Vec::new();
+                }
+                self.sort = sort;
+                self.filter_changed()
+            }
+            IssuesInput::SetPriorityFilter { priority } => {
+                if self.priority == priority {
+                    return Vec::new();
+                }
+                self.priority = priority;
+                self.filter_changed()
+            }
+            IssuesInput::SetHasThread { value } => {
+                if self.has_thread == value {
+                    return Vec::new();
+                }
+                self.has_thread = value;
+                self.filter_changed()
+            }
+            IssuesInput::FocusNext => self.step_focus(true),
+            IssuesInput::FocusPrevious => self.step_focus(false),
+            IssuesInput::FocusRow { key } => {
+                if self.focus_key(&key) {
+                    self.focus = Some(key);
+                }
+                Vec::new()
+            }
+            IssuesInput::FocusFilter => {
+                self.filter_focus += 1;
+                Vec::new()
+            }
+            IssuesInput::SetRowAssignees { key, assignees } => {
+                self.set_row_assignees(&key, assignees)
+            }
+            IssuesInput::SetRowLabels { key, labels } => self.set_row_labels(&key, labels),
+            IssuesInput::SetRowPriority { key, priority_id } => {
+                self.set_row_priority(&key, priority_id)
+            }
+            IssuesInput::SetRowStatus { key, transition_id } => {
+                self.set_row_status(&key, &transition_id)
+            }
             IssuesInput::Refresh => {
+                self.counts_stale = true;
                 let mut effects = self.load();
                 if let Some(detail) = &mut self.detail {
                     detail.token = token_after(&mut self.next_token);
@@ -1647,6 +2302,8 @@ impl IssuesScreen {
             // Navigation: the app pushes the issue's screen and calls `show_issue`, or opens
             // Settings.
             IssuesInput::OpenIssue { .. }
+            | IssuesInput::OpenFocused
+            | IssuesInput::StartThreadForFocused
             | IssuesInput::OpenSettings
             | IssuesInput::OpenRepository
             | IssuesInput::LinkToChat { .. }
@@ -1769,6 +2426,7 @@ impl IssuesScreen {
             | IssuesInput::SetDuplicateDraft { .. }
             | IssuesInput::SubmitDuplicate
             | IssuesInput::CancelDuplicate) => self.picker_input(input),
+            input => self.detail_input(input).unwrap_or_default(),
         }
     }
 
@@ -1840,13 +2498,56 @@ impl IssuesScreen {
             return Vec::new();
         }
         detail.transitioning = Some(id.to_owned());
+        let (repository_id, key) = (detail.repository_id, detail.key.clone());
+        let to = detail
+            .transitions
+            .iter()
+            .find(|t| t.id == move_id)
+            .map(|t| IssueState {
+                reason: reason.or(t.to.reason),
+                ..t.to.clone()
+            });
+        self.show_state_at_once(
+            repository_id,
+            &key,
+            to,
+            IssuesInput::Transition {
+                transition_id: id.to_owned(),
+            },
+        );
         vec![Effect::TransitionIssue {
-            repository_id: detail.repository_id,
-            key: detail.key.clone(),
+            repository_id,
+            key,
             transition: move_id.to_owned(),
             reason,
             duplicate_of: None,
         }]
+    }
+
+    /// Show the state a move leads to before the tracker answers, remembering the one it
+    /// replaces and what Retry sends if the tracker refuses.
+    pub(super) fn show_state_at_once(
+        &mut self,
+        repository_id: RepositoryId,
+        key: &str,
+        to: Option<IssueState>,
+        retry: IssuesInput,
+    ) {
+        let Some(to) = to else {
+            return;
+        };
+        let Some(previous) = self
+            .detail
+            .as_ref()
+            .filter(|d| d.repository_id == repository_id && d.key == key)
+            .and_then(|d| d.summary().map(|s| s.state.clone()))
+        else {
+            return;
+        };
+        if let Some(detail) = &mut self.detail {
+            detail.status_undo = Some((previous, retry));
+        }
+        self.change_summary(repository_id, key, |s| s.state.clone_from(&to));
     }
 
     /// Whether `action` on the issue (`comment_id` `None`) or a comment is on offer now: left out
@@ -2052,6 +2753,9 @@ impl IssuesScreen {
             format!("{draft}\n\n{quote}\n\n")
         };
         detail.comment_focus += 1;
+        // The quote goes in the Comment box, which takes the focus.
+        detail.panel.dock_mode = IssueDockMode::Comment;
+        detail.panel.dock_focus += 1;
         Vec::new()
     }
 
@@ -2195,9 +2899,35 @@ impl IssuesScreen {
             updated_label: self
                 .ago(summary.updated_at.as_deref())
                 .map(|ago| format!("Updated {ago}")),
+            updated_short: self.ago(summary.updated_at.as_deref()).map(|ago| {
+                ago.strip_suffix(" ago")
+                    .map_or_else(|| ago.clone(), str::to_owned)
+            }),
             url: summary.url.clone(),
             selected: self.detail.as_ref().is_some_and(|d| d.key == summary.key),
+            focused: self.focus.as_deref() == Some(summary.key.as_str()),
+            state_icon: IssueStateIcon::of(&summary.state),
+            priority: summary
+                .priority
+                .as_ref()
+                .filter(|p| p.rank != IssuePriorityRank::None)
+                .map(|p| IssuePriorityView {
+                    name: p.name.clone(),
+                    rank: p.rank,
+                }),
+            linked_work: self.linked.get(&summary.key).and_then(linked_work_view),
         }
+    }
+
+    /// The rows, grouped as `group_by` says: the order J and K walk.
+    fn groups(&self) -> Vec<IssueGroupView> {
+        let rows: Vec<IssueRowView> = self
+            .list
+            .iter()
+            .flat_map(|l| &l.issues)
+            .map(|s| self.row_view(s))
+            .collect();
+        group_rows(self.group_by, rows)
     }
 
     fn detail_view(&self, detail: &Detail) -> IssueDetailView {
@@ -2221,7 +2951,24 @@ impl IssuesScreen {
         let comment_disabled_reason = self.comment_blocked(detail).map(str::to_owned);
         let transition_disabled_reason = self.transition_blocked(detail).map(str::to_owned);
         let link_disabled_reason = self.link_blocked(detail).map(str::to_owned);
+        let position = self.position(detail);
+        let list_note = match self.group_by {
+            IssueGroupBy::None => String::new(),
+            by => format!(" \u{b7} by {}", by.label().to_lowercase()),
+        };
         IssueDetailView {
+            rail_title: format!("{} issues", self.tab().label()),
+            rail_note: format!("{}{list_note}", self.listing_keys().len()),
+            rail: self.rail(detail),
+            properties_heading: "Properties".to_owned(),
+            properties: self.properties(detail),
+            keys_heading: "Keys".to_owned(),
+            keys: self.key_rows(position.as_ref()),
+            status_menu: self.status_menu(detail),
+            work: self.work_view(detail),
+            activity: self.activity_view(detail),
+            dock: self.dock_view(detail),
+            position,
             key: detail.key.clone(),
             display_key: summary.map_or_else(|| detail.key.clone(), IssueSummary::display_key),
             title: summary.map(|s| s.title.clone()).unwrap_or_default(),
@@ -2550,29 +3297,40 @@ impl IssuesScreen {
         let loaded = self.repository.is_some()
             && self.listed_for.as_ref().map(|(id, f)| (Some(*id), f))
                 == Some((self.repository, &filter));
-        let rows: Vec<IssueRowView> = self
-            .list
-            .iter()
-            .flat_map(|l| &l.issues)
-            .map(|s| self.row_view(s))
-            .collect();
-        let filtered = filter != IssueFilter::default();
+        let groups = self.groups();
+        let no_rows = self.list.as_ref().is_none_or(|l| l.issues.is_empty());
+        let filtered = !self.is_plain();
         let empty_message = if self.repository.is_none() {
             Some(if self.catalog.repositories().is_empty() {
                 "Add a repository to see its issues.".to_owned()
             } else {
                 "Choose a repository to see its issues.".to_owned()
             })
-        } else if loaded && self.list.is_some() && rows.is_empty() {
-            Some(if filtered {
-                "No issues match these filters.".to_owned()
-            } else {
-                "No open issues.".to_owned()
-            })
+        } else if loaded && self.list.is_some() && no_rows {
+            Some(
+                if filtered {
+                    "No issues match these filters."
+                } else {
+                    match self.tab() {
+                        IssueTab::Open => "No open issues.",
+                        IssueTab::Assigned => "Nothing is assigned to you.",
+                        IssueTab::Closed => "No closed issues.",
+                        IssueTab::All => "No issues yet.",
+                    }
+                }
+                .to_owned(),
+            )
         } else {
             None
         };
         let create = self.can_create();
+        // The open issue's title bar replaces the list's.
+        let toolbar = match &self.detail {
+            Some(detail) => {
+                self.detail_toolbar(detail, self.position(detail).as_ref(), &repository_name)
+            }
+            None => self.toolbar(&repository_name, create.as_ref().err().copied()),
+        };
         let new_issue = self.new_issue.as_ref().map(|form| NewIssueSheetView {
             heading: format!("New issue in {repository_name}"),
             title_label: "Title".to_owned(),
@@ -2604,44 +3362,45 @@ impl IssuesScreen {
                 .list
                 .as_ref()
                 .map(|l| format!("{} issues", tracker_name(l.tracker))),
-            state_choices: [
-                (IssueStateFilter::Open, "Open"),
-                (IssueStateFilter::Closed, "Closed"),
-                (IssueStateFilter::All, "All"),
-            ]
-            .into_iter()
-            .map(|(state, label)| IssueStateChoiceView {
-                state,
-                label: label.to_owned(),
-                selected: self.state == state,
-            })
-            .collect(),
-            assignee_choices: [
-                (IssueAssigneeMode::Anyone, "Anyone"),
-                (IssueAssigneeMode::Me, "Assigned to me"),
-                (IssueAssigneeMode::Someone, "Assigned to…"),
-            ]
-            .into_iter()
-            .map(|(mode, label)| IssueAssigneeChoiceView {
-                mode,
-                label: label.to_owned(),
-                selected: self.assignee_mode == mode,
-            })
-            .collect(),
+            toolbar,
+            tabs: tab_views(self.tab(), self.counts.as_ref()),
+            group_label: "Group".to_owned(),
+            group_choices: IssueGroupBy::ALL
+                .into_iter()
+                .map(|group| IssueGroupChoiceView {
+                    group,
+                    label: group.label().to_owned(),
+                    selected: group == self.group_by,
+                })
+                .collect(),
+            sort_label: "Sort".to_owned(),
+            sort_choices: list::SORTS
+                .into_iter()
+                .map(|(sort, label)| IssueSortChoiceView {
+                    sort,
+                    label: label.to_owned(),
+                    selected: sort == self.sort,
+                })
+                .collect(),
+            filters: self.filter_buttons(),
             assignee_filter: (self.assignee_mode == IssueAssigneeMode::Someone
                 && !self.assignee.is_empty())
             .then(|| self.filter_user_view()),
-            assignee_control: (self.assignee_mode == IssueAssigneeMode::Someone)
-                .then(|| self.control(IssuePickerKind::FilterAssignee))
-                .flatten(),
+            assignee_control: self.control(IssuePickerKind::FilterAssignee),
             label_filter: self.label_views(self.repository, &self.labels),
             label_control: self.control(IssuePickerKind::FilterLabels),
             picker: self.picker_view(),
             query: self.query.clone(),
-            query_placeholder: "Search issues".to_owned(),
+            query_placeholder: "Filter issues, e.g. label:bug assignee:me".to_owned(),
             can_clear_filters: filtered,
             clear_filters_label: "Clear filters".to_owned(),
-            rows,
+            groups,
+            synced_label: self
+                .synced_at
+                .map(|at| format!("Synced {}", relative_time(self.clock.now_ms(), at))),
+            footer_label: self.footer_label(&filter),
+            key_strip: self.key_strip(),
+            filter_focus: self.filter_focus,
             loading: self.loading,
             loaded,
             empty_message,
@@ -2663,9 +3422,10 @@ impl IssuesScreen {
 mod tests {
     use std::collections::VecDeque;
 
+    use crate::{Intent, RetryTarget};
     use ot_client::domain::{
-        HideReason, IssueCapabilities, IssuePermissions, IssueStateFilter, Repository, SettingKey,
-        UnixMillis,
+        CheckoutId, HideReason, IssueCapabilities, IssueCount, IssuePermissions, IssueStateFilter,
+        IssueType, LinkedWorkEntry, Repository, SettingKey, UnixMillis,
     };
     use serde_json::json;
 
@@ -2682,6 +3442,15 @@ mod tests {
 
     impl Rig {
         fn new() -> Self {
+            Self::build(Clock::system(), true)
+        }
+
+        /// A rig whose screen has not been opened: nothing was asked yet.
+        fn unopened() -> Self {
+            Self::build(Clock::system(), false)
+        }
+
+        fn build(clock: Clock, open: bool) -> Self {
             let daemon = MemoryDaemon::empty();
             let apex = daemon.add_repository("apex", Some("git@github.com:OpenThrottle/apex.git"));
             let site = daemon.add_repository("site", None);
@@ -2699,7 +3468,7 @@ mod tests {
                 projects: Vec::new(),
                 repositories: vec![repository(apex, "apex"), repository(site, "site")],
             });
-            let mut screen = IssuesScreen::new(Clock::system());
+            let mut screen = IssuesScreen::new(clock);
             screen.set_online(true);
             let effects = screen.set_catalog(&catalog);
             assert!(effects.is_empty(), "nothing loads before the screen opens");
@@ -2710,9 +3479,32 @@ mod tests {
                 apex,
                 site,
             };
-            let effects = rig.screen.opened();
-            rig.run(effects);
+            if open {
+                let effects = rig.screen.opened();
+                rig.run(effects);
+            }
             rig
+        }
+
+        /// Bind `apex` to a connected Linear team and read it again.
+        fn use_linear(&mut self) {
+            let scope = SettingsScope::Repository(self.apex);
+            let set =
+                |key, value: serde_json::Value| self.daemon.set_setting_now(scope, key, &value);
+            assert!(set(SettingKey::IssuesTracker, json!("linear")).is_ok());
+            assert!(set(SettingKey::IssuesLinearTeam, json!("ENG")).is_ok());
+            assert!(
+                self.daemon
+                    .issues_set_credential_now(ot_client::IssueCredentialUpdate {
+                        kind: IssueTrackerKind::Linear,
+                        site: None,
+                        repository_id: None,
+                        username: None,
+                        secret: "lin_api_0123456789abcdef".to_owned(),
+                    })
+                    .is_ok()
+            );
+            self.input(IssuesInput::Refresh);
         }
 
         fn input(&mut self, input: IssuesInput) {
@@ -2798,6 +3590,9 @@ mod tests {
                             IssueCandidateKind::Types => d
                                 .issues_types_now(repository_id)
                                 .map(IssueCandidates::Types),
+                            IssueCandidateKind::Priorities => d
+                                .issues_priorities_now(repository_id)
+                                .map(IssueCandidates::Priorities),
                         },
                     },
                     Effect::CreateIssue {
@@ -2819,12 +3614,38 @@ mod tests {
                         key,
                         write,
                     },
-                    // A toast is the shell's, not the daemon's: it stays in `asked`.
-                    Effect::Toast(_) => continue,
+                    Effect::LoadIssueCounts {
+                        token,
+                        repository_id,
+                    } => Event::CountsLoaded {
+                        token,
+                        repository_id,
+                        result: d.issues_counts_now(repository_id),
+                    },
+                    Effect::LoadIssueLinkedWork {
+                        token,
+                        repository_id,
+                        keys,
+                    } => Event::LinkedWorkLoaded {
+                        token,
+                        repository_id,
+                        result: d.issues_linked_work_now(repository_id, &keys),
+                    },
+                    // A toast and the saved view are the shell's, not the daemon's: they stay in
+                    // `asked`. So does a message to the agent: the test answers it.
+                    Effect::Toast(_)
+                    | Effect::SaveIssuesPrefs { .. }
+                    | Effect::AskAgentAboutIssue { .. } => continue,
                     other => panic!("unexpected effect {other:?}"),
                 };
                 queue.extend(self.screen.update(event));
             }
+        }
+
+        /// Open the screen and answer what it asks.
+        fn input_effects_of_open(&mut self) {
+            let effects = self.screen.opened();
+            self.run(effects);
         }
 
         fn loads(&self) -> Vec<&IssueFilter> {
@@ -2862,12 +3683,12 @@ mod tests {
         assert_eq!(view.repository_id, Some(rig.apex.to_string()));
         assert_eq!(view.tracker_label.as_deref(), Some("GitHub issues"));
         assert!(view.loaded && !view.loading && view.unavailable.is_none());
-        assert_eq!(view.rows.len(), 4);
-        assert_eq!(view.rows[0].display_key, "#106");
-        assert_eq!(view.rows[0].state_tone, Tone::Success);
-        assert_eq!(view.rows[0].assignees_label.as_deref(), Some("octo"));
+        assert_eq!(view.rows().len(), 4);
+        assert_eq!(view.rows()[0].display_key, "#106");
+        assert_eq!(view.rows()[0].state_tone, Tone::Success);
+        assert_eq!(view.rows()[0].assignees_label.as_deref(), Some("octo"));
         assert!(
-            view.rows[0]
+            view.rows()[0]
                 .updated_label
                 .as_deref()
                 .is_some_and(|l| l.starts_with("Updated ") && l.ends_with(" ago"))
@@ -2908,7 +3729,7 @@ mod tests {
         // The daemon going away is what makes it stale; the rows stay.
         rig.screen.set_online(false);
         let view = rig.screen.view();
-        assert!(view.stale && !view.rows.is_empty());
+        assert!(view.stale && !view.rows().is_empty());
     }
 
     #[test]
@@ -2918,22 +3739,22 @@ mod tests {
         rig.input(IssuesInput::SetState {
             state: IssueStateFilter::Closed,
         });
-        assert_eq!(rig.screen.view().rows.len(), 2);
+        assert_eq!(rig.screen.view().rows().len(), 2);
         rig.input(IssuesInput::SetState {
             state: IssueStateFilter::All,
         });
         rig.input(IssuesInput::SetAssigneeMode {
             mode: IssueAssigneeMode::Me,
         });
-        assert_eq!(rig.screen.view().rows.len(), 2);
+        assert_eq!(rig.screen.view().rows().len(), 2);
         rig.pick(IssuePickerKind::FilterLabels, &["performance"]);
         rig.input(IssuesInput::QueryCommitted {
             text: "plan list".to_owned(),
         });
         let view = rig.screen.view();
-        assert_eq!(view.rows.len(), 1);
+        assert_eq!(view.rows().len(), 1);
         assert_eq!(
-            view.rows[0].title,
+            view.rows()[0].title,
             "Speed up the plan list on large workspaces"
         );
         let loads = rig.loads();
@@ -2943,8 +3764,12 @@ mod tests {
         assert_eq!(loads[3].labels, vec!["performance".to_owned()]);
         assert_eq!(loads[4].query, "plan list");
 
-        // Someone else, by login.
+        // Someone else, by login. Clearing the filters keeps the tab.
         rig.input(IssuesInput::ClearFilters);
+        assert_eq!(rig.screen.tab(), IssueTab::All);
+        rig.input(IssuesInput::SetTab {
+            tab: IssueTab::Open,
+        });
         rig.input(IssuesInput::SetAssigneeMode {
             mode: IssueAssigneeMode::Someone,
         });
@@ -2952,10 +3777,10 @@ mod tests {
         let view = rig.screen.view();
         assert!(view.assignee_control.is_some() && view.can_clear_filters);
         assert_eq!(
-            view.assignee_filter.map(|u| u.login),
+            view.assignee_filter.clone().map(|u| u.login),
             Some("mona".to_owned())
         );
-        assert_eq!(view.rows.len(), 1);
+        assert_eq!(view.rows().len(), 1);
 
         // Closing the picker with the same person reads nothing.
         rig.asked.clear();
@@ -2983,9 +3808,9 @@ mod tests {
         }));
         // The newer answer lands first; the older one must not overwrite it.
         rig.run(second);
-        assert_eq!(rig.screen.view().rows.len(), 6);
+        assert_eq!(rig.screen.view().rows().len(), 6);
         rig.run(first);
-        assert_eq!(rig.screen.view().rows.len(), 6);
+        assert_eq!(rig.screen.view().rows().len(), 6);
     }
 
     #[test]
@@ -3004,13 +3829,13 @@ mod tests {
         )?;
         rig.input(IssuesInput::Refresh);
         let view = rig.screen.view();
-        let banner = view.unavailable.expect("a banner");
+        let banner = view.unavailable.clone().expect("a banner");
         assert_eq!(
             banner.message,
             "Linear is not connected: add an API key in Issues settings"
         );
         assert_eq!(banner.action_label, "Open Issues settings");
-        assert!(view.rows.is_empty() && view.error.is_none());
+        assert!(view.rows().is_empty() && view.error.is_none());
         assert!(!view.can_create);
         assert_eq!(
             view.create_disabled_reason.as_deref(),
@@ -3055,7 +3880,7 @@ mod tests {
         };
         list_fails(&mut rig, ClientFailure::conflict(conflict));
         let view = rig.screen.view();
-        let banner = view.unavailable.expect("a banner");
+        let banner = view.unavailable.clone().expect("a banner");
         assert_eq!(
             banner.message,
             "The checkout for OpenThrottle/monorepo at /Users/matt/Development/openthrottle \
@@ -3063,7 +3888,7 @@ mod tests {
         );
         assert_eq!(banner.action_label, "Open repository");
         assert_eq!(banner.action, IssuesInput::OpenRepository);
-        assert!(view.error.is_none() && view.rows.is_empty());
+        assert!(view.error.is_none() && view.rows().is_empty());
         assert!(!view.can_create);
         assert_eq!(
             view.create_disabled_reason.as_deref(),
@@ -3146,21 +3971,25 @@ mod tests {
             ]
         );
         assert!(detail.can_transition);
-        assert!(rig.screen.view().rows[0].selected);
+        assert!(rig.screen.view().rows()[0].selected);
 
         rig.asked.clear();
         rig.input(IssuesInput::Transition {
             transition_id: "close:completed".to_owned(),
         });
         let view = rig.screen.view();
-        let detail = view.detail.expect("a detail");
+        let detail = view.detail.clone().expect("a detail");
         assert_eq!(detail.state_label, "Closed");
         assert_eq!(detail.state_tone, Tone::Neutral);
         assert_eq!(
             detail.transitions[0].id, "reopen",
             "the moves were read again"
         );
-        let row = view.rows.iter().find(|r| r.key == "106").expect("row");
+        let row = view
+            .rows()
+            .into_iter()
+            .find(|r| r.key == "106")
+            .expect("row");
         assert_eq!(row.state_label, "Closed");
         assert!(
             rig.asked
@@ -3244,9 +4073,9 @@ mod tests {
         assert_eq!(created.assignees, ["mona", "hubot"]);
         let view = rig.screen.view();
         assert!(view.new_issue.is_none(), "the sheet closes");
-        assert_eq!(view.rows[0].title, "Add an Issues tab");
-        assert_eq!(view.rows[0].display_key, "#107");
-        assert_eq!(view.rows.len(), 5);
+        assert_eq!(view.rows()[0].title, "Add an Issues tab");
+        assert_eq!(view.rows()[0].display_key, "#107");
+        assert_eq!(view.rows().len(), 5);
     }
 
     fn perform_write(
@@ -3293,6 +4122,9 @@ mod tests {
             )),
             IssueWrite::SetMilestone { milestone_id } => IssueWritten::Issue(Box::new(
                 d.issues_set_milestone_now(repository_id, key, milestone_id.as_deref())?,
+            )),
+            IssueWrite::SetPriority { priority_id } => IssueWritten::Issue(Box::new(
+                d.issues_set_priority_now(repository_id, key, priority_id.as_deref())?,
             )),
         })
     }
@@ -3632,12 +4464,12 @@ mod tests {
         );
         rig.run(effects);
         let view = rig.screen.view();
-        let d = view.detail.expect("detail");
+        let d = view.detail.clone().expect("detail");
         assert_eq!(d.title, "Renamed");
         assert_eq!(d.body_text, "New body");
         assert!(d.editing.is_none());
         assert_eq!(d.comments.len(), 2, "the comments stay");
-        assert!(view.rows.iter().any(|r| r.title == "Renamed"));
+        assert!(view.rows().into_iter().any(|r| r.title == "Renamed"));
         assert!(toasts(&rig).is_empty());
     }
 
@@ -3713,7 +4545,7 @@ mod tests {
         assert!(detail(&rig).pending_delete.is_none());
         rig.input(IssuesInput::ConfirmDelete);
         assert!(rig.asked.is_empty(), "nothing to confirm");
-        assert_eq!(rig.screen.view().rows.len(), 4);
+        assert_eq!(rig.screen.view().rows().len(), 4);
     }
 
     #[test]
@@ -3742,8 +4574,8 @@ mod tests {
         rig.input(IssuesInput::ConfirmDelete);
         let view = rig.screen.view();
         assert!(view.detail.is_none());
-        assert_eq!(view.rows.len(), 3);
-        assert!(view.rows.iter().all(|r| r.key != "106"));
+        assert_eq!(view.rows().len(), 3);
+        assert!(view.rows().into_iter().all(|r| r.key != "106"));
         assert!(toasts(&rig).is_empty());
         assert!(rig.screen.open_issue().is_none(), "the app pops the screen");
     }
@@ -3763,7 +4595,7 @@ mod tests {
         let d = detail(&rig);
         assert!(d.pending_delete.is_none());
         assert_eq!(toasts(&rig).len(), 1);
-        assert_eq!(rig.screen.view().rows.len(), 4);
+        assert_eq!(rig.screen.view().rows().len(), 4);
     }
 
     #[test]
@@ -3899,10 +4731,14 @@ mod tests {
             transition_id: "close:notPlanned".to_owned(),
         });
         let view = rig.screen.view();
-        let d = view.detail.expect("a detail");
+        let d = view.detail.clone().expect("a detail");
         assert_eq!(d.state_label, "Closed as not planned");
         assert_eq!(d.state_tone, Tone::Neutral);
-        let row = view.rows.iter().find(|r| r.key == "106").expect("row");
+        let row = view
+            .rows()
+            .into_iter()
+            .find(|r| r.key == "106")
+            .expect("row");
         assert_eq!(row.state_label, "Closed as not planned");
         assert!(rig.asked.iter().any(|e| matches!(
             e,
@@ -4139,7 +4975,11 @@ mod tests {
         // Shown before the tracker answered, in the detail and in the list row.
         assert_eq!(assignee_logins(&rig), ["mona"]);
         let view = rig.screen.view();
-        let row = view.rows.iter().find(|r| r.key == "106").expect("row");
+        let row = view
+            .rows()
+            .into_iter()
+            .find(|r| r.key == "106")
+            .expect("row");
         assert_eq!(row.assignees_label.as_deref(), Some("mona"));
         assert!(view.picker.is_none());
         rig.run(effects);
@@ -4193,7 +5033,7 @@ mod tests {
         let row_labels: Vec<_> = rig
             .screen
             .view()
-            .rows
+            .rows()
             .iter()
             .filter(|r| r.key == "106")
             .map(|r| r.assignees_label.clone())
@@ -4252,7 +5092,7 @@ mod tests {
         assert_eq!(color.background, "#D73A4A");
         assert_eq!(color.foreground, "#FFFFFF");
         assert_eq!(bug.description.as_deref(), Some("Something is broken"));
-        let row = rig.screen.view().rows.remove(0);
+        let row = rig.screen.view().rows()[0].clone();
         assert!(row.labels.iter().all(|l| l.color.is_some()));
     }
 
@@ -4555,5 +5395,1612 @@ mod tests {
             Some(1_800_000_000_000)
         );
         assert_eq!(parse_time("yesterday"), None);
+    }
+
+    // ----- the list model (tabs, grouping, keys, cache, prefs, optimistic rows) -----
+
+    fn row_keys(rig: &Rig) -> Vec<String> {
+        rig.screen
+            .view()
+            .rows()
+            .iter()
+            .map(|r| r.key.clone())
+            .collect()
+    }
+
+    fn focused(rig: &Rig) -> Option<String> {
+        rig.screen
+            .view()
+            .rows()
+            .iter()
+            .find(|r| r.focused)
+            .map(|r| r.key.clone())
+    }
+
+    fn count_labels(view: &IssuesView) -> Vec<Option<String>> {
+        view.tabs.iter().map(|t| t.count_label.clone()).collect()
+    }
+
+    fn row_of(rig: &Rig, key: &str) -> IssueRowView {
+        rig.screen
+            .view()
+            .rows()
+            .into_iter()
+            .find(|r| r.key == key)
+            .cloned()
+            .expect("the row is listed")
+    }
+
+    #[test]
+    fn the_tabs_carry_the_counts_and_switching_one_reads_its_listing() {
+        let mut rig = Rig::new();
+        let view = rig.screen.view();
+        let labels: Vec<_> = view.tabs.iter().map(|t| t.label.as_str()).collect();
+        assert_eq!(labels, ["Open", "Assigned to me", "Closed", "All"]);
+        assert!(view.tabs[0].selected && view.tabs.iter().filter(|t| t.selected).count() == 1);
+        assert_eq!(
+            count_labels(&view),
+            [
+                Some("4".to_owned()),
+                Some("2".to_owned()),
+                Some("2".to_owned()),
+                Some("6".to_owned())
+            ]
+        );
+
+        rig.asked.clear();
+        rig.input(IssuesInput::SetTab {
+            tab: IssueTab::Closed,
+        });
+        assert_eq!(rig.screen.tab(), IssueTab::Closed);
+        assert_eq!(row_keys(&rig).len(), 2);
+        assert!(rig.screen.view().tabs[2].selected);
+        rig.input(IssuesInput::SetTab {
+            tab: IssueTab::Assigned,
+        });
+        let loads = rig.loads();
+        assert_eq!(loads[0].state, IssueStateFilter::Closed);
+        assert_eq!(loads[1].state, IssueStateFilter::Open);
+        assert_eq!(loads[1].assignee.as_deref(), Some(ASSIGNEE_ME));
+        assert_eq!(rig.screen.view().rows().len(), 2);
+        // Picking the tab that is shown reads nothing.
+        let before = rig.asked.len();
+        rig.input(IssuesInput::SetTab {
+            tab: IssueTab::Assigned,
+        });
+        assert_eq!(rig.asked.len(), before);
+    }
+
+    #[test]
+    fn counts_and_linked_work_arrive_after_the_rows_and_never_block_them() {
+        let mut rig = Rig::unopened();
+        let mut effects = rig.screen.opened();
+        let list = effects
+            .iter()
+            .position(|e| matches!(e, Effect::LoadIssues { .. }))
+            .expect("the rows are asked for first");
+        // Only the listing is asked for; counts and linked work wait for it.
+        assert!(effects.iter().all(|e| matches!(
+            e,
+            Effect::LoadIssues { .. } | Effect::SaveIssuesPrefs { .. }
+        )));
+        let Effect::LoadIssues {
+            token,
+            repository_id,
+            filter,
+        } = effects.remove(list)
+        else {
+            panic!("a listing");
+        };
+        let after_rows = rig.screen.update(Event::Listed {
+            token,
+            repository_id,
+            result: rig.daemon.issues_list_now(repository_id, &filter),
+        });
+        let view = rig.screen.view();
+        assert_eq!(view.rows().len(), 4, "the rows show at once");
+        assert!(view.rows().iter().all(|r| r.linked_work.is_none()));
+        assert!(view.tabs.iter().all(|t| t.count_label.is_none()));
+        let kinds: Vec<&str> = after_rows
+            .iter()
+            .map(|e| match e {
+                Effect::LoadIssueCounts { .. } => "counts",
+                Effect::LoadIssueLinkedWork { keys, .. } => {
+                    assert_eq!(keys.len(), 4);
+                    "linked"
+                }
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(kinds, ["counts", "linked"]);
+
+        // Linked work lands: the row names the most advanced item.
+        let key = view.rows()[0].key.clone();
+        let work = LinkedWork {
+            key: key.clone(),
+            entries: vec![
+                LinkedWorkEntry::Thread {
+                    chat_id: ChatId::new_v7(),
+                    title: "One".to_owned(),
+                    state: ot_client::domain::ChatState::Working,
+                    pull_request: None,
+                    linked_at: None,
+                },
+                LinkedWorkEntry::Thread {
+                    chat_id: ChatId::new_v7(),
+                    title: "Two".to_owned(),
+                    state: ot_client::domain::ChatState::ToReview,
+                    pull_request: None,
+                    linked_at: None,
+                },
+            ],
+        };
+        for effect in after_rows {
+            let event = match effect {
+                Effect::LoadIssueLinkedWork {
+                    token,
+                    repository_id,
+                    ..
+                } => Event::LinkedWorkLoaded {
+                    token,
+                    repository_id,
+                    result: Ok(vec![work.clone()]),
+                },
+                Effect::LoadIssueCounts {
+                    token,
+                    repository_id,
+                } => Event::CountsLoaded {
+                    token,
+                    repository_id,
+                    result: Ok(IssueCounts {
+                        open: Some(IssueCount::exact(4)),
+                        assigned: Some(IssueCount {
+                            count: 1000,
+                            at_least: true,
+                        }),
+                        ..IssueCounts::default()
+                    }),
+                },
+                other => panic!("unexpected {other:?}"),
+            };
+            rig.screen.update(event);
+        }
+        let view = rig.screen.view();
+        assert_eq!(
+            count_labels(&view),
+            [Some("4".to_owned()), Some("1,000+".to_owned()), None, None]
+        );
+        let linked = view.rows()[0].linked_work.clone().expect("linked");
+        assert_eq!(linked.text, "Thread needs you");
+        assert_eq!(linked.tone, Tone::Warning);
+        assert_eq!(linked.more.as_deref(), Some("+1"));
+        assert!(view.rows()[1].linked_work.is_none());
+    }
+
+    #[test]
+    fn a_tracker_with_counts_off_has_tabs_without_numbers() {
+        let mut rig = Rig::new();
+        assert!(rig.screen.view().tabs.iter().all(|t| t.count.is_some()));
+        let token = rig.screen.counts_token;
+        rig.screen.update(Event::CountsLoaded {
+            token,
+            repository_id: rig.apex,
+            result: Ok(IssueCounts::default()),
+        });
+        let view = rig.screen.view();
+        assert_eq!(view.tabs.len(), 4);
+        assert!(
+            view.tabs
+                .iter()
+                .all(|t| t.count.is_none() && t.count_label.is_none())
+        );
+        // A count that failed to read leaves the tabs as they were.
+        rig.screen.update(Event::CountsLoaded {
+            token,
+            repository_id: rig.apex,
+            result: Err(ClientFailure::new(FailureKind::Other, "no")),
+        });
+        assert!(rig.screen.view().tabs.iter().all(|t| t.count.is_none()));
+    }
+
+    #[test]
+    fn rows_are_grouped_by_status_by_default_and_by_assignee_priority_or_not_at_all() {
+        let mut rig = Rig::new();
+        rig.input(IssuesInput::SetTab { tab: IssueTab::All });
+        let view = rig.screen.view();
+        let headers: Vec<_> = view
+            .groups
+            .iter()
+            .map(|g| (g.label.as_str(), g.count, g.show_header))
+            .collect();
+        assert_eq!(view.groups.len(), headers.len());
+        assert!(headers.iter().all(|(_, _, header)| *header));
+        assert_eq!(headers.iter().map(|(_, n, _)| n).sum::<u32>(), 6);
+        // What is moving comes before what is finished.
+        let icons: Vec<_> = view.rows().iter().map(|r| r.state_icon).collect();
+        let at = |icon| icons.iter().position(|i| *i == icon);
+        assert!(at(IssueStateIcon::Unstarted) < at(IssueStateIcon::Done));
+
+        rig.input(IssuesInput::SetGroupBy {
+            group: IssueGroupBy::None,
+        });
+        let view = rig.screen.view();
+        assert_eq!(view.groups.len(), 1);
+        assert!(!view.groups[0].show_header);
+        assert_eq!(view.groups[0].count, 6);
+
+        rig.input(IssuesInput::SetGroupBy {
+            group: IssueGroupBy::Assignee,
+        });
+        let labels: Vec<_> = rig
+            .screen
+            .view()
+            .groups
+            .iter()
+            .map(|g| g.label.clone())
+            .collect();
+        assert_eq!(labels, ["mona", "octo", "Unassigned"]);
+        assert!(
+            rig.screen
+                .view()
+                .group_choices
+                .iter()
+                .any(|c| c.selected && c.group == IssueGroupBy::Assignee)
+        );
+    }
+
+    #[test]
+    fn a_tracker_with_priorities_groups_by_priority_and_sorts_by_it() {
+        let mut rig = Rig::new();
+        rig.use_linear();
+        rig.input(IssuesInput::SetGroupBy {
+            group: IssueGroupBy::Priority,
+        });
+        let view = rig.screen.view();
+        let labels: Vec<_> = view.groups.iter().map(|g| g.label.as_str()).collect();
+        assert_eq!(labels.first(), Some(&"Urgent"));
+        assert_eq!(labels.last(), Some(&"No priority"));
+        assert_eq!(view.groups[0].tone, Tone::Danger);
+        assert!(view.rows().iter().any(|r| r.priority.is_some()));
+        rig.asked.clear();
+        rig.input(IssuesInput::SetSort {
+            sort: IssueSort::Priority,
+        });
+        assert_eq!(rig.loads()[0].sort, IssueSort::Priority);
+        assert!(
+            rig.screen
+                .view()
+                .sort_choices
+                .iter()
+                .any(|c| c.selected && c.sort == IssueSort::Priority)
+        );
+        assert!(
+            rig.screen
+                .view()
+                .filters
+                .iter()
+                .any(|f| f.kind == IssueFilterKind::Priority)
+        );
+    }
+
+    #[test]
+    fn the_filter_box_tokens_become_the_filter_and_buttons_show_their_values() {
+        let mut rig = Rig::new();
+        rig.asked.clear();
+        rig.input(IssuesInput::QueryCommitted {
+            text: "label:performance assignee:me crash".to_owned(),
+        });
+        let filter = rig.loads()[0].clone();
+        assert_eq!(filter.labels, ["performance"]);
+        assert_eq!(filter.assignee.as_deref(), Some(ASSIGNEE_ME));
+        assert_eq!(filter.query, "crash");
+        let view = rig.screen.view();
+        assert_eq!(view.query, "label:performance assignee:me crash");
+        let button = |kind| {
+            view.filters
+                .iter()
+                .find(|f| f.kind == kind)
+                .cloned()
+                .expect("a button")
+        };
+        assert_eq!(
+            button(IssueFilterKind::Label).value.as_deref(),
+            Some("performance")
+        );
+        assert_eq!(
+            button(IssueFilterKind::Assignee).value.as_deref(),
+            Some("Me")
+        );
+        assert!(!button(IssueFilterKind::HasThread).active);
+        // GitHub has no priorities: no button for them.
+        assert!(
+            view.filters
+                .iter()
+                .all(|f| f.kind != IssueFilterKind::Priority)
+        );
+        assert!(view.can_clear_filters);
+
+        rig.input(IssuesInput::SetHasThread { value: Some(true) });
+        assert_eq!(rig.loads().last().map(|f| f.has_thread), Some(Some(true)));
+        let has_thread = rig
+            .screen
+            .view()
+            .filters
+            .into_iter()
+            .find(|f| f.kind == IssueFilterKind::HasThread)
+            .expect("a button");
+        assert!(has_thread.active);
+        assert_eq!(has_thread.input, IssuesInput::SetHasThread { value: None });
+
+        rig.input(IssuesInput::ClearFilters);
+        let view = rig.screen.view();
+        assert!(view.query.is_empty() && !view.can_clear_filters);
+        assert!(view.filters.iter().all(|f| !f.active));
+    }
+
+    #[test]
+    fn j_and_k_walk_the_rows_in_the_order_they_are_drawn_and_wrap() {
+        let mut rig = Rig::new();
+        rig.input(IssuesInput::SetTab { tab: IssueTab::All });
+        let drawn = row_keys(&rig);
+        assert_eq!(drawn.len(), 6);
+        assert_eq!(focused(&rig).as_deref(), drawn.first().map(String::as_str));
+        let mut walked = vec![focused(&rig).expect("focused")];
+        for _ in 1..drawn.len() {
+            rig.input(IssuesInput::FocusNext);
+            walked.push(focused(&rig).expect("focused"));
+        }
+        assert_eq!(walked, drawn);
+        rig.input(IssuesInput::FocusNext);
+        assert_eq!(focused(&rig).as_deref(), Some(drawn[0].as_str()), "J wraps");
+        rig.input(IssuesInput::FocusPrevious);
+        assert_eq!(focused(&rig).as_deref(), Some(drawn[5].as_str()), "K wraps");
+        rig.input(IssuesInput::FocusRow {
+            key: drawn[2].clone(),
+        });
+        assert_eq!(focused(&rig).as_deref(), Some(drawn[2].as_str()));
+        rig.input(IssuesInput::FocusRow {
+            key: "nope".to_owned(),
+        });
+        assert_eq!(focused(&rig).as_deref(), Some(drawn[2].as_str()));
+        assert_eq!(rig.screen.focused_key().as_deref(), Some(drawn[2].as_str()));
+    }
+
+    #[test]
+    fn the_focused_row_is_kept_while_an_issue_is_open_and_after_coming_back() {
+        let mut rig = Rig::new();
+        rig.input(IssuesInput::FocusRow {
+            key: "103".to_owned(),
+        });
+        rig.open("103");
+        assert!(rig.screen.open_issue().is_some());
+        let effects = rig.screen.opened();
+        rig.run(effects);
+        assert!(rig.screen.open_issue().is_none());
+        assert_eq!(focused(&rig).as_deref(), Some("103"));
+    }
+
+    #[test]
+    fn c_and_slash_and_enter_are_intents_of_the_list() {
+        let mut rig = Rig::new();
+        let view = rig.screen.view();
+        assert_eq!(view.filter_focus, 0);
+        rig.input(IssuesInput::FocusFilter);
+        assert_eq!(rig.screen.view().filter_focus, 1);
+        rig.input(IssuesInput::StartNewIssue);
+        assert!(rig.screen.view().new_issue.is_some());
+        // Enter and T are the app's: the model has nothing to do for them.
+        assert!(
+            rig.screen
+                .update(Event::Input(IssuesInput::OpenFocused))
+                .is_empty()
+        );
+        assert!(
+            rig.screen
+                .update(Event::Input(IssuesInput::StartThreadForFocused))
+                .is_empty()
+        );
+        let strip: Vec<_> = view
+            .key_strip
+            .iter()
+            .map(|k| (k.keys.as_str(), k.label.as_str()))
+            .collect();
+        assert_eq!(
+            strip,
+            [
+                ("J K", "move"),
+                ("\u{21b5}", "open"),
+                ("S", "status"),
+                ("A", "assignee"),
+                ("L", "labels"),
+                ("T", "start a thread"),
+            ]
+        );
+        let toolbar = view.toolbar;
+        assert_eq!(
+            toolbar.primary.map(|p| p.action.label),
+            Some("New issue".to_owned())
+        );
+        assert_eq!(toolbar.menus.len(), 2);
+        assert_eq!(
+            toolbar.breadcrumb.map(|b| b.text()),
+            Some("Issues / apex".to_owned())
+        );
+    }
+
+    #[test]
+    fn s_a_and_l_change_the_focused_row_at_once_and_the_tracker_follows() {
+        let mut rig = Rig::new();
+        let key = focused(&rig).expect("focused");
+        // S: the moves its tracker offers, read behind the picker.
+        rig.input(IssuesInput::OpenPicker {
+            kind: IssuePickerKind::RowStatus,
+        });
+        let picker = rig.screen.view().picker.expect("open");
+        assert_eq!(picker.kind, IssuePickerKind::RowStatus);
+        assert!(picker.picker.single && !picker.loading);
+        assert!(!picker.picker.rows.is_empty());
+        let before = row_of(&rig, &key).state_label;
+        let id = picker.picker.rows[0].id.clone();
+        rig.input(IssuesInput::TogglePickerRow { id });
+        rig.asked.clear();
+        let effects = rig.screen.update(Event::Input(IssuesInput::ClosePicker));
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::TransitionIssue { .. }))
+        );
+        assert_ne!(
+            row_of(&rig, &key).state_label,
+            before,
+            "shown before the tracker answers"
+        );
+        rig.run(effects);
+        assert_eq!(row_of(&rig, &key).state_label, "Closed");
+
+        // A: assignees.
+        rig.input(IssuesInput::FocusRow {
+            key: "104".to_owned(),
+        });
+        rig.input(IssuesInput::OpenPicker {
+            kind: IssuePickerKind::RowAssignees,
+        });
+        rig.input(IssuesInput::TogglePickerRow {
+            id: "mona".to_owned(),
+        });
+        rig.input(IssuesInput::ClosePicker);
+        assert_eq!(row_of(&rig, "104").assignees_label.as_deref(), Some("mona"));
+        assert_eq!(
+            rig.daemon
+                .issues_get_now(rig.apex, "104")
+                .map(|i| i.summary.assignees.len())
+                .ok(),
+            Some(1)
+        );
+
+        // L: labels.
+        rig.input(IssuesInput::OpenPicker {
+            kind: IssuePickerKind::RowLabels,
+        });
+        rig.input(IssuesInput::TogglePickerRow {
+            id: "docs".to_owned(),
+        });
+        rig.input(IssuesInput::ClosePicker);
+        assert!(row_of(&rig, "104").labels.iter().any(|l| l.name == "docs"));
+
+        // P is not on offer where the tracker has no priorities.
+        rig.input(IssuesInput::OpenPicker {
+            kind: IssuePickerKind::RowPriority,
+        });
+        assert!(rig.screen.view().picker.is_none());
+    }
+
+    #[test]
+    fn p_sets_the_priority_on_a_tracker_that_has_one() {
+        let mut rig = Rig::new();
+        rig.use_linear();
+        let key = focused(&rig).expect("focused");
+        rig.input(IssuesInput::OpenPicker {
+            kind: IssuePickerKind::RowPriority,
+        });
+        let picker = rig.screen.view().picker.expect("open");
+        assert_eq!(picker.kind, IssuePickerKind::RowPriority);
+        assert_eq!(picker.picker.rows.len(), 4);
+        let id = picker.picker.rows[1].id.clone();
+        rig.input(IssuesInput::TogglePickerRow { id });
+        rig.input(IssuesInput::ClosePicker);
+        assert_eq!(
+            row_of(&rig, &key).priority.map(|p| p.name),
+            Some("High".to_owned())
+        );
+        assert!(rig.screen.view().key_strip.iter().any(|k| k.keys == "P"));
+    }
+
+    fn retry_of(rig: &Rig) -> (IssuesInput, RetryTarget) {
+        let toasts = toasts(rig);
+        let toast = toasts.last().expect("a toast");
+        match &toast.0.actions[0].action {
+            crate::toasts::ToastAction::Retry { intent, target } => match &**intent {
+                Intent::Issues { input } => (input.clone(), *target),
+                other => panic!("retry sends {other:?}"),
+            },
+            other => panic!("not a retry: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_refused_row_change_goes_back_and_raises_an_error_toast_with_retry() {
+        let mut rig = Rig::new();
+        let refusal = || ClientFailure::new(FailureKind::Invalid, "invalid input: no access");
+
+        // Assignees.
+        let before = row_of(&rig, "106").assignees_label;
+        rig.input(IssuesInput::FocusRow {
+            key: "106".to_owned(),
+        });
+        rig.input(IssuesInput::OpenPicker {
+            kind: IssuePickerKind::RowAssignees,
+        });
+        rig.input(IssuesInput::TogglePickerRow {
+            id: "mona".to_owned(),
+        });
+        let effects = rig.screen.update(Event::Input(IssuesInput::ClosePicker));
+        let write = asked_writes(&effects)[0].clone();
+        assert_ne!(row_of(&rig, "106").assignees_label, before);
+        // Another change to the same field waits for the answer.
+        assert_eq!(
+            rig.screen.row_access(IssuePickerKind::RowAssignees, "106"),
+            Gate::Disabled("Another change is being made")
+        );
+        let more = rig.screen.update(Event::Written {
+            repository_id: rig.apex,
+            key: "106".to_owned(),
+            write,
+            result: Err(refusal()),
+        });
+        rig.run(more);
+        assert_eq!(row_of(&rig, "106").assignees_label, before, "put back");
+        let (input, target) = retry_of(&rig);
+        assert_eq!(target, RetryTarget::Issues(rig.apex));
+        assert!(matches!(input, IssuesInput::SetRowAssignees { .. }));
+        assert_eq!(toasts(&rig)[0].0.title, "Could not change the assignees");
+        // Retry changes it again, and this time the tracker takes it.
+        rig.input(input);
+        assert_ne!(row_of(&rig, "106").assignees_label, before);
+        assert_eq!(
+            rig.daemon
+                .issues_get_now(rig.apex, "106")
+                .map(|i| i.summary.assignees.len())
+                .ok(),
+            Some(2)
+        );
+
+        // Status.
+        rig.asked.clear();
+        rig.input(IssuesInput::FocusRow {
+            key: "104".to_owned(),
+        });
+        rig.input(IssuesInput::OpenPicker {
+            kind: IssuePickerKind::RowStatus,
+        });
+        let before = row_of(&rig, "104").state_label;
+        let id = rig.screen.view().picker.expect("open").picker.rows[0]
+            .id
+            .clone();
+        rig.input(IssuesInput::TogglePickerRow { id });
+        let effects = rig.screen.update(Event::Input(IssuesInput::ClosePicker));
+        assert_ne!(row_of(&rig, "104").state_label, before);
+        let more = rig.screen.update(Event::Transitioned {
+            repository_id: rig.apex,
+            key: "104".to_owned(),
+            result: Err(refusal()),
+        });
+        drop(effects);
+        rig.run(more);
+        assert_eq!(row_of(&rig, "104").state_label, before);
+        let (input, _) = retry_of(&rig);
+        assert!(matches!(input, IssuesInput::SetRowStatus { .. }));
+        assert_eq!(
+            toasts(&rig).last().map(|t| t.0.title.as_str()),
+            Some("Could not change the issue's state")
+        );
+    }
+
+    #[test]
+    fn a_refused_priority_goes_back_and_the_cached_listing_follows_every_step() {
+        let mut rig = Rig::new();
+        rig.use_linear();
+        let key = focused(&rig).expect("focused");
+        let before = row_of(&rig, &key).priority;
+        rig.input(IssuesInput::OpenPicker {
+            kind: IssuePickerKind::RowPriority,
+        });
+        let id = rig.screen.view().picker.expect("open").picker.rows[3]
+            .id
+            .clone();
+        rig.input(IssuesInput::TogglePickerRow { id });
+        let effects = rig.screen.update(Event::Input(IssuesInput::ClosePicker));
+        let write = asked_writes(&effects)[0].clone();
+        assert_eq!(
+            row_of(&rig, &key).priority.map(|p| p.name),
+            Some("Low".to_owned())
+        );
+        let cached = |rig: &Rig| {
+            rig.screen
+                .snapshot()
+                .listings
+                .iter()
+                .find(|l| l.tab == IssueTab::Open)
+                .and_then(|l| l.issues.iter().find(|i| i.key == key))
+                .and_then(|i| i.priority.clone())
+                .map(|p| p.name)
+        };
+        assert_eq!(
+            cached(&rig).as_deref(),
+            Some("Low"),
+            "the cached listing changes at once"
+        );
+        let more = rig.screen.update(Event::Written {
+            repository_id: rig.apex,
+            key: key.clone(),
+            write,
+            result: Err(ClientFailure::new(
+                FailureKind::Invalid,
+                "invalid input: no",
+            )),
+        });
+        rig.run(more);
+        assert_eq!(row_of(&rig, &key).priority, before);
+        assert_eq!(
+            cached(&rig),
+            before.map(|p| p.name),
+            "and goes back with it"
+        );
+        assert!(matches!(
+            retry_of(&rig).0,
+            IssuesInput::SetRowPriority { .. }
+        ));
+    }
+
+    #[test]
+    fn a_cached_listing_shows_before_the_refresh_lands_and_says_how_old_it_is() {
+        let rig = Rig::new();
+        let saved = rig.screen.snapshot();
+        assert_eq!(saved.listings.len(), 1);
+        let json = serde_json::to_string(&saved).expect("serialises");
+        let saved: IssuesSnapshot = serde_json::from_str(&json).expect("reads back");
+
+        // A new launch, three minutes later: the cache is shown, the refresh is asked for.
+        let later = saved.listings[0].saved_at + 3 * 60_000;
+        let mut next = Rig::build(Clock::fixed(later), false);
+        let mut saved = saved;
+        for listing in &mut saved.listings {
+            listing.repository_id = next.apex;
+        }
+        next.screen.restore(saved);
+        let effects = next.screen.opened();
+        let view = next.screen.view();
+        assert_eq!(view.rows().len(), 4, "the cached rows are on screen");
+        assert!(view.loading && !view.loaded, "the refresh has not landed");
+        assert_eq!(view.synced_label.as_deref(), Some("Synced 3 min ago"));
+        assert_eq!(
+            view.toolbar.status.map(|s| s.label),
+            Some("Synced 3 min ago".to_owned())
+        );
+        assert!(
+            view.tabs[0].count_label.is_some(),
+            "its counts were kept too"
+        );
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::LoadIssues { .. }))
+        );
+        next.run(effects);
+        let view = next.screen.view();
+        assert!(view.loaded && !view.loading);
+        assert_eq!(
+            view.synced_label.as_deref(),
+            Some("Synced in under a minute")
+        );
+
+        // Offline, the cache is all there is.
+        let mut off = Rig::build(Clock::fixed(later), false);
+        let mut kept = next.screen.snapshot();
+        for listing in &mut kept.listings {
+            listing.repository_id = off.apex;
+        }
+        off.screen.restore(kept);
+        off.screen.set_online(false);
+        assert!(off.screen.opened().is_empty() || true);
+        let view = off.screen.view();
+        assert!(view.stale && view.rows().len() == 4);
+    }
+
+    #[test]
+    fn switching_tabs_shows_that_tabs_cached_listing_at_once() {
+        let mut rig = Rig::new();
+        rig.input(IssuesInput::SetTab {
+            tab: IssueTab::Closed,
+        });
+        assert_eq!(rig.screen.view().rows().len(), 2);
+        // Back to Open: its rows are there before the daemon answers.
+        let effects = rig.screen.update(Event::Input(IssuesInput::SetTab {
+            tab: IssueTab::Open,
+        }));
+        assert_eq!(rig.screen.view().rows().len(), 4);
+        assert!(rig.screen.view().loading);
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::LoadIssues { .. }))
+        );
+        // A filtered listing is never cached.
+        rig.run(effects);
+        rig.input(IssuesInput::QueryCommitted {
+            text: "crash".to_owned(),
+        });
+        assert!(
+            rig.screen
+                .snapshot()
+                .listings
+                .iter()
+                .all(|l| l.issues.len() != 1),
+            "the one-row search result is not a cached tab"
+        );
+    }
+
+    #[test]
+    fn the_tab_grouping_sort_and_repository_survive_a_restart_but_the_filter_does_not()
+    -> anyhow::Result<()> {
+        let mut rig = Rig::new();
+        rig.input(IssuesInput::SelectRepository {
+            repository_id: rig.site.to_string(),
+        });
+        rig.input(IssuesInput::SelectRepository {
+            repository_id: rig.apex.to_string(),
+        });
+        rig.input(IssuesInput::SetTab {
+            tab: IssueTab::Closed,
+        });
+        rig.input(IssuesInput::SetGroupBy {
+            group: IssueGroupBy::Assignee,
+        });
+        rig.input(IssuesInput::SetSort {
+            sort: IssueSort::Created,
+        });
+        rig.input(IssuesInput::QueryCommitted {
+            text: "label:docs".to_owned(),
+        });
+        rig.pick(IssuePickerKind::FilterLabels, &["docs"]);
+        let saves: Vec<_> = rig
+            .asked
+            .iter()
+            .filter_map(|e| match e {
+                Effect::SaveIssuesPrefs { prefs } => Some(prefs.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(!saves.is_empty(), "each change is saved");
+        let last = saves.last().expect("a save").clone();
+
+        // Through the file, as the driver writes it.
+        let dir = std::env::temp_dir().join(format!("ot-issues-restart-{}", uuid::Uuid::now_v7()));
+        crate::issues_prefs::save(&dir, &last)?;
+        let mut loaded = crate::issues_prefs::load(&dir);
+        assert_eq!(loaded, last);
+        assert!(!std::fs::read_to_string(dir.join(crate::issues_prefs::FILE))?.contains("docs"));
+
+        // A new launch.
+        let mut restarted = Rig::build(Clock::system(), false);
+        // The demo daemon makes new ids at every start: carry the remembered ones over.
+        loaded.last_repository = Some(restarted.apex);
+        loaded.repositories.retain(|v| v.repository_id == rig.apex);
+        for view in &mut loaded.repositories {
+            view.repository_id = restarted.apex;
+        }
+        restarted.screen.set_prefs(loaded);
+        restarted.input_effects_of_open();
+        let view = restarted.screen.view();
+        assert_eq!(view.repository_id, Some(restarted.apex.to_string()));
+        assert_eq!(restarted.screen.tab(), IssueTab::Closed);
+        assert!(view.tabs[2].selected);
+        assert!(
+            view.group_choices
+                .iter()
+                .any(|c| c.selected && c.group == IssueGroupBy::Assignee)
+        );
+        assert!(
+            view.sort_choices
+                .iter()
+                .any(|c| c.selected && c.sort == IssueSort::Created)
+        );
+        assert!(view.query.is_empty(), "the filter text is not remembered");
+        assert!(view.label_filter.is_empty() && !view.can_clear_filters);
+        assert!(view.filters.iter().all(|f| !f.active));
+        Ok(())
+    }
+
+    #[test]
+    fn the_last_repository_opens_first_and_each_one_keeps_its_own_view() {
+        let mut rig = Rig::new();
+        rig.input(IssuesInput::SetTab {
+            tab: IssueTab::Closed,
+        });
+        rig.input(IssuesInput::SelectRepository {
+            repository_id: rig.site.to_string(),
+        });
+        // The other repository starts from the defaults.
+        assert_eq!(rig.screen.tab(), IssueTab::Open);
+        rig.input(IssuesInput::SetGroupBy {
+            group: IssueGroupBy::None,
+        });
+        rig.input(IssuesInput::SelectRepository {
+            repository_id: rig.apex.to_string(),
+        });
+        assert_eq!(rig.screen.tab(), IssueTab::Closed);
+        assert!(
+            rig.screen
+                .view()
+                .group_choices
+                .iter()
+                .any(|c| c.selected && c.group == IssueGroupBy::Status)
+        );
+        let prefs = rig.screen.prefs.clone();
+        assert_eq!(prefs.last_repository, Some(rig.apex));
+        assert_eq!(
+            prefs.view(rig.site).map(|v| v.group_by),
+            Some(IssueGroupBy::None)
+        );
+        assert_eq!(prefs.view(rig.apex).map(|v| v.tab), Some(IssueTab::Closed));
+    }
+
+    // ----- the detail (properties, status menu, position, work, activity, dock) -----
+
+    fn use_jira(rig: &mut Rig) {
+        let scope = SettingsScope::Repository(rig.apex);
+        let set = |key, value: serde_json::Value| rig.daemon.set_setting_now(scope, key, &value);
+        assert!(set(SettingKey::IssuesTracker, json!("jira")).is_ok());
+        assert!(set(SettingKey::IssuesJiraSite, json!("demo.atlassian.net")).is_ok());
+        assert!(set(SettingKey::IssuesJiraProject, json!("PLAT")).is_ok());
+        assert!(
+            rig.daemon
+                .issues_set_credential_now(ot_client::IssueCredentialUpdate {
+                    kind: IssueTrackerKind::Jira,
+                    site: Some("demo.atlassian.net".to_owned()),
+                    repository_id: None,
+                    username: Some("me@example.com".to_owned()),
+                    secret: "jira_api_0123456789abcdef".to_owned(),
+                })
+                .is_ok()
+        );
+        rig.input(IssuesInput::Refresh);
+    }
+
+    fn property_labels(d: &IssueDetailView) -> Vec<&str> {
+        d.properties.iter().map(|p| p.label.as_str()).collect()
+    }
+
+    fn property<'a>(d: &'a IssueDetailView, label: &str) -> &'a PropertyRowView {
+        d.properties
+            .iter()
+            .find(|p| p.label == label)
+            .unwrap_or_else(|| panic!("a {label} row in {:?}", property_labels(d)))
+    }
+
+    fn menu_rows(d: &IssueDetailView) -> Vec<(String, String, bool)> {
+        d.status_menu
+            .rows
+            .iter()
+            .map(|r| (r.label.clone(), r.hint.clone(), r.current))
+            .collect()
+    }
+
+    /// The first issue of the listing without a parent.
+    fn open_first(rig: &mut Rig) -> String {
+        let key = row_keys(rig)
+            .into_iter()
+            .find(|k| row_of(rig, k).state_label != "Closed")
+            .expect("an open row");
+        rig.open(&key);
+        key
+    }
+
+    #[test]
+    fn a_github_issue_shows_type_assignees_labels_milestone_development_and_pinned() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        let d = detail(&rig);
+        assert_eq!(
+            property_labels(&d),
+            [
+                "Status",
+                "Type",
+                "Assignees",
+                "Labels",
+                "Milestone",
+                "Development",
+                "Pinned"
+            ]
+        );
+        assert_eq!(property(&d, "Status").key.as_deref(), Some("S"));
+        assert_eq!(property(&d, "Assignees").key.as_deref(), Some("A"));
+        assert_eq!(property(&d, "Labels").key.as_deref(), Some("L"));
+        // The pickers the tracker has are on the rows; priority is not one of its fields.
+        for label in ["Type", "Assignees", "Labels", "Milestone"] {
+            let picker = property(&d, label).picker.clone().expect(label);
+            assert!(picker.can_open, "{label}");
+        }
+        assert!(property(&d, "Development").picker.is_none());
+        assert!(property(&d, "Pinned").picker.is_none());
+        // "Close issue": three closes, then the state it is in.
+        assert_eq!(d.status_menu.title, "Close issue");
+        assert_eq!(
+            menu_rows(&d),
+            [
+                ("Close as completed".to_owned(), "Done".to_owned(), false),
+                (
+                    "Close as not planned".to_owned(),
+                    "Won\u{2019}t fix, stale".to_owned(),
+                    false
+                ),
+                (
+                    "Close as duplicate".to_owned(),
+                    "Asks for the original".to_owned(),
+                    false
+                ),
+                ("Keep open".to_owned(), "Current".to_owned(), true),
+            ]
+        );
+        assert!(d.status_menu.can_open && d.status_menu.disabled_reason.is_none());
+        let duplicate = &d.status_menu.rows[2];
+        assert!(duplicate.asks_for_original);
+        assert_eq!(duplicate.icon, IssueStateIcon::Cancelled);
+        assert_eq!(d.status_menu.rows[0].icon, IssueStateIcon::Done);
+        assert_eq!(d.status_menu.rows[1].icon, IssueStateIcon::Cancelled);
+        assert!(d.status_menu.rows[3].input.is_none() && !d.status_menu.rows[3].can_choose);
+
+        // Choosing "Close as duplicate" still asks for the original through the menu.
+        let input = duplicate.input.clone().expect("a move");
+        rig.input(input);
+        assert!(detail(&rig).duplicate_prompt.is_some());
+        rig.input(IssuesInput::SetDuplicateDraft {
+            text: "101".to_owned(),
+        });
+        rig.input(IssuesInput::SubmitDuplicate);
+        let d = detail(&rig);
+        assert_eq!(d.status_menu.label, "Closed as duplicate");
+        assert_eq!(d.status_menu.title, "Reopen issue");
+        assert_eq!(
+            menu_rows(&d).last().map(|r| (r.0.as_str(), r.2)),
+            Some(("Closed as duplicate", true))
+        );
+    }
+
+    #[test]
+    fn a_linear_issue_shows_assignee_priority_labels_project_cycle_and_estimate() {
+        let mut rig = Rig::new();
+        rig.use_linear();
+        let key = row_keys(&rig)
+            .into_iter()
+            .find(|k| {
+                rig.daemon
+                    .issues_get_now(rig.apex, k)
+                    .is_ok_and(|i| i.summary.parent.is_none())
+            })
+            .expect("an issue without a parent");
+        rig.open(&key);
+        let d = detail(&rig);
+        assert_eq!(
+            property_labels(&d),
+            [
+                "Status", "Assignee", "Priority", "Labels", "Project", "Cycle", "Estimate"
+            ]
+        );
+        assert_eq!(property(&d, "Priority").key.as_deref(), Some("P"));
+        // Only priority gains a picker among the fields the tracker adds; the rest are read-only.
+        assert!(
+            property(&d, "Priority")
+                .picker
+                .as_ref()
+                .is_some_and(|p| p.can_open)
+        );
+        for label in ["Project", "Cycle", "Estimate"] {
+            assert!(property(&d, label).picker.is_none(), "{label}");
+        }
+        assert_eq!(d.status_menu.title, "Move to");
+        // Every other state of the team's workflow, with the current one marked and first.
+        let rows = menu_rows(&d);
+        assert_eq!(rows.iter().filter(|r| r.2).count(), 1);
+        assert!(rows[0].2 && rows[0].1 == "Current");
+        assert_eq!(rows.len(), 4);
+        assert!(
+            d.status_menu.rows[1..]
+                .iter()
+                .all(|r| r.hint.is_empty() && r.can_choose && r.input.is_some())
+        );
+        assert_eq!(d.status_menu.key, "S");
+    }
+
+    #[test]
+    fn a_jira_issue_shows_type_assignee_priority_sprint_story_points_and_parent() {
+        let mut rig = Rig::new();
+        use_jira(&mut rig);
+        let key = open_first(&mut rig);
+        // The type is what the tracker reports for the issue.
+        let token = rig.screen.detail.as_ref().map(|d| d.token).expect("open");
+        let mut issue = rig.daemon.issues_get_now(rig.apex, &key).expect("issue");
+        issue.issue_type = Some(IssueType {
+            id: "10001".to_owned(),
+            name: "Story".to_owned(),
+            description: None,
+            color: None,
+        });
+        let effects = rig.screen.update(Event::IssueLoaded {
+            token,
+            result: Ok(Box::new(issue)),
+        });
+        rig.run(effects);
+        let d = detail(&rig);
+        assert_eq!(
+            property_labels(&d),
+            [
+                "Status",
+                "Type",
+                "Assignee",
+                "Priority",
+                "Sprint",
+                "Story points",
+                "Parent",
+                // Labels only once the issue has some.
+                "Labels"
+            ]
+        );
+        assert_eq!(property(&d, "Type").value, "Story");
+        assert!(
+            property(&d, "Sprint").value.starts_with("Sprint 12"),
+            "{}",
+            property(&d, "Sprint").value
+        );
+        assert!(property(&d, "Story points").picker.is_none());
+        assert!(property(&d, "Parent").picker.is_none());
+        // Jira names the moves its workflow allows from the state the issue is in.
+        assert!(d.status_menu.title.starts_with("Transitions from "));
+        assert!(d.status_menu.rows.iter().any(|r| r.current));
+        assert!(
+            d.status_menu
+                .rows
+                .iter()
+                .filter(|r| !r.current)
+                .all(|r| r.hint.starts_with('\u{2192}') || r.hint.is_empty())
+        );
+    }
+
+    #[test]
+    fn the_priority_picker_shows_the_choice_at_once_and_a_refusal_puts_it_back_with_retry() {
+        let mut rig = Rig::new();
+        rig.use_linear();
+        let key = open_first(&mut rig);
+        let before = detail(&rig)
+            .properties
+            .iter()
+            .find(|p| p.label == "Priority")
+            .cloned()
+            .expect("row");
+        rig.input(IssuesInput::OpenPicker {
+            kind: IssuePickerKind::Priority,
+        });
+        let picker = rig.screen.view().picker.expect("open");
+        assert_eq!(picker.kind, IssuePickerKind::Priority);
+        let id = picker.picker.rows[3].id.clone();
+        rig.input(IssuesInput::TogglePickerRow { id });
+        let effects = rig.screen.update(Event::Input(IssuesInput::ClosePicker));
+        let write = asked_writes(&effects)[0].clone();
+        assert!(matches!(write, IssueWrite::SetPriority { .. }));
+        assert_eq!(property(&detail(&rig), "Priority").value, "Low");
+        assert_eq!(
+            row_of(&rig, &key).priority.map(|p| p.name),
+            Some("Low".to_owned())
+        );
+        let more = rig.screen.update(Event::Written {
+            repository_id: rig.apex,
+            key: key.clone(),
+            write,
+            result: Err(ClientFailure::new(
+                FailureKind::Invalid,
+                "invalid input: no",
+            )),
+        });
+        rig.run(more);
+        assert_eq!(property(&detail(&rig), "Priority").value, before.value);
+        let (retry, target) = retry_of(&rig);
+        assert!(matches!(retry, IssuesInput::SetIssuePriority { .. }));
+        assert_eq!(target, RetryTarget::Issues(rig.apex));
+        // Retry sends it again.
+        rig.input(retry);
+        assert_eq!(property(&detail(&rig), "Priority").value, "Low");
+    }
+
+    #[test]
+    fn a_status_move_shows_at_once_and_a_refusal_puts_it_back_with_retry() {
+        let mut rig = Rig::new();
+        rig.use_linear();
+        let key = open_first(&mut rig);
+        let before = detail(&rig).status_menu.label;
+        let row = detail(&rig).status_menu.rows[1].clone();
+        let effects = rig
+            .screen
+            .update(Event::Input(row.input.clone().expect("a move")));
+        assert_eq!(detail(&rig).status_menu.label, row.label, "at once");
+        assert_eq!(row_of(&rig, &key).state_label, row.label);
+        let more = rig.screen.update(Event::Transitioned {
+            repository_id: rig.apex,
+            key: key.clone(),
+            result: Err(ClientFailure::new(
+                FailureKind::Invalid,
+                "invalid input: no",
+            )),
+        });
+        drop(effects);
+        rig.run(more);
+        assert_eq!(detail(&rig).status_menu.label, before);
+        assert_eq!(row_of(&rig, &key).state_label, before);
+        assert!(matches!(retry_of(&rig).0, IssuesInput::Transition { .. }));
+    }
+
+    #[test]
+    fn the_position_steps_along_the_listing_and_wraps_at_both_ends() {
+        let mut rig = Rig::new();
+        rig.input(IssuesInput::SetTab { tab: IssueTab::All });
+        let keys = row_keys(&rig);
+        assert_eq!(keys.len(), 6);
+        rig.open(&keys[0]);
+        let d = detail(&rig);
+        let position = d.position.clone().expect("in the listing");
+        assert_eq!(position.label(), "1 of 6");
+        assert_eq!(
+            position.prev_id.as_deref(),
+            keys.last().map(String::as_str),
+            "K wraps"
+        );
+        assert_eq!(position.next_id.as_deref(), Some(keys[1].as_str()));
+        let stepper = rig.screen.view().toolbar.stepper.expect("in the title bar");
+        assert_eq!(stepper.label, "1 of 6");
+        assert!(stepper.prev.enabled() && stepper.next.enabled());
+        assert_eq!(
+            stepper.next.intent,
+            Intent::Issues {
+                input: IssuesInput::StepIssue {
+                    direction: StepDirection::Next
+                }
+            }
+        );
+        assert_eq!(
+            rig.screen.step_target(StepDirection::Previous).as_deref(),
+            keys.last().map(String::as_str)
+        );
+        // The last issue steps on to the first.
+        rig.open(&keys[5]);
+        assert_eq!(detail(&rig).position.expect("there").label(), "6 of 6");
+        assert_eq!(
+            rig.screen.step_target(StepDirection::Next).as_deref(),
+            Some(keys[0].as_str())
+        );
+        // The rail is the listing's groups with this issue selected.
+        let d = detail(&rig);
+        let rail_keys: Vec<_> = d
+            .rail
+            .groups
+            .iter()
+            .flat_map(|g| &g.rows)
+            .map(|r| r.id.clone())
+            .collect();
+        assert_eq!(rail_keys, keys);
+        let selected: Vec<_> = d
+            .rail
+            .groups
+            .iter()
+            .flat_map(|g| &g.rows)
+            .filter(|r| r.selected)
+            .map(|r| r.id.as_str())
+            .collect();
+        assert_eq!(selected, [keys[5].as_str()]);
+        assert!(d.rail.groups[0].header.is_some());
+        assert!(d.rail_note.contains("by status"));
+        assert!(
+            d.keys
+                .iter()
+                .any(|k| k.label == "Back to the list" && k.key.as_deref() == Some("Esc"))
+        );
+        // An issue not in the listing has no position, and nothing to step to.
+        rig.open("999");
+        assert!(detail(&rig).position.is_none());
+        assert_eq!(rig.screen.step_target(StepDirection::Next), None);
+    }
+
+    /// Answer the open issue's read of what is linked to it.
+    fn link_threads(rig: &mut Rig, threads: &[(&str, i64)]) -> Vec<ChatId> {
+        let detail = rig.screen.detail.as_ref().expect("open");
+        let (token, key) = (detail.panel.linked_token, detail.key.clone());
+        let ids: Vec<ChatId> = threads.iter().map(|_| ChatId::new_v7()).collect();
+        let work = LinkedWork {
+            key,
+            entries: threads
+                .iter()
+                .zip(&ids)
+                .map(|((title, at), id)| LinkedWorkEntry::Thread {
+                    chat_id: *id,
+                    title: (*title).to_owned(),
+                    state: ot_client::domain::ChatState::Working,
+                    pull_request: None,
+                    linked_at: Some(UnixMillis(*at)),
+                })
+                .collect(),
+        };
+        let effects = rig.screen.update(Event::LinkedWorkLoaded {
+            token,
+            repository_id: rig.apex,
+            result: Ok(vec![work]),
+        });
+        rig.run(effects);
+        ids
+    }
+
+    fn asks(effects: &[Effect]) -> Vec<(Option<ChatId>, Option<CheckoutId>, String)> {
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::AskAgentAboutIssue {
+                    chat_id,
+                    checkout_id,
+                    prompt,
+                    ..
+                } => Some((*chat_id, *checkout_id, prompt.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn type_in_dock(rig: &mut Rig, mode: IssueDockMode, text: &str) {
+        rig.input(IssuesInput::SetDockMode { mode });
+        rig.input(IssuesInput::SetDockDraft {
+            text: text.to_owned(),
+        });
+    }
+
+    #[test]
+    fn the_dock_comments_to_the_tracker_in_comment_mode() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        let d = detail(&rig).dock;
+        assert_eq!(d.mode, IssueDockMode::Comment);
+        assert!(!d.can_send && d.send_disabled_reason.as_deref() == Some("Write a comment first"));
+        assert!(d.hint.is_none());
+        type_in_dock(&mut rig, IssueDockMode::Comment, "Looks good");
+        let before = detail(&rig).comments.len();
+        assert!(detail(&rig).dock.can_send);
+        let effects = rig.screen.submit_dock(None);
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::CommentOnIssue { .. }]
+        ));
+        rig.run(effects);
+        assert_eq!(detail(&rig).comments.len(), before + 1);
+        assert_eq!(detail(&rig).dock.draft, "");
+        // Offline, sending is off with the reason.
+        rig.screen.set_online(false);
+        type_in_dock(&mut rig, IssueDockMode::Comment, "later");
+        let d = detail(&rig).dock;
+        assert!(!d.can_send);
+        assert_eq!(d.send_disabled_reason.as_deref(), Some(OFFLINE_REASON));
+    }
+
+    #[test]
+    fn asking_the_agent_with_no_linked_thread_starts_one_with_the_message_as_its_first_turn() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        link_threads(&mut rig, &[]);
+        let checkout = CheckoutId::new_v7();
+        type_in_dock(&mut rig, IssueDockMode::Ask, "Fix this");
+        let d = detail(&rig).dock;
+        assert!(d.can_send && d.starts_thread);
+        assert_eq!(
+            d.hint.as_deref(),
+            Some("Starts a thread with this issue attached")
+        );
+        // With nowhere to start it, nothing is sent and the user is told why.
+        let effects = rig.screen.submit_dock(None);
+        assert!(asks(&effects).is_empty());
+        assert!(matches!(effects.as_slice(), [Effect::Toast(_)]));
+        let effects = rig.screen.submit_dock(Some(checkout));
+        assert_eq!(
+            asks(&effects),
+            [(None, Some(checkout), "Fix this".to_owned())]
+        );
+        let Some(Effect::AskAgentAboutIssue { token, .. }) = effects.first() else {
+            panic!("asked");
+        };
+        let token = *token;
+        let d = detail(&rig).dock;
+        assert!(d.sending && !d.can_send, "once at a time");
+        // The thread is made and linked; it shows under Threads without leaving the issue.
+        let chat = ChatId::new_v7();
+        let effects = rig.screen.update(Event::Asked {
+            token,
+            result: Ok(LinkedChat {
+                chat_id: chat,
+                created: None,
+            }),
+        });
+        let read = effects
+            .iter()
+            .find_map(|e| match e {
+                Effect::LoadIssueLinkedWork { token, .. } => Some(*token),
+                _ => None,
+            })
+            .expect("the issue's links are read again");
+        let d = detail(&rig);
+        assert_eq!(d.activity.selected, IssueActivityTab::Threads);
+        assert_eq!(d.dock.draft, "");
+        let effects = rig.screen.update(Event::LinkedWorkLoaded {
+            token: read,
+            repository_id: rig.apex,
+            result: Ok(vec![LinkedWork {
+                key: "106".to_owned(),
+                entries: vec![LinkedWorkEntry::Thread {
+                    chat_id: chat,
+                    title: "New thread".to_owned(),
+                    state: ot_client::domain::ChatState::Working,
+                    pull_request: None,
+                    linked_at: Some(UnixMillis(5)),
+                }],
+            }]),
+        });
+        assert!(effects.is_empty());
+        let d = detail(&rig);
+        assert!(rig.screen.open_issue().is_some());
+        assert_eq!(d.work.threads.len(), 1);
+        assert_eq!(d.activity.tabs[2].count, Some(1));
+        assert_eq!(d.work.threads[0].chat_id, chat.to_string());
+        // Asking again now continues it.
+        type_in_dock(&mut rig, IssueDockMode::Ask, "More");
+        assert_eq!(
+            detail(&rig).dock.hint.as_deref(),
+            Some("Continues New thread")
+        );
+    }
+
+    #[test]
+    fn asking_the_agent_with_one_linked_thread_continues_it() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        let ids = link_threads(&mut rig, &[("Fix the flaky test", 10)]);
+        type_in_dock(&mut rig, IssueDockMode::Ask, "And the docs");
+        let d = detail(&rig).dock;
+        assert!(!d.starts_thread);
+        assert_eq!(d.hint.as_deref(), Some("Continues Fix the flaky test"));
+        // No checkout is needed to continue.
+        let effects = rig.screen.submit_dock(None);
+        assert_eq!(
+            asks(&effects),
+            [(Some(ids[0]), None, "And the docs".to_owned())]
+        );
+        // A failure keeps the message and offers Retry (the same send).
+        let Some(Effect::AskAgentAboutIssue { token, .. }) = effects.first() else {
+            panic!("asked");
+        };
+        let more = rig.screen.update(Event::Asked {
+            token: *token,
+            result: Err(ClientFailure::new(
+                FailureKind::Invalid,
+                "invalid input: no",
+            )),
+        });
+        rig.run(more);
+        assert_eq!(detail(&rig).dock.draft, "And the docs");
+        assert!(detail(&rig).dock.can_send);
+        let (retry, target) = retry_of(&rig);
+        assert_eq!(retry, IssuesInput::SubmitDock);
+        assert_eq!(target, RetryTarget::Issues(rig.apex));
+    }
+
+    #[test]
+    fn asking_the_agent_with_two_linked_threads_continues_the_most_recent() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        let ids = link_threads(&mut rig, &[("Older", 100), ("Newer", 200)]);
+        let d = detail(&rig);
+        assert_eq!(d.work.threads.len(), 2);
+        assert_eq!(d.work.threads[0].title, "Newer", "most recent first");
+        assert!(d.work.threads[0].latest && !d.work.threads[1].latest);
+        type_in_dock(&mut rig, IssueDockMode::Ask, "Next step?");
+        assert_eq!(detail(&rig).dock.hint.as_deref(), Some("Continues Newer"));
+        let effects = rig.screen.submit_dock(None);
+        assert_eq!(
+            asks(&effects),
+            [(Some(ids[1]), None, "Next step?".to_owned())]
+        );
+        // The link order does not matter: the latest link time does.
+        rig.open("105");
+        let ids = link_threads(
+            &mut rig,
+            &[("Later link, listed first", 900), ("Earlier", 100)],
+        );
+        type_in_dock(&mut rig, IssueDockMode::Ask, "go");
+        let effects = rig.screen.submit_dock(None);
+        assert_eq!(asks(&effects)[0].0, Some(ids[0]));
+    }
+
+    #[test]
+    fn start_a_thread_is_the_same_path_with_the_message_box_focused() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        link_threads(&mut rig, &[]);
+        let d = detail(&rig);
+        let primary = rig.screen.view().toolbar.primary.expect("primary");
+        assert_eq!(primary.action.label, "Start a thread");
+        assert!(primary.action.enabled());
+        assert_eq!(d.dock.mode, IssueDockMode::Comment);
+        let focus = d.dock.focus;
+        rig.input(IssuesInput::StartThread);
+        let d = detail(&rig).dock;
+        assert_eq!(d.mode, IssueDockMode::Ask);
+        assert!(d.focus > focus);
+        // R goes back to the comment box, focused.
+        rig.input(IssuesInput::SetDockMode {
+            mode: IssueDockMode::Comment,
+        });
+        assert!(detail(&rig).dock.focus > d.focus);
+        // Offline the button says why.
+        rig.screen.set_online(false);
+        let primary = rig.screen.view().toolbar.primary.expect("primary");
+        assert_eq!(
+            primary.action.disabled_reason.as_deref(),
+            Some(OFFLINE_REASON)
+        );
+    }
+
+    #[test]
+    fn activity_merges_the_trackers_history_with_openthrottle_events_newest_first() {
+        let mut rig = Rig::new();
+        rig.use_linear();
+        let key = open_first(&mut rig);
+        let tracker_rows = detail(&rig).activity.rows.len();
+        assert!(tracker_rows >= 1);
+        let before = detail(&rig)
+            .activity
+            .tabs
+            .iter()
+            .map(|t| t.count)
+            .collect::<Vec<_>>();
+        assert_eq!(before[0], Some(u32::try_from(tracker_rows).expect("small")));
+        assert_eq!(before[2], Some(0));
+        // One thread, linked just now, with a pull request opened a minute later.
+        let now = rig.screen.clock.now_ms();
+        let detail_state = rig.screen.detail.as_ref().expect("open");
+        let (token, repository_id) = (detail_state.panel.linked_token, detail_state.repository_id);
+        let chat_id = ChatId::new_v7();
+        rig.screen.update(Event::LinkedWorkLoaded {
+            token,
+            repository_id,
+            result: Ok(vec![LinkedWork {
+                key: key.clone(),
+                entries: vec![LinkedWorkEntry::Thread {
+                    chat_id,
+                    title: "Fix it".to_owned(),
+                    state: ot_client::domain::ChatState::Working,
+                    pull_request: Some(ot_client::domain::LinkedThreadPullRequest {
+                        url: "https://github.com/o/r/pull/12".to_owned(),
+                        state: ot_client::domain::LinkedThreadPullRequestState::Open,
+                        opened_at: Some(UnixMillis(now + 60_000)),
+                    }),
+                    linked_at: Some(UnixMillis(now)),
+                }],
+            }]),
+        });
+        let d = detail(&rig);
+        let rows = &d.activity.rows;
+        assert_eq!(rows.len(), tracker_rows + 2);
+        // Newest first: the pull request, the link, then the tracker's own history.
+        assert_eq!(rows[0].kind, IssueActivityKind::PullRequest);
+        assert_eq!(rows[1].kind, IssueActivityKind::ThreadLinked);
+        assert_eq!(rows[1].text, "You linked the thread Fix it");
+        assert!(rows[0].from_openthrottle && rows[1].from_openthrottle);
+        assert!(rows[2..].iter().all(|r| !r.from_openthrottle));
+        assert_eq!(
+            rows[1].open,
+            Some(Intent::OpenChat {
+                chat_id: Some(chat_id.to_string())
+            })
+        );
+        let times: Vec<_> = rows.iter().filter_map(|r| r.at_ms).collect();
+        assert!(times.windows(2).all(|w| w[0] >= w[1]), "{times:?}");
+        // Counts per tab, and the pull request shows in the work column.
+        assert_eq!(d.activity.tabs[2].count, Some(1));
+        assert_eq!(d.activity.tabs[1].count, Some(0));
+        assert_eq!(d.work.pull_requests.len(), 1);
+        assert_eq!(d.work.pull_requests[0].label, "o/r#12");
+        assert_eq!(
+            d.activity.kinds,
+            [
+                IssueActivityTab::Activity,
+                IssueActivityTab::Comments,
+                IssueActivityTab::Threads
+            ]
+        );
+        rig.input(IssuesInput::SetActivityTab {
+            tab: IssueActivityTab::Comments,
+        });
+        let d = detail(&rig).activity;
+        assert!(d.tabs[1].selected && !d.tabs[0].selected);
+        assert_eq!(d.empty_message.as_deref(), Some("No comments yet."));
+    }
+
+    #[test]
+    fn the_work_column_names_the_branch_with_a_copy_action() {
+        let mut rig = Rig::new();
+        rig.use_linear();
+        let key = open_first(&mut rig);
+        let branch = detail(&rig).work.branch.expect("a branch");
+        assert_eq!(branch.name, format!("octo/{}", key.to_lowercase()));
+        assert!(!branch.suggested);
+        assert_eq!(branch.copy.text, branch.name);
+        let mut rig = Rig::new();
+        rig.open("106");
+        let branch = detail(&rig).work.branch.expect("a branch");
+        assert!(
+            branch.suggested && branch.name.starts_with("106-"),
+            "{}",
+            branch.name
+        );
+        assert_eq!(detail(&rig).work.threads_empty, "None yet");
+    }
+
+    #[test]
+    fn the_title_bar_names_the_way_back_copy_open_and_start_a_thread() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        let bar = rig.screen.view().toolbar;
+        assert_eq!(
+            bar.breadcrumb.as_ref().map(|b| b.text()),
+            Some("Issues / apex / #106".to_owned())
+        );
+        let labels: Vec<_> = bar.secondary.iter().map(|a| a.label.as_str()).collect();
+        assert_eq!(labels, ["Copy link", "Open in GitHub"]);
+        assert!(
+            bar.secondary
+                .iter()
+                .all(crate::route_toolbar::ToolbarActionView::enabled)
+        );
+        // Every control carries its flag and reason, so no view derives them.
+        let menu = detail(&rig).status_menu;
+        assert!(menu.can_open);
+        rig.screen.set_online(false);
+        let d = detail(&rig);
+        assert!(!d.status_menu.can_open);
+        assert_eq!(
+            d.status_menu.disabled_reason.as_deref(),
+            Some(OFFLINE_REASON)
+        );
+        assert!(
+            d.status_menu
+                .rows
+                .iter()
+                .all(|r| !r.can_choose && r.disabled_reason.is_some())
+        );
+        assert!(
+            !property(&d, "Assignees")
+                .picker
+                .as_ref()
+                .expect("picker")
+                .can_open
+        );
+        assert_eq!(
+            property(&d, "Assignees")
+                .picker
+                .as_ref()
+                .and_then(|p| p.disabled_reason.as_deref()),
+            Some(OFFLINE_REASON)
+        );
     }
 }

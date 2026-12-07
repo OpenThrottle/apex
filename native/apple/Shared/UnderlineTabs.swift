@@ -3,10 +3,22 @@
 
 import SwiftUI
 
-struct UnderlineTabs: View {
+struct UnderlineTabs<Trailing: View>: View {
     let label: String
     let tabs: [UnderlineTabView]
     let pick: (Int) -> Void
+    /// Controls drawn at the row's end, on the same rule (Issues' filter buttons).
+    @ViewBuilder let trailing: Trailing
+
+    init(
+        label: String, tabs: [UnderlineTabView], pick: @escaping (Int) -> Void,
+        @ViewBuilder trailing: () -> Trailing
+    ) {
+        self.label = label
+        self.tabs = tabs
+        self.pick = pick
+        self.trailing = trailing()
+    }
 
     private var current: Int { tabs.firstIndex(where: \.selected) ?? 0 }
 
@@ -34,6 +46,7 @@ struct UnderlineTabs: View {
                     .accessibilityAddTraits(tab.selected ? .isSelected : [])
             }
             OTSpacer(minLength: .sm)
+            trailing
         }
     }
 
@@ -50,10 +63,14 @@ private struct UnderlineTab: View {
 
     var body: some View {
         OTHStack(spacing: .xs) {
+            if let dot = tab.dot {
+                Circle().fill(dot.color).frame(width: Tokens.Layout.dot, height: Tokens.Layout.dot)
+                    .accessibilityHidden(true)
+            }
             Text(tab.label)
                 .otFont(.body, weight: tab.selected ? .semibold : .regular)
-            if let count = tab.count {
-                Text("\(count)")
+            if let count = tab.countLabel {
+                Text(count)
                     .otFont(.caption)
                     .foregroundStyle(Tokens.Colors.textMuted)
                     .monospacedDigit()
@@ -69,5 +86,11 @@ private struct UnderlineTab: View {
                 .frame(height: 2)
         }
         .contentShape(Rectangle())
+    }
+}
+
+extension UnderlineTabs where Trailing == EmptyView {
+    init(label: String, tabs: [UnderlineTabView], pick: @escaping (Int) -> Void) {
+        self.init(label: label, tabs: tabs, pick: pick) { EmptyView() }
     }
 }

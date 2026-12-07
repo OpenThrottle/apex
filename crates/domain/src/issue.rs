@@ -987,6 +987,9 @@ pub enum LinkedThreadPullRequestState {
 pub struct LinkedThreadPullRequest {
     pub url: String,
     pub state: LinkedThreadPullRequestState,
+    /// When the pull request was recorded on the thread; none where unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_at: Option<UnixMillis>,
 }
 
 /// One piece of OpenThrottle work linked to an issue. Tagged by `kind`, so a `plan` kind can be
@@ -1004,6 +1007,9 @@ pub enum LinkedWorkEntry {
         /// The thread's first (oldest) pull request, when it has one.
         #[serde(default)]
         pull_request: Option<LinkedThreadPullRequest>,
+        /// When the issue was linked to the thread; none where unknown.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        linked_at: Option<UnixMillis>,
     },
 }
 

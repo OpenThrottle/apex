@@ -46,6 +46,7 @@ use crate::dock::Dock;
 use crate::effect::Effect;
 use crate::issue_settings::IssueSettingsInput;
 use crate::issues::{self, IssuesInput, IssuesScreen, IssuesView};
+use crate::issues_prefs::IssuesPrefs;
 use crate::loop_queue::{self, LoopModel, LoopQueueInput};
 use crate::mcp_settings::{self, McpInput};
 use crate::model_fetch::{self, ModelFetch};
@@ -1343,6 +1344,8 @@ pub struct AppConfig {
     pub commander_debounce: Duration,
     /// The palette's recents, read by the driver at startup.
     pub commander_prefs: CommanderPrefs,
+    /// The Issues list's remembered view, read by the driver at startup.
+    pub issues_prefs: IssuesPrefs,
     /// This machine's home folder, which the session drawer shows as `~`. From `$HOME`.
     pub home: Option<String>,
     /// This device's notification setting, read by the driver at startup.
@@ -1383,6 +1386,7 @@ impl Default for AppConfig {
             chat_prefs: ChatPrefs::default(),
             commander_debounce: commander::DEBOUNCE,
             commander_prefs: CommanderPrefs::default(),
+            issues_prefs: IssuesPrefs::default(),
             home: std::env::var("HOME").ok().filter(|h| !h.is_empty()),
             notify_prefs: NotifyPrefs::default(),
             notifications_available: false,
@@ -1781,6 +1785,8 @@ impl App {
             usage: UsageScreen::new(),
             issues: {
                 let mut issues = IssuesScreen::new(config.clock.clone());
+                issues.set_prefs(config.issues_prefs.clone());
+                issues.restore(cache.issues.clone());
                 issues.set_catalog(&catalog);
                 issues
             },
@@ -1860,6 +1866,7 @@ impl App {
         self.cache.catalog = self.catalog.snapshot();
         self.cache.worktree_settings = self.settings.worktrees_snapshot();
         self.cache.chats = self.chat_list.snapshot();
+        self.cache.issues = self.issues.snapshot();
         self.settings.set_cache_saved_at(Some(now_ms));
         self.cache.clone()
     }
@@ -2094,6 +2101,19 @@ impl App {
                 Vec::new()
             }
             Event::Issues(event) => {
+                // A thread started from the issue's dock joins the thread list; the issue stays on
+                // screen.
+                if let issues::Event::Asked {
+                    result:
+                        Ok(issues::LinkedChat {
+                            created: Some(chat),
+                            ..
+                        }),
+                    ..
+                } = &event
+                {
+                    self.chat_list.upsert_chat((**chat).clone(), false);
+                }
                 let written = matches!(event, issues::Event::Written { .. });
                 let was_open = written && self.issues.open_issue().is_some();
                 let mut effects = self.issues.update(event);
@@ -2547,6 +2567,9 @@ impl App {
             effects.extend(self.chat_list.follow());
         }
         // An issue's "Link to chat" menu reads the checkouts too.
+        if matches!(self.stack.last(), Some(Route::Issues | Route::Issue { .. })) {
+            effects.extend(self.issues.reconnected());
+        }
         let issue_open = matches!(self.stack.last(), Some(Route::Issue { .. }));
         if chats_open || dock.drives_conversation || issue_open {
             effects.extend(self.composer.update(composer::Event::LoadSetup));
@@ -5943,6 +5966,35 @@ mod tests {
     }
 
     #[test]
+    fn issues_opened_before_the_connection_are_read_once_it_is_up() {
+        let mut app = App::new(AppConfig::default(), None, 0);
+        let apex = repository("apex", false);
+        app.update(Event::Catalog(catalog::Event::Loaded {
+            projects: Vec::new(),
+            repositories: vec![apex.clone()],
+        }));
+        let reads = |effects: &[Effect]| {
+            effects
+                .iter()
+                .filter(|e| matches!(e, Effect::LoadIssues { repository_id, .. } if *repository_id == apex.id))
+                .count()
+        };
+        // Offline, the tab shows what is cached and reads nothing.
+        let effects = intent(&mut app, Intent::OpenTab { tab: Tab::Issues });
+        assert_eq!(reads(&effects), 0);
+        app.update(Event::Connection(ConnectionEvent::Connected));
+        let effects = app.update(Event::StatusSubscribed);
+        assert_eq!(
+            reads(&effects),
+            1,
+            "the list is read once the connection is up"
+        );
+        // A second reload while that read is out does not read again.
+        let effects = app.update(Event::StatusSubscribed);
+        assert_eq!(reads(&effects), 0);
+    }
+
+    #[test]
     fn a_checkout_problem_in_issues_opens_the_repository_not_settings() {
         let mut app = app();
         let apex = repository("apex", false);
@@ -6086,6 +6138,101 @@ mod tests {
         let effects = intent(&mut app, Intent::Back);
         assert_eq!(effects, [Effect::LoadCatalog], "the list is already read");
         assert_eq!(screen_name(&app), "issues");
+        // Back returns with the row it opened still focused; J then Enter opens the next one.
+        let focused = |app: &App| {
+            let ScreenView::Issues { view } = app.view().screen else {
+                panic!("issues");
+            };
+            view.rows()
+                .iter()
+                .find(|r| r.focused)
+                .map(|r| r.key.clone())
+        };
+        assert_eq!(focused(&app).as_deref(), Some("8"));
+        intent(
+            &mut app,
+            Intent::Issues {
+                input: IssuesInput::FocusPrevious,
+            },
+        );
+        assert_eq!(focused(&app).as_deref(), Some("7"));
+        intent(
+            &mut app,
+            Intent::Issues {
+                input: IssuesInput::OpenFocused,
+            },
+        );
+        assert_eq!(
+            (screen_name(&app), app.view().title.as_str()),
+            ("issue", "#7")
+        );
+        intent(&mut app, Intent::Back);
+        assert_eq!(focused(&app).as_deref(), Some("7"));
+
+        // J on the open issue steps to the next one in the listing (wrapping), and Esc returns to
+        // the list with the focus on the issue the user ended on.
+        intent(
+            &mut app,
+            Intent::Issues {
+                input: IssuesInput::OpenFocused,
+            },
+        );
+        assert_eq!(app.view().title, "#7");
+        intent(
+            &mut app,
+            Intent::Issues {
+                input: IssuesInput::StepIssue {
+                    direction: crate::StepDirection::Next,
+                },
+            },
+        );
+        assert_eq!(app.view().title, "#8");
+        intent(
+            &mut app,
+            Intent::Issues {
+                input: IssuesInput::StepIssue {
+                    direction: crate::StepDirection::Next,
+                },
+            },
+        );
+        assert_eq!(app.view().title, "#7", "J wraps at the end of the listing");
+        intent(
+            &mut app,
+            Intent::Issues {
+                input: IssuesInput::StepIssue {
+                    direction: crate::StepDirection::Previous,
+                },
+            },
+        );
+        assert_eq!(app.view().title, "#8", "K wraps at the start");
+        intent(
+            &mut app,
+            Intent::Issues {
+                input: IssuesInput::CloseDetail,
+            },
+        );
+        assert_eq!(screen_name(&app), "issues");
+        assert_eq!(focused(&app).as_deref(), Some("8"));
+        // Esc on the list itself does nothing.
+        assert!(
+            intent(
+                &mut app,
+                Intent::Issues {
+                    input: IssuesInput::CloseDetail,
+                },
+            )
+            .is_empty()
+        );
+        assert_eq!(screen_name(&app), "issues");
+        // Put the focus back on 7 for what follows.
+        intent(
+            &mut app,
+            Intent::Issues {
+                input: IssuesInput::FocusRow {
+                    key: "7".to_owned(),
+                },
+            },
+        );
 
         // Deleting the open issue drops its row and returns to the list.
         intent(
@@ -6107,8 +6254,8 @@ mod tests {
         let ScreenView::Issues { view } = app.view().screen else {
             panic!("issues");
         };
-        assert_eq!(view.rows.len(), 1);
-        assert_eq!(view.rows[0].key, "8");
+        assert_eq!(view.rows().len(), 1);
+        assert_eq!(view.rows()[0].key, "8");
 
         // The banner's action opens Settings > Issues on that repository.
         let effects = intent(

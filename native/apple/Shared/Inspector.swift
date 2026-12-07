@@ -38,6 +38,54 @@ extension View {
     }
 }
 
+extension View {
+    /// The inspector for a screen that decides its own width: a trailing column while `wide`, a
+    /// "Details"-style sheet (macOS too) while `open` otherwise. No toolbar toggle: the screen
+    /// carries its own button for the sheet.
+    func detailInspector<Content: View>(
+        wide: Bool, open: Binding<Bool>, title: String, @ViewBuilder content: @escaping () -> Content
+    ) -> some View {
+        self
+            .inspector(isPresented: .constant(wide)) {
+                InspectorBody(content: content)
+                    .inspectorColumnWidth(min: 260, ideal: 300, max: 360)
+            }
+            .sheet(isPresented: Binding(get: { open.wrappedValue && !wide }, set: { open.wrappedValue = $0 })) {
+                NavigationStack {
+                    InspectorBody(content: content)
+                        .navigationTitle(title)
+                        #if os(iOS)
+                        .navigationBarTitleDisplayMode(.inline)
+                        #endif
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Done") { open.wrappedValue = false }
+                            }
+                        }
+                }
+                #if os(macOS)
+                .frame(minWidth: 360, minHeight: 420)
+                #else
+                .presentationDetents([.medium, .large])
+                #endif
+            }
+    }
+}
+
+/// The inspector's scrolling body, with no sheet chrome.
+private struct InspectorBody<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        ScrollView {
+            OTVStack(alignment: .leading, spacing: .lg) { content() }
+                .otPadding(.lg)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(Tokens.Colors.surface)
+    }
+}
+
 /// The inspector's scrolling body; on a sheet it gets a "Details" title and a Done button.
 private struct InspectorSheet<Content: View>: View {
     let send: (Intent) -> Void

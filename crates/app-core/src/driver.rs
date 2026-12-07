@@ -36,6 +36,7 @@ use crate::dictation_model::ModelSink;
 use crate::dictation_usage::{self, DictationRecord};
 use crate::effect::Effect;
 use crate::effects::{self, Out};
+use crate::issues_prefs;
 use crate::memory::MemoryDaemon;
 use crate::model_fetch;
 use crate::notifications::{self, LogNotifier, Notification, Notifier};
@@ -940,6 +941,14 @@ impl<K: Connector> Shared<K> {
                     });
                 }
             }
+            Effect::SaveIssuesPrefs { prefs } => {
+                if let Some(dir) = self.options.cache_dir.clone() {
+                    tokio::task::spawn_blocking(move || {
+                        // A view that cannot be saved only costs the next launch's defaults.
+                        let _ = issues_prefs::save(&dir, &prefs);
+                    });
+                }
+            }
             Effect::SaveChatPrefs { prefs } => {
                 if let Some(dir) = self.options.cache_dir.clone() {
                     tokio::task::spawn_blocking(move || {
@@ -1123,6 +1132,7 @@ async fn run<K: Connector>(
         // Elevated chat access does not outlive the app session unless remembered.
         config.chat_prefs = chat_prefs::load(dir).for_new_session();
         config.commander_prefs = commander_prefs::load(dir);
+        config.issues_prefs = issues_prefs::load(dir);
         config.notify_prefs = notifications::load(dir);
         config.dictation_usage = dictation_usage::summarise(&dictation_usage::load(dir));
     }

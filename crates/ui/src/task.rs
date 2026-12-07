@@ -11,6 +11,7 @@ use ot_app_core::{
 };
 
 use crate::common::{Dot, Progress, Wide, date_time, send, tone};
+use crate::dock::Dock;
 use crate::inspector::DetailLayout;
 use crate::markdown::Markdown;
 use crate::popover_list::UnderlineTabs;
@@ -43,11 +44,13 @@ pub fn TaskScreen(view: TaskDetailView, online: bool) -> Element {
     rsx! {
         DetailLayout {
             open: view.inspector_open,
-            dock: view.dock.clone(),
-            online,
+            dock: rsx! {
+                Dock { dock: view.dock.clone(), online }
+            },
             rail: rsx! {
                 // Keyed by plan: stepping within a plan keeps this element (and its scroll position).
                 TaskRail {
+                    inline: None,
                     key: "{rail_plan}",
                     view: view.rail.clone(),
                     title: "Tasks",

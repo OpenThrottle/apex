@@ -804,6 +804,11 @@ RustBuffer uniffi_ot_ffi_fn_func_core_version(RustCallStatus *_Nonnull out_statu
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_DEMO_ISSUE_TRACKER_INTENTS
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_DEMO_ISSUE_TRACKER_INTENTS
+RustBuffer uniffi_ot_ffi_fn_func_demo_issue_tracker_intents(RustBuffer tracker, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_FILE_ICON
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_FILE_ICON
 RustBuffer uniffi_ot_ffi_fn_func_file_icon(RustBuffer path, RustCallStatus *_Nonnull out_status
@@ -1344,6 +1349,12 @@ uint16_t uniffi_ot_ffi_checksum_func_control_tooltip(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_CORE_VERSION
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_CORE_VERSION
 uint16_t uniffi_ot_ffi_checksum_func_core_version(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_DEMO_ISSUE_TRACKER_INTENTS
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_DEMO_ISSUE_TRACKER_INTENTS
+uint16_t uniffi_ot_ffi_checksum_func_demo_issue_tracker_intents(void
     
 );
 #endif

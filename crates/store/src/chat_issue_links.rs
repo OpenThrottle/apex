@@ -144,7 +144,8 @@ impl Store {
         let keys_json = serde_json::to_string(keys).map_err(StoreError::corrupt)?;
         let rows = sqlx::query!(
             r#"SELECT l.issue_key AS "issue_key!", c.id AS "chat_id!", c.title AS "title!",
-                      s.state AS "state!", p.url AS "pr_url?", p.merged_at AS "pr_merged_at?"
+                      s.state AS "state!", p.url AS "pr_url?", p.merged_at AS "pr_merged_at?",
+                      p.created_at AS "pr_created_at?", l.linked_at AS "linked_at!"
                FROM chat_issue_links l
                JOIN chats c ON c.id = l.chat_id AND c.deleted_at IS NULL
                JOIN chat_states s ON s.chat_id = c.id
@@ -177,12 +178,14 @@ impl Store {
                 } else {
                     LinkedThreadPullRequestState::Open
                 },
+                opened_at: row.pr_created_at.map(UnixMillis),
             });
             let entry = LinkedWorkEntry::Thread {
                 chat_id: row.chat_id.parse().map_err(StoreError::corrupt)?,
                 title: row.title,
                 state,
                 pull_request,
+                linked_at: Some(UnixMillis(row.linked_at)),
             };
             if let Some(work) = found.iter_mut().find(|work| work.key == row.issue_key) {
                 work.entries.push(entry);

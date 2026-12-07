@@ -39,12 +39,25 @@ struct PropertyRow: View {
     }
 
     var body: some View {
+        // A row that opens a picker is one button: the label, the value and the key cap.
+        if let picker = row.picker {
+            Button { send(picker.intent) } label: { content }
+                .buttonStyle(.plain)
+                .disabled(!picker.canOpen)
+                .help(picker.disabledReason ?? "")
+                .accessibilityHint(picker.disabledReason ?? "")
+        } else {
+            content
+        }
+    }
+
+    private var content: some View {
         OTHStack(alignment: .firstTextBaseline, spacing: .sm) {
             Text(row.label)
                 .otFont(.caption)
                 .foregroundStyle(Tokens.Colors.textMuted)
             OTSpacer(minLength: .sm)
-            if let link = row.link {
+            if row.picker == nil, let link = row.link {
                 Button(value) { send(link) }
                     .otLinkButton()
                     .otFont(.body)
@@ -59,6 +72,7 @@ struct PropertyRow: View {
                     .accessibilityLabel("Shortcut \(key)")
             }
         }
+        .contentShape(Rectangle())
     }
 }
 

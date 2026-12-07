@@ -1,10 +1,10 @@
 //! Performing the effects of the Issues browser and Settings > Issues (OT plan 01a2344c).
 
-use ot_client::domain::SettingsScope;
+use ot_client::domain::{ChatId, CheckoutId, SettingsScope};
 
 use super::Out;
 use crate::app::Event;
-use crate::client::{AppClient, Fallible};
+use crate::client::{AppClient, ClientFailure, FailureKind, Fallible};
 use crate::effect::Effect;
 use crate::issue_settings;
 use crate::issues;
@@ -100,6 +100,11 @@ async fn write_issue<C: AppClient>(
                 .issues_set_milestone(repository_id, key, milestone_id.clone())
                 .await?,
         )),
+        IssueWrite::SetPriority { priority_id } => IssueWritten::Issue(Box::new(
+            client
+                .issues_set_priority(repository_id, key, priority_id.clone())
+                .await?,
+        )),
     })
 }
 
@@ -126,7 +131,57 @@ async fn load_candidates<C: AppClient>(
         IssueCandidateKind::Types => {
             IssueCandidates::Types(client.issues_types(repository_id, refresh).await?)
         }
+        IssueCandidateKind::Priorities => {
+            IssueCandidates::Priorities(client.issues_priorities(repository_id, refresh).await?)
+        }
     })
+}
+
+/// Message the agent about an issue: the most recent linked thread, or a new one made for it.
+async fn ask_agent<C: AppClient>(
+    client: &C,
+    out: &Out,
+    chat_id: Option<ChatId>,
+    checkout_id: Option<CheckoutId>,
+    key: String,
+    prompt: String,
+) -> Fallible<issues::LinkedChat> {
+    if let Some(chat_id) = chat_id {
+        settle(
+            out,
+            client.chat_send(Some(chat_id), prompt, None, None).await,
+        )?;
+        return Ok(issues::LinkedChat {
+            chat_id,
+            created: None,
+        });
+    }
+    let Some(checkout_id) = checkout_id else {
+        return Err(ClientFailure::new(
+            FailureKind::Invalid,
+            "this repository has no primary checkout to start a thread in",
+        ));
+    };
+    let chat = settle(out, client.chat_create(None, vec![checkout_id]).await)?;
+    // The issue goes to the agent with the first turn; a chat that cannot be set up is not left
+    // behind empty.
+    let sent = async {
+        client.chat_link_issue(chat.id, key).await?;
+        client.chat_send(Some(chat.id), prompt, None, None).await
+    }
+    .await;
+    match settle(out, sent) {
+        Ok(sent) => Ok(issues::LinkedChat {
+            chat_id: sent.chat.id,
+            created: Some(Box::new(sent.chat)),
+        }),
+        Err(failure) => {
+            if let Err(failure) = client.chat_delete(chat.id).await {
+                out.failed(&failure);
+            }
+            Err(failure)
+        }
+    }
 }
 
 /// Perform one of the issues effects that needs a client.
@@ -141,6 +196,36 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
             browser(
                 out,
                 issues::Event::Listed {
+                    token,
+                    repository_id,
+                    result,
+                },
+            );
+        }
+        Effect::LoadIssueCounts {
+            token,
+            repository_id,
+        } => {
+            // Counts are an extra: a failure is not shown, and not the connection's business.
+            let result = client.issues_counts(repository_id).await;
+            browser(
+                out,
+                issues::Event::CountsLoaded {
+                    token,
+                    repository_id,
+                    result,
+                },
+            );
+        }
+        Effect::LoadIssueLinkedWork {
+            token,
+            repository_id,
+            keys,
+        } => {
+            let result = client.issues_linked_work(repository_id, keys).await;
+            browser(
+                out,
+                issues::Event::LinkedWorkLoaded {
                     token,
                     repository_id,
                     result,
@@ -354,6 +439,16 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
                 Err(failure) => Err(failure),
             };
             browser(out, issues::Event::LinkedToChat { token, result });
+        }
+        Effect::AskAgentAboutIssue {
+            token,
+            chat_id,
+            checkout_id,
+            key,
+            prompt,
+        } => {
+            let result = ask_agent(client, out, chat_id, checkout_id, key, prompt).await;
+            browser(out, issues::Event::Asked { token, result });
         }
         Effect::LoadIssueSettings { scope } => {
             let event = match settle(out, client.issues_status(repository_of(scope)).await) {
