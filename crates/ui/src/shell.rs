@@ -391,7 +391,7 @@ pub fn Shell(view: AppView) -> Element {
                 dock_expanded,
             }
             TabBar {
-                selected: view.tab,
+                selected: view.sidebar_tab,
                 tabs: view.tabs.clone(),
                 live_plans: view.live_plans.clone(),
                 live_threads: view.live_threads.clone(),
@@ -1029,10 +1029,12 @@ fn LivePlanButton(plan: LivePlanView) -> Element {
     } else {
         String::new()
     };
+    let selected = if plan.selected { " selected" } else { "" };
     rsx! {
         button {
-            class: "live-plan two-line {tone_class}",
+            class: "live-plan two-line {tone_class}{selected}",
             title: "{plan.title}: {plan.detail}",
+            aria_current: if plan.selected { "page" } else { "false" },
             onclick: move |_| {
                 if opens_run {
                     send(Intent::OpenRun { plan_id: id.clone(), run_id: None });

@@ -1249,7 +1249,13 @@ impl PlanDetailScreen {
         let progress_label =
             plan_layout::progress_label(done, self.tasks.len(), self.wave_progress());
         let latest_run = latest.map(run_row);
-        let tabs = plan_layout::tab_views(self.tab, self.tasks.len(), self.runs.len());
+        let tabs = plan_layout::tab_views(
+            self.tab,
+            self.tasks.len(),
+            self.runs.len(),
+            status.is_some().then_some(pill_tone),
+            latest.map(|r| r.status),
+        );
         PlanDetailView {
             plan_id: self.plan_id.to_string(),
             title: match plan {

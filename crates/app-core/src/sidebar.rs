@@ -61,6 +61,9 @@ pub struct LivePlanView {
     pub needs_you: bool,
     /// Open the plan's run (out of contact: the run is what to look at) rather than the plan.
     pub opens_run: bool,
+    /// The plan is open on screen (its detail, one of its tasks or one of its runs): the row is
+    /// drawn selected.
+    pub selected: bool,
 }
 
 /// What can happen to the live plans.
@@ -152,9 +155,9 @@ impl LivePlans {
     }
 
     /// The plans to list: those out of contact or blocked first, then the running ones, each
-    /// newest-updated first; at most [`LIVE_PLANS_SHOWN`].
+    /// newest-updated first; at most [`LIVE_PLANS_SHOWN`]. `open` is the plan open on screen.
     #[must_use]
-    pub fn view(&self) -> Vec<LivePlanView> {
+    pub fn view(&self, open: Option<PlanId>) -> Vec<LivePlanView> {
         let mut live: Vec<_> = self
             .rows
             .iter()
@@ -207,6 +210,7 @@ impl LivePlans {
                     progress,
                     needs_you,
                     opens_run: stalled,
+                    selected: open == Some(row.plan.id),
                 }
             })
             .collect()
@@ -510,7 +514,7 @@ mod tests {
                 ),
             ],
         );
-        let view = live.view();
+        let view = live.view(None);
         let shown: Vec<_> = view
             .iter()
             .map(|v| (v.title.as_str(), v.note.as_str(), v.needs_you, v.opens_run))
@@ -526,6 +530,26 @@ mod tests {
         );
         assert_eq!(view[2].tone, Tone::Active);
         assert_eq!(view[1].tone, Tone::Warning);
+    }
+
+    #[test]
+    fn only_the_plan_open_on_screen_is_selected() {
+        let mut live = online();
+        load(
+            &mut live,
+            vec![
+                snapshot("a", W::InProgress, 2, None, &[W::InProgress]),
+                snapshot("b", W::Blocked, 1, None, &[W::Blocked]),
+            ],
+        );
+        assert!(live.view(None).iter().all(|v| !v.selected));
+        let open = live.view(None)[1].id.parse().ok();
+        let selected: Vec<_> = live
+            .view(open)
+            .into_iter()
+            .map(|v| (v.title, v.selected))
+            .collect();
+        assert_eq!(selected, [("b".to_owned(), false), ("a".to_owned(), true)]);
     }
 
     #[test]
@@ -559,7 +583,7 @@ mod tests {
             ],
         );
         let shown: Vec<_> = live
-            .view()
+            .view(None)
             .into_iter()
             .map(|v| (v.title, v.status, v.done, v.total, v.progress))
             .collect();
@@ -587,8 +611,8 @@ mod tests {
             .map(|n| snapshot(&format!("p{n}"), W::InProgress, n, None, &[W::InProgress]))
             .collect();
         load(&mut live, items);
-        assert_eq!(live.view().len(), LIVE_PLANS_SHOWN);
-        assert_eq!(live.view()[0].title, "p7", "newest first");
+        assert_eq!(live.view(None).len(), LIVE_PLANS_SHOWN);
+        assert_eq!(live.view(None)[0].title, "p7", "newest first");
     }
 
     #[test]
@@ -611,7 +635,7 @@ mod tests {
             })
             .is_empty()
         );
-        assert!(live.view().is_empty());
+        assert!(live.view(None).is_empty());
     }
 
     #[test]
@@ -620,13 +644,13 @@ mod tests {
         let item = snapshot("p", W::InProgress, 1, None, &[W::InProgress, W::Pending]);
         let (plan_id, task_id) = (item.plan.id, item.tasks[0].0);
         load(&mut live, vec![item]);
-        assert_eq!(live.view()[0].note, "0/2");
+        assert_eq!(live.view(None)[0].note, "0/2");
         let effects = live.update(Event::TaskStatus {
             plan_id,
             task_id,
             status: W::Completed,
         });
-        assert_eq!(live.view()[0].note, "1/2");
+        assert_eq!(live.view(None)[0].note, "1/2");
         assert_eq!(effects.len(), 1);
     }
 
@@ -647,7 +671,7 @@ mod tests {
         load(&mut live, vec![snapshot("p", W::InProgress, 1, None, &[])]);
         live.update(Event::Refresh);
         live.update(Event::LoadFailed { generation: 2 });
-        assert_eq!(live.view().len(), 1);
+        assert_eq!(live.view(None).len(), 1);
         assert_eq!(live.update(Event::Refresh).len(), 1);
     }
 

@@ -468,6 +468,7 @@ pub struct LivePlanView {
     pub progress: f64,
     pub needs_you: bool,
     pub opens_run: bool,
+    pub selected: bool,
 }
 
 /// One live thread under Threads in the sidebar: see `ot_app_core::LiveThreadView`.
@@ -2828,6 +2829,7 @@ pub struct TargetGroupView {
 pub struct DriverChoiceView {
     pub id: String,
     pub name: String,
+    pub label: String,
     pub selected: bool,
     pub can_select: bool,
     pub disabled_reason: Option<String>,
@@ -4986,7 +4988,6 @@ pub struct NotificationsView {
 pub enum SettingsPage {
     General,
     Appearance,
-    Terminal,
     Agents,
     Worktrees,
     SourceControl,
@@ -6857,6 +6858,7 @@ pub struct AppView {
     pub screen: ScreenView,
     pub title: String,
     pub tab: Tab,
+    pub sidebar_tab: Tab,
     pub tabs: Vec<TabEntry>,
     pub live_plans: Vec<LivePlanView>,
     pub live_threads: Vec<LiveThreadView>,

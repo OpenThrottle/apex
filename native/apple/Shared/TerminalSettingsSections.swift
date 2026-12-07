@@ -1,40 +1,49 @@
-// Settings › Terminal (plan 01a2445b), the page the Dioxus app draws from the same views: the shell
-// rows, which are the daemon's settings (`TerminalSettingsView`, each control sends a
-// `TerminalSettingsInput`), over the terminal's font, size and theme, which are this device's
-// appearance (`appearanceTerminalPage`, each control goes through the `AppearanceStore`). Nothing here
-// decides: every word, draft, enabled state and refusal comes from app-core.
+// The terminal's settings (plan 01a2445b), drawn where the Dioxus app draws them from the same views:
+// the shell rows, which are the daemon's settings (`TerminalSettingsView`, each control sends a
+// `TerminalSettingsInput`), as a section of Settings › General; and the terminal's font, size and
+// theme, which are this device's appearance (`appearanceTerminalPage`, each control goes through the
+// `AppearanceStore`), as a section of Settings › Appearance. Nothing here decides: every word,
+// draft, enabled state and refusal comes from app-core.
 
 import SwiftUI
 
-struct TerminalSettingsPage: View {
+/// Settings › General › Terminal: the shell the integrated terminal runs and its arguments, as a
+/// section of the General page's grouped form.
+struct TerminalShellSection: View {
     let view: TerminalSettingsView
     let send: (Intent) -> Void
-    @Environment(AppearanceStore.self) private var store
-    @Environment(\.colorScheme) private var colorScheme
-    private let scale = OTScale()
 
     private func input(_ input: TerminalSettingsInput) { send(.terminalSettings(input: input)) }
 
     var body: some View {
-        let page = appearanceTerminalPage(prefs: store.prefs)
-        OTVStack(alignment: .leading, spacing: .md) {
-            SettingsSectionHeading(view.title)
+        SettingsFormSection(view.title) {
             if let error = view.loadError { Banner(text: error, tone: .danger) }
-            SettingsCard {
-                TerminalShellRow(
-                    row: view.shell, enabled: view.canChange, disabledReason: view.changeDisabledReason,
-                    onInput: { input(.setShell(text: $0)) }, onSave: { input(.saveShell) },
-                    onReset: { input(.useLoginShell) })
-                TerminalShellRow(
-                    row: view.args, enabled: view.canChange, disabledReason: view.changeDisabledReason,
-                    onInput: { input(.setArgs(text: $0)) }, onSave: { input(.saveArgs) },
-                    onReset: { input(.useDefaultArgs) })
-            }
+            TerminalShellRow(
+                row: view.shell, enabled: view.canChange, disabledReason: view.changeDisabledReason,
+                onInput: { input(.setShell(text: $0)) }, onSave: { input(.saveShell) },
+                onReset: { input(.useLoginShell) })
+            TerminalShellRow(
+                row: view.args, enabled: view.canChange, disabledReason: view.changeDisabledReason,
+                onInput: { input(.setArgs(text: $0)) }, onSave: { input(.saveArgs) },
+                onReset: { input(.useDefaultArgs) })
             Text(view.explanation)
                 .otFont(.caption)
                 .foregroundStyle(Tokens.Colors.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
 
+/// Settings › Appearance › Terminal: the terminal's font, size and theme, a heading and a card
+/// under the page's own cards.
+struct TerminalAppearanceSection: View {
+    @Environment(AppearanceStore.self) private var store
+    @Environment(\.colorScheme) private var colorScheme
+    private let scale = OTScale()
+
+    var body: some View {
+        let page = appearanceTerminalPage(prefs: store.prefs)
+        OTVStack(alignment: .leading, spacing: .md) {
             SettingsSectionHeading(page.title)
             SettingsCard {
                 SettingsPlainRow { FontRow(row: page.font) { store.setTerminalFont($0.terminalFont) } }
@@ -101,17 +110,16 @@ private struct TerminalShellRow: View {
     private let scale = OTScale()
 
     var body: some View {
-        SettingsPlainRow {
-            ViewThatFits(in: .horizontal) {
-                OTHStack(alignment: .center, spacing: .lg) {
-                    labels
-                    OTSpacer(minLength: .md)
-                    control.frame(width: scale(320))
-                }
-                OTVStack(alignment: .leading, spacing: .sm) {
-                    labels
-                    control
-                }
+        // A row of the General page's grouped form, which draws its own separators and padding.
+        ViewThatFits(in: .horizontal) {
+            OTHStack(alignment: .center, spacing: .lg) {
+                labels
+                OTSpacer(minLength: .md)
+                control.frame(width: scale(320))
+            }
+            OTVStack(alignment: .leading, spacing: .sm) {
+                labels
+                control
             }
         }
         .opacity(enabled ? 1 : 0.55)

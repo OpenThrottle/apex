@@ -156,7 +156,9 @@ private struct MacShell: View {
                 if let page = view.settingsPages.first(where: \.selected)?.page {
                     return .settingsPage(page)
                 }
-                return .tab(view.tab)
+                // The area on show, not the tab whose stack it sits on: a plan opened from an issue
+                // marks Plans.
+                return .tab(view.sidebarTab)
             },
             set: { item in
                 switch item {
@@ -501,6 +503,7 @@ private struct SidebarRow<Content: View>: View {
 /// One live plan under Plans, two lines: the tone dot and title, then (caption, indented under the
 /// title) the status in its tone colour, the done/total count and a small progress bar. The count
 /// and the bar sit in fixed columns; the bar's column stays reserved when the plan has no tasks.
+/// The plan open on screen carries the selection wash.
 private struct LivePlanRow: View {
     let plan: LivePlanView
     let open: () -> Void
@@ -535,9 +538,13 @@ private struct LivePlanRow: View {
             .otPadding(.horizontal, .md)
             .otPadding(.vertical, .sm)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                plan.selected ? OTTheme.selection : Color.clear,
+                in: RoundedRectangle(cornerRadius: Tokens.Radius.md))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(plan.selected ? .isSelected : [])
         .help("\(plan.title): \(plan.detail)")
     }
 }

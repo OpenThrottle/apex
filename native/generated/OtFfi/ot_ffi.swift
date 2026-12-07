@@ -4932,6 +4932,7 @@ public struct AppView: Equatable, Hashable {
     public var screen: ScreenView
     public var title: String
     public var tab: Tab
+    public var sidebarTab: Tab
     public var tabs: [TabEntry]
     public var livePlans: [LivePlanView]
     public var liveThreads: [LiveThreadView]
@@ -4953,10 +4954,11 @@ public struct AppView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(screen: ScreenView, title: String, tab: Tab, tabs: [TabEntry], livePlans: [LivePlanView], liveThreads: [LiveThreadView], canGoBack: Bool, canGoHistoryBack: Bool, canGoForward: Bool, connection: ConnectionView, problem: ScreenProblem?, commander: CommanderView?, settingsPages: [SettingsPageEntry], settingsExpanded: Bool, sidebarHidden: Bool, windowTitle: String, terminalPanel: TerminalPanelView, actionChords: [String], toasts: [ToastView], toastOverflow: UInt32, toolbar: RouteToolbarView?) {
+    public init(screen: ScreenView, title: String, tab: Tab, sidebarTab: Tab, tabs: [TabEntry], livePlans: [LivePlanView], liveThreads: [LiveThreadView], canGoBack: Bool, canGoHistoryBack: Bool, canGoForward: Bool, connection: ConnectionView, problem: ScreenProblem?, commander: CommanderView?, settingsPages: [SettingsPageEntry], settingsExpanded: Bool, sidebarHidden: Bool, windowTitle: String, terminalPanel: TerminalPanelView, actionChords: [String], toasts: [ToastView], toastOverflow: UInt32, toolbar: RouteToolbarView?) {
         self.screen = screen
         self.title = title
         self.tab = tab
+        self.sidebarTab = sidebarTab
         self.tabs = tabs
         self.livePlans = livePlans
         self.liveThreads = liveThreads
@@ -4996,6 +4998,7 @@ public struct FfiConverterTypeAppView: FfiConverterRustBuffer {
                 screen: FfiConverterTypeScreenView.read(from: &buf), 
                 title: FfiConverterString.read(from: &buf), 
                 tab: FfiConverterTypeTab.read(from: &buf), 
+                sidebarTab: FfiConverterTypeTab.read(from: &buf), 
                 tabs: FfiConverterSequenceTypeTabEntry.read(from: &buf), 
                 livePlans: FfiConverterSequenceTypeLivePlanView.read(from: &buf), 
                 liveThreads: FfiConverterSequenceTypeLiveThreadView.read(from: &buf), 
@@ -5021,6 +5024,7 @@ public struct FfiConverterTypeAppView: FfiConverterRustBuffer {
         FfiConverterTypeScreenView.write(value.screen, into: &buf)
         FfiConverterString.write(value.title, into: &buf)
         FfiConverterTypeTab.write(value.tab, into: &buf)
+        FfiConverterTypeTab.write(value.sidebarTab, into: &buf)
         FfiConverterSequenceTypeTabEntry.write(value.tabs, into: &buf)
         FfiConverterSequenceTypeLivePlanView.write(value.livePlans, into: &buf)
         FfiConverterSequenceTypeLiveThreadView.write(value.liveThreads, into: &buf)
@@ -9309,15 +9313,17 @@ public func FfiConverterTypeDrawerView_lift(_ buf: RustBuffer) throws -> DrawerV
 public struct DriverChoiceView: Equatable, Hashable {
     public var id: String
     public var name: String
+    public var label: String
     public var selected: Bool
     public var canSelect: Bool
     public var disabledReason: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, name: String, selected: Bool, canSelect: Bool, disabledReason: String?) {
+    public init(id: String, name: String, label: String, selected: Bool, canSelect: Bool, disabledReason: String?) {
         self.id = id
         self.name = name
+        self.label = label
         self.selected = selected
         self.canSelect = canSelect
         self.disabledReason = disabledReason
@@ -9341,6 +9347,7 @@ public struct FfiConverterTypeDriverChoiceView: FfiConverterRustBuffer {
             try DriverChoiceView(
                 id: FfiConverterString.read(from: &buf), 
                 name: FfiConverterString.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
                 selected: FfiConverterBool.read(from: &buf), 
                 canSelect: FfiConverterBool.read(from: &buf), 
                 disabledReason: FfiConverterOptionString.read(from: &buf)
@@ -9350,6 +9357,7 @@ public struct FfiConverterTypeDriverChoiceView: FfiConverterRustBuffer {
     public static func write(_ value: DriverChoiceView, into buf: inout [UInt8]) {
         FfiConverterString.write(value.id, into: &buf)
         FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
         FfiConverterBool.write(value.selected, into: &buf)
         FfiConverterBool.write(value.canSelect, into: &buf)
         FfiConverterOptionString.write(value.disabledReason, into: &buf)
@@ -15247,10 +15255,11 @@ public struct LivePlanView: Equatable, Hashable {
     public var progress: Double
     public var needsYou: Bool
     public var opensRun: Bool
+    public var selected: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, title: String, tone: Tone, note: String, detail: String, status: String, done: UInt32, total: UInt32, progress: Double, needsYou: Bool, opensRun: Bool) {
+    public init(id: String, title: String, tone: Tone, note: String, detail: String, status: String, done: UInt32, total: UInt32, progress: Double, needsYou: Bool, opensRun: Bool, selected: Bool) {
         self.id = id
         self.title = title
         self.tone = tone
@@ -15262,6 +15271,7 @@ public struct LivePlanView: Equatable, Hashable {
         self.progress = progress
         self.needsYou = needsYou
         self.opensRun = opensRun
+        self.selected = selected
     }
 
     
@@ -15290,7 +15300,8 @@ public struct FfiConverterTypeLivePlanView: FfiConverterRustBuffer {
                 total: FfiConverterUInt32.read(from: &buf), 
                 progress: FfiConverterDouble.read(from: &buf), 
                 needsYou: FfiConverterBool.read(from: &buf), 
-                opensRun: FfiConverterBool.read(from: &buf)
+                opensRun: FfiConverterBool.read(from: &buf), 
+                selected: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -15306,6 +15317,7 @@ public struct FfiConverterTypeLivePlanView: FfiConverterRustBuffer {
         FfiConverterDouble.write(value.progress, into: &buf)
         FfiConverterBool.write(value.needsYou, into: &buf)
         FfiConverterBool.write(value.opensRun, into: &buf)
+        FfiConverterBool.write(value.selected, into: &buf)
     }
 }
 
@@ -47454,7 +47466,6 @@ public enum SettingsPage: Equatable, Hashable {
     
     case general
     case appearance
-    case terminal
     case agents
     case worktrees
     case sourceControl
@@ -47487,21 +47498,19 @@ public struct FfiConverterTypeSettingsPage: FfiConverterRustBuffer {
         
         case 2: return .appearance
         
-        case 3: return .terminal
+        case 3: return .agents
         
-        case 4: return .agents
+        case 4: return .worktrees
         
-        case 5: return .worktrees
+        case 5: return .sourceControl
         
-        case 6: return .sourceControl
+        case 6: return .issues
         
-        case 7: return .issues
+        case 7: return .mcp
         
-        case 8: return .mcp
+        case 8: return .connectedAgents
         
-        case 9: return .connectedAgents
-        
-        case 10: return .devices
+        case 9: return .devices
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -47519,36 +47528,32 @@ public struct FfiConverterTypeSettingsPage: FfiConverterRustBuffer {
             writeInt(&buf, Int32(2))
         
         
-        case .terminal:
+        case .agents:
             writeInt(&buf, Int32(3))
         
         
-        case .agents:
+        case .worktrees:
             writeInt(&buf, Int32(4))
         
         
-        case .worktrees:
+        case .sourceControl:
             writeInt(&buf, Int32(5))
         
         
-        case .sourceControl:
+        case .issues:
             writeInt(&buf, Int32(6))
         
         
-        case .issues:
+        case .mcp:
             writeInt(&buf, Int32(7))
         
         
-        case .mcp:
+        case .connectedAgents:
             writeInt(&buf, Int32(8))
         
         
-        case .connectedAgents:
-            writeInt(&buf, Int32(9))
-        
-        
         case .devices:
-            writeInt(&buf, Int32(10))
+            writeInt(&buf, Int32(9))
         
         }
     }

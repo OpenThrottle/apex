@@ -33,6 +33,9 @@ struct RouteToolbarContent: ToolbarContent {
                     BreadcrumbBar(breadcrumb: crumbs, send: send)
                     if let status = toolbar.status { ToolbarStatusPill(status: status) }
                 }
+                // A trailing inset to match the pill's leading one, so a long title truncates inside
+                // the pill rather than running to its edge.
+                .otPadding(.trailing, .sm)
             }
         }
         #endif

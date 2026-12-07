@@ -34,6 +34,9 @@ pub enum Event {
 pub struct DriverChoiceView {
     pub id: String,
     pub name: String,
+    /// What a picker's option says: the name, or a few words when it cannot run ("Local models
+    /// unavailable", "Codex not installed"), whose fix is `disabled_reason`, for a tooltip.
+    pub label: String,
     pub selected: bool,
     /// It can be chosen: its CLI is installed and not known to be logged out.
     pub can_select: bool,
@@ -187,6 +190,24 @@ pub fn unusable_reason(agents: &[AgentStatus], driver: &str) -> Option<String> {
     fix_line(agent).map(|fix| format!("{} is {fix}", agent.name))
 }
 
+/// A few words for a driver that cannot run, short enough for a picker's option: "Codex not
+/// installed", "Local models unavailable", "Cursor not logged in". `None` when it can run, or the
+/// daemon did not list it.
+#[must_use]
+pub fn unusable_label(agents: &[AgentStatus], driver: &str) -> Option<String> {
+    let agent = agents.iter().find(|a| a.id == driver)?;
+    let state = if !agent.installed {
+        "not installed"
+    } else if agent.unavailable.is_some() {
+        "unavailable"
+    } else if agent.login == LoginStatus::Unauthenticated {
+        "not logged in"
+    } else {
+        return None;
+    };
+    Some(format!("{} {state}", agent.name))
+}
+
 /// The drivers the daemon registers, each marked with whether it can run.
 #[must_use]
 pub fn driver_choices(
@@ -201,6 +222,7 @@ pub fn driver_choices(
             DriverChoiceView {
                 id: caps.id.clone(),
                 name: caps.name.clone(),
+                label: unusable_label(agents, &caps.id).unwrap_or_else(|| caps.name.clone()),
                 selected: caps.id == selected,
                 can_select: disabled_reason.is_none(),
                 disabled_reason,
@@ -438,6 +460,18 @@ pub(crate) mod tests {
             unusable_reason(&agents, "antigravity").as_deref(),
             Some("Antigravity is not logged in: run `agy` and sign in")
         );
+        let labels = ["claude", "codex", "antigravity", "other", "unlisted"]
+            .map(|id| unusable_label(&agents, id));
+        assert_eq!(
+            labels,
+            [
+                None,
+                Some("Codex not installed".to_owned()),
+                Some("Antigravity not logged in".to_owned()),
+                None,
+                None
+            ]
+        );
     }
 
     #[test]
@@ -449,6 +483,11 @@ pub(crate) mod tests {
         assert_eq!(
             unusable_reason(&agents, "local").as_deref(),
             Some("Local models is unavailable: nothing is listening at http://localhost:11434/v1")
+        );
+        assert_eq!(
+            unusable_label(&agents, "local").as_deref(),
+            Some("Local models unavailable"),
+            "a picker's option is a few words; the reason is its tooltip"
         );
         let rows = rows(&agents);
         assert_eq!(rows[0].status_label, "Unavailable");

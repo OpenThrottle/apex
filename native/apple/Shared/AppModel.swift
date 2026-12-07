@@ -93,7 +93,7 @@ final class AppModel: ObservableObject {
         // Dioxus app does (screenshots).
         if let section = ProcessInfo.processInfo.environment["OT_APP_SETTINGS_SECTION"] {
             let pages: [String: SettingsPage] = [
-                "general": .general, "appearance": .appearance, "terminal": .terminal, "agents": .agents,
+                "general": .general, "appearance": .appearance, "agents": .agents,
                 "worktrees": .worktrees, "source-control": .sourceControl, "connected-agents": .connectedAgents, "devices": .devices,
             ]
             if section == "mcp" {

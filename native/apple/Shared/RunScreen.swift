@@ -57,13 +57,27 @@ private struct RunFacts: View {
     let send: (Intent) -> Void
     private let scale = OTScale()
 
+    /// The narrowest a fact's cell gets before the strip wraps.
+    private var minimum: CGFloat { scale(.list) * 0.6 }
+
     var body: some View {
         if !facts.isEmpty {
-            LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: scale(.list) * 0.6), spacing: scale(.md), alignment: .topLeading)],
-                alignment: .leading, spacing: scale(.sm)
-            ) {
-                ForEach(Array(facts.enumerated()), id: \.offset) { _, fact in Fact(fact: fact, send: send) }
+            // One equal column per fact, spanning the full width; only when the window cannot fit
+            // every cell at its minimum do they wrap onto more rows. The ideal width is the minimum,
+            // so a long value (a branch) wraps inside its cell rather than forcing the wrap.
+            ViewThatFits(in: .horizontal) {
+                OTHStack(alignment: .top, spacing: .md) {
+                    ForEach(Array(facts.enumerated()), id: \.offset) { _, fact in
+                        Fact(fact: fact, send: send)
+                            .frame(minWidth: minimum, idealWidth: minimum, maxWidth: .infinity, alignment: .topLeading)
+                    }
+                }
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: minimum), spacing: scale(.md), alignment: .topLeading)],
+                    alignment: .leading, spacing: scale(.sm)
+                ) {
+                    ForEach(Array(facts.enumerated()), id: \.offset) { _, fact in Fact(fact: fact, send: send) }
+                }
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Run facts")

@@ -1548,6 +1548,9 @@ pub struct AppView {
     pub title: String,
     /// The selected tab.
     pub tab: Tab,
+    /// The tab the sidebar draws selected: the area of the screen on show, which is not always
+    /// `tab` (a plan opened from an issue sits on the Issues stack but highlights Plans).
+    pub sidebar_tab: Tab,
     /// The tabs to list, in display order.
     pub tabs: Vec<TabEntry>,
     /// The plans to list under Plans in the sidebar: up to [`crate::LIVE_PLANS_SHOWN`] that are
@@ -4776,6 +4779,16 @@ impl App {
             .view(self.config.same_host, &self.config.socket_label)
     }
 
+    /// The plan on show: its detail, one of its tasks or one of its runs, on top of the stack.
+    fn open_plan(&self) -> Option<PlanId> {
+        match self.stack.last()? {
+            Route::Detail(plan_id) | Route::Task { plan_id, .. } | Route::Run { plan_id, .. } => {
+                Some(*plan_id)
+            }
+            _ => None,
+        }
+    }
+
     fn selected_chat(&self) -> Option<ChatId> {
         self.conversation
             .as_ref()
@@ -5040,7 +5053,7 @@ impl App {
         AppView {
             toasts,
             toast_overflow,
-            live_plans: self.live_plans.view(),
+            live_plans: self.live_plans.view(self.open_plan()),
             live_threads: self.live_threads.view(self.selected_chat()),
             settings_pages: SettingsPage::entries(self.settings.page())
                 .into_iter()
@@ -5053,6 +5066,7 @@ impl App {
             screen,
             title,
             tab,
+            sidebar_tab: self.stack.last().map_or(tab, Route::tab),
             tabs: Tab::ORDER
                 .into_iter()
                 .map(|tab| TabEntry {
@@ -6578,6 +6592,20 @@ mod tests {
         assert_eq!(view.tab, Tab::Usage);
         assert_eq!(view.live_plans.len(), 1);
         assert_eq!(view.live_plans[0].note, "0/2");
+        assert!(!view.live_plans[0].selected);
+        assert_eq!(view.sidebar_tab, Tab::Usage);
+        // Opening the plan from the Usage tab keeps Usage's stack, but the sidebar marks the plan
+        // and Plans, not Usage.
+        app.update(Event::Intent(Intent::OpenPlan {
+            plan_id: plan_id.to_string(),
+        }));
+        let view = app.view();
+        assert_eq!((view.tab, view.sidebar_tab), (Tab::Usage, Tab::Plans));
+        assert!(view.live_plans[0].selected);
+        app.update(Event::Intent(Intent::Back));
+        let view = app.view();
+        assert_eq!(view.sidebar_tab, Tab::Usage);
+        assert!(!view.live_plans[0].selected);
         // A task finishing on the stream updates the row and reads the list again.
         let effects = app.update(Event::StatusChanged(TaskStatusChanged {
             event_id: 1,
@@ -6815,8 +6843,8 @@ mod tests {
         assert_eq!(screen_name(&app), "search");
         assert_eq!(
             intent(&mut app, Intent::OpenTab { tab: Tab::Settings }),
-            [Effect::Ping, Effect::LoadWake],
-            "Settings opens on General: the round trip and the wake setting"
+            [Effect::Ping, Effect::LoadWake, Effect::LoadTerminalSettings],
+            "Settings opens on General: the round trip, the wake setting and the terminal's shell"
         );
         assert!(
             intent(

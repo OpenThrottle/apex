@@ -13,7 +13,7 @@ struct PlanDetailScreen: View {
             OTVStack(alignment: .leading, spacing: .lg) {
                 if let banner = view.banner { Banner(text: banner, tone: view.bannerTone) }
                 header
-                UnderlineTabs(label: "Plan sections", tabs: view.tabs) { index in
+                UnderlineTabs(label: "Plan sections", tabs: view.tabs, inset: .md) { index in
                     if let tab = planTabAt(index: UInt32(index)) { send(.setPlanTab(tab: tab)) }
                 }
                 switch view.tab {
@@ -516,7 +516,7 @@ private struct RunConfigSection: View {
                 set: { send(.setPlanRunDriver(driver: $0)) }
             ),
             options: config.drivers.map {
-                OTChoice(id: $0.id, label: $0.disabledReason ?? $0.name, enabled: $0.canSelect)
+                OTChoice(id: $0.id, label: $0.label, enabled: $0.canSelect, help: $0.disabledReason)
             },
             placeholder: config.driverId
         )

@@ -7,15 +7,19 @@ struct UnderlineTabs<Trailing: View>: View {
     let label: String
     let tabs: [UnderlineTabView]
     let pick: (Int) -> Void
+    /// Space on each side of a tab's label, which the hit area and underline span; `nil` is none
+    /// (the label's own width), the plan detail pads its tabs.
+    let inset: OTSpace?
     /// Controls drawn at the row's end, on the same rule (Issues' filter buttons).
     @ViewBuilder let trailing: Trailing
 
     init(
-        label: String, tabs: [UnderlineTabView], pick: @escaping (Int) -> Void,
+        label: String, tabs: [UnderlineTabView], inset: OTSpace? = nil, pick: @escaping (Int) -> Void,
         @ViewBuilder trailing: () -> Trailing
     ) {
         self.label = label
         self.tabs = tabs
+        self.inset = inset
         self.pick = pick
         self.trailing = trailing()
     }
@@ -38,9 +42,9 @@ struct UnderlineTabs<Trailing: View>: View {
     }
 
     private var row: some View {
-        OTHStack(spacing: .md) {
+        OTHStack(spacing: inset == nil ? .md : .xs) {
             ForEach(Array(tabs.enumerated()), id: \.offset) { index, tab in
-                Button { pick(index) } label: { UnderlineTab(tab: tab) }
+                Button { pick(index) } label: { UnderlineTab(tab: tab, inset: inset) }
                     .buttonStyle(.plain)
                     .accessibilityLabel(tab.count.map { "\(tab.label), \($0)" } ?? tab.label)
                     .accessibilityAddTraits(tab.selected ? .isSelected : [])
@@ -60,9 +64,10 @@ struct UnderlineTabs<Trailing: View>: View {
 
 private struct UnderlineTab: View {
     let tab: UnderlineTabView
+    let inset: OTSpace?
 
     var body: some View {
-        OTHStack(spacing: .xs) {
+        OTHStack(spacing: inset == nil ? .xs : .sm) {
             if let dot = tab.dot {
                 Circle().fill(dot.color).frame(width: Tokens.Layout.dot, height: Tokens.Layout.dot)
                     .accessibilityHidden(true)
@@ -80,6 +85,7 @@ private struct UnderlineTab: View {
         .lineLimit(1)
         .fixedSize()
         .otPadding(.vertical, .sm)
+        .otPadding(.horizontal, points: inset?.points ?? 0)
         .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(tab.selected ? OTTheme.toneActive : Color.clear)
@@ -90,7 +96,7 @@ private struct UnderlineTab: View {
 }
 
 extension UnderlineTabs where Trailing == EmptyView {
-    init(label: String, tabs: [UnderlineTabView], pick: @escaping (Int) -> Void) {
-        self.init(label: label, tabs: tabs, pick: pick) { EmptyView() }
+    init(label: String, tabs: [UnderlineTabView], inset: OTSpace? = nil, pick: @escaping (Int) -> Void) {
+        self.init(label: label, tabs: tabs, inset: inset, pick: pick) { EmptyView() }
     }
 }

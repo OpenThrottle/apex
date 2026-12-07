@@ -69,7 +69,6 @@ pub fn SettingsScreen(view: SettingsView) -> Element {
             match view.page {
                 SettingsPage::General => rsx! { GeneralPage { view } },
                 SettingsPage::Appearance => rsx! { AppearancePage {} },
-                SettingsPage::Terminal => rsx! { TerminalPage { view: view.terminal } },
                 SettingsPage::Agents => rsx! { AgentsPage { view } },
                 SettingsPage::Worktrees => rsx! {
                     WorktreesSection { view: view.worktrees }
@@ -171,6 +170,7 @@ fn GeneralPage(view: SettingsView) -> Element {
             description: view.live_markdown_description.clone(),
         }
         DictationSection { view: view.dictation.clone() }
+        ShellSection { view: view.terminal.clone() }
     }
 }
 
@@ -1319,14 +1319,47 @@ fn AppearancePage() -> Element {
                     }
                 }
             }
+            TerminalAppearanceSection {}
         }
     }
 }
 
-/// Settings › Terminal: the shell rows (the daemon's settings) over the terminal's font, size and
-/// theme (this device's appearance prefs).
+/// Settings › General › Terminal: the shell the integrated terminal runs and its arguments (the
+/// daemon's settings).
 #[component]
-fn TerminalPage(view: TerminalSettingsView) -> Element {
+fn ShellSection(view: TerminalSettingsView) -> Element {
+    rsx! {
+        SettingsSection { title: view.title.clone(),
+            if let Some(error) = &view.load_error {
+                Banner { text: error.clone(), tone: Tone::Danger }
+            }
+            ShellRow {
+                id: "tm-shell",
+                row: view.shell.clone(),
+                enabled: view.can_change,
+                disabled_reason: view.change_disabled_reason.clone(),
+                oninput: move |text| terminal_settings(TerminalSettingsInput::SetShell { text }),
+                onsave: move |()| terminal_settings(TerminalSettingsInput::SaveShell),
+                onreset: move |()| terminal_settings(TerminalSettingsInput::UseLoginShell),
+            }
+            ShellRow {
+                id: "tm-args",
+                row: view.args.clone(),
+                enabled: view.can_change,
+                disabled_reason: view.change_disabled_reason.clone(),
+                oninput: move |text| terminal_settings(TerminalSettingsInput::SetArgs { text }),
+                onsave: move |()| terminal_settings(TerminalSettingsInput::SaveArgs),
+                onreset: move |()| terminal_settings(TerminalSettingsInput::UseDefaultArgs),
+            }
+            div { class: "ws-row-desc tm-note", "{view.explanation}" }
+        }
+    }
+}
+
+/// Settings › Appearance › Terminal: the terminal's font, size and theme (this device's appearance
+/// prefs).
+#[component]
+fn TerminalAppearanceSection() -> Element {
     let Some(appearance) = try_use_context::<Signal<AppearancePrefs>>() else {
         return rsx! {};
     };
@@ -1334,78 +1367,52 @@ fn TerminalPage(view: TerminalSettingsView) -> Element {
     let default_size = i64::from(page.default_font_size);
     let size = i64::from(page.font_size);
     rsx! {
-        div { class: "ws-page",
-            SettingsSection { title: view.title.clone(),
-                if let Some(error) = &view.load_error {
-                    Banner { text: error.clone(), tone: Tone::Danger }
-                }
-                ShellRow {
-                    id: "tm-shell",
-                    row: view.shell.clone(),
-                    enabled: view.can_change,
-                    disabled_reason: view.change_disabled_reason.clone(),
-                    oninput: move |text| terminal_settings(TerminalSettingsInput::SetShell { text }),
-                    onsave: move |()| terminal_settings(TerminalSettingsInput::SaveShell),
-                    onreset: move |()| terminal_settings(TerminalSettingsInput::UseLoginShell),
-                }
-                ShellRow {
-                    id: "tm-args",
-                    row: view.args.clone(),
-                    enabled: view.can_change,
-                    disabled_reason: view.change_disabled_reason.clone(),
-                    oninput: move |text| terminal_settings(TerminalSettingsInput::SetArgs { text }),
-                    onsave: move |()| terminal_settings(TerminalSettingsInput::SaveArgs),
-                    onreset: move |()| terminal_settings(TerminalSettingsInput::UseDefaultArgs),
-                }
-                div { class: "ws-row-desc tm-note", "{view.explanation}" }
+        SettingsSection { title: page.title.clone(),
+            FontRow {
+                id: "tm-font",
+                row: page.font.clone(),
+                onchoose: move |pick: FontPick| update(appearance, |p| p.with_terminal_font(pick.terminal_font())),
             }
-            SettingsSection { title: page.title.clone(),
-                FontRow {
-                    id: "tm-font",
-                    row: page.font.clone(),
-                    onchoose: move |pick: FontPick| update(appearance, |p| p.with_terminal_font(pick.terminal_font())),
-                }
-                PlainRow {
-                    id: "tm-size",
-                    label: page.size_label.clone(),
-                    description: page.size_help.clone(),
-                    reset_label: (!page.size_is_default).then(|| "Reset".to_owned()),
-                    onreset: move |()| update(appearance, |p| p.with_terminal_font_size(default_size)),
-                    div { class: "ws-inline", role: "group", aria_labelledby: "tm-size-title",
-                        button {
-                            r#type: "button",
-                            class: "btn",
-                            aria_label: "Smaller terminal text",
-                            disabled: !page.can_decrease_size,
-                            onclick: move |_| update(appearance, |p| p.with_terminal_font_size(size - 1)),
-                            "\u{2212}"
-                        }
-                        span { class: "ap-percent", "{page.font_size} pt" }
-                        button {
-                            r#type: "button",
-                            class: "btn",
-                            aria_label: "Larger terminal text",
-                            disabled: !page.can_increase_size,
-                            onclick: move |_| update(appearance, |p| p.with_terminal_font_size(size + 1)),
-                            "+"
-                        }
+            PlainRow {
+                id: "tm-size",
+                label: page.size_label.clone(),
+                description: page.size_help.clone(),
+                reset_label: (!page.size_is_default).then(|| "Reset".to_owned()),
+                onreset: move |()| update(appearance, |p| p.with_terminal_font_size(default_size)),
+                div { class: "ws-inline", role: "group", aria_labelledby: "tm-size-title",
+                    button {
+                        r#type: "button",
+                        class: "btn",
+                        aria_label: "Smaller terminal text",
+                        disabled: !page.can_decrease_size,
+                        onclick: move |_| update(appearance, |p| p.with_terminal_font_size(size - 1)),
+                        "\u{2212}"
+                    }
+                    span { class: "ap-percent", "{page.font_size} pt" }
+                    button {
+                        r#type: "button",
+                        class: "btn",
+                        aria_label: "Larger terminal text",
+                        disabled: !page.can_increase_size,
+                        onclick: move |_| update(appearance, |p| p.with_terminal_font_size(size + 1)),
+                        "+"
                     }
                 }
-                PlainRow {
-                    id: "tm-theme",
-                    label: page.theme_label.clone(),
-                    description: page.theme_help.clone(),
-                    div { class: "ap-swatches", role: "group", aria_labelledby: "tm-theme-title",
-                        for theme in page.themes.iter() {
-                            Swatch {
-                                key: "{theme.id}",
-                                id: theme.id.clone(),
-                                label: theme.label.clone(),
-                                selected: theme.selected,
-                                light: theme.light.clone(),
-                                dark: theme.dark.clone(),
-                                onchoose: move |id: String| update(appearance, |p| p.with_terminal_theme(&id)),
-                            }
+            }
+            PlainRow {
+                id: "tm-theme",
+                label: page.theme_label.clone(),
+                description: page.theme_help.clone(),
+                div { class: "ap-swatches", role: "group", aria_labelledby: "tm-theme-title",
+                    for theme in page.themes.iter() {
+                        Swatch {
+                            key: "{theme.id}",
+                            id: theme.id.clone(),
+                            label: theme.label.clone(),
+                            selected: theme.selected,
+                            light: theme.light.clone(),
+                            dark: theme.dark.clone(),
+                            onchoose: move |id: String| update(appearance, |p| p.with_terminal_theme(&id)),
                         }
                     }
                 }
