@@ -116,7 +116,11 @@ pub(crate) struct Packaged {
     pub build: String,
 }
 
+/// The Swift module and the executable; no spaces allowed.
 pub(crate) const NAME: &str = "OpenThrottle";
+/// The bundle's file and display name. The SwiftUI app is frozen and ships as the beta; the Dioxus
+/// app is `OpenThrottle.app` (plan 9be2c046, 2026-12-07).
+pub(crate) const DISPLAY_NAME: &str = "OpenThrottle Beta";
 pub(crate) const BUNDLE_ID: &str = "ai.openthrottle.apex.swiftui";
 const SOURCES: &[&str] = &["native/apple/Shared", "native/apple/App"];
 const GENERATED: &str = "native/generated/OtFfi";
@@ -157,7 +161,11 @@ fn mac_icon_contents() -> String {
 
 /// Compile the asset catalog with `actool` into `resources` (`Assets.car`, plus the loose icon
 /// files iOS reads) and return the partial Info.plist keys it produced (`CFBundleIconName` etc.).
-fn compile_assets(root: &Path, platform: Platform, resources: &Path) -> anyhow::Result<String> {
+pub(crate) fn compile_assets(
+    root: &Path,
+    platform: Platform,
+    resources: &Path,
+) -> anyhow::Result<String> {
     let staged = tempfile::tempdir().context("staging the asset catalog")?;
     let catalog = staged.path().join("Assets.xcassets");
     workspace::run(Command::new("ditto").arg(root.join(ASSETS)).arg(&catalog))?;
@@ -290,7 +298,7 @@ pub(crate) fn compile(
     let bundle = target
         .join("apple")
         .join(format!("{platform:?}").to_lowercase())
-        .join(format!("{NAME}.app"));
+        .join(format!("{DISPLAY_NAME}.app"));
     if bundle.exists() {
         fs::remove_dir_all(&bundle)?;
     }
@@ -411,7 +419,8 @@ fn info_plist(platform: Platform, packaged: Option<&Packaged>, asset_keys: &str)
 <dict>
     <key>CFBundleIdentifier</key><string>{BUNDLE_ID}</string>
     <key>CFBundleExecutable</key><string>{NAME}</string>
-    <key>CFBundleName</key><string>{NAME}</string>
+    <key>CFBundleName</key><string>{DISPLAY_NAME}</string>
+    <key>CFBundleDisplayName</key><string>{DISPLAY_NAME}</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>{version}</string>
     <key>CFBundleVersion</key><string>{build}</string>

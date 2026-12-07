@@ -93,11 +93,27 @@ enum Command {
         version: Option<String>,
     },
     /// Bundle the Dioxus app (`ot-app`) for this platform with `dx bundle`, into
-    /// target/package/dioxus-<os>/. The app window only: no daemon, login item or signing.
+    /// target/package/dioxus-<os>/. On macOS: `OpenThrottle.app` with `otd`, `ot` and `ot-mcp` and
+    /// the login item, signed (ad hoc unless APPLE_SIGNING_IDENTITY is set), plus a DMG.
     PackageDioxus {
-        /// A Rust target triple, e.g. x86_64-apple-darwin; default: this machine's.
+        /// A Rust target triple, e.g. x86_64-pc-windows-msvc; default: this machine's.
         #[arg(long)]
         target: Option<String>,
+        /// The release version; default: OT_VERSION, the tag in GITHUB_REF_NAME, else 0.0.0.
+        #[arg(long)]
+        version: Option<String>,
+    },
+    /// Bundle the Dioxus app for iPhone and iPad into target/package/dioxus-ios/: signed into an
+    /// IPA with IOS_SIGNING_IDENTITY and IOS_PROVISIONING_PROFILE, ad hoc otherwise.
+    PackageDioxusMobile {
+        /// Build for the iOS simulator (target/package/dioxus-ios-sim/), reading this Mac's daemon.
+        #[arg(long)]
+        simulator: bool,
+        /// Upload the signed IPA to TestFlight (needs the App Store Connect API key variables).
+        #[arg(long)]
+        upload: bool,
+        #[arg(long)]
+        version: Option<String>,
     },
     /// Install the packaged macOS app as a first install and then as updates, under its own
     /// identity and a data folder in /tmp, and time each launch until its daemon answers.
@@ -221,7 +237,12 @@ fn main() -> anyhow::Result<()> {
         .map(drop),
         Command::PackageMacos { version } => package::macos(&root, version),
         Command::PackageIos { version } => package::ios(&root, version),
-        Command::PackageDioxus { target } => package_dioxus::run(&root, target),
+        Command::PackageDioxus { target, version } => package_dioxus::run(&root, target, version),
+        Command::PackageDioxusMobile {
+            simulator,
+            upload,
+            version,
+        } => package_dioxus::mobile(&root, simulator, upload, version),
         Command::DaemonRepro {
             updates,
             timeout,

@@ -1,8 +1,10 @@
 # Releasing apex on macOS and iOS
 
 ADR-19 sets the shape: macOS ships as a notarized Developer ID DMG, iOS through TestFlight, no App
-Store. ADR-22: both ship the SwiftUI app in `native/apple`; Dioxus is for Linux and Windows. In-app
-updates are not built yet.
+Store. Since 2026-12-07 (plan 9be2c046, overriding ADR-22) both ship the Dioxus
+app as **OpenThrottle**; the frozen SwiftUI app ships as **OpenThrottle Beta**, a window with no daemon of
+its own. In-app updates are not built yet. `.github/workflows/release.yml` still runs `package-macos` and
+`package-ios`, the Beta builds, until it is moved to `package-dioxus`.
 
 **An Apple Developer Program membership (paid, per year) is required** for everything marked "needs
 membership" below: the Developer ID certificate, notarization, the iOS distribution certificate, the
@@ -12,19 +14,20 @@ Macs).
 
 ## What a release contains
 
-`OpenThrottle.app`, assembled by `cargo xtask package-macos`:
+`OpenThrottle.app`, assembled by `cargo xtask package-dioxus`:
 
 | Path in the bundle | What |
 | --- | --- |
-| `Contents/MacOS/OpenThrottle` | The SwiftUI app. Its Info.plist sets `OT_SOURCE=daemon`, so it talks to `otd` |
+| `Contents/MacOS/ot-app` | The Dioxus app, built with `OT_APP_SOURCE=daemon`, so it talks to `otd` |
 | `Contents/MacOS/otd`, `ot`, `ot-mcp` | The release binaries (`otd` finds `ot` beside itself) |
 | `Contents/Library/LaunchAgents/ai.openthrottle.otd.plist` | The launchd agent for `otd`: `BundleProgram` into the bundle, `RunAtLoad`, `KeepAlive` on crash only (a clean exit such as `ot daemon stop` stays stopped) |
 
-On first launch the app registers that agent with `SMAppService` (`native/apple/Shared/DaemonService.swift`),
+On first launch the app registers that agent with `SMAppService` (`applications/app/src/daemon_agent.rs`),
 so `otd` starts at login and survives the app closing (ADR-12). The plist passes no `--tcp`: whether the login-item daemon serves phones is the saved **Phone access** setting (Settings in the app, or `ot phone-access on`), which `otd` reads from its data folder at start (see [docs/remote-access.md](remote-access.md)). macOS may ask the user to approve it
 under System Settings, Login Items; the menu-bar item shows "Approve OpenThrottle in Login Items" and
-opens that pane. The menu-bar item also offers Open, Restart Daemon (unregister then register) and Quit
-(which leaves the daemon running). A build outside a bundle (`cargo xtask apple-app`) registers nothing.
+opens that pane (the Dioxus app has no menu-bar item yet: it prints the hint to its log, and the user
+allows it in System Settings, Login Items). A build outside a bundle (`cargo run`, `dx serve`) registers
+nothing.
 
 The DMG is arm64 only, built on the runner's architecture.
 

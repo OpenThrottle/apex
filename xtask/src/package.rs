@@ -1,9 +1,11 @@
 //! `cargo xtask package-macos` and `package-ios`: release bundles (ADR-19).
 //!
-//! macOS: build `otd`, `ot`, `ot-mcp` and the SwiftUI app, assemble `OpenThrottle.app` with `otd`
-//! registered as a login-item agent (ADR-12), sign it, wrap it in a DMG, and notarize + staple the
-//! DMG. iOS: build the app for a device, sign it with a provisioning profile, zip an IPA and upload
-//! it to TestFlight. Both run fully with no credentials (ad-hoc signing, no upload); each Apple step
+//! macOS: build the frozen SwiftUI app as `OpenThrottle Beta.app` (a window only), sign it, wrap it
+//! in a DMG, and notarize + staple the DMG. [`add_daemon`] and [`seal_macos`] are shared with
+//! `package-dioxus`, whose `OpenThrottle.app` carries `otd` as a login-item agent (ADR-12).
+//!
+//! iOS: build the app for a device, sign it with a provisioning profile, zip an IPA and upload it
+//! to TestFlight. Both run fully with no credentials (ad-hoc signing, no upload); each Apple step
 //! that needs the Developer Program switches on only when its environment variables are present.
 
 use std::fs;
@@ -12,7 +14,7 @@ use std::process::Command;
 
 use anyhow::{Context, bail};
 
-use crate::apple::{self, BUNDLE_ID, NAME, Packaged, Platform};
+use crate::apple::{self, BUNDLE_ID, DISPLAY_NAME, Packaged, Platform};
 use crate::codegen::target_dir;
 use crate::workspace;
 
@@ -46,7 +48,7 @@ pub(crate) fn resolve_version(flag: Option<String>) -> String {
     }
 }
 
-fn packaged(version: Option<String>) -> Packaged {
+pub(crate) fn packaged(version: Option<String>) -> Packaged {
     Packaged {
         version: resolve_version(version),
         build: env("OT_BUILD_NUMBER")
@@ -55,7 +57,7 @@ fn packaged(version: Option<String>) -> Packaged {
     }
 }
 
-fn package_dir(root: &Path, name: &str) -> anyhow::Result<PathBuf> {
+pub(crate) fn package_dir(root: &Path, name: &str) -> anyhow::Result<PathBuf> {
     let dir = target_dir(root)?.join("package").join(name);
     if dir.exists() {
         fs::remove_dir_all(&dir)?;
@@ -103,22 +105,31 @@ pub(crate) fn launch_agent_plist(label: &str, extra_args: &[&str]) -> String {
 }
 
 /// How to sign: ad hoc, or with a Developer ID identity, the hardened runtime and a timestamp.
-struct Signer {
+pub(crate) struct Signer {
     identity: String,
 }
 
 impl Signer {
-    fn from_env() -> Self {
+    pub(crate) fn from_env() -> Self {
         Self {
             identity: env("APPLE_SIGNING_IDENTITY").unwrap_or_else(|| "-".to_owned()),
         }
     }
 
-    fn is_ad_hoc(&self) -> bool {
+    pub(crate) fn is_ad_hoc(&self) -> bool {
         self.identity == "-"
     }
 
-    fn sign(
+    /// For the log: `ad hoc`, or the identity.
+    pub(crate) fn describe(&self) -> &str {
+        if self.is_ad_hoc() {
+            "ad hoc"
+        } else {
+            &self.identity
+        }
+    }
+
+    pub(crate) fn sign(
         &self,
         path: &Path,
         identifier: Option<&str>,
@@ -139,24 +150,46 @@ impl Signer {
     }
 }
 
+/// `package-macos`: the frozen SwiftUI app as `OpenThrottle Beta.app`, a window only. The daemon,
+/// `ot` and `ot-mcp` ship in the Dioxus app (`package-dioxus`), which registers the login item, so
+/// the two never fight over it (plan 9be2c046, 2026-12-07).
 pub(crate) fn macos(root: &Path, version: Option<String>) -> anyhow::Result<()> {
     let release = packaged(version);
     let signer = Signer::from_env();
     println!(
-        "packaging {NAME} {} ({}), signing as {}",
+        "packaging {DISPLAY_NAME} {} ({}), signing as {}",
         release.version,
         release.build,
-        if signer.is_ad_hoc() {
-            "ad hoc"
-        } else {
-            &signer.identity
-        }
+        signer.describe()
     );
+    let built = apple::compile(
+        root,
+        Platform::Macos,
+        apple::BuildProfile::Release,
+        Some(&release),
+    )?;
+    let out = package_dir(root, "macos")?;
+    let app = out.join(format!("{DISPLAY_NAME}.app"));
+    workspace::run(Command::new("ditto").arg(&built).arg(&app))?;
+    let dmg = out.join(format!(
+        "{}-{}-macos-arm64.dmg",
+        file_name(DISPLAY_NAME),
+        release.version
+    ));
+    seal_macos(root, &signer, &app, BUNDLE_ID, &dmg, DISPLAY_NAME)
+}
 
+/// A name with its spaces turned into dashes, for a file to download (`OpenThrottle-Beta`).
+pub(crate) fn file_name(name: &str) -> String {
+    name.replace(' ', "-")
+}
+
+/// Build `otd`, `ot` and `ot-mcp` for release, put them in `app`'s `Contents/MacOS` with `otd`'s
+/// login-item plist (ADR-12), and sign them. Sign the bundle afterwards: it seals them.
+pub(crate) fn add_daemon(root: &Path, signer: &Signer, app: &Path) -> anyhow::Result<()> {
     let mut cargo = workspace::cargo();
-    // The same floor `apple::compile` builds the app's library for. Without it the two release
-    // builds disagree on ring's C flags and each rebuilds what the other just built: minutes
-    // per package.
+    // The same deployment floor every other macOS build here uses. Without it two release builds
+    // disagree on ring's C flags and each rebuilds what the other just built: minutes per package.
     cargo
         .current_dir(root)
         .env("MACOSX_DEPLOYMENT_TARGET", "14.0")
@@ -165,16 +198,6 @@ pub(crate) fn macos(root: &Path, version: Option<String>) -> anyhow::Result<()> 
         cargo.args(["--package", helper]);
     }
     workspace::run(&mut cargo)?;
-
-    let built = apple::compile(
-        root,
-        Platform::Macos,
-        apple::BuildProfile::Release,
-        Some(&release),
-    )?;
-    let out = package_dir(root, "macos")?;
-    let app = out.join(format!("{NAME}.app"));
-    workspace::run(Command::new("ditto").arg(&built).arg(&app))?;
 
     let target = target_dir(root)?.join("release");
     let macos_dir = app.join("Contents/MacOS");
@@ -188,8 +211,6 @@ pub(crate) fn macos(root: &Path, version: Option<String>) -> anyhow::Result<()> 
         agents.join(format!("{AGENT_LABEL}.plist")),
         launch_agent_plist(AGENT_LABEL, &[]),
     )?;
-
-    // Inside out: helpers first, then the bundle, which seals them.
     for helper in HELPERS {
         let identifier = if *helper == "otd" {
             AGENT_LABEL.to_owned()
@@ -198,25 +219,35 @@ pub(crate) fn macos(root: &Path, version: Option<String>) -> anyhow::Result<()> 
         };
         signer.sign(&macos_dir.join(helper), Some(&identifier), None)?;
     }
-    signer.sign(&app, Some(BUNDLE_ID), Some(&root.join(ENTITLEMENTS)))?;
+    Ok(())
+}
+
+/// Sign `app` (inside out: anything in it is signed already), verify it, wrap it in `dmg` with a
+/// link to /Applications, and notarize and staple the DMG when there are credentials to.
+pub(crate) fn seal_macos(
+    root: &Path,
+    signer: &Signer,
+    app: &Path,
+    bundle_id: &str,
+    dmg: &Path,
+    volume: &str,
+) -> anyhow::Result<()> {
+    signer.sign(app, Some(bundle_id), Some(&root.join(ENTITLEMENTS)))?;
     workspace::run(
         Command::new("codesign")
             .args(["--verify", "--strict", "--deep", "--verbose=2"])
-            .arg(&app),
+            .arg(app),
     )?;
-
-    let dmg = out.join(format!("{NAME}-{}-macos-arm64.dmg", release.version));
-    make_dmg(&app, &dmg)?;
+    make_dmg(app, dmg, volume)?;
     if !signer.is_ad_hoc() {
         workspace::run(
             Command::new("codesign")
                 .args(["--force", "--timestamp", "--sign", &signer.identity])
-                .arg(&dmg),
+                .arg(dmg),
         )?;
     }
-
     match Notary::from_env() {
-        Some(notary) if !signer.is_ad_hoc() => notary.notarize_and_staple(&dmg)?,
+        Some(notary) if !signer.is_ad_hoc() => notary.notarize_and_staple(dmg)?,
         Some(_) => println!("notary credentials set but signing is ad hoc: skipping notarization"),
         None => println!(
             "no notary credentials (APPLE_API_KEY_ID, APPLE_API_ISSUER, APPLE_API_KEY_P8): not notarized"
@@ -227,20 +258,19 @@ pub(crate) fn macos(root: &Path, version: Option<String>) -> anyhow::Result<()> 
     Ok(())
 }
 
-fn make_dmg(app: &Path, dmg: &Path) -> anyhow::Result<()> {
+fn make_dmg(app: &Path, dmg: &Path, volume: &str) -> anyhow::Result<()> {
     let stage = tempfile::tempdir().context("creating the DMG staging folder")?;
-    workspace::run(
-        Command::new("ditto")
-            .arg(app)
-            .arg(stage.path().join(format!("{NAME}.app"))),
-    )?;
+    let name = app
+        .file_name()
+        .context("the app to put in the DMG has no file name")?;
+    workspace::run(Command::new("ditto").arg(app).arg(stage.path().join(name)))?;
     std::os::unix::fs::symlink("/Applications", stage.path().join("Applications"))?;
     workspace::run(
         Command::new("hdiutil")
             .args([
                 "create",
                 "-volname",
-                NAME,
+                volume,
                 "-fs",
                 "HFS+",
                 "-format",
@@ -317,23 +347,50 @@ pub(crate) fn ios(root: &Path, version: Option<String>) -> anyhow::Result<()> {
         Some(&release),
     )?;
     let out = package_dir(root, "ios")?;
-    let app = out.join(format!("{NAME}.app"));
+    let app = out.join(format!("{DISPLAY_NAME}.app"));
     workspace::run(Command::new("ditto").arg(&built).arg(&app))?;
 
+    let stem = format!(
+        "{}-{}-{}",
+        file_name(DISPLAY_NAME),
+        release.version,
+        release.build
+    );
+    match sign_ios(&out, &app, &stem)? {
+        Some(ipa) => upload_testflight(&ipa),
+        None => Ok(()),
+    }
+}
+
+/// Upload an IPA to TestFlight with the App Store Connect API key in the environment.
+pub(crate) fn upload_testflight(ipa: &Path) -> anyhow::Result<()> {
+    match Notary::from_env() {
+        Some(creds) => creds.upload_testflight(ipa),
+        None => bail!(
+            "no App Store Connect credentials to upload {} with (APPLE_API_KEY_ID, APPLE_API_ISSUER, APPLE_API_KEY_P8)",
+            ipa.display()
+        ),
+    }
+}
+
+/// Sign the device app `app` for distribution and zip `<out>/<stem>.ipa`, with
+/// `IOS_SIGNING_IDENTITY` and `IOS_PROVISIONING_PROFILE` (a path to the `.mobileprovision`). Without
+/// them, sign it ad hoc, say so, and return `None`.
+pub(crate) fn sign_ios(out: &Path, app: &Path, stem: &str) -> anyhow::Result<Option<PathBuf>> {
     let (Some(identity), Some(profile)) =
         (env("IOS_SIGNING_IDENTITY"), env("IOS_PROVISIONING_PROFILE"))
     else {
         workspace::run(
             Command::new("codesign")
                 .args(["--force", "--sign", "-"])
-                .arg(&app),
+                .arg(app),
         )?;
         println!(
             "built the device app, but IOS_SIGNING_IDENTITY and IOS_PROVISIONING_PROFILE are not set:"
         );
         println!("not signed for distribution, no IPA, no upload");
         println!("{}", app.display());
-        return Ok(());
+        return Ok(None);
     };
 
     fs::copy(&profile, app.join("embedded.mobileprovision"))
@@ -359,22 +416,19 @@ pub(crate) fn ios(root: &Path, version: Option<String>) -> anyhow::Result<()> {
                 "--entitlements",
             ])
             .arg(&entitlements_file)
-            .arg(&app),
+            .arg(app),
     )?;
     workspace::run(
         Command::new("codesign")
             .args(["--verify", "--strict", "--verbose=2"])
-            .arg(&app),
+            .arg(app),
     )?;
 
     let payload = out.join("Payload");
     fs::create_dir_all(&payload)?;
-    workspace::run(
-        Command::new("ditto")
-            .arg(&app)
-            .arg(payload.join(format!("{NAME}.app"))),
-    )?;
-    let ipa = out.join(format!("{NAME}-{}-{}.ipa", release.version, release.build));
+    let name = app.file_name().context("the app has no file name")?;
+    workspace::run(Command::new("ditto").arg(app).arg(payload.join(name)))?;
+    let ipa = out.join(format!("{stem}.ipa"));
     workspace::run(
         Command::new("ditto")
             .args(["-c", "-k", "--sequesterRsrc", "--keepParent"])
@@ -382,15 +436,7 @@ pub(crate) fn ios(root: &Path, version: Option<String>) -> anyhow::Result<()> {
             .arg(&ipa),
     )?;
     println!("{}", ipa.display());
-
-    match Notary::from_env() {
-        Some(creds) => creds.upload_testflight(&ipa)?,
-        None => bail!(
-            "built {} but there are no App Store Connect credentials to upload with (APPLE_API_KEY_ID, APPLE_API_ISSUER, APPLE_API_KEY_P8)",
-            ipa.display()
-        ),
-    }
-    Ok(())
+    Ok(Some(ipa))
 }
 
 #[cfg(test)]

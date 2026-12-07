@@ -27,3 +27,10 @@ ot-ui.workspace = true
 # backend there): the sheet then reports it dismissed.
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 rfd.workspace = true
+
+# Registering `otd` as a login item in the packaged macOS app (`src/daemon_agent.rs`).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-foundation.workspace = true
+objc2-service-management.workspace = true
+libc.workspace = true

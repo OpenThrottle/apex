@@ -275,7 +275,7 @@ pub(crate) fn run(root: &Path, options: &Options) -> anyhow::Result<()> {
     let bundle = if options.no_build {
         target
             .join("apple/macos")
-            .join(format!("{}.app", apple::NAME))
+            .join(format!("{}.app", apple::DISPLAY_NAME))
     } else {
         workspace::run(workspace::cargo().current_dir(root).args([
             "build",
