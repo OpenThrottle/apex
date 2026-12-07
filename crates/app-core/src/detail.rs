@@ -2,8 +2,8 @@
 //! cancel the active one.
 
 use ot_client::domain::{
-    AgentStatus, DriverCapabilities, Plan, PlanId, PlanRun, ProjectId, RepositoryId, RunStatus,
-    Task, TaskId, WorkStatus, requirement_text,
+    AgentStatus, DriverCapabilities, Plan, PlanId, PlanIssueLink, PlanRun, ProjectId, RepositoryId,
+    RunStatus, Task, TaskId, WorkStatus, requirement_text,
 };
 use ot_client::{ResolvedItem, ResolvedKind};
 use ot_markdown::Document;
@@ -65,6 +65,11 @@ pub enum Event {
     /// Resolving failed; the references stay text until the next load.
     ResolveFailed {
         plan_id: PlanId,
+    },
+    /// The plan's linked issues (`plan.issueLinks`), read with the plan.
+    IssueLinksLoaded {
+        plan_id: PlanId,
+        links: Vec<PlanIssueLink>,
     },
     TaskStatus {
         plan_id: PlanId,
@@ -256,6 +261,17 @@ pub struct RunRowView {
     pub settled_at_ms: Option<i64>,
 }
 
+/// An issue the plan is linked to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanIssueView {
+    /// "#42 Fix the login", "ENG-42 Fix the login".
+    pub label: String,
+    /// The issue's page on its tracker.
+    pub url: String,
+    /// Sends `OpenLinkedIssue`: the issue in the Issues screen.
+    pub intent: Intent,
+}
+
 /// The plan detail screen, ready to draw.
 ///
 /// The main column draws the title, status, description, tasks and runs. The inspector (OT plan
@@ -274,6 +290,8 @@ pub struct PlanDetailView {
     pub description_doc: Option<Document>,
     /// The references in the plan's and its tasks' descriptions that name a plan or a task.
     pub references: Vec<ReferenceView>,
+    /// The issues the plan is linked to, the oldest link first.
+    pub issues: Vec<PlanIssueView>,
     pub summary: Option<String>,
     pub author: String,
     pub category: String,
@@ -351,6 +369,8 @@ pub struct PlanDetailScreen {
     resolved: Vec<ResolvedItem>,
     /// The ids last sent to `item.resolve`, so a reload with the same references asks nothing.
     asked: Vec<Uuid>,
+    /// The issues the plan is linked to.
+    issues: Vec<PlanIssueLink>,
     loading: bool,
     from_cache: bool,
     not_found: bool,
@@ -383,6 +403,7 @@ impl PlanDetailScreen {
             task_docs: Vec::new(),
             resolved: Vec::new(),
             asked: Vec::new(),
+            issues: Vec::new(),
             loading: false,
             from_cache: false,
             not_found: false,
@@ -632,6 +653,10 @@ impl PlanDetailScreen {
                 self.asked.clear();
                 Vec::new()
             }
+            Event::IssueLinksLoaded { plan_id: id, links } if id == plan_id => {
+                self.issues = links;
+                Vec::new()
+            }
             Event::LoadFailed {
                 plan_id: id,
                 failure,
@@ -822,6 +847,7 @@ impl PlanDetailScreen {
             | Event::LoadFailed { .. }
             | Event::ItemsResolved { .. }
             | Event::ResolveFailed { .. }
+            | Event::IssueLinksLoaded { .. }
             | Event::TaskStatus { .. }
             | Event::RunStarted { .. }
             | Event::CancelRequested { .. } => Vec::new(),
@@ -1268,6 +1294,18 @@ impl PlanDetailScreen {
             description: plan.and_then(|p| p.description.clone()),
             description_doc: self.plan_doc.clone(),
             references: self.reference_views(),
+            issues: self
+                .issues
+                .iter()
+                .map(|link| PlanIssueView {
+                    label: format!("{} {}", link.display_key, link.title),
+                    url: link.url.clone(),
+                    intent: Intent::OpenLinkedIssue {
+                        repository_id: link.repository_id.to_string(),
+                        key: link.key.clone(),
+                    },
+                })
+                .collect(),
             summary: plan.and_then(|p| p.summary.clone()),
             author: plan.map_or_else(String::new, |p| p.author.clone()),
             category: plan.map_or_else(String::new, |p| p.category.clone()),
@@ -1982,5 +2020,43 @@ mod tests {
         // An unknown login is not a block.
         with_agents(&mut screen, LoginStatus::Unknown);
         assert!(screen.view().can_start_run);
+    }
+
+    #[test]
+    fn the_plans_issues_name_each_issue_and_open_it_in_the_issues_screen() {
+        let (mut screen, plan, _) = loaded(&[], Vec::new());
+        assert!(screen.view().issues.is_empty());
+        let repository_id = RepositoryId::new_v7();
+        let link = PlanIssueLink {
+            repository_id,
+            key: "42".to_owned(),
+            display_key: "#42".to_owned(),
+            title: "Fix the login".to_owned(),
+            url: "https://github.com/o/r/issues/42".to_owned(),
+            tracker: ot_client::domain::IssueTrackerKind::GitHub,
+            linked_at: UnixMillis(3),
+        };
+        // Another plan's links are not this plan's.
+        screen.update(Event::IssueLinksLoaded {
+            plan_id: PlanId::new_v7(),
+            links: vec![link.clone()],
+        });
+        assert!(screen.view().issues.is_empty());
+        screen.update(Event::IssueLinksLoaded {
+            plan_id: plan.id,
+            links: vec![link],
+        });
+        let issues = screen.view().issues;
+        assert_eq!(
+            issues,
+            [PlanIssueView {
+                label: "#42 Fix the login".to_owned(),
+                url: "https://github.com/o/r/issues/42".to_owned(),
+                intent: Intent::OpenLinkedIssue {
+                    repository_id: repository_id.to_string(),
+                    key: "42".to_owned(),
+                },
+            }]
+        );
     }
 }

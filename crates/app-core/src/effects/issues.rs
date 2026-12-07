@@ -34,6 +34,26 @@ const fn repository_of(scope: SettingsScope) -> Option<ot_client::domain::Reposi
     }
 }
 
+/// Create the plan, then link the issue to it; a plan whose link fails is deleted, so no plan
+/// is left behind that does not name its issue.
+async fn create_plan_from_issue<C: AppClient>(
+    client: &C,
+    out: &Out,
+    plan: ot_client::domain::NewPlan,
+    key: String,
+) -> Fallible<ot_client::domain::PlanId> {
+    let plan = settle(out, client.plan_create(plan).await)?;
+    match settle(out, client.plan_link_issue(plan.id, key).await) {
+        Ok(_) => Ok(plan.id),
+        Err(failure) => {
+            if let Err(failure) = client.plan_delete(plan.id).await {
+                out.failed(&failure);
+            }
+            Err(failure)
+        }
+    }
+}
+
 /// Make `write` on the issue `key`.
 async fn write_issue<C: AppClient>(
     client: &C,
@@ -440,6 +460,10 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
             };
             browser(out, issues::Event::LinkedToChat { token, result });
         }
+        Effect::CreatePlanFromIssue { token, plan, key } => {
+            let result = create_plan_from_issue(client, out, *plan, key).await;
+            browser(out, issues::Event::PlanCreated { token, result });
+        }
         Effect::AskAgentAboutIssue {
             token,
             chat_id,
@@ -516,5 +540,70 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
             page(out, issue_settings::Event::ProjectsLoaded { scope, result });
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ot_client::domain::NewPlan;
+    use tokio::sync::mpsc::unbounded_channel;
+
+    use super::*;
+    use crate::driver::Demo;
+    use crate::memory::MemoryDaemon;
+
+    async fn plans_titled(daemon: &MemoryDaemon, title: &str) -> usize {
+        daemon
+            .plan_page(
+                None,
+                Some(50),
+                None,
+                None,
+                Some(title.to_owned()),
+                None,
+                false,
+            )
+            .await
+            .map_or(0, |page| page.page.items.len())
+    }
+
+    async fn create(daemon: &MemoryDaemon, key: &str) -> Vec<Event> {
+        let checkouts = daemon.checkout_list(None).await.unwrap_or_default();
+        let repository_id = checkouts.first().map(|c| c.repository_id.to_string());
+        let (tx, mut rx) = unbounded_channel();
+        let effect = Effect::CreatePlanFromIssue {
+            token: 7,
+            plan: Box::new(NewPlan {
+                title: "From an issue".to_owned(),
+                author: "openthrottle".to_owned(),
+                category: "feature".to_owned(),
+                repository_id,
+                ..NewPlan::default()
+            }),
+            key: key.to_owned(),
+        };
+        perform(daemon, effect, &Out(tx)).await;
+        let mut events = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            events.push(event);
+        }
+        events
+    }
+
+    #[tokio::test]
+    async fn a_plan_whose_issue_will_not_link_is_deleted() {
+        let daemon = MemoryDaemon::new(Demo::default());
+        let events = create(&daemon, "no-such-issue-404").await;
+        assert!(
+            matches!(
+                events.as_slice(),
+                [Event::Issues(issues::Event::PlanCreated {
+                    token: 7,
+                    result: Err(_)
+                })]
+            ),
+            "{events:?}"
+        );
+        assert_eq!(plans_titled(&daemon, "From an issue").await, 0);
     }
 }

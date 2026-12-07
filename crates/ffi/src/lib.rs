@@ -53,11 +53,11 @@ use ot_app_core::{
     NeedsYouReplyView, NeedsYouRequestView, NeedsYouView, NewGroupView, NewProjectView,
     NewThreadIssueView, NewThreadIssuesView, NewThreadView, OpenLinkView, OwnerChoiceView,
     PairView, PairingView, PanelNoticeView, PermissionCardView, PermissionOutcome, PhoneAccessView,
-    PlanDetailView, PlanFilter, PlanGroup, PlanGroupView, PlanProjectEditView, PlanRowActionKind,
-    PlanRowActionView, PlanRowView, PlanState, PlanStateKind, PlanTab, PlanTaskRowView, PlansView,
-    PreviewFireView, PrimaryActionView, ProjectBadge, ProjectChoice, ProjectChoiceView,
-    ProjectColumnsView, ProjectCompactRowView, ProjectDeleteConfirmView, ProjectDetailInput,
-    ProjectDetailView, ProjectEditorView, ProjectGroupView, ProjectKeyHintView,
+    PlanDetailView, PlanFilter, PlanGroup, PlanGroupView, PlanIssueView, PlanProjectEditView,
+    PlanRowActionKind, PlanRowActionView, PlanRowView, PlanState, PlanStateKind, PlanTab,
+    PlanTaskRowView, PlansView, PreviewFireView, PrimaryActionView, ProjectBadge, ProjectChoice,
+    ProjectChoiceView, ProjectColumnsView, ProjectCompactRowView, ProjectDeleteConfirmView,
+    ProjectDetailInput, ProjectDetailView, ProjectEditorView, ProjectGroupView, ProjectKeyHintView,
     ProjectMissingFolderView, ProjectOpenWorkView, ProjectPlanGroupView, ProjectPlanProgressView,
     ProjectPlanRowView, ProjectRefView, ProjectRepositoryRowView, ProjectRowView,
     ProjectSetupStepKind, ProjectSetupStepView, ProjectSetupView, ProjectsGroupBy,
@@ -159,8 +159,8 @@ use ot_app_core::{
 };
 use ot_app_core::{
     IssueActivityKind, IssueActivityRowView, IssueActivityTab, IssueActivityView, IssueBranchView,
-    IssueDockMode, IssueDockModeView, IssueDockView, IssuePullRequestView, IssueStatusMenuView,
-    IssueStatusRowView, IssueThreadView, IssueWorkView, PropertyPickerView,
+    IssueDockMode, IssueDockModeView, IssueDockView, IssuePlanView, IssuePullRequestView,
+    IssueStatusMenuView, IssueStatusRowView, IssueThreadView, IssueWorkView, PropertyPickerView,
 };
 use ot_app_core::{
     McpBadgeView, McpChoiceView, McpConnectForm, McpConnectView, McpEntryForm, McpInput,
@@ -3623,6 +3623,13 @@ pub struct RunRowView {
 }
 
 #[uniffi::remote(Record)]
+pub struct PlanIssueView {
+    pub label: String,
+    pub url: String,
+    pub intent: Intent,
+}
+
+#[uniffi::remote(Record)]
 pub struct PlanDetailView {
     pub plan_id: String,
     pub title: String,
@@ -3631,6 +3638,7 @@ pub struct PlanDetailView {
     pub description: Option<String>,
     pub description_doc: Option<Document>,
     pub references: Vec<ReferenceView>,
+    pub issues: Vec<PlanIssueView>,
     pub summary: Option<String>,
     pub author: String,
     pub category: String,
@@ -6019,6 +6027,7 @@ pub enum IssuesInput {
         chat_id: String,
     },
     LinkToNewChat,
+    CreatePlan,
     QuoteReply {
         comment_id: Option<String>,
         selection: Option<String>,
@@ -6205,6 +6214,18 @@ pub struct IssueThreadView {
 }
 
 #[uniffi::remote(Record)]
+pub struct IssuePlanView {
+    pub plan_id: String,
+    pub title: String,
+    pub label: String,
+    pub progress_label: String,
+    pub status_label: String,
+    pub tone: Tone,
+    pub linked_label: Option<String>,
+    pub open: Intent,
+}
+
+#[uniffi::remote(Record)]
 pub struct IssueBranchView {
     pub name: String,
     pub suggested: bool,
@@ -6214,6 +6235,7 @@ pub struct IssueBranchView {
 #[uniffi::remote(Record)]
 pub struct IssueWorkView {
     pub heading: String,
+    pub plans: Vec<IssuePlanView>,
     pub threads: Vec<IssueThreadView>,
     pub threads_empty: String,
     pub pull_requests: Vec<IssuePullRequestView>,
@@ -6622,6 +6644,10 @@ pub struct IssueDetailView {
     pub link_new_chat_disabled_reason: Option<String>,
     pub linking_chat: bool,
     pub link_chat_status: Option<String>,
+    pub create_plan_label: String,
+    pub can_create_plan: bool,
+    pub create_plan_disabled_reason: Option<String>,
+    pub creating_plan: bool,
     pub position: Option<StepperView>,
     pub rail_title: String,
     pub rail_note: String,

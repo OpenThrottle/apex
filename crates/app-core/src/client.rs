@@ -219,6 +219,8 @@ pub trait AppClient: Send + Sync + 'static {
     ) -> impl Future<Output = Fallible<Vec<ResolvedItem>>> + Send;
     /// Create a plan (`plan.create`): "Create plan from issue" makes one, then links the issue.
     fn plan_create(&self, plan: NewPlan) -> impl Future<Output = Fallible<Plan>> + Send;
+    /// Delete a plan (`plan.delete`): a plan made from an issue whose link failed.
+    fn plan_delete(&self, id: PlanId) -> impl Future<Output = Fallible<()>> + Send;
     /// Link an issue to a plan by key or URL (`plan.linkIssue`); the plan's links.
     fn plan_link_issue(
         &self,
@@ -1476,6 +1478,10 @@ impl AppClient for ot_client::Client {
 
     async fn plan_create(&self, plan: NewPlan) -> Fallible<Plan> {
         OtApiClient::plan_create(self, plan).await.map_err(failure)
+    }
+
+    async fn plan_delete(&self, id: PlanId) -> Fallible<()> {
+        OtApiClient::plan_delete(self, id).await.map_err(failure)
     }
 
     async fn plan_link_issue(

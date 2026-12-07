@@ -477,31 +477,40 @@ fn pull_number(url: &str) -> Option<String> {
     (!last.is_empty() && last.bytes().all(|b| b.is_ascii_digit())).then(|| format!("#{last}"))
 }
 
-/// The most advanced linked item, in this order: a pull request merged, one open, a thread that
-/// needs you, a thread working, a thread idle. `None` when nothing is linked.
+/// The most advanced linked item, in this order: a pull request merged, one open, a plan, a
+/// thread that needs you, a thread working, a thread idle. `None` when nothing is linked.
 pub(super) fn linked_work_view(work: &LinkedWork) -> Option<LinkedWorkView> {
     let mut best: Option<(u8, String, Tone)> = None;
     for entry in &work.entries {
-        let LinkedWorkEntry::Thread {
-            state,
-            pull_request,
-            ..
-        } = entry
-        else {
-            continue;
-        };
-        let candidate = match pull_request {
-            Some(pr) => {
+        let candidate = match entry {
+            LinkedWorkEntry::Plan {
+                status,
+                completed_tasks,
+                total_tasks,
+                ..
+            } => (
+                4,
+                format!("Plan \u{b7} {completed_tasks} of {total_tasks} tasks"),
+                Tone::of_work(*status),
+            ),
+            LinkedWorkEntry::Thread {
+                pull_request: Some(pr),
+                ..
+            } => {
                 let name =
                     pull_number(&pr.url).map_or_else(|| "PR".to_owned(), |n| format!("PR {n}"));
                 match pr.state {
                     LinkedThreadPullRequestState::Merged => {
-                        (5, format!("{name} merged"), Tone::Success)
+                        (6, format!("{name} merged"), Tone::Success)
                     }
-                    LinkedThreadPullRequestState::Open => (4, format!("{name} open"), Tone::Active),
+                    LinkedThreadPullRequestState::Open => (5, format!("{name} open"), Tone::Active),
                 }
             }
-            None => match state {
+            LinkedWorkEntry::Thread {
+                state,
+                pull_request: None,
+                ..
+            } => match state {
                 ChatState::NeedsYou | ChatState::ToReview => {
                     (3, "Thread needs you".to_owned(), Tone::Warning)
                 }

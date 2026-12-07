@@ -428,3 +428,93 @@ async fn a_plan_created_for_an_issue_links_it_and_leads_its_linked_work() -> any
     assert!(left.is_empty());
     Ok(())
 }
+
+fn plan_detail(view: &AppView) -> Option<&ot_app_core::PlanDetailView> {
+    match &view.screen {
+        ScreenView::PlanDetail { view } => Some(view),
+        _ => None,
+    }
+}
+
+#[tokio::test]
+async fn create_plan_from_issue_opens_the_plan_and_shows_it_on_the_issue() -> anyhow::Result<()> {
+    let daemon = quick();
+    let (_, checkout) = seeded_chat(&daemon, "Fix the flaky run screen test").await?;
+    let repository_id = checkout.repository_id;
+    let issues = open_issues(&daemon, repository_id).await?;
+    let issue = daemon
+        .issues_get(repository_id, issues[1].key.clone())
+        .await?;
+    let (controller, frames) = start(&daemon);
+    frames.until("online", |v| v.connection.online).await?;
+    controller.intent(Intent::OpenIssues {
+        repository_id: Some(repository_id.to_string()),
+    });
+    frames
+        .until("the issues list", |v| match &v.screen {
+            ScreenView::Issues { view } => view.loaded && !view.rows().is_empty(),
+            _ => false,
+        })
+        .await?;
+    controller.intent(Intent::Issues {
+        input: IssuesInput::OpenIssue {
+            key: issue.summary.key.clone(),
+        },
+    });
+    let view = frames
+        .until("create plan works", |v| {
+            issue_detail(v).is_some_and(|d| d.can_create_plan)
+        })
+        .await?;
+    let detail = issue_detail(&view).context("detail")?;
+    assert_eq!(detail.create_plan_label, "Create plan from issue");
+    assert!(detail.create_plan_disabled_reason.is_none());
+    assert!(detail.work.plans.is_empty());
+
+    // The plan is made, linked and opened; its detail names the issue.
+    controller.intent(Intent::Issues {
+        input: IssuesInput::CreatePlan,
+    });
+    let view = frames
+        .until("the new plan with its issue", |v| {
+            plan_detail(v).is_some_and(|p| p.title == issue.summary.title && !p.issues.is_empty())
+        })
+        .await?;
+    let shown = plan_detail(&view).context("plan detail")?;
+    assert_eq!(
+        shown.issues[0].label,
+        format!("{} {}", issue.summary.display_key(), issue.summary.title)
+    );
+    assert_eq!(shown.issues[0].url, issue.summary.url);
+    let plan = daemon
+        .plan_get(shown.plan_id.parse()?)
+        .await?
+        .context("the plan")?;
+    assert_eq!(plan.repository_id, Some(repository_id.to_string()));
+    let description = plan.description.context("a description")?;
+    assert!(description.starts_with(&issue.summary.url), "{description}");
+    if !issue.body.trim().is_empty() {
+        assert!(description.ends_with(issue.body.trim()), "{description}");
+    }
+
+    // The plan's issue opens in the Issues screen, where the plan leads its linked work.
+    controller.intent(shown.issues[0].intent.clone());
+    let view = frames
+        .until("the issue with its plan", |v| {
+            issue_detail(v).is_some_and(|d| {
+                d.key == issue.summary.key && !d.work.plans.is_empty() && !d.creating_plan
+            })
+        })
+        .await?;
+    let row = &issue_detail(&view).context("detail")?.work.plans[0];
+    assert_eq!(row.plan_id, plan.id.to_string());
+    assert_eq!(row.progress_label, "0/0");
+    assert_eq!(row.label, format!("Plan \u{b7} {} \u{b7} 0/0", plan.title));
+    assert_eq!(
+        row.open,
+        Intent::OpenPlan {
+            plan_id: plan.id.to_string()
+        }
+    );
+    Ok(())
+}

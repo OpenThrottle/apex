@@ -2196,6 +2196,9 @@ impl App {
             Event::Issues(issues::Event::LinkedToChat { token, result }) => {
                 self.issue_linked(token, result)
             }
+            Event::Issues(issues::Event::PlanCreated { token, result }) => {
+                self.plan_created_from_issue(token, result)
+            }
             Event::NewThreadIssues {
                 token,
                 repository_id,

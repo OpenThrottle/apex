@@ -233,8 +233,8 @@ pub use conversation::{
     TurnView, UsageView, WorktreePromptView, app_ask_card, permission_card,
 };
 pub use detail::{
-    PlanDetailView, PlanProjectEditView, PlanTaskRowView, ProjectChoiceView, ReferenceKind,
-    ReferenceView, RunConfigView, RunRowView, TaskDetailRowView, TaskGroupView,
+    PlanDetailView, PlanIssueView, PlanProjectEditView, PlanTaskRowView, ProjectChoiceView,
+    ReferenceKind, ReferenceView, RunConfigView, RunRowView, TaskDetailRowView, TaskGroupView,
 };
 pub use dictation::{DictationEngine, DictationPhase, DictationSink, DictationView};
 pub use dictation_model::{
@@ -262,11 +262,12 @@ pub use issues::{
     IssueCommentView, IssueControlView, IssueDeleteView, IssueDetailView, IssueDockMode,
     IssueDockModeView, IssueDockView, IssueEditView, IssueFilterButtonView, IssueFilterKind,
     IssueGroupBy, IssueGroupChoiceView, IssueGroupView, IssueKeyHintView, IssueLabelView,
-    IssueMenuView, IssueMilestoneView, IssuePickerKind, IssuePriorityView, IssuePullRequestView,
-    IssueRowView, IssueSortChoiceView, IssueStateIcon, IssueStatusMenuView, IssueStatusRowView,
-    IssueTab, IssueThreadView, IssueTransitionView, IssueTypeView, IssueUserView, IssueWorkView,
-    IssuesInput, IssuesSnapshot, IssuesUnavailableView, IssuesView, LINK_CHAT_CHOICES_MAX,
-    LinkChatChoiceView, LinkedChat, LinkedWorkView, NewIssueSheetView, parse_filter,
+    IssueMenuView, IssueMilestoneView, IssuePickerKind, IssuePlanView, IssuePriorityView,
+    IssuePullRequestView, IssueRowView, IssueSortChoiceView, IssueStateIcon, IssueStatusMenuView,
+    IssueStatusRowView, IssueTab, IssueThreadView, IssueTransitionView, IssueTypeView,
+    IssueUserView, IssueWorkView, IssuesInput, IssuesSnapshot, IssuesUnavailableView, IssuesView,
+    LINK_CHAT_CHOICES_MAX, LinkChatChoiceView, LinkedChat, LinkedWorkView, NewIssueSheetView,
+    parse_filter,
 };
 pub use issues_prefs::IssuesPrefs;
 pub use local_models_settings::{

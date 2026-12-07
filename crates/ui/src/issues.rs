@@ -1958,6 +1958,10 @@ mod tests {
             link_new_chat_disabled_reason: None,
             linking_chat: false,
             link_chat_status: Some("Linked to Fix the flaky test".to_owned()),
+            create_plan_label: "Create plan from issue".to_owned(),
+            can_create_plan: true,
+            create_plan_disabled_reason: None,
+            creating_plan: false,
             position: None,
             rail_title: String::new(),
             rail_note: String::new(),
@@ -1979,6 +1983,7 @@ mod tests {
             },
             work: ot_app_core::IssueWorkView {
                 heading: "Work in OpenThrottle".to_owned(),
+                plans: Vec::new(),
                 threads: Vec::new(),
                 threads_empty: "None yet".to_owned(),
                 pull_requests: Vec::new(),

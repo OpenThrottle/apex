@@ -55,7 +55,7 @@ pub(super) struct IssuesState {
     /// Each chat's linked issues, in the order they were linked.
     links: Vec<(ChatId, ChatIssueLink)>,
     /// Each plan's linked issues, in the order they were linked.
-    plan_links: Vec<(PlanId, PlanIssueLink)>,
+    pub(crate) plan_links: Vec<(PlanId, PlanIssueLink)>,
 }
 
 /// What the viewer may do on a tracker that supports it all: the demo's GitHub boards.

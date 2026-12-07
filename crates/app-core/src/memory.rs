@@ -2574,6 +2574,19 @@ impl AppClient for MemoryDaemon {
         Ok(plan)
     }
 
+    async fn plan_delete(&self, id: PlanId) -> Fallible<()> {
+        self.reach()?;
+        let mut state = self.state();
+        let before = state.plans.len();
+        state.plans.retain(|p| p.id != id);
+        if state.plans.len() == before {
+            return Err(not_found("plan"));
+        }
+        state.tasks.retain(|t| t.plan_id != id);
+        state.issues.plan_links.retain(|(plan, _)| *plan != id);
+        Ok(())
+    }
+
     async fn plan_link_issue(
         &self,
         plan_id: PlanId,
