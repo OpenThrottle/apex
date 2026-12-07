@@ -33,6 +33,7 @@ mod model_download;
 mod needs_you;
 mod new_thread;
 mod page;
+mod pair_phone;
 mod pairing;
 mod phone;
 mod picker;
@@ -75,13 +76,16 @@ pub use history::{HistoryState, history_back, history_forward, use_history_state
 use ot_app_core::AppView;
 pub use ot_app_core::driver;
 use ot_app_core::driver::{Controller, Options, Source, ViewSink};
+/// What a launcher does with [`PairingScreen`]'s credentials: keep them, then connect.
+pub use ot_app_core::source::{remote_source, save_credentials};
 pub use ot_app_core::{
-    ActionsInput, AddAction, AddRepositoryInput, DictationEngine, DictationSink, Intent,
-    IssueCredentialInput, IssuePickerKind, IssueSettingsInput, IssuesInput, McpImportInput,
+    ActionsInput, AddAction, AddRepositoryInput, Credentials, DictationEngine, DictationSink,
+    Intent, IssueCredentialInput, IssuePickerKind, IssueSettingsInput, IssuesInput, McpImportInput,
     McpInput, ModelAvailability, ModelSink, PublishInput, RepositoryDetailInput,
     RepositorySkillsInput, RepositoryTab, RewindInput, SettingsPage, SourceError, Tab,
     ThreadRepositoriesInput, WidthClass, demo_tracker_intents, source_from_env,
 };
+pub use pair_phone::PairingScreen;
 pub use repository_sheets::{FolderPanel, PanelFuture, WorkspacePanel};
 pub use shortcuts::{
     close_focused_terminal, new_terminal, terminal_has_focus, toggle_session_details,

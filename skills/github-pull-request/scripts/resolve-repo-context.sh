@@ -32,7 +32,7 @@
 #   5. `main`
 #
 # OT reachability is NOT checked here — a shell cannot reach the MCP. PLAN_IDS says whether
-# the branch is OT work; the skill checks OT itself (openthrottle-mcp `health`) when it is.
+# the branch is OT work; the skill checks OT itself (openthrottle-apex `health`) when it is.
 #
 # This is the only copy. Every github-* skill runs it from .agents/skills/github-pull-request/,
 # which the skill fan-out builds in the OpenThrottle repo and skill injection builds elsewhere.

@@ -9,7 +9,7 @@ a crate.
 | `daemon/` | `otd` | Owns the SQLite file, the job runner and agent runs; serves the `api` over a Unix socket and TCP+TLS (ADR-09, ADR-12) |
 | `cli/` | `ot` | The command line; agent hooks run as `ot hook <event>` (ADR-05); `ot doctor` reports health, with one line per forge (CLI, sign-in, repositories using it; ADR-21) |
 | `mcp/` | `ot-mcp` | The MCP server over stdio, talking to `otd` through `ot-client` (ADR-03) |
-| `app/` | `ot-app` | The Dioxus app shell over `ot-ui`, for Linux, Windows and as the cross-platform fallback; the Apple app is SwiftUI in `native/apple` (ADR-22). `OT_SOURCE=remote` connects it to a paired daemon (see [docs/remote-access.md](../docs/remote-access.md)) |
+| `app/` | `ot-app` | The Dioxus app shell over `ot-ui`: the only UI being built, for macOS, iOS, Linux and Windows. The SwiftUI app in `native/apple` is frozen (plan `9be2c046`, overriding ADR-22). `dx build --ios --no-default-features --features mobile` builds it for the iOS simulator. `OT_SOURCE=remote` connects it to a paired daemon (see [docs/remote-access.md](../docs/remote-access.md)) |
 
 Only `otd` may depend on `ot-service` and the backend crates; every other binary reaches the daemon
 through `ot-client`. The one exception is `ot import v1`, which uses `ot-import` (and so `ot-store` and
@@ -44,17 +44,33 @@ reports a missing `libLLVM.dylib` on macOS, run
 `DYLD_FALLBACK_LIBRARY_PATH="$(rustc --print sysroot)/lib" dx build --release`.
 
 `cargo xtask package-dioxus` bundles the app for the host platform with `dx bundle --release` into
-`target/package/dioxus-<os>/` (an `.app` and DMG on macOS). It checks `dx` against `Cargo.lock` first
-and sets the `libLLVM.dylib` workaround itself. Pass `--target <triple>` for another architecture, such
-as `x86_64-apple-darwin` (add it with `rustup target add` first). The bundle is the app window only:
-unlike `package-macos` it carries no `otd`, `ot` or `ot-mcp`, no login item and no signing, so it needs
-a daemon that is already running.
+`target/package/dioxus-<os>/`. It checks `dx` against `Cargo.lock` first and sets the `libLLVM.dylib`
+workaround itself. On macOS it then makes the result the release: `OpenThrottle.app` with `otd`, `ot`,
+`ot-mcp` and the login-item plist, signed (ad hoc unless `APPLE_SIGNING_IDENTITY` is set) and wrapped in
+`OpenThrottle-<version>-macos-arm64.dmg`. Elsewhere it leaves `dx`'s installers as they are; `--target
+<triple>` builds another architecture there (a macOS `--target` is refused, since the daemon is built for
+this one).
+
+`cargo xtask package-dioxus-mobile` builds the iPhone and iPad app into `target/package/dioxus-ios/`:
+named, given the app icon and a launch screen, then signed into an IPA when `IOS_SIGNING_IDENTITY` and
+`IOS_PROVISIONING_PROFILE` are set (the profile must be for `ai.openthrottle.apex.dioxus`), ad hoc
+otherwise; `--upload` sends the IPA to TestFlight. `--simulator` builds for the iOS simulator into
+`target/package/dioxus-ios-sim/` (`rustup target add aarch64-apple-ios aarch64-apple-ios-sim` once).
+
+Packaged builds show real data, not the demo: the xtask bakes the source in at build time
+(`OT_APP_SOURCE`, `OT_APP_SOCKET`, read with `option_env!` in `src/main.rs`) because an app opened from
+the Dock or the home screen has no environment. macOS uses the local daemon; iOS devices, Linux and
+Windows use a paired one, and show the pairing screen (`ot_ui::PairingScreen`) until a code is pasted;
+the simulator reads this Mac's socket. An `OT_SOURCE` in the environment still wins.
 
 ## Packaging and the login item (macOS)
 
-The macOS release bundles `otd`, `ot` and `ot-mcp` next to the SwiftUI app, and the app registers `otd`
-as an `SMAppService` launch agent (ADR-12). `cargo xtask package-macos` assembles, signs and wraps it in a
-DMG; the agent's plist is written there (`xtask/src/package.rs`), so changing `otd`'s name, location or
+The macOS release bundles `otd`, `ot` and `ot-mcp` next to the Dioxus app, and the app registers `otd`
+as an `SMAppService` launch agent at launch (ADR-12; `src/daemon_agent.rs`, a port of the frozen SwiftUI
+app's `DaemonService.swift`) and runs `ot mcp repair`. `cargo xtask package-dioxus` assembles, signs and
+wraps it in a DMG. `cargo xtask package-macos` now builds only the frozen SwiftUI app, as
+`OpenThrottle Beta.app` with no daemon, so the two never register the same agent. The agent's plist is
+written by `xtask/src/package.rs`, so changing `otd`'s name, location or
 its crash/exit behaviour means changing that plist too. `otd` must exit 0 on a deliberate stop and
 non-zero on a crash: the plist's `KeepAlive` restarts only on the latter. The plist sets no `--tcp`: phone
 access is the saved setting `otd` reads from `phone-access.json` in its data folder, so enabling it never
@@ -66,7 +82,7 @@ the shell in the background; agent lookups and agent children wait for that answ
 before listening. `otd`'s own tools (`git`, the forge CLIs) are found on the PATH it started with, so a
 PATH change reaches them one daemon restart later than it reaches the agents. The plist's
 `ThrottleInterval` is 1 s on purpose: the app's start sequence
-(`native/apple/Shared/DaemonStartLogic.swift`) counts on launchd retrying a failed spawn that soon. `ot` and `otd` canonicalize `current_exe()`
+(`daemon_agent::plan`) counts on launchd retrying a failed spawn that soon. `ot` and `otd` canonicalize `current_exe()`
 before looking for each other, because `ot` may run through a symlink from `ot cli install`. The
 `ot-mcp` registration always uses the bundle path, never that symlink (`ot mcp`, `ot cli`). Uninstalling
 is `ot uninstall` (`applications/cli/src/uninstall.rs`); the app's Settings unregisters the login item

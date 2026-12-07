@@ -77,12 +77,16 @@ mod menu;
 
 mod dictation;
 
+#[cfg(all(feature = "desktop", target_os = "macos"))]
+mod daemon_agent;
+
 use std::path::PathBuf;
 
 use dioxus::prelude::*;
 use ot_ui::driver::Source;
 use ot_ui::{
-    App, Dictation, FolderPanel, Intent, Launch, OptionsSpec, Tab, WidthClass, WorkspacePanel,
+    App, Credentials, Dictation, FolderPanel, Intent, Launch, OptionsSpec, PairingScreen, Tab,
+    WidthClass, WorkspacePanel,
 };
 
 /// The native folder panel behind Add folder, where the platform has one.
@@ -126,10 +130,69 @@ fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
 }
 
+/// The data source a packaged build defaults to, baked in by `cargo xtask package-dioxus` (`daemon`
+/// on macOS, `remote` elsewhere) and `package-dioxus-mobile` (`remote`, or `daemon` for the
+/// simulator), so the app shows real data with no environment. `OT_SOURCE` still wins.
+const BUILT_SOURCE: Option<&str> = option_env!("OT_APP_SOURCE");
+/// The daemon socket a simulator build reaches: the Mac's own, since the simulator's home folder is
+/// the app's sandbox. `OTD_SOCKET` still wins.
+const BUILT_SOCKET: Option<&str> = option_env!("OT_APP_SOCKET");
+
+/// An environment variable, falling back to what the build baked in.
+fn env_var(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| match name {
+            "OT_SOURCE" => BUILT_SOURCE.map(str::to_owned),
+            "OTD_SOCKET" => BUILT_SOCKET.map(str::to_owned),
+            "OT_REMOTE_CREDENTIALS" => Some(credentials_path().to_string_lossy().into_owned()),
+            _ => None,
+        })
+}
+
+/// The paired daemon's credentials: in the app sandbox on iOS, under `~/.openthrottle` elsewhere.
+fn credentials_path() -> PathBuf {
+    if cfg!(target_os = "ios") {
+        home().join("Library/Application Support/remote.json")
+    } else {
+        home().join(".openthrottle/apex/remote.json")
+    }
+}
+
+/// What the app starts on.
+#[derive(Clone, PartialEq)]
+struct Boot {
+    launch: Launch,
+    /// The build or `OT_SOURCE` asks for a paired daemon and none is paired yet: show the pairing
+    /// screen first, then start on what it pairs with.
+    pair: bool,
+}
+
+/// Whether to ask for a pairing code before starting: a remote source with no saved credentials
+/// and no code given in the environment.
+fn needs_pairing() -> bool {
+    env_var("OT_SOURCE").as_deref() == Some("remote")
+        && env_var("OT_PAIRING_PAYLOAD").is_none()
+        && env_var("OT_REMOTE_CREDENTIALS")
+            .is_some_and(|path| !std::path::Path::new(&path).exists())
+}
+
+/// What this device is called on the daemon's Devices list until the user renames it.
+fn device_name() -> String {
+    env_var("OT_DEVICE_NAME").unwrap_or_else(|| {
+        if cfg!(target_os = "ios") {
+            "iPhone".to_owned()
+        } else {
+            "Desktop".to_owned()
+        }
+    })
+}
+
 /// Where the data comes from; a source that cannot be chosen (no credentials, a refused pairing
 /// code) is reported and ends the launch rather than silently showing demo data.
 fn source() -> Source {
-    let env = |name: &str| std::env::var(name).ok();
+    let env = |name: &str| env_var(name);
     match ot_ui::source_from_env(&env, &home()) {
         Ok(source) => source,
         Err(err) => {
@@ -442,8 +505,16 @@ const APP_ICON: &[u8] =
     include_bytes!("../../../native/apple/Assets.xcassets/AppIcon.appiconset/AppIcon.png");
 
 fn main() {
+    #[cfg(all(feature = "desktop", target_os = "macos"))]
+    daemon_agent::start(&home());
+    let pair = needs_pairing();
     let launch = Launch {
-        source: source(),
+        // Replaced by the paired daemon once the pairing screen is done.
+        source: if pair {
+            Source::Demo(ot_ui::driver::Demo::default())
+        } else {
+            source()
+        },
         options: OptionsSpec {
             cache_dir: Some(cache_dir()),
             dictation: dictation::engine().map(Dictation),
@@ -458,7 +529,7 @@ fn main() {
             .map(std::time::Duration::from_millis)
             .unwrap_or_default(),
     };
-    let builder = dioxus::LaunchBuilder::new().with_context(launch);
+    let builder = dioxus::LaunchBuilder::new().with_context(Boot { launch, pair });
     #[cfg(feature = "desktop")]
     let config = dioxus::desktop::Config::new().with_window(
         dioxus::desktop::WindowBuilder::new()
@@ -491,7 +562,8 @@ fn main() {
 
 #[component]
 fn Root() -> Element {
-    let launch: Launch = use_context();
+    let boot: Boot = use_context();
+    let mut paired = use_signal(|| None::<Source>);
     let scale = ot_ui::use_text_scale(Some(prefs_path()));
     let _appearance = ot_ui::use_appearance(Some(prefs_path()));
     let history = ot_ui::use_history_state();
@@ -550,5 +622,38 @@ fn Root() -> Element {
         any(target_os = "macos", target_os = "windows", target_os = "linux")
     )))]
     let _ = (scale, history);
-    rsx! { App { launch } }
+    if !boot.pair {
+        let launch = boot.launch;
+        return rsx! { App { launch } };
+    }
+    match paired() {
+        Some(source) => {
+            let launch = Launch {
+                source,
+                ..boot.launch
+            };
+            rsx! { App { launch } }
+        }
+        None => rsx! {
+            PairingScreen {
+                device_name: device_name(),
+                on_paired: move |credentials: Credentials| {
+                    let path = credentials_path_in_use();
+                    match ot_ui::save_credentials(&path, &credentials) {
+                        Ok(()) => paired.set(Some(ot_ui::remote_source(&credentials))),
+                        // Connect anyway; the next launch asks for a code again.
+                        Err(err) => {
+                            eprintln!("ot-app: {err}");
+                            paired.set(Some(ot_ui::remote_source(&credentials)));
+                        }
+                    }
+                },
+            }
+        },
+    }
+}
+
+/// The credentials file this launch reads and writes: `OT_REMOTE_CREDENTIALS`, else the default.
+fn credentials_path_in_use() -> PathBuf {
+    env_var("OT_REMOTE_CREDENTIALS").map_or_else(credentials_path, PathBuf::from)
 }

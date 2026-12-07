@@ -47,38 +47,44 @@ The CLIs are found on `PATH`, or by `OT_CLAUDE_BIN`, `OT_CODEX_BIN`, `OT_AGY_BIN
 The apps show demo data unless `OT_SOURCE` says otherwise: `daemon` for the local `otd`, `remote` for a
 paired daemon over TCP+TLS ([docs/remote-access.md](docs/remote-access.md)).
 
-**macOS and iOS (SwiftUI, `native/apple`).** Built with plain `swiftc`, no Xcode project; needs Xcode's
-command-line tools.
+**OpenThrottle (Dioxus, `ot-app`): macOS, iOS, Linux and Windows.** The app being built. Linux needs
+the WebKitGTK packages listed in [applications/AGENTS.md](applications/AGENTS.md); bundles and
+`dx serve` need the `dioxus-cli` version pinned there.
 
 ```bash
-cargo xtask apple-app                          # macOS → target/apple/macos/OpenThrottle.app
-OT_SOURCE=daemon target/apple/macos/OpenThrottle.app/Contents/MacOS/OpenThrottle
+OT_SOURCE=daemon cargo run -p ot-app               # a dev build against the local daemon
+cargo xtask package-dioxus                         # macOS: OpenThrottle.app (+ otd, ot, ot-mcp) and a DMG
+cargo xtask package-dioxus-mobile --simulator      # iPhone/iPad simulator, reads this Mac's daemon
+xcrun simctl install booted target/package/dioxus-ios-sim/OpenThrottle.app
+cargo xtask package-dioxus-mobile                  # iPhone/iPad device; pairs with the Mac at first launch
+```
+
+Packaged builds use the real daemon, not demo data. A phone pairs by pasting the code from
+`ot pair --payload-only` (phone access must be on: `ot phone-access on`).
+
+**OpenThrottle Beta (SwiftUI, `native/apple`), frozen.** Kept but no longer updated. Built with plain
+`swiftc`, no Xcode project; needs Xcode's command-line tools.
+
+```bash
+cargo xtask apple-app                          # macOS → target/apple/macos/OpenThrottle Beta.app
+OT_SOURCE=daemon "target/apple/macos/OpenThrottle Beta.app/Contents/MacOS/OpenThrottle"
 
 rustup target add aarch64-apple-ios-sim        # once
-cargo xtask apple-app --platform ios-sim       # → target/apple/iossim/OpenThrottle.app
-xcrun simctl install booted target/apple/iossim/OpenThrottle.app
+cargo xtask apple-app --platform ios-sim       # → target/apple/iossim/OpenThrottle Beta.app
+xcrun simctl install booted "target/apple/iossim/OpenThrottle Beta.app"
 xcrun simctl launch booted ai.openthrottle.apex.swiftui
 ```
 
-Add `--release` for an optimised build. The iOS app opens on the pairing screen; pair it with a daemon
-that has phone access on.
-
-**Linux and Windows (Dioxus, `ot-app`).** Linux needs the WebKitGTK packages listed in
-[applications/AGENTS.md](applications/AGENTS.md).
-
-```bash
-OT_SOURCE=daemon cargo run -p ot-app
-```
-
-For bundles and `dx serve`, install the `dioxus-cli` version pinned there.
+Add `--release` for an optimised build.
 
 ## Building releases
 
 ```bash
 cargo build --release -p otd -p ot -p ot-mcp   # the binaries, into target/release/
-cargo xtask package-macos --version 0.1.0      # OpenThrottle.app + DMG in target/package/macos/
-cargo xtask package-ios                        # device app in target/package/ios/
-cargo xtask package-dioxus                     # Dioxus app bundles in target/package/dioxus-<os>/
+cargo xtask package-dioxus --version 0.1.0     # OpenThrottle.app (+ daemon) and DMG in target/package/dioxus-macos/
+cargo xtask package-dioxus-mobile              # iPhone/iPad app in target/package/dioxus-ios/
+cargo xtask package-macos --version 0.1.0      # OpenThrottle Beta.app (SwiftUI, window only) + DMG
+cargo xtask package-ios                        # OpenThrottle Beta for iOS in target/package/ios/
 ```
 
 Packaging signs ad hoc unless signing credentials are set, which is fine locally but not

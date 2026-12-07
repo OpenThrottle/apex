@@ -1,8 +1,20 @@
-//! `cargo xtask package-dioxus`: bundle the Dioxus app (`ot-app`) with `dx bundle` for the host
-//! platform: `.app` and DMG on macOS, the installers on Windows, `.deb` and AppImage on Linux.
+//! `cargo xtask package-dioxus` and `package-dioxus-mobile`: bundle the Dioxus app (`ot-app`), the
+//! only UI being built (plan 9be2c046, 2026-12-07), with `dx bundle`, then finish what `dx` leaves
+//! out.
 //!
-//! Unlike `package-macos`, the bundle holds the app window only: no `otd`, `ot` or `ot-mcp`, no login
-//! item, no signing or notarization. It talks to a daemon that is already running.
+//! - Desktop, for the host platform: the `.app` and DMG on macOS, the installers on Windows,
+//!   `.deb` and AppImage on Linux. On macOS the bundle is `OpenThrottle.app` and carries `otd`,
+//!   `ot` and `ot-mcp` with `otd`'s login-item plist (ADR-12), signed like `package-macos` (ad hoc
+//!   unless `APPLE_SIGNING_IDENTITY` is set) and wrapped in a DMG; the app registers the login item
+//!   at launch. It defaults to the local daemon (`OT_SOURCE=daemon`), elsewhere to a paired one.
+//! - Mobile, iPhone and iPad: `OpenThrottle.app` for a device, signed and zipped into an IPA when
+//!   `IOS_SIGNING_IDENTITY` and `IOS_PROVISIONING_PROFILE` are set (as `package-ios`), uploaded to
+//!   TestFlight with `--upload`. It pairs with the Mac on first launch. `--simulator` builds for the
+//!   iOS simulator instead, reading this Mac's daemon socket directly.
+//!
+//! The data source is baked in at build time (`OT_APP_SOURCE`, `OT_APP_SOCKET`, read by
+//! `applications/app/src/main.rs`), since an app opened from the Dock or the home screen has no
+//! environment to set; the environment still wins when there is one.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,52 +22,293 @@ use std::process::Command;
 
 use anyhow::{Context, bail};
 
+use crate::apple::{self, Platform};
 use crate::codegen::target_dir;
+use crate::package::{self, Signer};
 use crate::workspace;
 
 const APP_PACKAGE: &str = "ot-app";
 const APP_DIR: &str = "applications/app";
+/// The bundle's file and display name; the frozen SwiftUI app is `OpenThrottle Beta`.
+const NAME: &str = "OpenThrottle";
 
-pub(crate) fn run(root: &Path, target: Option<String>) -> anyhow::Result<()> {
+const DICTATION_USAGE: &[(&str, &str)] = &[
+    (
+        "NSMicrophoneUsageDescription",
+        "OpenThrottle listens while you dictate into the chat composer. Speech is turned into text on this device.",
+    ),
+    (
+        "NSSpeechRecognitionUsageDescription",
+        "OpenThrottle turns your dictation into text on this device.",
+    ),
+];
+const LOCAL_NETWORK_USAGE: &str =
+    "OpenThrottle connects to the OpenThrottle daemon on your Mac over your local network.";
+
+pub(crate) fn run(
+    root: &Path,
+    target: Option<String>,
+    version: Option<String>,
+) -> anyhow::Result<()> {
     check_dx_version(root)?;
-
-    let out = target_dir(root)?
-        .join("package")
-        .join(format!("dioxus-{}", std::env::consts::OS));
-    if out.exists() {
-        fs::remove_dir_all(&out)?;
-    }
-    fs::create_dir_all(&out)?;
-
-    let mut dx = Command::new("dx");
-    dx.current_dir(root.join(APP_DIR))
-        .args(["bundle", "--release", "--desktop", "--package", APP_PACKAGE])
-        .arg("--out-dir")
-        .arg(&out);
+    let out = package::package_dir(root, &format!("dioxus-{}", std::env::consts::OS))?;
+    let mut dx = dx_bundle(root, &out)?;
+    dx.arg("--desktop");
     if let Some(target) = &target {
         dx.args(["--target", target]);
     }
     if cfg!(target_os = "macos") {
-        // `dx` strips with `rust-objcopy` from `llvm-tools`, which cannot always find the toolchain's
-        // `libLLVM.dylib` on its own (ADR-22, applications/AGENTS.md).
-        dx.env("DYLD_FALLBACK_LIBRARY_PATH", sysroot_lib()?);
         // The same floor as the SwiftUI app and `app/build.rs`'s dictation bridge.
         dx.env("MACOSX_DEPLOYMENT_TARGET", "14.0");
+        dx.env("OT_APP_SOURCE", "daemon");
+    } else {
+        // Linux and Windows reach a Mac's daemon: the app asks for a pairing code at first launch.
+        dx.env("OT_APP_SOURCE", "remote");
     }
     workspace::run(&mut dx)?;
 
-    let mut bundles: Vec<PathBuf> = fs::read_dir(&out)
-        .with_context(|| format!("reading {}", out.display()))?
-        .map(|entry| entry.map(|e| e.path()))
-        .collect::<Result<_, _>>()?;
-    if bundles.is_empty() {
-        bail!("dx bundle wrote nothing to {}", out.display());
+    if cfg!(target_os = "macos") {
+        return finish_macos(root, &out, version, target.as_deref());
     }
-    bundles.sort();
-    for bundle in bundles {
+    for bundle in listing(&out)? {
         println!("{}", bundle.display());
     }
     Ok(())
+}
+
+/// Make `dx`'s bundle `OpenThrottle.app` with the daemon in it, then sign it and wrap it in a DMG.
+fn finish_macos(
+    root: &Path,
+    out: &Path,
+    version: Option<String>,
+    target: Option<&str>,
+) -> anyhow::Result<()> {
+    let release = package::packaged(version);
+    let signer = Signer::from_env();
+    println!(
+        "packaging {NAME} {} ({}), signing as {}",
+        release.version,
+        release.build,
+        signer.describe()
+    );
+    let app = take_bundle(out)?;
+    let plist = app.join("Contents/Info.plist");
+    name_bundle(&plist, &release)?;
+    for (key, text) in DICTATION_USAGE {
+        plist_set(&plist, key, text)?;
+    }
+    if target.is_some_and(|t| !t.starts_with(std::env::consts::ARCH)) {
+        bail!(
+            "--target builds another architecture, but otd, ot and ot-mcp are built for this one"
+        );
+    }
+    package::add_daemon(root, &signer, &app)?;
+    let bundle_id = plist_get(&plist, "CFBundleIdentifier")?;
+    let dmg = out.join(format!(
+        "{NAME}-{}-macos-{}.dmg",
+        release.version,
+        dmg_arch()
+    ));
+    package::seal_macos(root, &signer, &app, &bundle_id, &dmg, NAME)
+}
+
+fn dmg_arch() -> &'static str {
+    match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        other => other,
+    }
+}
+
+/// `cargo xtask package-dioxus-mobile`: the iPhone and iPad app.
+pub(crate) fn mobile(
+    root: &Path,
+    simulator: bool,
+    upload: bool,
+    version: Option<String>,
+) -> anyhow::Result<()> {
+    if simulator && upload {
+        bail!("--upload sends a device build to TestFlight; drop --simulator");
+    }
+    check_dx_version(root)?;
+    let release = package::packaged(version);
+    let (folder, triple, platform) = if simulator {
+        ("dioxus-ios-sim", "aarch64-apple-ios-sim", Platform::IosSim)
+    } else {
+        ("dioxus-ios", "aarch64-apple-ios", Platform::Ios)
+    };
+    let out = package::package_dir(root, folder)?;
+    // `dx build`, not `dx bundle`: the bundle step insists on an IPA, which a simulator cannot take
+    // and which `sign_ios` makes from the finished app anyway.
+    let mut dx = dx(root, "build")?;
+    dx.args(["--ios", "--target", triple])
+        .args(["--no-default-features", "--features", "mobile"]);
+    if simulator {
+        // The simulator shares this Mac's file system, so the app reads the local daemon's socket.
+        let home = std::env::var("HOME").context("HOME is not set")?;
+        dx.env("OT_APP_SOURCE", "daemon").env(
+            "OT_APP_SOCKET",
+            format!("{home}/.openthrottle/apex/otd.sock"),
+        );
+    } else {
+        dx.env("OT_APP_SOURCE", "remote");
+    }
+    workspace::run(&mut dx)?;
+
+    let built = target_dir(root)?.join("dx/ot-app/release/ios/OtApp.app");
+    if !built.is_dir() {
+        bail!("dx build left no app at {}", built.display());
+    }
+    workspace::run(Command::new("ditto").arg(&built).arg(out.join("OtApp.app")))?;
+    let app = take_bundle(&out)?;
+    let plist = app.join("Info.plist");
+    name_bundle(&plist, &release)?;
+    plist_set(
+        &plist,
+        "NSLocalNetworkUsageDescription",
+        LOCAL_NETWORK_USAGE,
+    )?;
+    // `dx` names a launch storyboard it does not ship, so iOS cannot draw a launch screen; an
+    // empty UILaunchScreen gives the system's plain one.
+    plist_delete(&plist, "UILaunchStoryboardName")?;
+    plist_delete(&plist, "UILaunchScreen")?;
+    plist_buddy(&plist, "Add :UILaunchScreen dict")?;
+    // The SwiftUI app's icon, one source for both (native/README.md).
+    let icon_keys = apple::compile_assets(root, platform, &app)?;
+    let partial = out.join("assets-info.plist");
+    fs::write(&partial, icon_keys)?;
+    plist_buddy(&plist, &format!("Merge {}", partial.display()))?;
+    fs::remove_file(&partial)?;
+
+    if simulator {
+        workspace::run(
+            Command::new("codesign")
+                .args(["--force", "--sign", "-"])
+                .arg(&app),
+        )?;
+        println!("{}", app.display());
+        println!("install: xcrun simctl install booted {}", app.display());
+        return Ok(());
+    }
+    let stem = format!("{NAME}-{}-{}", release.version, release.build);
+    match package::sign_ios(&out, &app, &stem)? {
+        Some(ipa) if upload => package::upload_testflight(&ipa),
+        Some(_) => Ok(()),
+        None if upload => bail!(
+            "--upload needs a signed IPA: set IOS_SIGNING_IDENTITY and IOS_PROVISIONING_PROFILE"
+        ),
+        None => Ok(()),
+    }
+}
+
+/// `dx bundle --release` of the app into `out`.
+fn dx_bundle(root: &Path, out: &Path) -> anyhow::Result<Command> {
+    let mut dx = dx(root, "bundle")?;
+    dx.arg("--out-dir").arg(out);
+    Ok(dx)
+}
+
+/// `dx <subcommand> --release` of the app.
+fn dx(root: &Path, subcommand: &str) -> anyhow::Result<Command> {
+    let mut dx = Command::new("dx");
+    dx.current_dir(root.join(APP_DIR))
+        .args([subcommand, "--release", "--package", APP_PACKAGE]);
+    if cfg!(target_os = "macos") {
+        // `dx` strips with `rust-objcopy` from `llvm-tools`, which cannot always find the toolchain's
+        // `libLLVM.dylib` on its own (ADR-22, applications/AGENTS.md).
+        dx.env("DYLD_FALLBACK_LIBRARY_PATH", sysroot_lib()?);
+    }
+    Ok(dx)
+}
+
+/// The one `.app` `dx` wrote to `out`, moved to `OpenThrottle.app`; anything else `dx` left there
+/// (its own DMG, which lacks the daemon) is removed.
+fn take_bundle(out: &Path) -> anyhow::Result<PathBuf> {
+    let entries = listing(out)?;
+    let apps: Vec<PathBuf> = entries
+        .iter()
+        .filter(|path| path.extension().is_some_and(|ext| ext == "app"))
+        .cloned()
+        .collect();
+    let [built] = apps.as_slice() else {
+        bail!(
+            "expected one .app from dx bundle in {}, found {}",
+            out.display(),
+            apps.len()
+        );
+    };
+    let app = out.join(format!("{NAME}.app"));
+    if *built != app {
+        fs::rename(built, &app)
+            .with_context(|| format!("renaming {} to {}", built.display(), app.display()))?;
+    }
+    for entry in entries {
+        if entry != *built && entry != app {
+            if entry.is_dir() {
+                fs::remove_dir_all(&entry)?;
+            } else {
+                fs::remove_file(&entry)?;
+            }
+        }
+    }
+    Ok(app)
+}
+
+/// The bundle's name and version: `dx` names it after the package (`OtApp`, 0.0.0).
+fn name_bundle(plist: &Path, release: &apple::Packaged) -> anyhow::Result<()> {
+    plist_set(plist, "CFBundleName", NAME)?;
+    plist_set(plist, "CFBundleDisplayName", NAME)?;
+    plist_set(plist, "CFBundleShortVersionString", &release.version)?;
+    plist_set(plist, "CFBundleVersion", &release.build)
+}
+
+fn listing(dir: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+        .with_context(|| format!("reading {}", dir.display()))?
+        .map(|entry| entry.map(|e| e.path()))
+        .collect::<Result<_, _>>()?;
+    if entries.is_empty() {
+        bail!("dx bundle wrote nothing to {}", dir.display());
+    }
+    entries.sort();
+    Ok(entries)
+}
+
+fn plist_buddy(plist: &Path, command: &str) -> anyhow::Result<()> {
+    workspace::run(
+        Command::new("/usr/libexec/PlistBuddy")
+            .args(["-c", command])
+            .arg(plist),
+    )
+}
+
+fn plist_get(plist: &Path, key: &str) -> anyhow::Result<String> {
+    let value = workspace::output(
+        Command::new("/usr/libexec/PlistBuddy")
+            .args(["-c", &format!("Print :{key}")])
+            .arg(plist),
+    )?;
+    Ok(value.trim().to_owned())
+}
+
+/// Set a string key, adding it when it is missing.
+fn plist_set(plist: &Path, key: &str, value: &str) -> anyhow::Result<()> {
+    plist_delete(plist, key)?;
+    plist_buddy(plist, &format!("Add :{key} string {}", quote(value)))
+}
+
+/// Remove a key; a missing one is fine.
+fn plist_delete(plist: &Path, key: &str) -> anyhow::Result<()> {
+    let _ = Command::new("/usr/libexec/PlistBuddy")
+        .args(["-c", &format!("Delete :{key}")])
+        .arg(plist)
+        .output()
+        .context("running PlistBuddy")?;
+    Ok(())
+}
+
+/// A PlistBuddy value in double quotes, so spaces and punctuation survive.
+fn quote(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 /// Fail unless `dx` is the exact `dioxus` version in `Cargo.lock`: a mismatched `dx` writes the
@@ -82,4 +335,14 @@ fn check_dx_version(root: &Path) -> anyhow::Result<()> {
 fn sysroot_lib() -> anyhow::Result<PathBuf> {
     let sysroot = workspace::output(Command::new("rustc").args(["--print", "sysroot"]))?;
     Ok(PathBuf::from(sysroot.trim()).join("lib"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quote_escapes_quotes_and_backslashes() {
+        assert_eq!(quote("a \"b\" \\c"), "\"a \\\"b\\\" \\\\c\"");
+    }
 }
