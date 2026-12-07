@@ -16,14 +16,9 @@
 //! and the model is named `-m local/<model>`. An endpoint's key reaches the child only inside that
 //! variable, never the argv.
 //!
-//! The argv is OpenCode 2's (`opencode run --standalone --format json … -- <prompt>`), which is
-//! where it differs from the `opencode` driver's:
-//!
-//! - `--standalone` gives the run a private server. OpenCode 2 otherwise hands the run to a
-//!   background service that outlives it and was configured by whoever started it, so this run's
-//!   provider and permission rules would not apply.
-//! - There is no `--dir` (OpenCode 2 refuses it): the working directory is the process's own,
-//!   which OpenCode 2 reads from `PWD`, so the command sets that too.
+//! The argv and environment are the `opencode` driver's ([`OpencodeDriver::args`],
+//! [`OpencodeDriver::env`]): OpenCode 2's `run --standalone`, with the working directory in `PWD`.
+//! Only the model and the config differ.
 //!
 //! The endpoint and the models it serves are not this crate's to find: whoever owns the setting
 //! (`ot-service`) discovers them and puts them in the shared [`LocalModels`].
@@ -35,7 +30,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use ot_api::domain::{DriverCapabilities, ModelOption};
 use serde_json::Value;
 
-use crate::opencode::{BINARY, CONFIG_ENV, OpencodeDecoder, OpencodeDriver};
+use crate::opencode::{BINARY, OpencodeDecoder, OpencodeDriver};
 use crate::{
     AgentDriver, Binary, CommandSpec, Decoder, DriverTraits, PermissionMode, RunRequest,
     SecretValue,
@@ -157,14 +152,10 @@ impl LocalDriver {
     /// The prompt is last, after `--`.
     #[must_use]
     pub fn args(request: &RunRequest, model: &str) -> Vec<String> {
-        let mut args: Vec<String> = ["run", "--standalone", "--format", "json"]
-            .map(str::to_owned)
-            .to_vec();
-        args.extend(OpencodeDriver::turn_args(&RunRequest {
+        OpencodeDriver::args(&RunRequest {
             model: Some(format!("{ID}/{model}")),
             ..request.clone()
-        }));
-        args
+        })
     }
 
     /// The inline config (`OPENCODE_CONFIG_CONTENT`): the `local` provider at `endpoint` offering
@@ -235,26 +226,25 @@ impl AgentDriver for LocalDriver {
         self.models.unavailable()
     }
 
+    fn unsupported_version(&self, version: &str) -> Option<String> {
+        crate::opencode::unsupported_version(version)
+    }
+
     fn traits(&self) -> DriverTraits {
         OpencodeDriver::cli_traits()
     }
 
     fn command(&self, request: &RunRequest) -> Result<CommandSpec, String> {
-        let request = &request.adapted(&self.traits());
+        let request = &OpencodeDriver::adapt(request);
         if let Some(effort) = request.effort.as_deref().filter(|e| !e.is_empty()) {
             return Err(format!("local models have no effort setting ({effort:?})"));
         }
         let endpoint = self.models.endpoint().ok_or(NOT_CONFIGURED)?;
         let model = self.model(request)?;
-        let mut env: Vec<(OsString, OsString)> = vec![(
-            CONFIG_ENV.into(),
-            Self::config(&endpoint, &model, request.permission, &request.add_dirs).into(),
-        )];
-        // OpenCode 2 takes its project folder from `PWD`, not from the process's working
-        // directory, and a child inherits the parent's `PWD` whatever directory it starts in.
-        if let Some(cwd) = &request.cwd {
-            env.push(("PWD".into(), cwd.clone().into_os_string()));
-        }
+        let env = OpencodeDriver::env(
+            Self::config(&endpoint, &model, request.permission, &request.add_dirs),
+            request.cwd.as_deref(),
+        );
         Ok(CommandSpec {
             program: self.program.clone(),
             args: Self::args(request, &model)
@@ -276,6 +266,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+    use crate::opencode::CONFIG_ENV;
     use crate::record::sanitize::{PathToken, Sanitizer};
     use crate::{Session, child_env};
 
@@ -536,6 +527,23 @@ mod tests {
             ..request(PermissionMode::Default)
         };
         assert!(driver(None).command(&effort).is_err());
+    }
+
+    #[test]
+    fn an_opencode_older_than_2_is_the_reason_it_is_unavailable() {
+        let local = driver(None);
+        assert_eq!(local.unsupported_version("opencode v2.4.1"), None);
+        assert_eq!(crate::account::unavailable(&local, Some("2.4.1")), None);
+        let reason = crate::account::unavailable(&local, Some("1.19.6")).unwrap_or_default();
+        assert!(reason.contains("OpenCode 1.19.6 is too old"), "{reason}");
+        // An endpoint that does not answer is said first: it is what to fix before the CLI.
+        local
+            .models
+            .set_models(Vec::new(), Some("nothing is listening".to_owned()));
+        assert_eq!(
+            crate::account::unavailable(&local, Some("1.19.6")).as_deref(),
+            Some("nothing is listening")
+        );
     }
 
     #[test]

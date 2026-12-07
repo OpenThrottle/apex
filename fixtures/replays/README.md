@@ -24,7 +24,7 @@ values (below). Re-apply the sanitizer to a folder without a CLI run with `--res
 | `codex/` | `codex exec --json`, codex-cli 0.172.0 | by apex, 2026-12-01 (`multi-tool` too, once the sanitizer scrubbed the login name its `ls -la` prints) | spec for the Codex driver |
 | `antigravity/` | `agy -p … --output-format stream-json`, agy 1.5.21 | by apex, 2026-12-01 | spec for the Antigravity driver (a `"model": null` header means the CLI's own default model) |
 | `cursor/` | `cursor-agent --print --output-format stream-json`, 2026.11.22 | by apex, 2026-12-01 | spec for the Cursor driver; no `fork` (cursor-agent cannot fork a chat) |
-| `opencode/` | `opencode run --format json`, opencode 1.19.6, `opencode/big-pickle` | by apex, 2026-12-01 | spec for the OpenCode driver (v1's 1.18 recordings are superseded) |
+| `opencode/` | `opencode run --standalone --format json`, opencode 2.4.1, `opencode/big-pickle` | by apex, 2026-12-06 | spec for the OpenCode driver (the 1.19.6 recordings of 2026-12-01 are superseded: OpenCode 1 is not supported, plan 7f3bd392) |
 | `copilot/` | `copilot -p --output-format json`, copilot 1.0.118, `auto` (free plan) | by apex, 2026-12-01 | spec for the Copilot driver; no `fork` (Copilot forks only interactively) |
 | `local/` | `opencode run --standalone --format json`, opencode 2.4.1, Ollama's `qwen3.5:latest` | by apex, 2026-12-04 | spec for the local models driver (plan 22da6d99); five recordings, below |
 
@@ -74,12 +74,18 @@ on stderr and exit 1, with no event. The `interrupt` scenario sends SIGTERM 500 
 cursor-agent exits 143 with no `result`. Scrubbed: `~/.cursor` as `<CURSOR_HOME>`, the chat, request and
 call ids as sequential UUIDs.
 
-**OpenCode.** `opencode run --format json --dir <cwd> [--auto] [-s <id> [--fork]] -m <model> --
-<prompt>`, on OpenCode Zen's free `opencode/big-pickle` (no provider key). The access mode is not in
+**OpenCode.** `opencode run --standalone --format json [--auto] [-s <id> [--fork]] -m <model> --
+<prompt>`, OpenCode 2's argv, on OpenCode Zen's free `opencode/big-pickle` (no provider key). There
+is no `--dir`: OpenCode 2 refuses it and takes the folder from `PWD`, which the driver sets beside
+the working directory; `--standalone` gives the run a private server instead of the background
+service. OpenCode 1 is not supported: the status probe reports it as the reason the driver is
+unavailable. The access mode is not in
 the argv: the driver sets `OPENCODE_CONFIG_CONTENT` to permission rules (`edit` and `bash` denied,
 `edit` allowed, or both allowed with `--auto`; `external_directory` denied except each extra
-directory, the catch-all first because the last matching rule wins). No system-prompt flag (a
-prefix) and no effort (`--variant` is model-specific and an unknown one is ignored, so `thinking` runs
+directory, the catch-all first because the last matching rule wins). OpenCode 2's refusal names no
+allowed directory, so the prompt's prefix names each extra directory (`multi-dir` reads `<EXTRA1>` on
+its first call). OpenCode 2's command tool is `shell` (1.x: `bash`); the `bash` rule still governs it,
+and with it denied the tool is not offered. No system-prompt flag (a prefix) and no effort (`--variant` is model-specific and an unknown one is ignored, so `thinking` runs
 at the default). OpenCode mints the session id (`ses_…`, on every event; not a UUID, so it is kept as
 recorded) and `--fork` makes a new one. Text arrives whole per part; there is no terminal event, the
 `step_finish` with reason `stop` ends the run. An unknown model is an `error` event and exit 1.

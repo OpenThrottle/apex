@@ -453,6 +453,13 @@ pub trait AgentDriver: Send + Sync {
         None
     }
 
+    /// Why the installed CLI, whose `--version` printed `version` (its first line), cannot run
+    /// this driver, for people; `None` (the default) for any version, and for one that cannot be
+    /// read. Joined to [`Self::unavailable`] by [`crate::account::unavailable`].
+    fn unsupported_version(&self, _version: &str) -> Option<String> {
+        None
+    }
+
     /// How the CLI is driven where CLIs differ; Claude's by default.
     fn traits(&self) -> DriverTraits {
         DriverTraits::default()

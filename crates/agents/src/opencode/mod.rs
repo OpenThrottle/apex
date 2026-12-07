@@ -1,4 +1,5 @@
-//! The OpenCode driver (`opencode run --format json`).
+//! The OpenCode driver (`opencode run --standalone --format json`), for OpenCode 2 or later
+//! ([`MIN_MAJOR`]).
 //!
 //! OpenCode bills each provider by its own key or login, configured in OpenCode itself: OT passes
 //! no provider key (an operator adds one through the passthrough), so there is no account to
@@ -17,15 +18,25 @@
 //! | auto-accept edits | `edit` allowed, `bash` denied | |
 //! | full access | `edit` and `bash` allowed | `--auto` |
 //!
-//! Every mode denies `external_directory` except the extra directories of the request, so `--dir`
-//! plus those is the whole workspace. A denied call ends `error` with "The user has specified a rule
-//! which prevents you from using this specific tool call". See [`events`].
+//! Every mode denies `external_directory` except the extra directories of the request, so the
+//! working directory plus those is the whole workspace. A denied call ends `error` with "The user
+//! has specified a rule which prevents you from using this specific tool call". See [`events`].
+//! OpenCode 2's refusal names no allowed directory, so the model would never find an extra one:
+//! the driver names them in the prompt's prefix ([`OpencodeDriver::adapt`]).
+//!
+//! Two things in the command are OpenCode 2's:
+//!
+//! - `--standalone` gives the run a private server. OpenCode 2 otherwise hands the run to a
+//!   background service that outlives it and was configured by whoever started it, so this run's
+//!   permission rules (and the `local` driver's provider) would not apply.
+//! - There is no `--dir` (OpenCode 2 refuses it): the project folder is the process's working
+//!   directory, which OpenCode 2 reads from `PWD`, so the command sets that too ([`OpencodeDriver::env`]).
 
 pub mod events;
 
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use ot_api::domain::{ChatAccess, DriverCapabilities, ModelOption, TokenUsage};
 use serde_json::Value;
@@ -49,10 +60,40 @@ pub const BINARY: Binary = Binary {
     },
 };
 
+/// The oldest OpenCode major version the drivers of this CLI run (plan 7f3bd392 § Decisions):
+/// OpenCode 1 takes `--dir` and has no `--standalone`, and is not supported.
+pub const MIN_MAJOR: u64 = 2;
+
+/// The major version in a `--version` line (`2.4.1`, `opencode v2.4.1`): the first word that is
+/// a version number, with or without a leading `v`.
+fn major(version: &str) -> Option<u64> {
+    version.split_whitespace().find_map(|word| {
+        let number = word.strip_prefix('v').unwrap_or(word);
+        let (major, rest) = number.split_once('.')?;
+        rest.starts_with(|c: char| c.is_ascii_digit())
+            .then(|| major.parse().ok())
+            .flatten()
+    })
+}
+
+/// Why an OpenCode that printed `version` cannot run a driver of this CLI: one older than
+/// [`MIN_MAJOR`]. `None` for a supported version and for one that cannot be read, which is let
+/// through rather than blocking a run on a format change.
+#[must_use]
+pub fn unsupported_version(version: &str) -> Option<String> {
+    let major = major(version)?;
+    (major < MIN_MAJOR).then(|| {
+        format!(
+            "OpenCode {} is too old: OpenThrottle needs OpenCode {MIN_MAJOR} or later (brew upgrade opencode, or npm i -g opencode-ai@latest)",
+            version.trim()
+        )
+    })
+}
+
 /// The variable OpenCode reads inline config from, above every config file.
 pub const CONFIG_ENV: &str = "OPENCODE_CONFIG_CONTENT";
 
-/// OpenCode Zen's free models (`opencode models opencode`, 1.19.6): they run with no provider key.
+/// OpenCode Zen's free models (`opencode models`, 2.4.1): they run with no provider key.
 /// Any `provider/model` the user has configured is accepted by `-m`; these are what the composer
 /// offers.
 const MODELS: &[(&str, &str)] = &[
@@ -93,15 +134,52 @@ fn quoted(text: &str) -> String {
 
 impl OpencodeDriver {
     /// The argument vector for `request` (already adapted: the system prompt is in the prompt), in
-    /// the order the recordings carry it. The prompt is last, after `--`.
+    /// the order the recordings carry it. The prompt is last, after `--`. Shared with the `local`
+    /// driver, which names its own model ([`crate::local`]).
     #[must_use]
     pub fn args(request: &RunRequest) -> Vec<String> {
-        let mut args: Vec<String> = ["run", "--format", "json"].map(str::to_owned).to_vec();
-        if let Some(cwd) = &request.cwd {
-            args.extend(["--dir".to_owned(), cwd.to_string_lossy().into_owned()]);
-        }
+        let mut args: Vec<String> = ["run", "--standalone", "--format", "json"]
+            .map(str::to_owned)
+            .to_vec();
         args.extend(Self::turn_args(request));
         args
+    }
+
+    /// `request` as this CLI takes it: the extra directories named for the model, after any
+    /// system prompt, and the whole prefix put before the prompt (there is no system-prompt flag).
+    #[must_use]
+    pub fn adapt(request: &RunRequest) -> RunRequest {
+        let mut request = request.clone();
+        if !request.add_dirs.is_empty() {
+            let dirs: Vec<String> = request
+                .add_dirs
+                .iter()
+                .map(|dir| format!("- {}", dir.to_string_lossy().trim_end_matches('/')))
+                .collect();
+            let note = format!(
+                "You may also read and edit files in these directories, outside your working directory:\n{}",
+                dirs.join("\n")
+            );
+            request.append_system_prompt = Some(match request.append_system_prompt.take() {
+                Some(system) if !system.trim().is_empty() => {
+                    format!("{}\n\n{note}", system.trim_end())
+                }
+                _ => note,
+            });
+        }
+        request.adapted(&Self::cli_traits())
+    }
+
+    /// The child's own variables: `config` in [`CONFIG_ENV`], and `cwd` as `PWD`. OpenCode 2 takes
+    /// its project folder from `PWD`, not from the process's working directory, and a child
+    /// inherits the parent's `PWD` whatever directory it starts in.
+    #[must_use]
+    pub fn env(config: String, cwd: Option<&Path>) -> Vec<(OsString, OsString)> {
+        let mut env: Vec<(OsString, OsString)> = vec![(CONFIG_ENV.into(), config.into())];
+        if let Some(cwd) = cwd {
+            env.push(("PWD".into(), cwd.as_os_str().to_owned()));
+        }
+        env
     }
 
     /// The arguments that say what to run, whichever way the CLI is started: `--auto` for full
@@ -211,12 +289,16 @@ impl AgentDriver for OpencodeDriver {
         Some(BINARY)
     }
 
+    fn unsupported_version(&self, version: &str) -> Option<String> {
+        unsupported_version(version)
+    }
+
     fn traits(&self) -> DriverTraits {
         Self::cli_traits()
     }
 
     fn command(&self, request: &RunRequest) -> Result<CommandSpec, String> {
-        let request = &request.adapted(&self.traits());
+        let request = &Self::adapt(request);
         if let Some(effort) = request.effort.as_deref().filter(|e| !e.is_empty()) {
             return Err(format!(
                 "opencode has no effort setting ({effort:?}): its --variant is model-specific"
@@ -229,10 +311,10 @@ impl AgentDriver for OpencodeDriver {
                 .map(OsString::from)
                 .collect(),
             cwd: request.cwd.clone(),
-            env: vec![(
-                CONFIG_ENV.into(),
-                Self::config(request.permission, &request.add_dirs).into(),
-            )],
+            env: Self::env(
+                Self::config(request.permission, &request.add_dirs),
+                request.cwd.as_deref(),
+            ),
         })
     }
 
@@ -550,15 +632,100 @@ mod tests {
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        assert!(args.windows(3).any(|w| w == ["-s", "ses_1", "--fork"]));
-        assert_eq!(&args[args.len() - 2..], ["--", "Be terse.\n\nhi"]);
-        assert!(spec.env.iter().any(|(k, _)| k == CONFIG_ENV));
+        assert_eq!(
+            args,
+            [
+                "run",
+                "--standalone",
+                "--format",
+                "json",
+                "-s",
+                "ses_1",
+                "--fork",
+                "--",
+                "Be terse.\n\nhi"
+            ]
+        );
+        assert!(!args.contains(&"--dir".to_owned()));
+        assert_eq!(spec.cwd, Some(PathBuf::from("/work")));
+        let names: Vec<_> = spec.env.iter().map(|(name, _)| name.clone()).collect();
+        assert_eq!(names, [CONFIG_ENV, "PWD"]);
+        assert!(spec.env.iter().any(|(k, v)| k == "PWD" && v == "/work"));
         let effort = RunRequest {
             effort: Some("high".to_owned()),
             ..request(PermissionMode::Default)
         };
         assert!(OpencodeDriver::default().command(&effort).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn the_extra_directories_are_named_after_the_system_prompt() {
+        let note = "You may also read and edit files in these directories, outside your working directory:\n- /a\n- /c";
+        let dirs = vec![PathBuf::from("/a/"), PathBuf::from("/c")];
+        let plain = OpencodeDriver::adapt(&RunRequest {
+            add_dirs: dirs.clone(),
+            ..request(PermissionMode::Default)
+        });
+        assert_eq!(plain.prompt, format!("{note}\n\nhi"));
+        let with_system = OpencodeDriver::adapt(&RunRequest {
+            add_dirs: dirs,
+            append_system_prompt: Some("Be terse.\n".to_owned()),
+            ..request(PermissionMode::Default)
+        });
+        assert_eq!(with_system.prompt, format!("Be terse.\n\n{note}\n\nhi"));
+        assert_eq!(
+            OpencodeDriver::adapt(&request(PermissionMode::Default)).prompt,
+            "hi"
+        );
+    }
+
+    #[test]
+    fn full_access_on_a_model_is_opencode_2s_argv_and_no_cwd_sets_no_pwd() -> anyhow::Result<()> {
+        let spec = OpencodeDriver::default()
+            .command(&RunRequest {
+                model: Some("opencode/big-pickle".to_owned()),
+                cwd: None,
+                ..request(PermissionMode::Bypass)
+            })
+            .map_err(anyhow::Error::msg)?;
+        let args: Vec<String> = spec
+            .args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "run",
+                "--standalone",
+                "--format",
+                "json",
+                "--auto",
+                "-m",
+                "opencode/big-pickle",
+                "--",
+                "hi"
+            ]
+        );
+        assert!(spec.env.iter().all(|(name, _)| name != "PWD"));
+        Ok(())
+    }
+
+    #[test]
+    fn only_opencode_2_or_later_is_supported() {
+        let driver = OpencodeDriver::default();
+        for let_through in ["2.4.1", "opencode v2.4.1", "v3.0.0-beta.1\n", "unreadable"] {
+            assert_eq!(
+                driver.unsupported_version(let_through),
+                None,
+                "{let_through}"
+            );
+        }
+        let reason = driver.unsupported_version("1.19.6").unwrap_or_default();
+        assert!(reason.contains("OpenCode 1.19.6 is too old"), "{reason}");
+        assert!(reason.contains("OpenCode 2 or later"), "{reason}");
+        assert!(driver.unsupported_version("opencode v1.0.0").is_some());
     }
 
     #[test]

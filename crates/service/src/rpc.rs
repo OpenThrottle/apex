@@ -384,7 +384,12 @@ impl Service {
         // The probe may have read the reason before the endpoint answered.
         for status in &mut statuses {
             if status.id == ot_agents::local::ID {
-                status.unavailable = self.drivers.local().unavailable();
+                status.unavailable = self.drivers.local().unavailable().or_else(|| {
+                    status
+                        .version
+                        .as_deref()
+                        .and_then(ot_agents::opencode::unsupported_version)
+                });
             }
         }
         statuses
