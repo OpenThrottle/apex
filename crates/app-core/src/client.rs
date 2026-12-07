@@ -37,9 +37,9 @@ use ot_client::{
     ProjectSummary, RepoActionResult, ResolvedItem, RewindConfirm, RewindPreview, RewindResult,
     ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
     ScheduledWorktreeSize, SettingEntry, ShipMessages, SourceControlStatus, TaskStatusChanged,
-    TerminalEvent, TerminalId, TerminalOutput, TerminalSummary, TurnSettings, UsageSummary,
-    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
-    WorktreeSettingsState, codes,
+    TerminalEvent, TerminalId, TerminalOutput, TerminalSearchResult, TerminalSummary, TurnSettings,
+    UsageSummary, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent,
+    WorktreeRemoval, WorktreeSettingsState, codes,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -1202,6 +1202,14 @@ pub trait AppClient: Send + Sync + 'static {
         id: TerminalId,
         data: Vec<u8>,
     ) -> impl Future<Output = Fallible<()>> + Send;
+    /// `terminals.search`: the regex `query` over the terminal's scrollback and screen.
+    fn terminals_search(
+        &self,
+        id: TerminalId,
+        query: String,
+        case_sensitive: bool,
+        max_matches: Option<u32>,
+    ) -> impl Future<Output = Fallible<TerminalSearchResult>> + Send;
     fn terminals_resize(
         &self,
         id: TerminalId,
@@ -1214,9 +1222,12 @@ pub trait AppClient: Send + Sync + 'static {
     ) -> impl Future<Output = Fallible<TerminalSummary>> + Send;
     fn terminals_dismiss(&self, id: TerminalId) -> impl Future<Output = Fallible<()>> + Send;
     fn subscribe_terminals(&self) -> impl Future<Output = Fallible<TerminalEventStream>> + Send;
+    /// `from`: how much of the output the client already holds (plan 01a2445b), for a catch-up
+    /// instead of the rendered screen.
     fn subscribe_terminal_output(
         &self,
         id: TerminalId,
+        from: Option<u64>,
     ) -> impl Future<Output = Fallible<TerminalOutputStream>> + Send;
 
     // ----- project folders (OT plan a2a61f62) -----
@@ -3073,6 +3084,18 @@ impl AppClient for ot_client::Client {
             .map_err(failure)
     }
 
+    async fn terminals_search(
+        &self,
+        id: TerminalId,
+        query: String,
+        case_sensitive: bool,
+        max_matches: Option<u32>,
+    ) -> Fallible<TerminalSearchResult> {
+        OtApiClient::terminals_search(self, id, query, case_sensitive, max_matches)
+            .await
+            .map_err(failure)
+    }
+
     async fn terminals_resize(&self, id: TerminalId, rows: u16, cols: u16) -> Fallible<()> {
         OtApiClient::terminals_resize(self, id, rows, cols)
             .await
@@ -3104,8 +3127,12 @@ impl AppClient for ot_client::Client {
         Ok(rx)
     }
 
-    async fn subscribe_terminal_output(&self, id: TerminalId) -> Fallible<TerminalOutputStream> {
-        let mut items = OtApiClient::terminals_subscribe_output(self, id)
+    async fn subscribe_terminal_output(
+        &self,
+        id: TerminalId,
+        from: Option<u64>,
+    ) -> Fallible<TerminalOutputStream> {
+        let mut items = OtApiClient::terminals_subscribe_output(self, id, from)
             .await
             .map_err(failure)?;
         let (tx, rx) = mpsc::unbounded_channel();

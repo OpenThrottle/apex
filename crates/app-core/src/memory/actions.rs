@@ -36,8 +36,38 @@ pub(super) struct ActionState {
     /// `actions.run` calls answered, and `terminals.subscribeOutput` calls.
     runs: usize,
     output_subscriptions: usize,
+    /// The `from` of each `terminals.subscribeOutput` call, in order.
+    output_from: Vec<Option<u64>>,
     /// How long after `terminals.stop` the process ends, as the real daemon's does.
     stop_delay: std::time::Duration,
+}
+
+/// A regex the app escaped to search literally, as the text it matches: `\x` is `x`. The demo
+/// daemon has no regex engine; the app only ever sends escaped literals.
+fn unescape(pattern: &str) -> String {
+    let mut out = String::with_capacity(pattern.len());
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            out.extend(chars.next());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// `text` as chars, lower-cased one for one when the search ignores case.
+fn fold(text: &str, case_sensitive: bool) -> Vec<char> {
+    text.chars()
+        .map(|c| {
+            if case_sensitive {
+                c
+            } else {
+                c.to_lowercase().next().unwrap_or(c)
+            }
+        })
+        .collect()
 }
 
 fn not_found(what: &str) -> ClientFailure {
@@ -123,6 +153,7 @@ impl ActionState {
             started_at: UnixMillis::now(),
             status: TerminalStatus::Running,
             busy: true,
+            program: None,
         };
         self.scrollback.insert(
             summary.id.clone(),
@@ -153,6 +184,7 @@ impl ActionState {
             started_at: UnixMillis::now(),
             status: TerminalStatus::Running,
             busy: false,
+            program: None,
         };
         self.scrollback
             .insert(summary.id.clone(), format!("{folder} % ").into_bytes());
@@ -175,6 +207,26 @@ impl ActionState {
         self.broadcast(&TerminalEvent::Busy {
             id: id.clone(),
             busy,
+        });
+    }
+
+    /// A running terminal's title or foreground program changes, as the daemon's watcher reports
+    /// it.
+    fn set_title(&mut self, id: &TerminalId, title: &str, program: Option<&str>) {
+        let Some(terminal) = self.terminals.iter_mut().find(|t| t.id == *id) else {
+            return;
+        };
+        if terminal.status != TerminalStatus::Running
+            || (terminal.title == title && terminal.program.as_deref() == program)
+        {
+            return;
+        }
+        title.clone_into(&mut terminal.title);
+        terminal.program = program.map(str::to_owned);
+        self.broadcast(&TerminalEvent::Retitled {
+            id: id.clone(),
+            title: title.to_owned(),
+            program: program.map(str::to_owned),
         });
     }
 
@@ -487,6 +539,70 @@ impl MemoryDaemon {
         Ok(())
     }
 
+    /// A plain substring search over the scrollback's lines (the real daemon takes a regex; this
+    /// one reads an escaped literal): the same wire shape, with `line` counted from the first line
+    /// printed.
+    pub(super) fn terminal_search_now(
+        &self,
+        id: &TerminalId,
+        query: &str,
+        case_sensitive: bool,
+        max_matches: Option<u32>,
+    ) -> Fallible<ot_client::TerminalSearchResult> {
+        let state = self.state();
+        if !state.actions_state.terminals.iter().any(|t| t.id == *id) {
+            return Err(not_found("terminal"));
+        }
+        let printed = state
+            .actions_state
+            .scrollback
+            .get(id)
+            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+            .unwrap_or_default();
+        let lines: Vec<&str> = printed
+            .split('\n')
+            .map(|l| l.trim_end_matches('\r'))
+            .collect();
+        let cap = max_matches
+            .unwrap_or(ot_client::TERMINAL_SEARCH_MAX_MATCHES)
+            .min(ot_client::TERMINAL_SEARCH_MAX_MATCHES) as usize;
+        let needle: Vec<char> = fold(&unescape(query), case_sensitive);
+        let mut result = ot_client::TerminalSearchResult {
+            total_lines: u32::try_from(lines.len()).unwrap_or(u32::MAX),
+            ..ot_client::TerminalSearchResult::default()
+        };
+        if needle.is_empty() {
+            return Ok(result);
+        }
+        'lines: for (n, line) in lines.iter().enumerate() {
+            let hay: Vec<char> = fold(line, case_sensitive);
+            let chars: Vec<char> = line.chars().collect();
+            let mut from = 0;
+            while from + needle.len() <= hay.len() {
+                if hay[from..from + needle.len()] == needle[..] {
+                    if result.matches.len() == cap {
+                        result.truncated = true;
+                        break 'lines;
+                    }
+                    let line_no = u32::try_from(n).unwrap_or(u32::MAX);
+                    let end = from + needle.len() - 1;
+                    result.matches.push(ot_client::TerminalSearchMatch {
+                        start_line: line_no,
+                        start_col: u16::try_from(from).unwrap_or(u16::MAX),
+                        end_line: line_no,
+                        end_col: u16::try_from(end).unwrap_or(u16::MAX),
+                        text: chars[from..=end].iter().collect(),
+                        line_text: line.trim_end().to_owned(),
+                    });
+                    from += needle.len();
+                } else {
+                    from += 1;
+                }
+            }
+        }
+        Ok(result)
+    }
+
     pub(super) fn terminal_resize_now(
         &self,
         id: &TerminalId,
@@ -550,6 +666,7 @@ impl MemoryDaemon {
     pub(super) fn subscribe_terminal_output_now(
         &self,
         id: &TerminalId,
+        from: Option<u64>,
     ) -> Fallible<TerminalOutputStream> {
         let mut state = self.state();
         let terminal = state
@@ -567,9 +684,18 @@ impl MemoryDaemon {
             .get(id)
             .cloned()
             .unwrap_or_default();
+        state.actions_state.output_from.push(from);
+        // As the daemon does (plan 01a2445b): what follows `from` when it says one, else the
+        // screen with how much was printed. Here the "rendering" is the output itself.
+        let end = snapshot.len() as u64;
+        let raw = from.filter(|f| *f <= end);
+        let data = raw.map_or(snapshot.clone(), |f| {
+            snapshot[usize::try_from(f).unwrap_or(usize::MAX)..].to_vec()
+        });
         let _ = tx.send(TerminalOutput::Snapshot {
-            data: Base64Bytes(snapshot),
-            start: Some(0),
+            data: Base64Bytes(data),
+            start: raw,
+            end: Some(end),
         });
         match terminal.status {
             TerminalStatus::Exited { exit } => {
@@ -623,24 +749,40 @@ impl MemoryDaemon {
             .get(id)
             .cloned()
             .unwrap_or_default();
+        let end = data.len() as u64;
         state.actions_state.send_output(
             id,
             &TerminalOutput::Snapshot {
                 data: Base64Bytes(data),
-                start: Some(0),
+                start: None,
+                end: Some(end),
             },
         );
     }
 
-    /// Send a watcher a snapshot of `data` that begins at offset `start` of the terminal's output,
-    /// as a daemon that dropped the front of its scrollback (or a client that missed a stretch)
-    /// would.
+    /// Send a watcher a rendered snapshot of `data` taken when the terminal had printed `end`
+    /// bytes, as a daemon whose terminal printed while the client was away would (plan 01a2445b).
+    pub fn terminal_rendered_snapshot(&self, id: &TerminalId, end: u64, data: &[u8]) {
+        self.state().actions_state.send_output(
+            id,
+            &TerminalOutput::Snapshot {
+                data: Base64Bytes(data.to_vec()),
+                start: None,
+                end: Some(end),
+            },
+        );
+    }
+
+    /// Send a watcher a raw snapshot of `data` that begins at offset `start` of the terminal's
+    /// output, as an older daemon (before plan 01a2445b) that dropped the front of its scrollback
+    /// (or a client that missed a stretch) would.
     pub fn terminal_snapshot_at(&self, id: &TerminalId, start: u64, data: &[u8]) {
         self.state().actions_state.send_output(
             id,
             &TerminalOutput::Snapshot {
                 data: Base64Bytes(data.to_vec()),
                 start: Some(start),
+                end: None,
             },
         );
     }
@@ -663,6 +805,12 @@ impl MemoryDaemon {
     /// daemon sends.
     pub fn terminal_busy(&self, id: &TerminalId, busy: bool) {
         self.state().actions_state.set_busy(id, busy);
+    }
+
+    /// A running terminal's program sets a title, or a program takes the foreground, with the
+    /// event the daemon sends.
+    pub fn terminal_retitled(&self, id: &TerminalId, title: &str, program: Option<&str>) {
+        self.state().actions_state.set_title(id, title, program);
     }
 
     /// End a running terminal's process with `exit`.
@@ -701,6 +849,12 @@ impl MemoryDaemon {
     #[must_use]
     pub fn terminal_output_subscriptions(&self) -> usize {
         self.state().actions_state.output_subscriptions
+    }
+
+    /// The `from` each `terminals.subscribeOutput` call sent, in order (plan 01a2445b).
+    #[must_use]
+    pub fn terminal_output_from(&self) -> Vec<Option<u64>> {
+        self.state().actions_state.output_from.clone()
     }
 
     /// An action as the daemon holds it now.

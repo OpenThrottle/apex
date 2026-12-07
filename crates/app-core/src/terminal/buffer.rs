@@ -6,25 +6,33 @@
 //! (xterm.js, SwiftTerm) remembers the `epoch` and `end` it last fed and asks
 //! [`TerminalBuffers::read`] for what came after.
 //!
-//! Offsets are the daemon's: the offset of a byte in everything the terminal has printed (plan
-//! a80e5bd0). So a snapshot the daemon sends again (attaching a tab again, a client that fell
-//! behind) lines up with the bytes already held, and only what follows them is added: the `epoch`
-//! stays and a widget that drew the rest draws only the new bytes. A snapshot that does not line up
-//! replaces the buffer, a new `epoch`.
+//! A daemon that parses its terminals (plan 01a2445b) sends a snapshot rendered from the screen,
+//! not the bytes the program printed, with `end`: how many bytes it had printed. The buffer keeps
+//! that count as [`ByteBuffer::printed`], adding every chunk after it. So a snapshot sent again
+//! (attaching a tab again, a client that fell behind) whose `end` is exactly what the buffer has
+//! seen changes nothing: the `epoch` stays and a widget keeps what it drew. Any other replaces the
+//! buffer, a new `epoch`, and a widget redraws from the snapshot, whose size follows the screen.
+//!
+//! An older daemon sends its raw scrollback with `start`, the offset of its first byte in everything
+//! the terminal printed (plan a80e5bd0). Offsets in the buffer are then the daemon's, a snapshot
+//! that lines up with the bytes held adds only what follows them, and one that does not replaces
+//! the buffer.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-/// The most bytes one terminal's buffer keeps; older bytes are dropped from the front.
-pub const BUFFER_CAP: usize = 8 * 1024 * 1024;
+/// The most bytes one terminal's buffer keeps; older bytes are dropped from the front. Room for a
+/// rendered snapshot of a full history (plan 01a2445b) and the output after it; a widget that must
+/// start over is given far less ([`WIDGET_BYTES`]), and the daemon can always send a fresh snapshot.
+pub const BUFFER_CAP: usize = 4 * 1024 * 1024;
 
 /// How many lines a widget that draws a terminal from nothing is given: what its scrollback holds
 /// (xterm.js is set to 5,000; SwiftTerm keeps fewer and drops the rest as it goes).
 pub const WIDGET_LINES: usize = 5_000;
 
 /// And at most this many bytes of them: a widget wraps a long line onto many rows, and its 5,000
-/// rows hold far less than 5,000 lines of it. Of the 8 MiB a buffer can hold, a widget that starts
-/// over takes the newest megabyte, from a line start.
+/// rows hold far less than 5,000 lines of it. Of the [`BUFFER_CAP`] a buffer can hold, a widget
+/// that starts over takes the newest megabyte, from a line start.
 pub const WIDGET_BYTES: usize = 1024 * 1024;
 
 /// What a UI reads: bytes of one terminal from an offset.
@@ -53,6 +61,9 @@ pub struct ByteBuffer {
     /// The offset of the first byte held.
     start: u64,
     data: VecDeque<u8>,
+    /// How many bytes the terminal has printed, as far as the buffer has seen; `None` when the
+    /// daemon never said.
+    printed: Option<u64>,
 }
 
 impl ByteBuffer {
@@ -63,6 +74,7 @@ impl ByteBuffer {
             epoch: 0,
             start: 0,
             data: VecDeque::new(),
+            printed: None,
         }
     }
 
@@ -71,30 +83,61 @@ impl ByteBuffer {
         self.epoch += 1;
         self.start = start;
         self.data.clear();
+        // A replacement says nothing about how much was printed: the caller sets that.
+        self.printed = None;
         self.append(bytes);
     }
 
-    /// The daemon's snapshot: `bytes` begin at offset `start` (`None` from a daemon that does not
-    /// say). When they reach what is held (`start` is no later than [`Self::end`], and they end no
-    /// earlier) only the bytes after `end` are added and the epoch stays; anything else replaces
-    /// the buffer. An empty buffer is always replaced, so the first snapshot is a new epoch and a
-    /// widget that mounted before it starts over from the newest lines.
-    pub fn snapshot(&mut self, start: Option<u64>, bytes: &[u8]) {
-        let end = self.end();
-        if let Some(start) = start
-            && !self.data.is_empty()
-            && start <= end
-            && start + bytes.len() as u64 >= end
-        {
-            let known = usize::try_from(end - start).unwrap_or(usize::MAX);
-            self.append(&bytes[known..]);
+    /// The daemon's snapshot.
+    ///
+    /// With `end` (a rendered snapshot, plan 01a2445b): when the buffer holds something and has
+    /// seen exactly `end` bytes, nothing changes; otherwise `bytes` replace it, from offset 0.
+    ///
+    /// With `start` (raw bytes beginning at offset `start`: a catch-up after `from`, or an older
+    /// daemon's scrollback): when they reach what the buffer has seen ([`Self::printed`] is
+    /// between `start` and their end) only the bytes after it are added and the epoch stays;
+    /// anything else replaces the buffer, from offset `start`. With neither, they replace it.
+    ///
+    /// An empty buffer is always replaced, so the first snapshot is a new epoch and a widget that
+    /// mounted before it starts over.
+    pub fn snapshot(&mut self, start: Option<u64>, end: Option<u64>, bytes: &[u8]) {
+        if let Some(start) = start {
+            // Raw bytes: they line up when they reach what the buffer has seen. Seen is counted
+            // in the daemon's offsets either way: an older daemon's raw snapshots set the
+            // buffer's own offsets to them, and a rendered one sets `printed`.
+            if let Some(seen) = self.printed
+                && !self.data.is_empty()
+                && start <= seen
+                && start + bytes.len() as u64 >= seen
+            {
+                let known = usize::try_from(seen - start).unwrap_or(usize::MAX);
+                self.append(&bytes[known..]);
+            } else {
+                self.replace(start, bytes);
+                self.printed = Some(start + bytes.len() as u64);
+            }
+        } else if let Some(printed) = end {
+            if self.data.is_empty() || self.printed != Some(printed) {
+                self.replace(0, bytes);
+                self.printed = Some(printed);
+            }
         } else {
-            self.replace(start.unwrap_or(0), bytes);
+            self.replace(0, bytes);
         }
+    }
+
+    /// How many bytes the terminal has printed, as far as the buffer has seen: what a rendered
+    /// snapshot's `end` is compared with. `None` when the daemon never said.
+    #[must_use]
+    pub const fn printed(&self) -> Option<u64> {
+        self.printed
     }
 
     /// Add bytes after the ones held, dropping the oldest past the cap.
     pub fn append(&mut self, bytes: &[u8]) {
+        if let Some(printed) = &mut self.printed {
+            *printed += bytes.len() as u64;
+        }
         // Only the newest `cap` bytes of a longer chunk can stay.
         let skipped = bytes.len().saturating_sub(self.cap);
         let bytes = &bytes[skipped..];
@@ -107,6 +150,7 @@ impl ByteBuffer {
     /// Forget the contents (a terminal nobody follows any more).
     pub fn clear(&mut self) {
         self.replace(0, &[]);
+        self.printed = None;
     }
 
     #[must_use]
@@ -315,18 +359,18 @@ mod tests {
     #[test]
     fn a_snapshot_that_reaches_the_held_bytes_adds_only_what_follows() {
         let mut buffer = ByteBuffer::new(1024);
-        buffer.snapshot(Some(0), b"abc");
+        buffer.snapshot(Some(0), None, b"abc");
         buffer.append(b"def");
         let epoch = buffer.epoch();
         // The daemon's scrollback again, with a byte typed while nobody followed.
-        buffer.snapshot(Some(0), b"abcdefg");
+        buffer.snapshot(Some(0), None, b"abcdefg");
         assert_eq!(buffer.epoch(), epoch, "nothing to start over for");
         assert_eq!(buffer.read(epoch, 6).bytes, b"g");
         // The same bytes again add nothing.
-        buffer.snapshot(Some(0), b"abcdefg");
+        buffer.snapshot(Some(0), None, b"abcdefg");
         assert_eq!((buffer.epoch(), buffer.end()), (epoch, 7));
         // The daemon trimmed its front but still reaches what is held.
-        buffer.snapshot(Some(4), b"efgh");
+        buffer.snapshot(Some(4), None, b"efgh");
         assert_eq!(
             (buffer.epoch(), buffer.start(), buffer.end()),
             (epoch, 0, 8)
@@ -337,22 +381,22 @@ mod tests {
     #[test]
     fn a_snapshot_that_does_not_line_up_replaces_the_buffer() {
         let mut buffer = ByteBuffer::new(1024);
-        buffer.snapshot(Some(0), b"abc");
+        buffer.snapshot(Some(0), None, b"abc");
         let epoch = buffer.epoch();
         // A gap: the bytes between 3 and 5 were never held.
-        buffer.snapshot(Some(5), b"fgh");
+        buffer.snapshot(Some(5), None, b"fgh");
         assert_eq!(
             (buffer.epoch(), buffer.start(), buffer.end()),
             (epoch + 1, 5, 8)
         );
         // It ends before what is held: not the same stream.
-        buffer.snapshot(Some(5), b"fg");
+        buffer.snapshot(Some(5), None, b"fg");
         assert_eq!(
             (buffer.epoch(), buffer.start(), buffer.end()),
             (epoch + 2, 5, 7)
         );
         // A daemon that does not say where it starts.
-        buffer.snapshot(None, b"xy");
+        buffer.snapshot(None, None, b"xy");
         assert_eq!(
             (buffer.epoch(), buffer.start(), buffer.end()),
             (epoch + 3, 0, 2)
@@ -363,18 +407,67 @@ mod tests {
     }
 
     #[test]
+    fn a_rendered_snapshot_at_what_the_buffer_has_seen_changes_nothing() {
+        let mut buffer = ByteBuffer::new(1024);
+        buffer.snapshot(None, Some(500), b"screen");
+        let epoch = buffer.epoch();
+        assert_eq!(buffer.printed(), Some(500));
+        buffer.append(b" more");
+        assert_eq!(buffer.printed(), Some(505));
+        // Attached again with nothing printed meanwhile: the widget keeps what it drew.
+        buffer.snapshot(None, Some(505), b"screen more, rendered again");
+        assert_eq!(buffer.epoch(), epoch);
+        assert_eq!(buffer.read(epoch, 0).bytes, b"screen more");
+    }
+
+    #[test]
+    fn a_rendered_snapshot_after_missed_output_replaces_the_buffer() {
+        let mut buffer = ByteBuffer::new(1024);
+        buffer.snapshot(None, Some(500), b"screen");
+        let epoch = buffer.epoch();
+        // Printed meanwhile (a tab not followed, a client that fell behind).
+        buffer.snapshot(None, Some(900), b"newer screen");
+        assert_eq!(
+            (
+                buffer.epoch(),
+                buffer.printed(),
+                buffer.start(),
+                buffer.end()
+            ),
+            (epoch + 1, Some(900), 0, 12)
+        );
+        let read = buffer.read(epoch, 6);
+        assert!(read.reset, "the widget redraws from the snapshot");
+        assert_eq!(read.bytes, b"newer screen");
+        // And a raw snapshot from an older daemon does not count as seen.
+        buffer.snapshot(None, None, b"raw");
+        assert_eq!(buffer.printed(), None);
+        buffer.snapshot(None, Some(900), b"newer screen");
+        assert_eq!(buffer.epoch(), epoch + 3, "never matched: replaced");
+    }
+
+    #[test]
+    fn an_empty_buffer_takes_a_rendered_snapshot_even_at_zero() {
+        let mut buffer = ByteBuffer::new(1024);
+        buffer.snapshot(None, Some(0), b"\r\n\r\n");
+        assert_eq!((buffer.epoch(), buffer.len()), (1, 4));
+        buffer.clear();
+        assert_eq!(buffer.printed(), None);
+    }
+
+    #[test]
     fn the_first_snapshot_is_a_new_epoch() {
         let mut buffer = ByteBuffer::new(1024);
-        buffer.snapshot(Some(0), b"hello");
+        buffer.snapshot(Some(0), None, b"hello");
         assert_eq!(buffer.epoch(), 1, "a widget that mounted first starts over");
-        buffer.snapshot(Some(0), b"hello world");
+        buffer.snapshot(Some(0), None, b"hello world");
         assert_eq!(buffer.epoch(), 1, "and a held buffer is only added to");
     }
 
     #[test]
     fn a_widget_that_starts_over_gets_the_newest_lines_from_a_line_start() {
         let mut buffer = ByteBuffer::new(1 << 20);
-        buffer.snapshot(Some(0), &lines(0, WIDGET_LINES + 100));
+        buffer.snapshot(Some(0), None, &lines(0, WIDGET_LINES + 100));
         buffer.append(b"$ ");
         let read = buffer.read(0, 0);
         assert!(read.reset);
@@ -402,7 +495,7 @@ mod tests {
     #[test]
     fn a_short_buffer_is_given_whole() {
         let mut buffer = ByteBuffer::new(1 << 20);
-        buffer.snapshot(Some(0), &lines(0, 10));
+        buffer.snapshot(Some(0), None, &lines(0, 10));
         let read = buffer.read(0, 0);
         assert_eq!((read.from, read.bytes.len() as u64), (0, buffer.end()));
     }

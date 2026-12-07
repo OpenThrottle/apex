@@ -71,7 +71,7 @@ async fn read_to_end(
     client: &Client,
     id: &ot_client::TerminalId,
 ) -> anyhow::Result<(String, TerminalExit)> {
-    let mut output = client.terminals_subscribe_output(id.clone()).await?;
+    let mut output = client.terminals_subscribe_output(id.clone(), None).await?;
     let mut text = Vec::new();
     tokio::time::timeout(PATIENCE, async {
         loop {

@@ -15,6 +15,13 @@
 //! the focused terminal has a widget: a tab switch draws the new one from the newest lines of its
 //! buffer.
 //! Hiding the panel only hides it (CSS); the widget and the terminals keep running.
+//!
+//! The find bar ([`SearchBar`], plan 01a2445b) draws app-core's `TerminalSearchView` under the
+//! tabs: ⌘F (Ctrl+Shift+F elsewhere, caught in `shortcuts.rs`) opens it, Enter and Shift+Enter
+//! step, Esc closes. The current match arrives as rows above the last row; the widget turns that
+//! into its own row (`buffer.active.length - 1 - up`), selects the match with `term.select` and
+//! scrolls it to the middle when it is out of view. A match older than the widget's own scrollback
+//! is counted but neither selected nor scrolled to.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -25,8 +32,8 @@ use dioxus::prelude::*;
 use ot_app_core::driver::Controller;
 use ot_app_core::terminal::{ChordAction, terminal_chords};
 use ot_app_core::{
-    AppearancePrefs, AppearanceScheme, Intent, TerminalAppearanceView, TerminalPanelView,
-    TerminalTabView, TerminalView,
+    AppearancePrefs, AppearanceScheme, Intent, StepDirection, TerminalAppearanceView,
+    TerminalPanelView, TerminalSearchHit, TerminalSearchView, TerminalTabView, TerminalView,
 };
 use tokio::sync::broadcast;
 
@@ -48,6 +55,8 @@ pub(crate) const ICON_TERMINAL: &str = "M4 5h16v14H4zM7 9l3 3-3 3M12 15h4";
 const ICON_CLOSE: &str = "M6 6l12 12M18 6L6 18";
 const ICON_HIDE: &str = "M6 9l6 6 6-6";
 const ICON_PLUS: &str = "M12 5v14M5 12h14";
+const ICON_FIND: &str = "M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14zM20 20l-4-4";
+const ICON_UP: &str = "M6 15l6-6 6 6";
 
 /// Plan a80e5bd0: with `OT_TERMINAL_TIMING=1`, the terminal writes `OTT dioxus <hop> <t_us> <bytes>`
 /// lines to stderr (`t_us` is microseconds since the Unix epoch, the same clock in Rust and in the
@@ -137,7 +146,9 @@ if (!window.otTerminalResizer) {
 ";
 
 /// One terminal widget. `__ID__` is its element's id and `__LOOK__` its first look ([`look`]).
-/// Rust sends `{k: 'write', reset, d}` (base64 bytes), `{k: 'input', on}`, `{k: 'focus'}` and
+/// Rust sends `{k: 'write', reset, d}` (base64 bytes), `{k: 'input', on}`, `{k: 'focus'}`,
+/// `{k: 'find', hit}` (the find bar's current match as [`find_message`] words it, or `null` to
+/// drop the highlight) and
 /// `{k: 'look', ...}` when the terminal's font, size or theme changes; the widget sends
 /// `{k: 'data', d}` and `{k: 'size', rows, cols}`. The look carries app-core's resolved
 /// `TerminalAppearanceView` for both schemes, which the widget only picks from, and app-core's line-editing
@@ -319,6 +330,22 @@ while (true) {
     showCursor(message.on);
   } else if (message.k === 'focus') {
     term.focus();
+  } else if (message.k === 'find') {
+    // Rows count up from the last row, which is the daemon's last screen row too.
+    const hit = message.hit;
+    const buffer = term.buffer.active;
+    const row = hit ? buffer.length - 1 - hit.up : -1;
+    if (row < 0) {
+      // No match, or one older than this widget's scrollback: counted, not shown.
+      term.clearSelection();
+    } else {
+      const endRow = buffer.length - 1 - hit.endUp;
+      term.select(hit.col, row, Math.max(1, (endRow - row) * term.cols + hit.endCol - hit.col + 1));
+      const top = buffer.viewportY;
+      if (row < top || endRow >= top + term.rows) {
+        term.scrollToLine(Math.max(0, row - Math.floor(term.rows / 2)));
+      }
+    }
   } else if (message.k === 'look') {
     look = message;
     retheme();
@@ -372,6 +399,20 @@ fn chords() -> Vec<serde_json::Value> {
             value
         })
         .collect()
+}
+
+/// The widget's `find` message for the find bar's current match: `up` and `endUp` are rows above
+/// the last row, `col` and `endCol` cell columns (`endCol` inclusive). `null` drops the highlight.
+fn find_message(hit: Option<&TerminalSearchHit>) -> serde_json::Value {
+    let hit = hit.map(|hit| {
+        serde_json::json!({
+            "up": hit.rows_from_bottom,
+            "col": hit.start_col,
+            "endUp": hit.end_rows_from_bottom,
+            "endCol": hit.end_col,
+        })
+    });
+    serde_json::json!({ "k": "find", "hit": hit })
 }
 
 /// What the widget says.
@@ -439,6 +480,7 @@ pub fn TerminalPanel(panel: TerminalPanelView) -> Element {
                 ot_app_core::terminal::new_terminal_shortcut(cfg!(target_os = "macos"))
             )
         });
+    let find_shortcut = ot_app_core::terminal::find_shortcut(cfg!(target_os = "macos"));
     rsx! {
         section { id: "term-panel", class: "{class}", aria_label: "Terminal", aria_hidden: "{!panel.open}",
             div { class: "term-resize", role: "separator", aria_orientation: "horizontal", title: "Drag to resize" }
@@ -456,6 +498,15 @@ pub fn TerminalPanel(panel: TerminalPanelView) -> Element {
                     onclick: move |_| send(Intent::NewTerminal),
                     Icon { d: ICON_PLUS }
                 }
+                button {
+                    class: if panel.search.is_some() { "icon-btn pressed" } else { "icon-btn" },
+                    aria_label: "Find",
+                    aria_pressed: "{panel.search.is_some()}",
+                    title: "Find ({find_shortcut})",
+                    disabled: !panel.can_find,
+                    onclick: move |_| send(Intent::OpenTerminalSearch),
+                    Icon { d: ICON_FIND }
+                }
                 if let Some(terminal) = &panel.terminal {
                     Controls { terminal: terminal.clone() }
                 }
@@ -470,9 +521,17 @@ pub fn TerminalPanel(panel: TerminalPanelView) -> Element {
             if let Some(banner) = &panel.banner {
                 Banner { text: banner.clone(), tone: ot_app_core::Tone::Danger }
             }
+            if let (Some(search), Some(_)) = (&panel.search, &panel.terminal) {
+                SearchBar { search: search.clone() }
+            }
             match &panel.terminal {
                 Some(terminal) => rsx! {
-                    TerminalPane { key: "{terminal.terminal_id}", view: terminal.clone() }
+                    TerminalPane {
+                        key: "{terminal.terminal_id}",
+                        view: terminal.clone(),
+                        hit: panel.search.as_ref().and_then(|s| s.current.clone()),
+                        finding: panel.search.is_some(),
+                    }
                     if let (false, Some(exit)) = (terminal.running, &terminal.exit_label) {
                         Ended { terminal: terminal.clone(), exit: exit.clone() }
                     }
@@ -495,6 +554,96 @@ pub fn TerminalPanel(panel: TerminalPanelView) -> Element {
     }
 }
 
+/// The find bar under the tabs: the field, the count, Match case, older and newer, and close. The
+/// field keeps its own draft so typing never waits on a view; app-core debounces the search.
+#[component]
+fn SearchBar(search: TerminalSearchView) -> Element {
+    let mut draft = use_signal(|| search.query.clone());
+    let focus = search.focus_request;
+    // Every ⌘F puts the keyboard in the field, its text selected.
+    use_effect(use_reactive!(|focus| {
+        let _ = focus;
+        document::eval(
+            "requestAnimationFrame(() => { const f = document.getElementById('term-find'); \
+             if (f) { f.focus(); f.select(); } });",
+        );
+    }));
+    let case_on = search.case_sensitive;
+    let (status, status_class) = match &search.error {
+        Some(error) => (error.clone(), "term-find-count error"),
+        None => (search.count_label.clone(), "term-find-count"),
+    };
+    rsx! {
+        div { class: "term-find", role: "search",
+            input {
+                id: "term-find",
+                class: "term-find-input",
+                r#type: "text",
+                aria_label: "Find in terminal",
+                placeholder: "{search.placeholder}",
+                spellcheck: "false",
+                autocomplete: "off",
+                value: "{draft}",
+                oninput: move |event| {
+                    draft.set(event.value());
+                    send(Intent::SetTerminalSearchQuery { query: event.value() });
+                },
+                onkeydown: move |event| {
+                    event.stop_propagation();
+                    match event.key() {
+                        Key::Enter => {
+                            event.prevent_default();
+                            let direction = if event.modifiers().shift() {
+                                StepDirection::Previous
+                            } else {
+                                StepDirection::Next
+                            };
+                            send(Intent::StepTerminalSearch { direction });
+                        }
+                        Key::Escape => {
+                            event.prevent_default();
+                            send(Intent::CloseTerminalSearch);
+                        }
+                        _ => {}
+                    }
+                },
+            }
+            span { class: "{status_class}", aria_live: "polite", "{status}" }
+            button {
+                class: if case_on { "btn term-find-case pressed" } else { "btn term-find-case" },
+                aria_pressed: "{case_on}",
+                aria_label: "{search.case_label}",
+                title: "{search.case_label}",
+                onclick: move |_| send(Intent::SetTerminalSearchCaseSensitive { case_sensitive: !case_on }),
+                "Aa"
+            }
+            button {
+                class: "icon-btn",
+                aria_label: "{search.next_label}",
+                title: "{search.next_label}",
+                disabled: !search.can_step,
+                onclick: move |_| send(Intent::StepTerminalSearch { direction: StepDirection::Next }),
+                Icon { d: ICON_UP }
+            }
+            button {
+                class: "icon-btn",
+                aria_label: "{search.previous_label}",
+                title: "{search.previous_label}",
+                disabled: !search.can_step,
+                onclick: move |_| send(Intent::StepTerminalSearch { direction: StepDirection::Previous }),
+                Icon { d: ICON_HIDE }
+            }
+            button {
+                class: "icon-btn term-find-close",
+                aria_label: "{search.close_label}",
+                title: "{search.close_label}",
+                onclick: move |_| send(Intent::CloseTerminalSearch),
+                Icon { d: ICON_CLOSE }
+            }
+        }
+    }
+}
+
 #[component]
 fn Tab(tab: TerminalTabView) -> Element {
     let class = if tab.focused {
@@ -507,6 +656,10 @@ fn Tab(tab: TerminalTabView) -> Element {
         || tab.status_label.clone(),
         |s| format!("{s} · {}", tab.status_label),
     );
+    let detail = tab
+        .program
+        .as_ref()
+        .map_or_else(|| detail.clone(), |p| format!("{p} · {detail}"));
     rsx! {
         div { class: "{class}", role: "tab", aria_selected: "{tab.focused}",
             button {
@@ -515,6 +668,9 @@ fn Tab(tab: TerminalTabView) -> Element {
                 onclick: move |_| send(Intent::FocusTerminal { terminal_id: focus_id.clone() }),
                 Dot { tone: tab.tone, active: tab.busy }
                 span { class: "term-tab-title", "{tab.title}" }
+                if let Some(program) = &tab.program {
+                    span { class: "term-tab-program", "{program}" }
+                }
             }
             button {
                 class: "term-tab-close",
@@ -630,9 +786,10 @@ fn feed(controller: &Controller, id: &str, drawn: &Cell<(u64, u64)>, widget: doc
     drawn.set((bytes.epoch, bytes.end));
 }
 
-/// One xterm widget for `view.terminal_id` (keyed by the parent, so a switch remounts it).
+/// One xterm widget for `view.terminal_id` (keyed by the parent, so a switch remounts it). `hit`
+/// is the find bar's current match and `finding` whether the bar is open.
 #[component]
-fn TerminalPane(view: TerminalView) -> Element {
+fn TerminalPane(view: TerminalView, hit: Option<TerminalSearchHit>, finding: bool) -> Element {
     let controller: Controller = use_context();
     let appearance = try_use_context::<Signal<AppearancePrefs>>();
     let current_look = appearance.map_or_else(|| look(&AppearancePrefs::default()), |a| look(&a()));
@@ -733,6 +890,20 @@ fn TerminalPane(view: TerminalView) -> Element {
     use_hook(move || {
         let _ = widget.send(serde_json::json!({ "k": "focus" }));
     });
+    {
+        // The highlight follows the current match (a new `seq` shows it again); closing the bar
+        // drops it and gives the keyboard back to the terminal.
+        let was_finding = use_hook(|| Rc::new(Cell::new(false)));
+        use_effect(use_reactive!(|hit, finding| {
+            if hit.is_some() || was_finding.get() {
+                let _ = widget.send(find_message(hit.as_ref()));
+            }
+            if was_finding.get() && !finding {
+                let _ = widget.send(serde_json::json!({ "k": "focus" }));
+            }
+            was_finding.set(finding);
+        }));
+    }
     rsx! {
         div { class: "term-body",
             if view.loading {
@@ -828,6 +999,27 @@ mod tests {
         assert!(head.contains("window.otXtermLoad"));
         assert!(PANE.contains("await window.otXtermLoad()"));
         assert!(!PANE.contains("requestAnimationFrame(tick)"));
+    }
+
+    #[test]
+    fn the_find_message_carries_rows_above_the_last_row() {
+        let hit = TerminalSearchHit {
+            rows_from_bottom: 12,
+            start_col: 4,
+            end_rows_from_bottom: 11,
+            end_col: 2,
+            seq: 7,
+        };
+        let message = find_message(Some(&hit));
+        assert_eq!(message["k"], "find");
+        assert_eq!(message["hit"]["up"], 12);
+        assert_eq!(message["hit"]["col"], 4);
+        assert_eq!(message["hit"]["endUp"], 11);
+        assert_eq!(message["hit"]["endCol"], 2);
+        assert!(find_message(None)["hit"].is_null());
+        // The widget maps from its own last row and selects with xterm's own API.
+        assert!(PANE.contains("buffer.length - 1 - hit.up"));
+        assert!(PANE.contains("term.select(") && PANE.contains("term.clearSelection()"));
     }
 
     #[test]

@@ -1195,10 +1195,21 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .term-tab.focused { background: var(--ot-color-surface-raised); border-color: var(--ot-color-border); color: var(--ot-color-text); }
 .term-tab-main { display: flex; align-items: center; gap: var(--ot-space-sm); min-width: 0; border: 0; background: none; color: inherit; font: inherit; padding: var(--ot-space-xs) var(--ot-space-sm); }
 .term-tab-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.term-tab-program { flex: none; font-family: var(--ot-font-mono); font-size: var(--ot-font-size-caption); color: var(--ot-color-text-muted); }
 .term-tab-close { display: inline-flex; border: 0; background: none; color: inherit; padding: var(--ot-space-xs); border-radius: var(--ot-radius-sm); }
 .term-tab-close:hover:not(:disabled) { color: var(--ot-color-text); }
 .term-tab-close .icon { width: calc(12px * var(--ot-text-scale)); height: calc(12px * var(--ot-text-scale)); }
 .term-controls { flex: none; display: flex; gap: var(--ot-space-xs); }
+/* The find bar (plan 01a2445b): one row under the tabs, drawn like the SwiftUI one. */
+.term-find { flex: none; display: flex; align-items: center; gap: var(--ot-space-xs); padding: var(--ot-space-xs) var(--ot-space-md); border-bottom: 1px solid var(--ot-color-border); font-size: var(--ot-font-size-caption); }
+.term-find-input { width: calc(240px * var(--ot-text-scale)); font: inherit; color: var(--ot-color-text); background: var(--ot-color-input-background); border: 1px solid var(--ot-color-input-border); border-radius: var(--ot-radius-sm); padding: var(--ot-space-xxs) var(--ot-space-sm); }
+.term-find-input:focus { outline: none; border-color: var(--ot-color-input-border-focus); }
+.term-find-count { min-width: calc(72px * var(--ot-text-scale)); color: var(--ot-color-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.term-find-count.error { color: var(--ot-color-tone-danger); }
+.term-find-case { font-size: var(--ot-font-size-caption); padding: var(--ot-space-xxs) var(--ot-space-xs); }
+.term-find-case.pressed { color: var(--ot-color-text); background: var(--ot-color-surface-raised); border-color: var(--ot-color-tone-active); }
+.term-find .icon-btn .icon { width: calc(14px * var(--ot-text-scale)); height: calc(14px * var(--ot-text-scale)); }
+.term-find-close { margin-left: auto; }
 .term-body { flex: 1; min-height: 0; position: relative; background: var(--ot-color-log-background); padding: var(--ot-space-xs) 0 0 var(--ot-space-sm); }
 .term-host { height: 100%; width: 100%; overflow: hidden; }
 .term-note { position: absolute; top: var(--ot-space-sm); right: var(--ot-space-md); z-index: 2; color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }

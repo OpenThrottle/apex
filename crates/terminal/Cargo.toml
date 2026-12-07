@@ -1,6 +1,6 @@
 [package]
 name = "ot-terminal"
-description = "Daemon-hosted PTY terminals: a login shell running one command or an interactive shell, bounded scrollback, replay-then-live attach, and a registry of running and finished terminals."
+description = "Daemon-hosted PTY terminals: a login shell running one command or an interactive shell, a parsed screen with bounded history, snapshot-then-live attach, and a registry of running and finished terminals."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+alacritty_terminal.workspace = true
 portable-pty.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

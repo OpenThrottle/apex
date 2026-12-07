@@ -37,6 +37,10 @@ pub struct TerminalInfo {
     /// Something is running: a command terminal while it runs, a shell while a foreground job
     /// holds it ([`Terminal::is_busy`]).
     pub busy: bool,
+    /// The title the program set (OSC 0 or 2) ([`Terminal::title`]).
+    pub title: Option<String>,
+    /// The foreground program of a shell ([`Terminal::foreground_program`]).
+    pub program: Option<String>,
 }
 
 impl From<&Terminal> for TerminalInfo {
@@ -50,6 +54,8 @@ impl From<&Terminal> for TerminalInfo {
             started_at: t.started_at(),
             state: t.state(),
             busy: t.is_busy(),
+            title: t.title(),
+            program: t.foreground_program(),
         }
     }
 }

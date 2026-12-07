@@ -43,11 +43,11 @@ use ot_api::{
     ResolvedItem, RpcResult, RunTarget, ScheduleListChanged, ScheduleListItem, SchedulePreview,
     ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, SessionActivity, SessionContext,
     SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry,
-    SourceControlStatus, TerminalId, TerminalSummary, TextGenConfig, TextGenState, TextGenTest,
-    TextGenUpdate, TurnSettings, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate,
-    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState,
-    chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit, id_resolve_limit,
-    item_resolve_ids, plan_page_limit, schedule_runs_limit,
+    SourceControlStatus, TerminalId, TerminalScreenText, TerminalSearchResult, TerminalSummary,
+    TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid,
+    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
+    WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit,
+    id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
@@ -4314,13 +4314,34 @@ impl OtApiServer for Service {
         &self,
         pending: PendingSubscriptionSink,
         terminal_id: TerminalId,
+        from: Option<u64>,
     ) -> SubscriptionResult {
-        self.terminals_subscribe_output_impl(pending, terminal_id)
+        self.terminals_subscribe_output_impl(pending, terminal_id, from)
             .await
     }
 
     async fn terminals_input(&self, terminal_id: TerminalId, data: Base64Bytes) -> RpcResult<()> {
         self.terminals_input_impl(terminal_id, data).await
+    }
+
+    async fn terminals_search(
+        &self,
+        terminal_id: TerminalId,
+        query: String,
+        case_sensitive: bool,
+        max_matches: Option<u32>,
+    ) -> RpcResult<TerminalSearchResult> {
+        self.terminals_search_impl(terminal_id, query, case_sensitive, max_matches)
+            .await
+    }
+
+    async fn terminals_read_screen(
+        &self,
+        terminal_id: TerminalId,
+        scrollback_lines: Option<u32>,
+    ) -> RpcResult<TerminalScreenText> {
+        self.terminals_read_screen_impl(terminal_id, scrollback_lines)
+            .await
     }
 
     async fn terminals_resize(

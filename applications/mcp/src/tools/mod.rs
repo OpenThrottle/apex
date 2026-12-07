@@ -20,6 +20,7 @@ mod search;
 mod sessions;
 mod system;
 mod tasks;
+mod terminals;
 mod threads;
 mod visuals;
 
@@ -53,6 +54,7 @@ pub(crate) fn all(toolsets: Toolsets) -> Vec<ToolDef> {
         notes::tools(),
         search::tools(),
         system::tools(),
+        terminals::tools(),
         visuals::tools(),
     ]
     .into_iter()

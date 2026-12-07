@@ -81,9 +81,11 @@ const EXPECTED_TOOLS: &[&str] = &[
     "list_plans_by_status",
     "list_project_folders",
     "list_projects",
+    "list_terminals",
     "list_repositories",
     "list_tasks_by_category",
     "post_plan_message",
+    "read_terminal",
     "record_artifact",
     "register_plan_run",
     "register_plan_run_worktree_checkout",
@@ -1797,6 +1799,62 @@ async fn every_tool_works_against_a_real_daemon() -> anyhow::Result<()> {
     assert_eq!(gone["deleted"], json!(true));
     let gone = s.ok("delete_plan", json!({ "id": plan_id })).await?;
     assert_eq!(gone["deleted"], json!(false));
+
+    // --- list_terminals and read_terminal (plan 01a2445b) --------------------------------------
+    let none = s.ok("list_terminals", json!({})).await?;
+    assert!(array_at(&none, "/terminals")?.is_empty());
+    let shell = direct.terminals_open(None).await?;
+    direct.terminals_resize(shell.id.clone(), 6, 60).await?;
+    let listed = s.ok("list_terminals", json!({})).await?;
+    assert_eq!(str_at(&listed, "/terminals/0/id")?, shell.id.0);
+    // The marker is computed, so the echoed command line does not hold it.
+    direct
+        .terminals_input(
+            shell.id.clone(),
+            ot_client::Base64Bytes(
+                b"for i in 1 2 3 4 5 6 7 8; do echo row$i; done; echo mk-$((6*7))\n".to_vec(),
+            ),
+        )
+        .await?;
+    let mut screen = Value::Null;
+    for _ in 0..200 {
+        screen = s
+            .ok(
+                "read_terminal",
+                json!({ "terminalId": shell.id.0, "scrollbackLines": 100 }),
+            )
+            .await?;
+        if array_at(&screen, "/lines")?
+            .iter()
+            .any(|line| line.as_str() == Some("mk-42"))
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let lines = array_at(&screen, "/lines")?;
+    assert!(
+        lines.iter().any(|l| l.as_str() == Some("mk-42")),
+        "{screen}"
+    );
+    assert!(
+        lines.iter().any(|l| l.as_str() == Some("row1")),
+        "history: {screen}"
+    );
+    assert_eq!(screen["rows"], json!(6));
+    assert_eq!(screen["altScreen"], json!(false));
+    assert_eq!(array_at(&screen, "/wrapped")?.len(), lines.len());
+    let visible = s
+        .ok("read_terminal", json!({ "terminalId": shell.id.0 }))
+        .await?;
+    assert_eq!(array_at(&visible, "/lines")?.len(), 6);
+    assert_eq!(visible["scrollbackLines"], json!(0));
+    let missing = s
+        .err("read_terminal", json!({ "terminalId": "nope" }))
+        .await?;
+    assert!(missing.contains("terminal"), "{missing}");
+    s.err("read_terminal", json!({ "terminalId": " " })).await?;
+    direct.terminals_dismiss(shell.id).await?;
 
     // --- coverage: every tool on the list was called -----------------------------------------
     let called: BTreeSet<&str> = s.called.iter().map(String::as_str).collect();

@@ -19,7 +19,9 @@
 //! The terminal's keys (plan 74423800): Ctrl+Shift+` opens a new terminal from anywhere (also a
 //! View menu item); Cmd+W closes the focused terminal's tab while a terminal has the keyboard (the
 //! Window menu's Close asks [`terminal_has_focus`] first, else closes the window); Cmd+Shift+[ and
-//! Cmd+Shift+] move between terminal tabs while the panel has the focus.
+//! Cmd+Shift+] move between terminal tabs while the panel has the focus. Cmd+F (Ctrl+Shift+F off
+//! macOS, where Ctrl+F belongs to the shell) opens the terminal's find bar while the panel has the
+//! focus, ahead of the chat filter's Cmd+F.
 //!
 //! A number key (no modifier) presses the button of the newest permission or question card that
 //! carries it as `data-key` (app-core words the keys: 1 allows once, 2 always allows in the thread, 3 denies, an option is its
@@ -131,6 +133,10 @@ window.addEventListener('keydown', (event) => {
     }
     if (event.shiftKey && (code === 'BracketLeft' || code === 'BracketRight') && within('#term-panel')) {
       claim(event, code === 'BracketLeft' ? 'terminal-previous' : 'terminal-next');
+      return;
+    }
+    if (code === 'KeyF' && event.shiftKey !== mac && within('#term-panel')) {
+      if (!event.repeat) claim(event, 'terminal-find');
       return;
     }
   }
@@ -271,6 +277,7 @@ pub(crate) fn ShortcutKeys(chords: Vec<String>) -> Element {
                 "toggle-activity" => toggle_activity_groups(),
                 "needs-you-next" => next_needs_you(),
                 "close-terminal" => close_focused_terminal(),
+                "terminal-find" => send_outside(Intent::OpenTerminalSearch),
                 "terminal-previous" => send_outside(Intent::StepTerminal {
                     direction: ot_app_core::StepDirection::Previous,
                 }),

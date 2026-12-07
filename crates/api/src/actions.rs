@@ -68,10 +68,15 @@ pub struct TerminalSummary {
     /// What it runs.
     #[serde(default)]
     pub kind: TerminalKind,
-    /// The tab's title, fixed when it started: the action's name, or `<shell> · <folder>` for a
-    /// shell (`zsh · apex`).
+    /// The tab's title. What the program sets (OSC 0 or 2) while it holds one; otherwise what it
+    /// started with: the action's name, or `<shell> · <folder>` for a shell (`zsh · apex`). It
+    /// follows the program, overriding plan 74423800's decision that it is fixed at open.
     #[serde(default)]
     pub title: String,
+    /// The program in the foreground of a shell (`vim`, `cargo`); null for an action, an idle
+    /// shell, or an ended terminal.
+    #[serde(default)]
+    pub program: Option<String>,
     /// The action it runs; null for a shell.
     pub action_id: Option<ProjectActionId>,
     /// The checkout it runs in; null for a shell opened in the home folder.
@@ -89,18 +94,108 @@ pub struct TerminalSummary {
     pub busy: bool,
 }
 
+/// One match of `terminals.search`.
+///
+/// Lines count from the top of the history the daemon keeps for the terminal: `0` is the oldest
+/// line still held and `totalLines - 1` the last screen row, so a line number stays valid while
+/// nothing scrolls out of the history. Columns are cells counted from `0` at the left; a wide
+/// character covers two. `endCol` is inclusive. A match across a soft-wrapped break starts on one
+/// row and ends on a later one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalSearchMatch {
+    pub start_line: u32,
+    pub start_col: u16,
+    pub end_line: u32,
+    pub end_col: u16,
+    /// The matched text (the rows of a wrapped match joined with no newline).
+    pub text: String,
+    /// The whole row the match starts on, trailing blanks trimmed.
+    pub line_text: String,
+}
+
+/// The answer to `terminals.search`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalSearchResult {
+    /// In reading order, at most the cap asked for (and [`TERMINAL_SEARCH_MAX_MATCHES`]).
+    pub matches: Vec<TerminalSearchMatch>,
+    /// More matches exist beyond the cap. The cap keeps the newest (those nearest the bottom);
+    /// `matches` is in reading order either way.
+    pub truncated: bool,
+    /// Lines searched: the kept history plus the screen. The last line is `totalLines - 1`.
+    pub total_lines: u32,
+}
+
+/// The answer to `terminals.readScreen`: a terminal's text as plain characters.
+///
+/// No escape codes, trailing blanks trimmed from every row, a wide character once. Rows stay rows:
+/// a line the program soft-wrapped at the right edge is not joined to the next, but `wrapped[i]`
+/// is true when `lines[i]` continues on `lines[i + 1]` (join them with no separator to rejoin it).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalScreenText {
+    /// The history lines asked for (oldest first), then every visible row top to bottom.
+    pub lines: Vec<String>,
+    /// Parallel to `lines`: the line was soft-wrapped and the next one continues it.
+    pub wrapped: Vec<bool>,
+    /// The screen's height in rows; the last `rows` entries of `lines` are the visible ones.
+    pub rows: u16,
+    /// The screen's width in columns.
+    pub cols: u16,
+    /// The cursor's row on the screen, `0` at the top: `lines[scrollbackLines + cursorRow]`.
+    pub cursor_row: u16,
+    /// The cursor's cell column, `0` at the left.
+    pub cursor_col: u16,
+    /// How many of the leading `lines` are history: the number asked for, capped at what is kept.
+    pub scrollback_lines: u32,
+    /// An alternate-screen program (vim, htop) is showing: `lines` is its screen alone, and it
+    /// has no history.
+    pub alt_screen: bool,
+}
+
+impl TerminalScreenText {
+    /// The lines as one text, a newline between rows and none after the last. Blank rows at the
+    /// end (the unused bottom of the screen) are dropped; rows stay rows, so a wrapped line is
+    /// not rejoined.
+    #[must_use]
+    pub fn text(&self) -> String {
+        let end = self
+            .lines
+            .iter()
+            .rposition(|line| !line.is_empty())
+            .map_or(0, |last| last + 1);
+        self.lines[..end].join("\n")
+    }
+}
+
+/// The most history lines `terminals.readScreen` returns above the screen.
+pub const TERMINAL_READ_MAX_SCROLLBACK: u32 = 10_000;
+
+/// The most matches `terminals.search` returns, and its default.
+pub const TERMINAL_SEARCH_MAX_MATCHES: u32 = 1_000;
+
 /// One item of `terminals.subscribeOutput`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum TerminalOutput {
-    /// The scrollback so far. Always the first item, and it arrives again if the client fell
-    /// behind. `start` is the offset of `data[0]` in everything the terminal has printed (plan
-    /// a80e5bd0): a client that holds the bytes before `start + data.len()` adds only the rest and
-    /// otherwise replaces what it holds. A daemon that says nothing leaves it `None`: replace.
+    /// The terminal so far. Always the first item, and it arrives again if the client fell behind.
+    ///
+    /// A daemon that parses its terminals (plan 01a2445b) sends `end` and no `start`: `data` is the
+    /// screen and its history rendered as output that rebuilds them in a fresh terminal, and `end`
+    /// is how many bytes the terminal had printed, so the first `Data` after it is the byte at
+    /// offset `end`. A client that already drew exactly up to `end` keeps what it drew; any other
+    /// replaces it with `data`.
+    ///
+    /// An older daemon sends its raw scrollback with `start`, the offset of `data[0]` in everything
+    /// the terminal printed (plan a80e5bd0): a client that holds the bytes before
+    /// `start + data.len()` adds only the rest and otherwise replaces what it holds. Neither: replace.
     Snapshot {
         data: Base64Bytes,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         start: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end: Option<u64>,
     },
     /// Raw bytes after the snapshot, in order.
     Data { data: Base64Bytes },
@@ -108,8 +203,8 @@ pub enum TerminalOutput {
     Exited { exit: TerminalExit },
 }
 
-/// One item of `terminals.subscribe`: a terminal started, ended, was dismissed or flipped between
-/// busy and idle. Starts from now:
+/// One item of `terminals.subscribe`: a terminal started, ended, was dismissed, flipped between
+/// busy and idle, or changed its title or foreground program. Starts from now:
 /// `terminals.list` first, then subscribe.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -122,4 +217,26 @@ pub enum TerminalEvent {
     Dismissed { id: TerminalId },
     /// A running terminal became busy or idle (plan a80e5bd0); sent only when it flips.
     Busy { id: TerminalId, busy: bool },
+    /// Its title or foreground program changed; sent only then, with both as they now are. The
+    /// title is the program's own, or the one the terminal started with when it sets none.
+    Retitled {
+        id: TerminalId,
+        title: String,
+        program: Option<String>,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_screen_text_drops_the_blank_bottom_but_keeps_blank_rows_between() {
+        let screen = TerminalScreenText {
+            lines: ["$ ls", "", "a  b", "", ""].map(str::to_owned).to_vec(),
+            ..TerminalScreenText::default()
+        };
+        assert_eq!(screen.text(), "$ ls\n\na  b");
+        assert_eq!(TerminalScreenText::default().text(), "");
+    }
 }

@@ -3625,6 +3625,17 @@ impl AppClient for MemoryDaemon {
         self.terminal_input_now(&id, data)
     }
 
+    async fn terminals_search(
+        &self,
+        id: ot_client::TerminalId,
+        query: String,
+        case_sensitive: bool,
+        max_matches: Option<u32>,
+    ) -> Fallible<ot_client::TerminalSearchResult> {
+        self.reach()?;
+        self.terminal_search_now(&id, &query, case_sensitive, max_matches)
+    }
+
     async fn terminals_resize(
         &self,
         id: ot_client::TerminalId,
@@ -3656,9 +3667,10 @@ impl AppClient for MemoryDaemon {
     async fn subscribe_terminal_output(
         &self,
         id: ot_client::TerminalId,
+        from: Option<u64>,
     ) -> Fallible<TerminalOutputStream> {
         self.reach()?;
-        self.subscribe_terminal_output_now(&id)
+        self.subscribe_terminal_output_now(&id, from)
     }
     async fn project_list_folders(&self, project_id: ProjectId) -> Fallible<Vec<ProjectFolder>> {
         self.reach()?;

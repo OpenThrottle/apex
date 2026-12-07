@@ -15,6 +15,9 @@ pub enum TerminalError {
     /// A terminal with this key is still running; focus it instead (`find_running`).
     #[error("a terminal for this key is already running: {0}")]
     AlreadyRunning(TerminalId),
+    /// A search query that is not a valid regular expression.
+    #[error("invalid search: {0}")]
+    InvalidQuery(String),
     /// No terminal has this id.
     #[error("no terminal {0}")]
     NotFound(TerminalId),

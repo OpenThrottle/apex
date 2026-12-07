@@ -52,8 +52,33 @@ fn registry() -> TerminalRegistry {
     TerminalRegistry::new(RegistryConfig::default())
 }
 
+/// `bytes` with escape sequences (CSI, OSC and two-byte ones) removed: what a snapshot says as text.
+fn text(bytes: &[u8]) -> String {
+    let s = String::from_utf8_lossy(bytes);
+    let mut out = String::new();
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\x1b' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('[') => while chars.next().is_some_and(|c| !('@'..='~').contains(&c)) {},
+            Some(']') => {
+                while let Some(c) = chars.next() {
+                    if c == '\x07' || (c == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 fn numbers(bytes: &[u8]) -> Vec<u32> {
-    String::from_utf8_lossy(bytes)
+    text(bytes)
         .lines()
         .filter_map(|l| l.trim().parse().ok())
         .collect()
@@ -122,14 +147,47 @@ async fn scrollback_is_bounded_by_lines() {
         max_lines: 10,
         max_bytes: 1 << 20,
     };
+    s.size = Some((5, 20));
     let t = reg.start("k", s).expect("start");
     t.wait_exit().await;
+    // Ten lines of history above a five-row screen whose last row is the empty one after "100".
     let nums = numbers(&t.attach().snapshot);
-    assert_eq!(nums, (91..=100).collect::<Vec<_>>());
+    assert_eq!(nums, (87..=100).collect::<Vec<_>>());
 }
 
 #[tokio::test]
-async fn scrollback_is_bounded_by_bytes() {
+async fn the_snapshot_follows_the_screen_not_the_output() {
+    let reg = registry();
+    // Thousands of redraws of one line: the snapshot holds the line once.
+    let mut s = spec("i=1; while [ $i -le 2000 ]; do printf '\\rcounting %d' $i; i=$((i+1)); done");
+    s.size = Some((5, 40));
+    let t = reg.start("k", s).expect("start");
+    t.wait_exit().await;
+    let attach = t.attach();
+    assert!(attach.end > 20_000, "printed {} bytes", attach.end);
+    assert!(attach.snapshot.len() < 100, "{:?}", text(&attach.snapshot));
+    assert!(text(&attach.snapshot).contains("counting 2000"));
+}
+
+#[tokio::test]
+async fn a_reader_that_fell_a_little_behind_gets_the_raw_bytes_it_missed() {
+    let reg = registry();
+    let t = reg.start("k", spec("echo one; echo two")).expect("start");
+    t.wait_exit().await;
+    let all = t.attach();
+    assert_eq!(all.start, None, "no offset: the rendered screen");
+    // A reader that holds all but the last line gets that line as printed.
+    let rest = t.attach_from(Some(all.end - 5));
+    assert_eq!(
+        (rest.start, rest.end, rest.snapshot.as_slice()),
+        (Some(all.end - 5), all.end, &b"two\r\n"[..])
+    );
+    // One that claims more than was printed gets the screen.
+    assert_eq!(t.attach_from(Some(all.end + 1)).start, None);
+}
+
+#[tokio::test]
+async fn a_reader_too_far_behind_gets_the_screen() {
     let reg = registry();
     let mut s = spec("i=1; while [ $i -le 200 ]; do echo $i; i=$((i+1)); done");
     s.limits = Limits {
@@ -138,9 +196,9 @@ async fn scrollback_is_bounded_by_bytes() {
     };
     let t = reg.start("k", s).expect("start");
     t.wait_exit().await;
-    let snap = t.attach().snapshot;
-    assert_eq!(snap.len(), 100);
-    assert!(String::from_utf8_lossy(&snap).trim_end().ends_with("200"));
+    let attach = t.attach_from(Some(0));
+    assert_eq!(attach.start, None, "the front was dropped");
+    assert!(text(&attach.snapshot).contains("\n1\r"));
 }
 
 #[tokio::test]
@@ -402,4 +460,33 @@ async fn a_command_terminal_is_busy_while_it_runs() {
     assert!(t.is_busy());
     t.wait_exit().await;
     assert!(!t.is_busy());
+}
+
+#[tokio::test]
+async fn a_shell_reports_its_title_and_foreground_program() {
+    let reg = registry();
+    let t = reg.start("shell:1", shell()).expect("start");
+    assert_eq!(t.title(), None);
+    assert_eq!(
+        t.foreground_program(),
+        None,
+        "the idle shell is not a program"
+    );
+
+    t.write(b"printf '\\033]0;hello\\007'; sleep 3\n".to_vec())
+        .await
+        .expect("write");
+    let wait = async {
+        while t.title().as_deref() != Some("hello") || t.foreground_program().is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), wait)
+        .await
+        .expect("the title and the program show");
+    assert_eq!(t.foreground_program().as_deref(), Some("sleep"));
+
+    busy_becomes(&t, false, Duration::from_secs(5)).await;
+    assert_eq!(t.foreground_program(), None);
+    t.stop().await;
 }

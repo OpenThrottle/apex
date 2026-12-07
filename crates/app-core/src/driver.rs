@@ -563,6 +563,13 @@ impl<K: Connector> Shared<K> {
                     }));
                 });
             }
+            Effect::TerminalSearchDebounce { token, delay } => {
+                let out = self.out.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    out.send(Event::Terminal(terminal::Event::SearchDebounced { token }));
+                });
+            }
             Effect::FileMentionDebounce { token, delay } => {
                 let out = self.out.clone();
                 tokio::spawn(async move {
@@ -779,12 +786,15 @@ impl<K: Connector> Shared<K> {
             Effect::SubscribeTerminalOutput {
                 terminal_id,
                 generation,
+                from,
             } => {
                 let Some(client) = self.client() else { return };
                 let out = self.out.clone();
                 let handle = tokio::spawn(async move {
                     tracing::debug!(target: "ot_timing", hop = "effect.output.subscribe");
-                    let subscribed = client.subscribe_terminal_output(terminal_id.clone()).await;
+                    let subscribed = client
+                        .subscribe_terminal_output(terminal_id.clone(), from)
+                        .await;
                     tracing::debug!(target: "ot_timing", hop = "effect.output.subscribed");
                     match subscribed {
                         Err(failure) => {

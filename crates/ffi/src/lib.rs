@@ -72,17 +72,18 @@ use ot_app_core::{
     SortOptionView, SourceKind, StagedIssueView, StepperView, SwatchView, Tab, TabEntry,
     TargetChoiceView, TargetGroupView, TaskDetailRowView, TaskDetailView, TaskGroupView,
     TaskMessageView, TaskPanelView, TaskRefView, TaskRowView, TaskTab, TerminalBytes,
-    TerminalPanelView, TerminalTabView, TerminalView, TextGenChoiceView, TextGenInput,
-    TextGenRowView, TextGenSettingsView, TextGenTestView, TextScale, ToastActionView, ToastTone,
-    ToastView, TokenRow, Tone, ToolCallView, ToolCategory, ToolbarActionView, ToolbarMenuView,
-    ToolbarStepperView, TurnItemView, TurnView, UnderlineTabView, UndoView, UsageBreakdown,
-    UsageBreakdownChoiceView, UsageBreakdownRowView, UsageMetric, UsageMetricChoiceView,
-    UsageProviderRowView, UsageRangeChoiceView, UsageScreenView, UsageTileView, UsageView,
-    WakeView, WeekdayChipView, WidthClass, WorktreeAdvancedView, WorktreeChoiceOptionView,
-    WorktreeChoiceView, WorktreeCleanNowView, WorktreeCleanupLogRowView, WorktreeCleanupLogView,
-    WorktreeField, WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView, WorktreeInput,
-    WorktreePreviewRowView, WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView,
-    WorktreeSettingsView, WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
+    TerminalPanelView, TerminalSearchHit, TerminalSearchView, TerminalTabView, TerminalView,
+    TextGenChoiceView, TextGenInput, TextGenRowView, TextGenSettingsView, TextGenTestView,
+    TextScale, ToastActionView, ToastTone, ToastView, TokenRow, Tone, ToolCallView, ToolCategory,
+    ToolbarActionView, ToolbarMenuView, ToolbarStepperView, TurnItemView, TurnView,
+    UnderlineTabView, UndoView, UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView,
+    UsageMetric, UsageMetricChoiceView, UsageProviderRowView, UsageRangeChoiceView,
+    UsageScreenView, UsageTileView, UsageView, WakeView, WeekdayChipView, WidthClass,
+    WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeCleanNowView,
+    WorktreeCleanupLogRowView, WorktreeCleanupLogView, WorktreeField, WorktreeFieldInfo,
+    WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,
+    WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView,
+    WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
 };
 use ot_app_core::{
     AllowedRuleView, BranchRowView, ChangedFileRowView, ThreadPropertiesView, ThreadStatusView,
@@ -1369,6 +1370,17 @@ pub enum Intent {
     },
     DismissTerminal {
         terminal_id: String,
+    },
+    OpenTerminalSearch,
+    CloseTerminalSearch,
+    SetTerminalSearchQuery {
+        query: String,
+    },
+    SetTerminalSearchCaseSensitive {
+        case_sensitive: bool,
+    },
+    StepTerminalSearch {
+        direction: StepDirection,
     },
     OpenChat {
         chat_id: Option<String>,
@@ -3168,6 +3180,7 @@ pub struct TerminalTabView {
     pub terminal_id: String,
     pub title: String,
     pub subtitle: Option<String>,
+    pub program: Option<String>,
     pub running: bool,
     pub busy: bool,
     pub status_label: String,
@@ -3221,6 +3234,36 @@ pub struct TerminalPanelView {
     pub new_terminal_disabled_reason: Option<String>,
     pub can_close_focused: bool,
     pub can_step: bool,
+    pub can_find: bool,
+    pub find_shortcut: String,
+    pub search: Option<TerminalSearchView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct TerminalSearchHit {
+    pub rows_from_bottom: u32,
+    pub start_col: u16,
+    pub end_rows_from_bottom: u32,
+    pub end_col: u16,
+    pub seq: u64,
+}
+
+#[uniffi::remote(Record)]
+pub struct TerminalSearchView {
+    pub terminal_id: Option<String>,
+    pub query: String,
+    pub placeholder: String,
+    pub case_sensitive: bool,
+    pub case_label: String,
+    pub count_label: String,
+    pub searching: bool,
+    pub error: Option<String>,
+    pub can_step: bool,
+    pub next_label: String,
+    pub previous_label: String,
+    pub close_label: String,
+    pub focus_request: u64,
+    pub current: Option<TerminalSearchHit>,
 }
 
 #[uniffi::remote(Record)]

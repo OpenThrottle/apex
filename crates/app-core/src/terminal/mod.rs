@@ -9,8 +9,10 @@
 //! - [`buffer`]: the bounded byte buffer a terminal's output goes into, and the registry a UI
 //!   reads the bytes from (the view carries offsets, not bytes).
 //! - [`view_model`]: one terminal's status, buffer, input, resize, stop and restart.
+//! - [`search`]: the find bar (⌘F) over the focused terminal's history and screen.
 
 pub mod buffer;
+pub mod search;
 pub mod view_model;
 
 use std::collections::{HashMap, HashSet};
@@ -22,6 +24,7 @@ use ot_client::{
 };
 
 pub use buffer::{BUFFER_CAP, ByteBuffer, TerminalBuffers, TerminalBytes};
+pub use search::{TerminalSearch, TerminalSearchHit, TerminalSearchView, find_shortcut};
 pub use view_model::{STOPPING_LABEL, TerminalView, TerminalViewModel, exit_label, status_text};
 
 use crate::client::{ClientFailure, FailureKind};
@@ -197,17 +200,29 @@ pub enum Event {
         terminal_id: TerminalId,
         generation: u64,
     },
+    /// The find bar's typing paused (`Effect::TerminalSearchDebounce`).
+    SearchDebounced {
+        token: u64,
+    },
+    /// `terminals.search` answered search number `generation`.
+    Searched {
+        generation: u64,
+        outcome: Result<ot_client::TerminalSearchResult, ClientFailure>,
+    },
 }
 
 /// One tab of the panel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TerminalTabView {
     pub terminal_id: String,
-    /// The action's name (the command's first line when the action is gone), or the shell's title
-    /// (`zsh · apex`).
+    /// The action's name (the command's first line when the action is gone), or the shell's title:
+    /// what its program set, else `zsh · apex`.
     pub title: String,
     /// The checkout it runs in.
     pub subtitle: Option<String>,
+    /// The program in the foreground of a shell (`vim`), drawn beside the title; none while the
+    /// shell is idle.
+    pub program: Option<String>,
     pub running: bool,
     /// Something is running in it: the dot pulses (an idle shell is `running` but not `busy`).
     pub busy: bool,
@@ -249,6 +264,12 @@ pub struct TerminalPanelView {
     pub can_close_focused: bool,
     /// There is another tab to move to (`Intent::StepTerminal`).
     pub can_step: bool,
+    /// A terminal is focused, so the find bar can open (`Intent::OpenTerminalSearch`).
+    pub can_find: bool,
+    /// The find shortcut on macOS, "⌘F", for the find button's tooltip.
+    pub find_shortcut: String,
+    /// The find bar, while it is open.
+    pub search: Option<TerminalSearchView>,
 }
 
 /// What names a terminal's tab: the action and the checkout, when the app knows them.
@@ -283,6 +304,7 @@ pub struct Terminals {
     attached: Option<TerminalId>,
     seen: Option<Seen>,
     banner: Option<String>,
+    search: TerminalSearch,
 }
 
 impl Terminals {
@@ -300,6 +322,7 @@ impl Terminals {
             attached: None,
             seen: None,
             banner: None,
+            search: TerminalSearch::default(),
         }
     }
 
@@ -479,6 +502,17 @@ impl Terminals {
                 }
                 Vec::new()
             }
+            Event::SearchDebounced { token } => {
+                let mark = self.focused_mark();
+                self.search.debounced(token, mark)
+            }
+            Event::Searched {
+                generation,
+                outcome,
+            } => {
+                self.search.answered(generation, outcome);
+                Vec::new()
+            }
         };
         effects.extend(self.close_ended_shells());
         effects.extend(self.follow());
@@ -558,6 +592,11 @@ impl Terminals {
                     model.set_busy(busy);
                 }
             }
+            TerminalEvent::Retitled { id, title, program } => {
+                if let Some(model) = self.model_mut(&id) {
+                    model.set_title(title, program);
+                }
+            }
             TerminalEvent::Dismissed { id } => {
                 if let Some(seen) = &mut self.seen {
                     seen.dismissed.insert(id.clone());
@@ -619,8 +658,25 @@ impl Terminals {
         }
     }
 
-    /// Follow the output of the focused terminal while the panel is open, and of no other.
+    /// Follow the output of the focused terminal while the panel is open, and of no other; and
+    /// point an open find bar at it.
     fn follow(&mut self) -> Vec<Effect> {
+        let mut effects = self.follow_output();
+        let focused = self.focused.clone().filter(|id| self.model(id).is_some());
+        let mark = self.focused_mark();
+        effects.extend(self.search.retarget(focused.as_ref(), mark));
+        effects
+    }
+
+    /// Where the focused terminal's buffer stands, for the find bar.
+    fn focused_mark(&self) -> Option<search::Mark> {
+        self.focused
+            .as_ref()
+            .and_then(|id| self.model(id))
+            .map(TerminalViewModel::mark)
+    }
+
+    fn follow_output(&mut self) -> Vec<Effect> {
         let want = (self.open && self.online && self.loaded)
             .then(|| self.focused.clone())
             .flatten()
@@ -650,6 +706,9 @@ impl Terminals {
     pub(crate) fn toggle(&mut self) -> Vec<Effect> {
         self.open = !self.open;
         self.banner = None;
+        if !self.open {
+            self.search.close();
+        }
         if self.open && self.focused.is_none() {
             self.focused = self.models.last().map(|m| m.id().clone());
         }
@@ -698,6 +757,41 @@ impl Terminals {
         };
         self.focused = Some(self.models[next].id().clone());
         self.follow()
+    }
+
+    /// ⌘F: open the find bar over the focused terminal (the panel opens with it), or bring the
+    /// keyboard back to the field when it is open.
+    pub(crate) fn open_search(&mut self) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        if !self.open {
+            effects.extend(self.toggle());
+        }
+        let focused = self.focused.clone().filter(|id| self.model(id).is_some());
+        let Some(focused) = focused else {
+            return effects;
+        };
+        let mark = self.focused_mark();
+        effects.extend(self.search.open(Some(&focused), mark));
+        effects
+    }
+
+    /// Esc in the find bar.
+    pub(crate) fn close_search(&mut self) {
+        self.search.close();
+    }
+
+    pub(crate) fn set_search_query(&mut self, query: String) -> Vec<Effect> {
+        self.search.set_query(query)
+    }
+
+    pub(crate) fn set_search_case_sensitive(&mut self, on: bool) -> Vec<Effect> {
+        self.search.set_case_sensitive(on)
+    }
+
+    /// Enter or ⇧Enter in the find bar.
+    pub(crate) fn step_search(&mut self, direction: StepDirection) -> Vec<Effect> {
+        let mark = self.focused_mark();
+        self.search.step(direction, mark)
     }
 
     /// Close the focused terminal's tab.
@@ -763,6 +857,7 @@ impl Terminals {
                     terminal_id: summary.id.to_string(),
                     title: (labels.title)(summary),
                     subtitle: (labels.subtitle)(summary),
+                    program: summary.program.clone(),
                     running: model.is_running(),
                     busy: model.is_busy(),
                     status_label,
@@ -803,6 +898,12 @@ impl Terminals {
                     .as_ref()
                     .is_some_and(|id| self.model(id).is_some()),
             can_step: self.models.len() > 1,
+            can_find: self
+                .focused
+                .as_ref()
+                .is_some_and(|id| self.model(id).is_some()),
+            find_shortcut: find_shortcut(true),
+            search: self.search.view(),
         }
     }
 }

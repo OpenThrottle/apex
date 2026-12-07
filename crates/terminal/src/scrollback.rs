@@ -1,11 +1,15 @@
 use std::collections::VecDeque;
 
-/// Bounds of a [`Scrollback`].
+/// Bounds of a terminal's history: the lines of its parsed screen, and the raw bytes of its
+/// [`Scrollback`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
-    /// The most newline-terminated lines kept (a trailing partial line is extra).
+    /// The most lines kept: of history above the parsed screen (rows of the grid, so a long line
+    /// wrapped onto several rows counts once per row), and newline-terminated lines of raw bytes
+    /// (a trailing partial line is extra).
     pub max_lines: usize,
-    /// The most bytes kept.
+    /// The most raw bytes kept. Only for a client catching up on what it missed (plan 01a2445b);
+    /// one further behind gets the rendered screen instead.
     pub max_bytes: usize,
 }
 
@@ -13,7 +17,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             max_lines: 5_000,
-            max_bytes: 8 * 1024 * 1024,
+            max_bytes: 1024 * 1024,
         }
     }
 }
@@ -69,6 +73,20 @@ impl Scrollback {
     #[must_use]
     pub fn snapshot(&self) -> Vec<u8> {
         self.bytes.iter().copied().collect()
+    }
+
+    /// The bytes after offset `from` (in everything the terminal printed), while they are all
+    /// kept; `None` once the front of them was dropped, or for an offset not printed yet.
+    #[must_use]
+    pub fn since(&self, from: u64) -> Option<Vec<u8>> {
+        let skip = usize::try_from(from.checked_sub(self.dropped)?).ok()?;
+        (skip <= self.bytes.len()).then(|| self.bytes.iter().skip(skip).copied().collect())
+    }
+
+    /// The offset after the last byte: how many bytes the terminal has printed.
+    #[must_use]
+    pub fn end(&self) -> u64 {
+        self.dropped + self.bytes.len() as u64
     }
 
     /// The offset, in everything the terminal has printed, of the first byte [`Self::snapshot`]
@@ -150,6 +168,22 @@ mod tests {
         s.push(b"a\nb\nc\nd\ne\n");
         // 6 bytes kept = "c\nd\ne\n"... but 3 newlines exceed 2 lines, so "d\ne\n" remains.
         assert_eq!(s.snapshot(), b"d\ne\n");
+    }
+
+    #[test]
+    fn since_gives_what_follows_an_offset_while_it_is_kept() {
+        let mut s = Scrollback::new(Limits {
+            max_lines: 100,
+            max_bytes: 6,
+        });
+        s.push(b"abcd");
+        assert_eq!(s.since(1).as_deref(), Some(&b"bcd"[..]));
+        assert_eq!(s.since(4).as_deref(), Some(&b""[..]), "nothing missed");
+        assert_eq!(s.since(5), None, "not printed yet");
+        s.push(b"efgh");
+        assert_eq!(s.end(), 8);
+        assert_eq!(s.since(1), None, "dropped");
+        assert_eq!(s.since(2).as_deref(), Some(&b"cdefgh"[..]));
     }
 
     #[test]
