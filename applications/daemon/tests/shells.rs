@@ -9,7 +9,8 @@ use common::{Daemon, Timing};
 use ot_client::domain::{Checkout, CheckoutKind, NewCheckout, NewRepository};
 use ot_client::{
     Base64Bytes, Client, MAX_RUNNING_SHELLS, OtApiClient, Subscription, TerminalEvent,
-    TerminalExit, TerminalId, TerminalKind, TerminalOutput, TerminalStatus, codes,
+    TerminalExit, TerminalForeground, TerminalId, TerminalKind, TerminalOutput, TerminalStatus,
+    codes,
 };
 
 const FAST: Timing = Timing {
@@ -463,6 +464,115 @@ async fn a_shells_screen_and_scrollback_are_readable_as_text() -> anyhow::Result
         "{missing:?}"
     );
 
+    client.terminals_dismiss(shell.id).await?;
+    Ok(())
+}
+
+/// Polls `terminals.foreground` until it reads `want`.
+async fn foreground_becomes(
+    client: &Client,
+    id: &TerminalId,
+    want: &TerminalForeground,
+) -> anyhow::Result<()> {
+    let mut last = None;
+    let reached = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let now = client.terminals_foreground(id.clone()).await?;
+            if &now == want {
+                return anyhow::Ok(());
+            }
+            last = Some(now);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    match reached {
+        Ok(done) => done,
+        Err(_) => anyhow::bail!("foreground never read {want:?}; last {last:?}"),
+    }
+}
+
+#[tokio::test]
+async fn closing_a_shell_asks_only_while_a_job_holds_it() -> anyhow::Result<()> {
+    let (dir, home) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    let otd = daemon(dir.path(), home.path()).await?;
+    let client = otd.unix().await?;
+    let idle = TerminalForeground::default();
+
+    let shell = client.terminals_open(None).await?;
+    foreground_becomes(&client, &shell.id, &idle).await?;
+
+    client
+        .terminals_input(shell.id.clone(), Base64Bytes(b"sleep 30\n".to_vec()))
+        .await?;
+    let sleeping = TerminalForeground {
+        busy: true,
+        process: Some("sleep".to_owned()),
+    };
+    foreground_becomes(&client, &shell.id, &sleeping).await?;
+
+    // Ctrl-C hands the prompt back.
+    client
+        .terminals_input(shell.id.clone(), Base64Bytes(b"\x03".to_vec()))
+        .await?;
+    foreground_becomes(&client, &shell.id, &idle).await?;
+
+    let phone = otd.tcp().await?;
+    let denied = phone.terminals_foreground(shell.id.clone()).await;
+    assert!(
+        matches!(&denied, Err(ot_client::ClientError::Call(e)) if e.code() == codes::FORBIDDEN),
+        "{denied:?}"
+    );
+
+    // A shell that exited closes without asking.
+    client
+        .terminals_input(shell.id.clone(), Base64Bytes(b"sleep 30\n".to_vec()))
+        .await?;
+    foreground_becomes(&client, &shell.id, &sleeping).await?;
+    client.terminals_stop(shell.id.clone()).await?;
+    foreground_becomes(&client, &shell.id, &idle).await?;
+    client.terminals_dismiss(shell.id).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn closing_a_shell_over_tmux_does_not_ask() -> anyhow::Result<()> {
+    let installed = std::process::Command::new("tmux")
+        .arg("-V")
+        .output()
+        .is_ok_and(|out| out.status.success());
+    if !installed {
+        eprintln!("skipping: tmux is not installed");
+        return Ok(());
+    }
+    let (dir, home) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    let otd = daemon(dir.path(), home.path()).await?;
+    let client = otd.unix().await?;
+    let shell = client.terminals_open(None).await?;
+    foreground_becomes(&client, &shell.id, &TerminalForeground::default()).await?;
+
+    // A private socket and no config, so the test touches no tmux server of the user's.
+    let socket = home.path().join("tmux.sock");
+    let line = format!("tmux -S '{}' -f /dev/null new-session\n", socket.display());
+    client
+        .terminals_input(shell.id.clone(), Base64Bytes(line.into_bytes()))
+        .await?;
+    // tmux is up once its socket exists; it must still read as idle.
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !socket.exists() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("tmux never started"))?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let read = client.terminals_foreground(shell.id.clone()).await;
+    let _ = std::process::Command::new("tmux")
+        .arg("-S")
+        .arg(&socket)
+        .arg("kill-server")
+        .status();
+    assert_eq!(read?, TerminalForeground::default());
     client.terminals_dismiss(shell.id).await?;
     Ok(())
 }

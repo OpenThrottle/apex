@@ -333,6 +333,7 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "task.subscribeStatus",
     "task.unsubscribeStatus",
     "terminals.dismiss",
+    "terminals.foreground",
     "terminals.input",
     "terminals.open",
     "terminals.restart",
@@ -471,6 +472,7 @@ mod tests {
             "terminals.restart",
             "terminals.stop",
             "terminals.dismiss",
+            "terminals.foreground",
             "terminals.resize",
         ] {
             anyhow::ensure!(!got.contains(&denied), "{denied} reachable by an agent");

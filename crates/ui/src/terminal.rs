@@ -33,11 +33,12 @@ use ot_app_core::driver::Controller;
 use ot_app_core::terminal::{ChordAction, terminal_chords};
 use ot_app_core::{
     AppearancePrefs, AppearanceScheme, Intent, StepDirection, TerminalAppearanceView,
-    TerminalPanelView, TerminalSearchHit, TerminalSearchView, TerminalTabView, TerminalView,
+    TerminalCloseConfirmView, TerminalPanelView, TerminalSearchHit, TerminalSearchView,
+    TerminalTabView, TerminalView,
 };
 use tokio::sync::broadcast;
 
-use crate::common::{Banner, Dot, Icon, send};
+use crate::common::{Banner, Dot, Icon, Modal, send};
 
 const XTERM_JS: &str = include_str!("../assets/vendor/xterm/xterm.js");
 const FIT_JS: &str = include_str!("../assets/vendor/xterm/addon-fit.js");
@@ -531,6 +532,7 @@ pub fn TerminalPanel(panel: TerminalPanelView) -> Element {
                         view: terminal.clone(),
                         hit: panel.search.as_ref().and_then(|s| s.current.clone()),
                         finding: panel.search.is_some(),
+                        confirming: panel.close_confirm.is_some(),
                     }
                     if let (false, Some(exit)) = (terminal.running, &terminal.exit_label) {
                         Ended { terminal: terminal.clone(), exit: exit.clone() }
@@ -549,6 +551,49 @@ pub fn TerminalPanel(panel: TerminalPanelView) -> Element {
                         }
                     }
                 },
+            }
+        }
+        if let Some(confirm) = &panel.close_confirm {
+            CloseConfirm { key: "{confirm.terminal_id}", confirm: confirm.clone() }
+        }
+    }
+}
+
+/// The confirm before closing a shell that is running a job (plan 01a2445b): Terminate is
+/// destructive and has the keyboard, so Return closes the tab; Cancel, Esc or a click outside keep
+/// it. It sits outside the panel so a hidden panel still shows it.
+#[component]
+fn CloseConfirm(confirm: TerminalCloseConfirmView) -> Element {
+    let (cancel_id, confirm_id, close_id) = (
+        confirm.terminal_id.clone(),
+        confirm.terminal_id.clone(),
+        confirm.terminal_id.clone(),
+    );
+    rsx! {
+        Modal {
+            title: confirm.title.clone(),
+            small: true,
+            focus: ".term-close-terminate",
+            onclose: move |()| send(Intent::CancelCloseTerminal { terminal_id: close_id.clone() }),
+            footer: rsx! {
+                span { class: "spacer" }
+                button {
+                    r#type: "button",
+                    class: "btn",
+                    onclick: move |_| send(Intent::CancelCloseTerminal { terminal_id: cancel_id.clone() }),
+                    "{confirm.cancel_label}"
+                }
+                button {
+                    r#type: "button",
+                    class: "btn danger term-close-terminate",
+                    onclick: move |_| send(Intent::ConfirmCloseTerminal { terminal_id: confirm_id.clone() }),
+                    "{confirm.confirm_label}"
+                }
+            },
+            p { class: "para", "{confirm.message}" }
+            // A tab retitled to its job (`vim`) would only repeat the message.
+            if confirm.process.as_deref() != Some(confirm.detail.as_str()) {
+                p { class: "para muted", "{confirm.detail}" }
             }
         }
     }
@@ -787,9 +832,15 @@ fn feed(controller: &Controller, id: &str, drawn: &Cell<(u64, u64)>, widget: doc
 }
 
 /// One xterm widget for `view.terminal_id` (keyed by the parent, so a switch remounts it). `hit`
-/// is the find bar's current match and `finding` whether the bar is open.
+/// is the find bar's current match, `finding` whether the bar is open and `confirming` whether
+/// the close confirm is.
 #[component]
-fn TerminalPane(view: TerminalView, hit: Option<TerminalSearchHit>, finding: bool) -> Element {
+fn TerminalPane(
+    view: TerminalView,
+    hit: Option<TerminalSearchHit>,
+    finding: bool,
+    confirming: bool,
+) -> Element {
     let controller: Controller = use_context();
     let appearance = try_use_context::<Signal<AppearancePrefs>>();
     let current_look = appearance.map_or_else(|| look(&AppearancePrefs::default()), |a| look(&a()));
@@ -902,6 +953,16 @@ fn TerminalPane(view: TerminalView, hit: Option<TerminalSearchHit>, finding: boo
                 let _ = widget.send(serde_json::json!({ "k": "focus" }));
             }
             was_finding.set(finding);
+        }));
+    }
+    {
+        // Cancel in the close confirm gives the keyboard back to the shell it kept.
+        let was_confirming = use_hook(|| Rc::new(Cell::new(false)));
+        use_effect(use_reactive!(|confirming| {
+            if was_confirming.get() && !confirming {
+                let _ = widget.send(serde_json::json!({ "k": "focus" }));
+            }
+            was_confirming.set(confirming);
         }));
     }
     rsx! {

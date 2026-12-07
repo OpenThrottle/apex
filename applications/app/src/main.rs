@@ -34,7 +34,10 @@
 //!   while the speech model is missing; `install` also presses Download (screenshots).
 //! - `OT_DICTATION_FAKE_MODEL=missing|fail|stuck` pretends the speech model is missing, to show its
 //!   download in Settings › Dictation (screenshots; see `SpeechDictationEngine.swift`).
-//! - `OT_APP_TERMINAL=new` opens a shell terminal in the terminal panel (screenshots).
+//! - `OT_APP_TERMINAL=new` opens a shell terminal in the terminal panel (screenshots);
+//!   `OT_APP_TERMINAL=close` opens the panel and closes the newest terminal's tab as Cmd+W does,
+//!   which asks first while its shell runs a job (screenshots of the close confirm; use with
+//!   `OT_APP_STEP_DELAY_MS`).
 //! - `OT_APP_SETTINGS_SECTION=mcp` opens Settings on its MCP Servers page (screenshots;
 //!   the demo has the built-in server, GitHub, Postgres and Linear); `general`, `appearance`,
 //!   `agents`, `worktrees`, `source-control`, `connected-agents` and `devices` open the other pages, and
@@ -353,8 +356,13 @@ fn start_intents() -> Vec<Intent> {
             ),
         }
     }
-    if var("OT_APP_TERMINAL").as_deref() == Some("new") {
-        intents.push(Intent::NewTerminal);
+    match var("OT_APP_TERMINAL").as_deref() {
+        Some("new") => intents.push(Intent::NewTerminal),
+        Some("close") => {
+            intents.push(Intent::ToggleTerminalPanel);
+            intents.push(Intent::CloseFocusedTerminal);
+        }
+        _ => {}
     }
     if let Some(repository_id) = var("OT_APP_OPEN_REPOSITORY") {
         intents.push(Intent::OpenRepository {
@@ -593,8 +601,11 @@ fn Root() -> Element {
                 ot_ui::new_terminal();
             } else if menu::is_close(event) {
                 // Cmd+W: the focused terminal's tab while a terminal has the keyboard, else the
-                // window, as the predefined item did.
+                // window, as the predefined item did. Nothing while a busy shell's close asks.
                 spawn(async move {
+                    if ot_ui::terminal_close_confirm_open().await {
+                        return;
+                    }
                     if ot_ui::terminal_has_focus().await {
                         ot_ui::close_focused_terminal();
                     } else {

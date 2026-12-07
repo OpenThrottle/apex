@@ -2261,6 +2261,7 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::StopTerminal { .. }
         | Effect::RestartTerminal { .. }
         | Effect::DismissTerminal { .. }
+        | Effect::CheckTerminalForeground { .. }
         | Effect::SearchTerminal { .. }
         | Effect::LoadTerminalSettings
         | Effect::WriteTerminalSetting { .. }) => actions::perform(client, effect, out).await,

@@ -94,6 +94,23 @@ pub struct TerminalSummary {
     pub busy: bool,
 }
 
+/// The answer to `terminals.foreground`: whether closing the terminal would kill a job the user
+/// started, so a UI asks first (plan 01a2445b).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalForeground {
+    /// A job other than the shell holds a running shell's foreground. False for an action, an
+    /// exited terminal, an idle shell, or a job in [`TERMINAL_FOREGROUND_IGNORED`]. True when a
+    /// running shell's foreground can't be read: when in doubt, ask.
+    pub busy: bool,
+    /// The job's executable name (`vim`, `cargo`) when busy and known; null otherwise.
+    pub process: Option<String>,
+}
+
+/// Foreground jobs a shell closes over without asking, like Terminal.app's default list: they
+/// outlive the terminal on their own.
+pub const TERMINAL_FOREGROUND_IGNORED: &[&str] = &["tmux", "screen"];
+
 /// One match of `terminals.search`.
 ///
 /// Lines count from the top of the history the daemon keeps for the terminal: `0` is the oldest

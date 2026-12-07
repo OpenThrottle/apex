@@ -66,9 +66,10 @@ use ot_domain::{
 };
 
 pub use actions::{
-    MAX_RUNNING_SHELLS, TERMINAL_READ_MAX_SCROLLBACK, TERMINAL_SEARCH_MAX_MATCHES, TerminalEvent,
-    TerminalExit, TerminalId, TerminalKind, TerminalOutput, TerminalScreenText,
-    TerminalSearchMatch, TerminalSearchResult, TerminalStatus, TerminalSummary,
+    MAX_RUNNING_SHELLS, TERMINAL_FOREGROUND_IGNORED, TERMINAL_READ_MAX_SCROLLBACK,
+    TERMINAL_SEARCH_MAX_MATCHES, TerminalEvent, TerminalExit, TerminalForeground, TerminalId,
+    TerminalKind, TerminalOutput, TerminalScreenText, TerminalSearchMatch, TerminalSearchResult,
+    TerminalStatus, TerminalSummary,
 };
 pub use chat::{
     AgentSessionChange, CHAT_PAGE_DEFAULT, CHAT_PAGE_MAX, CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX,
@@ -2575,6 +2576,13 @@ pub trait OtApi {
     /// exited. Stopping a finished one changes nothing (local clients only).
     #[method(name = "terminals.stop", param_kind = map)]
     async fn terminals_stop(&self, terminal_id: TerminalId) -> RpcResult<TerminalSummary>;
+
+    /// Whether closing the terminal would kill a job the user started (local clients only): a
+    /// running shell with a foreground job other than itself, `tmux` and `screen` excepted. An
+    /// action terminal or an exited one is never busy. A UI calls it before closing a shell and
+    /// asks first when busy.
+    #[method(name = "terminals.foreground", param_kind = map)]
+    async fn terminals_foreground(&self, terminal_id: TerminalId) -> RpcResult<TerminalForeground>;
 
     /// Stop the terminal if it runs and remove it from the list (local clients only).
     #[method(name = "terminals.dismiss", param_kind = map)]

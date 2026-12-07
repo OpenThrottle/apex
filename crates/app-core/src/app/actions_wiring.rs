@@ -159,6 +159,13 @@ impl App {
             Intent::StopTerminal { terminal_id: id } => self.terminals.stop(&terminal_id(id)),
             Intent::RestartTerminal { terminal_id: id } => self.terminals.restart(&terminal_id(id)),
             Intent::DismissTerminal { terminal_id: id } => self.terminals.dismiss(&terminal_id(id)),
+            Intent::ConfirmCloseTerminal { terminal_id: id } => {
+                self.terminals.confirm_close(&terminal_id(id))
+            }
+            Intent::CancelCloseTerminal { terminal_id: id } => {
+                self.terminals.cancel_close(&terminal_id(id));
+                Vec::new()
+            }
             Intent::OpenTerminalSearch => self.terminals.open_search(),
             Intent::CloseTerminalSearch => {
                 self.terminals.close_search();

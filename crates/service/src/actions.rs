@@ -20,10 +20,10 @@ use ot_api::domain::{
     Checkout, CheckoutId, ProjectAction, ProjectActionId, SettingKey, SettingsScope, shell_args,
 };
 use ot_api::{
-    ApiError, Base64Bytes, MAX_RUNNING_SHELLS, RpcResult, TERMINAL_READ_MAX_SCROLLBACK,
-    TERMINAL_SEARCH_MAX_MATCHES, TerminalEvent, TerminalExit, TerminalId, TerminalKind,
-    TerminalOutput, TerminalScreenText, TerminalSearchMatch, TerminalSearchResult, TerminalStatus,
-    TerminalSummary,
+    ApiError, Base64Bytes, MAX_RUNNING_SHELLS, RpcResult, TERMINAL_FOREGROUND_IGNORED,
+    TERMINAL_READ_MAX_SCROLLBACK, TERMINAL_SEARCH_MAX_MATCHES, TerminalEvent, TerminalExit,
+    TerminalForeground, TerminalId, TerminalKind, TerminalOutput, TerminalScreenText,
+    TerminalSearchMatch, TerminalSearchResult, TerminalStatus, TerminalSummary,
 };
 use ot_terminal::{
     ExitStatus, Terminal, TerminalError, TerminalInfo, TerminalRegistry, TerminalSpec,
@@ -711,6 +711,21 @@ impl Service {
         Ok(self.terminals.summarize(&terminal))
     }
 
+    /// Reads the PTY's foreground group on a blocking thread (plan 01a2445b decisions 1, 4, 5).
+    pub(crate) async fn terminals_foreground_impl(
+        &self,
+        terminal_id: TerminalId,
+    ) -> RpcResult<TerminalForeground> {
+        self.local_only("read a terminal's foreground job")?;
+        let terminal = self.terminal(&terminal_id)?;
+        let foreground = tokio::task::spawn_blocking(move || {
+            (terminal.is_interactive() && terminal.is_running()).then(|| terminal.foreground())
+        })
+        .await
+        .map_err(|e| ApiError::Internal(format!("terminal foreground failed: {e}")))?;
+        Ok(foreground.map_or_else(TerminalForeground::default, closing_asks))
+    }
+
     /// Removes the terminal at once; the registry stops its process in the background.
     pub(crate) fn terminals_dismiss_impl(&self, terminal_id: TerminalId) -> RpcResult<()> {
         self.local_only("dismiss a terminal")?;
@@ -812,6 +827,27 @@ const COALESCE_BYTES: usize = 256 * 1024;
 
 /// `first` and every chunk already queued behind it, up to [`COALESCE_BYTES`], and whether the
 /// receiver lagged while draining (the caller catches up from what it has sent).
+/// Whether closing a running shell would kill a job the user started. `Unknown` asks: the shell
+/// is running but its foreground can't be read, and when in doubt the UI asks.
+fn closing_asks(foreground: ot_terminal::Foreground) -> TerminalForeground {
+    match foreground {
+        ot_terminal::Foreground::Shell => TerminalForeground::default(),
+        ot_terminal::Foreground::Job { name, .. } => match name {
+            Some(name) if TERMINAL_FOREGROUND_IGNORED.contains(&name.as_str()) => {
+                TerminalForeground::default()
+            }
+            process => TerminalForeground {
+                busy: true,
+                process,
+            },
+        },
+        ot_terminal::Foreground::Unknown => TerminalForeground {
+            busy: true,
+            process: None,
+        },
+    }
+}
+
 fn coalesce(first: &[u8], live: &mut broadcast::Receiver<Arc<[u8]>>) -> (Vec<u8>, bool) {
     let mut data = first.to_vec();
     while data.len() < COALESCE_BYTES {
@@ -836,6 +872,37 @@ async fn catch_up(terminal: &Terminal, from: Option<u64>) -> Result<ot_terminal:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_asks_for_a_job_but_not_the_shell_or_tmux() {
+        use ot_terminal::Foreground;
+        let job = |name: Option<&str>| Foreground::Job {
+            pid: 7,
+            name: name.map(str::to_owned),
+        };
+        assert_eq!(
+            closing_asks(Foreground::Shell),
+            TerminalForeground::default()
+        );
+        for ignored in ["tmux", "screen"] {
+            assert_eq!(
+                closing_asks(job(Some(ignored))),
+                TerminalForeground::default()
+            );
+        }
+        let vim = closing_asks(job(Some("vim")));
+        assert!(vim.busy);
+        assert_eq!(vim.process.as_deref(), Some("vim"));
+        for unnamed in [job(None), Foreground::Unknown] {
+            assert_eq!(
+                closing_asks(unnamed),
+                TerminalForeground {
+                    busy: true,
+                    process: None
+                }
+            );
+        }
+    }
 
     #[test]
     fn coalescing_gathers_what_is_queued_up_to_the_cap() {

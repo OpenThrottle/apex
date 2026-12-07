@@ -257,6 +257,13 @@ pub async fn terminal_has_focus() -> bool {
     ask.recv::<bool>().await.unwrap_or(false)
 }
 
+/// Whether the confirm before closing a busy shell is open (plan 01a2445b). Cmd+W then does
+/// nothing: the dialog has the keyboard, so it would otherwise close the window under it.
+pub async fn terminal_close_confirm_open() -> bool {
+    let mut ask = document::eval("dioxus.send(!!document.querySelector('.term-close-terminate'));");
+    ask.recv::<bool>().await.unwrap_or(false)
+}
+
 /// Catches the shortcuts above anywhere in the page. Draws nothing. `chords` are the current
 /// repository's action chords (`AppView::action_chords`): the only ones the page claims.
 #[component]

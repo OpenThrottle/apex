@@ -405,8 +405,8 @@ pub use stepper::{StepDirection, StepperView};
 pub use task::{TaskDetailView, TaskRefView};
 pub use task_panel::{PanelNoticeView, TaskMessageView, TaskPanelView, TaskTab};
 pub use terminal::{
-    ChordAction, ChordKey, TerminalBytes, TerminalChord, TerminalPanelView, TerminalSearchHit,
-    TerminalSearchView, TerminalTabView, TerminalView,
+    ChordAction, ChordKey, TerminalBytes, TerminalChord, TerminalCloseConfirmView,
+    TerminalPanelView, TerminalSearchHit, TerminalSearchView, TerminalTabView, TerminalView,
 };
 pub use terminal_appearance::{
     TERMINAL_FONT_SIZE_MAX, TERMINAL_FONT_SIZE_MIN, TERMINAL_THEME_FOLLOW_APP,

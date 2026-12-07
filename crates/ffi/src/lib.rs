@@ -86,19 +86,19 @@ use ot_app_core::{
     SkillSourceView, SkillsCardView, SkillsSummaryView, SlashCommandView, SortOptionView,
     SourceKind, StagedIssueView, StepperView, SwatchView, Tab, TabEntry, TargetChoiceView,
     TargetGroupView, TaskDetailRowView, TaskDetailView, TaskGroupView, TaskMessageView,
-    TaskPanelView, TaskRefView, TaskRowView, TaskTab, TerminalBytes, TerminalPanelView,
-    TerminalSearchHit, TerminalSearchView, TerminalTabView, TerminalView, TextGenChoiceView,
-    TextGenInput, TextGenRowView, TextGenSettingsView, TextGenTestView, TextScale, ToastActionView,
-    ToastTone, ToastView, TokenRow, Tone, ToolCallView, ToolCategory, ToolbarActionView,
-    ToolbarMenuView, ToolbarStepperView, TurnItemView, TurnView, UnderlineTabView, UndoView,
-    UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView, UsageMetric,
-    UsageMetricChoiceView, UsageProviderRowView, UsageRangeChoiceView, UsageScreenView,
-    UsageTileView, UsageView, WakeView, WeekdayChipView, WidthClass, WorktreeAdvancedView,
-    WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeCleanNowView, WorktreeCleanupLogRowView,
-    WorktreeCleanupLogView, WorktreeField, WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView,
-    WorktreeInput, WorktreePreviewRowView, WorktreePreviewView, WorktreeScopeGroupView,
-    WorktreeScopeOptionView, WorktreeSettingsView, WorktreeSourceKind, WorktreeTextView,
-    WorktreeToggleView,
+    TaskPanelView, TaskRefView, TaskRowView, TaskTab, TerminalBytes, TerminalCloseConfirmView,
+    TerminalPanelView, TerminalSearchHit, TerminalSearchView, TerminalTabView, TerminalView,
+    TextGenChoiceView, TextGenInput, TextGenRowView, TextGenSettingsView, TextGenTestView,
+    TextScale, ToastActionView, ToastTone, ToastView, TokenRow, Tone, ToolCallView, ToolCategory,
+    ToolbarActionView, ToolbarMenuView, ToolbarStepperView, TurnItemView, TurnView,
+    UnderlineTabView, UndoView, UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView,
+    UsageMetric, UsageMetricChoiceView, UsageProviderRowView, UsageRangeChoiceView,
+    UsageScreenView, UsageTileView, UsageView, WakeView, WeekdayChipView, WidthClass,
+    WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeCleanNowView,
+    WorktreeCleanupLogRowView, WorktreeCleanupLogView, WorktreeField, WorktreeFieldInfo,
+    WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,
+    WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView,
+    WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
 };
 use ot_app_core::{
     AllowedRuleView, BranchRowView, ChangedFileRowView, ThreadPropertiesView, ThreadStatusView,
@@ -1406,6 +1406,12 @@ pub enum Intent {
         terminal_id: String,
     },
     DismissTerminal {
+        terminal_id: String,
+    },
+    ConfirmCloseTerminal {
+        terminal_id: String,
+    },
+    CancelCloseTerminal {
         terminal_id: String,
     },
     OpenTerminalSearch,
@@ -3302,6 +3308,18 @@ pub struct TerminalPanelView {
     pub can_find: bool,
     pub find_shortcut: String,
     pub search: Option<TerminalSearchView>,
+    pub close_confirm: Option<TerminalCloseConfirmView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct TerminalCloseConfirmView {
+    pub terminal_id: String,
+    pub title: String,
+    pub message: String,
+    pub detail: String,
+    pub process: Option<String>,
+    pub confirm_label: String,
+    pub cancel_label: String,
 }
 
 #[uniffi::remote(Record)]

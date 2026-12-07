@@ -1127,6 +1127,11 @@ pub enum Effect {
     DismissTerminal {
         terminal_id: TerminalId,
     },
+    /// `terminals.foreground`: whether closing running shell `terminal_id` would end a job, so the
+    /// app asks first (plan 01a2445b). Answers `terminal::Event::Foreground`.
+    CheckTerminalForeground {
+        terminal_id: TerminalId,
+    },
     /// After `delay`, report the find bar's `SearchDebounced { token }`.
     TerminalSearchDebounce {
         token: u64,
