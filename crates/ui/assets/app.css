@@ -302,6 +302,30 @@ button.row:hover:not(:disabled) { background: var(--ot-color-border); }
 .qr { align-self: center; width: 220px; height: 220px; border-radius: var(--ot-radius-md); overflow: hidden; background: white; }
 .qr svg { width: 100%; height: 100%; display: block; }
 .field.code { font-family: var(--ot-font-mono); font-size: var(--ot-font-size-caption); resize: none; width: 100%; box-sizing: border-box; }
+/* Pairing this phone (pair_phone.rs): the first screen on iOS. One centred column, as wide as a phone
+   and no wider on a desktop window (1.75 list widths), clear of the notch and home indicator. */
+.pair-screen {
+  height: 100%;
+  overflow-y: auto;
+  display: flex;
+  justify-content: center;
+  padding: max(var(--ot-space-xl), env(safe-area-inset-top)) max(var(--ot-space-lg), env(safe-area-inset-right))
+    max(var(--ot-space-xl), env(safe-area-inset-bottom)) max(var(--ot-space-lg), env(safe-area-inset-left));
+}
+.pair-page { width: 100%; max-width: calc(var(--ot-layout-list) * 1.75); margin: auto 0; display: flex; flex-direction: column; gap: var(--ot-space-lg); }
+.pair-head { display: flex; flex-direction: column; gap: var(--ot-space-xs); }
+.pair-title { margin: 0; font-size: var(--ot-font-size-title); line-height: var(--ot-line-height-tight); font-weight: 600; }
+.pair-sub { margin: 0; color: var(--ot-color-text-muted); }
+.pair-sub code { font-family: var(--ot-font-mono); font-size: var(--ot-font-size-mono); color: var(--ot-color-text); }
+.pair-card { display: flex; flex-direction: column; gap: var(--ot-space-lg); padding: var(--ot-space-lg); }
+.pair-field { display: flex; flex-direction: column; gap: var(--ot-space-xs); }
+.pair-field .caption { margin-top: 0; }
+.pair-code { overflow-wrap: anywhere; }
+.pair-summary { overflow-wrap: anywhere; }
+.pair-submit .action { max-width: none; }
+.pair-submit .btn { width: 100%; }
+.pair-failure { display: flex; flex-direction: column; gap: var(--ot-space-sm); }
+.pair-failure .actions { margin-top: 0; }
 
 /* Markdown (ot-markdown's tree, drawn by markdown.rs). Block spacing comes from gaps, not margins. */
 .md { display: flex; flex-direction: column; gap: var(--ot-space-sm); min-width: 0; overflow-wrap: anywhere; }
