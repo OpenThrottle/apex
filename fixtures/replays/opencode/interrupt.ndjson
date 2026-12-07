@@ -1,4 +1,4 @@
-{"backend":"opencode","cliVersion":"1.19.6","model":"opencode/big-pickle","recordedAt":"2026-12-01T21:48:12.004Z","scenario":"interrupt","schemaVersion":1,"surface":"conversation","type":"header"}
-{"argv":["run","--format","json","--dir","<CWD>","-m","opencode/big-pickle","--","Count from 1 to 300, one number per line, with no other text."],"channel":"argv","type":"outbound"}
-{"channel":"stdout","data":"{\"part\":{\"id\":\"prt_233946c78001U41xQd5QaoumZ6\",\"messageID\":\"msg_23394644100101qsQ0k3d58yCh\",\"sessionID\":\"ses_dcc6b9cb5ffeHpLzPyO0bD1XSI\",\"type\":\"step-start\"},\"sessionID\":\"ses_dcc6b9cb5ffeHpLzPyO0bD1XSI\",\"timestamp\":1796161694844,\"type\":\"step_start\"}","type":"inbound"}
-{"code":null,"signal":"SIGTERM","type":"exit"}
+{"backend":"opencode","cliVersion":"opencode v2.4.1","model":"opencode/big-pickle","recordedAt":"2026-12-06T23:52:25.995Z","scenario":"interrupt","schemaVersion":1,"surface":"conversation","type":"header"}
+{"argv":["run","--standalone","--format","json","-m","opencode/big-pickle","--","Count from 1 to 300, one number per line, with no other text."],"channel":"argv","type":"outbound"}
+{"channel":"stdout","data":"{\"part\":{\"id\":\"prt_24dc5fe55001TbXaUYKJnSzswZ\",\"messageID\":\"msg_24dc5f4d8001HlJCWE5c07qL4C\",\"sessionID\":\"ses_db23a1236ffey4Gw6PdaYX6q3A\",\"type\":\"step-start\"},\"sessionID\":\"ses_db23a1236ffey4Gw6PdaYX6q3A\",\"timestamp\":1796601151061,\"type\":\"step_start\"}","type":"inbound"}
+{"code":143,"signal":null,"type":"exit"}

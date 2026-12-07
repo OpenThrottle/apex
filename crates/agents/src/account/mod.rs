@@ -204,6 +204,15 @@ fn version_line(output: &CommandOutput) -> Option<String> {
         .map(|line| line.chars().take(VERSION_MAX).collect())
 }
 
+/// Why `driver` cannot run now: what [`AgentDriver::unavailable`] says, else what its installed
+/// CLI's `version` rules out ([`AgentDriver::unsupported_version`]).
+#[must_use]
+pub fn unavailable(driver: &dyn AgentDriver, version: Option<&str>) -> Option<String> {
+    driver
+        .unavailable()
+        .or_else(|| version.and_then(|version| driver.unsupported_version(version)))
+}
+
 /// Where Codex keeps `auth.json`: `$CODEX_HOME`, else `~/.codex`, as the child would see them.
 fn codex_dir(env: &[(OsString, OsString)]) -> Option<PathBuf> {
     var(env, "CODEX_HOME")
@@ -245,7 +254,6 @@ pub async fn inspect<H: Host>(
         name: capabilities.name,
         installed,
         path: path.map(|path| path.display().to_string()),
-        version,
         login: account.login(),
         account,
         override_env: binary.map(|binary| binary.override_env.to_owned()),
@@ -260,7 +268,8 @@ pub async fn inspect<H: Host>(
                     .map(|c| (*c).to_owned())
                     .collect(),
             }),
-        unavailable: driver.unavailable(),
+        unavailable: unavailable(driver, version.as_deref()),
+        version,
     }
 }
 
@@ -424,7 +433,7 @@ impl StatusCache {
         {
             // What is in the way of a run changes without the CLI or the account changing.
             return AgentStatus {
-                unavailable: driver.unavailable(),
+                unavailable: unavailable(driver, status.version.as_deref()),
                 ..status.clone()
             };
         }

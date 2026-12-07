@@ -162,18 +162,15 @@ fn argv_matches_every_recording() -> anyhow::Result<()> {
 }
 
 #[test]
-fn an_extra_directory_is_a_rule_not_an_argument() -> anyhow::Result<()> {
+fn an_extra_directory_is_a_rule_and_a_note_not_an_argument() -> anyhow::Result<()> {
+    // OpenCode 2 has no flag for it: the rules admit it and the prompt's prefix names it.
     let spec = OpencodeDriver::default()
         .command(&RunRequest {
             cwd: Some(PathBuf::from("<CWD>")),
             add_dirs: vec![PathBuf::from("<EXTRA1>")],
             model: Some("opencode/big-pickle".to_owned()),
             ..RunRequest::new(
-                recording("multi-dir")?
-                    .argv
-                    .last()
-                    .cloned()
-                    .unwrap_or_default(),
+                "Read extra.md from the extra directory you were given access to. Reply with its first heading only.",
                 Uuid::nil(),
             )
         })
@@ -227,8 +224,10 @@ fn scenarios_decode_to_the_right_events() -> anyhow::Result<()> {
     assert!(!tools(&denied).contains(&"write"));
     assert_eq!(finished(&denied).and_then(|(_, r)| r), Some("denied."));
     assert_eq!(tools(&decode(&recording("accept-edits")?)), ["write"]);
-    assert!(tools(&decode(&recording("full-access")?)).contains(&"bash"));
-    assert!(tools(&decode(&recording("multi-tool")?)).contains(&"bash"));
+    // OpenCode 2 calls its command tool `shell` (1.x: `bash`); the `bash` permission rule still
+    // governs it.
+    assert!(tools(&decode(&recording("full-access")?)).contains(&"shell"));
+    assert!(tools(&decode(&recording("multi-tool")?)).contains(&"shell"));
     assert_eq!(
         finished(&decode(&recording("multi-dir")?)).and_then(|(_, r)| r),
         Some("# Extra directory notes")
@@ -260,9 +259,9 @@ fn usage_sums_the_calls_and_keeps_the_last() -> anyhow::Result<()> {
     };
     let (total, last) = usage("simple-turn")?;
     let one = TokenUsage {
-        input: 7_455,
-        output: 4,
-        cache_read: 1_792,
+        input: 217,
+        output: 29,
+        cache_read: 7_680,
         cache_creation: 0,
     };
     assert_eq!((total, last), (Some(one), Some(one)), "one call");
