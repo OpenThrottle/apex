@@ -15,6 +15,11 @@
 //! killed (SIGKILL, no output). So each build is followed, under one file lock, by a copy to a
 //! name made from the binary's size and modification time, which a later build never touches:
 //! that copy is what the tests run.
+//!
+//! Under nextest the build itself runs once, before any test, as `.config/nextest.toml`'s
+//! `test-bins` setup script, with this very command; here it is then a no-op freshness check. A
+//! cold build inside a test held every other heavy test on the lock for minutes and billed the
+//! wait to them (OT plan 01a241c4).
 
 #![allow(dead_code, unreachable_pub)]
 
@@ -41,13 +46,7 @@ fn dir() -> anyhow::Result<&'static Path> {
     if let Some(dir) = DIR.get() {
         return Ok(dir);
     }
-    // A test executable is `<target>/<profile>/deps/<name>`.
-    let exe = std::env::current_exe()?;
-    let target = exe
-        .ancestors()
-        .nth(3)
-        .context("the test executable is not under a target folder")?
-        .join("test-bins");
+    let target = target_dir()?.join("test-bins");
     std::fs::create_dir_all(&target)?;
     // Held over the build and the copy: no other test process's build replaces the binaries
     // while this one reads them. Released when `lock` drops (or the process dies).
@@ -55,21 +54,55 @@ fn dir() -> anyhow::Result<&'static Path> {
     lock.lock().context("locking the test binaries")?;
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let status = std::process::Command::new(cargo)
+    let mut build = std::process::Command::new(cargo);
+    build
         .args(["build", "-q", "--locked", "-p", "ot", "-p", "otd"])
         .args(["--bin", "ot", "--bin", "otd", "--target-dir"])
         .arg(&target)
-        .current_dir(root)
-        .status()?;
+        .current_dir(root);
+    // Cargo gives a test its own package's variables. Passed on, they make build scripts that
+    // watch them run again, so otd's tests and ot-mcp's would each relink the binaries the other
+    // is running, and neither would match the build `.config/nextest.toml`'s setup script made.
+    for (key, _) in std::env::vars_os() {
+        let key = key.to_string_lossy();
+        let package = [
+            "CARGO_PKG_",
+            "CARGO_MANIFEST_",
+            "CARGO_CRATE_",
+            "CARGO_CFG_",
+            "CARGO_BIN_",
+        ]
+        .iter()
+        .any(|prefix| key.starts_with(prefix));
+        if package || key == "OUT_DIR" || key == "CARGO_TARGET_TMPDIR" {
+            build.env_remove(key.as_ref());
+        }
+    }
+    let status = build.status()?;
     ensure!(status.success(), "building ot and otd failed");
     let stable = stable_copies(&target.join("debug"), &target.join("stable"))?;
     drop(lock);
     Ok(DIR.get_or_init(|| stable))
 }
 
+/// The cargo target folder this test was built in: the nearest folder above the test executable
+/// that holds cargo's `CACHEDIR.TAG`. Never a fixed number of levels up: since cargo 1.100's
+/// build-dir layout a test lives at `<target>/debug/build/<package>/<hash>/out/<test>`, and
+/// counting levels gave each package a `test-bins` of its own, two cold builds of 3.5 GB each,
+/// paid inside whichever tests took the lock first (OT plan 01a241c4).
+fn target_dir() -> anyhow::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    exe.ancestors()
+        .skip(1)
+        .find(|dir| dir.join("CACHEDIR.TAG").is_file())
+        .map(Path::to_path_buf)
+        .with_context(|| format!("{} is not under a cargo target folder", exe.display()))
+}
+
 /// Copy `ot` and `otd` from `built` into a folder under `root` named for this build (their sizes
 /// and modification times), unless it is there already, and return that folder. Folders of
-/// earlier builds go. The caller holds the lock.
+/// earlier builds go once they are an hour old: a test still running one keeps it. The caller
+/// holds the lock.
 fn stable_copies(built: &Path, root: &Path) -> anyhow::Result<PathBuf> {
     let mut name = String::new();
     for bin in ["ot", "otd"] {
@@ -85,8 +118,10 @@ fn stable_copies(built: &Path, root: &Path) -> anyhow::Result<PathBuf> {
     if dir.join("otd").is_file() && dir.join("ot").is_file() {
         return Ok(dir);
     }
-    // Another build's copies: nothing of this build runs them.
-    let _ = std::fs::remove_dir_all(root);
+    // Another build's copies. Not at once: a test of a run that started before this build may be
+    // about to spawn them, and a binary that vanished under it failed with "No such file or
+    // directory". Half-filled folders of a dead process go the same way.
+    remove_stale(root, std::time::Duration::from_secs(3600));
     // Complete before it has its name: a test that sees the folder sees both binaries whole.
     let filling = root.join(format!(".filling-{}", std::process::id()));
     std::fs::create_dir_all(&filling)?;
@@ -96,4 +131,22 @@ fn stable_copies(built: &Path, root: &Path) -> anyhow::Result<PathBuf> {
     }
     std::fs::rename(&filling, &dir)?;
     Ok(dir)
+}
+
+/// Remove the folders in `root` last changed more than `age` ago.
+fn remove_stale(root: &Path, age: std::time::Duration) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|elapsed| elapsed > age);
+        if old {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }

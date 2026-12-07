@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 
 use anyhow::{Context, ensure};
-use common::{Daemon, Timing};
+use common::{Daemon, PATIENCE, Timing, report};
 use ot_client::domain::{
     CheckoutKind, McpField, McpScope, McpTransport, McpValue, NewCheckout, NewRepository,
     Repository,
@@ -60,23 +60,28 @@ impl Fixture {
         let mut pipe = child.stdin.take().context("no stdin")?;
         pipe.write_all(stdin.as_bytes()).await?;
         drop(pipe);
-        Ok(child.wait_with_output().await?)
+        // A hung `ot` fails here, naming itself, rather than running the test on for minutes
+        // (OT plan 01a241c4); `kill_on_drop` ends it.
+        tokio::time::timeout(PATIENCE, child.wait_with_output())
+            .await
+            .with_context(|| format!("ot mcp {args:?} did not finish in {PATIENCE:?}"))?
+            .map_err(Into::into)
     }
 
     async fn ot(&self, args: &[&str]) -> anyhow::Result<String> {
         let out = self.ot_stdin(args, "").await?;
-        ensure!(
-            out.status.success(),
-            "ot mcp {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        ensure!(out.status.success(), "ot mcp {args:?}: {}", report(&out));
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
     /// The error text of a run that must fail.
     async fn ot_fails(&self, args: &[&str], stdin: &str) -> anyhow::Result<String> {
         let out = self.ot_stdin(args, stdin).await?;
-        ensure!(!out.status.success(), "ot mcp {args:?} succeeded");
+        ensure!(
+            !out.status.success(),
+            "ot mcp {args:?} succeeded: {}",
+            report(&out)
+        );
         Ok(String::from_utf8_lossy(&out.stderr).into_owned())
     }
 

@@ -172,8 +172,19 @@ pub(crate) fn rpc_error(err: ClientError) -> anyhow::Error {
     match err {
         ClientError::Call(call) => {
             let message = call.message();
-            let message = message.strip_prefix("invalid input: ").unwrap_or(message);
-            anyhow::anyhow!("{message}")
+            let message = message
+                .strip_prefix("invalid input: ")
+                .unwrap_or(message)
+                .trim();
+            if message.is_empty() {
+                // Never a bare `Error: `: the code is all there is to go on.
+                anyhow::anyhow!(
+                    "the daemon refused the call (error {}) without saying why",
+                    call.code()
+                )
+            } else {
+                anyhow::anyhow!("{message}")
+            }
         }
         other => other.into(),
     }
@@ -892,6 +903,28 @@ fn print_published(published: &PublishedRepository) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn call_error(code: i32, message: &str) -> anyhow::Result<ClientError> {
+        Ok(ClientError::Call(serde_json::from_value(
+            serde_json::json!({ "code": code, "message": message }),
+        )?))
+    }
+
+    #[test]
+    fn a_daemon_error_says_something_even_when_its_message_is_empty() -> anyhow::Result<()> {
+        assert_eq!(
+            rpc_error(call_error(-32602, "invalid input: no such folder")?).to_string(),
+            "no such folder"
+        );
+        for empty in ["", "  ", "invalid input: "] {
+            let said = rpc_error(call_error(-32602, empty)?).to_string();
+            assert_eq!(
+                said, "the daemon refused the call (error -32602) without saying why",
+                "{empty:?}"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn the_repositories_folder_line_says_where_it_came_from_and_how_to_change_it() {

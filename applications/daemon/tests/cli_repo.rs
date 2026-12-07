@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::ensure;
-use common::{Daemon, Timing};
+use common::{Daemon, Timing, report};
 use ot_client::OtApiClient;
 use ot_client::domain::{SettingKey, SettingsScope};
 use serde_json::json;
@@ -154,12 +154,16 @@ async fn add_registers_the_current_folder_and_list_shows_it() -> anyhow::Result<
     let project = repo(f.dir.path(), "widgets")?;
 
     let empty = f.ot(f.dir.path(), &["list"]).await?;
-    ensure!(empty.status.success(), "{}", err(&empty));
-    ensure!(out(&empty).contains("No repositories"), "{}", out(&empty));
+    ensure!(empty.status.success(), "{}", report(&empty));
+    ensure!(
+        out(&empty).contains("No repositories"),
+        "{}",
+        report(&empty)
+    );
 
     // No path: the current folder, and a relative path resolves against it too.
     let added = f.ot(&project, &["add"]).await?;
-    ensure!(added.status.success(), "{}", err(&added));
+    ensure!(added.status.success(), "{}", report(&added));
     let text = out(&added);
     ensure!(text.contains("widgets"), "{text}");
     ensure!(
@@ -168,18 +172,18 @@ async fn add_registers_the_current_folder_and_list_shows_it() -> anyhow::Result<
     );
     ensure!(text.contains("no remote"), "{text}");
     let again = f.ot(f.dir.path(), &["add", "widgets"]).await?;
-    ensure!(again.status.success(), "{}", err(&again));
+    ensure!(again.status.success(), "{}", report(&again));
 
     let client = f.otd.unix().await?;
     ensure!(client.repository_list(None).await?.len() == 1);
 
     let listed = f.ot(f.dir.path(), &["list"]).await?;
-    ensure!(listed.status.success(), "{}", err(&listed));
-    ensure!(out(&listed).contains("widgets"), "{}", out(&listed));
+    ensure!(listed.status.success(), "{}", report(&listed));
+    ensure!(out(&listed).contains("widgets"), "{}", report(&listed));
     ensure!(
         out(&listed).contains(&project.to_string_lossy().into_owned()),
         "{}",
-        out(&listed)
+        report(&listed)
     );
 
     let json = f.ot(f.dir.path(), &["list", "--json"]).await?;
@@ -199,20 +203,20 @@ async fn a_plain_folder_is_refused_until_init_and_yes() -> anyhow::Result<()> {
 
     let refused = f.ot(&plain, &["add"]).await?;
     ensure!(!refused.status.success());
-    ensure!(err(&refused).contains("2 files"), "{}", err(&refused));
-    ensure!(err(&refused).contains("--init"), "{}", err(&refused));
+    ensure!(err(&refused).contains("2 files"), "{}", report(&refused));
+    ensure!(err(&refused).contains("--init"), "{}", report(&refused));
     ensure!(!plain.join(".git").exists());
 
     // --init without a terminal needs --yes.
     let no_tty = f.ot(&plain, &["add", "--init"]).await?;
     ensure!(!no_tty.status.success());
-    ensure!(err(&no_tty).contains("--yes"), "{}", err(&no_tty));
+    ensure!(err(&no_tty).contains("--yes"), "{}", report(&no_tty));
     ensure!(!plain.join(".git").exists());
 
     let done = f.ot(&plain, &["add", "--init", "--yes"]).await?;
-    ensure!(done.status.success(), "{}", err(&done));
+    ensure!(done.status.success(), "{}", report(&done));
     ensure!(plain.join(".git").exists());
-    ensure!(out(&done).contains("plain"), "{}", out(&done));
+    ensure!(out(&done).contains("plain"), "{}", report(&done));
     Ok(())
 }
 
@@ -223,7 +227,7 @@ async fn clone_follows_the_job_into_the_default_folder_and_then_reports_already(
     let url = bare(f.dir.path(), "acme", "widgets")?;
 
     let cloned = f.ot(f.dir.path(), &["clone", &url]).await?;
-    ensure!(cloned.status.success(), "{}", err(&cloned));
+    ensure!(cloned.status.success(), "{}", report(&cloned));
     let folder = std::fs::canonicalize(f.repos.join("acme").join("widgets"))?;
     ensure!(folder.join("a").exists());
     let text = out(&cloned);
@@ -243,9 +247,13 @@ async fn clone_follows_the_job_into_the_default_folder_and_then_reports_already(
     ensure!(said.contains("Cloning into "), "{said}");
 
     let again = f.ot(f.dir.path(), &["clone", &url]).await?;
-    ensure!(again.status.success(), "{}", err(&again));
-    ensure!(out(&again).contains("Already cloned at"), "{}", out(&again));
-    ensure!(out(&again).contains("widgets"), "{}", out(&again));
+    ensure!(again.status.success(), "{}", report(&again));
+    ensure!(
+        out(&again).contains("Already cloned at"),
+        "{}",
+        report(&again)
+    );
+    ensure!(out(&again).contains("widgets"), "{}", report(&again));
 
     let client = f.otd.unix().await?;
     ensure!(client.repository_list(None).await?.len() == 1);
@@ -264,7 +272,7 @@ async fn clone_to_a_destination_prints_json() -> anyhow::Result<()> {
             &["clone", &url, "--dest", &dest.to_string_lossy(), "--json"],
         )
         .await?;
-    ensure!(cloned.status.success(), "{}", err(&cloned));
+    ensure!(cloned.status.success(), "{}", report(&cloned));
     let parsed: serde_json::Value = serde_json::from_slice(&cloned.stdout)?;
     ensure!(parsed["repository"]["name"] == "gadgets", "{parsed}");
     ensure!(
@@ -280,13 +288,24 @@ async fn clone_to_a_destination_prints_json() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A child killed with no output, the way `ot` died under full-workspace load (OT plan 01a241c4),
+/// is reported by how it died, never as an empty message.
+#[test]
+fn a_killed_child_is_reported_by_its_signal() -> anyhow::Result<()> {
+    let killed = Command::new("sh").args(["-c", "kill -9 $$"]).output()?;
+    let said = report(&killed);
+    ensure!(said.starts_with("killed by signal 9"), "{said}");
+    ensure!(said.contains("--- stderr\n(empty)"), "{said}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn clone_of_something_that_is_not_a_repository_fails() -> anyhow::Result<()> {
     let f = Fixture::start().await?;
     let missing = format!("file://{}/nope/missing.git", f.dir.path().display());
     let failed = f.ot(f.dir.path(), &["clone", &missing]).await?;
     ensure!(!failed.status.success());
-    ensure!(err(&failed).contains("clone failed"), "{}", err(&failed));
+    ensure!(err(&failed).contains("clone failed"), "{}", report(&failed));
     ensure!(!f.repos.join("nope").join("missing").exists());
     Ok(())
 }
@@ -296,11 +315,11 @@ async fn new_makes_a_local_project_and_refuses_remote_options_without_remote() -
 {
     let f = Fixture::start().await?;
     let made = f.ot(f.dir.path(), &["new", "sketch"]).await?;
-    ensure!(made.status.success(), "{}", err(&made));
+    ensure!(made.status.success(), "{}", report(&made));
     let folder = f.repos.join("sketch");
     ensure!(folder.join("README.md").exists());
-    ensure!(out(&made).contains("sketch"), "{}", out(&made));
-    ensure!(out(&made).contains("no remote"), "{}", out(&made));
+    ensure!(out(&made).contains("sketch"), "{}", report(&made));
+    ensure!(out(&made).contains("no remote"), "{}", report(&made));
     let said = err(&made);
     ensure!(said.contains("Repositories folder: "), "{said}");
     ensure!(
@@ -310,7 +329,7 @@ async fn new_makes_a_local_project_and_refuses_remote_options_without_remote() -
 
     let refused = f.ot(f.dir.path(), &["new", "other", "--public"]).await?;
     ensure!(!refused.status.success());
-    ensure!(err(&refused).contains("--remote"), "{}", err(&refused));
+    ensure!(err(&refused).contains("--remote"), "{}", report(&refused));
     ensure!(!f.repos.join("other").exists());
     Ok(())
 }
@@ -325,7 +344,7 @@ async fn new_with_remote_publishes_to_the_fake_forge() -> anyhow::Result<()> {
             &["new", "shipped", "--remote", "github", "--json"],
         )
         .await?;
-    ensure!(made.status.success(), "{}", err(&made));
+    ensure!(made.status.success(), "{}", report(&made));
     let parsed: serde_json::Value = serde_json::from_slice(&made.stdout)?;
     ensure!(
         parsed["published"]["webUrl"] == "https://fake.invalid/fake-user/shipped",
@@ -363,12 +382,12 @@ async fn publish_works_from_a_subfolder_and_a_second_publish_is_refused() -> any
     let remote = forge_bare(&f.forge_ssh, "local")?;
     let project = repo(f.dir.path(), "local")?;
     let added = f.ot(&project, &["add"]).await?;
-    ensure!(added.status.success(), "{}", err(&added));
+    ensure!(added.status.success(), "{}", report(&added));
     let sub = project.join("deep").join("er");
     std::fs::create_dir_all(&sub)?;
 
     let published = f.ot(&sub, &["publish", "--public"]).await?;
-    ensure!(published.status.success(), "{}", err(&published));
+    ensure!(published.status.success(), "{}", report(&published));
     let text = out(&published);
     ensure!(
         text.contains("https://fake.invalid/fake-user/local"),
@@ -388,7 +407,7 @@ async fn publish_works_from_a_subfolder_and_a_second_publish_is_refused() -> any
     ensure!(
         err(&again).to_lowercase().contains("remote"),
         "{}",
-        err(&again)
+        report(&again)
     );
     Ok(())
 }
@@ -398,7 +417,11 @@ async fn publish_outside_a_registered_repository_is_refused() -> anyhow::Result<
     let f = Fixture::start().await?;
     let refused = f.ot(f.dir.path(), &["publish"]).await?;
     ensure!(!refused.status.success());
-    ensure!(err(&refused).contains("ot repo add"), "{}", err(&refused));
+    ensure!(
+        err(&refused).contains("ot repo add"),
+        "{}",
+        report(&refused)
+    );
     Ok(())
 }
 
@@ -443,7 +466,7 @@ async fn add_from_a_subfolder_says_which_root_it_registered() -> anyhow::Result<
     let sub = project.join("deep");
     std::fs::create_dir_all(&sub)?;
     let added = f.ot(&sub, &["add"]).await?;
-    ensure!(added.status.success(), "{}", err(&added));
+    ensure!(added.status.success(), "{}", report(&added));
     let text = out(&added);
     ensure!(
         text.contains(&format!(
@@ -457,7 +480,7 @@ async fn add_from_a_subfolder_says_which_root_it_registered() -> anyhow::Result<
     ensure!(
         !out(&plain).contains("Registered the repository at"),
         "{}",
-        out(&plain)
+        report(&plain)
     );
     Ok(())
 }
