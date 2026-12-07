@@ -486,7 +486,10 @@ pub(super) fn linked_work_view(work: &LinkedWork) -> Option<LinkedWorkView> {
             state,
             pull_request,
             ..
-        } = entry;
+        } = entry
+        else {
+            continue;
+        };
         let candidate = match pull_request {
             Some(pr) => {
                 let name =

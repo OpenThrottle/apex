@@ -279,21 +279,24 @@ struct ThreadRef<'a> {
 fn threads_of(work: &LinkedWork) -> Vec<ThreadRef<'_>> {
     work.entries
         .iter()
-        .map(|entry| {
+        .filter_map(|entry| {
             let LinkedWorkEntry::Thread {
                 chat_id,
                 title,
                 state,
                 pull_request,
                 linked_at,
-            } = entry;
-            ThreadRef {
+            } = entry
+            else {
+                return None;
+            };
+            Some(ThreadRef {
                 chat_id: *chat_id,
                 title,
                 state: *state,
                 pull_request: pull_request.as_ref(),
                 linked_at: *linked_at,
-            }
+            })
         })
         .collect()
 }

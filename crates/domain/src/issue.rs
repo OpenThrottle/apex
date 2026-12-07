@@ -10,7 +10,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::forge::ForgeKind;
-use crate::ids::{ChatId, RepositoryId};
+use crate::ids::{ChatId, PlanId, RepositoryId};
 use crate::time::UnixMillis;
 
 /// Most issues one listing returns.
@@ -970,6 +970,25 @@ pub struct ChatIssueLink {
     pub sent: bool,
 }
 
+/// An issue linked to a plan: the plan is work toward it. A plan can cover several issues and an
+/// issue can have several plans. Linking never writes back to the tracker.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanIssueLink {
+    /// The repository whose tracker the issue is read from.
+    pub repository_id: RepositoryId,
+    /// What the tracker's adapter takes: `42` on a forge, `ENG-42` on Linear or Jira.
+    pub key: String,
+    /// The key as a person reads it: `#42`, `ENG-42`.
+    pub display_key: String,
+    /// The title when it was linked.
+    pub title: String,
+    /// The issue's page on the tracker.
+    pub url: String,
+    pub tracker: IssueTrackerKind,
+    pub linked_at: UnixMillis,
+}
+
 /// The most issue keys one `issues.linkedWork` call takes: a listing's page, at most.
 pub const LINKED_WORK_KEYS_MAX: usize = ISSUE_LIST_LIMIT_MAX;
 
@@ -992,11 +1011,24 @@ pub struct LinkedThreadPullRequest {
     pub opened_at: Option<UnixMillis>,
 }
 
-/// One piece of OpenThrottle work linked to an issue. Tagged by `kind`, so a `plan` kind can be
-/// added as a variant beside `thread`.
+/// One piece of OpenThrottle work linked to an issue, tagged by `kind`. An issue's plans come before
+/// its threads.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum LinkedWorkEntry {
+    /// A plan linked to the issue, with its progress.
+    #[serde(rename_all = "camelCase")]
+    Plan {
+        plan_id: PlanId,
+        title: String,
+        status: crate::WorkStatus,
+        /// Tasks no more work will happen on (`WorkStatus::is_resolved`).
+        completed_tasks: u32,
+        total_tasks: u32,
+        /// When the issue was linked to the plan; none where unknown.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        linked_at: Option<UnixMillis>,
+    },
     /// A thread the issue is linked to.
     #[serde(rename_all = "camelCase")]
     Thread {

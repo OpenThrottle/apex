@@ -1,0 +1,98 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT repository_id AS \"repository_id!\", issue_key AS \"issue_key!\",\n                      display_key AS \"display_key!\", title AS \"title!\", url AS \"url!\",\n                      tracker AS \"tracker!\", linked_at AS \"linked_at!\"\n               FROM plan_issue_links WHERE plan_id = ?1\n               ORDER BY linked_at, repository_id, issue_key",
+  "describe": {
+    "columns": [
+      {
+        "name": "repository_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_issue_links",
+            "name": "repository_id"
+          }
+        }
+      },
+      {
+        "name": "issue_key!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_issue_links",
+            "name": "issue_key"
+          }
+        }
+      },
+      {
+        "name": "display_key!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_issue_links",
+            "name": "display_key"
+          }
+        }
+      },
+      {
+        "name": "title!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_issue_links",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "url!",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_issue_links",
+            "name": "url"
+          }
+        }
+      },
+      {
+        "name": "tracker!",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_issue_links",
+            "name": "tracker"
+          }
+        }
+      },
+      {
+        "name": "linked_at!",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_issue_links",
+            "name": "linked_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "29c845133f3eb9cbbd208ba05a39ac1196980e6ae0f67d659e4d218362d9f154"
+}

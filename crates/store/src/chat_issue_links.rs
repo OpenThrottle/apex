@@ -6,6 +6,7 @@
 use ot_api::domain::{
     ChatId, ChatIssueLink, ChatState, IssueSummary, LinkedThreadPullRequest,
     LinkedThreadPullRequestState, LinkedWork, LinkedWorkEntry, RepositoryId, UnixMillis,
+    WorkStatus,
 };
 
 use crate::{Store, StoreError};
@@ -121,8 +122,10 @@ impl Store {
     }
 
     /// The work linked to each of `keys` in `repository_id`, one entry per key in the order given
-    /// (a key nothing is linked to has no entries), in one query. A thread shows its derived run
-    /// state and its first pull request; a deleted chat is not listed. Entries run oldest link first.
+    /// (a key nothing is linked to has no entries). Plans come first, then threads; within each,
+    /// the oldest link first. A plan shows its status and how many of its tasks are resolved
+    /// (`WorkStatus::is_resolved`); a thread shows its derived run state and its first pull
+    /// request, and a deleted chat is not listed.
     pub async fn linked_work(
         &self,
         repository_id: RepositoryId,
@@ -142,6 +145,39 @@ impl Store {
         }
         let repository = repository_id.to_string();
         let keys_json = serde_json::to_string(keys).map_err(StoreError::corrupt)?;
+        let plans = sqlx::query!(
+            r#"SELECT l.issue_key AS "issue_key!", p.id AS "plan_id!", p.title AS "title!",
+                      p.status AS "status!", l.linked_at AS "linked_at!",
+                      (SELECT COUNT(*) FROM tasks t WHERE t.plan_id = p.id) AS "total!: i64",
+                      (SELECT COUNT(*) FROM tasks t WHERE t.plan_id = p.id
+                         AND t.status IN ('COMPLETED', 'SKIPPED', 'PROMOTED', 'CANCELED'))
+                          AS "completed!: i64"
+               FROM plan_issue_links l
+               JOIN plans p ON p.id = l.plan_id
+               WHERE l.repository_id = ?1
+                 AND l.issue_key IN (SELECT value FROM json_each(?2))
+               ORDER BY l.linked_at, p.id"#,
+            repository,
+            keys_json,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        for row in plans {
+            let entry = LinkedWorkEntry::Plan {
+                plan_id: row.plan_id.parse().map_err(StoreError::corrupt)?,
+                title: row.title,
+                status: row
+                    .status
+                    .parse::<WorkStatus>()
+                    .map_err(StoreError::corrupt)?,
+                completed_tasks: u32::try_from(row.completed).map_err(StoreError::corrupt)?,
+                total_tasks: u32::try_from(row.total).map_err(StoreError::corrupt)?,
+                linked_at: Some(UnixMillis(row.linked_at)),
+            };
+            if let Some(work) = found.iter_mut().find(|work| work.key == row.issue_key) {
+                work.entries.push(entry);
+            }
+        }
         let rows = sqlx::query!(
             r#"SELECT l.issue_key AS "issue_key!", c.id AS "chat_id!", c.title AS "title!",
                       s.state AS "state!", p.url AS "pr_url?", p.merged_at AS "pr_merged_at?",

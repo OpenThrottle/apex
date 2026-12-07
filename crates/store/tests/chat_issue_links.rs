@@ -152,7 +152,10 @@ async fn linked_work_reads_every_thread_of_each_key_in_one_call() -> anyhow::Res
         state,
         pull_request,
         linked_at,
-    } = &work[1].entries[0];
+    } = &work[1].entries[0]
+    else {
+        panic!("a thread");
+    };
     assert_eq!((*chat_id, title.as_str()), (first.id, "First try"));
     // The link time and the pull request's time come with it, for the issue's activity.
     assert!(linked_at.is_some());
@@ -165,7 +168,10 @@ async fn linked_work_reads_every_thread_of_each_key_in_one_call() -> anyhow::Res
         title: second_title,
         pull_request: open,
         ..
-    } = &work[1].entries[1];
+    } = &work[1].entries[1]
+    else {
+        panic!("a thread");
+    };
     assert_eq!(second_title, "Second try");
     assert_eq!(
         open.as_ref().map(|pr| pr.state),
@@ -174,7 +180,9 @@ async fn linked_work_reads_every_thread_of_each_key_in_one_call() -> anyhow::Res
 
     // One thread, no pull request.
     assert_eq!(work[3].entries.len(), 1);
-    let LinkedWorkEntry::Thread { pull_request, .. } = &work[3].entries[0];
+    let LinkedWorkEntry::Thread { pull_request, .. } = &work[3].entries[0] else {
+        panic!("a thread");
+    };
     assert!(pull_request.is_none());
 
     // Another repository's keys do not match, and a deleted chat drops out.

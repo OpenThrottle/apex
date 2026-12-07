@@ -36,6 +36,7 @@ mod messages;
 mod notes;
 mod oauth_clients;
 mod output;
+mod plan_issue_links;
 mod plans;
 mod project_actions;
 mod project_folders;

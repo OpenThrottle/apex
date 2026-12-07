@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM plan_issue_links\n             WHERE plan_id = ?1 AND repository_id = ?2 AND issue_key = ?3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "93cf6ac7d32360b46e02cdb95a691d9bb05ce8c1d386c6da02547845738fdb68"
+}
