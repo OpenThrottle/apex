@@ -44,7 +44,11 @@ await new Promise(() => {});
 /// with the commander closed; the screen's `data-step-*` attributes say whether an arrow has
 /// somewhere to go, so a key that does nothing keeps its default (scrolling). The changes review's
 /// K and J (and V, Mark looked at) follow the same rule (`data-review-keys`); Esc then closes the review before it would
-/// stop a turn.
+/// stop a turn. The same script recognises a two-finger horizontal trackpad swipe and reports it as
+/// `history-back` / `history-forward`, drawing the edge indicator while it is pulled; it leaves the
+/// scroll alone while a modal surface is open, when the history cannot move that way, or when
+/// something under the pointer can still scroll in that direction. On touch (iOS) a swipe in from
+/// the left or right edge does the same, committing on release past the same distance.
 const KEY_LISTENER: &str = r"
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
 const editing = (target) => target && (target.isContentEditable ||
@@ -125,6 +129,147 @@ document.addEventListener('keydown', (event) => {
     dioxus.send('stop');
   }
 });
+
+// Two-finger horizontal swipe walks the history, like Cmd+Left/Right: fingers moving right go back,
+// moving left go forward. Thresholds (kept equal by hand with the macOS app's recogniser):
+const SWIPE_LOCK_DISTANCE = 8; // px of travel before the gesture's axis is decided
+const SWIPE_AXIS_RATIO = 1.5; // horizontal only when |dx| > ratio * |dy| at the lock
+const SWIPE_COMMIT_DISTANCE = 120; // px of horizontal travel that commits the step
+const SWIPE_GESTURE_GAP_MS = 180; // a pause this long in wheel events ends the gesture
+// A modal surface (the commander, a dialog, a sheet, an open menu) takes no swipe.
+const modalOpen = () => document.querySelector(
+  '.cmd-panel, .modal-overlay, .drawer-backdrop, .menu-backdrop, .dock.sheet');
+// Whether something under the pointer can still scroll that way (a code block, a table, the diff),
+// so the swipe leaves the scroll alone. The terminal keeps its wheel events, like its keys.
+const scrollsToward = (target, back) => {
+  for (let el = target instanceof Element ? target : target && target.parentElement; el; el = el.parentElement) {
+    if (el.classList.contains('xterm')) return true;
+    const max = el.scrollWidth - el.clientWidth;
+    if (max < 1) continue;
+    const overflow = getComputedStyle(el).overflowX;
+    if (el !== document.scrollingElement && overflow !== 'auto' && overflow !== 'scroll' && overflow !== 'overlay') continue;
+    if (back ? el.scrollLeft > 0 : el.scrollLeft < max - 1) return true;
+  }
+  return false;
+};
+// The edge indicator: a chevron that slides in from the edge being pulled from and fills with the
+// swipe's progress (`.swipe-edge` in app.css). Made on first use.
+let swipeEdge = null;
+const showSwipeEdge = (back) => {
+  if (!swipeEdge) {
+    swipeEdge = document.createElement('div');
+    swipeEdge.className = 'swipe-edge';
+    swipeEdge.setAttribute('aria-hidden', 'true');
+    swipeEdge.innerHTML = `<svg viewBox='0 0 24 24'><path d='M15 6l-6 6 6 6'/></svg>`;
+    document.body.appendChild(swipeEdge);
+  }
+  swipeEdge.style.setProperty('--swipe-progress', '0');
+  swipeEdge.classList.remove('armed');
+  swipeEdge.classList.toggle('forward', !back);
+  swipeEdge.classList.add('shown');
+};
+// One gesture: 'pending' until its axis locks, then 'ignored', 'swiping' or (once it has sent its
+// one step) 'done'. It lasts until the wheel events pause, so the momentum tail after the fingers
+// lift stays part of it and never starts a second step.
+let swipe = null;
+let swipeTimer = 0;
+const endSwipe = () => {
+  swipe = null;
+  if (swipeEdge) swipeEdge.classList.remove('shown', 'armed');
+};
+document.addEventListener('wheel', (event) => {
+  clearTimeout(swipeTimer);
+  swipeTimer = setTimeout(endSwipe, SWIPE_GESTURE_GAP_MS);
+  if (!swipe) swipe = { state: 'pending', dx: 0, dy: 0, back: false };
+  if (swipe.state === 'ignored') return;
+  if (swipe.state === 'done') {
+    event.preventDefault();
+    return;
+  }
+  // Pinch (ctrlKey) and line- or page-based wheels (a mouse) are never a swipe.
+  if (event.ctrlKey || event.deltaMode !== 0) {
+    swipe.state = 'ignored';
+    return;
+  }
+  swipe.dx += event.deltaX;
+  swipe.dy += event.deltaY;
+  if (swipe.state === 'pending') {
+    if (Math.abs(swipe.dx) + Math.abs(swipe.dy) < SWIPE_LOCK_DISTANCE) return;
+    const back = swipe.dx < 0;
+    const can = window.otHistory || {};
+    if (Math.abs(swipe.dx) <= SWIPE_AXIS_RATIO * Math.abs(swipe.dy) || !can[back ? 'back' : 'forward']
+        || modalOpen() || scrollsToward(event.target, back)) {
+      swipe.state = 'ignored';
+      return;
+    }
+    swipe.state = 'swiping';
+    swipe.back = back;
+    showSwipeEdge(back);
+  }
+  event.preventDefault();
+  const pulled = Math.max(0, swipe.back ? -swipe.dx : swipe.dx);
+  const progress = Math.min(1, pulled / SWIPE_COMMIT_DISTANCE);
+  swipeEdge.style.setProperty('--swipe-progress', String(progress));
+  if (progress >= 1) {
+    swipe.state = 'done';
+    swipeEdge.classList.add('armed');
+    dioxus.send('history-' + (swipe.back ? 'back' : 'forward'));
+  }
+}, { passive: false });
+
+// Touch (the iOS app): a one-finger swipe in from the left edge goes back, from the right edge
+// forward. Unlike the trackpad it commits on release, past the same commit distance, and cancels
+// short of it. It starts only inside the edge strip, so drags elsewhere (and the terminal's) are
+// the content's; a vertical drag that starts in the strip locks vertical and scrolls as before.
+const SWIPE_EDGE_STRIP = 20; // px from the screen edge a touch swipe must start within
+let edgeSwipe = null;
+const endEdgeSwipe = () => {
+  edgeSwipe = null;
+  if (swipeEdge) swipeEdge.classList.remove('shown', 'armed');
+};
+document.addEventListener('touchstart', (event) => {
+  edgeSwipe = null;
+  if (event.touches.length !== 1) return;
+  const touch = event.touches[0];
+  const back = touch.clientX <= SWIPE_EDGE_STRIP;
+  if (!back && touch.clientX < window.innerWidth - SWIPE_EDGE_STRIP) return;
+  const can = window.otHistory || {};
+  if (!can[back ? 'back' : 'forward'] || modalOpen()
+      || (event.target.closest && event.target.closest('.xterm'))) return;
+  edgeSwipe = { state: 'pending', back, x: touch.clientX, y: touch.clientY, progress: 0 };
+}, { passive: true });
+document.addEventListener('touchmove', (event) => {
+  if (!edgeSwipe) return;
+  if (event.touches.length !== 1) {
+    endEdgeSwipe();
+    return;
+  }
+  const touch = event.touches[0];
+  const dx = touch.clientX - edgeSwipe.x;
+  const dy = touch.clientY - edgeSwipe.y;
+  if (edgeSwipe.state === 'pending') {
+    if (Math.abs(dx) + Math.abs(dy) < SWIPE_LOCK_DISTANCE) return;
+    // Horizontal, and inward from the edge it started at; anything else is the content's.
+    if (Math.abs(dx) <= SWIPE_AXIS_RATIO * Math.abs(dy) || (edgeSwipe.back ? dx <= 0 : dx >= 0)) {
+      edgeSwipe = null;
+      return;
+    }
+    edgeSwipe.state = 'swiping';
+    showSwipeEdge(edgeSwipe.back);
+  }
+  event.preventDefault();
+  const pulled = Math.max(0, edgeSwipe.back ? dx : -dx);
+  edgeSwipe.progress = Math.min(1, pulled / SWIPE_COMMIT_DISTANCE);
+  swipeEdge.style.setProperty('--swipe-progress', String(edgeSwipe.progress));
+  swipeEdge.classList.toggle('armed', edgeSwipe.progress >= 1);
+}, { passive: false });
+document.addEventListener('touchend', () => {
+  if (edgeSwipe && edgeSwipe.state === 'swiping' && edgeSwipe.progress >= 1) {
+    dioxus.send('history-' + (edgeSwipe.back ? 'back' : 'forward'));
+  }
+  endEdgeSwipe();
+});
+document.addEventListener('touchcancel', endEdgeSwipe);
 await new Promise(() => {});
 ";
 
