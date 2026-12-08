@@ -235,6 +235,8 @@ async fn an_interactive_run_is_registered_kept_alive_and_settled_once() -> anyho
             None,
         )
         .await?;
+    assert!(done.changed);
+    let done = done.run;
     assert_eq!(done.status, RunStatus::Completed);
     assert_eq!(
         (done.head_sha.as_deref(), done.pr_number),
@@ -252,7 +254,8 @@ async fn an_interactive_run_is_registered_kept_alive_and_settled_once() -> anyho
             Some("late".to_owned()),
         )
         .await?;
-    assert_eq!(again, done);
+    assert!(!again.changed, "{again:?}");
+    assert_eq!(again.run, done);
     assert_eq!(client.run_heartbeat(run.id).await?, done);
     assert_eq!(client.run_get(run.id).await?, Some(done));
     Ok(())

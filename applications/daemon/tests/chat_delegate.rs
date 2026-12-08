@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use common::{Daemon, Timing, is_code};
 use ot_client::domain::{
-    ChatAccess, ChatId, CheckoutId, CheckoutKind, ChildState, NewCheckout, NewRepository,
-    RepositoryId, TurnStatus,
+    ChatAccess, ChatId, ChatSubject, CheckoutId, CheckoutKind, ChildState, NewCheckout,
+    NewRepository, RepositoryId, TurnStatus, WorkStatus,
 };
 use ot_client::{
     CHILD_STARTED_EVENT, ChildStarted, Client, DelegateTarget, NewWorktree, OtApiClient,
@@ -104,6 +104,7 @@ async fn a_delegated_child_inherits_its_parent_and_never_exceeds_it() -> anyhow:
             None,
             None,
             None,
+            None,
         )
         .await?;
     assert_eq!(child.chat.parent_chat_id, Some(parent.chat.id));
@@ -143,6 +144,7 @@ async fn a_delegated_child_inherits_its_parent_and_never_exceeds_it() -> anyhow:
             None,
             settings(Some(ChatAccess::FullAccess), None),
             None,
+            None,
         )
         .await;
     assert!(is_code(&above, codes::INVALID), "{above:?}");
@@ -152,6 +154,7 @@ async fn a_delegated_child_inherits_its_parent_and_never_exceeds_it() -> anyhow:
             "Read the docs".to_owned(),
             None,
             settings(Some(ChatAccess::Supervised), None),
+            None,
             None,
         )
         .await?;
@@ -174,6 +177,7 @@ async fn a_delegated_child_inherits_its_parent_and_never_exceeds_it() -> anyhow:
             None,
             settings(None, Some(vec![target])),
             None,
+            None,
         )
         .await;
     assert!(is_code(&targets, codes::INVALID));
@@ -186,11 +190,12 @@ async fn a_delegated_child_inherits_its_parent_and_never_exceeds_it() -> anyhow:
             Some(DelegateTarget::Machine {
                 machine: "studio".to_owned(),
             }),
+            None,
         )
         .await;
     assert!(is_code(&machine, codes::INVALID));
     let unknown = client
-        .chat_delegate(ChatId::new_v7(), "x".to_owned(), None, None, None)
+        .chat_delegate(ChatId::new_v7(), "x".to_owned(), None, None, None, None)
         .await;
     assert!(is_code(&unknown, codes::NOT_FOUND));
     Ok(())
@@ -255,6 +260,7 @@ async fn a_new_chat_or_a_child_can_start_in_a_new_worktree() -> anyhow::Result<(
                 base: None,
                 branch: Some("try/it".to_owned()),
             }),
+            None,
         )
         .await?;
     assert!(child.chat.targets.is_empty());
@@ -293,10 +299,10 @@ async fn stopping_a_parent_stops_its_children_and_a_busy_parent_is_not_archived(
         )
         .await?;
     let child = client
-        .chat_delegate(parent.chat.id, "Work".to_owned(), None, None, None)
+        .chat_delegate(parent.chat.id, "Work".to_owned(), None, None, None, None)
         .await?;
     let grandchild = client
-        .chat_delegate(child.chat.id, "Help".to_owned(), None, None, None)
+        .chat_delegate(child.chat.id, "Help".to_owned(), None, None, None, None)
         .await?;
     wait_status(&client, grandchild.chat.id, TurnStatus::Running).await?;
 
@@ -329,5 +335,155 @@ async fn stopping_a_parent_stops_its_children_and_a_busy_parent_is_not_archived(
     let archived = client.chat_archive(parent.chat.id, Some(true)).await?;
     assert!(archived.archived_at.is_some());
     wait_status(&client, child.chat.id, TurnStatus::Cancelled).await?;
+    Ok(())
+}
+
+/// The stdout of the recorded `simple-turn` session, as the CLI would print it.
+fn simple_turn_stdout() -> anyhow::Result<String> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/replays/claude/simple-turn.ndjson");
+    let mut out = String::new();
+    for line in std::fs::read_to_string(path)?.lines() {
+        let frame: serde_json::Value = serde_json::from_str(line)?;
+        if frame["channel"] == "stdout"
+            && let Some(data) = frame["data"].as_str()
+        {
+            out.push_str(data.trim_end());
+            out.push('\n');
+        }
+    }
+    Ok(out)
+}
+
+async fn wait_task(
+    client: &Client,
+    task: ot_client::domain::TaskId,
+    status: WorkStatus,
+) -> anyhow::Result<()> {
+    let deadline = tokio::time::Instant::now() + common::PATIENCE;
+    loop {
+        let found = client.task_get(task).await?.map(|t| t.status);
+        if found == Some(status) {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            tokio::time::Instant::now() < deadline,
+            "the task stayed {found:?}, not {status:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_child_bound_to_a_task_starts_it_and_its_subject_is_the_task() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let otd = start(dir.path()).await?;
+    let client = otd.unix().await?;
+    let (_, target) = checkout(&client, dir.path()).await?;
+    let (plan, tasks) = common::plan_with_tasks(&client, 2).await?;
+    let parent = client
+        .chat_send(
+            None,
+            "Coordinate".to_owned(),
+            None,
+            settings(None, Some(vec![target])),
+        )
+        .await?;
+
+    let child = client
+        .chat_delegate(
+            parent.chat.id,
+            "Do task 0".to_owned(),
+            None,
+            None,
+            None,
+            Some(tasks[0].id),
+        )
+        .await?;
+    assert_eq!(
+        child.turn.subject,
+        Some(ChatSubject {
+            plan_id: plan.id,
+            task_id: Some(tasks[0].id)
+        })
+    );
+    assert_eq!(child.chat.title, "task 0");
+    // The stand-in never finishes, so the task stays started.
+    wait_task(&client, tasks[0].id, WorkStatus::InProgress).await?;
+
+    // A subject naming another task, or a task that does not exist, is refused.
+    let other = client
+        .chat_delegate(
+            parent.chat.id,
+            "Do task 0".to_owned(),
+            None,
+            Some(TurnSettings {
+                subject: Some(ChatSubject {
+                    plan_id: plan.id,
+                    task_id: Some(tasks[1].id),
+                }),
+                ..TurnSettings::default()
+            }),
+            None,
+            Some(tasks[0].id),
+        )
+        .await;
+    assert!(is_code(&other, codes::INVALID), "{other:?}");
+    let missing = client
+        .chat_delegate(
+            parent.chat.id,
+            "Do it".to_owned(),
+            None,
+            None,
+            None,
+            Some(ot_client::domain::TaskId::new_v7()),
+        )
+        .await;
+    assert!(is_code(&missing, codes::NOT_FOUND), "{missing:?}");
+    let untouched = client.task_get(tasks[1].id).await?.map(|t| t.status);
+    assert_ne!(untouched, Some(WorkStatus::InProgress));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_child_bound_to_a_task_completes_it_on_a_clean_finish() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("plain.out"), simple_turn_stdout()?)?;
+    let fake = dir.path().join("fake-claude");
+    std::fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\n{}cat '{}'\n",
+            common::FAKE_CLI_PROBE,
+            dir.path().join("plain.out").display()
+        ),
+    )?;
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755))?;
+    let otd =
+        Daemon::start_with_env(dir.path(), FAST, &[], &[("OT_CLAUDE_BIN", fake.as_path())]).await?;
+    let client = otd.unix().await?;
+    let (_, target) = checkout(&client, dir.path()).await?;
+    let (_, tasks) = common::plan_with_tasks(&client, 1).await?;
+    let parent = client
+        .chat_send(
+            None,
+            "Coordinate".to_owned(),
+            None,
+            settings(None, Some(vec![target])),
+        )
+        .await?;
+    let child = client
+        .chat_delegate(
+            parent.chat.id,
+            "Do the task".to_owned(),
+            None,
+            None,
+            None,
+            Some(tasks[0].id),
+        )
+        .await?;
+    wait_status(&client, child.chat.id, TurnStatus::Completed).await?;
+    wait_task(&client, tasks[0].id, WorkStatus::Completed).await?;
     Ok(())
 }

@@ -574,6 +574,12 @@ impl Reaper {
             }
         };
 
+        // Removing and pruning change the primary checkout's worktree list, which a loop
+        // starting in the same repository may be adding to: take turns (plan 01a25266).
+        let locked = match primary {
+            Some(primary) => Some(ot_git::lock_repository(primary, cancel).await?),
+            None => None,
+        };
         if *folder_exists && let Some(primary) = primary {
             // The repository's own approved `remove` command runs in place of git when it has
             // one (OT plan a2a61f62, decision 15); one that fails keeps the worktree.
@@ -604,6 +610,7 @@ impl Reaper {
         {
             tracing::warn!(path = %checkout.path, %why, "git worktree prune failed");
         }
+        drop(locked);
         match self.store.deregister_checkout(&checkout.path).await {
             Ok(_) | Err(StoreError::NotFound(_)) => {}
             Err(StoreError::Invalid(why)) => {

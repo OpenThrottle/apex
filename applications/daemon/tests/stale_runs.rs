@@ -130,8 +130,13 @@ async fn run_start_records_the_model_branch_and_driver() -> anyhow::Result<()> {
     let otd = Daemon::start(dir.path(), timing).await?;
     let client = otd.unix().await?;
     let (plan, _) = plan_with_tasks(&client, 1).await?;
+    let (second, _) = plan_with_tasks(&client, 1).await?;
+    let (third, _) = plan_with_tasks(&client, 1).await?;
 
     let plain = client.run_start(plan.id, None, None, None).await?;
+    // Each start is a loop, and a plan holds one active loop at a time (OT plan 01a25266).
+    let again = client.run_start(plan.id, None, None, None).await;
+    assert!(is_code(&again, codes::LOOP_REFUSED), "{again:?}");
     assert_eq!(
         (plain.driver.as_str(), plain.model, plain.branch),
         ("claude", None, None),
@@ -139,7 +144,7 @@ async fn run_start_records_the_model_branch_and_driver() -> anyhow::Result<()> {
     );
     let full = client
         .run_start(
-            plan.id,
+            second.id,
             Some("opus".into()),
             Some("feat/x".into()),
             Some("claude".into()),
@@ -154,7 +159,7 @@ async fn run_start_records_the_model_branch_and_driver() -> anyhow::Result<()> {
         (full.driver, full.model, full.branch)
     );
     let partial = client
-        .run_start(plan.id, Some("sonnet".into()), None, None)
+        .run_start(third.id, Some("sonnet".into()), None, None)
         .await?;
     assert_eq!(
         (partial.driver.as_str(), partial.model.as_deref()),

@@ -714,6 +714,10 @@ async fn the_agent_and_validation_get_an_allowlisted_environment() -> anyhow::Re
             format!("OT_RUN_ID={}", run.id),
             format!("OT_PLAN_ID={}", plan.id),
             format!("OT_TASK_ID={}", tasks[0].id),
+            format!(
+                "OT_LOOP_ID={}",
+                run.loop_id.context("the run is a loop's attempt")?
+            ),
             "OTD_SOCKET=".to_owned(),
             "PATH=".to_owned(),
         ] {

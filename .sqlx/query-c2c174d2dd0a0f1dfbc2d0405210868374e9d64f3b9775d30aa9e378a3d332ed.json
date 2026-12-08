@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chain_entries SET base_branch = ?2, updated_at = ?3 WHERE run_id = ?1\n         RETURNING chain_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "chain_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chain_entries",
+            "name": "chain_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "c2c174d2dd0a0f1dfbc2d0405210868374e9d64f3b9775d30aa9e378a3d332ed"
+}

@@ -108,7 +108,7 @@ pub mod issue_settings;
 pub mod issues;
 pub mod issues_prefs;
 pub mod local_models_settings;
-pub mod loop_queue;
+pub mod loops;
 pub mod mcp_import;
 pub mod mcp_settings;
 pub mod memory;
@@ -278,9 +278,11 @@ pub use issues_prefs::IssuesPrefs;
 pub use local_models_settings::{
     LocalChoiceView, LocalModelsInput, LocalModelsSettingsView, LocalModelsTestView,
 };
-pub use loop_queue::{
-    LoopActionView, LoopCardState, LoopCardView, LoopModel, LoopPhase, LoopQueueInput,
-    LoopQueuePanelView, LoopQueueWrite, LoopSegmentView, LoopSettingsView, LoopStopConfirmView,
+pub use loops::{
+    ChainCardState, ChainCardView, ChainInput, ChainPanelView, ChainPhase, ChainRowView,
+    ChainSegmentView, ChainSettingsView, ChainWrite, LoopActionView, LoopNodeView,
+    LoopPlanChoiceView, LoopRowView, LoopStateView, LoopStopConfirmView, LoopsInput, LoopsModel,
+    LoopsView, LoopsWrite,
 };
 pub use mcp_import::{
     McpImportEvent, McpImportInput, McpImportRenameView, McpImportRowView, McpImportView,
@@ -375,7 +377,7 @@ pub use run_layout::FactView;
 pub use run_output::{
     BlockNoticeView, LineSegmentView, OutputBlockView, OutputLine, OutputLineView,
 };
-pub use run_screen::{CloseOutView, LOG_WINDOW, RunView, TaskRowView, TaskSnapshot};
+pub use run_screen::{CloseOutView, LOG_WINDOW, RecoverView, RunView, TaskRowView, TaskSnapshot};
 pub use schedule_detail::{ScheduleDetailScreen, ScheduleDetailView, ScheduleRunRowView};
 pub use schedule_editor::{
     IntervalUnitChoiceView, MisfireChoiceView, PreviewFireView, ScheduleAccessChoiceView,

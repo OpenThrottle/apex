@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT l.id AS \"id!\", l.state AS \"state!\", r.id AS \"run_id!\"\n               FROM loops l\n               JOIN plan_runs r ON r.id = (SELECT p.id FROM plan_runs p WHERE p.loop_id = l.id\n                                           ORDER BY p.created_at DESC, p.id DESC LIMIT 1)\n               WHERE (l.state = 'RUNNING'\n                      OR (l.state = 'STOPPED' AND r.status IN ('QUEUED', 'IN_PROGRESS')))\n                 AND NOT EXISTS (SELECT 1 FROM chain_entries e\n                                 WHERE e.loop_id = l.id AND e.state = 'RUNNING')\n               ORDER BY l.created_at, l.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "loops",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "state!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "loops",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "run_id!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "6c368c9a853ce6c3b00a315a6e63445697c4c2e4739929c22412dbc1c9920baa"
+}

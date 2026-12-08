@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM chain_entries WHERE chain_id = ?1 AND plan_id = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "cad3ce1e6fe59d34a805eb6afb0b47f00c98b05c6426de4b70c7690e1cdd7ec4"
+}

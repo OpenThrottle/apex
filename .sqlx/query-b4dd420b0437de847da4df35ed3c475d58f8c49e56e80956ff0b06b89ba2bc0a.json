@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chains SET state = ?2, stop_requested_at = ?3, updated_at = ?4 WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "b4dd420b0437de847da4df35ed3c475d58f8c49e56e80956ff0b06b89ba2bc0a"
+}

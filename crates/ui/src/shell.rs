@@ -366,6 +366,7 @@ pub fn Shell(view: AppView) -> Element {
             "content"
         };
     let online = view.connection.online;
+    let loops = view.loops.clone();
     let commander = view.commander.clone();
     let toasts = view.toasts.clone();
     let toast_overflow = view.toast_overflow;
@@ -422,8 +423,8 @@ pub fn Shell(view: AppView) -> Element {
                 ConnectionRow { problem: view.problem.clone(), connection: view.connection.clone() }
                 div { class: "{content_class}", "data-pan": "",
                     match view.screen {
-                        ScreenView::Plans { view } => rsx! { plans::PlansScreen { view } },
-                        ScreenView::PlanDetail { view } => rsx! { detail::DetailScreen { view, online } },
+                        ScreenView::Plans { view } => rsx! { plans::PlansScreen { view, loops } },
+                        ScreenView::PlanDetail { view } => rsx! { detail::DetailScreen { view, online, loops: loops.clone() } },
                         ScreenView::TaskDetail { view } => rsx! { task::TaskScreen { view, online } },
                         ScreenView::Run { view } => rsx! { run::RunScreen { view } },
                         ScreenView::Projects { view } => rsx! { projects::ProjectsScreen { view } },
@@ -434,7 +435,8 @@ pub fn Shell(view: AppView) -> Element {
                         ScreenView::Issues { view } => rsx! { issues::IssuesScreen { view } },
                         ScreenView::Search { view } => rsx! { search::SearchScreen { view } },
                         ScreenView::Usage { view } => rsx! { usage::UsageScreen { view } },
-                        ScreenView::Settings { view } => rsx! { settings::SettingsScreen { view } },
+                        ScreenView::Loops => rsx! { crate::loops::LoopsScreen { view: loops.clone() } },
+                        ScreenView::Settings { view } => rsx! { settings::SettingsScreen { view, loops: loops.clone() } },
                         ScreenView::ChatList { view, .. } => rsx! {
                             ChatsLayout { list: Some(view), chat: None, online }
                         },
@@ -921,6 +923,7 @@ fn TabBar(
                             }
                         }
                     }
+                    {button(Tab::Loops)}
                 }
                 div { class: "tab-section", role: "group", aria_label: "Work",
                     div { class: "tab-heading", "Work" }
@@ -1103,6 +1106,7 @@ const fn tab_label(tab: Tab) -> &'static str {
         Tab::Issues => "Issues",
         Tab::Search => "Search",
         Tab::Usage => "Usage",
+        Tab::Loops => "Loops",
         Tab::Settings => "Settings",
     }
 }
@@ -1123,6 +1127,8 @@ const fn tab_icon(tab: Tab) -> &'static str {
         Tab::Issues => "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM12 8v5M12 16h.01",
         Tab::Search => "M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14zM20 20l-4-4",
         Tab::Usage => "M4 20V10M10 20V4M16 20v-8M22 20H2",
+        // Two arrows chasing round a circle: work that goes round until it is done.
+        Tab::Loops => "M20 12a8 8 0 0 1-13.7 5.7M4 12a8 8 0 0 1 13.7-5.7M18 2.5v4h-4M6 21.5v-4h4",
         Tab::Settings => {
             "M12 8a4 4 0 1 0 0 8a4 4 0 0 0 0-8zM12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"
         }

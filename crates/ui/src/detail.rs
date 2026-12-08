@@ -1,19 +1,20 @@
-//! The plan detail: fields, ordered tasks, runs, start and cancel.
+//! The plan detail: fields, ordered tasks, its loop and every attempt, start and cancel.
 
 use dioxus::prelude::*;
-use ot_app_core::{Intent, PlanDetailView, PlanProjectEditView, PlanTab, RunConfigView};
+use ot_app_core::{Intent, LoopsView, PlanDetailView, PlanProjectEditView, PlanTab, RunConfigView};
 
 use crate::badge::{Badge, BadgeSize};
 use crate::common::{ActionButton, Dot, Empty, Field, Pill, date_time, send};
 use crate::composer::Picker;
 use crate::dock::Dock;
 use crate::inspector::DetailLayout;
+use crate::loops::LoopRow;
 use crate::markdown::Markdown;
 use crate::popover_list::UnderlineTabs;
 use crate::shell::ScreenBanner;
 
 #[component]
-pub fn DetailScreen(view: PlanDetailView, online: bool) -> Element {
+pub fn DetailScreen(view: PlanDetailView, online: bool, loops: LoopsView) -> Element {
     rsx! {
         DetailLayout {
             open: view.inspector_open,
@@ -43,7 +44,7 @@ pub fn DetailScreen(view: PlanDetailView, online: bool) -> Element {
                         BriefTab { view: view.clone() }
                     },
                     PlanTab::Runs => rsx! {
-                        RunsTab { view: view.clone() }
+                        RunsTab { view: view.clone(), loops: loops.clone() }
                     },
                     PlanTab::Output => rsx! {
                         OutputTab { view: view.clone() }
@@ -175,17 +176,31 @@ fn BriefTab(view: PlanDetailView) -> Element {
     }
 }
 
+/// The plan's loop (its state, settings and controls) over every attempt, newest first.
 #[component]
-fn RunsTab(view: PlanDetailView) -> Element {
+fn RunsTab(view: PlanDetailView, loops: LoopsView) -> Element {
     let plan_id = view.plan_id.clone();
+    let looped = loops.loop_of(&plan_id).cloned();
+    let attempts = view.runs.len();
     rsx! {
-        if view.runs.is_empty() {
-            Empty { text: "No runs yet" }
-        } else {
-            ul { class: "card list",
-                for run in view.runs.iter() {
+        div { class: "plan-loop",
+            if let Some(row) = looped {
+                div { class: "loops-tree", role: "list", aria_label: "Loop",
+                    LoopRow { row, depth: 0, tree: false, on_plan: true }
+                }
+            }
+            if view.runs.is_empty() {
+                Empty { text: "No attempts yet. Start a loop to make the first." }
+            } else {
+                h3 { class: "loops-heading", "Attempts" }
+            }
+        }
+        if !view.runs.is_empty() {
+            ul { class: "card list", aria_label: "Attempts",
+                for (index, run) in view.runs.iter().enumerate() {
                     {
                         let (plan_id, run_id) = (plan_id.clone(), run.id.clone());
+                        let number = attempts - index;
                         rsx! {
                             li { key: "{run.id}",
                                 button {
@@ -193,7 +208,7 @@ fn RunsTab(view: PlanDetailView) -> Element {
                                     onclick: move |_| send(Intent::OpenRun { plan_id: plan_id.clone(), run_id: Some(run_id.clone()) }),
                                     Dot { tone: run.tone, active: run.is_active }
                                     div { class: "row-main",
-                                        div { class: "row-title", "{run.status_label} · {run.driver}" }
+                                        div { class: "row-title", "Attempt {number} · {run.status_label} · {run.driver}" }
                                         div { class: "row-sub",
                                             "{date_time(run.created_at_ms)}"
                                             if let Some(branch) = &run.branch {

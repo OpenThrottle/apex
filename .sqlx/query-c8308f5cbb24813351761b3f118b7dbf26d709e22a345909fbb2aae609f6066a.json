@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chain_entries\n                 SET state = ?3, failure_reason = ?4, finished_at = ?5, updated_at = ?5\n                 WHERE chain_id = ?1 AND plan_id = ?2\n                 RETURNING loop_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "loop_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chain_entries",
+            "name": "loop_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "c8308f5cbb24813351761b3f118b7dbf26d709e22a345909fbb2aae609f6066a"
+}

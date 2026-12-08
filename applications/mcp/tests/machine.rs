@@ -1,4 +1,4 @@
-//! delegate_task to a linked machine (plan 01a2344c): two real `otd`s, one paired to the other the
+//! delegate_chat to a linked machine (plan 01a2344c): two real `otd`s, one paired to the other the
 //! way a phone is, and the real `ot-mcp` reaching the second with the saved credentials.
 
 use std::path::{Path, PathBuf};
@@ -137,7 +137,7 @@ fn text_of(content: &[ContentBlock]) -> String {
 }
 
 #[tokio::test]
-async fn delegate_task_starts_a_child_on_a_linked_machine() -> anyhow::Result<()> {
+async fn delegate_chat_starts_a_child_on_a_linked_machine() -> anyhow::Result<()> {
     let here_dir = tempfile::tempdir()?;
     let there_dir = tempfile::tempdir()?;
     let here = Daemon::start(here_dir.path()).await?;
@@ -176,7 +176,7 @@ async fn delegate_task_starts_a_child_on_a_linked_machine() -> anyhow::Result<()
                 bail!("arguments are an object");
             };
             Ok(peer
-                .call_tool(CallToolRequestParams::new("delegate_task").with_arguments(arguments))
+                .call_tool(CallToolRequestParams::new("delegate_chat").with_arguments(arguments))
                 .await?)
         }
     };

@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT (SELECT count(*) FROM loops l\n                   WHERE l.parent_loop_id = ?1\n                     AND NOT EXISTS (SELECT 1 FROM chain_entries e\n                                     JOIN chains c ON c.id = e.chain_id\n                                     WHERE e.loop_id = l.id AND c.parent_loop_id = ?1))\n                + (SELECT count(*) FROM chains WHERE parent_loop_id = ?1) AS \"n!: i64\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "n!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "e41dfc40e6fd9146173552dded932ef8c518048f38b073bb977159b66d0d147d"
+}

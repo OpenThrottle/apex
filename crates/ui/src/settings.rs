@@ -7,11 +7,11 @@ use dioxus::prelude::*;
 use ot_app_core::{
     AgentRowView, AppearanceScheme, BrowserInput, BrowserSettingsView, BrowserSitesView,
     DictationModelStatus, DictationSettingsView, ExtraPathView, FontChoice, FontRowView, Intent,
-    LocalModelsInput, LocalModelsSettingsView, NotificationsView, ScheduledWorktreeInput,
-    ScheduledWorktreesView, SettingsPage, SettingsView, TerminalFont, TerminalSettingsInput,
-    TerminalSettingsView, TerminalShellRowView, TextGenChoiceView, TextGenInput,
-    TextGenSettingsView, Tone, WakeView, WorktreeCommandsView, WorktreeField, WorktreeGroup,
-    WorktreeInput, WorktreeSettingsView,
+    LocalModelsInput, LocalModelsSettingsView, LoopsInput, LoopsView, NotificationsView,
+    ScheduledWorktreeInput, ScheduledWorktreesView, SettingsPage, SettingsView, TerminalFont,
+    TerminalSettingsInput, TerminalSettingsView, TerminalShellRowView, TextGenChoiceView,
+    TextGenInput, TextGenSettingsView, Tone, WakeView, WorktreeCommandsView, WorktreeField,
+    WorktreeGroup, WorktreeInput, WorktreeSettingsView,
 };
 
 use crate::agent_clients::AgentClientsPage;
@@ -24,7 +24,8 @@ use crate::model_download::ModelDownloadRow;
 use crate::pairing::DevicesSection;
 use crate::phone::PhoneAccessSection;
 use crate::settings_rows::{
-    AdvancedRow, ChoiceRow, InactiveRow, PlainRow, ScopeBar, SettingsSection, TextRow, ToggleRow,
+    AdvancedRow, Chevron, ChoiceRow, InactiveRow, PlainRow, ScopeBar, SettingsSection, TextRow,
+    ToggleRow,
 };
 use crate::source_control::SourceControlSection;
 use crate::text_scale::{TextScale, TextZoom, zoom};
@@ -54,7 +55,7 @@ fn terminal_settings(input: TerminalSettingsInput) {
 }
 
 #[component]
-pub fn SettingsScreen(view: SettingsView) -> Element {
+pub fn SettingsScreen(view: SettingsView, loops: LoopsView) -> Element {
     // Another screen can send the user to one section (the composer's mic to Dictation): scroll
     // there once per request.
     let reveal = view.reveal.clone();
@@ -72,7 +73,7 @@ pub fn SettingsScreen(view: SettingsView) -> Element {
         div { class: "screen",
             PagePicker { view: view.clone() }
             match view.page {
-                SettingsPage::General => rsx! { GeneralPage { view } },
+                SettingsPage::General => rsx! { GeneralPage { view, loops } },
                 SettingsPage::Appearance => rsx! { AppearancePage {} },
                 SettingsPage::Agents => rsx! { AgentsPage { view } },
                 SettingsPage::Worktrees => rsx! {
@@ -122,7 +123,7 @@ fn PagePicker(view: SettingsView) -> Element {
 
 /// General: the connection, search, the offline cache and dictation.
 #[component]
-fn GeneralPage(view: SettingsView) -> Element {
+fn GeneralPage(view: SettingsView, loops: LoopsView) -> Element {
     let mode = view
         .search_mode
         .clone()
@@ -164,6 +165,7 @@ fn GeneralPage(view: SettingsView) -> Element {
                 }
             }
         }
+        LoopsSection { view: loops }
         if let Some(wake) = view.wake.clone() {
             WakeSection { view: wake }
         }
@@ -177,6 +179,38 @@ fn GeneralPage(view: SettingsView) -> Element {
         }
         DictationSection { view: view.dictation.clone() }
         ShellSection { view: view.terminal.clone() }
+    }
+}
+
+/// Loops: how many may run at once (`loops.maxConcurrent`). One beyond the cap waits for a slot;
+/// raising it starts waiting loops at once, lowering it lets running ones finish.
+#[component]
+fn LoopsSection(view: LoopsView) -> Element {
+    let total = view.slots_total;
+    rsx! {
+        SettingsSection { title: "Loops".to_owned(),
+            PlainRow {
+                id: "loops-slots",
+                label: "Loops at once".to_owned(),
+                description: "A loop started beyond this waits for a slot. Lowering it lets running loops finish.".to_owned(),
+                span { class: "ws-select",
+                    select {
+                        aria_labelledby: "loops-slots-title",
+                        aria_describedby: "loops-slots-desc",
+                        disabled: !view.loaded || !view.can_create,
+                        onchange: move |event| {
+                            if let Ok(slots) = event.value().parse::<u32>() {
+                                send(Intent::Loops { input: LoopsInput::SetMaxConcurrent { slots } });
+                            }
+                        },
+                        for n in 1..=view.slots_max {
+                            option { key: "{n}", value: "{n}", selected: n == total, "{n}" }
+                        }
+                    }
+                    Chevron { down: true }
+                }
+            }
+        }
     }
 }
 

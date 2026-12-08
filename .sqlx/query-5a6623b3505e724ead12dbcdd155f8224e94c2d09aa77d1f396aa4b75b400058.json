@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT coalesce(max(position), 0) + 1 AS \"n!: i64\" FROM chain_entries\n           WHERE chain_id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "n!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "5a6623b3505e724ead12dbcdd155f8224e94c2d09aa77d1f396aa4b75b400058"
+}

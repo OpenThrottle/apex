@@ -14,6 +14,10 @@ use serde_json::{Value, json};
 
 /// The environment variable that carries the run id to the agent, and so to its hooks.
 pub const RUN_ID_ENV: &str = "OT_RUN_ID";
+
+/// The variable a loop's attempt gives its processes with the loop's id (OT plan 01a25266): the
+/// parent `ot-mcp` names when the agent delegates a loop or chain.
+pub const LOOP_ID_ENV: &str = "OT_LOOP_ID";
 /// The environment variable that tells `ot` where the daemon's socket is.
 pub const SOCKET_ENV: &str = "OTD_SOCKET";
 

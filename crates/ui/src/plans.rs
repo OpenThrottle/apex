@@ -1,22 +1,21 @@
-//! The plans list: a toolbar (title filter, Group, Sort, New plan), status tabs with counts, and
-//! one row per plan under group headers. The layout is a row of the list and, later, a right-hand
-//! panel (`.plans-layout`), so the Loop queue can sit beside it without reshaping the list.
+//! The plans list: a toolbar (title filter, Group, Sort, Loops), status tabs with counts, and one
+//! row per plan under group headers. A row's menu starts the plan's loop or adds it to a chain;
+//! the loops themselves are the sidebar's Loops view (`crate::loops`).
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    Intent, NO_PROJECT_FOOTER, NO_PROJECT_LABEL, PlanGroupView, PlanRowView, PlansView,
-    ProjectChoice, ProjectRefView, Tab, UnderlineTabView, project_items,
+    Intent, LoopsInput, LoopsView, NO_PROJECT_FOOTER, NO_PROJECT_LABEL, PlanGroupView, PlanRowView,
+    PlansView, ProjectChoice, ProjectRefView, Tab, UnderlineTabView, project_items,
 };
 
 use crate::badge::{Badge, BadgeSize};
-use crate::common::{Dot, Empty, Icon, Progress, Wide, send, tone};
-use crate::loop_queue::{Drag, DragState, LoopQueuePanel};
+use crate::common::{Dot, Empty, Icon, Progress, send, tone};
 use crate::popover_list::{SearchPopover, UnderlineTabs};
 
 const ICON_MORE: &str = "M5 12h.01M12 12h.01M19 12h.01";
 
 #[component]
-pub fn PlansScreen(view: PlansView) -> Element {
+pub fn PlansScreen(view: PlansView, loops: LoopsView) -> Element {
     let tabs: Vec<UnderlineTabView> = view
         .filters
         .iter()
@@ -30,14 +29,13 @@ pub fn PlansScreen(view: PlansView) -> Element {
         .iter()
         .find(|o| o.selected)
         .map_or_else(String::new, |o| o.label.clone());
-    let wide: Wide = use_context();
-    let wide = wide.0();
-    let drag = use_signal(|| None::<Drag>);
-    use_context_provider(|| DragState(drag));
-    let mut collapsed = use_signal(|| false);
-    let mut sheet = use_signal(|| false);
-    let queue_open = if wide { !collapsed() } else { sheet() };
-    let queue_count = view.loop_queue.plan_count;
+    // A row's menu can add the plan to any chain that is not yet running it.
+    let add_to: Vec<(String, String)> = loops
+        .chains
+        .iter()
+        .filter(|c| c.can_add)
+        .map(|c| (c.chain_id.clone(), c.name.clone()))
+        .collect();
     let grouped = view.grouped;
     let filtered =
         !view.title.trim().is_empty() || view.project_filter.is_some() || view.no_project_filter;
@@ -121,19 +119,11 @@ pub fn PlansScreen(view: PlansView) -> Element {
                         }
                         button {
                             class: "btn toolbar-btn",
-                            aria_haspopup: if wide { "false" } else { "dialog" },
-                            aria_expanded: "{queue_open}",
-                            title: if queue_open { "Hide the loop queue" } else { "Show the loop queue" },
-                            onclick: move |_| {
-                                if wide {
-                                    collapsed.toggle();
-                                } else {
-                                    sheet.toggle();
-                                }
-                            },
-                            span { class: "plans-key-label", "Loop queue" }
-                            if queue_count > 0 {
-                                " {queue_count}"
+                            title: "Show the loops and chains",
+                            onclick: move |_| send(Intent::OpenTab { tab: Tab::Loops }),
+                            span { class: "plans-key-label", "Loops" }
+                            if loops.loaded {
+                                " {loops.slots_used}/{loops.slots_total}"
                             }
                         }
                         // No plan-creation intent exists yet, so there is no "New plan" button.
@@ -190,12 +180,12 @@ pub fn PlansScreen(view: PlansView) -> Element {
                     div { class: "plans-list",
                         if grouped {
                             for group in view.groups.iter() {
-                                PlanGroupSection { key: "{group.label}", group: group.clone() }
+                                PlanGroupSection { key: "{group.label}", group: group.clone(), add_to: add_to.clone() }
                             }
                         } else {
                             ul { class: "plans-rows", aria_label: "Plans",
                                 for row in view.rows.iter() {
-                                    PlanListRow { key: "{row.id}", row: row.clone() }
+                                    PlanListRow { key: "{row.id}", row: row.clone(), add_to: add_to.clone() }
                                 }
                             }
                         }
@@ -209,26 +199,6 @@ pub fn PlansScreen(view: PlansView) -> Element {
                             button { class: "btn", onclick: move |_| send(Intent::LoadMorePlans),
                                 "Load more"
                             }
-                        }
-                    }
-                }
-            }
-            if wide && !collapsed() {
-                aside { class: "lq-pane",
-                    LoopQueuePanel {
-                        panel: view.loop_queue.clone(),
-                        sheet: false,
-                        onhide: move |()| collapsed.set(true),
-                    }
-                }
-            } else if !wide && sheet() {
-                div { class: "drawer-backdrop", onclick: move |_| sheet.set(false) }
-                aside { class: "drawer sheet lq-sheet", role: "dialog", aria_label: "Loop queue",
-                    div { class: "drawer-body",
-                        LoopQueuePanel {
-                            panel: view.loop_queue.clone(),
-                            sheet: true,
-                            onhide: move |()| sheet.set(false),
                         }
                     }
                 }
@@ -310,7 +280,7 @@ fn ProjectFilter(
 
 /// One group's header (its label and count) and its rows.
 #[component]
-fn PlanGroupSection(group: PlanGroupView) -> Element {
+fn PlanGroupSection(group: PlanGroupView, add_to: Vec<(String, String)>) -> Element {
     let class = match group.group {
         ot_app_core::PlanGroup::NeedsYou => "t-warning",
         ot_app_core::PlanGroup::Running => "t-active",
@@ -325,7 +295,7 @@ fn PlanGroupSection(group: PlanGroupView) -> Element {
             }
             ul { class: "plans-rows",
                 for row in group.rows.iter() {
-                    PlanListRow { key: "{row.id}", row: row.clone() }
+                    PlanListRow { key: "{row.id}", row: row.clone(), add_to: add_to.clone() }
                 }
             }
         }
@@ -335,36 +305,19 @@ fn PlanGroupSection(group: PlanGroupView) -> Element {
 /// One plan in the list: a status dot, the title over its meta line, the state note in its tone,
 /// progress, and the inline Resume or Open when the plan needs you. The whole row opens the plan.
 #[component]
-fn PlanListRow(row: PlanRowView) -> Element {
+fn PlanListRow(row: PlanRowView, add_to: Vec<(String, String)>) -> Element {
     let id = row.id.clone();
     let meta = row.meta.clone();
     let note_class = tone(row.state.tone);
-    let mut drag = use_context::<DragState>().0;
     let mut menu_open = use_signal(|| false);
-    let can_queue = row.can_queue;
+    let can_start = row.can_start_loop;
     rsx! {
         li {
             class: "plan-row",
-            draggable: can_queue,
-            ondragstart: {
-                let id = id.clone();
-                move |event: DragEvent| {
-                    let _ = event.data_transfer().set_data("text/plain", &id);
-                    event.data_transfer().set_effect_allowed("move");
-                    drag.set(Some(Drag::Plan(id.clone())));
-                }
-            },
-            ondragend: move |_| drag.set(None),
             onclick: {
                 let id = id.clone();
                 move |_| send(Intent::OpenPlan { plan_id: id.clone() })
             },
-            span {
-                class: if can_queue { "plan-row-grip" } else { "plan-row-grip off" },
-                aria_hidden: "true",
-                title: if can_queue { "Drag into the loop queue" } else { "" },
-                "\u{2807}"
-            }
             Dot { tone: row.state.tone, active: row.is_active }
             div { class: "plan-row-main",
                 // The click bubbles to the row; this is the keyboard's way in.
@@ -410,24 +363,45 @@ fn PlanListRow(row: PlanRowView) -> Element {
                                     menu_open.set(false);
                                 }
                             },
-                            if let Some(number) = row.loop_queue_number {
-                                button { role: "menuitem", disabled: true, "In loop queue \u{b7} {number}" }
+                            if let Some(label) = row.loop_label.clone() {
+                                button { role: "menuitem", disabled: true, "{label}" }
                             } else {
                                 button {
                                     role: "menuitem",
-                                    disabled: !can_queue,
-                                    title: if can_queue { "" } else { "This plan has nothing left to run" },
+                                    disabled: !can_start,
+                                    title: if can_start { "" } else { "This plan has nothing left to run" },
                                     onclick: {
                                         let id = id.clone();
                                         move |event: MouseEvent| {
                                             event.stop_propagation();
                                             menu_open.set(false);
-                                            send(Intent::LoopQueue {
-                                                input: ot_app_core::LoopQueueInput::Add { plan_id: id.clone() },
+                                            send(Intent::Loops {
+                                                input: LoopsInput::StartLoop { plan_id: id.clone() },
                                             });
                                         }
                                     },
-                                    "Add to loop queue"
+                                    "Start loop"
+                                }
+                                for (chain_id, name) in add_to.clone() {
+                                    button {
+                                        key: "{chain_id}",
+                                        role: "menuitem",
+                                        disabled: !can_start,
+                                        onclick: {
+                                            let id = id.clone();
+                                            move |event: MouseEvent| {
+                                                event.stop_propagation();
+                                                menu_open.set(false);
+                                                send(Intent::Loops {
+                                                    input: LoopsInput::Chain {
+                                                        chain_id: chain_id.clone(),
+                                                        input: ot_app_core::ChainInput::Add { plan_id: id.clone() },
+                                                    },
+                                                });
+                                            }
+                                        },
+                                        "Add to {name}"
+                                    }
                                 }
                             }
                         }

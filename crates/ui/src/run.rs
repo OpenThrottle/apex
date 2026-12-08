@@ -4,7 +4,7 @@
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    BlockNoticeView, FactView, Intent, OutputBlockView, OutputLineView, RunView, Tone,
+    BlockNoticeView, FactView, Intent, OutputBlockView, OutputLineView, RecoverView, RunView, Tone,
 };
 
 use crate::common::{Dot, Modal, Pill, Wide, send};
@@ -76,6 +76,71 @@ pub fn RunScreen(view: RunView) -> Element {
                     }
                 },
                 p { class: "para", "{close_out.message}" }
+            }
+        }
+        if let Some(recover) = &view.recover {
+            RecoverDialog { recover: recover.clone() }
+        }
+    }
+}
+
+/// "Mark recovered": asks for the pull request a failed run's work shipped as, then settles the
+/// run Completed. The number is checked in app-core; Return confirms.
+#[component]
+fn RecoverDialog(recover: RecoverView) -> Element {
+    let tip = recover.confirm_disabled_reason.clone().unwrap_or_default();
+    rsx! {
+        Modal {
+            title: recover.heading.clone(),
+            small: true,
+            onclose: move |()| send(Intent::CancelMarkRunRecovered),
+            footer: rsx! {
+                if recover.recovering {
+                    span { class: "spinner", "…" }
+                }
+                span { class: "spacer" }
+                button {
+                    r#type: "button",
+                    class: "btn",
+                    disabled: recover.recovering,
+                    onclick: move |_| send(Intent::CancelMarkRunRecovered),
+                    "{recover.cancel_label}"
+                }
+                button {
+                    r#type: "button",
+                    class: "btn primary",
+                    disabled: !recover.can_confirm,
+                    title: "{tip}",
+                    onclick: move |_| send(Intent::ConfirmMarkRunRecovered),
+                    "{recover.confirm_label}"
+                }
+            },
+            div { class: "form",
+                p { class: "para", "{recover.message}" }
+                label { class: "form-field",
+                    span { class: "field-label", "{recover.label}" }
+                    input {
+                        r#type: "text",
+                        class: "field",
+                        inputmode: "numeric",
+                        placeholder: "{recover.placeholder}",
+                        initial_value: "{recover.draft}",
+                        disabled: recover.recovering,
+                        spellcheck: false,
+                        onmounted: move |event| async move {
+                            let _ = event.set_focus(true).await;
+                        },
+                        oninput: move |event| send(Intent::SetRecoverPrNumber { text: event.value() }),
+                        onkeydown: move |event| {
+                            if event.key() == Key::Enter {
+                                send(Intent::ConfirmMarkRunRecovered);
+                            }
+                        },
+                    }
+                }
+                if let Some(error) = &recover.error {
+                    div { class: "caption danger", "{error}" }
+                }
             }
         }
     }

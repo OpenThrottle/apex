@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT count(*) AS \"n!: i64\" FROM plans p\n           WHERE p.project_id = ?1\n             AND (p.repository_id = ?2\n                  OR (p.repository_id IS NULL\n                      AND EXISTS (\n                          SELECT 1 FROM loops l\n                          WHERE l.plan_id = p.id AND l.state IN ('WAITING', 'RUNNING')\n                            AND (EXISTS (SELECT 1 FROM plan_runs r\n                                         JOIN repository_checkouts c ON c.id = r.checkout_id\n                                         WHERE r.loop_id = l.id AND c.repository_id = ?2)\n                                 OR (EXISTS (SELECT 1 FROM repositories\n                                             WHERE id = ?2 AND archived_at IS NULL)\n                                     AND (SELECT count(*) FROM project_repositories pr\n                                          JOIN repositories rp ON rp.id = pr.repository_id\n                                          WHERE pr.project_id = ?1\n                                            AND rp.archived_at IS NULL) = 1)))))",
+  "describe": {
+    "columns": [
+      {
+        "name": "n!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "dfdb3c14a9603356333ac5cf297c6194cd8c54c4a9d2fff0a8020517f668b467"
+}

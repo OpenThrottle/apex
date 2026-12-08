@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE plan_runs SET base_branch = ?2, base_sha = ?3, updated_at = ?4 WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "d4c93779501fc17546470d4edd101ca16a4c0b63a38d04fca01b70eb84f004ab"
+}

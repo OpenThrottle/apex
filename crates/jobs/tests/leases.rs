@@ -327,3 +327,82 @@ async fn an_idle_worker_wakes_for_an_enqueue_and_for_the_due_watch() -> anyhow::
     watch.await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn a_lower_priority_number_is_claimed_first_then_the_oldest() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let pool = ot_store::open_pool(&dir.path().join("otd.db")).await?;
+    let jobs = Jobs::new(pool.clone(), Duration::from_secs(60));
+    // An agent's run (1) queued first, then two user runs (0): the user runs go first, oldest
+    // first, and the agent's waits for a free slot.
+    let mut conn = pool.acquire().await?;
+    let agent = jobs
+        .enqueue_ranked_in(&mut conn, "plan_run", &json!({"n": 1}), 1)
+        .await?;
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    let first = jobs
+        .enqueue_ranked_in(&mut conn, "plan_run", &json!({"n": 2}), 0)
+        .await?;
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    let second = jobs
+        .enqueue_in(&mut conn, "plan_run", &json!({"n": 3}))
+        .await?;
+    drop(conn);
+
+    let mut order = Vec::new();
+    while let Some(lease) = jobs.claim("slot").await? {
+        order.push(lease.job.id);
+    }
+    assert_eq!(order, vec![first.id, second.id, agent.id]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_slotted_worker_claims_only_while_its_slot_is_open() -> anyhow::Result<()> {
+    let (_dir, jobs) = jobs(Duration::from_secs(60)).await?;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let config = WorkerConfig {
+        idle_poll: Duration::from_millis(20),
+        ..WorkerConfig::default()
+    };
+    // Slot 1 of a pool with one open slot: closed.
+    let (open_tx, open) = tokio::sync::watch::channel(1_usize);
+    let worker = Worker::new(jobs.clone(), Arc::new(Done(tx)), config).with_slot(1, open);
+    let (shutdown_tx, shutdown) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(worker.run(shutdown));
+
+    let job = jobs.enqueue("plan_run", &json!({})).await?;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), rx.recv())
+            .await
+            .is_err(),
+        "a closed slot claims nothing"
+    );
+    assert_eq!(
+        jobs.get(job.id).await?.map(|j| j.status),
+        Some(JobStatus::Queued),
+        "the job waits as queued"
+    );
+
+    // A second slot opens: the worker claims at once.
+    open_tx.send(2)?;
+    let ran = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await?;
+    assert_eq!(ran, Some(job.id));
+
+    // Closed again: it stops claiming, and shutdown still ends it.
+    open_tx.send(1)?;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let later = jobs.enqueue("plan_run", &json!({})).await?;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), rx.recv())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        jobs.get(later.id).await?.map(|j| j.status),
+        Some(JobStatus::Queued)
+    );
+    let _ = shutdown_tx.send(true);
+    tokio::time::timeout(Duration::from_secs(2), task).await??;
+    Ok(())
+}

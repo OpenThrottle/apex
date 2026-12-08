@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT r.loop_id AS \"loop_id!\" FROM plan_runs r\n               WHERE r.id = ?1 AND r.loop_id IS NOT NULL\n                 AND NOT EXISTS (\n                     SELECT 1 FROM plan_runs n\n                      WHERE n.loop_id = r.loop_id\n                        AND (n.created_at > r.created_at\n                             OR (n.created_at = r.created_at AND n.id > r.id)))",
+  "describe": {
+    "columns": [
+      {
+        "name": "loop_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "loop_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "1151a9690a64c3d73cab1cc56ed07a1355bae37629a672640764fb20280b2c2c"
+}

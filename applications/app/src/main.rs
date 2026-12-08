@@ -240,6 +240,7 @@ fn start_intents() -> Vec<Intent> {
             "chats" => Tab::Chats,
             "scheduled" => Tab::Scheduled,
             "usage" => Tab::Usage,
+            "loops" => Tab::Loops,
             "issues" => Tab::Issues,
             _ => Tab::Plans,
         };

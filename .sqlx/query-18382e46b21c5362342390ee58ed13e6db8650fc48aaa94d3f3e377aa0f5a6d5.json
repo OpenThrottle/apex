@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chain_entries\n         SET state = 'DONE', pr_number = ?2, pr_url = coalesce(?3, pr_url),\n             failure_reason = NULL, finished_at = coalesce(finished_at, ?4), updated_at = ?4\n         WHERE run_id = ?1 AND state = 'FAILED'\n         RETURNING chain_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "chain_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chain_entries",
+            "name": "chain_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "18382e46b21c5362342390ee58ed13e6db8650fc48aaa94d3f3e377aa0f5a6d5"
+}

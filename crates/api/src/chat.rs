@@ -185,7 +185,7 @@ pub enum DelegateTarget {
         branch: Option<String>,
     },
     /// A machine linked by pairing, by the name of its credentials file. The daemons do not talk
-    /// to each other: `chat.delegate` refuses it, and the `delegate_task` tool reaches the machine
+    /// to each other: `chat.delegate` refuses it, and the `delegate_chat` tool reaches the machine
     /// itself, starting the child there with `chat.send` (plan 01a2344c).
     Machine { machine: String },
 }

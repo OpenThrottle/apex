@@ -1,4 +1,4 @@
-//! delegate_task's linked-machine target (plan 01a2344c): a child chat on another machine's `otd`,
+//! delegate_chat's linked-machine target (plan 01a2344c): a child chat on another machine's `otd`,
 //! reached the way a phone reaches it, with the daemon's existing pairing (ADR-10, ADR-15).
 //!
 //! A linked machine is a paired-device credentials file in the machines folder

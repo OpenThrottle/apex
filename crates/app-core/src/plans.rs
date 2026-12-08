@@ -11,7 +11,6 @@ use crate::catalog::Catalog;
 use crate::client::ClientFailure;
 use crate::common::{OFFLINE_REASON, Tone, progress, run_label, work_label};
 use crate::effect::Effect;
-use crate::loop_queue::LoopQueuePanelView;
 use crate::plan_state::{PlanGroup, PlanRowActionView, PlanState, plan_state, row_action};
 use crate::project_picker::{ProjectChoice, project_choices};
 
@@ -195,11 +194,12 @@ pub struct PlanRowView {
     pub meta: String,
     /// The inline action (Resume or Open) a row that needs you carries.
     pub action: Option<PlanRowActionView>,
-    /// Its place in the loop queue (1-based, the card's number) when it is in it, whatever its
-    /// state there. Set by the app, which holds the queue.
-    pub loop_queue_number: Option<u32>,
-    /// "Add to loop queue" would do something: the plan is not in the queue and has work left.
-    pub can_queue: bool,
+    /// What keeps the plan from a new loop: "Loop running", "Waiting for a slot", "In Queue · 2",
+    /// "Running in Nightly", "Failed in Nightly". Set by the app, which holds the loops.
+    pub loop_label: Option<String>,
+    /// "Start loop" (and "Add to chain") would do something: nothing holds the plan, it has work
+    /// left and the daemon is reachable.
+    pub can_start_loop: bool,
 }
 
 /// The rows of one group of the list, under its header.
@@ -323,8 +323,6 @@ pub struct PlansView {
     pub stale: bool,
     /// Why there is nothing to show, when there is nothing.
     pub empty_message: Option<String>,
-    /// The Loop queue panel beside the list.
-    pub loop_queue: LoopQueuePanelView,
 }
 
 /// What the offline cache keeps of the list: its first page, the counts and the filter they are
@@ -406,8 +404,8 @@ pub(crate) fn plan_row(r: &PlanSnapshot, catalog: &Catalog) -> PlanRowView {
         repository,
         branch,
         meta,
-        loop_queue_number: None,
-        can_queue: false,
+        loop_label: None,
+        can_start_loop: false,
     }
 }
 
@@ -805,7 +803,6 @@ impl PlansScreen {
             loading_more: self.loading_more,
             stale: !self.online,
             empty_message,
-            loop_queue: LoopQueuePanelView::default(),
         }
     }
 }

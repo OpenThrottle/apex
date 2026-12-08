@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT position FROM chain_entries WHERE chain_id = ?1 AND state = 'QUEUED'\n             ORDER BY position, created_at, plan_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "position",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chain_entries",
+            "name": "position"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "86f3f9d396555f0b28af947a6170c54e1efa4cea771945e25e5c0aeaab1a6cf2"
+}

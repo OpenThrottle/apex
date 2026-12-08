@@ -156,6 +156,10 @@ pub struct ToolbarInput<'a> {
     pub close_out_offered: bool,
     /// Why Close out run cannot be used (offline, or a close-out in flight).
     pub close_out_block: Option<&'a str>,
+    /// The run failed: the more menu offers Mark recovered.
+    pub recover_offered: bool,
+    /// Why Mark recovered cannot be used (offline, or a recover in flight).
+    pub recover_block: Option<&'a str>,
     pub plan_id: &'a str,
 }
 
@@ -193,6 +197,13 @@ pub fn run_toolbar(input: &ToolbarInput<'_>) -> RouteToolbarView {
             close_out = close_out.disabled(reason);
         }
         more.push(close_out);
+    }
+    if input.recover_offered {
+        let mut recover = ToolbarActionView::new("Mark recovered", Intent::MarkRunRecovered);
+        if let Some(reason) = input.recover_block {
+            recover = recover.disabled(reason);
+        }
+        more.push(recover);
     }
     RouteToolbarView {
         breadcrumb: Some(BreadcrumbView::new(
@@ -327,6 +338,8 @@ mod tests {
             worktree_block: None,
             close_out_offered: false,
             close_out_block: None,
+            recover_offered: false,
+            recover_block: None,
             plan_id: "p1",
         }
     }
@@ -337,7 +350,7 @@ mod tests {
         let primary = idle.primary.expect("primary").action;
         assert_eq!(
             (primary.label.as_str(), &primary.intent),
-            ("Run plan", &Intent::StartRun)
+            ("Start loop", &Intent::StartRun)
         );
 
         let resume = run_toolbar(&ToolbarInput {

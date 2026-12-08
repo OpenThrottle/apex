@@ -1,5 +1,5 @@
 //! The plan detail's layout decisions (plan on the plans UX round): its tabs, the toolbar's
-//! primary action ("Run plan", or "Resume from task N" after a run that stopped), the banner over
+//! primary action ("Start loop", or "Resume from task N" after a run that stopped), the banner over
 //! the tasks, the progress segments and the run configuration's one-line summary. Pure functions
 //! of the plan's tasks and runs, so the detail screen only gathers the inputs and both UIs draw
 //! the result.
@@ -21,6 +21,7 @@ pub enum PlanTab {
     Tasks,
     /// The plan's description.
     Brief,
+    /// The plan's loop and every attempt (its runs), labelled "Loop".
     Runs,
     Output,
 }
@@ -33,7 +34,7 @@ impl PlanTab {
         match self {
             Self::Tasks => "Tasks",
             Self::Brief => "Brief",
-            Self::Runs => "Runs",
+            Self::Runs => "Loop",
             Self::Output => "Output",
         }
     }
@@ -94,7 +95,7 @@ pub fn resume_position(statuses: &[WorkStatus], latest: Option<RunStatus>) -> Op
 #[must_use]
 pub fn primary_label(resume_from: Option<usize>) -> String {
     resume_from.map_or_else(
-        || "Run plan".to_owned(),
+        || "Start loop".to_owned(),
         |n| format!("Resume from task {n}"),
     )
 }
@@ -270,7 +271,7 @@ mod tests {
         let tabs = tab_views(PlanTab::Tasks, 9, 0, None, None);
         assert_eq!(
             tabs.iter().map(|t| t.label.as_str()).collect::<Vec<_>>(),
-            ["Tasks", "Brief", "Runs", "Output"]
+            ["Tasks", "Brief", "Loop", "Output"]
         );
         assert_eq!(tabs[0].count, Some(9));
         assert_eq!(tabs[2].count, None);
@@ -305,7 +306,7 @@ mod tests {
         assert_eq!(resume_position(&tasks, None), None);
         assert_eq!(resume_position(&[Completed], Some(RunStatus::Stale)), None);
         assert_eq!(primary_label(Some(3)), "Resume from task 3");
-        assert_eq!(primary_label(None), "Run plan");
+        assert_eq!(primary_label(None), "Start loop");
     }
 
     #[test]
@@ -401,7 +402,7 @@ mod tests {
         );
         let primary = toolbar.primary.expect("primary");
         assert!(primary.is_split() && primary.action.enabled());
-        assert_eq!(primary.action.label, "Run plan");
+        assert_eq!(primary.action.label, "Start loop");
         assert!(primary.menu[0].label.contains("Claude Code · Auto model"));
 
         let blocked = plan_toolbar(&ToolbarInput {

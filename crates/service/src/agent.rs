@@ -63,6 +63,14 @@ pub(crate) const AGENT_READ: &[&str] = &[
     "terminals.readScreen",
     "scheduling.list",
     "scheduling.get",
+    // Loops and chains (OT plan 01a25266): an agent reads what it and others delegated.
+    "loop.get",
+    "loop.active",
+    "loop.overview",
+    "loop.listByPlan",
+    "loop.children",
+    "chain.get",
+    "chain.list",
     // `ot-mcp --browser` reaches the browser through this; it returns a port and nothing else. The
     // other browser methods (status, open, clearProfile) stay the user's.
     "browser.ensure",
@@ -108,6 +116,10 @@ pub(crate) const AGENT_LAUNCH: &[&str] = &[
     "issues.update",
     "chat.delegate",
     "chat.send",
+    // A running loop's agent delegates child loops and chains (OT plan 01a25266, decisions
+    // 8-11), from its own loop only; stopping, deleting and the rest stay the user's.
+    "loop.delegate",
+    "chain.delegate",
 ];
 
 /// What the full tier adds to [`AGENT_LAUNCH`]: deletes and schedules. Anything that changes the
@@ -157,6 +169,17 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "browser.clearProfile",
     "browser.open",
     "browser.status",
+    "chain.add",
+    "chain.clearFinished",
+    "chain.create",
+    "chain.delete",
+    "chain.pause",
+    "chain.remove",
+    "chain.reorder",
+    "chain.retry",
+    "chain.start",
+    "chain.stop",
+    "chain.updateSettings",
     "chat.addRepositories",
     // "Looked at" is the user's own mark; an agent never sets it.
     "chat.changes.mark",
@@ -252,17 +275,13 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "localModels.get",
     "localModels.set",
     "localModels.test",
-    // The loop queue is the user's to drive from the app; an agent starts plans with run.register.
-    "loopQueue.add",
-    "loopQueue.clearFinished",
-    "loopQueue.get",
-    "loopQueue.pause",
-    "loopQueue.remove",
-    "loopQueue.reorder",
-    "loopQueue.retry",
-    "loopQueue.start",
-    "loopQueue.stop",
-    "loopQueue.updateSettings",
+    // Loops and chains are the user's to drive from the app; an agent registers its own run with
+    // run.register (delegating children is OT plan 01a25266's delegate tools).
+    "loop.delete",
+    "loop.resume",
+    "loop.start",
+    "loop.stop",
+    "loop.updateSettings",
     "model.status",
     "model.fetch",
     "model.fetchCancel",

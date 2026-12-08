@@ -374,7 +374,7 @@ pub struct Chat {
     /// The chat this one was forked from, when it was.
     #[serde(default)]
     pub forked_from_chat_id: Option<ChatId>,
-    /// The chat whose agent delegated this one (`delegate_task`, plan 01a2344c), when one did. A
+    /// The chat whose agent delegated this one (`delegate_chat` or `delegate_task`, plans 01a2344c and 01a25266), when one did. A
     /// child is an ordinary chat otherwise: its own timeline, and the user can type into it.
     #[serde(default)]
     pub parent_chat_id: Option<ChatId>,

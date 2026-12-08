@@ -1,11 +1,13 @@
-//! delegate_task (plan 01a2344c): hand a task to a child chat on any driver, model, worktree or
-//! linked machine, and optionally wait for its reply.
+//! delegate_chat (plan 01a2344c): hand free-form work to a child chat on any driver, model,
+//! worktree or linked machine, and optionally wait for its reply. delegate_task (plan 01a25266,
+//! decision 7): the same, bound to one OT task, which goes IN_PROGRESS as the child starts and
+//! COMPLETED once one of its turns finishes cleanly.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ot_client::OtApiClient;
-use ot_client::domain::{ChatAccess, ChatId, ChatTurnId, TurnStatus};
+use ot_client::domain::{ChatAccess, ChatId, ChatTurnId, TaskId, TurnStatus};
 use ot_client::{ChatSent, Client, DelegateTarget, TurnSettings};
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
@@ -26,9 +28,10 @@ const WAIT_MAX_MINUTES: u32 = 120;
 const POLL_EVERY: Duration = Duration::from_secs(2);
 
 pub(crate) fn tools() -> Vec<ToolDef> {
-    vec![tool::<Delegate, _, _>(
-        "delegate_task",
-        "Delegate a task to a child OpenThrottle chat: a new agent on any driver (claude, codex, \
+    vec![
+        tool::<Delegate, _, _>(
+            "delegate_chat",
+            "Delegate free-form work to a child OpenThrottle chat: a new agent on any driver (claude, codex, \
          antigravity, cursor, opencode, copilot), model and effort, working in this chat's \
          checkout (`target: \"same\"`, the default), a fresh git worktree of its repository \
          (`\"worktree\"`, optional `base` and `branch`) or a linked machine (`\"machine\"` with \
@@ -36,9 +39,26 @@ pub(crate) fn tools() -> Vec<ToolDef> {
          never exceeds this chat's, its approvals also reach the user here, and stopping this \
          chat stops it. Returns the child's chat id; with `wait: true` it waits (up to \
          `timeoutMinutes`, default 30, at most 120) and also returns the child's final reply. \
-         The parent is this chat (from OT_CHAT_ID) unless `parentChatId` names one.",
-        delegate_task,
-    )]
+         The parent is this chat (from OT_CHAT_ID) unless `parentChatId` names one. To hand \
+         over an OT task, use delegate_task; for a whole plan, delegate_plan.",
+            delegate_chat,
+        ),
+        tool::<DelegateTask, _, _>(
+            "delegate_task",
+            "Delegate one OpenThrottle task (`taskId`, required) to a child chat bound to it: the \
+             task goes IN_PROGRESS as the child starts and COMPLETED once the child's turn \
+             finishes cleanly (a failed or stopped turn leaves it IN_PROGRESS). The child is told \
+             the task and its plan; `prompt` adds instructions (default: work the task to \
+             completion). It works in this chat's checkout (`target: \"same\"`, the default) or \
+             a fresh git worktree (`\"worktree\"`, optional `base` and `branch`), on any driver, \
+             model and effort, with access capped at this chat's. Returns the child's chat id; \
+             with `wait: true` it waits (up to `timeoutMinutes`, default 30, at most 120) and \
+             also returns the child's reply and the task's status. The parent is this chat (from \
+             OT_CHAT_ID) unless `parentChatId` names one. For work that is not an OT task, or a \
+             linked machine, use delegate_chat.",
+            delegate_task,
+        ),
+    ]
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -109,6 +129,104 @@ struct Delegate {
     parent_chat_id: Option<String>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct DelegateTask {
+    /// Required: the OT task the child works. Without it, use delegate_chat.
+    #[serde(default)]
+    task_id: Option<String>,
+    /// Instructions beyond the task itself; defaults to working the task to completion.
+    #[serde(default)]
+    prompt: Option<String>,
+    /// The agent driver; defaults to the parent's.
+    #[serde(default)]
+    driver: Option<String>,
+    /// The driver's model id; defaults to the parent's on the same driver, else the driver's.
+    #[serde(default)]
+    model: Option<String>,
+    /// The driver's effort; defaults as `model` does.
+    #[serde(default)]
+    effort: Option<String>,
+    /// supervised, autoAcceptEdits or fullAccess; defaults to the parent's and is capped at it.
+    #[serde(default)]
+    access: Option<Mode>,
+    /// same (default) or worktree.
+    #[serde(default)]
+    target: TargetKind,
+    /// worktree only: the branch or ref to start from (default origin/<default branch>).
+    #[serde(default)]
+    base: Option<String>,
+    /// worktree only: the new branch (default chat/<first 8 of the child's id>).
+    #[serde(default)]
+    branch: Option<String>,
+    /// Wait for the child's first turn to finish and return its reply.
+    #[serde(default)]
+    wait: bool,
+    /// How long to wait, in minutes (default 30, at most 120).
+    #[serde(default)]
+    timeout_minutes: Option<u32>,
+    /// The parent chat; defaults to the chat this agent runs in.
+    #[serde(default)]
+    parent_chat_id: Option<String>,
+}
+
+/// The task a delegate_task call names, and the chat arguments it becomes.
+fn task_call(args: DelegateTask) -> Result<(TaskId, Delegate), ToolError> {
+    let task = args
+        .task_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|task| !task.is_empty())
+        .ok_or_else(|| {
+            ToolError::new(
+                "delegate_task needs `taskId`, the OT task the child works; for free-form work \
+                 with no task, use delegate_chat",
+            )
+        })?;
+    let task: TaskId = id("taskId", task)?;
+    if args.target == TargetKind::Machine {
+        return Err(ToolError::new(
+            "a task-bound child runs on this machine, where its task is; use delegate_chat for \
+             a linked machine",
+        ));
+    }
+    let prompt = args
+        .prompt
+        .filter(|prompt| !prompt.trim().is_empty())
+        .unwrap_or_default();
+    Ok((
+        task,
+        Delegate {
+            prompt,
+            driver: args.driver,
+            model: args.model,
+            effort: args.effort,
+            access: args.access,
+            target: args.target,
+            base: args.base,
+            branch: args.branch,
+            machine: None,
+            wait: args.wait,
+            timeout_minutes: args.timeout_minutes,
+            parent_chat_id: args.parent_chat_id,
+        },
+    ))
+}
+
+/// A task-bound child's first prompt: the task's title (otd names the chat after the task), then
+/// the caller's instructions, else the default.
+fn task_prompt(title: &str, task: TaskId, extra: &str) -> String {
+    let extra = extra.trim();
+    if extra.is_empty() {
+        format!(
+            "{title}\n\nWork OpenThrottle task {task} to completion, then reply with a short \
+             summary of what you changed."
+        )
+    } else {
+        format!("{title}\n\nOpenThrottle task {task}.\n\n{extra}")
+    }
+}
+
 /// The target the daemon gets from the tool's flat arguments.
 fn target(args: &Delegate) -> Result<DelegateTarget, ToolError> {
     let stray = |field: &str, kind: &str| {
@@ -170,7 +288,23 @@ fn wait_for(minutes: Option<u32>) -> Duration {
     Duration::from_secs(u64::from(minutes) * 60)
 }
 
-async fn delegate_task(shared: Arc<Shared>, args: Delegate) -> ToolResult {
+async fn delegate_chat(shared: Arc<Shared>, args: Delegate) -> ToolResult {
+    delegate(shared, args, None).await
+}
+
+async fn delegate_task(shared: Arc<Shared>, args: DelegateTask) -> ToolResult {
+    let (task_id, mut args) = task_call(args)?;
+    let client = shared.client().await?;
+    let task = client
+        .task_get(task_id)
+        .await?
+        .ok_or_else(|| ToolError::new(format!("no OT task {task_id}")))?;
+    args.prompt = task_prompt(&task.title, task_id, &args.prompt);
+    delegate(shared, args, Some(task_id)).await
+}
+
+/// Start the child chat (bound to `task`, when given) and, with `wait`, wait for its reply.
+async fn delegate(shared: Arc<Shared>, args: Delegate, task: Option<TaskId>) -> ToolResult {
     let parent_id = parent(
         args.parent_chat_id.as_deref(),
         std::env::var(CHAT_ID_ENV).ok(),
@@ -216,6 +350,7 @@ async fn delegate_task(shared: Arc<Shared>, args: Delegate) -> ToolResult {
                         browser: None,
                     }),
                     Some(target.clone()),
+                    task,
                 )
                 .await?;
             (client, sent, None)
@@ -242,7 +377,7 @@ async fn delegate_task(shared: Arc<Shared>, args: Delegate) -> ToolResult {
     }
     if !args.wait {
         text.push_str(if machine.is_some() {
-            "It runs in the background; call delegate_task with `wait: true` next time to get its \
+            "It runs in the background; call delegate_chat with `wait: true` next time to get its \
              reply here."
         } else {
             "It runs in the background; call get_chat with its id to read its reply."
@@ -253,6 +388,7 @@ async fn delegate_task(shared: Arc<Shared>, args: Delegate) -> ToolResult {
                 "chat": to_json(child)?,
                 "turnId": sent.turn.id.to_string(),
                 "machine": machine,
+                "taskId": task.map(|t| t.to_string()),
             }),
         ));
     }
@@ -278,6 +414,7 @@ async fn delegate_task(shared: Arc<Shared>, args: Delegate) -> ToolResult {
                 "chat": to_json(child)?,
                 "turnId": sent.turn.id.to_string(),
                 "machine": machine,
+                "taskId": task.map(|t| t.to_string()),
                 "status": "RUNNING",
             }),
         ));
@@ -289,6 +426,19 @@ async fn delegate_task(shared: Arc<Shared>, args: Delegate) -> ToolResult {
     text.push_str(&format!("\nStatus: {status_text}\n"));
     if let Some(outcome) = &outcome {
         text.push_str(&format!("Outcome: {outcome}\n"));
+    }
+    // The daemon completes a bound task as the turn settles cleanly; report where it stands.
+    let task_status = match task {
+        Some(task) => client
+            .task_get(task)
+            .await?
+            .map(|t| serde_json::to_value(t.status))
+            .transpose()?
+            .and_then(|v| v.as_str().map(str::to_owned)),
+        None => None,
+    };
+    if let (Some(task), Some(status)) = (task, &task_status) {
+        text.push_str(&format!("Task {task}: {status}\n"));
     }
     text.push_str(&format!(
         "\nReply:\n{}\n",
@@ -307,6 +457,8 @@ async fn delegate_task(shared: Arc<Shared>, args: Delegate) -> ToolResult {
             "status": status_text,
             "outcome": outcome,
             "reply": reply,
+            "taskId": task.map(|t| t.to_string()),
+            "taskStatus": task_status,
         }),
     ))
 }
@@ -383,6 +535,58 @@ mod tests {
         );
         assert!(parent(None, None).is_err());
         assert!(parent(None, Some(" ".to_owned())).is_err());
+    }
+
+    #[test]
+    fn delegate_task_needs_a_task_and_this_machine() {
+        let task = |value: serde_json::Value| -> Result<(TaskId, Delegate), ToolError> {
+            task_call(serde_json::from_value(value).unwrap_or_else(|err| panic!("{err}")))
+        };
+        let missing = task(json!({ "prompt": "go" }));
+        assert!(
+            missing
+                .as_ref()
+                .err()
+                .is_some_and(|err| err.to_string().contains("delegate_chat")),
+            "{missing:?}"
+        );
+        assert!(task(json!({ "taskId": " " })).is_err());
+        let id = "01a25266-9c46-7d8e-8b63-3a266532109f";
+        let machine = task(json!({ "taskId": id, "target": "machine" }));
+        assert!(
+            machine
+                .as_ref()
+                .err()
+                .is_some_and(|err| err.to_string().contains("delegate_chat")),
+            "{machine:?}"
+        );
+        let Ok((found, call)) = task(json!({ "taskId": id, "target": "worktree", "wait": true }))
+        else {
+            panic!("a task call was refused");
+        };
+        assert_eq!(found.to_string(), id);
+        assert_eq!(call.target, TargetKind::Worktree);
+        assert!(call.wait);
+        assert_eq!(
+            target(&call).ok(),
+            Some(DelegateTarget::NewWorktree {
+                base: None,
+                branch: None
+            })
+        );
+    }
+
+    #[test]
+    fn a_task_prompt_starts_with_its_title() {
+        let id: TaskId = "01a25266-9c46-7d8e-8b63-3a266532109f"
+            .parse()
+            .unwrap_or_else(|err| panic!("{err:?}"));
+        let plain = task_prompt("Fix the flake", id, " ");
+        assert!(plain.starts_with("Fix the flake\n"));
+        assert!(plain.contains("to completion"));
+        let told = task_prompt("Fix the flake", id, "Only the test file.");
+        assert!(told.starts_with("Fix the flake\n"));
+        assert!(told.ends_with("Only the test file."));
     }
 
     #[test]

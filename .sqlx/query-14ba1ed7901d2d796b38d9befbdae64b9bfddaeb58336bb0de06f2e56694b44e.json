@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chain_entries\n             SET state = 'RUNNING', loop_id = ?3, run_id = ?4, branch = ?5, base_branch = ?6,\n                 base_plan_id = ?7, failure_reason = NULL, interrupted_at = NULL,\n                 started_at = ?8, finished_at = NULL, updated_at = ?8\n             WHERE chain_id = ?1 AND plan_id = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "14ba1ed7901d2d796b38d9befbdae64b9bfddaeb58336bb0de06f2e56694b44e"
+}

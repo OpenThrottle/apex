@@ -79,7 +79,7 @@ In scope, all implemented: `create_plan`, `create_plans`, `get_plan`, `list_plan
 `get_plan_runs`, `get_activity_by_date`, `get_last_activity`, `begin_task_session`,
 `attach_session_subject`, `end_session`, `get_work_sessions`, `record_artifact`, `append_plan_output`, `get_plan_output`, `delete_plan_output`, `post_plan_message`,
 `claim_plan_messages`, `create_note`, `get_note`, `list_notes`, `update_note`, `delete_note`,
-`semantic_search`, `list_chats`, `get_chat`, `delegate_task`, `send_chat_message`, `wait_for_chat`, `get_events`, `health`, `auth_status`, and the projects tools (ADR-25): `list_projects`, `get_project`,
+`semantic_search`, `list_chats`, `get_chat`, `delegate_chat`, `delegate_task`, `delegate_plan`, `delegate_chain`, `send_chat_message`, `wait_for_chat`, `get_events`, `health`, `auth_status`, and the projects tools (ADR-25): `list_projects`, `get_project`,
 `create_project`, `update_project`, `add_plan_to_project`, `remove_plan_from_project`, `get_project_plans`,
 `list_repositories`, `list_host_directories`, `add_repository_folder` (`path`, optional `initialise` to `git init` a folder that is not a repository), `clone_repository` (`url`, or `kind` + `owner` + `name` with optional `host`; optional `destination` and `timeoutSeconds`: clones, waits and registers it, or answers `already` for a repository whose folder exists), `create_repository` (`name`, optional `destination`: makes the folder, `git init`, a README and the first commit, and registers it; never publishes, that is the user's). `create_plan`, `create_plans`, `update_plan` and `list_plans_by_status` take `projectId`.
 Project folders and per-repository changes (OT plan a2a61f62): `add_project_folder`, `import_project_workspace` (`projectId`, absolute `path`), `list_project_folders`, `rescan_project_folders` (`projectId`), `get_chat_changes` (`chatId`, optional `base` `mergeBase`|`head`, `includeHunks`, `maxLines`: hunks are off by default and capped, with `truncated` saying when lines were cut) and `rewind_chat_preview` (`chatId`, `turnId`). There is no tool for removing a folder, rewinding, committing, pushing, opening a pull request or the worktree commands: `otd` refuses an agent those (`AGENT_DENIED` in `crates/service/src/agent.rs`), and the user does them from the app or `ot project folders remove` / `ot thread rewind`.
@@ -95,7 +95,13 @@ whole entities, not addressable chunks), `code_search`, `draft_git_text` and `pr
 An outside agent (Claude Code, Codex, a script through `ot thread`) can do with a chat what a person in
 the app does, short of answering its prompts:
 
-- **`list_chats` / `get_chat`** find and read chats; **`delegate_task`** starts a new one.
+- **`list_chats` / `get_chat`** find and read chats; **`delegate_chat`** starts a new one for free-form
+  work, and **`delegate_task`** (`taskId` required) starts one bound to an OT task, which goes
+  `IN_PROGRESS` as it starts and `COMPLETED` when its turn finishes cleanly.
+- **`delegate_plan`** (`planId`) and **`delegate_chain`** (`name`, `planIds`, optional `stack`,
+  `onFailure`) start a child loop or chain from the loop the agent runs in (`OT_LOOP_ID`, or
+  `parentLoopId`). The parent never waits for them; depth is limited to 2 and a loop has at most 5
+  children (plan 01a25266).
 - **`send_chat_message`** (`chat`: id or `openthrottle://chat/<uuid>` link, `prompt`, optional `model`,
   `effort`, `wait`, `timeoutSeconds`) messages an existing chat. It runs now when the chat is idle and
   queues behind the running turn otherwise (`queued`). `otd` refuses an agent's send that names no chat or

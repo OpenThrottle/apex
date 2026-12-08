@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE plan_runs SET loop_id = ?1 WHERE id = ?2 AND plan_id = ?3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "0ef56a59133ceaa6da267926af20059ad5ac690e05bf8d990330632eec1e1e2e"
+}

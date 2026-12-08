@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::forge::ResolvedForge;
 use crate::hooks::{MANAGED_EXCLUDE, SETTINGS_FILE};
-use ot_git::{Git, GitError, branch_of, resolves, slug};
+use ot_git::{Git, GitError, branch_of, lock_repository, resolves, slug};
 
 /// Separates a commit's fields in `git log` output, and its records.
 const FIELD: char = '\u{1f}';
@@ -20,13 +20,44 @@ const RECORD: char = '\u{1e}';
 pub(crate) struct Workspace {
     pub(crate) path: PathBuf,
     pub(crate) branch: String,
-    /// The ref the branch started from and the pull request targets (the default branch).
+    /// The ref the branch started from and the pull request targets: the default branch (as
+    /// `origin/main`, say), or a stacked-on loop's branch.
     pub(crate) base: String,
+    /// The commit `base` pointed at when the run first prepared its worktree (recorded on the run
+    /// row). Every merge-base and diff works from this, never from `base` by name, so the base
+    /// branch being deleted locally or on the remote cannot fail the run.
+    pub(crate) base_sha: String,
+    /// Set when `base` is an earlier loop's branch (a chain's stacking): before the pull request
+    /// opens, the runner checks whether that loop's pull request merged or its branch is gone,
+    /// and if so rebases onto the default branch.
+    pub(crate) stacked: Option<StackedBase>,
+    /// The repository's primary checkout: fetches of the default branch run there.
+    pub(crate) primary: PathBuf,
+    /// The default branch's name (`main`), what a retarget moves the pull request to.
+    pub(crate) default_branch: Option<String>,
     /// The forge the run's pull request goes to, and the settings it is opened under.
     pub(crate) forge: ResolvedForge,
     /// Whether a gitignore already ignores the runner's settings file. Then the exclude pathspec
     /// must not be used: git refuses a pathspec naming an ignored file.
     pub(crate) managed_ignored: bool,
+}
+
+/// The earlier loop's branch a stacked run started from.
+#[derive(Clone, Debug)]
+pub(crate) struct StackedBase {
+    pub(crate) branch: String,
+    /// That loop's pull request, when it opened one.
+    pub(crate) pr: Option<i64>,
+}
+
+/// How a rebase went.
+#[derive(Debug)]
+pub(crate) enum Rebased {
+    /// HEAD is at this commit, on top of the new base.
+    Sha(String),
+    /// Git stopped on a conflict (or refused); the rebase was aborted and the branch is as it
+    /// was. What git printed.
+    Conflict(String),
 }
 
 /// The pathspecs every status, add and stash is limited to: the whole tree but the runner's own
@@ -150,7 +181,8 @@ pub(crate) struct Placement<'a> {
 
 /// Reuse the run's worktree if it still exists on its branch, else create one at the path: a new
 /// branch from the base, or the existing branch when an earlier run left it. Returns the path and
-/// whether it was created.
+/// whether it was created. Holds the repository's lock ([`lock_repository`]) throughout, so
+/// concurrent loops in one repository take turns at the primary checkout.
 pub(crate) async fn prepare(
     git: &Git,
     placement: Placement<'_>,
@@ -164,6 +196,9 @@ pub(crate) async fn prepare(
         base,
         submodules,
     } = placement;
+    // Held through the checks too: two loops of one branch must not both see no worktree and
+    // both add one.
+    let _locked = lock_repository(primary, cancel).await?;
     for candidate in existing.iter().map(PathBuf::as_path).chain([path]) {
         if candidate.is_dir() {
             match branch_of(git, candidate, cancel).await {
@@ -308,17 +343,46 @@ impl Workspace {
         Ok(Committed::Sha(after))
     }
 
-    /// Where the branch left the base.
+    /// Where the branch left the base: the merge-base of HEAD and the recorded base commit
+    /// ([`Self::base_sha`]), which needs no branch to exist.
     pub(crate) async fn merge_base(
         &self,
         git: &Git,
         cancel: &CancellationToken,
     ) -> Result<String, GitError> {
         Ok(git
-            .run(&self.path, &["merge-base", "HEAD", &self.base], cancel)
+            .run(&self.path, &["merge-base", "HEAD", &self.base_sha], cancel)
             .await?
             .trim()
             .to_owned())
+    }
+
+    /// Move the branch's own commits (those after `upstream`) onto `onto`: `git rebase --onto
+    /// <onto> <upstream>`. A conflict aborts the rebase, leaving the branch as it was.
+    pub(crate) async fn rebase_onto(
+        &self,
+        git: &Git,
+        onto: &str,
+        upstream: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Rebased, GitError> {
+        let out = git
+            .output(
+                &self.path,
+                &["rebase", "--no-autostash", "--onto", onto, upstream],
+                cancel,
+            )
+            .await?;
+        if out.success {
+            return Ok(Rebased::Sha(self.head(git, cancel).await?));
+        }
+        let aborted = git
+            .output(&self.path, &["rebase", "--abort"], cancel)
+            .await?;
+        if !aborted.success {
+            tracing::warn!(path = %self.path.display(), output = %aborted.combined.trim(), "could not abort a failed rebase");
+        }
+        Ok(Rebased::Conflict(out.combined))
     }
 
     /// The branch's own commits, oldest first.
@@ -435,6 +499,7 @@ mod tests {
     use super::*;
 
     use std::process::Command;
+    use std::sync::Arc;
 
     use ot_git::base_ref;
 
@@ -773,6 +838,74 @@ mod tests {
         assert!(!created);
         assert_eq!(path, old);
         assert!(!new.exists());
+        Ok(())
+    }
+
+    /// Prepare `branch` at `<root>/wt/<branch slug>` in `f.repo`, from main.
+    async fn prepare_branch(
+        f: &Fixture,
+        branch: &'static str,
+    ) -> Result<(PathBuf, bool), GitError> {
+        let path = f.root.join("wt").join(slug(branch, 80));
+        prepare(
+            &Git::new("git"),
+            Placement {
+                primary: &f.repo,
+                path: &path,
+                existing: &[],
+                branch,
+                base: "main",
+                submodules: Submodules::None,
+            },
+            &CancellationToken::new(),
+        )
+        .await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_prepares_in_one_repository_take_turns() -> anyhow::Result<()> {
+        let f = Arc::new(fixture()?);
+        let branches: [&'static str; 6] = ["ot/a", "ot/b", "ot/c", "ot/d", "ot/e", "ot/f"];
+        let tasks: Vec<_> = branches
+            .into_iter()
+            .map(|branch| {
+                let f = Arc::clone(&f);
+                tokio::spawn(async move { prepare_branch(&f, branch).await })
+            })
+            .collect();
+        for (task, branch) in tasks.into_iter().zip(branches) {
+            let (path, created) = task.await??;
+            ensure!(created, "{branch} was not created");
+            assert_eq!(sh(&path, &["symbolic-ref", "--short", "HEAD"])?, branch);
+        }
+        let listed = sh(&f.repo, &["worktree", "list", "--porcelain"])?;
+        assert_eq!(
+            listed
+                .lines()
+                .filter(|l| l.starts_with("worktree "))
+                .count(),
+            branches.len() + 1
+        );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn two_concurrent_prepares_of_one_branch_make_one_worktree() -> anyhow::Result<()> {
+        let f = Arc::new(fixture()?);
+        let (first, second) = tokio::join!(
+            tokio::spawn({
+                let f = Arc::clone(&f);
+                async move { prepare_branch(&f, "ot/same").await }
+            }),
+            tokio::spawn({
+                let f = Arc::clone(&f);
+                async move { prepare_branch(&f, "ot/same").await }
+            }),
+        );
+        let (first, second) = (first??, second??);
+        assert_eq!(first.0, second.0);
+        // Exactly one created it; the other found it there and reused it.
+        assert!(first.1 ^ second.1, "created: {} and {}", first.1, second.1);
         Ok(())
     }
 }

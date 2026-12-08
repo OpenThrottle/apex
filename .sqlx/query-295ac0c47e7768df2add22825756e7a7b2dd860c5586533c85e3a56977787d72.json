@@ -1,0 +1,122 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE jobs SET status = 'RUNNING', lease_owner = ?1, lease_expires_at = ?2,\n                               attempts = attempts + 1, updated_at = ?3\n               WHERE id = (\n                   SELECT id FROM jobs\n                   WHERE status IN ('QUEUED', 'RUNNING')\n                     AND run_after <= ?3\n                     AND attempts < max_attempts\n                     AND (status = 'QUEUED' OR (status = 'RUNNING' AND lease_expires_at < ?3))\n                     AND (?4 IS NULL OR kind IN (SELECT value FROM json_each(?4)))\n                     AND (?5 IS NULL OR kind NOT IN (SELECT value FROM json_each(?5)))\n                   ORDER BY priority, run_after, created_at\n                   LIMIT 1)\n               RETURNING id AS \"id!\", kind AS \"kind!\", payload AS \"payload!\", status AS \"status!\",\n                         attempts AS \"attempts!\", max_attempts AS \"max_attempts!\", last_error,\n                         created_at AS \"created_at!\", updated_at AS \"updated_at!\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "kind!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "payload!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "payload"
+          }
+        }
+      },
+      {
+        "name": "status!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "name": "attempts!",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "attempts"
+          }
+        }
+      },
+      {
+        "name": "max_attempts!",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "max_attempts"
+          }
+        }
+      },
+      {
+        "name": "last_error",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "last_error"
+          }
+        }
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at!",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "295ac0c47e7768df2add22825756e7a7b2dd860c5586533c85e3a56977787d72"
+}

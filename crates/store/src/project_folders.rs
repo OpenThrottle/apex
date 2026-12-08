@@ -349,14 +349,8 @@ impl Store {
         .fetch_all(&mut *tx)
         .await?;
         for repository in &orphaned {
-            let plans = sqlx::query_scalar!(
-                r#"SELECT count(*) AS "n!: i64" FROM plans
-                   WHERE project_id = ?1 AND repository_id = ?2"#,
-                project,
-                repository,
-            )
-            .fetch_one(&mut *tx)
-            .await?;
+            let plans =
+                crate::projects::plans_in_repository_in(&mut tx, &project, repository).await?;
             if plans > 0 {
                 return Err(Refusal::RepositoryInUse {
                     project_id,
