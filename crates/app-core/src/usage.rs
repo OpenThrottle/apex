@@ -6,10 +6,11 @@
 //! daemon again; only a new range or provider fetches. Unpriced cost reads as "Unpriced", never $0.
 
 use ot_charts::{
-    ProportionBar, Segment, Series, TimeSeriesChart, ValueFormat, compact_tokens, percent, usd,
+    HoverPoint, ProportionBar, Segment, Series, TimeSeriesChart, TooltipSide, ValueFormat,
+    compact_tokens, percent, usd,
 };
 use ot_client::UsageSummary;
-use ot_client::domain::{UsageBucketUnit, UsageRange, UsageTotals};
+use ot_client::domain::{DAY_MILLIS, UsageBucket, UsageBucketUnit, UsageRange, UsageTotals};
 
 use crate::client::ClientFailure;
 use crate::common::{OFFLINE_REASON, Tone, count_of};
@@ -32,6 +33,15 @@ pub enum UsageBreakdown {
     Day,
 }
 
+/// Which way the keyboard steps the chart's hover.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum UsageHoverStep {
+    /// Left arrow: the bucket before. With nothing hovered, the last bucket.
+    Previous,
+    /// Right arrow: the bucket after. With nothing hovered, the first bucket.
+    Next,
+}
+
 /// What can happen to the usage screen.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -46,6 +56,14 @@ pub enum Event {
     SetBreakdown(UsageBreakdown),
     /// Scan the transcripts now, then load.
     Rescan,
+    /// The pointer is over the chart's bucket `index` (from `TimeSeriesChart::nearest_index`),
+    /// or `None`: it left the plot, or Escape.
+    HoverChart(Option<usize>),
+    /// An arrow key on the focused plot. Stops at either end.
+    StepChartHover(UsageHoverStep),
+    /// The pointer is over the cost bar's segment `index` (from `ProportionBar::segment_at`), or
+    /// `None`: it left the bar.
+    HoverCostSegment(Option<usize>),
     Loaded {
         generation: u64,
         summary: Box<UsageSummary>,
@@ -78,6 +96,21 @@ pub struct UsageBreakdownChoiceView {
     /// "Model", and "Day" (or "Hour" for a one-day range).
     pub label: String,
     pub selected: bool,
+    /// How many rows it lists: the models, or the days (hours) with usage. Its tab shows it.
+    pub count: u32,
+}
+
+/// One entry of the cost-by-type legend: the segment's cost and its share of the bar.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UsageCostLegendView {
+    /// `input`, `cacheRead`, `cacheWrite` or `output`, as on the bar's segment.
+    pub key: String,
+    /// "Cache read".
+    pub label: String,
+    /// "$1.23".
+    pub value: String,
+    /// "45%".
+    pub share_label: String,
 }
 
 /// One provider's row. Clicking it sends `SetUsageProvider` with `key`, or `None` when it is
@@ -129,6 +162,61 @@ pub struct UsageBreakdownRowView {
     pub sessions: String,
 }
 
+/// One provider's line in the chart tooltip.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UsageTooltipRowView {
+    pub key: String,
+    /// "Claude".
+    pub label: String,
+    /// As [`UsageProviderRowView::color_token`].
+    pub color_token: String,
+    /// "$17.20", "Unpriced" or "1.2M tokens"; "—" when the provider has nothing in the bucket.
+    pub value: String,
+    /// Its share of the bucket's metric, `0..=1`; zero for "—" and "Unpriced".
+    pub share: f64,
+    /// "45%"; `None` for "—" and "Unpriced".
+    pub share_label: Option<String>,
+}
+
+/// The chart's tooltip for the hovered bucket, with what the hover draws on the plot.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UsageChartTooltipView {
+    /// The hovered bucket.
+    pub index: u32,
+    /// "Sat, Nov 29", or "14:00" for the one-day range.
+    pub label: String,
+    /// "3 sessions".
+    pub sessions: String,
+    /// One per provider shown: every provider in the range, or the filtered one.
+    pub rows: Vec<UsageTooltipRowView>,
+    /// The bucket's total for the metric: "$21.40", "Unpriced", "3.4M tokens", or "—" when empty.
+    pub total: String,
+    /// Where the hairline goes across the plot, `0..=1`.
+    pub x: f64,
+    /// Which side of the hairline the tooltip opens on.
+    pub side: TooltipSide,
+    /// A dot per drawn series, in series order.
+    pub points: Vec<HoverPoint>,
+}
+
+/// The cost bar's tooltip for the hovered segment.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UsageCostTooltipView {
+    /// The hovered segment; dim the others.
+    pub index: u32,
+    /// `input`, `cacheRead`, `cacheWrite` or `output`.
+    pub key: String,
+    /// "Cache read".
+    pub label: String,
+    /// "$4.20".
+    pub cost: String,
+    pub share: f64,
+    /// "38%".
+    pub share_label: String,
+    /// "1.2M tokens" of that kind.
+    pub tokens: String,
+}
+
 /// The usage screen, ready to draw.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UsageScreenView {
@@ -161,6 +249,12 @@ pub struct UsageScreenView {
     /// The cost split by token kind (input, cache read, cache write, output); `None` while
     /// nothing is priced.
     pub cost_bar: Option<ProportionBar>,
+    /// The hovered chart bucket's tooltip.
+    pub chart_tooltip: Option<UsageChartTooltipView>,
+    /// The hovered cost-bar segment's tooltip.
+    pub cost_tooltip: Option<UsageCostTooltipView>,
+    /// The cost bar's legend, a line per segment in bar order; empty with no bar.
+    pub cost_legend: Vec<UsageCostLegendView>,
     pub tiles: Vec<UsageTileView>,
     /// "By model", "By day" or "By hour".
     pub breakdown_title: String,
@@ -186,6 +280,10 @@ pub struct UsageScreen {
     metric: UsageMetric,
     breakdown: UsageBreakdown,
     summary: Option<UsageSummary>,
+    /// The hovered chart bucket; cleared whenever what the chart shows changes.
+    chart_hover: Option<usize>,
+    /// The hovered cost-bar segment; cleared like `chart_hover`.
+    cost_hover: Option<usize>,
     /// Bumped on every request, so only the newest answer is kept.
     generation: u64,
     loading: bool,
@@ -208,6 +306,8 @@ impl UsageScreen {
             metric: UsageMetric::default(),
             breakdown: UsageBreakdown::default(),
             summary: None,
+            chart_hover: None,
+            cost_hover: None,
             generation: 0,
             loading: false,
             online: false,
@@ -261,6 +361,7 @@ impl UsageScreen {
                     return Vec::new();
                 }
                 self.range = range;
+                self.clear_hover();
                 self.load(false)
             }
             Event::SetProvider(provider) => {
@@ -268,14 +369,37 @@ impl UsageScreen {
                     return Vec::new();
                 }
                 self.provider = provider;
+                self.clear_hover();
                 self.load(false)
             }
             Event::SetMetric(metric) => {
-                self.metric = metric;
+                if metric != self.metric {
+                    self.metric = metric;
+                    self.clear_hover();
+                }
                 Vec::new()
             }
             Event::SetBreakdown(breakdown) => {
                 self.breakdown = breakdown;
+                Vec::new()
+            }
+            Event::HoverChart(index) => {
+                self.chart_hover = index.filter(|index| *index < self.bucket_count());
+                Vec::new()
+            }
+            Event::StepChartHover(step) => {
+                let count = self.bucket_count();
+                self.chart_hover = match (self.chart_hover, step) {
+                    _ if count == 0 => None,
+                    (None, UsageHoverStep::Previous) => Some(count - 1),
+                    (None, UsageHoverStep::Next) => Some(0),
+                    (Some(index), UsageHoverStep::Previous) => Some(index.saturating_sub(1)),
+                    (Some(index), UsageHoverStep::Next) => Some((index + 1).min(count - 1)),
+                };
+                Vec::new()
+            }
+            Event::HoverCostSegment(index) => {
+                self.cost_hover = index;
                 Vec::new()
             }
             Event::Loaded {
@@ -284,6 +408,7 @@ impl UsageScreen {
             } => {
                 if generation == self.generation {
                     self.summary = Some(*summary);
+                    self.clear_hover();
                     self.loading = false;
                     self.error = None;
                 }
@@ -300,6 +425,16 @@ impl UsageScreen {
                 Vec::new()
             }
         }
+    }
+
+    fn clear_hover(&mut self) {
+        self.chart_hover = None;
+        self.cost_hover = None;
+    }
+
+    /// How many buckets the loaded summary has: the chart's x positions.
+    fn bucket_count(&self) -> usize {
+        self.summary.as_ref().map_or(0, |s| s.buckets.len())
     }
 
     fn value_of(&self, totals: &UsageTotals) -> f64 {
@@ -325,6 +460,11 @@ impl UsageScreen {
             UsageBucketUnit::Hour => "hour",
             UsageBucketUnit::Day => "day",
         };
+        let chart = summary.map_or_else(TimeSeriesChart::default, |s| self.chart(s));
+        let cost_bar = summary.and_then(cost_bar);
+        let cost_legend = cost_bar.as_ref().map_or_else(Vec::new, cost_legend);
+        let chart_tooltip = summary.and_then(|s| self.chart_tooltip(s, &chart));
+        let cost_tooltip = summary.and_then(|s| self.cost_tooltip(s, cost_bar.as_ref()?));
         UsageScreenView {
             range: self.range,
             ranges: UsageRange::ALL
@@ -355,6 +495,7 @@ impl UsageScreen {
                 breakdown,
                 label,
                 selected: breakdown == self.breakdown,
+                count: summary.map_or(0, |s| breakdown_count(s, breakdown)),
             })
             .collect(),
             headline: totals.map_or_else(|| "—".to_owned(), |t| self.value_text(t)),
@@ -376,9 +517,12 @@ impl UsageScreen {
                     UsageMetric::Tokens => "Tokens",
                 }
             ),
-            chart: summary.map_or_else(TimeSeriesChart::default, |s| self.chart(s)),
+            chart,
             chart_note: summary.and_then(|s| self.chart_note(s)),
-            cost_bar: summary.and_then(cost_bar),
+            cost_bar,
+            chart_tooltip,
+            cost_tooltip,
+            cost_legend,
             tiles: totals.map_or_else(Vec::new, |t| {
                 tiles(t, summary.and_then(|s| s.cache_savings_usd))
             }),
@@ -483,6 +627,112 @@ impl UsageScreen {
         TimeSeriesChart::build(&series, &summary.bucket_labels, format)
     }
 
+    /// The tooltip for the hovered bucket, or `None` with nothing hovered or nothing drawn.
+    fn chart_tooltip(
+        &self,
+        summary: &UsageSummary,
+        chart: &TimeSeriesChart,
+    ) -> Option<UsageChartTooltipView> {
+        let index = self.chart_hover?;
+        let hover = chart.hover(index)?;
+        let bucket = summary.buckets.get(index)?;
+        let label = summary
+            .bucket_labels
+            .get(index)
+            .cloned()
+            .unwrap_or_default();
+        let label = match summary.bucket_unit {
+            UsageBucketUnit::Hour => label,
+            UsageBucketUnit::Day => format!("{}, {label}", weekday(bucket)),
+        };
+        let keys: Vec<&str> = match &summary.provider {
+            Some(key) => vec![key.as_str()],
+            None => summary.providers.iter().map(|p| p.key.as_str()).collect(),
+        };
+        let groups: Vec<(&str, Option<&UsageTotals>)> = keys
+            .into_iter()
+            .map(|key| {
+                let totals = bucket
+                    .providers
+                    .iter()
+                    .find(|group| group.key == key)
+                    .map(|group| &group.totals)
+                    .filter(|totals| totals.calls > 0);
+                (key, totals)
+            })
+            .collect();
+        let shown =
+            |totals: &UsageTotals| self.metric != UsageMetric::Cost || totals.cost_usd.is_some();
+        let sum: f64 = groups
+            .iter()
+            .filter_map(|(_, totals)| totals.filter(|t| shown(t)))
+            .map(|totals| self.value_of(totals))
+            .sum();
+        let rows = groups
+            .into_iter()
+            .map(|(key, totals)| {
+                let (value, share) = match totals {
+                    None => (EMPTY.to_owned(), None),
+                    Some(totals) if !shown(totals) => ("Unpriced".to_owned(), None),
+                    Some(totals) => {
+                        let value = self.value_of(totals);
+                        let share = if sum > 0.0 { value / sum } else { 0.0 };
+                        (self.value_text(totals), Some(share))
+                    }
+                };
+                UsageTooltipRowView {
+                    key: key.to_owned(),
+                    label: provider_label(key),
+                    color_token: provider_color_token(key).to_owned(),
+                    value,
+                    share: share.unwrap_or(0.0),
+                    share_label: share.map(percent),
+                }
+            })
+            .collect();
+        Some(UsageChartTooltipView {
+            index: hover.index,
+            label,
+            sessions: count_of(clamp_u32(bucket.totals.sessions), "session", "sessions"),
+            rows,
+            total: if bucket.totals.calls > 0 {
+                self.value_text(&bucket.totals)
+            } else {
+                EMPTY.to_owned()
+            },
+            x: hover.x,
+            side: hover.side,
+            points: hover.points,
+        })
+    }
+
+    /// The tooltip for the hovered cost-bar segment, or `None` with nothing hovered or the
+    /// segment not drawn.
+    fn cost_tooltip(
+        &self,
+        summary: &UsageSummary,
+        bar: &ProportionBar,
+    ) -> Option<UsageCostTooltipView> {
+        let index = self.cost_hover?;
+        let segment = bar.segments.get(index).filter(|s| s.width > 0.0)?;
+        let totals = &summary.totals;
+        let tokens = match segment.key.as_str() {
+            "input" => totals.input,
+            "cacheRead" => totals.cache_read,
+            "cacheWrite" => totals.cache_write,
+            _ => totals.output,
+        };
+        Some(UsageCostTooltipView {
+            index: u32::try_from(index).ok()?,
+            key: segment.key.clone(),
+            label: segment.label.clone(),
+            cost: usd(segment.value),
+            share: segment.share,
+            share_label: percent(segment.share),
+            tokens: tokens_text(tokens),
+        })
+    }
+
     fn chart_note(&self, summary: &UsageSummary) -> Option<String> {
         let unpriced = self.metric == UsageMetric::Cost
             && summary.totals.calls > 0
@@ -504,7 +754,7 @@ impl UsageScreen {
                 .iter()
                 .enumerate()
                 .rev()
-                .filter(|(_, bucket)| bucket.totals.calls > 0)
+                .filter(|(_, bucket)| has_usage(bucket))
                 .map(|(index, bucket)| {
                     let label = summary
                         .bucket_labels
@@ -541,6 +791,18 @@ impl UsageScreen {
     }
 }
 
+/// What a tooltip shows for a provider or bucket with nothing in it, rather than $0.00.
+const EMPTY: &str = "—";
+
+/// "Sat" for a daily bucket. Read at the bucket's middle, which is the same calendar day in UTC
+/// as in any zone within twelve hours of it, so no time zone is needed here.
+fn weekday(bucket: &UsageBucket) -> &'static str {
+    const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"]; // 1970-01-01: Thu.
+    let middle = bucket.start.0 + (bucket.end.0 - bucket.start.0) / 2;
+    let day = usize::try_from(middle.div_euclid(DAY_MILLIS).rem_euclid(7)).unwrap_or(0);
+    DAYS.get(day).copied().unwrap_or("")
+}
+
 fn row(id: &str, label: &str, totals: &UsageTotals) -> UsageBreakdownRowView {
     UsageBreakdownRowView {
         id: id.to_owned(),
@@ -573,6 +835,33 @@ fn tokens_text(tokens: u64) -> String {
 
 /// The cost by token kind as one bar, in the order a request flows: input, cache read, cache write,
 /// output.
+/// A bucket the by-day breakdown lists: one with any calls.
+const fn has_usage(bucket: &UsageBucket) -> bool {
+    bucket.totals.calls > 0
+}
+
+/// How many rows `breakdown` lists for `summary`.
+fn breakdown_count(summary: &UsageSummary, breakdown: UsageBreakdown) -> u32 {
+    let count = match breakdown {
+        UsageBreakdown::Model => summary.models.len(),
+        UsageBreakdown::Day => summary.buckets.iter().filter(|b| has_usage(b)).count(),
+    };
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+/// The legend under the cost bar: each segment's cost and share, zero ones included.
+fn cost_legend(bar: &ProportionBar) -> Vec<UsageCostLegendView> {
+    bar.segments
+        .iter()
+        .map(|segment| UsageCostLegendView {
+            key: segment.key.clone(),
+            label: segment.label.clone(),
+            value: usd(segment.value),
+            share_label: percent(segment.share),
+        })
+        .collect()
+}
+
 fn cost_bar(summary: &UsageSummary) -> Option<ProportionBar> {
     let by_type = summary.cost_by_type?;
     let segment = |key: &str, label: &str, value: f64| Segment {
@@ -662,7 +951,7 @@ const fn tokens_f64(tokens: u64) -> f64 {
 #[cfg(test)]
 mod tests {
     use ot_client::UsageCostByType;
-    use ot_client::domain::{DAY_MILLIS, UnixMillis, UsageBucket, UsageGroup};
+    use ot_client::domain::{HOUR_MILLIS, UnixMillis, UsageGroup};
 
     use super::*;
 
@@ -702,8 +991,15 @@ mod tests {
             if provider != Some("claude") && x > 0 {
                 providers.push(group("codex", codex(x)));
                 sum = if providers.len() == 2 {
+                    let codex = codex(x);
                     UsageTotals {
-                        calls: sum.calls + x,
+                        calls: sum.calls + codex.calls,
+                        sessions: sum.sessions + codex.sessions,
+                        input: sum.input + codex.input,
+                        output: sum.output + codex.output,
+                        cache_read: sum.cache_read + codex.cache_read,
+                        cache_write: sum.cache_write + codex.cache_write,
+                        unpriced_calls: codex.unpriced_calls,
                         ..sum
                     }
                 } else {
@@ -967,6 +1263,16 @@ mod tests {
             .map(|b| b.segments.iter().map(|s| s.key.as_str()).collect())
             .unwrap_or_default();
         assert_eq!(segments, ["input", "cacheRead", "cacheWrite", "output"]);
+        assert_eq!(view.cost_legend.len(), 4);
+        for (entry, segment) in view
+            .cost_legend
+            .iter()
+            .zip(bar.map(|b| b.segments.clone()).unwrap_or_default())
+        {
+            assert_eq!(entry.key, segment.key);
+            assert_eq!(entry.value, usd(segment.value));
+            assert_eq!(entry.share_label, percent(segment.share));
+        }
         let tiles: Vec<_> = view
             .tiles
             .iter()
@@ -1005,6 +1311,8 @@ mod tests {
             .collect();
         assert_eq!(labels, ["Jan 3", "Jan 1"]);
         assert_eq!(view.breakdowns[1].label, "Day");
+        let counts: Vec<_> = view.breakdowns.iter().map(|b| b.count).collect();
+        assert_eq!(counts, [1, 2]);
     }
 
     #[test]
@@ -1056,5 +1364,211 @@ mod tests {
         let view = screen.view();
         assert!(!view.loading);
         assert_eq!(view.banner.as_deref(), Some("down"));
+    }
+
+    fn hovered(screen: &mut UsageScreen, index: usize) -> UsageChartTooltipView {
+        screen.update(Event::HoverChart(Some(index)));
+        screen.view().chart_tooltip.expect("a tooltip")
+    }
+
+    fn rows(tooltip: &UsageChartTooltipView) -> Vec<(&str, &str, Option<&str>)> {
+        tooltip
+            .rows
+            .iter()
+            .map(|r| (r.key.as_str(), r.value.as_str(), r.share_label.as_deref()))
+            .collect()
+    }
+
+    #[test]
+    fn the_chart_tooltip_in_cost_says_unpriced_and_dashes_an_empty_provider() {
+        let mut screen = online();
+        screen.update(Event::Opened);
+        loaded(&mut screen, summary(None));
+        assert_eq!(screen.view().chart_tooltip, None, "nothing hovered");
+
+        let tooltip = hovered(&mut screen, 2);
+        assert_eq!(tooltip.index, 2);
+        assert_eq!(tooltip.label, "Sat, Jan 3");
+        assert_eq!(tooltip.sessions, "4 sessions");
+        assert_eq!(
+            rows(&tooltip),
+            [
+                ("claude", "$4.00", Some("100%")),
+                ("codex", "Unpriced", None)
+            ]
+        );
+        assert_eq!(tooltip.rows[0].color_token, "chart-claude");
+        assert_eq!(tooltip.rows[1].label, "Codex");
+        assert_eq!(tooltip.total, "$4.00");
+        assert_eq!(tooltip.x, 1.0);
+        assert_eq!(tooltip.side, TooltipSide::Left);
+        let dots: Vec<_> = tooltip.points.iter().map(|p| p.key.as_str()).collect();
+        assert_eq!(dots, ["claude"], "codex draws no cost line");
+
+        // An empty day: a dash, never $0.00.
+        let tooltip = hovered(&mut screen, 1);
+        assert_eq!(tooltip.label, "Fri, Jan 2");
+        assert_eq!(
+            rows(&tooltip),
+            [("claude", "—", None), ("codex", "—", None)]
+        );
+        assert_eq!(tooltip.total, "—");
+        assert_eq!(tooltip.sessions, "0 sessions");
+        assert_eq!(tooltip.side, TooltipSide::Right);
+    }
+
+    #[test]
+    fn the_chart_tooltip_in_tokens_shares_the_bucket() {
+        let mut screen = online();
+        screen.update(Event::Opened);
+        loaded(&mut screen, summary(None));
+        screen.update(Event::SetMetric(UsageMetric::Tokens));
+        let tooltip = hovered(&mut screen, 0);
+        assert_eq!(tooltip.label, "Thu, Jan 1");
+        assert_eq!(
+            rows(&tooltip),
+            [
+                ("claude", "1M tokens", Some("67%")),
+                ("codex", "500K tokens", Some("33%"))
+            ]
+        );
+        assert!((tooltip.rows[0].share - 2.0 / 3.0).abs() < 1e-9);
+        assert_eq!(tooltip.total, "1.5M tokens");
+        assert_eq!(tooltip.points.len(), 2);
+        assert_eq!(tooltip.points[1].point.value, 500_000.0);
+    }
+
+    #[test]
+    fn a_filtered_tooltip_has_that_providers_row_only() {
+        let mut screen = online();
+        screen.update(Event::Opened);
+        loaded(&mut screen, summary(None));
+        screen.update(Event::SetProvider(Some("claude".to_owned())));
+        loaded(&mut screen, summary(Some("claude")));
+        let tooltip = hovered(&mut screen, 2);
+        assert_eq!(rows(&tooltip), [("claude", "$4.00", Some("100%"))]);
+
+        // Codex alone in cost draws nothing, so there is nothing to hover; in tokens there is.
+        screen.update(Event::SetProvider(Some("codex".to_owned())));
+        loaded(&mut screen, summary(Some("codex")));
+        screen.update(Event::HoverChart(Some(2)));
+        assert_eq!(screen.view().chart_tooltip, None);
+        screen.update(Event::SetMetric(UsageMetric::Tokens));
+        let tooltip = hovered(&mut screen, 2);
+        assert_eq!(rows(&tooltip), [("codex", "1M tokens", Some("100%"))]);
+    }
+
+    #[test]
+    fn the_one_day_range_labels_the_tooltip_by_hour() {
+        let mut screen = online();
+        screen.update(Event::SetRange(UsageRange::Day));
+        let mut hourly = summary(None);
+        hourly.range = UsageRange::Day;
+        hourly.bucket_unit = UsageBucketUnit::Hour;
+        for (hour, bucket) in (13_i64..).zip(hourly.buckets.iter_mut()) {
+            bucket.start = UnixMillis(hour * HOUR_MILLIS);
+            bucket.end = UnixMillis((hour + 1) * HOUR_MILLIS);
+        }
+        hourly.bucket_labels = vec!["13:00".into(), "14:00".into(), "15:00".into()];
+        loaded(&mut screen, hourly);
+        assert_eq!(hovered(&mut screen, 1).label, "14:00");
+    }
+
+    #[test]
+    fn stepping_walks_the_buckets_and_stops_at_either_end() {
+        let mut screen = online();
+        screen.update(Event::Opened);
+        screen.update(Event::StepChartHover(UsageHoverStep::Next));
+        assert_eq!(screen.chart_hover, None, "nothing loaded to step through");
+        loaded(&mut screen, summary(None));
+        let index = |screen: &UsageScreen| screen.view().chart_tooltip.map(|t| t.index);
+
+        screen.update(Event::StepChartHover(UsageHoverStep::Next));
+        assert_eq!(index(&screen), Some(0), "from nothing, the first");
+        screen.update(Event::StepChartHover(UsageHoverStep::Previous));
+        assert_eq!(index(&screen), Some(0), "stops at the start");
+        screen.update(Event::StepChartHover(UsageHoverStep::Next));
+        screen.update(Event::StepChartHover(UsageHoverStep::Next));
+        screen.update(Event::StepChartHover(UsageHoverStep::Next));
+        assert_eq!(index(&screen), Some(2), "stops at the end");
+
+        screen.update(Event::HoverChart(None));
+        screen.update(Event::StepChartHover(UsageHoverStep::Previous));
+        assert_eq!(index(&screen), Some(2), "from nothing, the last");
+        screen.update(Event::HoverChart(Some(9)));
+        assert_eq!(index(&screen), None, "past the end hovers nothing");
+    }
+
+    #[test]
+    fn hover_clears_on_range_metric_provider_and_reload() {
+        let mut screen = online();
+        screen.update(Event::Opened);
+        loaded(&mut screen, summary(None));
+        let hover_both = |screen: &mut UsageScreen| {
+            screen.update(Event::HoverChart(Some(0)));
+            screen.update(Event::HoverCostSegment(Some(0)));
+            let view = screen.view();
+            assert!(view.chart_tooltip.is_some() && view.cost_tooltip.is_some());
+        };
+        let cleared = |screen: &UsageScreen, why: &str| {
+            let view = screen.view();
+            assert!(view.chart_tooltip.is_none(), "{why}");
+            assert!(view.cost_tooltip.is_none(), "{why}");
+        };
+
+        hover_both(&mut screen);
+        screen.update(Event::SetMetric(UsageMetric::Tokens));
+        cleared(&screen, "metric");
+
+        hover_both(&mut screen);
+        screen.update(Event::SetRange(UsageRange::Week));
+        cleared(&screen, "range");
+        loaded(&mut screen, summary(None));
+
+        hover_both(&mut screen);
+        screen.update(Event::SetProvider(Some("claude".to_owned())));
+        cleared(&screen, "provider");
+        loaded(&mut screen, summary(Some("claude")));
+
+        hover_both(&mut screen);
+        screen.update(Event::Refresh);
+        let view = screen.view();
+        assert!(view.chart_tooltip.is_some(), "kept while the reload is out");
+        loaded(&mut screen, summary(Some("claude")));
+        cleared(&screen, "reload");
+
+        hover_both(&mut screen);
+        screen.update(Event::SetBreakdown(UsageBreakdown::Day));
+        assert!(
+            screen.view().chart_tooltip.is_some(),
+            "the breakdown keeps it"
+        );
+    }
+
+    #[test]
+    fn the_cost_tooltip_has_label_cost_share_and_tokens() {
+        let mut screen = online();
+        screen.update(Event::Opened);
+        loaded(&mut screen, summary(None));
+        screen.update(Event::HoverCostSegment(Some(1)));
+        let tooltip = screen.view().cost_tooltip.expect("a tooltip");
+        assert_eq!(tooltip.index, 1);
+        assert_eq!(tooltip.key, "cacheRead");
+        assert_eq!(tooltip.label, "Cache read");
+        assert_eq!(tooltip.cost, "$2.00");
+        assert_eq!(tooltip.share_label, "33%");
+        assert_eq!(tooltip.tokens, "2.1M tokens");
+        screen.update(Event::HoverCostSegment(Some(7)));
+        assert_eq!(screen.view().cost_tooltip, None);
+        screen.update(Event::HoverCostSegment(None));
+        assert_eq!(screen.view().cost_tooltip, None);
+
+        // Nothing priced: no bar, so no tooltip.
+        screen.update(Event::SetProvider(Some("codex".to_owned())));
+        let mut unpriced = summary(Some("codex"));
+        unpriced.cost_by_type = None;
+        loaded(&mut screen, unpriced);
+        screen.update(Event::HoverCostSegment(Some(0)));
+        assert_eq!(screen.view().cost_tooltip, None);
     }
 }

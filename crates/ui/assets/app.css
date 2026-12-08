@@ -1040,14 +1040,47 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .field.time { width: auto; min-width: calc(140px * var(--ot-text-scale)); }
 .colour-row .field.picker.full { width: auto; min-width: calc(120px * var(--ot-text-scale)); }
 
-/* Usage */
-.usage-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ot-space-sm); }
+/* Usage (usage UX round): the 52px head, the headline with its stat strip, the chart and breakdown cards, and the 300px inspector. */
+.usage { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.usage > .banner { margin: var(--ot-space-sm) var(--ot-space-lg) 0; }
+.usage-head { gap: var(--ot-space-sm); }
+.usage-head .segmented { flex: none; align-self: center; }
+.usage-provider { flex: none; width: auto; min-width: 0; max-width: calc(180px * var(--ot-text-scale)); padding-block: var(--ot-space-xs); font-size: var(--ot-font-size-caption); }
+.usage-head .toolbar-btn { display: inline-flex; align-items: center; gap: var(--ot-space-xs); padding-inline: var(--ot-space-md); }
+.usage-head .toolbar-btn svg { width: 1em; height: 1em; }
+/* Issues hides its sync time below 900px; Usage has room for it down to 640px. */
+.usage-head .issues-synced { display: inline; }
+@container ihead (max-width: 640px) { .usage-head .issues-synced { display: none; } }
+/* Rescan folds to its icon when the head runs short, before the scan time goes. */
+@container ihead (max-width: 900px) { .usage-rescan-label { display: none; } .usage-head .toolbar-btn.usage-rescan { padding-inline: var(--ot-space-xs); } }
+.usage-main { gap: var(--ot-space-lg); }
+.usage-summary { display: flex; flex-wrap: wrap; align-items: stretch; gap: var(--ot-space-lg); }
+.usage-headline { flex: 0 1 auto; min-width: calc(180px * var(--ot-text-scale)); display: flex; flex-direction: column; gap: var(--ot-space-xxs); }
+.usage-tiles { flex: 1 1 calc(420px * var(--ot-text-scale)); display: flex; flex-wrap: wrap; margin: 0; border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-md); overflow: hidden; }
+/* A tile that wraps stretches across its row, so a narrow strip never leaves empty cells; the
+   left and top shadows draw the dividers and the strip's overflow clips them at its edges. */
+.usage-tile { flex: 1 1 calc(96px * var(--ot-text-scale)); display: flex; flex-direction: column; justify-content: center; gap: var(--ot-space-xxs); padding: var(--ot-space-sm) var(--ot-space-md); box-shadow: -1px 0 0 var(--ot-color-border), 0 -1px 0 var(--ot-color-border); }
+.usage-tile dt, .usage-tile dd { margin: 0; }
+.usage-tile-value { font-size: var(--ot-font-size-body); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.usage-card { display: flex; flex-direction: column; gap: var(--ot-space-sm); padding: var(--ot-space-md) var(--ot-space-lg); border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-md); background: var(--ot-color-surface); }
+.usage-card-title { margin: 0; font-size: var(--ot-font-size-body); font-weight: 600; }
+.usage-breakdown { padding: 0; gap: 0; }
+.usage-tabs { padding: 0 var(--ot-space-lg); border-bottom: 1px solid var(--ot-color-border); }
+.usage-tabs .utabs { border-bottom: 0; }
+.usage-tabs .utab { padding: var(--ot-space-sm) 0; }
+.usage-providers { margin: 0; padding: 0; }
+.usage-providers .row.compact { width: 100%; padding-inline: var(--ot-space-xs); }
+.usage-providers .row.compact.selected { background: var(--ot-color-border); }
+.usage-legend { display: flex; flex-direction: column; gap: var(--ot-space-xxs); margin: 0; padding: 0; list-style: none; font-size: var(--ot-font-size-caption); }
+.usage-legend-item { display: flex; align-items: center; gap: var(--ot-space-xs); padding: var(--ot-space-xxs) 0; }
+.usage-legend-label { flex: 1; min-width: 0; color: var(--ot-color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.usage-legend-value { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.usage-legend-share { min-width: calc(32px * var(--ot-text-scale)); text-align: right; color: var(--ot-color-text-muted); font-variant-numeric: tabular-nums; }
+.usage-stale { color: var(--ot-color-tone-warning); }
 .usage .segmented { display: inline-flex; border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-sm); overflow: hidden; background: var(--ot-color-surface); }
 .usage .seg { border: 0; background: none; padding: var(--ot-space-xs) var(--ot-space-md); font-size: var(--ot-font-size-caption); font-weight: 600; color: var(--ot-color-text-muted); }
 .usage .seg + .seg { border-left: 1px solid var(--ot-color-border); }
 .usage .seg.selected { background: var(--ot-color-border); color: var(--ot-color-text); }
-.usage-provider { flex: none; }
-.usage-controls .btn { margin-left: auto; padding: var(--ot-space-xs) var(--ot-space-md); }
 .usage-total { display: flex; align-items: baseline; gap: var(--ot-space-sm); }
 .usage-value { font-size: var(--ot-font-size-title); font-weight: 700; line-height: var(--ot-line-height-tight); }
 .usage-estimate { border: 0; border-radius: 4px; padding: var(--ot-space-xxs) var(--ot-space-xs); background: var(--ot-color-border); color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); font-weight: 600; }
@@ -1055,7 +1088,30 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .usage-yaxis { position: relative; flex: none; width: calc(48px * var(--ot-text-scale)); height: calc(180px * var(--ot-text-scale)); }
 .usage-ytick { position: absolute; right: 0; transform: translateY(-50%); font-size: var(--ot-font-size-caption); color: var(--ot-color-text-muted); white-space: nowrap; }
 .usage-plot { flex: 1; min-width: 0; }
-.usage-plot svg { display: block; width: 100%; height: calc(180px * var(--ot-text-scale)); overflow: visible; }
+/* The hover target: every overlay inside it ignores the pointer, so it is always the event target
+   and the pointer's offset is its x across the plot. */
+.usage-plot-area { position: relative; height: calc(180px * var(--ot-text-scale)); border-radius: var(--ot-radius-sm); touch-action: pan-y; }
+.usage-plot-area:focus { outline: none; }
+.usage-plot-area:focus-visible { outline: 2px solid var(--ot-color-tone-active); outline-offset: var(--ot-space-xs); }
+.usage-plot svg { display: block; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.usage-hairline { position: absolute; top: 0; bottom: 0; width: 1px; transform: translateX(-50%); background: var(--ot-color-text-muted); opacity: var(--ot-opacity-outline); pointer-events: none; }
+.usage-dot { position: absolute; width: var(--ot-space-sm); height: var(--ot-space-sm); border-radius: 50%; border: 2px solid var(--ot-color-surface); box-sizing: content-box; transform: translate(-50%, -50%); pointer-events: none; }
+.usage-tip-region { position: absolute; inset: 0; pointer-events: none; }
+/* The tooltip card. Its width is fixed so CSS can keep it inside the plot at either edge. */
+.usage { --usage-tip-w: calc(208px * var(--ot-text-scale)); }
+.usage-tip { position: absolute; z-index: 2; box-sizing: border-box; width: var(--usage-tip-w); max-width: 100%; display: flex; flex-direction: column; gap: var(--ot-space-xxs); padding: var(--ot-space-sm) var(--ot-space-md); border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-md); background: var(--ot-color-surface-raised); box-shadow: 0 4px 16px color-mix(in srgb, black calc(var(--ot-opacity-shadow) * 100%), transparent); font-size: var(--ot-font-size-caption); line-height: var(--ot-line-height-tight); pointer-events: none; }
+.usage-tip-chart { top: var(--ot-space-xs); }
+.usage-tip-chart.right { left: max(0px, min(calc(var(--usage-tip-x) + var(--ot-space-sm)), calc(100% - var(--usage-tip-w)))); }
+.usage-tip-chart.left { left: max(0px, calc(var(--usage-tip-x) - var(--ot-space-sm) - var(--usage-tip-w))); }
+.usage-tip-head { display: flex; align-items: center; gap: var(--ot-space-xs); padding-bottom: var(--ot-space-xxs); }
+.usage-tip-title { flex: 1; min-width: 0; font-weight: 600; color: var(--ot-color-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.usage-tip-row { display: flex; align-items: center; gap: var(--ot-space-xs); }
+.usage-tip-label { flex: 1; min-width: 0; color: var(--ot-color-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.usage-tip-value { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.usage-tip-muted { color: var(--ot-color-text-muted); white-space: nowrap; }
+.usage-tip-share { min-width: calc(32px * var(--ot-text-scale)); text-align: right; font-variant-numeric: tabular-nums; }
+.usage-tip-total { margin-top: var(--ot-space-xxs); padding-top: var(--ot-space-xs); border-top: 1px solid var(--ot-color-border); }
+.usage-tip-total .usage-tip-label { color: var(--ot-color-text); font-weight: 600; }
 .usage-grid { stroke: var(--ot-color-border); stroke-width: 1; vector-effect: non-scaling-stroke; }
 .usage-line { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
 .usage-area { fill: currentColor; fill-opacity: 0.15; stroke: none; }
@@ -1063,19 +1119,17 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .usage-xtick { position: absolute; transform: translateX(-50%); font-size: var(--ot-font-size-caption); color: var(--ot-color-text-muted); white-space: nowrap; }
 .usage-costbar { display: flex; flex-direction: column; gap: var(--ot-space-xs); }
 .usage-bar { display: flex; gap: var(--ot-space-xxs); height: var(--ot-space-md); border-radius: var(--ot-radius-sm); overflow: hidden; }
-.usage-segment { flex-basis: 0; min-width: 0; }
-.usage-legend { display: flex; flex-wrap: wrap; gap: var(--ot-space-md); font-size: var(--ot-font-size-caption); color: var(--ot-color-text-muted); }
-.usage-legend-item { display: inline-flex; align-items: center; gap: var(--ot-space-xs); }
+.usage-segment { flex-basis: 0; min-width: 0; transition: opacity 120ms ease-out; }
+.usage-segment:focus { outline: none; }
+.usage-segment:focus-visible { box-shadow: inset 0 0 0 2px var(--ot-color-tone-active); }
+.usage-bar.hovering .usage-segment:not(.active) { opacity: var(--ot-opacity-disabled); }
+/* Under the bar, over the legend: no height of its own, so hovering never moves the layout. */
+.usage-costbar-tip { position: relative; height: 0; }
+.usage-tip-cost { top: 0; left: max(0px, min(calc(var(--usage-tip-x) - var(--usage-tip-w) / 2), calc(100% - var(--usage-tip-w)))); }
 .usage-swatch { flex: none; width: var(--ot-space-sm); height: var(--ot-space-sm); border-radius: 2px; }
-.usage .row.compact.selected { background: var(--ot-color-border); }
 .usage-share { height: var(--ot-space-xs); border-radius: 2px; background: var(--ot-color-border); overflow: hidden; }
 .usage-share-fill { height: 100%; }
 .usage-row-value { text-align: right; font-weight: 600; white-space: nowrap; }
-.usage-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(calc(130px * var(--ot-text-scale)), 1fr)); gap: var(--ot-space-sm); }
-.usage-tile { padding: var(--ot-space-md); }
-.usage-tile-value { font-size: var(--ot-font-size-headline); font-weight: 600; }
-.usage-breakdown-head { display: flex; align-items: center; justify-content: space-between; }
-.usage-breakdown-head .section { margin: 0; }
 .usage-table-wrap { overflow-x: auto; }
 .usage-table { width: 100%; border-collapse: collapse; font-size: var(--ot-font-size-body); }
 .usage-table th { text-align: left; padding: var(--ot-space-sm) var(--ot-space-md); font-size: var(--ot-font-size-caption); font-weight: 600; color: var(--ot-color-text-muted); }

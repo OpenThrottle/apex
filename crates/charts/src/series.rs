@@ -117,7 +117,7 @@ impl TimeSeriesChart {
 }
 
 /// Where point `index` of `count` sits across: spread edge to edge, a lone point in the middle.
-fn x_at(index: usize, count: usize) -> f64 {
+pub(crate) fn x_at(index: usize, count: usize) -> f64 {
     if count < 2 {
         return 0.5;
     }

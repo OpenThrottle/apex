@@ -15,7 +15,8 @@ use std::time::Duration;
 
 use ot_app_core::Control;
 use ot_app_core::charts::{
-    BarSegment, ChartPoint, PathCommand, ProportionBar, SeriesPath, Tick, TimeSeriesChart, XLabel,
+    BarSegment, ChartPoint, HoverPoint, PathCommand, ProportionBar, SeriesPath, Tick,
+    TimeSeriesChart, TooltipSide, XLabel,
 };
 use ot_app_core::domain::{
     ChatAccess, ChatSort, Destination, HideReason, IntervalUnit, IssuePriorityRank, IssueSort,
@@ -95,8 +96,9 @@ use ot_app_core::{
     TextScale, ToastActionView, ToastTone, ToastView, TokenRow, Tone, ToolCallView, ToolCategory,
     ToolbarActionView, ToolbarMenuView, ToolbarStepperView, TurnItemView, TurnView,
     UnderlineTabView, UndoView, UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView,
-    UsageMetric, UsageMetricChoiceView, UsageProviderRowView, UsageRangeChoiceView,
-    UsageScreenView, UsageTileView, UsageView, WakeView, WeekdayChipView, WidthClass,
+    UsageChartTooltipView, UsageCostLegendView, UsageCostTooltipView, UsageHoverStep, UsageMetric,
+    UsageMetricChoiceView, UsageProviderRowView, UsageRangeChoiceView, UsageScreenView,
+    UsageTileView, UsageTooltipRowView, UsageView, WakeView, WeekdayChipView, WidthClass,
     WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeCleanNowView,
     WorktreeCleanupLogRowView, WorktreeCleanupLogView, WorktreeField, WorktreeFieldInfo,
     WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,
@@ -1236,6 +1238,15 @@ pub enum Intent {
         breakdown: UsageBreakdown,
     },
     RefreshUsage,
+    HoverUsageChart {
+        index: Option<u32>,
+    },
+    StepUsageChartHover {
+        step: UsageHoverStep,
+    },
+    HoverUsageCostSegment {
+        index: Option<u32>,
+    },
     Repositories {
         input: RepositoriesInput,
     },
@@ -5647,6 +5658,57 @@ pub enum UsageBreakdown {
 }
 
 #[uniffi::remote(Enum)]
+pub enum UsageHoverStep {
+    Previous,
+    Next,
+}
+
+#[uniffi::remote(Enum)]
+pub enum TooltipSide {
+    Right,
+    Left,
+}
+
+#[uniffi::remote(Record)]
+pub struct HoverPoint {
+    pub key: String,
+    pub point: ChartPoint,
+}
+
+#[uniffi::remote(Record)]
+pub struct UsageTooltipRowView {
+    pub key: String,
+    pub label: String,
+    pub color_token: String,
+    pub value: String,
+    pub share: f64,
+    pub share_label: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct UsageChartTooltipView {
+    pub index: u32,
+    pub label: String,
+    pub sessions: String,
+    pub rows: Vec<UsageTooltipRowView>,
+    pub total: String,
+    pub x: f64,
+    pub side: TooltipSide,
+    pub points: Vec<HoverPoint>,
+}
+
+#[uniffi::remote(Record)]
+pub struct UsageCostTooltipView {
+    pub index: u32,
+    pub key: String,
+    pub label: String,
+    pub cost: String,
+    pub share: f64,
+    pub share_label: String,
+    pub tokens: String,
+}
+
+#[uniffi::remote(Enum)]
 pub enum PathCommand {
     MoveTo {
         x: f64,
@@ -5739,6 +5801,15 @@ pub struct UsageBreakdownChoiceView {
     pub breakdown: UsageBreakdown,
     pub label: String,
     pub selected: bool,
+    pub count: u32,
+}
+
+#[uniffi::remote(Record)]
+pub struct UsageCostLegendView {
+    pub key: String,
+    pub label: String,
+    pub value: String,
+    pub share_label: String,
 }
 
 #[uniffi::remote(Record)]
@@ -5791,6 +5862,9 @@ pub struct UsageScreenView {
     pub chart: TimeSeriesChart,
     pub chart_note: Option<String>,
     pub cost_bar: Option<ProportionBar>,
+    pub chart_tooltip: Option<UsageChartTooltipView>,
+    pub cost_tooltip: Option<UsageCostTooltipView>,
+    pub cost_legend: Vec<UsageCostLegendView>,
     pub tiles: Vec<UsageTileView>,
     pub breakdown_title: String,
     pub breakdown_rows: Vec<UsageBreakdownRowView>,

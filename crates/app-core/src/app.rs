@@ -85,7 +85,9 @@ use crate::terminal::{self, TerminalBuffers, TerminalPanelView, Terminals};
 use crate::thread_chrome::{self, PlanLink};
 use crate::thread_repositories::ThreadRepositoriesInput;
 use crate::toasts::ToastView;
-use crate::usage::{self, UsageBreakdown, UsageMetric, UsageScreen, UsageScreenView};
+use crate::usage::{
+    self, UsageBreakdown, UsageHoverStep, UsageMetric, UsageScreen, UsageScreenView,
+};
 use crate::worktree_settings::{self, WorktreeInput};
 
 mod actions_wiring;
@@ -299,6 +301,20 @@ pub enum Intent {
     },
     /// On the usage screen: scan the agents' transcripts now, then reload.
     RefreshUsage,
+    /// On the usage screen: the pointer is over the chart's bucket `index` (from
+    /// `TimeSeriesChart::nearest_index`), or `None` when it leaves the plot or on Escape.
+    HoverUsageChart {
+        index: Option<u32>,
+    },
+    /// On the usage screen: an arrow key on the focused chart steps its hover.
+    StepUsageChartHover {
+        step: UsageHoverStep,
+    },
+    /// On the usage screen: the pointer is over the cost bar's segment `index` (from
+    /// `ProportionBar::segment_at`), or `None` when it leaves the bar.
+    HoverUsageCostSegment {
+        index: Option<u32>,
+    },
     /// Something on the Repositories list (see [`RepositoriesInput`]).
     Repositories {
         input: RepositoriesInput,
@@ -3909,6 +3925,15 @@ impl App {
                 self.usage.update(usage::Event::SetBreakdown(breakdown))
             }
             Intent::RefreshUsage => self.usage.update(usage::Event::Rescan),
+            Intent::HoverUsageChart { index } => self
+                .usage
+                .update(usage::Event::HoverChart(index.map(index_of))),
+            Intent::StepUsageChartHover { step } => {
+                self.usage.update(usage::Event::StepChartHover(step))
+            }
+            Intent::HoverUsageCostSegment { index } => self
+                .usage
+                .update(usage::Event::HoverCostSegment(index.map(index_of))),
             Intent::SetPlanFilter { filter } => self.plans.update(plans::Event::SetFilter(filter)),
             Intent::SetPlanProjectFilter { project_id } => {
                 let project = match project_id.map(|text| text.parse::<ProjectId>()) {
@@ -5889,6 +5914,11 @@ impl App {
             }
         }
     }
+}
+
+/// A `u32` index from an intent as a `usize`; one that does not fit can match nothing.
+fn index_of(index: u32) -> usize {
+    usize::try_from(index).unwrap_or(usize::MAX)
 }
 
 fn in_stack(stack: &[Route], pred: impl Fn(&Route) -> bool) -> bool {
