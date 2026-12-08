@@ -9,6 +9,7 @@
 
 mod actions;
 mod agent_client;
+mod browser;
 mod chat;
 mod chat_changes;
 mod chat_rewind;
@@ -39,6 +40,7 @@ mod usage;
 mod wake;
 
 pub use agent_client::{AGENT_TOKEN_ENV, IssuedAgentClient, NewAgentClient};
+pub use browser::{BrowserEndpoint, BrowserInstall, BrowserLocation, BrowserOpened, BrowserStatus};
 use jsonrpsee::core::SubscriptionResult;
 use jsonrpsee::proc_macros::rpc;
 use jsonrpsee::types::ErrorObjectOwned;
@@ -250,6 +252,31 @@ pub trait OtApi {
         &self,
         config: Option<LocalEndpointConfig>,
     ) -> RpcResult<LocalModelsTest>;
+
+    /// The dedicated browser profile (plan 01a25310): where it lives (`browser.location`, default
+    /// `~/.openthrottle/browser`), which Chromium-family browser is installed (none is a normal
+    /// answer, not an error) and whether the browser `otd` started is running. `otd` never reads the
+    /// profile's cookies or tokens.
+    #[method(name = "browser.status")]
+    async fn browser_status(&self) -> RpcResult<BrowserStatus>;
+
+    /// Open the profile in a visible browser window, so the user can sign in to a site. Chrome allows
+    /// one process per profile, so `otd` starts it once and, while it runs, asks it for a new window.
+    /// Fails with a reason when no browser is installed. Local clients only.
+    #[method(name = "browser.open")]
+    async fn browser_open(&self) -> RpcResult<BrowserOpened>;
+
+    /// Delete everything in the profile folder, signing the user out of every site in it. Refused
+    /// while the browser runs. The caller confirms first. Local clients only.
+    #[method(name = "browser.clearProfile")]
+    async fn browser_clear_profile(&self) -> RpcResult<BrowserStatus>;
+
+    /// Start the browser on the profile if it is not running (headed) and return its DevTools port,
+    /// waiting briefly for a fresh launch to write it. The one browser method an agent may call:
+    /// `ot-mcp --browser` uses it to reach the browser. `INVALID` with the install hint when no
+    /// Chromium-family browser is installed.
+    #[method(name = "browser.ensure")]
+    async fn browser_ensure(&self) -> RpcResult<BrowserEndpoint>;
 
     /// The embedding model: whether its files are on disk, its size, the pinned revision and
     /// source, and the fetch's progress when one is running.
@@ -1272,6 +1299,9 @@ pub trait OtApi {
     /// Turn a chat's automatic settling (after idle time or a merged pull request) on or off.
     #[method(name = "chat.setAutoSettle", param_kind = map)]
     async fn chat_set_auto_settle(&self, id: ChatId, auto_settle: bool) -> RpcResult<Chat>;
+    /// Give a chat the browser toolset, or take it away. Off by default; only the user sets it.
+    #[method(name = "chat.setBrowser", param_kind = map)]
+    async fn chat_set_browser(&self, id: ChatId, browser: bool) -> RpcResult<Chat>;
 
     /// Clear a chat's unread flag. Does not change its `updatedAt`.
     #[method(name = "chat.markRead", param_kind = map)]

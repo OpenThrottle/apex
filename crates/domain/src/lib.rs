@@ -162,7 +162,7 @@ pub use search::{SearchHit, SearchMode, SearchResults, SearchSource, SearchSourc
 pub use session::WorkSession;
 pub use settings::{
     DEFAULT_SHELL_ARGS, FORGE_KINDS, ResolvedSetting, SettingError, SettingKey, SettingType,
-    host_mappings, resolve_setting, shell_args,
+    allowed_sites, host_mappings, normalize_site, resolve_setting, shell_args, site_allowed,
 };
 pub use skill::{
     HiddenSkill, SKILL_NAME_MAX, SkillName, SkillNameError, SkillRepositoryOverride, SkillScope,
@@ -183,9 +183,9 @@ pub use worktree_command::{
     WorktreeCommand, WorktreeCommandApproval, WorktreeCommandKind, WorktreeCommands,
 };
 pub use worktree_settings::{
-    BranchNaming, DEFAULT_BRANCH_PREFIX, DEFAULT_REPOSITORIES_ROOT, DEFAULT_WORKTREE_ROOT,
-    InactiveDays, ResolvedWorktreeSettings, SettingSource, SettingsScope, Submodules,
-    WorktreeOverrides, WorktreeSettingSources, WorktreeSettings, WorktreeSettingsError,
+    BranchNaming, DEFAULT_BRANCH_PREFIX, DEFAULT_BROWSER_ROOT, DEFAULT_REPOSITORIES_ROOT,
+    DEFAULT_WORKTREE_ROOT, InactiveDays, ResolvedWorktreeSettings, SettingSource, SettingsScope,
+    Submodules, WorktreeOverrides, WorktreeSettingSources, WorktreeSettings, WorktreeSettingsError,
     WorktreeSettingsPatch, check_branch_prefix, check_location, normalize_branch_prefix,
     resolve_worktree_settings,
 };

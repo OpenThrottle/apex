@@ -47,6 +47,9 @@ The CLIs are found on `PATH`, or by `OT_CLAUDE_BIN`, `OT_CODEX_BIN`, `OT_AGY_BIN
 The apps show demo data unless `OT_SOURCE` says otherwise: `daemon` for the local `otd`, `remote` for a
 paired daemon over TCP+TLS ([docs/remote-access.md](docs/remote-access.md)).
 
+An agent can read pages you are signed in to through a browser profile of its own, turned on per
+thread ([docs/browser.md](docs/browser.md)).
+
 **OpenThrottle (Dioxus, `ot-app`): macOS, iOS, Linux and Windows.** The app being built. Linux needs
 the WebKitGTK packages listed in [applications/AGENTS.md](applications/AGENTS.md); bundles and
 `dx serve` need the `dioxus-cli` version pinned there.

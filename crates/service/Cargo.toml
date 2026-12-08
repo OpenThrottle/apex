@@ -21,6 +21,7 @@ hyper-util.workspace = true
 jsonrpsee = { workspace = true, features = ["server"] }
 ot-agents.workspace = true
 ot-api.workspace = true
+ot-browser.workspace = true
 ot-chat.workspace = true
 ot-file-index.workspace = true
 ot-git.workspace = true

@@ -81,6 +81,19 @@ Libraries. Keep each crate small and single-purpose: compile times are the agent
   generation makes a stale timer a no-op. The caller schedules the `Timer`s from `take_timers(now)`. Pure, no
   I/O or async; `app-core` builds it and both UIs draw it.
 
+- `browser`: the dedicated browser profile (plan 01a25310; folder `~/.openthrottle/browser`, the global `browser.location`
+  setting). `discover` lists where a Chromium-family browser may be (macOS `/Applications` and `~/Applications`,
+  Linux `PATH`, Windows Program Files) and `SystemFinder` picks the first installed; none is a normal state.
+  `BrowserHost` owns the one process Chrome allows per `--user-data-dir`: `open` launches it headed with
+  `--remote-debugging-port=0` (the port lands in `<profile>/DevToolsActivePort`, `debugging_port`), remembers it and,
+  while it runs, relaunches on the same folder so it opens a new window; `clear_profile` refuses while it runs.
+  Launch and discovery sit behind `Launcher` and `Finder`, so tests never open a browser. It never reads the
+  profile's cookies or tokens. A leaf; only `service` uses it (`browser.status`, `browser.open`, `browser.clearProfile`).
+  Behind the `cdp` feature it also holds a hand-rolled DevTools client (`cdp::Cdp`: JSON by id, events, flat sessions over
+  `tokio-tungstenite`, `browser_ws_url` from `/json/version`); `ot-mcp --browser` enables it and drives the browser, so `otd`
+  never compiles it. `browser.ensure` (the one agent-allowed browser method) starts the browser if needed and returns the port and the global `browser.allowedSites`
+  (empty allows any site; `domain::site_allowed` matches a host and its subdomains). A thread has the browser tools only with
+  `chats.browser` on (`chat.setBrowser`, denied to agents); the chat runner then adds `McpContext::browser_instance`.
 - `oauth`: the OAuth 2.1 client `otd` signs in to remote MCP servers with (plan c95247a4): discovery
   (RFC 9728 resource metadata, RFC 8414 / OpenID server metadata), dynamic registration (RFC 7591),
   PKCE S256 with `resource` (RFC 8707), the one-shot 127.0.0.1 redirect listener, code exchange and

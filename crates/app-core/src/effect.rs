@@ -321,6 +321,21 @@ pub enum Effect {
     TestTextGen {
         config: ot_client::TextGenConfig,
     },
+    /// Read the browser profile's state (plan 01a25310).
+    LoadBrowser,
+    /// Save the browser's allowed sites (`browser.allowedSites`), empty clearing the list: answered
+    /// as `browser_settings::Event::SitesSaved` or `SitesSaveFailed`.
+    SaveBrowserSites {
+        sites: Vec<String>,
+    },
+    /// Save the browser profile's folder (`None` clears it to the default), then read the state.
+    SaveBrowserLocation {
+        value: Option<String>,
+    },
+    /// Open the browser profile in a visible window, to sign in.
+    OpenBrowser,
+    /// Delete the browser profile's contents. Only sent after the user confirmed.
+    ClearBrowserProfile,
     /// Read the local models endpoint (plan 22da6d99).
     LoadLocalModels,
     /// Save the local models endpoint and/or its key.
@@ -794,6 +809,12 @@ pub enum Effect {
     SetAutoSettle {
         chat_id: ChatId,
         auto_settle: bool,
+    },
+    /// Give a thread the browser toolset or take it away (`chat.setBrowser`): answered as
+    /// `composer::Event::BrowserSaved` or `BrowserSaveFailed`.
+    SetChatBrowser {
+        chat_id: ChatId,
+        browser: bool,
     },
     /// Fetch the chats a search found that the list has not loaded (`chat.get`), to tell which
     /// are settled: answered as `chat_list::Event::HitsResolved`. A failure is dropped.

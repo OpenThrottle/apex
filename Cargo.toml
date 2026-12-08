@@ -33,6 +33,7 @@ ot-charts = { path = "crates/charts" }
 ot-toast = { path = "crates/toast" }
 ot-usage = { path = "crates/usage" }
 ot-oauth = { path = "crates/oauth" }
+ot-browser = { path = "crates/browser" }
 ot-power = { path = "crates/power" }
 ot-file-index = { path = "crates/file-index" }
 ot-terminal = { path = "crates/terminal" }
@@ -95,6 +96,9 @@ tempfile = "3.27.0"
 thiserror = "2.0.21"
 toml = "1.2.3"
 tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
+# The hand-rolled DevTools client in `ot-browser` (feature `cdp`): plain ws:// to loopback, no TLS.
+tokio-tungstenite = { version = "0.28.0", default-features = false, features = ["connect"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 tokio-rustls = { version = "0.26.4", default-features = false, features = ["ring"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "sync", "time", "signal", "io-util", "process"] }

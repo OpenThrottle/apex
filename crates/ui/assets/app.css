@@ -615,7 +615,7 @@ details > summary::-webkit-details-marker { display: none; }
 .new-thread-sub { color: var(--ot-color-text-muted); }
 .new-thread-page .composer { max-width: none; padding: 0; border-top: 0; }
 .new-thread-staged { padding: 0; }
-.setup-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 0 calc(-1 * var(--ot-space-md)) calc(-1 * var(--ot-space-sm)); border-top: 1px solid var(--ot-color-border); }
+.setup-strip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); margin: 0 calc(-1 * var(--ot-space-md)) calc(-1 * var(--ot-space-sm)); border-top: 1px solid var(--ot-color-border); }
 .setup-cell { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: var(--ot-space-xxs); min-width: 0; padding: var(--ot-space-sm) var(--ot-space-md); border-right: 1px solid var(--ot-color-border); }
 .setup-cell:last-child { border-right: 0; }
 .setup-label { font-size: var(--ot-font-size-caption); color: var(--ot-color-text-muted); }

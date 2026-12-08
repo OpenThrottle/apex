@@ -149,6 +149,10 @@ pub(crate) struct StartArgs {
     /// What the agent may do without asking. Default: supervised.
     #[arg(long, value_enum)]
     access: Option<Mode>,
+    /// Give the thread's agent the browser: the dedicated profile's signed-in pages (`ot browser
+    /// open` to sign in). Off by default.
+    #[arg(long)]
+    browser: bool,
     /// The folder to work in: the registered checkout that holds it. Default: the current folder.
     #[arg(long, value_name = "DIR", conflicts_with = "checkout")]
     path: Option<PathBuf>,
@@ -417,6 +421,7 @@ async fn start(args: StartArgs) -> anyhow::Result<u8> {
                 effort: args.effort,
                 access: args.access.map(ChatAccess::from),
                 targets: Some(targets),
+                browser: args.browser.then_some(true),
                 ..TurnSettings::default()
             }),
         )

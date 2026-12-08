@@ -2332,6 +2332,7 @@ impl ConversationScreen {
                         targets: (!turn.targets.is_empty()).then(|| turn.targets.clone()),
                         worktree: None,
                         plan_id: None,
+                        browser: None,
                     },
                 };
                 self.retrying = true;
@@ -4617,6 +4618,7 @@ pub(crate) mod tests {
                     targets: Some(failed.targets.clone()),
                     worktree: None,
                     plan_id: None,
+                    browser: None,
                 },
             }]
         );

@@ -19,7 +19,7 @@ use ot_app_core::{
     DriverChoiceView, FileMentionView, Intent, MentionKey, SetupCellView,
 };
 
-use crate::common::{Icon, send};
+use crate::common::{Icon, Switch, send};
 use crate::file_icon::FileIcon;
 use crate::target_picker::Targets;
 use crate::worktree_picker::WorktreePicker;
@@ -594,6 +594,10 @@ pub fn Composer(
                             span { class: "bar-label", "Access" }
                             AccessSelect { composer: composer.clone(), disabled: !editable }
                         }
+                        div { class: "bar-access",
+                            span { class: "bar-label", "{composer.browser.label}" }
+                            BrowserToggle { composer: composer.clone(), disabled: !editable }
+                        }
                         Targets { composer: composer.clone(), disabled: !editable }
                         WorktreePicker { picker: composer.worktree.clone() }
                     }
@@ -635,6 +639,35 @@ pub fn Composer(
                     Icon { d: ICON_WARN }
                     "{warning}"
                 }
+            }
+            if composer.browser.enabled && let Some(hint) = &composer.browser.hint {
+                div { class: "composer-warning",
+                    Icon { d: ICON_WARN }
+                    "{hint}"
+                }
+            }
+        }
+    }
+}
+
+/// The Browser switch: the thread's browser toolset on or off. Its tooltip is why it cannot be
+/// turned on, else the hint that no site is signed in yet, else what it does.
+#[component]
+pub(crate) fn BrowserToggle(composer: ComposerView, disabled: bool) -> Element {
+    let browser = composer.browser.clone();
+    let tip = browser
+        .disabled_reason
+        .clone()
+        .or(browser.hint.clone())
+        .unwrap_or_else(|| browser.description.clone());
+    rsx! {
+        span { title: "{tip}",
+            Switch {
+                label: browser.label.clone(),
+                on: browser.enabled,
+                enabled: browser.can_toggle && !disabled,
+                reason: browser.disabled_reason.clone(),
+                onchange: move |enabled| send(Intent::SetChatBrowser { enabled }),
             }
         }
     }

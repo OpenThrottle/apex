@@ -23,6 +23,8 @@ use crate::state::Shared;
 pub(crate) struct Outcome {
     pub(crate) text: String,
     pub(crate) data: Value,
+    /// Images that follow the text: `(base64 data, mime type)`.
+    images: Vec<(String, String)>,
 }
 
 impl Outcome {
@@ -30,7 +32,20 @@ impl Outcome {
         Self {
             text: text.into(),
             data,
+            images: Vec::new(),
         }
+    }
+
+    /// Text and nothing structured: for a result whose text is the whole answer (a page's text).
+    /// Some clients (Claude Code) show a result's structured content in place of its text, so a
+    /// summary there would hide the text itself.
+    pub(crate) fn text_only(text: impl Into<String>) -> Self {
+        Self::new(text, Value::Null)
+    }
+
+    /// Attach an image (base64 `data`) after the text.
+    pub(crate) fn add_image(&mut self, data: String, mime: &str) {
+        self.images.push((data, mime.to_owned()));
     }
 }
 
@@ -152,8 +167,18 @@ impl ToolDef {
     pub(crate) async fn call(&self, shared: Arc<Shared>, args: JsonObject) -> CallToolResult {
         match (self.run)(shared, args).await {
             Ok(outcome) => {
-                let mut result = CallToolResult::structured(outcome.data);
+                let mut result = if outcome.data.is_null() {
+                    CallToolResult::success(Vec::new())
+                } else {
+                    CallToolResult::structured(outcome.data)
+                };
                 result.content = vec![ContentBlock::text(outcome.text)];
+                result.content.extend(
+                    outcome
+                        .images
+                        .into_iter()
+                        .map(|(data, mime)| ContentBlock::image(data, mime)),
+                );
                 result
             }
             Err(err) => CallToolResult::error(vec![ContentBlock::text(err.0)]),

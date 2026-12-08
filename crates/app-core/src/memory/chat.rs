@@ -261,6 +261,7 @@ impl ChatState {
             settled_at: None,
             settled_by: None,
             auto_settle: true,
+            browser: false,
             unread: true,
             forked_from_chat_id: None,
             parent_chat_id: None,
@@ -482,6 +483,7 @@ impl ChatState {
             settled_at: None,
             settled_by: None,
             auto_settle: true,
+            browser: false,
             unread: false,
             forked_from_chat_id: None,
             parent_chat_id: None,
@@ -950,6 +952,7 @@ impl MemoryDaemon {
                 settled_at: None,
                 settled_by: None,
                 auto_settle: true,
+                browser: false,
                 unread: false,
                 forked_from_chat_id: None,
                 parent_chat_id: None,
@@ -2087,6 +2090,7 @@ impl MemoryDaemon {
             settled_at: None,
             settled_by: None,
             auto_settle: true,
+            browser: false,
             unread: false,
             forked_from_chat_id: None,
             parent_chat_id: None,
@@ -2297,6 +2301,14 @@ impl MemoryDaemon {
         })
     }
 
+    /// `chat.setBrowser`.
+    pub(super) fn chat_set_browser_now(&self, chat_id: ChatId, browser: bool) -> Fallible<Chat> {
+        self.edit_chat(chat_id, |chat, _| {
+            chat.browser = browser;
+            Ok(())
+        })
+    }
+
     pub(super) fn chat_unarchive_now(&self, chat_id: ChatId) -> Fallible<Chat> {
         self.edit_chat(chat_id, |chat, _| {
             chat.archived_at = None;
@@ -2495,6 +2507,7 @@ impl MemoryDaemon {
                         settled_at: None,
                         settled_by: None,
                         auto_settle: true,
+                        browser: settings.browser == Some(true),
                         unread: false,
                         forked_from_chat_id: None,
                         parent_chat_id: None,

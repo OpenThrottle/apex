@@ -3,6 +3,7 @@
 //! Agent hooks are subcommands of this one binary (ADR-05), so no hook needs Node or a script.
 //! `ot thread` drives chats from a shell (plan 01a23a7f). `ot model` fetches the embedding model. `ot settings` reads and changes the daemon's settings (plan 01a239ed). `ot doctor` reports health (ADR-21); `ot pair`, `ot devices` and `ot phone-access` pair and manage phones (ADR-10); `ot daemon start|stop|status` runs `otd` headless (ADR-12). `ot import v1` copies v1's data in (ADR-18). `ot triage` drafts a bug report for review (plan 01a23a7f).
 
+mod browser;
 mod cli_tools;
 mod daemon;
 mod doctor;
@@ -133,6 +134,12 @@ enum Command {
     /// Drop a removed worktree's checkout record, or with `--check` ask whether an unsettled run
     /// still works in it (OT plan f2995bf7). The `ot-worktree` skill's destroy calls it.
     WorktreeDeregister(worktree_deregister::Args),
+    /// The dedicated browser profile agents read signed-in pages with: show it, or open it in a
+    /// visible window to sign in to a site (OT plan 01a25310).
+    Browser {
+        #[command(subcommand)]
+        action: browser::Action,
+    },
     /// Manage the MCP servers agents get in a run: the catalog, your servers, their secrets,
     /// allowed tools and where each is on (OT plan c95247a4).
     Mcp(mcp::Args),
@@ -224,6 +231,7 @@ fn main() -> anyhow::Result<()> {
         Command::Settings { action } => settings::run(action),
         Command::Model { action } => model::run(action),
         Command::WorktreeDeregister(args) => worktree_deregister::run(&args),
+        Command::Browser { action } => browser::run(action),
         Command::Mcp(args) => mcp::run(args),
         Command::Uninstall(args) => uninstall::run(&args),
         Command::Import {

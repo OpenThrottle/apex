@@ -323,6 +323,7 @@ async fn send_validates_against_the_driver_and_the_registry() -> anyhow::Result<
                 targets: Some(targets),
                 worktree: None,
                 plan_id: None,
+                browser: None,
             }),
         )
     };
@@ -692,6 +693,7 @@ async fn real_chat_resumes(driver: &str, model: &str, effort: Option<&str>) -> a
             targets: Some(vec![target]),
             worktree: None,
             plan_id: None,
+            browser: None,
         })
     };
 

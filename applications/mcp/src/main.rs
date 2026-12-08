@@ -6,6 +6,7 @@
 //! the `ot-plans` and `ot-loop` skills keep working. Every tool is a thin wrapper over `otd`'s
 //! JSON-RPC API: this binary never opens the database.
 
+mod browser;
 mod feed;
 mod http;
 mod server;
@@ -15,6 +16,7 @@ mod tools;
 mod toolsets;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::Context;
 use clap::Parser;
@@ -41,6 +43,10 @@ struct Args {
     /// is not used.
     #[arg(long, env = "OT_MCP_HTTP")]
     http: Option<std::net::SocketAddr>,
+    /// Serve only the browser tools (plan 01a25310), over stdio: how the `browser` MCP server runs
+    /// for an agent. The browser is reached through `otd`'s socket; no OT tools are offered.
+    #[arg(long)]
+    browser: bool,
 }
 
 #[tokio::main]
@@ -59,10 +65,22 @@ async fn main() -> anyhow::Result<()> {
         None => PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?)
             .join(".openthrottle/apex/otd.sock"),
     };
+    if args.browser {
+        let shared = state::Shared::new(socket, token_of(args.token));
+        let running = server::BrowserServer::new(Arc::clone(&shared))
+            .serve(rmcp::transport::stdio())
+            .await
+            .context("starting the browser MCP server")?;
+        let ended = running.waiting().await.context("serving MCP");
+        // The tabs this session opened go with it.
+        shared.browser().shutdown().await;
+        ended?;
+        return Ok(());
+    }
     if let Some(bind) = args.http {
         return http::serve(socket, args.toolsets, bind).await;
     }
-    let token = args.token.filter(|token| !token.trim().is_empty());
+    let token = token_of(args.token);
     let shared = state::Shared::new(socket, token);
     let running = server::Server::new(shared, args.toolsets)
         .serve(rmcp::transport::stdio())
@@ -70,4 +88,9 @@ async fn main() -> anyhow::Result<()> {
         .context("starting the MCP server")?;
     running.waiting().await.context("serving MCP")?;
     Ok(())
+}
+
+/// A token that is not blank.
+fn token_of(token: Option<String>) -> Option<String> {
+    token.filter(|token| !token.trim().is_empty())
 }

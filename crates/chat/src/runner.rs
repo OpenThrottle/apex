@@ -413,8 +413,20 @@ impl ChatRunner {
             }
         }
         let repository_id = self.turn_repository(&started).await;
-        let mcp = self.mcp(&started, repository_id).await;
+        let mcp = self.mcp(&started, repository_id, chat.browser).await;
         request.mcp = Some(mcp.resolution.clone());
+        // A driver may bring a browser of its own (Codex's in-app browser), which is not signed in.
+        if mcp
+            .resolution
+            .included
+            .iter()
+            .any(|server| server.name.as_str() == ot_agents::mcp::BROWSER_MCP_NAME)
+        {
+            request.append_system_prompt = join_system_prompts(
+                request.append_system_prompt.take(),
+                Some(BROWSER_SYSTEM_PROMPT.to_owned()),
+            );
+        }
         request.hidden_skills = self
             .hidden_skills(&started, repository_id, driver.capabilities())
             .await;
@@ -835,8 +847,14 @@ impl ChatRunner {
 
     /// The MCP servers the turn gets (OT plan c95247a4): its first target's repository's set, or
     /// the global set when the target is not a registered repository's. A server that cannot be
-    /// set up is left out with a warning in the chat; the turn goes on.
-    async fn mcp(&self, turn: &ChatTurn, repository_id: Option<RepositoryId>) -> PreparedMcp {
+    /// set up is left out with a warning in the chat; the turn goes on. The browser server is added
+    /// when the chat has the browser on (`browser`), and only then.
+    async fn mcp(
+        &self,
+        turn: &ChatTurn,
+        repository_id: Option<RepositoryId>,
+        browser: bool,
+    ) -> PreparedMcp {
         let instances = match self.store.resolve_effective_mcp(repository_id).await {
             Ok(mut instances) => {
                 // A turn about a plan is told to use the OpenThrottle tools, so it gets the
@@ -852,6 +870,9 @@ impl ChatRunner {
                             tracing::warn!(%err, turn = %turn.id, "could not read the built-in MCP server");
                         }
                     }
+                }
+                if browser && let Some(instance) = self.config.mcp.browser_instance() {
+                    instances.push(instance);
                 }
                 instances
             }
@@ -1333,6 +1354,9 @@ impl Handler for ChatRunner {
 
 /// The prompt a compaction turn sends to a driver that cannot compact natively.
 pub const SUMMARY_PROMPT: &str = "Summarise our conversation so far so that a fresh session can carry on from it: the goal, what was decided and done, the files involved, and what is left to do. Reply with the summary only.";
+
+/// What a turn with the browser on is told, after any other system prompt.
+pub const BROWSER_SYSTEM_PROMPT: &str = "The user turned on their signed-in browser for this thread: the `browser` MCP server (tools named mcp__browser__*, such as open, read_text and screenshot). Use it to open and read web pages, above all ones behind a login, instead of any other browser or web fetch you have. A site that shows a sign-in page is one the user has not signed in to in it: tell them.";
 
 /// What a turn about a plan (and maybe one of its tasks) is told before it starts. `task` is its
 /// 1-based position in run order, how many tasks the plan has, its id and its title.

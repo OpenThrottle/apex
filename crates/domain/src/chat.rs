@@ -363,6 +363,10 @@ pub struct Chat {
     /// Whether the auto-settle sweep may settle this chat.
     #[serde(default = "default_auto_settle")]
     pub auto_settle: bool,
+    /// Whether the thread has the browser toolset (`ot-mcp --browser`). Off until the user turns
+    /// it on for this thread; an agent cannot.
+    #[serde(default)]
+    pub browser: bool,
     /// A turn settled since the user last looked: set when a turn ends, cleared by `chat.send`
     /// and `chat.markRead`, set by `chat.markUnread`. Never moves `updated_at`.
     #[serde(default)]

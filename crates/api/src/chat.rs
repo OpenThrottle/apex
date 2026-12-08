@@ -58,6 +58,11 @@ pub struct TurnSettings {
     /// Not the same as `subject`, which is per turn and may be cleared.
     #[serde(default)]
     pub plan_id: Option<PlanId>,
+    /// Turn the browser toolset on for a new chat (`chat.setBrowser` does it for an existing one).
+    /// Only `chat.send` with no `chatId` reads it. Only the user sets it: an agent's send naming
+    /// it is refused.
+    #[serde(default)]
+    pub browser: Option<bool>,
 }
 
 /// A new git worktree to start a chat in.

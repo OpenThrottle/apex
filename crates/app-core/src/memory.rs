@@ -133,6 +133,8 @@ struct State {
     textgen: ot_client::TextGenState,
     /// The local models endpoint, as the daemon would report it (no server is asked here).
     local_models: ot_client::LocalEndpointState,
+    /// The demo's browser: installed or not, and running or not (nothing is ever launched).
+    browser: DemoBrowser,
     /// The outside agents connected to the demo daemon (no `ot-mcp` ever signs in here).
     agent_clients: Vec<ot_client::domain::AgentClient>,
     /// The PATH the daemon reports, with the `extra_path` the demo lets the user edit.
@@ -416,6 +418,7 @@ impl MemoryDaemon {
                     wake_refusal: None,
                     textgen: demo_textgen(),
                     local_models: demo_local_models(),
+                    browser: DemoBrowser::default(),
                     agent_clients: demo_agent_clients(),
                     path: ot_client::PathInfo {
                         effective: "/usr/bin:/bin".to_owned(),
@@ -2466,6 +2469,38 @@ impl AppClient for MemoryDaemon {
         Ok(())
     }
 
+    async fn browser_status(&self) -> Fallible<ot_client::BrowserStatus> {
+        self.reach()?;
+        Ok(demo_browser_status(&self.state()))
+    }
+
+    async fn open_browser(&self) -> Fallible<ot_client::BrowserOpened> {
+        self.reach()?;
+        let mut state = self.state();
+        if !state.browser.installed {
+            return Err(bad_browser(
+                "no Chromium-based browser is installed: install Google Chrome, Chromium, Microsoft Edge or Brave",
+            ));
+        }
+        let new_window = state.browser.running;
+        state.browser.running = true;
+        Ok(ot_client::BrowserOpened {
+            new_window,
+            status: demo_browser_status(&state),
+        })
+    }
+
+    async fn clear_browser_profile(&self) -> Fallible<ot_client::BrowserStatus> {
+        self.reach()?;
+        let state = self.state();
+        if state.browser.running {
+            return Err(bad_browser(
+                "the browser is running on this profile: quit it, then try again",
+            ));
+        }
+        Ok(demo_browser_status(&state))
+    }
+
     async fn local_models(&self) -> Fallible<ot_client::LocalEndpointState> {
         self.reach()?;
         Ok(self.state().local_models.clone())
@@ -3444,6 +3479,10 @@ impl AppClient for MemoryDaemon {
         self.reach()?;
         self.chat_set_auto_settle_now(id, auto_settle)
     }
+    async fn chat_set_browser(&self, id: ChatId, browser: bool) -> Fallible<Chat> {
+        self.reach()?;
+        self.chat_set_browser_now(id, browser)
+    }
     async fn chat_unarchive(&self, id: ChatId) -> Fallible<Chat> {
         self.reach()?;
         self.chat_unarchive_now(id)
@@ -4383,6 +4422,51 @@ fn demo_agent_token(id: ot_client::domain::AgentClientId) -> String {
 }
 
 /// The demo daemon's local endpoint: Ollama on its own URL, with no key.
+/// What the demo daemon's browser does: nothing is launched, only its state is kept.
+#[derive(Clone, Copy, Debug)]
+pub struct DemoBrowser {
+    pub installed: bool,
+    pub running: bool,
+}
+
+impl Default for DemoBrowser {
+    fn default() -> Self {
+        Self {
+            installed: true,
+            running: false,
+        }
+    }
+}
+
+fn bad_browser(message: &str) -> ClientFailure {
+    ClientFailure::new(FailureKind::Invalid, message)
+}
+
+fn demo_browser_status(state: &State) -> ot_client::BrowserStatus {
+    let stored = state
+        .source_control
+        .global_value(ot_client::domain::SettingKey::BrowserLocation)
+        .and_then(|value| value.as_str().map(str::to_owned));
+    let folder = stored
+        .clone()
+        .unwrap_or_else(|| "/Users/demo/.openthrottle/browser".to_owned());
+    ot_client::BrowserStatus {
+        installed: state.browser.installed.then(|| ot_client::BrowserInstall {
+            name: "Google Chrome".to_owned(),
+            path: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".to_owned(),
+        }),
+        profile: ot_client::BrowserLocation::new(stored, folder),
+        running: state.browser.running,
+        debugging_port: state.browser.running.then_some(9222),
+        profile_used: true,
+        allowed_sites: state
+            .source_control
+            .global_value(ot_client::domain::SettingKey::BrowserAllowedSites)
+            .map(ot_client::domain::allowed_sites)
+            .unwrap_or_default(),
+    }
+}
+
 fn demo_local_models() -> ot_client::LocalEndpointState {
     let config = ot_client::LocalEndpointConfig {
         kind: Some(ot_client::LocalEndpointKind::Ollama),

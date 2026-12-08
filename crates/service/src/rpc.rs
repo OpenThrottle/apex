@@ -29,26 +29,27 @@ use ot_api::domain::{
     activity_window, derive_title, describe_in_zone,
 };
 use ot_api::{
-    AgentSessionChange, ApiError, Base64Bytes, CHILD_STARTED_EVENT, Change, ChatAppCall,
-    ChatAppResolution, ChatAppResource, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents,
-    ChatTurnsPage, ChildStarted, Conflict, Cursor, DaemonInfo, DelegateTarget, DirectoryListing,
-    FeedKind, FeedPage, FileSearchParams, FileSearchResult, ForgeCredentialStatus,
-    ForgeCredentialUpdate, IdMatch, IssueCredentialStatus, IssueCredentialUpdate, IssueList,
-    IssuedAgentClient, IssuesStatus, LocalEndpointConfig, LocalEndpointState, LocalEndpointUpdate,
-    LocalModelsTest, LoopQueue, LoopQueueSettingsPatch, McpCatalogEntry, McpImportPick,
-    McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
-    McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo, ModelFetchEvent, ModelFetchStart,
-    ModelStatus, NewAgentClient, NewMcpInstance, NewWorktree, OtApiServer, Page, PairedDevice,
-    PairedDevices, PairingInvite, PathInfo, PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanPage,
-    ProjectAvatar, ProjectSummary, PrunedBranch, RepositoryActivity, RepositorySkills,
-    ResolvedItem, RpcResult, RunTarget, ScheduleListChanged, ScheduleListItem, SchedulePreview,
-    ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, SessionActivity, SessionContext,
-    SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry, SkillFolder,
-    SourceControlStatus, TerminalForeground, TerminalId, TerminalScreenText, TerminalSearchResult,
-    TerminalSummary, TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings,
-    UsageSummary, Uuid, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent,
-    WorktreeRemoval, WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit,
-    feed_page_limit, id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
+    AgentSessionChange, ApiError, Base64Bytes, BrowserEndpoint, BrowserOpened, BrowserStatus,
+    CHILD_STARTED_EVENT, Change, ChatAppCall, ChatAppResolution, ChatAppResource, ChatSent,
+    ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, ChildStarted, Conflict, Cursor,
+    DaemonInfo, DelegateTarget, DirectoryListing, FeedKind, FeedPage, FileSearchParams,
+    FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, IssueCredentialStatus,
+    IssueCredentialUpdate, IssueList, IssuedAgentClient, IssuesStatus, LocalEndpointConfig,
+    LocalEndpointState, LocalEndpointUpdate, LocalModelsTest, LoopQueue, LoopQueueSettingsPatch,
+    McpCatalogEntry, McpImportPick, McpImportScan, McpImported, McpInstancePatch, McpInstanceRef,
+    McpInstanceState, McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo,
+    ModelFetchEvent, ModelFetchStart, ModelStatus, NewAgentClient, NewMcpInstance, NewWorktree,
+    OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PathInfo, PathUpdate,
+    PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, PrunedBranch,
+    RepositoryActivity, RepositorySkills, ResolvedItem, RpcResult, RunTarget, ScheduleListChanged,
+    ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
+    ScheduledWorktreeSize, SessionActivity, SessionContext, SessionCost, SessionSettings,
+    SessionTarget, SessionToolCall, SettingEntry, SkillFolder, SourceControlStatus,
+    TerminalForeground, TerminalId, TerminalScreenText, TerminalSearchResult, TerminalSummary,
+    TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid,
+    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
+    WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit,
+    id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
@@ -1050,6 +1051,24 @@ impl OtApiServer for Service {
     ) -> RpcResult<LocalModelsTest> {
         self.local_only("test the local models endpoint")?;
         Ok(self.local_models_try(config).await)
+    }
+
+    async fn browser_status(&self) -> RpcResult<BrowserStatus> {
+        self.browser_status_now().await
+    }
+
+    async fn browser_open(&self) -> RpcResult<BrowserOpened> {
+        self.local_only("open the browser")?;
+        self.browser_open_now().await
+    }
+
+    async fn browser_clear_profile(&self) -> RpcResult<BrowserStatus> {
+        self.local_only("clear the browser profile")?;
+        self.browser_clear_now().await
+    }
+
+    async fn browser_ensure(&self) -> RpcResult<BrowserEndpoint> {
+        self.browser_ensure_now().await
     }
 
     async fn pairing_begin(&self) -> RpcResult<PairingInvite> {
@@ -2319,6 +2338,7 @@ impl OtApiServer for Service {
             worktree: None,
             subject: None,
             plan_id: None,
+            browser: None,
         };
         let settings = self.resolve_chat_settings(&caps, given, None).await?;
         let title = title.map(|title| title.trim().to_owned());
@@ -2434,6 +2454,13 @@ impl OtApiServer for Service {
     async fn chat_set_auto_settle(&self, id: ChatId, auto_settle: bool) -> RpcResult<Chat> {
         self.store
             .set_chat_auto_settle(id, auto_settle)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn chat_set_browser(&self, id: ChatId, browser: bool) -> RpcResult<Chat> {
+        self.store
+            .set_chat_browser(id, browser)
             .await
             .map_err(store_error)
     }
@@ -2621,6 +2648,7 @@ impl OtApiServer for Service {
             None => self.driver_caps(&driver)?,
         };
         let explicit_access = given.access.is_some();
+        let given_browser = given.browser;
         let mut settings = self
             .resolve_chat_settings(&caps, given, existing.as_ref())
             .await?;
@@ -2654,11 +2682,19 @@ impl OtApiServer for Service {
                     access: settings.access,
                     targets: settings.targets.clone(),
                 };
-                match new_chat_plan {
+                let chat = match new_chat_plan {
                     Some(plan) => self.store.create_plan_chat(new, plan).await,
                     None => self.store.create_chat(new).await,
                 }
-                .map_err(store_error)?
+                .map_err(store_error)?;
+                if given_browser == Some(true) {
+                    self.store
+                        .set_chat_browser(chat.id, true)
+                        .await
+                        .map_err(store_error)?
+                } else {
+                    chat
+                }
             }
         };
         let replaced = settings
@@ -2739,6 +2775,8 @@ impl OtApiServer for Service {
             worktree,
             subject,
             plan_id: _,
+            // A delegated chat starts without the browser, whatever the caller named.
+            browser: _,
         } = settings.unwrap_or_default();
         if let Some(subject) = subject {
             self.ensure_plan(subject.plan_id).await?;
@@ -2809,6 +2847,7 @@ impl OtApiServer for Service {
             worktree,
             subject,
             plan_id: None,
+            browser: None,
         };
         let settings = self.resolve_chat_settings(&caps, given, None).await?;
 
@@ -4555,7 +4594,8 @@ fn agent_send_allowed(
             || given.targets.is_some()
             || given.worktree.is_some()
             || given.plan_id.is_some()
-            || given.subject.is_some())
+            || given.subject.is_some()
+            || given.browser.is_some())
     {
         return invalid(
             "an agent may set only the model and effort of a message; access, targets, \
@@ -4581,6 +4621,14 @@ mod tests {
         assert!(agent_send_allowed(chat, None, Some(&model_only)).is_ok());
         assert!(agent_send_allowed(None, None, None).is_err());
         assert!(agent_send_allowed(chat, Some("codex"), None).is_err());
+        let browser = TurnSettings {
+            browser: Some(true),
+            ..TurnSettings::default()
+        };
+        assert!(
+            agent_send_allowed(chat, None, Some(&browser)).is_err(),
+            "only the user turns the browser on"
+        );
         let raised = TurnSettings {
             access: Some(ChatAccess::FullAccess),
             ..TurnSettings::default()

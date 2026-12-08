@@ -29,6 +29,7 @@ use ot_client::{PairingInvite, PathInfo, PhoneAccess, PhoneAccessUpdate, WakeSet
 
 use crate::agent_clients_settings::{self, AgentClientsSettings, AgentClientsSettingsView};
 use crate::agents::{self, AgentPathNoteView, AgentRowView};
+use crate::browser_settings::{self, BrowserSettings, BrowserSettingsView};
 use crate::common::{OFFLINE_REASON, Tone};
 use crate::dictation_model::DictationModelView;
 use crate::dictation_settings::{self, DictationSettingsView};
@@ -218,6 +219,8 @@ pub enum Event {
     Mcp(mcp_settings::Event),
     /// Something in the Agents page's background text section (plan 01a23a7f).
     TextGen(textgen_settings::Event),
+    /// Something in the Worktrees page's browser profile section (plan 01a25310).
+    Browser(browser_settings::Event),
     /// Something in the Agents page's local models section (plan 22da6d99).
     LocalModels(local_models_settings::Event),
     /// Something on the Connected agents page (plan 01a23a7f).
@@ -427,6 +430,8 @@ pub struct SettingsView {
     pub textgen: TextGenSettingsView,
     /// The local models endpoint the `local` agent runs on (Agents page).
     pub local_models: LocalModelsSettingsView,
+    /// The browser profile: its folder, the sign-in window and clearing it (Worktrees page).
+    pub browser: BrowserSettingsView,
     /// The outside agents connected through `ot-mcp` (Connected agents page).
     pub agent_clients: AgentClientsSettingsView,
     /// Whether "Pair a phone" works now.
@@ -527,6 +532,7 @@ pub struct SettingsScreen {
     mcp: McpSettings,
     textgen: TextGenSettings,
     local_models: LocalModelsSettings,
+    browser: BrowserSettings,
     agent_clients: AgentClientsSettings,
     /// The devices there were when the code was made: a new one means the code was used.
     baseline: BTreeSet<DeviceId>,
@@ -586,6 +592,7 @@ impl SettingsScreen {
             mcp: McpSettings::new(),
             textgen: TextGenSettings::new(),
             local_models: LocalModelsSettings::new(),
+            browser: BrowserSettings::new(),
             agent_clients: AgentClientsSettings::new(),
             baseline: BTreeSet::new(),
             busy: false,
@@ -743,6 +750,7 @@ impl SettingsScreen {
         self.scheduled_worktrees.set_online(online);
         self.textgen.set_online(online);
         self.local_models.set_online(online);
+        self.browser.set_online(online);
         self.agent_clients.set_online(online);
         self.mcp.set_online(online);
         self.online = online;
@@ -1000,6 +1008,7 @@ impl SettingsScreen {
             Event::ScheduledWorktrees(event) => self.scheduled_worktrees.update(event),
             Event::TextGen(event) => self.textgen.update(event),
             Event::LocalModels(event) => self.local_models.update(event),
+            Event::Browser(event) => self.browser.update(event),
             Event::AgentClients(event) => self.agent_clients.update(event),
             Event::Mcp(event) => self.mcp.update(event),
             Event::AgentsLoaded(agents) => {
@@ -1109,6 +1118,7 @@ impl SettingsScreen {
                     self.scheduled_worktrees
                         .update(scheduled_worktrees::Event::Opened),
                 );
+                effects.extend(self.browser.update(browser_settings::Event::Shown));
                 effects
             }
             // Reading it asks the forge CLIs what they are, so it waits until the page opens.
@@ -1382,6 +1392,7 @@ impl SettingsScreen {
                 .textgen
                 .view(self.agents.as_deref().unwrap_or_default()),
             local_models: self.local_models.view(),
+            browser: self.browser.view(),
             agent_clients: self.agent_clients.view(),
             can_pair: self.can_pair() && !self.busy,
             pair_disabled_reason: self
@@ -1458,7 +1469,8 @@ mod tests {
                     token: 1,
                     after: None,
                 },
-                Effect::LoadScheduledWorktrees { token: 1 }
+                Effect::LoadScheduledWorktrees { token: 1 },
+                Effect::LoadBrowser
             ]
         );
         assert_eq!(

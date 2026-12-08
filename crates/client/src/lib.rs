@@ -32,12 +32,13 @@ pub use jsonrpsee::async_client::Client;
 pub use jsonrpsee::core::ClientError;
 pub use jsonrpsee::core::client::Subscription;
 pub use ot_api::{
-    AGENT_PATH, AGENT_TOKEN_ENV, AgentSessionChange, Base64Bytes, CHAT_PAGE_DEFAULT, CHAT_PAGE_MAX,
-    CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX, CHILD_STARTED_EVENT, CLEANUP_LOG_DEFAULT, CLEANUP_LOG_MAX,
-    Change, ChangesBase, ChatAppCall, ChatAppResolution, ChatAppResource, ChatChanges, ChatSent,
-    ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, CheckoutProblem, ChildStarted,
-    CleanupAction, CleanupPolicy, CommittedChange, Conflict, Cursor, DEFAULT_PHONE_BIND,
-    DaemonInfo, DelegateTarget, DiffHunk, DiffLine, DiffLineKind, DirectoryEntry, DirectoryListing,
+    AGENT_PATH, AGENT_TOKEN_ENV, AgentSessionChange, Base64Bytes, BrowserInstall, BrowserLocation,
+    BrowserOpened, BrowserStatus, CHAT_PAGE_DEFAULT, CHAT_PAGE_MAX, CHAT_TURNS_DEFAULT,
+    CHAT_TURNS_MAX, CHILD_STARTED_EVENT, CLEANUP_LOG_DEFAULT, CLEANUP_LOG_MAX, Change, ChangesBase,
+    ChatAppCall, ChatAppResolution, ChatAppResource, ChatChanges, ChatSent, ChatSession,
+    ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, CheckoutProblem, ChildStarted, CleanupAction,
+    CleanupPolicy, CommittedChange, Conflict, Cursor, DEFAULT_PHONE_BIND, DaemonInfo,
+    DelegateTarget, DiffHunk, DiffLine, DiffLineKind, DirectoryEntry, DirectoryListing,
     DiscoveredSkill, EntityChanged, FEED_PAGE_DEFAULT, FEED_PAGE_MAX, FeedEvent, FeedItem,
     FeedKind, FeedPage, FieldError, FileChangeKind, FileDiff, FileKind, FileMatch,
     FileSearchParams, FileSearchResult, ForgeAuth, ForgeCredentialStatus, ForgeCredentialUpdate,

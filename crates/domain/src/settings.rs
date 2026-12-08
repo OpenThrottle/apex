@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    DEFAULT_REPOSITORIES_ROOT, ForgeKind, IssueTrackerKind, SettingSource, check_location,
+    DEFAULT_BROWSER_ROOT, DEFAULT_REPOSITORIES_ROOT, ForgeKind, IssueTrackerKind, SettingSource,
+    check_location,
 };
 
 /// The string forms of the forge kinds a host mapping or `forge.kind` may name: the strings of
@@ -46,6 +47,8 @@ pub enum SettingType {
     OptionalExecutable,
     /// `null` for "the default", or an array of non-empty strings.
     OptionalArguments,
+    /// An array of sites, each normalized by [`normalize_site`]; an empty one is allowed.
+    SiteList,
 }
 
 /// A key a setting can be stored under. Unknown keys are errors.
@@ -63,6 +66,10 @@ pub enum SettingKey {
     SourceControlBaseBranch,
     /// Where cloned repositories and new projects go (global only).
     RepositoriesLocation,
+    /// Where the dedicated browser profile lives (global only).
+    BrowserLocation,
+    /// The sites an agent's browser may open (global only). Empty allows any site.
+    BrowserAllowedSites,
     /// Where a repository's issues live: `null` follows its forge, else a tracker kind.
     IssuesTracker,
     /// The Linear team (its key, `ENG`) a repository's issues are filed under.
@@ -97,7 +104,7 @@ pub enum SettingError {
 
 impl SettingKey {
     /// Every key, in a stable order.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 19] = [
         Self::ForgeGithubEnabled,
         Self::ForgeGitlabEnabled,
         Self::ForgeBitbucketEnabled,
@@ -109,6 +116,8 @@ impl SettingKey {
         Self::SourceControlDraft,
         Self::SourceControlBaseBranch,
         Self::RepositoriesLocation,
+        Self::BrowserLocation,
+        Self::BrowserAllowedSites,
         Self::IssuesTracker,
         Self::IssuesLinearTeam,
         Self::IssuesJiraSite,
@@ -132,6 +141,8 @@ impl SettingKey {
             Self::SourceControlDraft => "sourceControl.draft",
             Self::SourceControlBaseBranch => "sourceControl.baseBranch",
             Self::RepositoriesLocation => "repositories.location",
+            Self::BrowserLocation => "browser.location",
+            Self::BrowserAllowedSites => "browser.allowedSites",
             Self::IssuesTracker => "issues.tracker",
             Self::IssuesLinearTeam => "issues.linear.team",
             Self::IssuesJiraSite => "issues.jira.site",
@@ -166,7 +177,8 @@ impl SettingKey {
             | Self::IssuesLinearTeam
             | Self::IssuesJiraSite
             | Self::IssuesJiraProject => SettingType::OptionalString,
-            Self::RepositoriesLocation => SettingType::Location,
+            Self::RepositoriesLocation | Self::BrowserLocation => SettingType::Location,
+            Self::BrowserAllowedSites => SettingType::SiteList,
             Self::IssuesTracker => SettingType::OptionalIssueTracker,
             Self::TerminalShell => SettingType::OptionalExecutable,
             Self::TerminalShellArgs => SettingType::OptionalArguments,
@@ -184,7 +196,11 @@ impl SettingKey {
     pub const fn global_only(self) -> bool {
         matches!(
             self,
-            Self::RepositoriesLocation | Self::TerminalShell | Self::TerminalShellArgs
+            Self::RepositoriesLocation
+                | Self::BrowserLocation
+                | Self::BrowserAllowedSites
+                | Self::TerminalShell
+                | Self::TerminalShellArgs
         )
     }
 
@@ -200,7 +216,14 @@ impl SettingKey {
             | SettingType::OptionalExecutable
             | SettingType::OptionalArguments => Value::Null,
             SettingType::HostMappings => Value::Object(serde_json::Map::new()),
-            SettingType::Location => Value::String(DEFAULT_REPOSITORIES_ROOT.to_owned()),
+            SettingType::SiteList => Value::Array(Vec::new()),
+            SettingType::Location => Value::String(
+                match self {
+                    Self::BrowserLocation => DEFAULT_BROWSER_ROOT,
+                    _ => DEFAULT_REPOSITORIES_ROOT,
+                }
+                .to_owned(),
+            ),
         }
     }
 
@@ -276,6 +299,22 @@ impl SettingKey {
                 }
                 _ => Err(bad("must be an array of strings")),
             },
+            SettingType::SiteList => {
+                let items = value
+                    .as_array()
+                    .ok_or_else(|| bad("must be an array of sites"))?;
+                let mut out: Vec<String> = Vec::with_capacity(items.len());
+                for item in items {
+                    let site = item
+                        .as_str()
+                        .ok_or_else(|| bad("must be an array of sites"))?;
+                    let site = normalize_site(site).map_err(&bad)?;
+                    if !out.contains(&site) {
+                        out.push(site);
+                    }
+                }
+                Ok(Value::Array(out.into_iter().map(Value::String).collect()))
+            }
             SettingType::Location => {
                 let text = text(value)?;
                 check_location(&text)
@@ -360,6 +399,73 @@ pub fn shell_args(value: &Value) -> Vec<String> {
                 .collect::<Option<Vec<_>>>()
         })
         .unwrap_or_else(|| DEFAULT_SHELL_ARGS.map(str::to_owned).to_vec())
+}
+
+/// A site entry as it is stored: the host, lower-case. Takes what a user pastes, a bare host or a
+/// whole address: the scheme, any `user@`, the port, the path, the query and a leading `*.` or `.`
+/// are dropped. Refuses an empty entry and one that is not a host name or an IPv4 address.
+pub fn normalize_site(entry: &str) -> Result<String, &'static str> {
+    let mut rest = entry.trim();
+    if let Some((_, after)) = rest.split_once("://") {
+        rest = after;
+    }
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    rest = &rest[..end];
+    if let Some((_, host)) = rest.rsplit_once('@') {
+        rest = host;
+    }
+    if let Some((host, port)) = rest.rsplit_once(':') {
+        if !port.chars().all(|c| c.is_ascii_digit()) {
+            return Err("must be a host name such as example.com");
+        }
+        rest = host;
+    }
+    let host = rest
+        .trim_start_matches("*.")
+        .trim_matches('.')
+        .to_ascii_lowercase();
+    if host.is_empty() {
+        return Err("must not be empty");
+    }
+    let valid = host.split('.').all(|label| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    });
+    if valid {
+        Ok(host)
+    } else {
+        Err("must be a host name such as example.com")
+    }
+}
+
+/// The typed form of a `browser.allowedSites` value: its sites. Entries that are not strings are
+/// skipped, which a validated value never has.
+#[must_use]
+pub fn allowed_sites(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|site| site.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Whether `host` may be opened under `sites`: an empty list allows any host, else the host must be
+/// one of the sites or a subdomain of one (`claude.ai` allows `www.claude.ai`, not `notclaude.ai`).
+#[must_use]
+pub fn site_allowed(sites: &[String], host: &str) -> bool {
+    if sites.is_empty() {
+        return true;
+    }
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    sites.iter().any(|site| {
+        host == *site
+            || host
+                .strip_suffix(site.as_str())
+                .is_some_and(|before| before.ends_with('.'))
+    })
 }
 
 /// The typed form of a `forge.hostMappings` value (host to kind). Entries that do not parse are
@@ -501,6 +607,50 @@ mod tests {
         assert_eq!(
             key.validate_for(&json!("/srv/r"), false),
             Err(SettingError::GlobalOnly("repositories.location"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn allowed_sites_are_normalized_and_an_empty_list_allows_everything() -> Result<(), SettingError>
+    {
+        let key = SettingKey::BrowserAllowedSites;
+        assert_eq!(key.as_str(), "browser.allowedSites");
+        assert_eq!(key.default_value(), json!([]));
+        assert_eq!(
+            key.validate(&json!([
+                " https://User@WWW.Claude.AI:8443/a?b#c ",
+                "*.example.com",
+                "claude.ai",
+                "www.claude.ai"
+            ]))?,
+            json!(["www.claude.ai", "example.com", "claude.ai"])
+        );
+        assert!(key.validate(&json!([""])).is_err());
+        assert!(key.validate(&json!(["bad host"])).is_err());
+        assert!(key.validate(&json!(["a..b"])).is_err());
+        assert!(key.validate(&json!("claude.ai")).is_err());
+        assert!(key.validate_for(&json!([]), false).is_err());
+        assert!(site_allowed(&[], "anything.example"));
+        let sites = vec!["claude.ai".to_owned()];
+        assert!(site_allowed(&sites, "claude.ai"));
+        assert!(site_allowed(&sites, "www.claude.ai"));
+        assert!(site_allowed(&sites, "WWW.Claude.AI."));
+        assert!(!site_allowed(&sites, "notclaude.ai"));
+        assert!(!site_allowed(&sites, "claude.ai.evil.com"));
+        Ok(())
+    }
+
+    #[test]
+    fn the_browser_location_is_global_only_and_a_location() -> Result<(), SettingError> {
+        let key = SettingKey::BrowserLocation;
+        assert_eq!(key.as_str(), "browser.location");
+        assert_eq!(key.default_value(), json!("~/.openthrottle/browser"));
+        assert_eq!(key.validate(&json!(" ~/profile "))?, json!("~/profile"));
+        assert!(key.validate(&json!("relative/dir")).is_err());
+        assert_eq!(
+            key.validate_for(&json!("/srv/b"), false),
+            Err(SettingError::GlobalOnly("browser.location"))
         );
         Ok(())
     }

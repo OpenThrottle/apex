@@ -229,6 +229,7 @@ pub(crate) async fn delegate(
         targets: Some(vec![target.id]),
         worktree: None,
         plan_id: None,
+        browser: None,
     };
     let sent = remote
         .chat_send(None, child.prompt.to_owned(), Some(driver), Some(settings))

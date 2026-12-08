@@ -213,6 +213,7 @@ async fn delegate_task(shared: Arc<Shared>, args: Delegate) -> ToolResult {
                         targets: None,
                         worktree: None,
                         plan_id: None,
+                        browser: None,
                     }),
                     Some(target.clone()),
                 )
