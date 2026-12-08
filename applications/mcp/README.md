@@ -204,6 +204,6 @@ sandbox against a process that opens the socket itself and skips the agent path.
 
 ## Tests
 
-`tests/session.rs` starts a real `otd` on a temporary data directory (Unix socket, no model, no network),
+`tests/it/session.rs` starts a real `otd` on a temporary data directory (Unix socket, no model, no network),
 spawns this binary over stdio with an `rmcp` client, lists the tools and calls every one, checking each
 result's shape. It runs under `cargo nextest run --workspace`.

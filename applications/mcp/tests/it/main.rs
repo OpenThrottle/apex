@@ -1,0 +1,9 @@
+//! The crate's integration tests, one module per area, linked as a single `it` binary.
+
+#[path = "../../../../tests/support/bins.rs"]
+mod bins;
+mod browser;
+mod http;
+mod machine;
+mod scheduling;
+mod session;

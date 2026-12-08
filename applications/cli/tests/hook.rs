@@ -1,7 +1,7 @@
 //! `ot hook <event>` from outside an OT Loop run: it drains the payload, prints nothing and allows
 //! the event, so an agent session that is not a run is never disturbed.
 //!
-//! Inside a run, the round trip to `otd` is tested through the daemon (`applications/daemon/tests/
+//! Inside a run, the round trip to `otd` is tested through the daemon (`applications/daemon/tests/it/
 //! loop_runs.rs`), which also relies on this test target to have `cargo test` build `ot` fresh.
 
 use std::io::Write as _;

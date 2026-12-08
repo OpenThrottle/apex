@@ -11,7 +11,7 @@
 //! # Where brute-force vector search stops scaling
 //!
 //! sqlite-vec's `vec0` scans every vector for each query: exact, no index to build or keep in
-//! step with writes, and linear in the corpus. Measured (`tests/scale.rs`, release build) a query
+//! step with writes, and linear in the corpus. Measured (`tests/it/scale.rs`, release build) a query
 //! costs about 26 ms at 20 000 chunks of 768 float32 dimensions. v1's corpus is a few thousand
 //! entities, so the scan is noise next to the 20 to 50 ms it takes to embed the query. It stops
 //! being acceptable somewhere past 100 000 chunks: extrapolating linearly, about 130 ms and 300 MB

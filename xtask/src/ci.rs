@@ -10,7 +10,9 @@ use std::time::Instant;
 
 use anyhow::Context;
 
-use crate::{Mode, agent_config, boundaries, codegen, spacing, sqlx_prepare, tokens, workspace};
+use crate::{
+    Mode, agent_config, boundaries, codegen, spacing, sqlx_prepare, test_layout, tokens, workspace,
+};
 
 /// One step of the gate.
 enum Step {
@@ -54,6 +56,7 @@ fn steps() -> Vec<(&'static str, Step)> {
             Step::Xtask(|root| tokens::run(root, Mode::Check)),
         ),
         ("check-spacing", Step::Xtask(spacing::run)),
+        ("check-tests", Step::Xtask(test_layout::run)),
         (
             "sqlx-prepare --check",
             Step::Xtask(|root| sqlx_prepare::run(root, Mode::Check)),
