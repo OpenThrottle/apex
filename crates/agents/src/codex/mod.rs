@@ -14,13 +14,21 @@
 //! on a resumed one (they only matter under `workspace-write`; a read-only sandbox reads the whole
 //! disk). The system prompt is `-c developer_instructions=…`, a developer message beside Codex's
 //! own instructions. See [`events`] for the stream model.
+//!
+//! A run's MCP servers ([`RunRequest::mcp`]) are one `-c mcp_servers={…}` override: see
+//! [`CodexDriver::mcp_servers`]. Codex merges it into the servers of the user's config.toml (0.172),
+//! so unlike Claude's `--strict-mcp-config` the user's own servers stay, and a run's server of the
+//! same name wins.
 
 pub mod events;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 
-use ot_api::domain::{ChatAccess, DriverCapabilities, ModelOption, TokenUsage};
+use ot_api::domain::{
+    ChatAccess, DriverCapabilities, McpResolution, McpResolvedTransport, McpResolvedValue,
+    McpServerSpec, ModelOption, TokenUsage,
+};
 use serde_json::{Value, json};
 
 use self::events::{
@@ -77,6 +85,111 @@ fn toml_string(value: &str) -> String {
 }
 
 impl CodexDriver {
+    /// The `mcp_servers` table for `mcp`, as one TOML inline table. A stdio server is `command`, `args` and `env`; an HTTP one `url` and
+    /// `http_headers`. Tools other than `*` are its `enabled_tools`, and every tool it keeps is
+    /// approved (`default_tools_approval_mode`), as Claude's allowed tools are.
+    ///
+    /// Secrets stay out of the argv, as references to the env vars the caller sets: Codex forwards
+    /// a variable to a stdio server only under its own name (`env_vars`), and reads a header from
+    /// one (`env_http_headers`, or `bearer_token_env_var` for `Authorization: Bearer`). A secret it
+    /// cannot carry that way (a stdio variable named differently from the one holding it, a header
+    /// with another prefix) leaves its server out of the run rather than in it without the secret.
+    #[must_use]
+    pub fn mcp_servers(mcp: &McpResolution) -> String {
+        let servers: Vec<String> = mcp
+            .included
+            .iter()
+            .filter_map(|spec| {
+                Self::mcp_server(spec)
+                    .map(|table| format!("{}={table}", toml_string(spec.name.as_str())))
+            })
+            .collect();
+        format!("{{{}}}", servers.join(","))
+    }
+
+    /// One server of [`Self::mcp_servers`], or `None` when a secret of it cannot be carried.
+    fn mcp_server(spec: &McpServerSpec) -> Option<String> {
+        let strings = |items: &[String]| -> String {
+            let quoted: Vec<String> = items.iter().map(|item| toml_string(item)).collect();
+            format!("[{}]", quoted.join(","))
+        };
+        let table = |pairs: &BTreeMap<String, String>| -> String {
+            let fields: Vec<String> = pairs
+                .iter()
+                .map(|(key, value)| format!("{}={}", toml_string(key), toml_string(value)))
+                .collect();
+            format!("{{{}}}", fields.join(","))
+        };
+        let mut fields = Vec::new();
+        match &spec.transport {
+            McpResolvedTransport::Stdio { command, args, env } => {
+                let mut plain = BTreeMap::new();
+                let mut forwarded = Vec::new();
+                for (key, value) in env {
+                    match value {
+                        McpResolvedValue::Plain { value } => {
+                            plain.insert(key.clone(), value.clone());
+                        }
+                        McpResolvedValue::Secret {
+                            var, prefix: None, ..
+                        } if var == key => forwarded.push(var.clone()),
+                        McpResolvedValue::Secret { .. } => return None,
+                    }
+                }
+                fields.push(format!("command={}", toml_string(command)));
+                fields.push(format!("args={}", strings(args)));
+                if !plain.is_empty() {
+                    fields.push(format!("env={}", table(&plain)));
+                }
+                if !forwarded.is_empty() {
+                    fields.push(format!("env_vars={}", strings(&forwarded)));
+                }
+            }
+            McpResolvedTransport::Http { url, headers } => {
+                let mut plain = BTreeMap::new();
+                let mut from_env = BTreeMap::new();
+                let mut bearer = None;
+                for (key, value) in headers {
+                    match value {
+                        McpResolvedValue::Plain { value } => {
+                            plain.insert(key.clone(), value.clone());
+                        }
+                        McpResolvedValue::Secret {
+                            var, prefix: None, ..
+                        } => {
+                            from_env.insert(key.clone(), var.clone());
+                        }
+                        McpResolvedValue::Secret {
+                            var,
+                            prefix: Some(prefix),
+                            ..
+                        } if key.eq_ignore_ascii_case("authorization") && prefix == "Bearer " => {
+                            bearer = Some(var.clone());
+                        }
+                        McpResolvedValue::Secret { .. } => return None,
+                    }
+                }
+                fields.push(format!("url={}", toml_string(url)));
+                if !plain.is_empty() {
+                    fields.push(format!("http_headers={}", table(&plain)));
+                }
+                if !from_env.is_empty() {
+                    fields.push(format!("env_http_headers={}", table(&from_env)));
+                }
+                if let Some(var) = bearer {
+                    fields.push(format!("bearer_token_env_var={}", toml_string(&var)));
+                }
+            }
+        }
+        if !spec.allowed_tools.iter().any(|tool| tool == "*") {
+            fields.push(format!("enabled_tools={}", strings(&spec.allowed_tools)));
+        }
+        // A headless run never asks (`approval_policy="never"`), and Codex refuses an MCP call that
+        // would ask: the server's tools, all allowed ones by now, run without asking.
+        fields.push("default_tools_approval_mode=\"approve\"".to_owned());
+        Some(format!("{{{}}}", fields.join(",")))
+    }
+
     /// The argument vector for `request`, in the order the recordings carry it.
     ///
     /// A new conversation takes `--sandbox` and `--add-dir`; `exec resume` rejects both (0.167 and
@@ -137,6 +250,12 @@ impl CodexDriver {
                     args.extend(["--add-dir".to_owned(), dir.to_string_lossy().into_owned()]);
                 }
             }
+        }
+        if let Some(mcp) = &request.mcp {
+            args.extend([
+                "-c".to_owned(),
+                format!("mcp_servers={}", Self::mcp_servers(mcp)),
+            ]);
         }
         if let Some(model) = &request.model {
             args.extend(["--model".to_owned(), model.clone()]);
@@ -577,6 +696,100 @@ mod tests {
             .iter()
             .filter(|e| matches!(e, AgentEvent::Finished { .. }))
             .collect()
+    }
+
+    fn mcp_set() -> McpResolution {
+        use ot_api::domain::McpName;
+        let name = |n: &str| n.parse::<McpName>().expect("slug");
+        let secret = |var: &str, prefix: Option<&str>| McpResolvedValue::Secret {
+            var: var.to_owned(),
+            prefix: prefix.map(str::to_owned),
+            secret_ref: "mcp/x/field".to_owned(),
+        };
+        let plain = |value: &str| McpResolvedValue::Plain {
+            value: value.to_owned(),
+        };
+        McpResolution {
+            included: vec![
+                McpServerSpec {
+                    name: name("browser"),
+                    transport: McpResolvedTransport::Stdio {
+                        command: "/opt/ot/ot-mcp".to_owned(),
+                        args: vec!["--browser".to_owned()],
+                        env: BTreeMap::from([(
+                            "OTD_SOCKET".to_owned(),
+                            plain("/tmp/otd \"x\".sock"),
+                        )]),
+                    },
+                    allowed_tools: vec!["*".to_owned()],
+                },
+                McpServerSpec {
+                    name: name("github"),
+                    transport: McpResolvedTransport::Http {
+                        url: "https://api.githubcopilot.com/mcp/".to_owned(),
+                        headers: BTreeMap::from([
+                            (
+                                "Authorization".to_owned(),
+                                secret("OT_MCP_GITHUB_AUTHORIZATION", Some("Bearer ")),
+                            ),
+                            ("X-Team".to_owned(), secret("OT_MCP_GITHUB_X_TEAM", None)),
+                        ]),
+                    },
+                    allowed_tools: vec!["get_issue".to_owned()],
+                },
+                // Its secret sits in a variable of another name: Codex cannot rename it.
+                McpServerSpec {
+                    name: name("pg"),
+                    transport: McpResolvedTransport::Stdio {
+                        command: "uvx".to_owned(),
+                        args: Vec::new(),
+                        env: BTreeMap::from([(
+                            "DATABASE_URI".to_owned(),
+                            secret("OT_MCP_PG_DATABASE_URI", None),
+                        )]),
+                    },
+                    allowed_tools: vec!["*".to_owned()],
+                },
+            ],
+            skipped: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_mcp_set_is_one_override_carrying_only_references() {
+        let set = args(&RunRequest {
+            mcp: Some(mcp_set()),
+            ..request()
+        });
+        let at = set
+            .iter()
+            .position(|a| a.starts_with("mcp_servers="))
+            .expect("mcp_servers");
+        assert_eq!(set[at - 1], "-c");
+        assert_eq!(
+            set[at],
+            concat!(
+                r#"mcp_servers={"browser"={command="/opt/ot/ot-mcp",args=["--browser"],"#,
+                r#"env={"OTD_SOCKET"="/tmp/otd \"x\".sock"},"#,
+                r#"default_tools_approval_mode="approve"},"#,
+                r#""github"={url="https://api.githubcopilot.com/mcp/","#,
+                r#"env_http_headers={"X-Team"="OT_MCP_GITHUB_X_TEAM"},"#,
+                r#"bearer_token_env_var="OT_MCP_GITHUB_AUTHORIZATION","#,
+                r#"enabled_tools=["get_issue"],default_tools_approval_mode="approve"}}"#
+            )
+        );
+        // An empty set adds nothing.
+        let none = CodexDriver::args(&RunRequest {
+            mcp: Some(McpResolution::default()),
+            ..request()
+        });
+        assert!(none.contains(&"mcp_servers={}".to_owned()), "{none:?}");
+        // No set leaves Codex's own configuration alone.
+        assert!(
+            !args(&request())
+                .iter()
+                .any(|a| a.starts_with("mcp_servers"))
+        );
     }
 
     #[test]

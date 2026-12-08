@@ -57,6 +57,7 @@ fn supervised(target: CheckoutId) -> Option<TurnSettings> {
         targets: Some(vec![target]),
         worktree: None,
         plan_id: None,
+        browser: None,
     })
 }
 

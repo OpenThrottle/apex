@@ -46,6 +46,9 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     // A daemon-hosted PTY terminal with bounded scrollback (plan 69db36ec): a leaf; the caller builds
     // the environment, so it reads no config.
     ("ot-terminal", &[]),
+    // The dedicated browser profile (plan 01a25310): finds an installed Chromium-family browser and owns
+    // the one process per profile folder. A leaf; it never reads the profile's cookies or tokens.
+    ("ot-browser", &[]),
     ("ot-api", &["ot-domain"]),
     ("ot-store", &["ot-api", "ot-schedule"]),
     ("ot-jobs", &["ot-api"]),
@@ -99,6 +102,7 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
             "ot-power",
             "ot-file-index",
             "ot-terminal",
+            "ot-browser",
             "ot-issues",
         ],
     ),
@@ -120,7 +124,8 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     ("ot-ui", &["ot-app-core", "ot-design-tokens"]),
     ("ot-app", &["ot-ui"]),
     ("ot-ffi", &["ot-app-core", "ot-client", "ot-design-tokens"]),
-    ("ot-mcp", &["ot-client"]),
+    // `ot-mcp --browser` drives the browser over DevTools (plan 01a25310): the `cdp` client of ot-browser.
+    ("ot-mcp", &["ot-client", "ot-browser"]),
     ("ot", &["ot-client", "ot-import"]),
     ("xtask", &["ot-design-tokens"]),
 ];

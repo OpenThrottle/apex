@@ -4562,6 +4562,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ot-browser"
+version = "0.0.0"
+dependencies = [
+ "futures-util",
+ "nix 0.31.4",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite",
+]
+
+[[package]]
 name = "ot-charts"
 version = "0.0.0"
 dependencies = [
@@ -4769,10 +4782,12 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
+ "futures-util",
  "http",
  "http-body-util",
  "hyper",
  "hyper-util",
+ "ot-browser",
  "ot-client",
  "reqwest",
  "rmcp",
@@ -4782,9 +4797,11 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
  "tower",
  "tracing",
  "tracing-subscriber",
+ "url",
 ]
 
 [[package]]
@@ -4859,6 +4876,7 @@ dependencies = [
  "nix 0.31.4",
  "ot-agents",
  "ot-api",
+ "ot-browser",
  "ot-chat",
  "ot-file-index",
  "ot-git",
@@ -7408,6 +7426,18 @@ dependencies = [
  "pin-project-lite",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "tokio-tungstenite"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d25a406cddcc431a75d3d9afc6a7c0f7428d4891dd973e4d54c56b46127bf857"
+dependencies = [
+ "futures-util",
+ "log",
+ "tokio",
+ "tungstenite",
 ]
 
 [[package]]

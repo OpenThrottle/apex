@@ -10,7 +10,7 @@ use ot_app_core::{
 };
 
 use crate::common::{Icon, send};
-use crate::composer::{AccessSelect, AgentPicker, Composer};
+use crate::composer::{AccessSelect, AgentPicker, BrowserToggle, Composer};
 use crate::target_picker::Targets;
 use crate::worktree_picker::{WorktreePicker, WorktreePrompts};
 
@@ -118,7 +118,7 @@ fn StagedIssue(staged: StagedIssueView) -> Element {
     }
 }
 
-/// The four cells under the composer's bar. Each shows its label over the composer's own picker,
+/// The five cells under the composer's bar. Each shows its label over the composer's own picker,
 /// whose button reads the cell's value; the order is the focus order.
 #[component]
 pub(crate) fn SetupStrip(
@@ -153,6 +153,9 @@ pub(crate) fn SetupStrip(
                             },
                             SetupCell::Access => rsx! {
                                 AccessSelect { composer: composer.clone(), disabled: off }
+                            },
+                            SetupCell::Browser => rsx! {
+                                BrowserToggle { composer: composer.clone(), disabled: disabled }
                             },
                         }
                     }

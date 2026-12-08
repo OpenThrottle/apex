@@ -466,6 +466,8 @@ struct Harness {
     issues: Option<IssueReader>,
     /// The runner's text generation (titles); disabled by default.
     textgen: TextGen,
+    /// How the browser server runs, when the daemon offers it; none by default.
+    browser: Option<ot_agents::mcp::BrowserMcp>,
 }
 
 impl Harness {
@@ -485,6 +487,7 @@ impl Harness {
             accounts: None,
             issues: None,
             textgen: TextGen::disabled(),
+            browser: None,
         })
     }
 
@@ -499,6 +502,10 @@ impl Harness {
                 cancel_poll: Duration::from_millis(20),
                 busy_poll: Duration::from_millis(20),
                 textgen: self.textgen.clone(),
+                mcp: ot_agents::mcp::McpContext {
+                    browser: self.browser.clone(),
+                    ..ot_agents::mcp::McpContext::default()
+                },
                 ..ChatConfig::default()
             },
         );
@@ -1165,6 +1172,72 @@ impl Harness {
             })
             .await
     }
+}
+
+/// The browser server is in a turn's MCP set only when its chat has the browser on, and a new
+/// chat has it off.
+#[tokio::test]
+async fn the_browser_server_runs_only_in_a_chat_with_the_browser_on() -> anyhow::Result<()> {
+    let mut h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    h.browser = Some(ot_agents::mcp::BrowserMcp {
+        command: "/bin/sh".into(),
+        socket: h.dir.path().join("otd.sock"),
+    });
+    let worker = h.start_worker();
+    let chat = h.stub_chat().await?;
+    assert!(!chat.browser, "off for a new chat");
+    let browser_servers = |request: &RunRequest| {
+        request.mcp.as_ref().map_or(0, |mcp| {
+            mcp.included
+                .iter()
+                .filter(|server| server.name.as_str() == "browser")
+                .count()
+        })
+    };
+
+    let first = h.send(&chat, "no browser").await?;
+    h.wait_status(first.id, TurnStatus::Completed).await?;
+    h.store.set_chat_browser(chat.id, true).await?;
+    let second = h.send(&chat, "with the browser").await?;
+    h.wait_status(second.id, TurnStatus::Completed).await?;
+    h.store.set_chat_browser(chat.id, false).await?;
+    let third = h.send(&chat, "off again").await?;
+    h.wait_status(third.id, TurnStatus::Completed).await?;
+
+    let requests = h.stub.requests.lock().expect("requests").clone();
+    let counts: Vec<_> = requests.iter().map(browser_servers).collect();
+    assert_eq!(counts, [0, 1, 0]);
+    // The turn with the browser is told to use it, the others are not.
+    let told: Vec<bool> = requests
+        .iter()
+        .map(|request| {
+            request
+                .append_system_prompt
+                .as_deref()
+                .is_some_and(|prompt| prompt.contains(ot_chat::BROWSER_SYSTEM_PROMPT))
+        })
+        .collect();
+    assert_eq!(told, [false, true, false]);
+    h.stop(worker).await
+}
+
+/// A chat with the browser on gets nothing when the daemon cannot offer it.
+#[tokio::test]
+async fn a_daemon_without_a_browser_server_adds_none_even_when_the_chat_asks() -> anyhow::Result<()>
+{
+    let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    let worker = h.start_worker();
+    let chat = h.stub_chat().await?;
+    h.store.set_chat_browser(chat.id, true).await?;
+    let turn = h.send(&chat, "hello").await?;
+    h.wait_status(turn.id, TurnStatus::Completed).await?;
+    let requests = h.stub.requests.lock().expect("requests").clone();
+    assert!(requests[0].mcp.as_ref().is_none_or(|mcp| {
+        mcp.included
+            .iter()
+            .all(|server| server.name.as_str() != "browser")
+    }));
+    h.stop(worker).await
 }
 
 /// A turn about a task tells the agent the plan and the task, with the task's place in run order;

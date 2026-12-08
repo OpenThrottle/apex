@@ -60,6 +60,9 @@ pub enum WorktreeField {
     DryRun,
     /// The global repositories location: not a worktree setting, shown beside the worktree one.
     RepositoriesLocation,
+    /// The browser profile folder (Settings › Worktrees › Browser): its row is built by
+    /// `browser_settings`, which owns it.
+    BrowserLocation,
 }
 
 impl WorktreeField {
@@ -1945,7 +1948,9 @@ const fn source_of(sources: &WorktreeSettingSources, field: WorktreeField) -> Se
         WorktreeField::DeleteMergedBranches => sources.delete_merged_branches,
         WorktreeField::DryRun => sources.dry_run,
         // Not a worktree setting: its view is built by hand, never through `info`.
-        WorktreeField::RepositoriesLocation => SettingSource::Default,
+        WorktreeField::RepositoriesLocation | WorktreeField::BrowserLocation => {
+            SettingSource::Default
+        }
     }
 }
 
@@ -1961,7 +1966,7 @@ const fn is_stored(stored: &WorktreeOverrides, field: WorktreeField) -> bool {
         WorktreeField::InactiveDays => stored.inactive_days.is_some(),
         WorktreeField::DeleteMergedBranches => stored.delete_merged_branches.is_some(),
         WorktreeField::DryRun => stored.dry_run.is_some(),
-        WorktreeField::RepositoriesLocation => false,
+        WorktreeField::RepositoriesLocation | WorktreeField::BrowserLocation => false,
     }
 }
 
@@ -1979,7 +1984,7 @@ fn clearing(field: WorktreeField) -> WorktreeSettingsPatch {
         WorktreeField::InactiveDays => patch.inactive_days = Patch::Clear,
         WorktreeField::DeleteMergedBranches => patch.delete_merged_branches = Patch::Clear,
         WorktreeField::DryRun => patch.dry_run = Patch::Clear,
-        WorktreeField::RepositoriesLocation => {}
+        WorktreeField::RepositoriesLocation | WorktreeField::BrowserLocation => {}
     }
     patch
 }

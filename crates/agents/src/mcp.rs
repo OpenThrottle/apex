@@ -378,6 +378,58 @@ impl BuiltinMcp {
     }
 }
 
+/// The name of the browser MCP instance, so its tools read `mcp__browser__<tool>`.
+pub const BROWSER_MCP_NAME: &str = "browser";
+
+/// How the browser MCP server runs: `ot-mcp --browser` over stdio (only the browser tools, no OT
+/// tools), reaching the browser through this daemon's socket. It is not a database row (the browser
+/// is off unless a thread asks for it): [`McpContext::browser_instance`] makes the instance at run
+/// time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrowserMcp {
+    /// The `ot-mcp` binary: the one beside `otd`, or `otd --mcp-bin`.
+    pub command: PathBuf,
+    /// The daemon's Unix socket.
+    pub socket: PathBuf,
+}
+
+impl BrowserMcp {
+    /// `ot-mcp --browser` with `OTD_SOCKET` set.
+    #[must_use]
+    pub fn transport(&self) -> McpTransport {
+        McpTransport::Stdio {
+            command: self.command.to_string_lossy().into_owned(),
+            args: vec!["--browser".to_owned()],
+            env: std::collections::BTreeMap::from([(
+                BUILTIN_SOCKET_ENV.to_owned(),
+                McpValue::plain(self.socket.to_string_lossy()),
+            )]),
+        }
+    }
+
+    /// The instance a run includes when its thread has the browser on: named `browser`, every tool
+    /// allowed, never stored.
+    ///
+    /// # Panics
+    /// Never: `browser` is a valid server name.
+    #[must_use]
+    pub fn instance(&self) -> McpInstance {
+        McpInstance {
+            id: ot_api::domain::McpInstanceId::new_v7(),
+            name: BROWSER_MCP_NAME
+                .parse()
+                .unwrap_or_else(|_| unreachable!("`browser` is a valid MCP name")),
+            preset_key: None,
+            transport: self.transport(),
+            auth: ot_api::domain::McpAuth::Static,
+            allowed_tools: ot_api::domain::default_allowed_tools(),
+            builtin: false,
+            created_at: ot_api::domain::UnixMillis(0),
+            updated_at: ot_api::domain::UnixMillis(0),
+        }
+    }
+}
+
 /// A boxed, sendable future, for [`McpAuthRefresher`].
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -400,6 +452,9 @@ pub struct McpContext {
     pub builtin: Option<BuiltinMcp>,
     /// Refreshes OAuth tokens before a run; `None` uses whatever is saved.
     pub oauth: Option<Arc<dyn McpAuthRefresher>>,
+    /// How the browser server runs, when this daemon can offer it. The runner adds
+    /// [`Self::browser_instance`] to the set of a thread that has the browser on.
+    pub browser: Option<BrowserMcp>,
 }
 
 impl Default for McpContext {
@@ -408,6 +463,7 @@ impl Default for McpContext {
             secrets: Arc::new(crate::secrets::RefusingSecretStore),
             builtin: None,
             oauth: None,
+            browser: None,
         }
     }
 }
@@ -422,6 +478,14 @@ impl McpContext {
         };
         let instances = self.with_builtin(&instances);
         prepare(&instances, self.secrets.as_ref(), &has_program)
+    }
+
+    /// The browser server's instance (`ot-mcp --browser`), or `None` when this context has no
+    /// [`BrowserMcp`]. Add it to a run's set to give its agent the browser tools; [`Self::prepare`]
+    /// takes it as it is.
+    #[must_use]
+    pub fn browser_instance(&self) -> Option<McpInstance> {
+        self.browser.as_ref().map(BrowserMcp::instance)
     }
 
     /// `instances` with the built-in one's transport set to how it runs here.
@@ -615,6 +679,41 @@ mod tests {
             none.resolution.included.len() + none.resolution.skipped.len(),
             1
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_browser_instance_runs_ot_mcp_browser_against_the_socket() -> anyhow::Result<()> {
+        let context = McpContext {
+            browser: Some(BrowserMcp {
+                command: PathBuf::from("/bin/sh"),
+                socket: PathBuf::from("/data/otd.sock"),
+            }),
+            ..McpContext::default()
+        };
+        let browser = context.browser_instance().expect("a browser instance");
+        assert_eq!(browser.name.as_str(), "browser");
+        assert!(!browser.builtin);
+        assert_eq!(browser.allowed_tools, ["*"]);
+        let prepared = context.prepare(&[browser]).await;
+        assert!(prepared.resolution.skipped.is_empty());
+        assert_eq!(prepared.resolution.included.len(), 1);
+        let ot_api::domain::McpResolvedTransport::Stdio { command, args, env } =
+            &prepared.resolution.included[0].transport
+        else {
+            anyhow::bail!("stdio");
+        };
+        assert_eq!(command, "/bin/sh");
+        assert_eq!(args, &["--browser"]);
+        assert_eq!(
+            env.get(BUILTIN_SOCKET_ENV),
+            Some(&ot_api::domain::McpResolvedValue::Plain {
+                value: "/data/otd.sock".to_owned()
+            })
+        );
+        assert!(prepared.env.is_empty());
+        // No browser configured: no instance.
+        assert!(McpContext::default().browser_instance().is_none());
         Ok(())
     }
 

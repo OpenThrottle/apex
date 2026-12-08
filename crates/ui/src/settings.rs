@@ -5,18 +5,19 @@
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    AgentRowView, AppearanceScheme, DictationModelStatus, DictationSettingsView, ExtraPathView,
-    FontChoice, FontRowView, Intent, LocalModelsInput, LocalModelsSettingsView, NotificationsView,
-    ScheduledWorktreeInput, ScheduledWorktreesView, SettingsPage, SettingsView, TerminalFont,
-    TerminalSettingsInput, TerminalSettingsView, TerminalShellRowView, TextGenChoiceView,
-    TextGenInput, TextGenSettingsView, Tone, WakeView, WorktreeCommandsView, WorktreeField,
-    WorktreeGroup, WorktreeInput, WorktreeSettingsView,
+    AgentRowView, AppearanceScheme, BrowserInput, BrowserSettingsView, BrowserSitesView,
+    DictationModelStatus, DictationSettingsView, ExtraPathView, FontChoice, FontRowView, Intent,
+    LocalModelsInput, LocalModelsSettingsView, NotificationsView, ScheduledWorktreeInput,
+    ScheduledWorktreesView, SettingsPage, SettingsView, TerminalFont, TerminalSettingsInput,
+    TerminalSettingsView, TerminalShellRowView, TextGenChoiceView, TextGenInput,
+    TextGenSettingsView, Tone, WakeView, WorktreeCommandsView, WorktreeField, WorktreeGroup,
+    WorktreeInput, WorktreeSettingsView,
 };
 
 use crate::agent_clients::AgentClientsPage;
 use crate::appearance::{AppearancePrefs, update};
 use crate::common::{
-    ActionButton, Banner, Field, Pill, Progress, Segmented, copy, date_time, open_url, send,
+    ActionButton, Banner, Field, Modal, Pill, Progress, Segmented, copy, date_time, open_url, send,
 };
 use crate::mcp::McpSection;
 use crate::model_download::ModelDownloadRow;
@@ -38,6 +39,10 @@ fn scheduled(input: ScheduledWorktreeInput) {
 
 fn textgen(input: TextGenInput) {
     send(Intent::TextGen { input });
+}
+
+fn browser(input: BrowserInput) {
+    send(Intent::Browser { input });
 }
 
 fn local_models(input: LocalModelsInput) {
@@ -72,6 +77,7 @@ pub fn SettingsScreen(view: SettingsView) -> Element {
                 SettingsPage::Agents => rsx! { AgentsPage { view } },
                 SettingsPage::Worktrees => rsx! {
                     WorktreesSection { view: view.worktrees }
+                    BrowserSection { view: view.browser }
                     ScheduledWorktreesSection { view: view.scheduled_worktrees }
                 },
                 SettingsPage::SourceControl => rsx! { SourceControlSection { view: view.source_control } },
@@ -725,6 +731,140 @@ fn DictationSection(view: DictationSettingsView) -> Element {
                             div { class: "ws-row-desc", "{usage}" }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/// The allowed sites of the Browser section: the saved hosts (each removable), a box to add one, and
+/// the line that says an empty list allows any site. app-core's view decides every word.
+#[component]
+fn BrowserSites(view: BrowserSitesView) -> Element {
+    let mut draft = use_signal(String::new);
+    rsx! {
+        div { id: "browser-sites", class: "agent-row",
+            div { class: "ws-row-title", "{view.label}" }
+            div { class: "caption", "{view.description}" }
+            if view.sites.is_empty() {
+                div { class: "caption", "{view.empty_note}" }
+            }
+            for site in view.sites.iter() {
+                div { class: "actions", key: "{site}",
+                    pre { class: "code", "{site}" }
+                    ActionButton {
+                        label: view.remove_label.clone(),
+                        enabled: view.can_edit,
+                        reason: view.disabled_reason.clone(),
+                        primary: false,
+                        onclick: {
+                            let site = site.clone();
+                            move |()| browser(BrowserInput::SiteRemoved { site: site.clone() })
+                        },
+                    }
+                }
+            }
+            if let Some(error) = &view.error {
+                div { class: "composer-error", role: "alert", "{error}" }
+            }
+            div { class: "actions",
+                input {
+                    class: "field",
+                    value: "{draft}",
+                    disabled: !view.can_edit,
+                    placeholder: "{view.placeholder}",
+                    oninput: move |event| draft.set(event.value()),
+                    onkeydown: move |event| {
+                        if event.key() == Key::Enter && !draft().trim().is_empty() {
+                            browser(BrowserInput::SiteAdded { text: draft() });
+                            draft.set(String::new());
+                        }
+                    },
+                }
+                ActionButton {
+                    label: view.add_label.clone(),
+                    enabled: view.can_edit && !draft().trim().is_empty(),
+                    reason: view.disabled_reason.clone(),
+                    primary: false,
+                    onclick: move |()| {
+                        browser(BrowserInput::SiteAdded { text: draft() });
+                        draft.set(String::new());
+                    },
+                }
+            }
+        }
+    }
+}
+
+/// The Browser section (plan 01a25310): the profile folder, in the style of the folder rows above it,
+/// the button that opens the profile in a visible window to sign in, and "Clear profile", which asks first.
+#[component]
+fn BrowserSection(view: BrowserSettingsView) -> Element {
+    let clear_tip = if view.can_clear {
+        String::new()
+    } else {
+        view.clear_disabled_reason.clone().unwrap_or_default()
+    };
+    rsx! {
+        div { id: "{view.anchor}", class: "ws-page",
+            SettingsSection { title: view.title.clone(),
+                div { class: "ws-note", "{view.explanation}" }
+                TextRow {
+                    view: view.location.clone(),
+                    oncommit: |text| browser(BrowserInput::LocationCommitted { text }),
+                    onreset: |_| browser(BrowserInput::ResetLocation),
+                }
+                BrowserSites { view: view.sites.clone() }
+                PlainRow {
+                    id: "browser-sign-in".to_owned(),
+                    label: "Sign in".to_owned(),
+                    description: format!("{}: {}", view.status_label, view.detail),
+                    ActionButton {
+                        label: if view.busy { "Working…".to_owned() } else { view.open_label.clone() },
+                        enabled: view.can_open,
+                        reason: view.open_disabled_reason.clone(),
+                        primary: false,
+                        onclick: |()| browser(BrowserInput::Open),
+                    }
+                }
+                PlainRow {
+                    id: "browser-clear".to_owned(),
+                    label: "Clear profile".to_owned(),
+                    description: "Signs you out of every site in the browser profile.".to_owned(),
+                    div { class: "action",
+                        button {
+                            class: "btn danger",
+                            disabled: !view.can_clear,
+                            title: "{clear_tip}",
+                            onclick: |_| browser(BrowserInput::RequestClear),
+                            "{view.clear_label}"
+                        }
+                        if !view.can_clear && let Some(reason) = &view.clear_disabled_reason {
+                            div { class: "caption", "{reason}" }
+                        }
+                    }
+                }
+            }
+            if let Some(notice) = &view.notice {
+                div { class: "subtitle", "{notice}" }
+            }
+            if let Some(error) = &view.error {
+                Banner { text: error.clone(), tone: Tone::Danger }
+            }
+            if let Some(confirm) = &view.confirm_clear {
+                Modal {
+                    title: confirm.heading.clone(),
+                    small: true,
+                    onclose: |()| browser(BrowserInput::CancelClear),
+                    footer: rsx! {
+                        button { class: "btn", onclick: |_| browser(BrowserInput::CancelClear), "{confirm.cancel_label}" }
+                        button {
+                            class: "btn danger",
+                            onclick: |_| browser(BrowserInput::ConfirmClear),
+                            "{confirm.confirm_label}"
+                        }
+                    },
+                    p { class: "para", "{confirm.message}" }
                 }
             }
         }

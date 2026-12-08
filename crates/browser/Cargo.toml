@@ -1,0 +1,29 @@
+[package]
+name = "ot-browser"
+description = "The dedicated browser profile: find an installed Chromium-family browser and own its one process per profile folder."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# The DevTools client (`cdp`): a websocket to the browser's debugging port. Off for `otd`, which only
+# launches the browser; on for `ot-mcp --browser`, which drives it.
+cdp = ["dep:futures-util", "dep:serde_json", "dep:tokio", "dep:tokio-tungstenite"]
+
+[dependencies]
+futures-util = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+thiserror.workspace = true
+tokio = { workspace = true, optional = true }
+tokio-tungstenite = { workspace = true, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true, features = ["signal"] }
+
+[dev-dependencies]
+tempfile.workspace = true

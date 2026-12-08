@@ -29,12 +29,21 @@ A decision grilled for a plan goes in that plan's description, under `## Decisio
 or overrides an ADR, it names the ADR by number (for example "extends ADR-06's scope"). A decision
 recorded in a plan wins over the ADR it names.
 
+## Links behind a login
+
+A link that needs a sign-in (a claude.ai artifact, a dashboard, a ticket) comes back from a plain
+web fetch as an empty shell. Do not guess at the page or rebuild it from other sources: if you have
+the `browser` server's tools (`mcp__browser__*`), open the link and read it with `read_text`, or
+screenshot one element; if you do not, ask the user to turn the browser on for this thread (the
+Browser switch in the composer) and to sign in to the site once, then wait. A blocked host means the
+site is missing from the allowed sites. How it works: [docs/browser.md](docs/browser.md).
+
 ## Layout
 
 | Folder | Holds |
 | --- | --- |
 | `applications/` | Binaries: `daemon` (`otd`), `app` (`ot-app`), `mcp` (`ot-mcp`), `cli` (`ot`) |
-| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `toast`, `schedule`, `api`, `store`, `jobs`, `search`, `file-index`, `git`, `import`, `agents`, `textgen`, `loop`, `issues`, `chat`, `usage`, `oauth`, `power`, `terminal`, `service`, `client`, `app-core`, `ui`, `design-tokens`, `ffi` |
+| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `toast`, `schedule`, `api`, `store`, `jobs`, `search`, `file-index`, `git`, `import`, `agents`, `textgen`, `loop`, `issues`, `chat`, `usage`, `oauth`, `power`, `terminal`, `browser`, `service`, `client`, `app-core`, `ui`, `design-tokens`, `ffi` |
 | `databases/openthrottle/migrations/` | `sqlx` migrations |
 | `native/` | Swift: the generated UniFFI bindings (`native/generated/`) and native app projects |
 | `tests/` | Cross-crate integration tests |
@@ -59,6 +68,7 @@ oauth ← service                    (the OAuth client otd signs in to MCP serve
 loop ← issues ← service            (issue trackers: the forges' issues, Linear and Jira Cloud, plan 01a2344c)
 api ← file-index ← service       (a folder's paths for `@` mentions: gitignore-aware walk, fuzzy search)
 power ← service                    (wake the Mac for a scheduled run, keep it awake mid-run; macOS IOKit, plan 9be2c046)
+browser ← service                  (the dedicated browser profile: find a Chromium-family browser, own its one process, plan 01a25310)
 terminal ← service                 (a PTY shell with bounded scrollback for project actions, plan 69db36ec)
 design-tokens ← app-core           (token CSS for the sandboxed HTML surface, plan 01a2344c)
 git ← textgen                      (background titles, branch names, commit and PR text, plan 01a23a7f)

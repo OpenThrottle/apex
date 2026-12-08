@@ -75,6 +75,7 @@ pub mod app;
 pub mod appearance;
 pub mod avatars;
 pub mod badge;
+pub mod browser_settings;
 pub mod cache;
 pub mod catalog;
 pub mod chat_changes;
@@ -191,6 +192,9 @@ pub use appearance::{
 };
 pub use avatars::{AvatarCache, AvatarImage};
 pub use badge::{AvatarRef, ProjectBadge, ProjectRefView};
+pub use browser_settings::{
+    BrowserConfirmView, BrowserInput, BrowserSettingsView, BrowserSitesView,
+};
 pub use chat_changes::{
     ChangeGroupView, ChangedFileView, ChangesBaseChoice, ChangesBaseOptionView, ChangesInput,
     ChangesReviewView, ChangesView, DiffHunkView, DiffLineKindView, DiffLineView, GroupResultView,
@@ -212,8 +216,9 @@ pub use commander::{
 pub use commander_prefs::CommanderPrefs;
 pub use common::{Clock, OFFLINE_REASON, Tone, conflict_message};
 pub use composer::{
-    AccessChoiceView, ChoiceView, ComposerView, FileMentionKind, FileMentionView, MentionKey,
-    TargetChoiceView, TargetGroupView, WorktreePickerView, WorktreeRepositoryView,
+    AccessChoiceView, BrowserToggleView, ChoiceView, ComposerView, FileMentionKind,
+    FileMentionView, MentionKey, TargetChoiceView, TargetGroupView, WorktreePickerView,
+    WorktreeRepositoryView,
 };
 pub use composer_editor::{
     EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome, MentionToken, PasteAction,

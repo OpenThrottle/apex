@@ -1,9 +1,9 @@
 //! The new thread page (the threads UX round): what a new thread shows in place of an empty
 //! conversation.
 //!
-//! * a heading and the composer, with a **setup strip** of four cells under its bar: Works in,
-//!   Worktree, Agent and Access. Each cell is the composer's own picker (targets, worktree,
-//!   agent / model / effort, access), so the strip shows exactly what a send will use. The
+//! * a heading and the composer, with a **setup strip** of five cells under its bar: Works in,
+//!   Worktree, Agent, Access and Browser. Each cell is the composer's own picker (targets, worktree,
+//!   agent / model / effort, access, browser), so the strip shows exactly what a send will use. The
 //!   composer bar does not repeat them on this page;
 //! * **Start from an issue**: a few open issues of the repository the thread starts in, read
 //!   with `issues.list`. Picking one stages it (a chip above the field and a draft to edit); the
@@ -39,6 +39,8 @@ pub enum SetupCell {
     Agent,
     /// The access select (`ComposerView::access_modes`).
     Access,
+    /// The Browser toggle (`ComposerView::browser`).
+    Browser,
 }
 
 /// A cell of the setup strip: its label over its current value. The control it opens is the
@@ -46,7 +48,7 @@ pub enum SetupCell {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SetupCellView {
     pub cell: SetupCell,
-    /// "Works in", "Worktree", "Agent", "Access".
+    /// "Works in", "Worktree", "Agent", "Access", "Browser".
     pub label: String,
     /// The current value, as a send will use it.
     pub value: String,
@@ -108,7 +110,7 @@ pub struct NewThreadView {
     pub heading: String,
     /// One line under the heading; it says whether the agent gets its own worktree.
     pub subheading: String,
-    /// The four cells, in focus order.
+    /// The five cells, in focus order.
     pub setup: Vec<SetupCellView>,
     pub staged_issue: Option<StagedIssueView>,
     pub issues: Option<NewThreadIssuesView>,
@@ -263,7 +265,7 @@ impl NewThread {
     }
 }
 
-/// The four cells, from the composer's own values.
+/// The five cells, from the composer's own values.
 fn setup_cells(composer: &ComposerView, online: bool) -> Vec<SetupCellView> {
     let offline = (!online).then(|| OFFLINE_REASON.to_owned());
     let works_in_missing = composer.target_summary.is_empty()
@@ -318,13 +320,25 @@ fn setup_cells(composer: &ComposerView, online: bool) -> Vec<SetupCellView> {
             cell: SetupCell::Access,
             label: "Access".to_owned(),
             value: access.map_or_else(|| "Not loaded".to_owned(), |mode| mode.label.clone()),
-            disabled_reason: offline.or_else(|| {
+            disabled_reason: offline.clone().or_else(|| {
                 composer
                     .access_modes
                     .is_empty()
                     .then(|| "The agent's access modes have not loaded".to_owned())
             }),
             warn: access.is_some_and(|mode| mode.elevated),
+        },
+        SetupCellView {
+            cell: SetupCell::Browser,
+            label: "Browser".to_owned(),
+            value: if composer.browser.enabled {
+                "On"
+            } else {
+                "Off"
+            }
+            .to_owned(),
+            disabled_reason: offline.or_else(|| composer.browser.disabled_reason.clone()),
+            warn: false,
         },
     ]
 }
@@ -503,7 +517,8 @@ mod tests {
                 SetupCell::WorksIn,
                 SetupCell::Worktree,
                 SetupCell::Agent,
-                SetupCell::Access
+                SetupCell::Access,
+                SetupCell::Browser
             ]
         );
         let ScreenView::Chat { view: chat, .. } = app.view().screen else {

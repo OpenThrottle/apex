@@ -493,6 +493,10 @@ pub enum Intent {
     LocalModels {
         input: crate::local_models_settings::LocalModelsInput,
     },
+    /// Something in Settings › Worktrees › Browser (plan 01a25310).
+    Browser {
+        input: crate::browser_settings::BrowserInput,
+    },
     /// On settings → Connected agents: something on the page (plan 01a23a7f).
     AgentClients {
         input: crate::agent_clients_settings::AgentClientsInput,
@@ -821,6 +825,10 @@ pub enum Intent {
     },
     SetChatAccess {
         access: ChatAccess,
+    },
+    /// The composer's Browser toggle: give the thread the browser toolset, or take it away.
+    SetChatBrowser {
+        enabled: bool,
     },
     /// Add or remove a checkout from the composer's targets.
     ToggleChatTarget {
@@ -2182,7 +2190,26 @@ impl App {
                         .map(|create| (*repository_id, create.approved)),
                     _ => None,
                 };
+                // The composer's Browser toggle reads the same status the Settings section does.
+                let browser = match &event {
+                    settings::Event::Browser(
+                        crate::browser_settings::Event::Loaded(status)
+                        | crate::browser_settings::Event::Saved(status)
+                        | crate::browser_settings::Event::Cleared(status)
+                        | crate::browser_settings::Event::BrowserOpened(ot_client::BrowserOpened {
+                            status,
+                            ..
+                        }),
+                    ) => Some(status.clone()),
+                    _ => None,
+                };
                 let mut effects = self.settings.update(event);
+                if let Some(status) = browser {
+                    effects.extend(
+                        self.composer
+                            .update(composer::Event::BrowserStatusLoaded(status)),
+                    );
+                }
                 if let Some((repository_id, approved)) = approval {
                     effects.extend(self.conversation_intent(
                         conversation::Event::WorktreeApprovalChanged {
@@ -4099,6 +4126,9 @@ impl App {
             Intent::AgentClients { input } => self.settings.update(settings::Event::AgentClients(
                 crate::agent_clients_settings::Event::Input(input),
             )),
+            Intent::Browser { input } => self.settings.update(settings::Event::Browser(
+                crate::browser_settings::Event::Input(input),
+            )),
             Intent::LocalModels { input } => self.settings.update(settings::Event::LocalModels(
                 crate::local_models_settings::Event::Input(input),
             )),
@@ -4448,6 +4478,9 @@ impl App {
             Intent::SetChatAccess { access } => self
                 .composer
                 .update(composer::Event::AccessSelected(access)),
+            Intent::SetChatBrowser { enabled } => self
+                .composer
+                .update(composer::Event::BrowserToggled(enabled)),
             Intent::ToggleChatTarget { checkout_id } => match checkout_id.parse::<CheckoutId>() {
                 Ok(id) => self.composer.update(composer::Event::TargetToggled(id)),
                 Err(_) => Vec::new(),

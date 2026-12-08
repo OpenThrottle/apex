@@ -9,7 +9,7 @@ use ot_client::domain::{
     AgentStatus, Chat, ChatAccess, ChatId, ChatSubject, Checkout, CheckoutId, CheckoutKind,
     DriverCapabilities, PlanId, Repository, RepositoryId, WorktreeRepository,
 };
-use ot_client::{FileKind, FileMatch, FileSearchResult, NewWorktree, TurnSettings};
+use ot_client::{BrowserStatus, FileKind, FileMatch, FileSearchResult, NewWorktree, TurnSettings};
 
 use crate::agents::{self, DriverChoiceView};
 use crate::catalog::Catalog;
@@ -98,6 +98,18 @@ pub enum Event {
     ModelSelected(String),
     EffortSelected(String),
     AccessSelected(ChatAccess),
+    /// The Browser toggle: give the thread the browser toolset, or take it away. A new thread keeps
+    /// it as composer state until its first send; an existing one saves it (`chat.setBrowser`).
+    BrowserToggled(bool),
+    /// `browser.status` arrived: whether a browser is installed and a site could be signed in.
+    BrowserStatusLoaded(BrowserStatus),
+    /// `chat.setBrowser` went through; this is the chat as it stands.
+    BrowserSaved(Chat),
+    /// `chat.setBrowser` failed: the toggle goes back to the chat's setting.
+    BrowserSaveFailed {
+        chat_id: ChatId,
+        failure: ClientFailure,
+    },
     TargetToggled(CheckoutId),
     /// Make this selected target the working directory (first).
     TargetMadeFirst(CheckoutId),
@@ -191,6 +203,21 @@ pub struct AccessChoiceView {
     pub elevated: bool,
 }
 
+/// The Browser toggle: the thread's switch for the browser toolset (`ot-mcp --browser`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BrowserToggleView {
+    pub label: String,
+    /// What the toggle does, for a tooltip.
+    pub description: String,
+    /// The thread has the browser tools (a new thread: it will on its first send).
+    pub enabled: bool,
+    pub can_toggle: bool,
+    /// Why it cannot be turned on: offline, or no browser installed.
+    pub disabled_reason: Option<String>,
+    /// A note beside the toggle that does not disable it: no site is signed in yet.
+    pub hint: Option<String>,
+}
+
 /// One checkout the agent may work in.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TargetChoiceView {
@@ -250,6 +277,8 @@ pub struct ComposerView {
     pub models: Vec<ChoiceView>,
     pub efforts: Vec<ChoiceView>,
     pub access_modes: Vec<AccessChoiceView>,
+    /// The thread's browser switch, beside access. Off for a new thread.
+    pub browser: BrowserToggleView,
     /// The target picker: checkouts grouped by repository.
     pub target_groups: Vec<TargetGroupView>,
     /// The search box's text.
@@ -504,6 +533,10 @@ pub struct ComposerScreen {
     model: Option<String>,
     effort: Option<String>,
     access: ChatAccess,
+    /// The thread has the browser toolset. Never remembered: a new thread starts with it off.
+    browser: bool,
+    /// The browser as `browser.status` last said; `None` until it has.
+    browser_status: Option<BrowserStatus>,
     targets: Vec<CheckoutId>,
     /// Where a new chat's targets came from while the user has not picked any (see
     /// [`Self::default_targets`]); `None` once they pick, and for an existing chat.
@@ -576,6 +609,10 @@ struct Mention {
     selected: usize,
 }
 
+/// The note on the Browser toggle while the profile was never opened.
+pub(crate) const BROWSER_UNSIGNED_HINT: &str =
+    "No sites signed in yet: open the browser from Settings › Worktrees › Browser";
+
 /// The one-line warning for full access on a primary checkout.
 pub(crate) const FULL_ACCESS_WARNING: &str =
     "Full access on a primary checkout can change your working tree with no isolation";
@@ -623,6 +660,8 @@ impl ComposerScreen {
             model: None,
             effort: None,
             access: ChatAccess::Supervised,
+            browser: false,
+            browser_status: None,
             targets: Vec::new(),
             targets_default: None,
             remember: false,
@@ -870,6 +909,7 @@ impl ComposerScreen {
         } else {
             chat.access
         };
+        self.browser = chat.browser;
         self.targets.clone_from(&chat.targets);
         self.targets_default = None;
         self.remember = remember;
@@ -1299,6 +1339,8 @@ impl ComposerScreen {
                         self.driver = self.default_driver();
                         self.apply_prefs();
                         self.synced = chat_id.is_none();
+                        // Never remembered: each new thread starts without the browser.
+                        self.browser = false;
                     }
                 }
                 effects
@@ -1307,6 +1349,8 @@ impl ComposerScreen {
                 if Some(chat.id) == self.chat_id && !self.synced {
                     self.apply_chat(&chat);
                     self.synced = true;
+                } else if Some(chat.id) == self.chat_id {
+                    self.browser = chat.browser;
                 }
                 Vec::new()
             }
@@ -1343,6 +1387,41 @@ impl ComposerScreen {
                 if offered && self.online {
                     self.access = access;
                     return self.remember_choices();
+                }
+                Vec::new()
+            }
+            Event::BrowserToggled(enabled) => {
+                if !self.online || self.browser == enabled {
+                    return Vec::new();
+                }
+                // Turning it off is always possible; turning it on needs an installed browser.
+                if enabled && self.browser_missing() {
+                    return Vec::new();
+                }
+                self.browser = enabled;
+                match self.chat_id {
+                    Some(chat_id) => vec![Effect::SetChatBrowser {
+                        chat_id,
+                        browser: enabled,
+                    }],
+                    None => Vec::new(),
+                }
+            }
+            Event::BrowserStatusLoaded(status) => {
+                self.browser_status = Some(status);
+                Vec::new()
+            }
+            Event::BrowserSaved(chat) => {
+                if Some(chat.id) == self.chat_id {
+                    self.browser = chat.browser;
+                }
+                Vec::new()
+            }
+            Event::BrowserSaveFailed { chat_id, failure } => {
+                if Some(chat_id) == self.chat_id {
+                    // The daemon kept the old setting: read it again from the chat on screen.
+                    self.browser = !self.browser;
+                    self.error = failure.display();
                 }
                 Vec::new()
             }
@@ -1410,6 +1489,7 @@ impl ComposerScreen {
                         model: self.model.clone(),
                         effort: self.effort.clone(),
                         access: Some(self.access),
+                        browser: (self.chat_id.is_none() && self.browser).then_some(true),
                         targets: Some(self.send_targets())
                             .filter(|t| !t.is_empty() && self.new_worktree().is_none()),
                         worktree: self.new_worktree(),
@@ -1867,6 +1947,7 @@ impl ComposerScreen {
                     })
                     .collect()
             }),
+            browser: self.browser_view(),
             target_groups: self.target_groups(max),
             target_filter: self.target_picker.query().to_owned(),
             target_summary: self.target_summary(),
@@ -1912,6 +1993,36 @@ impl ComposerScreen {
                 && self.chat_id.is_some()
                 && !self.targets.is_empty(),
             worktree: self.worktree_picker(None),
+        }
+    }
+
+    /// `browser.status` has said that no Chromium-family browser is installed.
+    fn browser_missing(&self) -> bool {
+        self.browser_status
+            .as_ref()
+            .is_some_and(|status| status.installed.is_none())
+    }
+
+    fn browser_view(&self) -> BrowserToggleView {
+        let disabled_reason = if !self.online {
+            Some(OFFLINE_REASON.to_owned())
+        } else if !self.browser && self.browser_missing() {
+            Some(crate::browser_settings::NOT_INSTALLED.to_owned())
+        } else {
+            None
+        };
+        let unsigned = self
+            .browser_status
+            .as_ref()
+            .is_some_and(|status| status.installed.is_some() && !status.profile_used);
+        BrowserToggleView {
+            label: "Browser".to_owned(),
+            description: "Lets the agent open and read pages in the browser you signed in with"
+                .to_owned(),
+            enabled: self.browser,
+            can_toggle: disabled_reason.is_none(),
+            disabled_reason,
+            hint: unsigned.then(|| BROWSER_UNSIGNED_HINT.to_owned()),
         }
     }
 
@@ -2756,6 +2867,7 @@ mod tests {
                     targets: Some(vec![main]),
                     worktree: None,
                     plan_id: None,
+                    browser: None,
                 },
             }]
         );
@@ -2879,6 +2991,141 @@ mod tests {
             screen.view(false).send_disabled_reason.as_deref(),
             Some("Choose a folder for the agent to work in")
         );
+    }
+
+    fn browser_status(installed: bool, used: bool) -> BrowserStatus {
+        BrowserStatus {
+            installed: installed.then(|| ot_client::BrowserInstall {
+                name: "Google Chrome".to_owned(),
+                path: "/Applications/Google Chrome.app".to_owned(),
+            }),
+            profile: ot_client::BrowserLocation::new(
+                None,
+                "/Users/me/.openthrottle/browser".into(),
+            ),
+            running: false,
+            debugging_port: None,
+            profile_used: used,
+            allowed_sites: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_new_thread_has_no_browser_and_turning_it_on_rides_the_first_send() {
+        let (mut screen, checkouts) = ready(ChatPrefs::default());
+        let main = id_of(&checkouts, "main");
+        screen.update(Event::TargetToggled(main));
+        screen.update(Event::BrowserStatusLoaded(browser_status(true, true)));
+        let off = screen.view(false).browser;
+        assert!(!off.enabled && off.can_toggle && off.hint.is_none());
+        assert_eq!(off.disabled_reason, None);
+
+        // On a new thread the toggle is composer state: no request goes out.
+        assert_eq!(screen.update(Event::BrowserToggled(true)), []);
+        assert!(screen.view(false).browser.enabled);
+        screen.update(Event::DraftChanged("look it up".to_owned()));
+        let sent = screen.update(Event::SendTapped);
+        let [Effect::SendChat { settings, .. }] = sent.as_slice() else {
+            panic!("one send, got {sent:?}");
+        };
+        assert_eq!(settings.browser, Some(true));
+
+        // Another new thread starts with it off, and sends no value.
+        let (mut fresh, checkouts) = ready(ChatPrefs::default());
+        fresh.update(Event::TargetToggled(id_of(&checkouts, "main")));
+        fresh.update(Event::DraftChanged("hi".to_owned()));
+        let sent = fresh.update(Event::SendTapped);
+        let [Effect::SendChat { settings, .. }] = sent.as_slice() else {
+            panic!("one send, got {sent:?}");
+        };
+        assert_eq!(settings.browser, None);
+        screen.update(Event::Opened {
+            chat_id: None,
+            chat: None,
+            plan_id: None,
+        });
+        assert!(!screen.view(false).browser.enabled, "never remembered");
+    }
+
+    #[test]
+    fn an_existing_threads_toggle_saves_the_chat_and_follows_its_row() {
+        let (mut screen, checkouts) = ready(ChatPrefs::default());
+        let mut existing = chat("old", 1, false);
+        existing.targets = vec![id_of(&checkouts, "wt-a")];
+        screen.update(Event::Opened {
+            chat_id: Some(existing.id),
+            chat: Some(existing.clone()),
+            plan_id: None,
+        });
+        assert!(!screen.view(false).browser.enabled);
+        assert_eq!(
+            screen.update(Event::BrowserToggled(true)),
+            [Effect::SetChatBrowser {
+                chat_id: existing.id,
+                browser: true
+            }]
+        );
+        assert!(screen.view(false).browser.enabled);
+        assert_eq!(screen.update(Event::BrowserToggled(true)), [], "no change");
+        existing.browser = true;
+        screen.update(Event::BrowserSaved(existing.clone()));
+        assert!(screen.view(false).browser.enabled);
+        // A failed save puts the toggle back.
+        screen.update(Event::BrowserToggled(false));
+        screen.update(Event::BrowserSaveFailed {
+            chat_id: existing.id,
+            failure: ClientFailure::new(crate::client::FailureKind::Other, "no"),
+        });
+        assert!(screen.view(false).browser.enabled);
+        // A chat that arrives with it on shows it on, and its send names no browser.
+        screen.update(Event::Opened {
+            chat_id: Some(existing.id),
+            chat: Some(existing),
+            plan_id: None,
+        });
+        screen.update(Event::DraftChanged("go".to_owned()));
+        let sent = screen.update(Event::SendTapped);
+        let [Effect::SendChat { settings, .. }] = sent.as_slice() else {
+            panic!("one send, got {sent:?}");
+        };
+        assert_eq!(settings.browser, None);
+    }
+
+    #[test]
+    fn the_toggle_is_disabled_offline_and_without_an_installed_browser() {
+        let (mut screen, _) = ready(ChatPrefs::default());
+        screen.update(Event::BrowserStatusLoaded(browser_status(false, false)));
+        let view = screen.view(false).browser;
+        assert!(!view.can_toggle);
+        assert_eq!(
+            view.disabled_reason.as_deref(),
+            Some(crate::browser_settings::NOT_INSTALLED)
+        );
+        assert_eq!(screen.update(Event::BrowserToggled(true)), []);
+        assert!(!screen.view(false).browser.enabled);
+
+        screen.update(Event::BrowserStatusLoaded(browser_status(true, true)));
+        assert!(screen.view(false).browser.can_toggle);
+        screen.update(Event::BrowserToggled(true));
+        screen.set_online(false);
+        let view = screen.view(false).browser;
+        assert!(!view.can_toggle);
+        assert_eq!(view.disabled_reason.as_deref(), Some(OFFLINE_REASON));
+        assert_eq!(screen.update(Event::BrowserToggled(false)), []);
+        assert!(screen.view(false).browser.enabled);
+    }
+
+    #[test]
+    fn a_profile_never_opened_is_a_hint_not_a_disabled_reason() {
+        let (mut screen, _) = ready(ChatPrefs::default());
+        screen.update(Event::BrowserStatusLoaded(browser_status(true, false)));
+        let view = screen.view(false).browser;
+        assert!(view.can_toggle && view.disabled_reason.is_none());
+        assert_eq!(view.hint.as_deref(), Some(BROWSER_UNSIGNED_HINT));
+        assert!(screen.update(Event::BrowserToggled(true)).is_empty());
+        assert!(screen.view(false).browser.enabled);
+        screen.update(Event::BrowserStatusLoaded(browser_status(true, true)));
+        assert_eq!(screen.view(false).browser.hint, None);
     }
 
     #[test]

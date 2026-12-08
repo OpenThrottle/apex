@@ -530,6 +530,7 @@ fn chat_item(id: ChatId, pr_url: Option<&str>) -> ChatListItem {
             settled_at: None,
             settled_by: None,
             auto_settle: true,
+            browser: false,
             unread: false,
             forked_from_chat_id: None,
             parent_chat_id: None,

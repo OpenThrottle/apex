@@ -8,6 +8,7 @@ mod actions;
 mod agent;
 mod agent_clients;
 mod auto_settle;
+mod browser;
 mod chat_git;
 mod chat_repositories;
 mod chat_rewind;
@@ -221,6 +222,9 @@ pub struct Config {
     /// Waking the Mac for a schedule and holding it awake mid-run; a no-op off macOS. Tests inject
     /// an [`ot_power::FakePower`].
     pub power: Arc<dyn ot_power::Power>,
+    /// Finds and starts the browser on the dedicated profile (plan 01a25310). Tests inject fakes, so
+    /// none opens a browser.
+    pub browser: ot_browser::BrowserHost,
     /// How `files.search` builds and evicts its per-folder indexes. Tests shorten it.
     pub file_index: ot_file_index::RegistryConfig,
     /// The text-generation choice used until one is saved (plan 01a23a7f). `Off` here, so tests
@@ -304,6 +308,7 @@ impl Default for Config {
             mcp_apps: default_mcp_apps(),
             path: None,
             power: ot_power::system(),
+            browser: ot_browser::BrowserHost::system(),
             file_index: ot_file_index::RegistryConfig::default(),
             textgen_default: ot_api::TextGenMode::Off,
             loop_queue_poll: Duration::from_secs(2),
@@ -468,6 +473,13 @@ impl Service {
         let mcp = McpContext {
             secrets: Arc::clone(&secrets),
             builtin: config.builtin_mcp.clone(),
+            browser: config
+                .builtin_mcp
+                .as_ref()
+                .map(|builtin| ot_agents::mcp::BrowserMcp {
+                    command: builtin.command.clone(),
+                    socket: builtin.socket.clone(),
+                }),
             oauth: Some(Arc::clone(&oauth) as Arc<dyn ot_agents::mcp::McpAuthRefresher>),
         };
         let forge_probe = Arc::new(

@@ -687,6 +687,8 @@ impl SourceControl {
             SettingKey::SourceControlBaseBranch => status.base_branch.source,
             // Not source-control settings: Settings > Worktrees, Issues and Terminal own them.
             SettingKey::RepositoriesLocation
+            | SettingKey::BrowserLocation
+            | SettingKey::BrowserAllowedSites
             | SettingKey::IssuesTracker
             | SettingKey::IssuesLinearTeam
             | SettingKey::IssuesJiraSite

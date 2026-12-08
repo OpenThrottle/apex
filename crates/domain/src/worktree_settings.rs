@@ -21,6 +21,11 @@ pub const DEFAULT_WORKTREE_ROOT: &str = "~/.openthrottle/worktrees";
 /// expands it (see [`crate::RepositoriesLayout`]).
 pub const DEFAULT_REPOSITORIES_ROOT: &str = "~/.openthrottle/repositories";
 
+/// The folder of the dedicated browser profile (the browser the user signs in to sites in, and agents
+/// then browse with). Global only. Stored and reported with its `~` unexpanded; the user of the
+/// value expands it with [`crate::expand_home`].
+pub const DEFAULT_BROWSER_ROOT: &str = "~/.openthrottle/browser";
+
 /// The branch prefix a run's branch gets when nothing else is set.
 pub const DEFAULT_BRANCH_PREFIX: &str = "ot/";
 

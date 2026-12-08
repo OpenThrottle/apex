@@ -490,6 +490,14 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         config: ot_client::LocalEndpointConfig,
     ) -> impl Future<Output = Fallible<ot_client::LocalModelsTest>> + Send;
+    /// `browser.status`: the browser profile, the installed browser and whether it runs (plan 01a25310).
+    fn browser_status(&self) -> impl Future<Output = Fallible<ot_client::BrowserStatus>> + Send;
+    /// `browser.open`: open the profile in a visible browser window, to sign in to a site.
+    fn open_browser(&self) -> impl Future<Output = Fallible<ot_client::BrowserOpened>> + Send;
+    /// `browser.clearProfile`: delete the profile's contents (the daemon refuses while it runs).
+    fn clear_browser_profile(
+        &self,
+    ) -> impl Future<Output = Fallible<ot_client::BrowserStatus>> + Send;
     /// `agentClient.list`: the outside agents connected to otd (OT plan 01a23a7f).
     fn agent_clients(&self) -> impl Future<Output = Fallible<Vec<AgentClient>>> + Send;
     /// `agentClient.issuer`: where browser sign-in is served; `None` when it is off.
@@ -1042,6 +1050,12 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         id: ChatId,
         auto_settle: bool,
+    ) -> impl Future<Output = Fallible<Chat>> + Send;
+    /// Give a chat the browser toolset, or take it away (`chat.setBrowser`).
+    fn chat_set_browser(
+        &self,
+        id: ChatId,
+        browser: bool,
     ) -> impl Future<Output = Fallible<Chat>> + Send;
     fn chat_mark_read(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
     fn chat_mark_unread(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
@@ -1955,6 +1969,20 @@ impl AppClient for ot_client::Client {
             .map_err(failure)
     }
 
+    async fn browser_status(&self) -> Fallible<ot_client::BrowserStatus> {
+        OtApiClient::browser_status(self).await.map_err(failure)
+    }
+
+    async fn open_browser(&self) -> Fallible<ot_client::BrowserOpened> {
+        OtApiClient::browser_open(self).await.map_err(failure)
+    }
+
+    async fn clear_browser_profile(&self) -> Fallible<ot_client::BrowserStatus> {
+        OtApiClient::browser_clear_profile(self)
+            .await
+            .map_err(failure)
+    }
+
     async fn agent_clients(&self) -> Fallible<Vec<AgentClient>> {
         OtApiClient::agent_client_list(self).await.map_err(failure)
     }
@@ -2835,6 +2863,12 @@ impl AppClient for ot_client::Client {
 
     async fn chat_unsettle(&self, id: ChatId) -> Fallible<Chat> {
         OtApiClient::chat_unsettle(self, id).await.map_err(failure)
+    }
+
+    async fn chat_set_browser(&self, id: ChatId, browser: bool) -> Fallible<Chat> {
+        OtApiClient::chat_set_browser(self, id, browser)
+            .await
+            .map_err(failure)
     }
 
     async fn chat_set_auto_settle(&self, id: ChatId, auto_settle: bool) -> Fallible<Chat> {

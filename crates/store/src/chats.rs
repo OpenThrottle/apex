@@ -102,6 +102,7 @@ struct ChatRow {
     settled_at: Option<i64>,
     settled_by: Option<String>,
     auto_settle: bool,
+    browser: bool,
     unread: bool,
     forked_from_chat_id: Option<String>,
     parent_chat_id: Option<String>,
@@ -149,6 +150,7 @@ impl TryFrom<ChatRow> for Chat {
                 .transpose()
                 .map_err(StoreError::corrupt)?,
             auto_settle: row.auto_settle,
+            browser: row.browser,
             unread: row.unread,
             forked_from_chat_id: row
                 .forked_from_chat_id
@@ -334,7 +336,7 @@ pub(crate) async fn get_chat_in(
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                  deleted_at, archived_at, settled_at, settled_by, auto_settle AS "auto_settle!: bool", unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
+                  deleted_at, archived_at, settled_at, settled_by, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
                   created_at AS "created_at!", updated_at AS "updated_at!"
            FROM chats WHERE id = ?1"#,
         id,
@@ -952,7 +954,7 @@ impl Store {
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                          deleted_at, archived_at, settled_at, settled_by, auto_settle AS "auto_settle!: bool", unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
+                          deleted_at, archived_at, settled_at, settled_by, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
                        WHERE deleted_at IS NULL
@@ -992,7 +994,7 @@ impl Store {
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                          deleted_at, archived_at, settled_at, settled_by, auto_settle AS "auto_settle!: bool", unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
+                          deleted_at, archived_at, settled_at, settled_by, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
                        WHERE deleted_at IS NULL
@@ -1032,7 +1034,7 @@ impl Store {
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                          deleted_at, archived_at, settled_at, settled_by, auto_settle AS "auto_settle!: bool", unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
+                          deleted_at, archived_at, settled_at, settled_by, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
                        WHERE deleted_at IS NULL
@@ -1500,6 +1502,20 @@ impl Store {
         .execute(&mut *conn)
         .await?
         .rows_affected();
+        let chat = finish_chat_update(&mut conn, &id, changed).await?;
+        drop(conn);
+        self.publish_chat_changed(chat.id).await;
+        Ok(chat)
+    }
+
+    /// Turn the browser toolset on or off for this chat. Leaves `updated_at` alone.
+    pub async fn set_chat_browser(&self, id: ChatId, browser: bool) -> Result<Chat, StoreError> {
+        let id = id.to_string();
+        let mut conn = self.pool.acquire().await?;
+        let changed = sqlx::query!("UPDATE chats SET browser = ?2 WHERE id = ?1", id, browser)
+            .execute(&mut *conn)
+            .await?
+            .rows_affected();
         let chat = finish_chat_update(&mut conn, &id, changed).await?;
         drop(conn);
         self.publish_chat_changed(chat.id).await;

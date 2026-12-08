@@ -21,6 +21,7 @@ use crate::agent_clients_settings;
 use crate::agents;
 use crate::app::{ConnectionEvent, Event};
 use crate::avatars::{self, AvatarCache, AvatarImage};
+use crate::browser_settings;
 use crate::catalog;
 use crate::chat_list;
 use crate::client::{AppClient, ClientFailure, FailureKind, Fallible, OUTPUT_PAGE};
@@ -763,6 +764,80 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(Event::Settings(settings::Event::AgentClients(event)));
         }
+        Effect::LoadBrowser => {
+            let event = match client.browser_status().await {
+                Ok(status) => browser_settings::Event::Loaded(status),
+                Err(failure) => browser_settings::Event::LoadFailed(failure),
+            };
+            out.send(Event::Settings(settings::Event::Browser(event)));
+        }
+        Effect::SaveBrowserLocation { value } => {
+            let scope = SettingsScope::Global;
+            let key = SettingKey::BrowserLocation;
+            let saved = match value {
+                Some(text) => client
+                    .set_setting(scope, key, serde_json::Value::String(text))
+                    .await
+                    .map(drop),
+                None => client.clear_setting(scope, key).await.map(drop),
+            };
+            let state = match saved {
+                Ok(()) => client.browser_status().await,
+                Err(failure) => Err(failure),
+            };
+            let event = match state {
+                Ok(status) => browser_settings::Event::Saved(status),
+                Err(failure) => {
+                    out.failed(&failure);
+                    browser_settings::Event::SaveFailed(failure)
+                }
+            };
+            out.send(Event::Settings(settings::Event::Browser(event)));
+        }
+        Effect::SaveBrowserSites { sites } => {
+            let scope = SettingsScope::Global;
+            let key = SettingKey::BrowserAllowedSites;
+            let saved = if sites.is_empty() {
+                client.clear_setting(scope, key).await.map(drop)
+            } else {
+                client
+                    .set_setting(
+                        scope,
+                        key,
+                        serde_json::Value::Array(
+                            sites.into_iter().map(serde_json::Value::String).collect(),
+                        ),
+                    )
+                    .await
+                    .map(drop)
+            };
+            let state = match saved {
+                Ok(()) => client.browser_status().await,
+                Err(failure) => Err(failure),
+            };
+            let event = match state {
+                Ok(status) => browser_settings::Event::SitesSaved(status),
+                Err(failure) => {
+                    out.failed(&failure);
+                    browser_settings::Event::SitesSaveFailed(failure)
+                }
+            };
+            out.send(Event::Settings(settings::Event::Browser(event)));
+        }
+        Effect::OpenBrowser => {
+            let event = match client.open_browser().await {
+                Ok(opened) => browser_settings::Event::BrowserOpened(opened),
+                Err(failure) => browser_settings::Event::OpenFailed(failure),
+            };
+            out.send(Event::Settings(settings::Event::Browser(event)));
+        }
+        Effect::ClearBrowserProfile => {
+            let event = match client.clear_browser_profile().await {
+                Ok(status) => browser_settings::Event::Cleared(status),
+                Err(failure) => browser_settings::Event::ClearFailed(failure),
+            };
+            out.send(Event::Settings(settings::Event::Browser(event)));
+        }
         Effect::LoadLocalModels => {
             let event = match client.local_models().await {
                 Ok(state) => local_models_settings::Event::Loaded(state),
@@ -1468,6 +1543,16 @@ pub(crate) async fn perform<C: AppClient>(
                 chat_list::Event::Updated { chat }
             })));
         }
+        Effect::SetChatBrowser { chat_id, browser } => {
+            let event = match client.chat_set_browser(chat_id, browser).await {
+                Ok(chat) => composer::Event::BrowserSaved(chat),
+                Err(failure) => {
+                    out.failed(&failure);
+                    composer::Event::BrowserSaveFailed { chat_id, failure }
+                }
+            };
+            out.send(Event::Composer(event));
+        }
         Effect::ResolveChatHits { ids } => {
             let mut chats = Vec::new();
             for id in ids {
@@ -1770,6 +1855,14 @@ pub(crate) async fn perform<C: AppClient>(
                 && let Ok(agents) = client.agents_list().await
             {
                 out.send(Event::Composer(composer::Event::AgentsLoaded(agents)));
+            }
+            // The Browser toggle's disabled reasons; a daemon that cannot say leaves it usable.
+            if loaded.is_ok()
+                && let Ok(status) = client.browser_status().await
+            {
+                out.send(Event::Composer(composer::Event::BrowserStatusLoaded(
+                    status,
+                )));
             }
             let event = match loaded {
                 Ok((capabilities, checkouts, repositories)) => composer::Event::SetupLoaded {

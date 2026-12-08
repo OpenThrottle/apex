@@ -54,6 +54,8 @@ pub(crate) struct Shared {
     session: StdMutex<SessionState>,
     heartbeats: StdMutex<HashMap<RunId, JoinHandle<()>>>,
     cwd: Option<PathBuf>,
+    /// The browser tools' connection and tabs (`ot-mcp --browser`); idle otherwise.
+    browser: crate::browser::Session,
 }
 
 impl fmt::Debug for Shared {
@@ -73,7 +75,12 @@ impl Shared {
             session: StdMutex::new(SessionState::default()),
             heartbeats: StdMutex::new(HashMap::new()),
             cwd: std::env::current_dir().ok(),
+            browser: crate::browser::Session::new(),
         })
+    }
+
+    pub(crate) fn browser(&self) -> &crate::browser::Session {
+        &self.browser
     }
 
     pub(crate) fn socket(&self) -> &std::path::Path {

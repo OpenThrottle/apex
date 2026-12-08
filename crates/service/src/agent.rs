@@ -63,6 +63,9 @@ pub(crate) const AGENT_READ: &[&str] = &[
     "terminals.readScreen",
     "scheduling.list",
     "scheduling.get",
+    // `ot-mcp --browser` reaches the browser through this; it returns a port and nothing else. The
+    // other browser methods (status, open, clearProfile) stay the user's.
+    "browser.ensure",
 ];
 
 /// What the launch tier adds to [`AGENT_READ`]: create and update plans, tasks, notes and
@@ -151,6 +154,9 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "agentClient.setTier",
     "agents.list",
     "agents.refresh",
+    "browser.clearProfile",
+    "browser.open",
+    "browser.status",
     "chat.addRepositories",
     // "Looked at" is the user's own mark; an agent never sets it.
     "chat.changes.mark",
@@ -195,6 +201,8 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "chat.rules.revoke",
     "chat.session",
     "chat.setAutoSettle",
+    // Only the user turns the browser on for a thread.
+    "chat.setBrowser",
     "chat.setGroup",
     "chat.settle",
     "chat.shipAll",

@@ -34,7 +34,8 @@ use ot_app_core::{
     AgentChoiceView, AgentClientRowView, AgentClientsInput, AgentClientsSettingsView,
     AgentInstallView, AgentPathNoteView, AgentRowView, AgentSetupView, AgentTestView,
     AlreadyClonedView, AppAskView, AppDecidedView, AppSurfaceView, AppView, ArchivedBarView,
-    AvatarImage, AvatarRef, AvatarState, BreadcrumbView, ChatDropTarget, ChatGrouping,
+    AvatarImage, AvatarRef, AvatarState, BreadcrumbView, BrowserConfirmView, BrowserInput,
+    BrowserSettingsView, BrowserSitesView, BrowserToggleView, ChatDropTarget, ChatGrouping,
     ChatGroupingOptionView, ChatInlineAction, ChatInlineActionView, ChatListView, ChatPhase,
     ChatRowState, ChatRowView, ChatSectionKind, ChatSectionView, ChatSortOptionView, ChatTab,
     ChatView, CheckoutRowView, ChildAgentRowView, ChoiceView, CloneProgressView, CloneView,
@@ -1365,6 +1366,9 @@ pub enum Intent {
     LocalModels {
         input: LocalModelsInput,
     },
+    Browser {
+        input: BrowserInput,
+    },
     AgentClients {
         input: AgentClientsInput,
     },
@@ -1600,6 +1604,9 @@ pub enum Intent {
     },
     SetChatAccess {
         access: ChatAccess,
+    },
+    SetChatBrowser {
+        enabled: bool,
     },
     ToggleChatTarget {
         checkout_id: String,
@@ -2835,6 +2842,16 @@ pub struct AccessChoiceView {
 }
 
 #[uniffi::remote(Record)]
+pub struct BrowserToggleView {
+    pub label: String,
+    pub description: String,
+    pub enabled: bool,
+    pub can_toggle: bool,
+    pub disabled_reason: Option<String>,
+    pub hint: Option<String>,
+}
+
+#[uniffi::remote(Record)]
 pub struct TargetChoiceView {
     pub id: String,
     pub label: String,
@@ -2943,6 +2960,7 @@ pub struct ComposerView {
     pub models: Vec<ChoiceView>,
     pub efforts: Vec<ChoiceView>,
     pub access_modes: Vec<AccessChoiceView>,
+    pub browser: BrowserToggleView,
     pub target_groups: Vec<TargetGroupView>,
     pub target_filter: String,
     pub target_summary: String,
@@ -3019,6 +3037,7 @@ pub enum SetupCell {
     Worktree,
     Agent,
     Access,
+    Browser,
 }
 
 #[uniffi::remote(Record)]
@@ -5739,6 +5758,7 @@ pub struct SettingsView {
     pub extra_path: Option<ExtraPathView>,
     pub textgen: TextGenSettingsView,
     pub local_models: LocalModelsSettingsView,
+    pub browser: BrowserSettingsView,
     pub agent_clients: AgentClientsSettingsView,
     pub can_pair: bool,
     pub pair_disabled_reason: Option<String>,
@@ -6880,6 +6900,7 @@ pub enum WorktreeField {
     DeleteMergedBranches,
     DryRun,
     RepositoriesLocation,
+    BrowserLocation,
 }
 
 #[uniffi::remote(Enum)]
@@ -7088,6 +7109,67 @@ pub struct TextGenSettingsView {
     pub recent_title: String,
     pub recent: Vec<TextGenRowView>,
     pub recent_empty: String,
+    pub error: Option<String>,
+}
+
+/// Settings › Worktrees › Browser: see `ot_app_core::browser_settings`.
+#[uniffi::remote(Enum)]
+pub enum BrowserInput {
+    Refresh,
+    LocationCommitted { text: String },
+    ResetLocation,
+    Open,
+    RequestClear,
+    CancelClear,
+    ConfirmClear,
+    SiteAdded { text: String },
+    SiteRemoved { site: String },
+}
+
+#[uniffi::remote(Record)]
+pub struct BrowserSitesView {
+    pub label: String,
+    pub description: String,
+    pub sites: Vec<String>,
+    pub empty_note: String,
+    pub placeholder: String,
+    pub add_label: String,
+    pub remove_label: String,
+    pub can_edit: bool,
+    pub disabled_reason: Option<String>,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct BrowserConfirmView {
+    pub heading: String,
+    pub message: String,
+    pub confirm_label: String,
+    pub cancel_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct BrowserSettingsView {
+    pub anchor: String,
+    pub title: String,
+    pub explanation: String,
+    pub loaded: bool,
+    pub location: WorktreeTextView,
+    pub sites: BrowserSitesView,
+    pub folder: Option<String>,
+    pub installed: bool,
+    pub status_label: String,
+    pub status_tone: Tone,
+    pub detail: String,
+    pub open_label: String,
+    pub can_open: bool,
+    pub open_disabled_reason: Option<String>,
+    pub clear_label: String,
+    pub can_clear: bool,
+    pub clear_disabled_reason: Option<String>,
+    pub confirm_clear: Option<BrowserConfirmView>,
+    pub busy: bool,
+    pub notice: Option<String>,
     pub error: Option<String>,
 }
 

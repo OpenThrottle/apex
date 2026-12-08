@@ -123,6 +123,23 @@ are in `AGENT_READ` for every tier, like a chat transcript. Every other `termina
 restart, stop, resize, search, the live subscriptions) stays out of `otd`'s agent surface, so an agent never
 types into a terminal.
 
+## The browser server (plan 01a25310)
+
+`ot-mcp --browser` serves only the browser tools over stdio, with none of the OT tools: `open`, `read_text`,
+`screenshot`, `click`, `type`, `list_tabs`, `switch_tab`, `close_tab`. `otd` offers it to agents as the `browser`
+instance (`mcp__browser__<tool>`; `McpContext::browser_instance`). It asks `otd` for the browser (`browser.ensure`,
+which starts it on the dedicated profile) and drives it over DevTools; each process opens, lists and closes only its own
+tabs. Page text and images are untrusted: text results are wrapped in `<page-content url="...">` with a reminder that
+follows. It opens only `http` and `https` and has no file, shell or download tool.
+
+The server is in a thread's tools only when the user turned the Browser switch on for that thread (`chat.browser`,
+off by default, never set by an agent). The global `browser.allowedSites` setting (empty: any site) limits it: each
+session reads the list from `browser.ensure` when it connects. `open` refuses a host outside it, naming the host;
+a tab's top-level navigations after that (a clicked link, a redirect) are paused with `Fetch.enable` and failed
+with `BlockedByClient` when the host is not on the list, while subframes and allowed hosts go on. The next result for
+that tab says which host was refused. With an empty list no `Fetch` is enabled. A site entry allows the host and its
+subdomains.
+
 ## Opt-in toolsets
 
 A toolset is off until the launcher asks for it: `--toolsets scheduling` or
