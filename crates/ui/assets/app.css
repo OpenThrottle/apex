@@ -2229,3 +2229,24 @@ button.lq-drop:disabled { cursor: default; opacity: 0.6; }
 .loops-pick-text { min-width: 0; display: flex; flex-direction: column; }
 .loops-pick-title { font-weight: 600; overflow-wrap: anywhere; }
 .loops-pick-meta { font-size: var(--ot-font-size-caption); color: var(--ot-color-text-muted); }
+/* The swipe edge indicator: a two-finger trackpad swipe (or, on touch, an edge swipe) walks the
+   history, and while it is pulled a chevron slides in from the edge it is pulled from (left back,
+   right forward) and fills as the swipe nears its commit distance. The page script in shell.rs makes it and sets the progress. */
+.swipe-edge { --swipe-progress: 0; position: fixed; z-index: 25; top: 50%; left: 0; width: calc(40px * var(--ot-text-scale)); height: calc(40px * var(--ot-text-scale)); box-sizing: border-box; display: flex; align-items: center; justify-content: center; border: 1px solid var(--ot-color-border); border-radius: 50%; background: var(--ot-color-surface-raised); color: var(--ot-color-text-muted); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15); pointer-events: none; opacity: 0; overflow: hidden; transform: translate(calc(-100% - var(--ot-space-md)), -50%); }
+.swipe-edge.shown { opacity: 1; transform: translate(calc((var(--swipe-progress) - 1) * 100% + var(--swipe-progress) * var(--ot-space-md)), -50%); }
+.swipe-edge.forward { left: auto; right: 0; transform: translate(calc(100% + var(--ot-space-md)), -50%); }
+.swipe-edge.forward.shown { transform: translate(calc((1 - var(--swipe-progress)) * 100% - var(--swipe-progress) * var(--ot-space-md)), -50%); }
+.swipe-edge::before { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--ot-color-tone-active); transform: scale(var(--swipe-progress)); }
+.swipe-edge svg { position: relative; width: 55%; height: 55%; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.swipe-edge.forward svg { transform: scaleX(-1); }
+.swipe-edge.armed { color: var(--ot-color-on-accent); }
+@media (prefers-reduced-motion: no-preference) {
+  .swipe-edge { transition: opacity 120ms ease-out, transform 160ms ease-out; }
+  .swipe-edge.shown { transition: opacity 120ms ease-out, transform 40ms linear; }
+}
+/* Reduce Motion: the indicator appears in place, without sliding; its fill still shows progress. */
+@media (prefers-reduced-motion: reduce) {
+  .swipe-edge { left: var(--ot-space-md); transition: opacity 120ms ease-out; }
+  .swipe-edge.forward { left: auto; right: var(--ot-space-md); }
+  .swipe-edge, .swipe-edge.shown, .swipe-edge.forward, .swipe-edge.forward.shown { transform: translateY(-50%); }
+}
