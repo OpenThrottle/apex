@@ -61,6 +61,7 @@ pub(crate) mod mock {
     //! A local HTTP server that answers each request with a handler and records it.
 
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::TcpListener;
@@ -81,7 +82,8 @@ pub(crate) mod mock {
         }
     }
 
-    type Handler = dyn Fn(&Seen) -> (u16, String) + Send + Sync;
+    /// A handler's reply: the status, the body, and how long to wait before sending it.
+    type Handler = dyn Fn(&Seen) -> (u16, String, Duration) + Send + Sync;
 
     #[derive(Debug)]
     pub(crate) struct Mock {
@@ -92,6 +94,19 @@ pub(crate) mod mock {
     impl Mock {
         pub(crate) async fn start(
             handler: impl Fn(&Seen) -> (u16, String) + Send + Sync + 'static,
+        ) -> std::io::Result<Self> {
+            Self::start_delayed(move |seen| {
+                let (status, reply) = handler(seen);
+                (status, reply, Duration::ZERO)
+            })
+            .await
+        }
+
+        /// Like [`Mock::start`], but the handler also says how long to hold its reply. The wait is
+        /// an async sleep on that request's own task, so a slow reply delays only itself and never
+        /// blocks a runtime thread the client or its timers need.
+        pub(crate) async fn start_delayed(
+            handler: impl Fn(&Seen) -> (u16, String, Duration) + Send + Sync + 'static,
         ) -> std::io::Result<Self> {
             let listener = TcpListener::bind("127.0.0.1:0").await?;
             let url = format!("http://{}", listener.local_addr()?);
@@ -145,9 +160,12 @@ pub(crate) mod mock {
                             authorization: header("authorization"),
                             body: String::from_utf8_lossy(&body).into_owned(),
                         };
-                        let (status, reply) = handler(&request);
+                        let (status, reply, delay) = handler(&request);
                         if let Ok(mut log) = log.lock() {
                             log.push(request);
+                        }
+                        if !delay.is_zero() {
+                            tokio::time::sleep(delay).await;
                         }
                         let response = format!(
                             "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n\
