@@ -866,7 +866,7 @@ impl RepositoryDetailScreen {
                 self.error.clone()
             },
             mcp: McpRepositoryView::default(),
-            actions: actions::settings::view(None, self.repository_id, &[], false, false),
+            actions: actions::settings::view(None, self.repository_id, &[], None, false, false),
             publish: self.publish.view(repository),
         };
         view.refresh_meta();

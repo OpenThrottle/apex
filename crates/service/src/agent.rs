@@ -157,6 +157,7 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "actions.list",
     "actions.reorder",
     "actions.run",
+    "actions.suggest",
     "actions.update",
     "activity.byRange",
     "agentClient.issue",

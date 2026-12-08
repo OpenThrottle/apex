@@ -5,7 +5,8 @@
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    ActionFormView, ActionSettingsRowView, ActionsInput, ActionsLabelsView, ActionsSettingsView,
+    ActionFormView, ActionSettingsRowView, ActionSuggestionsView, ActionsInput, ActionsLabelsView,
+    ActionsSettingsView,
 };
 use ot_app_core::{Intent, Tone};
 
@@ -23,10 +24,11 @@ fn actions(repository_id: &str, input: ActionsInput) {
 }
 
 /// The Actions card of a repository's page: the actions in order with their shortcuts, the form
-/// to add or change one, and "Add action".
+/// to add or change one, "Add action", and "Suggest from package.json" with the panel it opens.
 #[component]
 pub fn ActionsBlock(view: ActionsSettingsView) -> Element {
     let repository_id = view.repository_id.clone();
+    let suggest_repo = repository_id.clone();
     rsx! {
         section { class: "pg-card", aria_label: "{view.labels.title}",
             div { class: "pg-card-head",
@@ -58,6 +60,11 @@ pub fn ActionsBlock(view: ActionsSettingsView) -> Element {
                     labels: view.labels.clone(),
                     working: view.working,
                 }
+            } else if view.suggestions.open {
+                SuggestionsPanel {
+                    repository_id: repository_id.clone(),
+                    view: view.suggestions.clone(),
+                }
             } else {
                 div { class: "pg-card-body",
                     div { class: "pg-card-row",
@@ -67,7 +74,76 @@ pub fn ActionsBlock(view: ActionsSettingsView) -> Element {
                             reason: view.add_disabled_reason.clone(),
                             onclick: move |()| actions(&repository_id, ActionsInput::New),
                         }
+                        button {
+                            r#type: "button",
+                            class: "pg-dashed",
+                            disabled: !view.suggestions.can_suggest,
+                            title: view.suggestions.suggest_disabled_reason.clone().unwrap_or_default(),
+                            onclick: move |_| actions(&suggest_repo, ActionsInput::Suggest),
+                            "{view.suggestions.trigger_label}"
+                        }
                     }
+                }
+            }
+        }
+    }
+}
+
+/// The open "Suggest from package.json" panel: the scripts not yet saved, each with "Add", and
+/// "Done". It takes the place of the button row, as the form does.
+#[component]
+fn SuggestionsPanel(repository_id: String, view: ActionSuggestionsView) -> Element {
+    let close_repo = repository_id.clone();
+    let add_tip = if view.can_add {
+        String::new()
+    } else {
+        view.add_disabled_reason.clone().unwrap_or_default()
+    };
+    rsx! {
+        if view.loading {
+            div { class: "pg-card-body pg-card-text", "{view.loading_label}" }
+        } else if let Some(empty) = &view.empty {
+            div { class: "pg-card-body pg-card-text", "{empty}" }
+        }
+        if !view.loading && !view.rows.is_empty() {
+            ul { class: "list", aria_label: "{view.trigger_label}",
+                for row in view.rows.iter() {
+                    {
+                        let repo = repository_id.clone();
+                        let name = row.name.clone();
+                        rsx! {
+                            li { key: "{row.name}", class: "row split",
+                                div { class: "row-main",
+                                    span { class: "row-title", "{row.name}" }
+                                    span { class: "row-sub cmd", "{row.command}" }
+                                }
+                                div { class: "row-controls",
+                                    button {
+                                        r#type: "button",
+                                        class: "btn",
+                                        aria_label: "{row.add_label}",
+                                        disabled: !view.can_add,
+                                        title: "{add_tip}",
+                                        onclick: move |_| actions(&repo, ActionsInput::AddSuggestion { name: name.clone() }),
+                                        "{view.add_label}"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        div { class: "pg-card-body",
+            if !view.can_add && !view.rows.is_empty() && let Some(reason) = &view.add_disabled_reason {
+                div { class: "caption", "{reason}" }
+            }
+            div { class: "pg-card-row",
+                button {
+                    r#type: "button",
+                    class: "btn",
+                    onclick: move |_| actions(&close_repo, ActionsInput::CloseSuggestions),
+                    "{view.close_label}"
                 }
             }
         }

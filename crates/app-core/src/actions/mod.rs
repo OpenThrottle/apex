@@ -2,7 +2,7 @@
 //! in one of its checkouts.
 //!
 //! - [`store`]: the actions of the repositories the app has looked at, and every checkout.
-//! - [`settings`]: the per-repository editor (list, form, order, "12 of 50").
+//! - [`settings`]: the per-repository editor (list, form, order, "12 of 50", suggestions).
 //! - [`checkout`]: which checkout a run goes to.
 //! - [`rows`]: an action with its run state, for the session drawer, and as a palette command.
 //! - [`shortcut`]: a chord as the symbols a menu shows.
@@ -16,14 +16,16 @@ pub mod settings;
 pub mod shortcut;
 pub mod store;
 
-use ot_client::domain::{ActionShortcut, ProjectAction, ProjectActionId, ProjectActionPatch};
+use ot_client::domain::{
+    ActionShortcut, ActionSuggestion, ProjectAction, ProjectActionId, ProjectActionPatch,
+};
 use ot_client::domain::{Patch, RepositoryId};
 
 pub use checkout::resolve_checkout;
 pub use rows::{ActionRunRowView, ActionRunState};
 pub use settings::{
-    ActionFormView, ActionSettingsRowView, ActionsInput, ActionsLabelsView, ActionsSettings,
-    ActionsSettingsView,
+    ActionFormView, ActionSettingsRowView, ActionSuggestionRowView, ActionSuggestionsView,
+    ActionsInput, ActionsLabelsView, ActionsSettings, ActionsSettingsView,
 };
 pub use shortcut::shortcut_hint;
 pub use store::Actions;
@@ -95,6 +97,15 @@ pub enum Event {
         actions: Vec<ProjectAction>,
     },
     LoadFailed {
+        repository_id: RepositoryId,
+        failure: ClientFailure,
+    },
+    /// `actions.suggest` answered: every script of the repository's `package.json`, saved or not.
+    SuggestionsLoaded {
+        repository_id: RepositoryId,
+        suggestions: Vec<ActionSuggestion>,
+    },
+    SuggestionsFailed {
         repository_id: RepositoryId,
         failure: ClientFailure,
     },

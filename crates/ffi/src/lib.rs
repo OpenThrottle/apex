@@ -29,30 +29,30 @@ use ot_app_core::markdown::{
 use ot_app_core::pairing::{self, PairScreen};
 use ot_app_core::{
     AccessChoiceView, ActionFormView, ActionRunRowView, ActionRunState, ActionSettingsRowView,
-    ActionsInput, ActionsLabelsView, ActionsSettingsView, ActivityCountView, ActivityDetailView,
-    ActivityFailureView, ActivityGroupView, ActivityKind, ActivityLiveView, ActivityStepView,
-    ActivityView, AddAction, AddActionView, AddFolderView, AddRepositoryInput, AddRepositoryView,
-    AgentChoiceView, AgentClientRowView, AgentClientsInput, AgentClientsSettingsView,
-    AgentInstallView, AgentPathNoteView, AgentRowView, AgentSetupView, AgentTestView,
-    AlreadyClonedView, AppAskView, AppDecidedView, AppSurfaceView, AppView, ArchivedBarView,
-    AvatarImage, AvatarRef, AvatarState, BreadcrumbView, BrowserConfirmView, BrowserInput,
-    BrowserSettingsView, BrowserSitesView, BrowserToggleView, ChainCardState, ChainCardView,
-    ChainInput, ChainPanelView, ChainPhase, ChainRowView, ChainSegmentView, ChainSettingsView,
-    ChatDropTarget, ChatGrouping, ChatGroupingOptionView, ChatInlineAction, ChatInlineActionView,
-    ChatListView, ChatPhase, ChatRowState, ChatRowView, ChatSectionKind, ChatSectionView,
-    ChatSortOptionView, ChatTab, ChatView, CheckoutRowView, ChildAgentRowView, ChoiceView,
-    CloneProgressView, CloneView, CloseOutView, CommanderGroupView, CommanderRowKind,
-    CommanderRowView, CommanderView, ComposerView, ConnectionAction, ConnectionBanner,
-    ConnectionStatus, ConnectionView, ContextView, CostView, Credentials, CrumbView,
-    DaemonLifecycle, DeviceRowView, DictationModelStatus, DictationModelView, DictationPhase,
-    DictationSettingsView, DictationView, DrawerView, DriverChoiceView, EnvironmentRow,
-    ExtraPathView, FileMentionKind, FileMentionView, FilterChipView, FolderBrowserView,
-    FolderEntryView, ForgeTabView, GroupTargetKind, GroupTargetView, HighlightRange, InFlightView,
-    InitialiseView, Intent, IntervalUnitChoiceView, IssuedTokenView, LastRunView, LivePlanView,
-    LiveThreadView, LocalChoiceView, LocalModelsInput, LocalModelsSettingsView,
-    LocalModelsTestView, LoopActionView, LoopNodeView, LoopPlanChoiceView, LoopRowView,
-    LoopStateView, LoopStopConfirmView, LoopsInput, LoopsView, McpAddByUrlView, MentionKey,
-    MisfireChoiceView, ModelDownloadState, ModelDownloadView, NeedsYouOptionView,
+    ActionSuggestionRowView, ActionSuggestionsView, ActionsInput, ActionsLabelsView,
+    ActionsSettingsView, ActivityCountView, ActivityDetailView, ActivityFailureView,
+    ActivityGroupView, ActivityKind, ActivityLiveView, ActivityStepView, ActivityView, AddAction,
+    AddActionView, AddFolderView, AddRepositoryInput, AddRepositoryView, AgentChoiceView,
+    AgentClientRowView, AgentClientsInput, AgentClientsSettingsView, AgentInstallView,
+    AgentPathNoteView, AgentRowView, AgentSetupView, AgentTestView, AlreadyClonedView, AppAskView,
+    AppDecidedView, AppSurfaceView, AppView, ArchivedBarView, AvatarImage, AvatarRef, AvatarState,
+    BreadcrumbView, BrowserConfirmView, BrowserInput, BrowserSettingsView, BrowserSitesView,
+    BrowserToggleView, ChainCardState, ChainCardView, ChainInput, ChainPanelView, ChainPhase,
+    ChainRowView, ChainSegmentView, ChainSettingsView, ChatDropTarget, ChatGrouping,
+    ChatGroupingOptionView, ChatInlineAction, ChatInlineActionView, ChatListView, ChatPhase,
+    ChatRowState, ChatRowView, ChatSectionKind, ChatSectionView, ChatSortOptionView, ChatTab,
+    ChatView, CheckoutRowView, ChildAgentRowView, ChoiceView, CloneProgressView, CloneView,
+    CloseOutView, CommanderGroupView, CommanderRowKind, CommanderRowView, CommanderView,
+    ComposerView, ConnectionAction, ConnectionBanner, ConnectionStatus, ConnectionView,
+    ContextView, CostView, Credentials, CrumbView, DaemonLifecycle, DeviceRowView,
+    DictationModelStatus, DictationModelView, DictationPhase, DictationSettingsView, DictationView,
+    DrawerView, DriverChoiceView, EnvironmentRow, ExtraPathView, FileMentionKind, FileMentionView,
+    FilterChipView, FolderBrowserView, FolderEntryView, ForgeTabView, GroupTargetKind,
+    GroupTargetView, HighlightRange, InFlightView, InitialiseView, Intent, IntervalUnitChoiceView,
+    IssuedTokenView, LastRunView, LivePlanView, LiveThreadView, LocalChoiceView, LocalModelsInput,
+    LocalModelsSettingsView, LocalModelsTestView, LoopActionView, LoopNodeView, LoopPlanChoiceView,
+    LoopRowView, LoopStateView, LoopStopConfirmView, LoopsInput, LoopsView, McpAddByUrlView,
+    MentionKey, MisfireChoiceView, ModelDownloadState, ModelDownloadView, NeedsYouOptionView,
     NeedsYouPermissionView, NeedsYouQuestionView, NeedsYouReplyView, NeedsYouRequestView,
     NeedsYouView, NewGroupView, NewProjectView, NewThreadIssueView, NewThreadIssuesView,
     NewThreadView, OpenLinkView, OwnerChoiceView, PairView, PairingView, PanelNoticeView,
@@ -3213,6 +3213,9 @@ pub enum ActionsInput {
     MoveUp { action_id: String },
     MoveDown { action_id: String },
     Reorder { action_ids: Vec<String> },
+    Suggest,
+    CloseSuggestions,
+    AddSuggestion { name: String },
 }
 
 #[uniffi::remote(Record)]
@@ -3271,6 +3274,30 @@ pub struct ActionFormView {
 }
 
 #[uniffi::remote(Record)]
+pub struct ActionSuggestionRowView {
+    pub name: String,
+    pub command: String,
+    pub source: String,
+    pub add_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct ActionSuggestionsView {
+    pub trigger_label: String,
+    pub can_suggest: bool,
+    pub suggest_disabled_reason: Option<String>,
+    pub open: bool,
+    pub loading: bool,
+    pub loading_label: String,
+    pub rows: Vec<ActionSuggestionRowView>,
+    pub empty: Option<String>,
+    pub can_add: bool,
+    pub add_disabled_reason: Option<String>,
+    pub add_label: String,
+    pub close_label: String,
+}
+
+#[uniffi::remote(Record)]
 pub struct ActionsSettingsView {
     pub repository_id: String,
     pub rows: Vec<ActionSettingsRowView>,
@@ -3279,6 +3306,7 @@ pub struct ActionsSettingsView {
     pub can_add: bool,
     pub add_disabled_reason: Option<String>,
     pub form: Option<ActionFormView>,
+    pub suggestions: ActionSuggestionsView,
     pub working: bool,
     pub loading: bool,
     pub stale: bool,

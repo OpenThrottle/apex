@@ -7,7 +7,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use ot_client::domain::{Checkout, CheckoutId, ProjectAction, ProjectActionId, RepositoryId};
+use ot_client::domain::{
+    ActionSuggestion, Checkout, CheckoutId, ProjectAction, ProjectActionId, RepositoryId,
+};
 
 use super::Event;
 use crate::effect::Effect;
@@ -16,6 +18,8 @@ use crate::effect::Effect;
 #[derive(Debug, Default)]
 pub struct Actions {
     lists: HashMap<RepositoryId, Vec<ProjectAction>>,
+    /// The last answer of `actions.suggest` per repository; a failed ask leaves none.
+    suggestions: HashMap<RepositoryId, Vec<ActionSuggestion>>,
     /// Repositories whose list was asked for on this connection.
     asked: HashSet<RepositoryId>,
     checkouts: Vec<Checkout>,
@@ -47,6 +51,15 @@ impl Actions {
                 self.asked.remove(repository_id);
             }
             Event::CheckoutsFailed(_) => self.checkouts_asked = false,
+            Event::SuggestionsLoaded {
+                repository_id,
+                suggestions,
+            } => {
+                self.suggestions.insert(*repository_id, suggestions.clone());
+            }
+            Event::SuggestionsFailed { repository_id, .. } => {
+                self.suggestions.insert(*repository_id, Vec::new());
+            }
             Event::Written { .. } => {}
         }
     }
@@ -55,6 +68,13 @@ impl Actions {
     #[must_use]
     pub fn list(&self, repository_id: RepositoryId) -> &[ProjectAction] {
         self.lists.get(&repository_id).map_or(&[], Vec::as_slice)
+    }
+
+    /// The repository's last answered suggestions, every script whether saved or not; none until
+    /// one is answered.
+    #[must_use]
+    pub fn suggestions(&self, repository_id: RepositoryId) -> Option<&[ActionSuggestion]> {
+        self.suggestions.get(&repository_id).map(Vec::as_slice)
     }
 
     /// Whether the repository's list has arrived.

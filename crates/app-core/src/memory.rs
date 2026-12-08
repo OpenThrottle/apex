@@ -3845,6 +3845,15 @@ impl AppClient for MemoryDaemon {
         Ok(self.actions_list_now(repository_id))
     }
 
+    async fn actions_suggest(
+        &self,
+        repository_id: RepositoryId,
+    ) -> Fallible<Vec<ot_client::domain::ActionSuggestion>> {
+        self.reach()?;
+        self.actions_suggest_now(repository_id)
+            .map_err(|message| ClientFailure::new(FailureKind::Other, message))
+    }
+
     async fn actions_create(
         &self,
         action: ot_client::domain::NewProjectAction,

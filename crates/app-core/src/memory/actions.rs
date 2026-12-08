@@ -6,9 +6,9 @@
 use std::collections::HashMap;
 
 use ot_client::domain::{
-    ActionShortcut, CheckoutId, MAX_ACTIONS_PER_REPOSITORY, NewProjectAction, Patch, ProjectAction,
-    ProjectActionId, ProjectActionPatch, RepositoryId, UnixMillis, clean_action_command,
-    clean_action_name,
+    ActionShortcut, ActionSuggestion, CheckoutId, MAX_ACTIONS_PER_REPOSITORY, NewProjectAction,
+    Patch, ProjectAction, ProjectActionId, ProjectActionPatch, RepositoryId, UnixMillis,
+    clean_action_command, clean_action_name,
 };
 use ot_client::{
     Base64Bytes, Change, Conflict, TerminalEvent, TerminalExit, TerminalId, TerminalKind,
@@ -44,6 +44,10 @@ pub(super) struct ActionState {
     foreground_fails: bool,
     /// `terminals.foreground` calls answered, in order.
     foreground_checks: Vec<TerminalId>,
+    /// What `actions.suggest` answers per repository, as if read from its `package.json`.
+    suggestions: HashMap<RepositoryId, Vec<ActionSuggestion>>,
+    /// `actions.suggest` fails with this message, as when the file cannot be read.
+    suggestions_refusal: Option<String>,
 }
 
 /// A regex the app escaped to search literally, as the text it matches: `\x` is `x`. The demo
@@ -415,6 +419,40 @@ impl MemoryDaemon {
 
     pub(super) fn actions_list_now(&self, repository_id: RepositoryId) -> Vec<ProjectAction> {
         self.state().actions_state.in_repository(repository_id)
+    }
+
+    pub(super) fn actions_suggest_now(
+        &self,
+        repository_id: RepositoryId,
+    ) -> Result<Vec<ActionSuggestion>, String> {
+        let state = self.state();
+        if let Some(message) = &state.actions_state.suggestions_refusal {
+            return Err(message.clone());
+        }
+        Ok(state
+            .actions_state
+            .suggestions
+            .get(&repository_id)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    /// Fail `actions.suggest` with `message` from now on; `None` answers again.
+    pub fn refuse_action_suggestions(&self, message: Option<&str>) {
+        self.state().actions_state.suggestions_refusal = message.map(str::to_owned);
+    }
+
+    /// What `actions.suggest` answers for a repository from now on, as if its `package.json`
+    /// held these scripts. For test setup.
+    pub fn set_action_suggestions(
+        &self,
+        repository_id: RepositoryId,
+        suggestions: Vec<ActionSuggestion>,
+    ) {
+        self.state()
+            .actions_state
+            .suggestions
+            .insert(repository_id, suggestions);
     }
 
     pub(super) fn action_run_now(

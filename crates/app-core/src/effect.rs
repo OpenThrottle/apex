@@ -1109,6 +1109,11 @@ pub enum Effect {
     LoadProjectActions {
         repository_id: RepositoryId,
     },
+    /// `actions.suggest`: candidate actions from the repository's `package.json`, read again on
+    /// every ask. Reports `actions::Event::SuggestionsLoaded` or `SuggestionsFailed`.
+    LoadActionSuggestions {
+        repository_id: RepositoryId,
+    },
     /// Every registered checkout (`checkout.list`), which an action runs in.
     LoadActionCheckouts,
     /// Create, update, delete or reorder a repository's actions, then read its list again.

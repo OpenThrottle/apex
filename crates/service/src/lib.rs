@@ -4,6 +4,7 @@
 //! socket (mode 0600) and, when enabled, a TCP port inside pinned self-signed TLS with per-device
 //! tokens (ADR-10, ADR-15), both speaking JSON-RPC over WebSocket so subscriptions work on each.
 
+mod action_suggestions;
 mod actions;
 mod agent;
 mod agent_clients;
