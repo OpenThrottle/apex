@@ -2741,18 +2741,24 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_slow_count_times_out_to_none_without_failing_the_rest() -> TestResult {
-        let mock = Mock::start(|seen| {
-            if seen.json()["jql"]
+        // The Done count is held far past the budget (an async wait on its own request task),
+        // while every other count answers at once. The budget is generous, so the fast counts
+        // never depend on a tight round trip under load.
+        let mock = Mock::start_delayed(|seen| {
+            let slow = seen.json()["jql"]
                 .as_str()
-                .is_some_and(|jql| jql.contains("statusCategory = Done"))
-            {
-                std::thread::sleep(Duration::from_millis(600));
-            }
-            ok(&json!({ "count": 4 }))
+                .is_some_and(|jql| jql.contains("statusCategory = Done"));
+            let delay = if slow {
+                Duration::from_secs(60)
+            } else {
+                Duration::ZERO
+            };
+            let (status, reply) = ok(&json!({ "count": 4 }));
+            (status, reply, delay)
         })
         .await?;
         let mut tracker = tracker(&mock)?;
-        tracker.count_timeout = Duration::from_millis(150);
+        tracker.count_timeout = Duration::from_secs(1);
         let counts = tracker.counts(&CancellationToken::new()).await?;
         assert_eq!(counts.open, Some(IssueCount::exact(4)));
         assert_eq!(counts.closed, None);
