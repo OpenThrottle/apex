@@ -16,7 +16,7 @@ error naming what to install.
 
 ## Sign in once
 
-1. Open **Settings › Worktrees › Browser** and choose **Sign in** (or run `ot browser open`).
+1. Open **Settings › Browser** and choose **Sign in** (or run `ot browser open`).
 2. A normal browser window opens on the profile. Sign in to the sites agents should be able to read.
 3. **Quit the browser** (⌘Q on a Mac) when you are done. Closing the window is not enough.
 
@@ -43,7 +43,7 @@ turn. Only you can turn it on; an agent cannot.
 
 ## Allowed sites
 
-**Settings › Worktrees › Browser › Allowed sites** starts empty, and an empty list allows any site:
+**Settings › Browser › Allowed sites** starts empty, and an empty list allows any site:
 the browser carries only the sign-ins you made in its profile, and only threads you turned it on
 for can use it. Add a site and the list becomes a strict allowlist. An entry allows the host and its
 subdomains (`claude.ai` also allows `www.claude.ai`, not `notclaude.ai`).

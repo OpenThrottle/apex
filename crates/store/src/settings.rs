@@ -1,6 +1,9 @@
 //! The `settings` table: typed values per scope (`global` or a repository id), resolved
 //! repository, then global, then the built-in default.
 
+use std::collections::BTreeMap;
+
+use ot_api::RepositoryOverrides;
 use ot_api::domain::{
     RepositoryId, ResolvedSetting, SettingKey, SettingsScope, UnixMillis, resolve_setting,
 };
@@ -159,5 +162,38 @@ impl Store {
         };
         let global = value_in(&mut conn, GLOBAL, key).await?;
         Ok(resolve_setting(key, repository, global))
+    }
+}
+
+impl Store {
+    /// Every repository that stores something of its own: its overridden `settings` keys (in
+    /// [`SettingKey::ALL`] order) and whether its worktree row sets any field. Repositories that
+    /// store nothing are left out; the list is ordered by repository id.
+    pub async fn repository_overrides(&self) -> Result<Vec<RepositoryOverrides>, StoreError> {
+        let mut by_repository: BTreeMap<String, (Vec<SettingKey>, bool)> = BTreeMap::new();
+        let rows = sqlx::query!(
+            "SELECT scope, key FROM settings WHERE scope <> ?1 ORDER BY scope",
+            GLOBAL
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        for row in rows {
+            let key = SettingKey::parse(&row.key).map_err(StoreError::corrupt)?;
+            by_repository.entry(row.scope).or_default().0.push(key);
+        }
+        for id in self.worktree_override_repositories().await? {
+            by_repository.entry(id).or_default().1 = true;
+        }
+        by_repository
+            .into_iter()
+            .map(|(id, (mut keys, worktrees))| {
+                keys.sort_by_key(|key| SettingKey::ALL.iter().position(|k| k == key));
+                Ok(RepositoryOverrides {
+                    repository_id: id.parse().map_err(StoreError::corrupt)?,
+                    keys,
+                    worktrees,
+                })
+            })
+            .collect()
     }
 }

@@ -237,3 +237,21 @@ impl Store {
         Ok(())
     }
 }
+
+impl Store {
+    /// The ids of the repositories whose worktree row sets at least one field.
+    pub(crate) async fn worktree_override_repositories(&self) -> Result<Vec<String>, StoreError> {
+        Ok(sqlx::query_scalar!(
+            r#"SELECT repository_id AS "repository_id!" FROM worktree_settings
+               WHERE repository_id IS NOT NULL
+                 AND (location IS NOT NULL OR start_from_remote IS NOT NULL
+                      OR submodules IS NOT NULL OR branch_naming IS NOT NULL
+                      OR branch_prefix IS NOT NULL OR delete_with_deleted IS NOT NULL
+                      OR delete_merged IS NOT NULL OR inactive_days IS NOT NULL
+                      OR delete_merged_branches IS NOT NULL OR dry_run IS NOT NULL)
+               ORDER BY repository_id"#
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
+}

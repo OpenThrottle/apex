@@ -311,7 +311,7 @@ impl TerminalSettings {
         let args_busy = self.writing == Some(SettingKey::TerminalShellArgs);
         let idle = self.writing.is_none();
         TerminalSettingsView {
-            title: "Terminal".to_owned(),
+            title: "Shell".to_owned(),
             explanation: EXPLANATION.to_owned(),
             shell: TerminalShellRowView {
                 label: "Shell".to_owned(),
@@ -398,7 +398,7 @@ impl AppearancePrefs {
             },
         ];
         TerminalAppearancePageView {
-            title: "Terminal".to_owned(),
+            title: "Appearance".to_owned(),
             font: FontRowView {
                 label: "Font".to_owned(),
                 help: "The terminal's font. On this device only.".to_owned(),

@@ -1,37 +1,83 @@
-//! Row components for the Worktrees settings page (OT plan 4ae66d2c), drawn from the app-core view structs.
+//! The shared settings building blocks (OT plans 4ae66d2c and 01a253e4), drawn from app-core's views.
 //!
-//! A [`SettingsSection`] is a heading over a card; a card holds rows, one per setting: title and
-//! description on the left, the control on the right. Each row takes its `Worktree*View` whole and
-//! hands the screen plain `EventHandler`s to map onto `Intent::Worktrees`. Nothing here decides
-//! anything: copy, enabled state, errors and "Reset" all come from the view.
+//! Every page sits in a [`SettingsPageColumn`]: a centred column, 680px at most, under a page title
+//! (h1) and a one-line description. A [`SettingsSection`] is a titled card; a card holds rows, one
+//! per setting: title and description on the left, the control on the right. Selects and text
+//! boxes are a fixed 240px and right-aligned, so they line up down the page; switches, pills,
+//! values and buttons sit at the same right edge.
+//!
+//! The row kinds: pill ([`PillRow`]), value ([`ValueRow`]), text ([`TextRow`]), select
+//! ([`ChoiceRow`], [`SelectRow`]), segmented ([`SegmentedRow`]), buttons ([`RowButton`] in a
+//! [`PlainRow`]: plain, primary or danger), toggle ([`ToggleRow`]), the indented sub-row
+//! (`sub: true` on [`PlainRow`]) and the "more" chevron row ([`MoreRow`]). The worktree rows take
+//! their `Worktree*View` whole and hand the screen plain `EventHandler`s to map onto
+//! `Intent::Worktrees`. Nothing here decides anything: copy, enabled state, errors and "Reset" all
+//! come from the view.
 //!
 //! Text and number boxes keep a local draft and commit on blur or Enter, never per keystroke. A
 //! refused value (`rejected_value`) stays in the box.
+//!
+//! Every card and row carries its title's `setting_key` as `data-setting`: a Search settings hit
+//! scrolls to it and highlights it (`SettingsScreen`).
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    WorktreeAdvancedView, WorktreeChoiceView, WorktreeField, WorktreeFieldInfo, WorktreeGroup,
-    WorktreeInactiveView, WorktreeScopeGroupView, WorktreeTextView, WorktreeToggleView,
+    Tone, WorktreeAdvancedView, WorktreeChoiceView, WorktreeField, WorktreeFieldInfo,
+    WorktreeGroup, WorktreeInactiveView, WorktreeScopeGroupView, WorktreeTextView,
+    WorktreeToggleView, setting_key,
 };
 
-/// A heading above a card of rows.
+use crate::common::{Pill, Segmented};
+
+/// A settings page: the centred 680px column, its title (h1) and one-line description, then the
+/// page's sections.
+#[component]
+pub fn SettingsPageColumn(title: String, description: String, children: Element) -> Element {
+    rsx! {
+        div { class: "settings-page",
+            header { class: "settings-page-head",
+                h1 { class: "settings-page-title", "{title}" }
+                if !description.is_empty() {
+                    p { class: "settings-page-desc", "{description}" }
+                }
+            }
+            {children}
+        }
+    }
+}
+
+/// A titled card of rows.
 ///
-/// The settings pages share one heading scale, set here and in `app.css`, and draw no page title
-/// (the sidebar or the page picker names the page): a section heading (`h3.ws-heading`) over each
-/// card, and a sub-heading (`h4.ws-subheading`) over a group inside a section. The SwiftUI app's
-/// `SettingsSectionHeading` and `SettingsSubheading` match them.
+/// The settings pages share one heading scale, set here and in `app.css`: the page title
+/// (`h1.settings-page-title`), a section heading (`h3.ws-heading`) over each card, with an
+/// optional caption under it, and a sub-heading (`h4.ws-subheading`) over a group inside a
+/// section.
 ///
 /// `padded` gives a card of free-form content (fields, a status line, actions) its padding in
-/// place of hairline-separated rows.
+/// place of hairline-separated rows. `action` sits at the right of the heading, for a button that
+/// acts on the whole card ("Refresh").
 #[component]
 pub fn SettingsSection(
     title: String,
+    #[props(default)] description: Option<String>,
     #[props(default)] padded: bool,
+    #[props(default)] action: Option<Element>,
     children: Element,
 ) -> Element {
+    let key = setting_key(&title);
     rsx! {
-        section { class: "ws-section",
-            h3 { class: "ws-heading", "{title}" }
+        section { class: "ws-section", "data-setting": "{key}",
+            div { class: "ws-section-head",
+                div { class: "ws-section-title",
+                    h3 { class: "ws-heading", "{title}" }
+                    if let Some(action) = action {
+                        div { class: "ws-section-action", {action} }
+                    }
+                }
+                if let Some(description) = &description {
+                    p { class: "ws-section-desc", "{description}" }
+                }
+            }
             div { class: if padded { "card pad" } else { "ws-card" }, {children} }
         }
     }
@@ -78,8 +124,9 @@ fn RowFrame(
         "ws-row disabled"
     };
     let field = info.field;
+    let key = setting_key(&info.label);
     rsx! {
-        div { class: "{class}", "data-field": "{field:?}",
+        div { class: "{class}", "data-field": "{field:?}", "data-setting": "{key}",
             div { class: "ws-row-text",
                 div { id: "{title_id}", class: "ws-row-title", "{info.label}" }
                 div { id: "{desc_id}", class: "ws-row-desc", "{info.description}" }
@@ -140,9 +187,10 @@ fn Switch(info: WorktreeFieldInfo, on: bool, onchange: EventHandler<bool>) -> El
     }
 }
 
-/// A row whose control the caller draws, for settings that are not worktree fields (the
-/// Appearance page's). `id` keeps its title and description ids unique; the title and description
-/// carry the same classes as every other row, and "Reset" shows only when `onreset` is given.
+/// A row whose control the caller draws, for settings that are not worktree fields. `id` keeps its
+/// title and description ids unique; the title and description carry the same classes as every
+/// other row, "Reset" shows only when `onreset` is given, and an empty description is left out.
+/// `sub` indents it under the row above, for a setting that only matters when that one is on.
 #[component]
 pub fn PlainRow(
     id: String,
@@ -150,15 +198,19 @@ pub fn PlainRow(
     description: String,
     #[props(default)] reset_label: Option<String>,
     #[props(default)] onreset: Option<EventHandler<()>>,
+    #[props(default)] sub: bool,
     children: Element,
 ) -> Element {
     let title_id = format!("{id}-title");
     let desc_id = format!("{id}-desc");
+    let key = setting_key(&label);
     rsx! {
-        div { class: "ws-row", "data-row": "{id}",
+        div { class: if sub { "ws-row sub" } else { "ws-row" }, "data-row": "{id}", "data-setting": "{key}",
             div { class: "ws-row-text",
                 div { id: "{title_id}", class: "ws-row-title", "{label}" }
-                div { id: "{desc_id}", class: "ws-row-desc", "{description}" }
+                if !description.is_empty() {
+                    div { id: "{desc_id}", class: "ws-row-desc", "{description}" }
+                }
                 if let (Some(reset_label), Some(onreset)) = (reset_label, onreset) {
                     div { class: "ws-row-meta",
                         button {
@@ -172,6 +224,200 @@ pub fn PlainRow(
                 }
             }
             div { class: "ws-row-control", {children} }
+        }
+    }
+}
+
+/// A row that shows a read-only value on the right: a path, a mode, a count.
+#[component]
+pub fn ValueRow(
+    id: String,
+    label: String,
+    #[props(default)] description: String,
+    value: String,
+    #[props(default)] sub: bool,
+) -> Element {
+    rsx! {
+        PlainRow { id, label, description, sub,
+            span { class: "ws-value", title: "{value}", "{value}" }
+        }
+    }
+}
+
+/// A row that shows a status pill on the right, with an optional muted note beside it.
+#[component]
+pub fn PillRow(
+    id: String,
+    label: String,
+    #[props(default)] description: String,
+    pill: String,
+    tone: Tone,
+    #[props(default)] note: Option<String>,
+) -> Element {
+    rsx! {
+        PlainRow { id, label, description,
+            div { class: "ws-inline",
+                if let Some(note) = &note {
+                    span { class: "ws-unit", "{note}" }
+                }
+                Pill { label: pill, tone }
+            }
+        }
+    }
+}
+
+/// One option of a [`SelectRow`]: the id sent back and the label shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SelectOption {
+    pub(crate) id: String,
+    pub(crate) label: String,
+}
+
+impl SelectOption {
+    pub(crate) fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+        }
+    }
+}
+
+/// A row with a 240px select for a setting that is not a worktree field. `onchange` gets the
+/// chosen option id.
+#[component]
+pub fn SelectRow(
+    id: String,
+    label: String,
+    #[props(default)] description: String,
+    options: Vec<SelectOption>,
+    selected: String,
+    #[props(default = true)] enabled: bool,
+    #[props(default)] sub: bool,
+    onchange: EventHandler<String>,
+) -> Element {
+    let title_id = format!("{id}-title");
+    let desc_id = format!("{id}-desc");
+    let described = (!description.is_empty()).then_some(desc_id);
+    rsx! {
+        PlainRow { id, label, description, sub,
+            span { class: "ws-select",
+                select {
+                    aria_labelledby: "{title_id}",
+                    aria_describedby: described,
+                    disabled: !enabled,
+                    onchange: move |event| onchange.call(event.value()),
+                    for option in options.iter() {
+                        option {
+                            key: "{option.id}",
+                            value: "{option.id}",
+                            selected: option.id == selected,
+                            "{option.label}"
+                        }
+                    }
+                }
+                Chevron { down: true }
+            }
+        }
+    }
+}
+
+/// A row with a segmented control: a few choices, all in view. `onpick` gets the index.
+#[component]
+pub fn SegmentedRow(
+    id: String,
+    label: String,
+    #[props(default)] description: String,
+    items: Vec<(String, bool)>,
+    onpick: EventHandler<usize>,
+) -> Element {
+    let name = label.clone();
+    rsx! {
+        PlainRow { id, label, description,
+            Segmented { label: name, items, onpick }
+        }
+    }
+}
+
+/// How a [`RowButton`] reads: a plain button, the page's main action, or one that removes or
+/// stops something.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum RowButtonKind {
+    #[default]
+    Plain,
+    Primary,
+    Danger,
+}
+
+impl RowButtonKind {
+    const fn class(self) -> &'static str {
+        match self {
+            Self::Plain => "btn",
+            Self::Primary => "btn primary",
+            Self::Danger => "btn danger",
+        }
+    }
+}
+
+/// A button in a row's control slot; put several in a [`PlainRow`] and they sit side by side.
+/// `reason` is the tooltip while it is disabled.
+#[component]
+pub fn RowButton(
+    label: String,
+    #[props(default)] kind: RowButtonKind,
+    #[props(default = true)] enabled: bool,
+    #[props(default)] reason: Option<String>,
+    onclick: EventHandler<()>,
+) -> Element {
+    let tip = if enabled {
+        String::new()
+    } else {
+        reason.unwrap_or_default()
+    };
+    rsx! {
+        button {
+            r#type: "button",
+            class: "{kind.class()}",
+            disabled: !enabled,
+            title: "{tip}",
+            onclick: move |_| onclick.call(()),
+            "{label}"
+        }
+    }
+}
+
+/// The "more" row: the whole row is a button that opens a further page or sheet, with an optional
+/// value (a count, the current choice) before the chevron.
+#[component]
+pub fn MoreRow(
+    id: String,
+    label: String,
+    #[props(default)] description: String,
+    #[props(default)] value: Option<String>,
+    onclick: EventHandler<()>,
+) -> Element {
+    let title_id = format!("{id}-title");
+    let desc_id = format!("{id}-desc");
+    rsx! {
+        button {
+            r#type: "button",
+            class: "ws-row ws-more",
+            "data-row": "{id}",
+            "data-setting": setting_key(&label),
+            aria_labelledby: "{title_id}",
+            aria_describedby: if description.is_empty() { None } else { Some(desc_id.clone()) },
+            onclick: move |_| onclick.call(()),
+            span { class: "ws-row-text",
+                span { id: "{title_id}", class: "ws-row-title", "{label}" }
+                if !description.is_empty() {
+                    span { id: "{desc_id}", class: "ws-row-desc", "{description}" }
+                }
+            }
+            span { class: "ws-row-control ws-inline",
+                if let Some(value) = &value {
+                    span { class: "ws-value", "{value}" }
+                }
+                Chevron { down: false }
+            }
         }
     }
 }
@@ -367,10 +613,40 @@ pub fn AdvancedRow(
     }
 }
 
-/// "Applying settings for" and the scope picker. `onchange` gets the repository id, or `None` for
-/// All repositories. The first group has no heading; the rest become `<optgroup>`s.
+/// The bar under a per-repository page's header (Worktrees, Source control, Issues; option A of
+/// the canvas's "ScopeOptions"): "Settings for", the repository picker, whose values show and how
+/// many repositories have their own, then "Reset to defaults", enabled only while a repository
+/// with settings of its own is shown.
 #[component]
 pub fn ScopeBar(
+    label: String,
+    groups: Vec<WorktreeScopeGroupView>,
+    selected_label: String,
+    enabled: bool,
+    status: String,
+    reset_label: String,
+    can_reset: bool,
+    onchange: EventHandler<Option<String>>,
+    onreset: EventHandler<()>,
+) -> Element {
+    rsx! {
+        div { class: "ws-scope-bar",
+            ScopePicker { label, groups, selected_label, enabled, onchange }
+            span { class: "ws-scope-status", role: "status", "{status}" }
+            RowButton {
+                label: reset_label,
+                enabled: can_reset,
+                reason: Some("Pick a repository that has settings of its own".to_owned()),
+                onclick: move |()| onreset.call(()),
+            }
+        }
+    }
+}
+
+/// A label and the repository picker. `onchange` gets the repository id, or `None` for All
+/// repositories. The first group has no heading; the rest become `<optgroup>`s.
+#[component]
+pub fn ScopePicker(
     label: String,
     groups: Vec<WorktreeScopeGroupView>,
     selected_label: String,
@@ -505,12 +781,47 @@ mod tests {
                     InactiveRow { view: inactive, ontoggle: |_| {}, oncommit_days: |_| {}, onreset: |_| {} }
                     AdvancedRow { view: advanced, ontoggle: |_| {} }
                 }
+                SettingsPageColumn {
+                    title: "General".to_owned(),
+                    description: "How the app connects and searches.".to_owned(),
+                    SettingsSection { title: "Rows".to_owned(), description: "Every kind.".to_owned(),
+                        PillRow { id: "pill", label: "Pill".to_owned(), pill: "Connected".to_owned(), tone: Tone::Success, note: "4 ms".to_owned() }
+                        ValueRow { id: "value", label: "Value".to_owned(), value: "/tmp/otd.sock".to_owned() }
+                        SelectRow {
+                            id: "select",
+                            label: "Select".to_owned(),
+                            description: "One of a few".to_owned(),
+                            options: vec![SelectOption::new("a", "A"), SelectOption::new("b", "B")],
+                            selected: "b".to_owned(),
+                            onchange: |_| {},
+                        }
+                        ValueRow { id: "sub", label: "Sub".to_owned(), value: "x".to_owned(), sub: true }
+                        SegmentedRow {
+                            id: "seg",
+                            label: "Segmented".to_owned(),
+                            items: vec![("Light".to_owned(), true), ("Dark".to_owned(), false)],
+                            onpick: |_| {},
+                        }
+                        PlainRow { id: "buttons", label: "Buttons".to_owned(), description: String::new(),
+                            div { class: "ws-inline",
+                                RowButton { label: "Plain".to_owned(), onclick: |()| {} }
+                                RowButton { label: "Primary".to_owned(), kind: RowButtonKind::Primary, onclick: |()| {} }
+                                RowButton { label: "Remove".to_owned(), kind: RowButtonKind::Danger, enabled: false, reason: "Busy".to_owned(), onclick: |()| {} }
+                            }
+                        }
+                        MoreRow { id: "more", label: "More".to_owned(), value: "3".to_owned(), onclick: |()| {} }
+                    }
+                }
                 ScopeBar {
-                    label: "Applying settings for".to_owned(),
+                    label: "Settings for".to_owned(),
                     groups: Vec::new(),
                     selected_label: "All repositories".to_owned(),
                     enabled: true,
+                    status: "The defaults · 2 repositories have their own".to_owned(),
+                    reset_label: "Reset to defaults".to_owned(),
+                    can_reset: false,
                     onchange: |_| {},
+                    onreset: |()| {},
                 }
             }
         }

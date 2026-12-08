@@ -27,6 +27,19 @@ pub struct WorktreeSettingsState {
     pub repositories_location: RepositoriesLocationState,
 }
 
+/// What one repository stores of its own, as `settings.overrides` lists it: the scoped keys it
+/// overrides and whether it has its own worktree settings. A repository that stores nothing is
+/// not listed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepositoryOverrides {
+    pub repository_id: RepositoryId,
+    /// The `settings` keys it overrides, in [`SettingKey::ALL`] order.
+    pub keys: Vec<SettingKey>,
+    /// It stores at least one worktree setting (`settings.worktrees.*`).
+    pub worktrees: bool,
+}
+
 /// The global repositories location: where clones and new projects go.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -18,20 +18,23 @@
 //! **Read-only.** A phone never changes the daemon's configuration: on iOS every write input is
 //! ignored and every control is disabled with a reason, as in Source control.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use ot_client::domain::{
     IssueTrackerKind, JiraProject, LinearTeam, RepositoryId, SettingKey, SettingSource,
     SettingsScope,
 };
-use ot_client::{IssueCredentialStatus, IssueCredentialUpdate, IssuesStatus, Resolved};
+use ot_client::{
+    IssueCredentialStatus, IssueCredentialUpdate, IssuesStatus, RepositoryOverrides, Resolved,
+};
 use serde_json::{Value, json};
 
 use crate::catalog::Catalog;
 use crate::client::{ClientFailure, FailureKind};
 use crate::common::{OFFLINE_REASON, Tone};
 use crate::effect::Effect;
+use crate::settings_scope::{RESET_TO_DEFAULTS, SCOPE_LABEL, ScopedPage, scope_status};
 use crate::source_control::{
     SourceControlRowInfo, SourceControlSourceKind, SourceControlTextView, source_kind,
 };
@@ -115,6 +118,9 @@ pub enum IssueSettingsInput {
     Open,
     /// "Refresh": read the scope, the teams and the projects again.
     Refresh,
+    /// "Reset to defaults" in the scope bar: every setting of this page the shown repository
+    /// stores inherits again. Only for a repository.
+    ResetScope,
     /// The scope picker: a repository id, or `None` for All repositories.
     ScopeChanged { repository_id: Option<String> },
     /// The tracker picker: an [`IssueTrackerChoiceView::id`] (`forge` follows the forge).
@@ -277,6 +283,13 @@ pub struct IssueSettingsView {
     pub scope_groups: Vec<WorktreeScopeGroupView>,
     pub scope_selected_label: String,
     pub scope_repository_id: Option<String>,
+    /// After the picker: whose values show and how many repositories have their own, "The
+    /// defaults · 2 repositories have their own".
+    pub scope_status: String,
+    /// "Reset to defaults".
+    pub scope_reset_label: String,
+    /// The shown repository has settings of its own, so "Reset to defaults" (`ResetScope`) works.
+    pub scope_can_reset: bool,
     pub scope_enabled: bool,
     pub loaded: bool,
     pub stale: bool,
@@ -322,6 +335,8 @@ pub struct IssueSettings {
     projects: Option<Result<Vec<JiraProject>, String>>,
     projects_loading: bool,
     error: Option<String>,
+    /// The repositories with settings of their own on this page; none until the list arrives.
+    overriding: Option<BTreeSet<RepositoryId>>,
 }
 
 impl Default for IssueSettings {
@@ -365,7 +380,26 @@ impl IssueSettings {
             projects: None,
             projects_loading: false,
             error: None,
+            overriding: None,
         }
+    }
+
+    /// Which repositories have settings of their own arrived (`settings.overrides`).
+    pub(crate) fn set_overrides(&mut self, overrides: &[RepositoryOverrides]) {
+        self.overriding = Some(ScopedPage::Issues.overriding(overrides));
+    }
+
+    /// The keys of this page the shown scope itself stores.
+    fn own_keys(&self) -> Vec<SettingKey> {
+        SettingKey::ALL
+            .into_iter()
+            .filter(|&key| ScopedPage::Issues.has_key(key) && self.is_own(key))
+            .collect()
+    }
+
+    /// The shown scope stores at least one setting of this page.
+    fn stores_any(&self) -> bool {
+        !self.own_keys().is_empty()
     }
 
     pub(crate) fn set_read_only(&mut self, reason: Option<String>) {
@@ -690,6 +724,15 @@ impl IssueSettings {
                 }
                 _ => Vec::new(),
             },
+            IssueSettingsInput::ResetScope => {
+                if self.repository_id().is_none() {
+                    return Vec::new();
+                }
+                self.own_keys()
+                    .into_iter()
+                    .flat_map(|key| self.write(key, None))
+                    .collect()
+            }
             IssueSettingsInput::Open
             | IssueSettingsInput::Refresh
             | IssueSettingsInput::ScopeChanged { .. } => Vec::new(),
@@ -1102,7 +1145,10 @@ impl IssueSettings {
         });
         let status_reason = status.and_then(|s| s.reason.clone());
         IssueSettingsView {
-            scope_label: "Applying settings for".to_owned(),
+            scope_label: SCOPE_LABEL.to_owned(),
+            scope_status: scope_status(self.scope, self.stores_any(), self.overriding.as_ref()),
+            scope_reset_label: RESET_TO_DEFAULTS.to_owned(),
+            scope_can_reset: self.repository_id().is_some() && can_change && self.stores_any(),
             scope_groups,
             scope_selected_label,
             scope_repository_id: self.repository_id().map(|id| id.to_string()),
@@ -1593,6 +1639,24 @@ mod tests {
             view.resolved_label.as_deref(),
             Some("Issues come from GitHub")
         );
+    }
+
+    #[test]
+    fn reset_to_defaults_clears_what_the_repository_stores_on_this_page() {
+        let mut rig = Rig::new();
+        rig.show_apex();
+        assert!(!rig.model.view().scope_can_reset);
+        rig.choose("linear");
+        let view = rig.model.view();
+        assert!(view.scope_can_reset);
+        assert!(view.scope_status.starts_with("Its own settings"));
+        rig.asked.clear();
+        rig.input(IssueSettingsInput::ResetScope);
+        assert_eq!(rig.writes(), vec![(SettingKey::IssuesTracker, None)]);
+        let view = rig.model.view();
+        assert!(!view.scope_can_reset);
+        assert!(view.scope_status.starts_with("Uses the defaults"));
+        assert_eq!(view.tracker.selected, FOLLOW_FORGE);
     }
 
     #[test]

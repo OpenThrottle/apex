@@ -611,7 +611,7 @@ struct Mention {
 
 /// The note on the Browser toggle while the profile was never opened.
 pub(crate) const BROWSER_UNSIGNED_HINT: &str =
-    "No sites signed in yet: open the browser from Settings › Worktrees › Browser";
+    "No sites signed in yet: open the browser from Settings › Browser";
 
 /// The one-line warning for full access on a primary checkout.
 pub(crate) const FULL_ACCESS_WARNING: &str =

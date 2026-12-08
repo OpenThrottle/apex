@@ -80,14 +80,9 @@ fn AddBox(
 #[component]
 pub fn SkillsSection(view: SkillsView) -> Element {
     rsx! {
-        SettingsSection { title: view.heading.clone(),
-            div { class: "ws-row",
-                div { class: "ws-row-text",
-                    div { class: "ws-row-desc", "{view.intro}" }
-                    if let Some(reason) = &view.disabled_reason {
-                        div { class: "ws-row-desc", "{reason}" }
-                    }
-                }
+        SettingsSection { title: view.heading.clone(), description: Some(view.intro.clone()),
+            if let Some(reason) = &view.disabled_reason {
+                div { class: "ws-note", "{reason}" }
             }
             if let Some(error) = &view.error {
                 div { class: "ws-row",

@@ -3,9 +3,8 @@
 use dioxus::prelude::*;
 use ot_app_core::{
     AppView, ChangesInput, ConnectionAction, ConnectionView, Control, Intent, LivePlanView,
-    LiveThreadView, PrimaryActionView, RouteToolbarView, ScreenProblem, ScreenView,
-    SettingsPageEntry, StepDirection, Tab, TabEntry, Tone, ToolbarActionView, ToolbarMenuView,
-    WidthClass,
+    LiveThreadView, PrimaryActionView, RouteToolbarView, ScreenProblem, ScreenView, StepDirection,
+    Tab, TabEntry, Tone, ToolbarActionView, ToolbarMenuView, WidthClass,
 };
 
 use crate::chat::ChatScreen;
@@ -49,6 +48,7 @@ await new Promise(() => {});
 /// scroll alone while a modal surface is open, when the history cannot move that way, or when
 /// something under the pointer can still scroll in that direction. On touch (iOS) a swipe in from
 /// the left or right edge does the same, committing on release past the same distance.
+/// In Settings, Esc outside a text field and any open menu goes back to the app.
 const KEY_LISTENER: &str = r"
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
 const editing = (target) => target && (target.isContentEditable ||
@@ -108,6 +108,13 @@ document.addEventListener('keydown', (event) => {
       dioxus.send('file-' + step);
       return;
     }
+  }
+  // Esc in Settings goes back to the app, unless a field, a menu or the palette has it.
+  if (plain && event.key === 'Escape' && document.querySelector('.settings-nav')
+      && !typing(event.target) && !document.querySelector('.cmd-panel, .menu-backdrop')) {
+    event.preventDefault();
+    dioxus.send('leave-settings');
+    return;
   }
   const arrow = event.key === 'ArrowLeft' ? 'back' : event.key === 'ArrowRight' ? 'forward' : null;
   const history = mac
@@ -369,6 +376,7 @@ fn Hotkeys(
                     }),
                     "back" if flags.on_task => send(Intent::Back),
                     "inspector" => send(Intent::ToggleInspector),
+                    "leave-settings" => send(Intent::LeaveSettings),
                     "dock" if flags.dock_expanded => {
                         send(Intent::SetChatDockExpanded { expanded: false });
                     }
@@ -529,10 +537,14 @@ pub fn Shell(view: AppView) -> Element {
         _ => String::new(),
     };
     let terminal_panel = view.terminal_panel.clone();
-    let app_class = if view.sidebar_hidden {
-        "app sidebar-hidden"
-    } else {
-        "app"
+    // In Settings, a wide window swaps the app sidebar for Settings' own (`settings_nav`); a
+    // narrow one keeps its bottom tab bar and the page picker.
+    let on_settings = matches!(view.screen, ScreenView::Settings { .. });
+    let app_class = match (view.sidebar_hidden, on_settings) {
+        (true, true) => "app sidebar-hidden in-settings",
+        (true, false) => "app sidebar-hidden",
+        (false, true) => "app in-settings",
+        (false, false) => "app",
     };
     rsx! {
         div { class: "{app_class}",
@@ -555,8 +567,9 @@ pub fn Shell(view: AppView) -> Element {
                 live_plans: view.live_plans.clone(),
                 live_threads: view.live_threads.clone(),
                 connection: view.connection.clone(),
-                settings_pages: view.settings_pages.clone(),
-                settings_expanded: view.settings_expanded,
+            }
+            if let ScreenView::Settings { view: settings } = &view.screen {
+                crate::settings_nav::SettingsSidebar { groups: settings.groups.clone() }
             }
             div { class: "main",
                 Header {
@@ -1017,7 +1030,7 @@ const fn jump_hint() -> &'static str {
 
 /// The sidebar: a jump field that opens the commander, Plans first with the live plans nested
 /// under it, then the Work and Library sections, and Settings with the connection state at the
-/// foot. On a narrow window the same buttons are the bottom bar, without the extras.
+/// foot. Settings' pages are in its own sidebar (`settings_nav`), not here. On a narrow window the same buttons are the bottom bar, without the extras.
 #[component]
 fn TabBar(
     selected: Tab,
@@ -1025,8 +1038,6 @@ fn TabBar(
     live_plans: Vec<LivePlanView>,
     live_threads: Vec<LiveThreadView>,
     connection: ConnectionView,
-    settings_pages: Vec<SettingsPageEntry>,
-    settings_expanded: bool,
 ) -> Element {
     let button = |tab: Tab| {
         let entry = tabs.iter().find(|e| e.tab == tab);
@@ -1097,77 +1108,7 @@ fn TabBar(
                 }
             }
             div { class: "tab-foot",
-                // Settings heads its group and stays on top of its pages; the foot is anchored
-                // to the bottom, so opening the pages grows it upward. While the pages show they
-                // carry the selection, not this row (a narrow bar still marks it).
-                {
-                    let on_settings = selected == Tab::Settings;
-                    let class = match (on_settings, settings_expanded) {
-                        (true, true) => "tab selected group-open",
-                        (true, false) => "tab selected",
-                        _ => "tab",
-                    };
-                    let entry = tabs.iter().find(|e| e.tab == Tab::Settings);
-                    let expanded = if settings_expanded { "true" } else { "false" };
-                    rsx! {
-                        button {
-                            class: "{class}",
-                            aria_expanded: "{expanded}",
-                            onclick: move |_| {
-                                if on_settings {
-                                    send(Intent::ToggleSettingsGroup);
-                                } else {
-                                    send(Intent::OpenTab { tab: Tab::Settings });
-                                }
-                            },
-                            svg {
-                                class: "tab-icon",
-                                view_box: "0 0 24 24",
-                                fill: "none",
-                                stroke: "currentColor",
-                                stroke_width: "2",
-                                stroke_linecap: "round",
-                                stroke_linejoin: "round",
-                                path { d: "{tab_icon(Tab::Settings)}" }
-                            }
-                            span { class: "tab-label", "{tab_label(Tab::Settings)}" }
-                            if let Some(count) = entry.and_then(|e| e.count) {
-                                span { class: "tab-count", "{count}" }
-                            }
-                            // Right while collapsed, down while open: the same in both apps.
-                            svg {
-                                class: if settings_expanded { "tab-chevron open" } else { "tab-chevron" },
-                                view_box: "0 0 24 24",
-                                fill: "none",
-                                stroke: "currentColor",
-                                stroke_width: "2",
-                                stroke_linecap: "round",
-                                stroke_linejoin: "round",
-                                path { d: "m9 6 6 6-6 6" }
-                            }
-                        }
-                    }
-                }
-                // Settings' pages, always drawn so the group can slide; hidden while collapsed.
-                div {
-                    class: if settings_expanded { "tab-subitems-wrap open" } else { "tab-subitems-wrap" },
-                    div { class: "tab-subitems", role: "group", aria_label: "Settings pages",
-                        for entry in settings_pages {
-                            {
-                                let page = entry.page;
-                                rsx! {
-                                    button {
-                                        key: "{entry.label}",
-                                        class: if entry.selected { "tab-sub selected" } else { "tab-sub" },
-                                        aria_current: if entry.selected { "page" } else { "false" },
-                                        onclick: move |_| send(Intent::OpenSettingsPage { page }),
-                                        "{entry.label}"
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                {button(Tab::Settings)}
                 div { class: "tab-connection", title: connection.detail.clone().unwrap_or_default(),
                     Dot { tone: connection.tone, active: false }
                     span { "{connection.label}" }

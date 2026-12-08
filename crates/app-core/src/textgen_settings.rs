@@ -1,4 +1,4 @@
-//! Settings › Agents › Background text (plan 01a23a7f): which generator writes chat titles,
+//! Settings › Models › Background text (plan 01a23a7f): which generator writes chat titles,
 //! branch names and commit and pull request text, a test button, API keys, and the recent
 //! generations. A sub-model of the settings screen, like [`crate::worktree_settings`].
 //!

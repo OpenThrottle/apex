@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT repository_id AS \"repository_id!\" FROM worktree_settings\n               WHERE repository_id IS NOT NULL\n                 AND (location IS NOT NULL OR start_from_remote IS NOT NULL\n                      OR submodules IS NOT NULL OR branch_naming IS NOT NULL\n                      OR branch_prefix IS NOT NULL OR delete_with_deleted IS NOT NULL\n                      OR delete_merged IS NOT NULL OR inactive_days IS NOT NULL\n                      OR delete_merged_branches IS NOT NULL OR dry_run IS NOT NULL)\n               ORDER BY repository_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "repository_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worktree_settings",
+            "name": "repository_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "6a01ac9b96dd04bf6f15215fed35a23ffa681e7a8c5006265d04ea8c1797b170"
+}

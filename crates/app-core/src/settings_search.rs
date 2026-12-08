@@ -1,0 +1,865 @@
+//! "Search settings", the field at the top of the Settings sidebar (OT plan 01a253e4).
+//!
+//! It searches every page at once: the pages themselves (name and one-line description) and the
+//! cards and rows on them (title and description), from [`INDEX`]. A query is split into words,
+//! and a hit must hold every word somewhere in its title, description, card or page name, ignoring
+//! case. Hits are ranked: the title starting with the query first, then a word of the title
+//! starting with it, then every word in the title, then the rest; ties keep the sidebar's page
+//! order. Picking a row hit opens its page, scrolled to the row and highlighted for a moment
+//! (`Intent::OpenSettingsRow`); a page hit just opens the page.
+//!
+//! The behaviour is proposed and not yet confirmed by Matt (the plan's "Proposed" list).
+//!
+//! A row is found on its page by its [`setting_key`]: the UI's settings rows and cards carry the
+//! key of their title as `data-setting`, so an index entry and the row it names meet as long as
+//! their titles agree. A row whose title is not on screen (a card that is hidden for now) leaves
+//! the page at its top.
+
+use crate::settings::SettingsPage;
+
+/// One searchable row or card: on `page`, inside the card `card` (empty for a card itself).
+struct Indexed {
+    page: SettingsPage,
+    card: &'static str,
+    title: &'static str,
+    description: &'static str,
+}
+
+const fn row(
+    page: SettingsPage,
+    card: &'static str,
+    title: &'static str,
+    description: &'static str,
+) -> Indexed {
+    Indexed {
+        page,
+        card,
+        title,
+        description,
+    }
+}
+
+const fn card(page: SettingsPage, title: &'static str, description: &'static str) -> Indexed {
+    row(page, "", title, description)
+}
+
+use SettingsPage as P;
+
+/// Every card and row Search settings knows of, page by page in the sidebar's order. A title here
+/// is the title the page shows, word for word: it is how the row is found on its page.
+const INDEX: &[Indexed] = &[
+    // General
+    card(
+        P::General,
+        "Connection",
+        "Whether this app reaches the daemon.",
+    ),
+    row(
+        P::General,
+        "Connection",
+        "Daemon",
+        "The connection to otd and how quickly it answers.",
+    ),
+    row(
+        P::General,
+        "Connection",
+        "Socket",
+        "The socket the app reaches the daemon on.",
+    ),
+    card(
+        P::General,
+        "Search",
+        "How search finds plans, tasks and chats.",
+    ),
+    row(
+        P::General,
+        "Search",
+        "Mode",
+        "How the last search was answered: by keyword or by meaning.",
+    ),
+    row(
+        P::General,
+        "Search",
+        "Search model",
+        "The embedding model that lets search find by meaning, and its download.",
+    ),
+    card(
+        P::General,
+        "Offline cache",
+        "The copy of your data this app keeps for when the daemon is away.",
+    ),
+    row(
+        P::General,
+        "Offline cache",
+        "Location",
+        "Where the offline copy is kept.",
+    ),
+    row(
+        P::General,
+        "Offline cache",
+        "Saved",
+        "When the offline copy was last saved.",
+    ),
+    card(P::General, "Loops", "How many loops run at once."),
+    row(
+        P::General,
+        "Loops",
+        "Loops at once",
+        "A loop started beyond this waits for a slot. Lowering it lets running loops finish.",
+    ),
+    card(P::General, "Composer", "How the message box behaves."),
+    row(
+        P::General,
+        "Composer",
+        "Live Markdown",
+        "Style Markdown as you type, continue lists and quotes.",
+    ),
+    // Appearance
+    card(P::Appearance, "Color", "Colour scheme, palette and accent."),
+    row(
+        P::Appearance,
+        "Color",
+        "Color scheme",
+        "Follow the system, or always use light or dark mode.",
+    ),
+    row(
+        P::Appearance,
+        "Color",
+        "Palette",
+        "The colors the app is drawn in. Theme.",
+    ),
+    row(
+        P::Appearance,
+        "Color",
+        "Accent color",
+        "Recolors active states and the focus ring.",
+    ),
+    card(P::Appearance, "Text", "Fonts and text size."),
+    row(
+        P::Appearance,
+        "Text",
+        "Interface font",
+        "The font for text across the app.",
+    ),
+    row(
+        P::Appearance,
+        "Text",
+        "Code font",
+        "The font for code, paths and logs. Monospace.",
+    ),
+    row(
+        P::Appearance,
+        "Text",
+        "Text size",
+        "Scales text and the spacing around it. Zoom.",
+    ),
+    card(
+        P::Appearance,
+        "Preview",
+        "A sample of the interface and of code in your language.",
+    ),
+    // Terminal
+    card(
+        P::Terminal,
+        "Shell",
+        "The shell the integrated terminal runs.",
+    ),
+    row(
+        P::Terminal,
+        "Shell",
+        "Shell",
+        "The program the terminal starts. Empty uses your login shell.",
+    ),
+    row(
+        P::Terminal,
+        "Shell",
+        "Arguments",
+        "What the shell is started with.",
+    ),
+    card(P::Terminal, "Appearance", "How the terminal looks."),
+    row(P::Terminal, "Appearance", "Font", "The terminal's font."),
+    row(
+        P::Terminal,
+        "Appearance",
+        "Size",
+        "The terminal's text size.",
+    ),
+    row(P::Terminal, "Appearance", "Theme", "The terminal's colors."),
+    // Dictation
+    card(
+        P::Dictation,
+        "Dictation",
+        "Speak into the composer instead of typing. Voice, microphone.",
+    ),
+    row(
+        P::Dictation,
+        "Dictation",
+        "Speech model",
+        "The on-device model dictation runs on, and its download.",
+    ),
+    row(
+        P::Dictation,
+        "Dictation",
+        "Usage",
+        "How much you have dictated.",
+    ),
+    // Agent CLIs
+    card(
+        P::AgentClis,
+        "Installed",
+        "The agent CLIs on this Mac: versions, logins and the account each one bills. Claude Code, Codex.",
+    ),
+    card(
+        P::AgentClis,
+        "Extra PATH folders",
+        "More folders agents are looked for in, and run with on their PATH.",
+    ),
+    row(
+        P::AgentClis,
+        "Extra PATH folders",
+        "Add a folder",
+        "Add a folder to the PATH agents run with.",
+    ),
+    // Models
+    card(
+        P::Models,
+        "Background text",
+        "What writes chat titles, branch names, commit messages and pull request text.",
+    ),
+    row(
+        P::Models,
+        "Background text",
+        "Generator",
+        "Off, automatic, an agent or an API provider.",
+    ),
+    row(
+        P::Models,
+        "Background text",
+        "Agent",
+        "The agent CLI that writes background text.",
+    ),
+    row(
+        P::Models,
+        "Background text",
+        "Provider",
+        "The API provider that writes background text, and its key.",
+    ),
+    card(
+        P::Models,
+        "Local models",
+        "The local models endpoint the local agent runs on. Ollama, LM Studio.",
+    ),
+    row(
+        P::Models,
+        "Local models",
+        "Server",
+        "The URL of your local model server, and its key.",
+    ),
+    // MCP & Skills
+    card(
+        P::Mcp,
+        "Your servers",
+        "The MCP servers agent runs can use, and where each is on.",
+    ),
+    card(
+        P::Mcp,
+        "Add a server",
+        "Add an MCP server from the catalog, by URL or by hand.",
+    ),
+    card(
+        P::Mcp,
+        "Skills",
+        "The skills agent runs can use, and the ones you have hidden.",
+    ),
+    // Browser
+    card(
+        P::Browser,
+        "Browser",
+        "The signed-in browser profile agents use.",
+    ),
+    row(
+        P::Browser,
+        "Browser",
+        "Browser profile",
+        "Folder of the browser profile that holds your sign-ins.",
+    ),
+    row(
+        P::Browser,
+        "Browser",
+        "Allowed sites",
+        "The sites the agents' browser may open.",
+    ),
+    row(
+        P::Browser,
+        "Browser",
+        "Sign in",
+        "Open the browser to sign in to sites agents use.",
+    ),
+    row(
+        P::Browser,
+        "Browser",
+        "Clear profile",
+        "Sign out of every site and delete the profile's data.",
+    ),
+    // Connected agents
+    card(
+        P::ConnectedAgents,
+        "Connected",
+        "Outside agents that use OpenThrottle through ot-mcp, and what each may do.",
+    ),
+    card(
+        P::ConnectedAgents,
+        "Connect an agent",
+        "Set up an outside agent, such as Claude Code or Codex, with a token.",
+    ),
+    row(
+        P::ConnectedAgents,
+        "Connect an agent",
+        "Agent",
+        "The agent to connect.",
+    ),
+    row(
+        P::ConnectedAgents,
+        "Connect an agent",
+        "Access",
+        "What the agent may do: read only, or read and write.",
+    ),
+    // Worktrees
+    card(
+        P::Worktrees,
+        "Creation",
+        "Where worktrees are created and what they start from.",
+    ),
+    row(
+        P::Worktrees,
+        "Creation",
+        "Worktree location",
+        "Folder where new worktrees are created.",
+    ),
+    row(
+        P::Worktrees,
+        "Creation",
+        "Repositories location",
+        "Folder where new clones and projects are created.",
+    ),
+    row(
+        P::Worktrees,
+        "Creation",
+        "Start from remote",
+        "Fetch first, then branch from the base branch's remote copy.",
+    ),
+    row(
+        P::Worktrees,
+        "Creation",
+        "Submodules",
+        "How new worktrees populate git submodules.",
+    ),
+    card(P::Worktrees, "Branches", "How worktree branches are named."),
+    row(
+        P::Worktrees,
+        "Branches",
+        "Worktree branch naming",
+        "Generate branch names from the first message, or use a static prefix.",
+    ),
+    row(
+        P::Worktrees,
+        "Branches",
+        "Branch prefix",
+        "The prefix worktree branch names start with.",
+    ),
+    card(
+        P::Worktrees,
+        "Cleanup",
+        "When worktrees OpenThrottle created are removed.",
+    ),
+    row(
+        P::Worktrees,
+        "Cleanup",
+        "Delete worktrees with deleted plans or threads",
+        "Remove worktrees no plan or thread uses any more.",
+    ),
+    row(
+        P::Worktrees,
+        "Cleanup",
+        "Delete merged worktrees",
+        "Remove worktrees whose pull request is merged.",
+    ),
+    row(
+        P::Worktrees,
+        "Cleanup",
+        "Delete inactive worktrees",
+        "Remove worktrees nothing has touched for a number of days.",
+    ),
+    row(
+        P::Worktrees,
+        "Cleanup",
+        "Also delete merged branches",
+        "Delete a removed worktree's branch when it is proven merged.",
+    ),
+    row(
+        P::Worktrees,
+        "Cleanup",
+        "Dry run",
+        "Report what cleanup would remove without removing anything.",
+    ),
+    card(
+        P::Worktrees,
+        "Recent cleanup",
+        "What cleanup removed or kept, and why.",
+    ),
+    card(
+        P::Worktrees,
+        "Worktree commands",
+        "Commands a repository runs when a worktree is created or removed.",
+    ),
+    row(
+        P::Worktrees,
+        "Worktree commands",
+        "Create command",
+        "Runs after a worktree is created, such as installing dependencies.",
+    ),
+    row(
+        P::Worktrees,
+        "Worktree commands",
+        "Remove command",
+        "Runs before a worktree is removed.",
+    ),
+    // Source control
+    card(
+        P::SourceControl,
+        "Version control",
+        "The version control systems on this Mac. Git, jj.",
+    ),
+    card(
+        P::SourceControl,
+        "Forges",
+        "Where pull requests are opened, and the logins for each. GitHub, GitLab, Bitbucket.",
+    ),
+    card(
+        P::SourceControl,
+        "Pull requests",
+        "Defaults for the pull requests agents open.",
+    ),
+    row(
+        P::SourceControl,
+        "Pull requests",
+        "Remote",
+        "The git remote branches are pushed to.",
+    ),
+    row(
+        P::SourceControl,
+        "Pull requests",
+        "Open pull requests as drafts",
+        "New pull requests start as drafts.",
+    ),
+    row(
+        P::SourceControl,
+        "Pull requests",
+        "Base branch",
+        "The branch pull requests target.",
+    ),
+    card(
+        P::SourceControl,
+        "Host mappings",
+        "Which forge a self-hosted remote's host belongs to.",
+    ),
+    // Issues
+    card(
+        P::Issues,
+        "Tracker",
+        "Where a repository's issues are read from and filed.",
+    ),
+    row(
+        P::Issues,
+        "Tracker",
+        "Issue tracker",
+        "Where issues are read from and filed: the forge, Linear or Jira.",
+    ),
+    card(
+        P::Issues,
+        "Linear",
+        "Your Linear API key and the team issues come from.",
+    ),
+    row(P::Issues, "Linear", "API key", "A personal Linear API key."),
+    row(
+        P::Issues,
+        "Linear",
+        "Team",
+        "Issues are listed from this team and filed in it.",
+    ),
+    card(
+        P::Issues,
+        "Jira",
+        "Your Jira Cloud site, login and project.",
+    ),
+    row(P::Issues, "Jira", "Site", "Your Jira Cloud site."),
+    row(
+        P::Issues,
+        "Jira",
+        "Login",
+        "The email and API token of your Atlassian account.",
+    ),
+    row(
+        P::Issues,
+        "Jira",
+        "Project",
+        "Issues are listed from this project and filed in it.",
+    ),
+    // Scheduled runs
+    card(
+        P::ScheduledRuns,
+        "Wake",
+        "Wake this Mac from sleep for scheduled runs.",
+    ),
+    card(
+        P::ScheduledRuns,
+        "Notifications",
+        "Notify about scheduled runs: failures only, or every run.",
+    ),
+    card(
+        P::ScheduledRuns,
+        "Scheduled runs",
+        "The worktrees scheduled runs left behind, and pruning their branches.",
+    ),
+    // Devices
+    card(
+        P::Devices,
+        "Phone access",
+        "Let phones on your network reach this Mac.",
+    ),
+    row(
+        P::Devices,
+        "Phone access",
+        "Let phones reach this Mac",
+        "Turn phone access on or off.",
+    ),
+    row(
+        P::Devices,
+        "Phone access",
+        "A pairing code points at",
+        "The address a phone is told to reach this Mac at.",
+    ),
+    row(
+        P::Devices,
+        "Phone access",
+        "Certificate",
+        "The fingerprint phones check this Mac by.",
+    ),
+    card(
+        P::Devices,
+        "Addresses",
+        "The addresses phones reach this Mac on.",
+    ),
+    row(
+        P::Devices,
+        "Addresses",
+        "Listen on",
+        "The addresses the daemon listens on for phones.",
+    ),
+    row(
+        P::Devices,
+        "Addresses",
+        "Tell phones to use",
+        "The addresses a pairing code gives phones.",
+    ),
+    card(
+        P::Devices,
+        "Paired devices",
+        "The phones you have paired, and revoking one.",
+    ),
+    row(
+        P::Devices,
+        "Paired devices",
+        "Pair a phone",
+        "Show a one-time code to pair a phone. QR code.",
+    ),
+];
+
+/// The key a settings card or row is found by on its page: `setting-` and its title, lower case,
+/// with every run of other characters as one `-`. The UI puts it on the row as `data-setting`.
+#[must_use]
+pub fn setting_key(title: &str) -> String {
+    let mut key = String::from("setting");
+    let mut gap = true;
+    for c in title.chars() {
+        if c.is_alphanumeric() {
+            if gap {
+                key.push('-');
+            }
+            key.extend(c.to_lowercase());
+            gap = false;
+        } else {
+            gap = true;
+        }
+    }
+    key
+}
+
+/// One result of Search settings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingsSearchHit {
+    /// The page it is on, or that it is.
+    pub page: SettingsPage,
+    /// What the result shows: the row's, card's or page's title.
+    pub title: String,
+    /// Where it is, under the title: "Worktrees › Cleanup", or the page's group for a page.
+    pub location: String,
+    /// The row's description, or the page's one line; for a tooltip.
+    pub description: String,
+    /// The row's [`setting_key`]; `None` for a page, which opens at its top.
+    pub key: Option<String>,
+}
+
+/// Search settings for `query`, best first (see the module docs). A blank query has no results:
+/// the sidebar lists the pages instead.
+#[must_use]
+pub fn search_settings(query: &str) -> Vec<SettingsSearchHit> {
+    let query = query.trim().to_lowercase();
+    let words: Vec<&str> = query.split_whitespace().collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let pages = SettingsPage::ALL.into_iter().map(|page| {
+        (
+            page,
+            None,
+            page.label(),
+            page.group().label(),
+            page.description(),
+        )
+    });
+    let rows = INDEX.iter().map(|entry| {
+        (
+            entry.page,
+            Some(entry.card),
+            entry.title,
+            entry.page.label(),
+            entry.description,
+        )
+    });
+    // The pages in their order, each followed by its rows: a page before what is on it.
+    let mut candidates: Vec<_> = pages.chain(rows).collect();
+    candidates.sort_by_key(|(page, card, ..)| {
+        let order = SettingsPage::ALL.iter().position(|p| p == page);
+        (order, card.is_some())
+    });
+    let mut hits: Vec<(u8, SettingsSearchHit)> = candidates
+        .into_iter()
+        .filter_map(|(page, card, title, place, description)| {
+            let lower_title = title.to_lowercase();
+            let haystack = format!(
+                "{lower_title} {} {} {}",
+                card.unwrap_or_default().to_lowercase(),
+                place.to_lowercase(),
+                description.to_lowercase()
+            );
+            if !words.iter().all(|word| haystack.contains(word)) {
+                return None;
+            }
+            let rank = if lower_title.starts_with(&query) {
+                0
+            } else if lower_title
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|word| word.starts_with(&query))
+            {
+                1
+            } else if words.iter().all(|word| lower_title.contains(word)) {
+                2
+            } else {
+                3
+            };
+            let location = match card {
+                None => place.to_owned(),
+                Some("") => place.to_owned(),
+                Some(card) => format!("{place} › {card}"),
+            };
+            Some((
+                rank,
+                SettingsSearchHit {
+                    page,
+                    title: title.to_owned(),
+                    location,
+                    description: description.to_owned(),
+                    key: card.map(|_| setting_key(title)),
+                },
+            ))
+        })
+        .collect();
+    // Stable: equal ranks keep the page order.
+    hits.sort_by_key(|(rank, _)| *rank);
+    hits.into_iter().map(|(_, hit)| hit).collect()
+}
+
+/// What the sidebar says when `query` finds nothing.
+#[must_use]
+pub fn no_settings_match(query: &str) -> String {
+    format!("No settings match “{}”.", query.trim())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    fn titles(hits: &[SettingsSearchHit]) -> Vec<&str> {
+        hits.iter().map(|hit| hit.title.as_str()).collect()
+    }
+
+    #[test]
+    fn a_blank_query_finds_nothing() {
+        assert!(search_settings("").is_empty());
+        assert!(search_settings("   ").is_empty());
+    }
+
+    #[test]
+    fn keys_are_the_title_in_lower_case_words() {
+        assert_eq!(setting_key("Loops at once"), "setting-loops-at-once");
+        assert_eq!(
+            setting_key("  MCP & Skills "),
+            "setting-mcp-skills",
+            "runs of other characters are one dash, none at the ends"
+        );
+        assert_eq!(
+            setting_key("Worktree's  location"),
+            "setting-worktree-s-location"
+        );
+    }
+
+    #[test]
+    fn a_row_title_finds_the_row_on_its_page_with_its_key() {
+        let hits = search_settings("dry run");
+        let hit = hits.first().expect("a hit");
+        assert_eq!(hit.page, SettingsPage::Worktrees);
+        assert_eq!(hit.title, "Dry run");
+        assert_eq!(hit.location, "Worktrees › Cleanup");
+        assert_eq!(hit.key.as_deref(), Some("setting-dry-run"));
+    }
+
+    #[test]
+    fn a_page_is_a_hit_that_opens_at_the_top() {
+        let hits = search_settings("devices");
+        let hit = hits.first().expect("a hit");
+        assert_eq!(
+            (hit.page, hit.key.as_deref(), hit.location.as_str()),
+            (SettingsPage::Devices, None, "Access")
+        );
+    }
+
+    #[test]
+    fn descriptions_match_and_rank_after_titles() {
+        // "submodules" is a title; "git" is only in descriptions.
+        let hits = search_settings("submodules");
+        assert_eq!(titles(&hits).first(), Some(&"Submodules"));
+        let hits = search_settings("pull request");
+        let first_description_only = hits
+            .iter()
+            .position(|hit| !hit.title.to_lowercase().contains("pull request"))
+            .expect("some match on their description only");
+        assert!(
+            hits[..first_description_only]
+                .iter()
+                .all(|hit| hit.title.to_lowercase().contains("pull request")),
+            "title matches come first: {:?}",
+            titles(&hits)
+        );
+        assert!(titles(&hits).contains(&"Delete merged worktrees"));
+    }
+
+    #[test]
+    fn every_word_must_match_in_any_order_and_case() {
+        let hits = search_settings("MERGED delete");
+        let found = titles(&hits);
+        assert!(found.contains(&"Delete merged worktrees"));
+        assert!(found.contains(&"Also delete merged branches"));
+        assert!(!found.contains(&"Dry run"));
+    }
+
+    #[test]
+    fn the_title_starting_with_the_query_ranks_first() {
+        let hits = search_settings("theme");
+        assert_eq!(titles(&hits).first(), Some(&"Theme"));
+        let hits = search_settings("font");
+        assert_eq!(titles(&hits).first(), Some(&"Font"));
+        let next: Vec<&str> = titles(&hits)[1..3].to_vec();
+        assert!(next.contains(&"Interface font") && next.contains(&"Code font"));
+    }
+
+    #[test]
+    fn equal_ranks_keep_the_page_order() {
+        let hits = search_settings("location");
+        let pages: Vec<usize> = hits
+            .iter()
+            .filter(|hit| hit.title.to_lowercase().starts_with("location"))
+            .chain(hits.iter().filter(|hit| hit.title.ends_with("location")))
+            .map(|hit| {
+                SettingsPage::ALL
+                    .iter()
+                    .position(|p| *p == hit.page)
+                    .unwrap_or_default()
+            })
+            .collect();
+        assert!(pages.windows(2).all(|w| w[0] <= w[1]), "{pages:?}");
+    }
+
+    #[test]
+    fn moved_rows_are_found_on_their_new_pages() {
+        for (query, page) in [
+            ("speech model", SettingsPage::Dictation),
+            ("allowed sites", SettingsPage::Browser),
+            ("local models", SettingsPage::Models),
+            ("wake", SettingsPage::ScheduledRuns),
+            ("shell", SettingsPage::Terminal),
+        ] {
+            let hits = search_settings(query);
+            assert_eq!(
+                hits.first().map(|hit| hit.page),
+                Some(page),
+                "{query}: {:?}",
+                titles(&hits)
+            );
+        }
+    }
+
+    #[test]
+    fn nothing_matches_a_query_in_no_title_or_description() {
+        assert!(search_settings("no such setting zzz").is_empty());
+        assert_eq!(no_settings_match("  zzz "), "No settings match “zzz”.");
+    }
+
+    #[test]
+    fn the_index_has_no_repeats_and_every_row_sits_in_a_card_on_its_page() {
+        let mut seen = HashSet::new();
+        for entry in INDEX {
+            assert!(
+                seen.insert((
+                    entry.page,
+                    setting_key(entry.card),
+                    setting_key(entry.title)
+                )),
+                "{} › {} › {} twice",
+                entry.page.label(),
+                entry.card,
+                entry.title
+            );
+            assert!(!entry.title.is_empty() && !entry.description.is_empty());
+            if !entry.card.is_empty() {
+                assert!(
+                    INDEX.iter().any(|c| c.page == entry.page
+                        && c.card.is_empty()
+                        && c.title == entry.card),
+                    "{} has no card {}",
+                    entry.page.label(),
+                    entry.card
+                );
+            }
+        }
+        for page in SettingsPage::ALL {
+            assert!(
+                INDEX.iter().any(|entry| entry.page == page),
+                "{} has nothing to find",
+                page.label()
+            );
+        }
+    }
+}

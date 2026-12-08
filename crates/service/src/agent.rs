@@ -349,6 +349,7 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "scheduling.worktrees",
     "settings.clear",
     "settings.get",
+    "settings.overrides",
     "settings.resolve",
     "settings.set",
     "settings.worktrees.get",

@@ -731,7 +731,7 @@ async fn without_the_daemon_the_error_says_how_to_reach_it() -> anyhow::Result<(
     Ok(())
 }
 
-const SETTINGS: &str = "Settings › Worktrees › Browser";
+const SETTINGS: &str = "Settings › Browser";
 
 #[tokio::test]
 async fn an_open_outside_the_allowed_sites_names_the_host_and_opens_nothing() -> anyhow::Result<()>

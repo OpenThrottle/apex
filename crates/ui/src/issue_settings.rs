@@ -11,7 +11,7 @@ use ot_app_core::{
 };
 
 use crate::common::{Banner, send, tone};
-use crate::settings_rows::{Chevron, ScopeBar, SettingsSection};
+use crate::settings_rows::{Chevron, RowButton, ScopeBar, SettingsSection};
 use crate::source_control::{Row, TextRow};
 
 fn input(input: IssueSettingsInput) {
@@ -23,21 +23,16 @@ pub fn IssueSettingsSection(view: IssueSettingsView) -> Element {
     let locked = view.read_only || !view.can_change;
     rsx! {
         div { class: "ws-page",
-            div { class: "sc-heading",
-                ScopeBar {
-                    label: view.scope_label.clone(),
-                    groups: view.scope_groups.clone(),
-                    selected_label: view.scope_selected_label.clone(),
-                    enabled: view.scope_enabled,
-                    onchange: |repository_id| input(IssueSettingsInput::ScopeChanged { repository_id }),
-                }
-                button {
-                    r#type: "button",
-                    class: "btn",
-                    disabled: !view.can_refresh,
-                    onclick: |_| input(IssueSettingsInput::Refresh),
-                    "{view.refresh_label}"
-                }
+            ScopeBar {
+                label: view.scope_label.clone(),
+                groups: view.scope_groups.clone(),
+                selected_label: view.scope_selected_label.clone(),
+                enabled: view.scope_enabled,
+                status: view.scope_status.clone(),
+                reset_label: view.scope_reset_label.clone(),
+                can_reset: view.scope_can_reset,
+                onchange: |repository_id| input(IssueSettingsInput::ScopeChanged { repository_id }),
+                onreset: |()| input(IssueSettingsInput::ResetScope),
             }
             if let Some(reason) = &view.disabled_reason {
                 div { class: "subtitle", "{reason}" }
@@ -51,14 +46,22 @@ pub fn IssueSettingsSection(view: IssueSettingsView) -> Element {
             if let Some(message) = &view.empty_message {
                 div { class: "subtitle", "{message}" }
             } else {
-                SettingsSection { title: view.tracker_heading.clone(),
+                SettingsSection {
+                    title: view.tracker_heading.clone(),
+                    action: rsx! {
+                        RowButton {
+                            label: view.refresh_label.clone(),
+                            enabled: view.can_refresh,
+                            onclick: |()| input(IssueSettingsInput::Refresh),
+                        }
+                    },
                     TrackerRow { view: view.tracker.clone(), locked }
-                }
-                if let Some(resolved) = &view.resolved_label {
-                    div { class: "ws-note", "{resolved}" }
-                }
-                if let Some(reason) = &view.status_reason {
-                    div { class: "ws-note issue-status {tone(view.status_tone)}", "{reason}" }
+                    if let Some(resolved) = &view.resolved_label {
+                        div { class: "ws-note", "{resolved}" }
+                    }
+                    if let Some(reason) = &view.status_reason {
+                        div { class: "ws-note issue-status {tone(view.status_tone)}", "{reason}" }
+                    }
                 }
                 if let Some(linear) = &view.linear {
                     LinearSection { view: linear.clone(), locked }

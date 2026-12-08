@@ -83,38 +83,38 @@ use ot_app_core::{
     ScheduleRunRowView, ScheduleWorkspaceChoiceView, ScheduledView, ScheduledWorktreeGroupView,
     ScheduledWorktreeInput, ScheduledWorktreeRowView, ScheduledWorktreesView, ScreenProblem,
     ScreenView, SearchGroupView, SearchHitView, SearchView, SegmentView, SessionActionView,
-    SessionCommand, SessionDividerKind, SessionDividerView, SessionView, SettingsPage,
-    SettingsPageEntry, SettingsReveal, SettingsView, SetupCell, SetupCellView,
-    SkillChoiceBlockView, SkillContentKind, SkillContentView, SkillFieldView, SkillFileRowView,
-    SkillGroupKind, SkillGroupView, SkillModeChoiceView, SkillRowView, SkillSourceLineView,
-    SkillSourceView, SkillsCardView, SkillsSummaryView, SlashCommandView, SortOptionView,
-    SourceKind, StagedIssueView, StepperView, SwatchView, Tab, TabEntry, TargetChoiceView,
-    TargetGroupView, TaskDetailRowView, TaskDetailView, TaskGroupView, TaskMessageView,
-    TaskPanelView, TaskRefView, TaskRowView, TaskTab, TerminalBytes, TerminalCloseConfirmView,
-    TerminalPanelView, TerminalSearchHit, TerminalSearchView, TerminalTabView, TerminalView,
-    TextGenChoiceView, TextGenInput, TextGenRowView, TextGenSettingsView, TextGenTestView,
-    TextScale, ToastActionView, ToastTone, ToastView, TokenRow, Tone, ToolCallView, ToolCategory,
-    ToolbarActionView, ToolbarMenuView, ToolbarStepperView, TurnItemView, TurnView,
-    UnderlineTabView, UndoView, UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView,
-    UsageChartTooltipView, UsageCostLegendView, UsageCostTooltipView, UsageHoverStep, UsageMetric,
-    UsageMetricChoiceView, UsageProviderRowView, UsageRangeChoiceView, UsageScreenView,
-    UsageTileView, UsageTooltipRowView, UsageView, WakeView, WeekdayChipView, WidthClass,
-    WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeCleanNowView,
-    WorktreeCleanupLogRowView, WorktreeCleanupLogView, WorktreeField, WorktreeFieldInfo,
-    WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,
-    WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView,
-    WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
+    SessionCommand, SessionDividerKind, SessionDividerView, SessionView, SettingsGroup,
+    SettingsGroupEntry, SettingsPage, SettingsPageEntry, SettingsReveal, SettingsView, SetupCell,
+    SetupCellView, SkillChoiceBlockView, SkillContentKind, SkillContentView, SkillFieldView,
+    SkillFileRowView, SkillGroupKind, SkillGroupView, SkillModeChoiceView, SkillRowView,
+    SkillSourceLineView, SkillSourceView, SkillsCardView, SkillsSummaryView, SlashCommandView,
+    SortOptionView, SourceKind, StagedIssueView, StepperView, SwatchView, Tab, TabEntry,
+    TargetChoiceView, TargetGroupView, TaskDetailRowView, TaskDetailView, TaskGroupView,
+    TaskMessageView, TaskPanelView, TaskRefView, TaskRowView, TaskTab, TerminalBytes,
+    TerminalCloseConfirmView, TerminalPanelView, TerminalSearchHit, TerminalSearchView,
+    TerminalTabView, TerminalView, TextGenChoiceView, TextGenInput, TextGenRowView,
+    TextGenSettingsView, TextGenTestView, TextScale, ToastActionView, ToastTone, ToastView,
+    TokenRow, Tone, ToolCallView, ToolCategory, ToolbarActionView, ToolbarMenuView,
+    ToolbarStepperView, TurnItemView, TurnView, UnderlineTabView, UndoView, UsageBreakdown,
+    UsageBreakdownChoiceView, UsageBreakdownRowView, UsageChartTooltipView, UsageCostLegendView,
+    UsageCostTooltipView, UsageHoverStep, UsageMetric, UsageMetricChoiceView, UsageProviderRowView,
+    UsageRangeChoiceView, UsageScreenView, UsageTileView, UsageTooltipRowView, UsageView, WakeView,
+    WeekdayChipView, WidthClass, WorktreeAdvancedView, WorktreeChoiceOptionView,
+    WorktreeChoiceView, WorktreeCleanNowView, WorktreeCleanupLogRowView, WorktreeCleanupLogView,
+    WorktreeField, WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView, WorktreeInput,
+    WorktreePreviewRowView, WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView,
+    WorktreeSettingsView, WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
 };
 use ot_app_core::{
     AllowedRuleView, BranchRowView, ChangedFileRowView, ThreadPropertiesView, ThreadStatusView,
     ToolbarStatView, ToolbarStatusView,
 };
 use ot_app_core::{
-    AppearancePageView, AppearancePrefs, AppearanceScheme, AppearanceView, ChordAction, ChordKey,
-    DockView, FontChoice, FontChoiceView, FontDesign, FontRowView, PaletteSwatchView,
-    SchemeChoiceView, StepDirection, TerminalAppearancePageView, TerminalAppearanceView,
-    TerminalFont, TerminalSettingsInput, TerminalSettingsView, TerminalShellRowView,
-    TerminalThemeSwatchView,
+    AppearancePageView, AppearancePrefs, AppearancePreviewView, AppearanceScheme, AppearanceView,
+    ChordAction, ChordKey, DockView, FontChoice, FontChoiceView, FontDesign, FontRowView,
+    PaletteSwatchView, PreviewLanguage, PreviewLanguageChoiceView, SchemeChoiceView, StepDirection,
+    TerminalAppearancePageView, TerminalAppearanceView, TerminalFont, TerminalSettingsInput,
+    TerminalSettingsView, TerminalShellRowView, TerminalThemeSwatchView,
 };
 use ot_app_core::{
     AssignYourselfView, ChipColorView, DuplicatePromptView, HideReasonChoiceView, IssueAction,
@@ -1662,6 +1662,10 @@ pub enum Intent {
     OpenSettingsPage {
         page: SettingsPage,
     },
+    OpenSettingsRow {
+        page: SettingsPage,
+        key: String,
+    },
     ToggleChatDrawer,
     ToggleInspector,
     SetInspectorOpen {
@@ -1675,7 +1679,7 @@ pub enum Intent {
     ClearDockSubject,
     OpenDockChat,
     ToggleSidebar,
-    ToggleSettingsGroup,
+    LeaveSettings,
     SetSidebarHidden {
         hidden: bool,
     },
@@ -5966,27 +5970,53 @@ pub struct NotificationsView {
 pub enum SettingsPage {
     General,
     Appearance,
-    Agents,
+    Terminal,
+    Dictation,
+    AgentClis,
+    Models,
+    Mcp,
+    Browser,
+    ConnectedAgents,
     Worktrees,
     SourceControl,
     Issues,
-    Mcp,
-    ConnectedAgents,
+    ScheduledRuns,
     Devices,
+}
+
+/// A heading of the Settings sidebar: see `ot_app_core::SettingsGroup`.
+#[uniffi::remote(Enum)]
+pub enum SettingsGroup {
+    App,
+    Agents,
+    Repositories,
+    Automation,
+    Access,
 }
 
 /// A page of Settings as a list shows it: see `ot_app_core::SettingsPageEntry`.
 #[uniffi::remote(Record)]
 pub struct SettingsPageEntry {
     pub page: SettingsPage,
+    pub group: SettingsGroup,
     pub label: String,
+    pub description: String,
     pub selected: bool,
+}
+
+/// A group heading and its pages: see `ot_app_core::SettingsGroupEntry`.
+#[uniffi::remote(Record)]
+pub struct SettingsGroupEntry {
+    pub group: SettingsGroup,
+    pub label: String,
+    pub pages: Vec<SettingsPageEntry>,
 }
 
 #[uniffi::remote(Record)]
 pub struct SettingsView {
     pub page: SettingsPage,
     pub pages: Vec<SettingsPageEntry>,
+    pub groups: Vec<SettingsGroupEntry>,
     pub socket_path: String,
     pub connection_label: String,
     pub connection_tone: Tone,
@@ -6053,6 +6083,7 @@ pub struct SourceControlCredential {
 pub enum SourceControlInput {
     Open,
     Refresh,
+    ResetScope,
     ScopeChanged { repository_id: Option<String> },
     ForgeToggled { forge: String, on: bool },
     RemoteCommitted { text: String },
@@ -6168,6 +6199,9 @@ pub struct SourceControlView {
     pub scope_groups: Vec<WorktreeScopeGroupView>,
     pub scope_selected_label: String,
     pub scope_repository_id: Option<String>,
+    pub scope_status: String,
+    pub scope_reset_label: String,
+    pub scope_can_reset: bool,
     pub scope_enabled: bool,
     pub loaded: bool,
     pub stale: bool,
@@ -7021,6 +7055,7 @@ pub struct IssueCredentialInput {
 pub enum IssueSettingsInput {
     Open,
     Refresh,
+    ResetScope,
     ScopeChanged {
         repository_id: Option<String>,
     },
@@ -7122,6 +7157,9 @@ pub struct IssueSettingsView {
     pub scope_groups: Vec<WorktreeScopeGroupView>,
     pub scope_selected_label: String,
     pub scope_repository_id: Option<String>,
+    pub scope_status: String,
+    pub scope_reset_label: String,
+    pub scope_can_reset: bool,
     pub scope_enabled: bool,
     pub loaded: bool,
     pub stale: bool,
@@ -7367,7 +7405,7 @@ pub struct TextGenSettingsView {
     pub error: Option<String>,
 }
 
-/// Settings › Worktrees › Browser: see `ot_app_core::browser_settings`.
+/// Settings › Browser: see `ot_app_core::browser_settings`.
 #[uniffi::remote(Enum)]
 pub enum BrowserInput {
     Refresh,
@@ -7719,6 +7757,9 @@ pub struct WorktreeSettingsView {
     pub scope_selected_label: String,
     pub scope_repository_id: Option<String>,
     pub scope_enabled: bool,
+    pub scope_status: String,
+    pub scope_reset_label: String,
+    pub scope_can_reset: bool,
     pub loaded: bool,
     pub stale: bool,
     pub can_change: bool,
@@ -7929,8 +7970,6 @@ pub struct AppView {
     pub connection: ConnectionView,
     pub problem: Option<ScreenProblem>,
     pub commander: Option<CommanderView>,
-    pub settings_pages: Vec<SettingsPageEntry>,
-    pub settings_expanded: bool,
     pub sidebar_hidden: bool,
     pub window_title: String,
     pub terminal_panel: TerminalPanelView,
@@ -8048,6 +8087,7 @@ pub struct DictationModelView {
 pub struct SettingsReveal {
     pub anchor: String,
     pub token: u64,
+    pub highlight: bool,
 }
 
 /// Settings › Dictation: see `ot_app_core::DictationSettingsView`.
@@ -8682,6 +8722,61 @@ pub struct AppearancePrefs {
     pub terminal_font: TerminalFont,
     pub terminal_font_size: u16,
     pub terminal_theme: String,
+    pub preview_language: PreviewLanguage,
+}
+
+/// The language of the Appearance preview's code sample: see `ot_app_core::PreviewLanguage`.
+#[uniffi::remote(Enum)]
+pub enum PreviewLanguage {
+    Rust,
+    TypeScript,
+    Python,
+    Go,
+    Java,
+    CSharp,
+    Cpp,
+    Swift,
+    Kotlin,
+    Ruby,
+}
+
+/// One entry in the preview's language dropdown: see `ot_app_core::PreviewLanguageChoiceView`.
+#[uniffi::remote(Record)]
+pub struct PreviewLanguageChoiceView {
+    pub language: PreviewLanguage,
+    pub id: String,
+    pub label: String,
+    pub selected: bool,
+}
+
+/// The Appearance page's Preview card: see `ot_app_core::AppearancePreviewView`.
+#[uniffi::remote(Record)]
+pub struct AppearancePreviewView {
+    pub title: String,
+    pub description: String,
+    pub row_title: String,
+    pub row_detail: String,
+    pub row_link: String,
+    pub row_status: String,
+    pub row_action: String,
+    pub language_label: String,
+    pub languages: Vec<PreviewLanguageChoiceView>,
+    pub file_name: String,
+    pub lines: Vec<String>,
+}
+
+/// The Appearance page's Preview card for these prefs.
+#[uniffi::export]
+pub fn appearance_preview(prefs: AppearancePrefs) -> AppearancePreviewView {
+    prefs.preview()
+}
+
+#[uniffi::export]
+pub fn appearance_with_preview_language(
+    prefs: AppearancePrefs,
+    language: PreviewLanguage,
+) -> AppearancePrefs {
+    prefs.with_preview_language(language)
 }
 
 /// The terminal's font family: see `ot_app_core::TerminalFont`.

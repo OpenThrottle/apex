@@ -145,8 +145,8 @@ pub use scheduling::{
     SchedulePreview, ScheduleRunStarted, schedule_runs_limit,
 };
 pub use settings::{
-    ForgeCredentialStatus, ForgeCredentialUpdate, RepositoriesLocationState, SettingEntry,
-    WorktreeSettingsState,
+    ForgeCredentialStatus, ForgeCredentialUpdate, RepositoriesLocationState, RepositoryOverrides,
+    SettingEntry, WorktreeSettingsState,
 };
 pub use skills::{
     DiscoveredSkill, RepositorySkills, SKILL_DEPTH_MAX, SKILL_FILE_MAX_BYTES, SKILL_FILES_MAX,
@@ -1928,6 +1928,12 @@ pub trait OtApi {
     /// or a repository that does not exist is `INVALID` / `NOT_FOUND`.
     #[method(name = "settings.get", param_kind = map)]
     async fn settings_get(&self, scope: SettingsScope, key: SettingKey) -> RpcResult<SettingEntry>;
+
+    /// Every repository that stores settings of its own: the scoped keys it overrides and whether
+    /// it has worktree overrides, by repository id. The Settings scope bar counts them ("2
+    /// repositories have their own"). A read, so a phone may call it.
+    #[method(name = "settings.overrides")]
+    async fn settings_overrides(&self) -> RpcResult<Vec<RepositoryOverrides>>;
 
     /// Override a setting at a scope. The value must match the key's type (`INVALID` otherwise,
     /// and nothing is saved); `forge.kind` cannot be set globally. Local clients only: a paired

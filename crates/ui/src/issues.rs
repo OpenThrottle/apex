@@ -24,7 +24,7 @@ use crate::markdown::Markdown;
 use crate::picker::{PickerShell, ViewRow};
 use crate::popover_list::UnderlineTabs;
 use crate::properties::Properties;
-use crate::settings_rows::ScopeBar;
+use crate::settings_rows::ScopePicker;
 use crate::task_rail::TaskRail;
 
 /// The message box's id, so Quote reply and "Start a thread" can focus it.
@@ -226,7 +226,7 @@ fn TopBar(view: IssuesView) -> Element {
     rsx! {
         div { class: "issues-head",
             if view.can_pick_repository {
-                ScopeBar {
+                ScopePicker {
                     label: view.repository_label.clone(),
                     groups: view.repository_groups.clone(),
                     selected_label: view.repository_name.clone(),
