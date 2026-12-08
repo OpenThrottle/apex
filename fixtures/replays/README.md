@@ -28,7 +28,7 @@ values (below). Re-apply the sanitizer to a folder without a CLI run with `--res
 | `copilot/` | `copilot -p --output-format json`, copilot 1.0.118, `auto` (free plan) | by apex, 2026-12-01 | spec for the Copilot driver; no `fork` (Copilot forks only interactively) |
 | `local/` | `opencode run --standalone --format json`, opencode 2.4.1, Ollama's `qwen3.5:latest` | by apex, 2026-12-04 | spec for the local models driver (plan 22da6d99); five recordings, below |
 
-Every committed recording passes the recorder's leak check (`crates/agents/tests/fixtures_clean.rs`
+Every committed recording passes the recorder's leak check (`crates/agents/tests/it/fixtures_clean.rs`
 runs it over all of them). The check also refuses the recording host's login name (`$USER`,
 `$LOGNAME`) as a whole word; the sanitizer writes it as `<USER>` (an `ls -la` prints it).
 
@@ -138,7 +138,7 @@ full access; a cancel now sends SIGTERM to the CLI's process group first (`proce
 and `live_codex.rs`'s `a_full_access_resume_after_a_cancel_can_write` checks the resume writes. Every
 CLI here exits within a second of SIGTERM (measured 2026-12-01).
 
-**Live runs.** `crates/agents/tests/live_codex.rs`, `live_antigravity.rs`, `live_cursor.rs`, `live_opencode.rs` and `live_copilot.rs` (ignored; real login, a little
+**Live runs.** `crates/agents/tests/it/live_codex.rs`, `live_antigravity.rs`, `live_cursor.rs`, `live_opencode.rs` and `live_copilot.rs` (ignored; real login, a little
 usage) run a turn and a resumed one through the real process path; the daemon's
 `a_real_claude_runs_a_two_task_plan_end_to_end` does the same for the loop. A recording is the spec; these
 tests are the check that the CLI has not drifted from it.

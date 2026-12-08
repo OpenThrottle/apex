@@ -2,6 +2,9 @@
 
 Libraries. Keep each crate small and single-purpose: compile times are the agent loop.
 
+New integration tests go in `tests/it/` as a module declared in `tests/it/main.rs`, never as another
+top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask check-tests`).
+
 **Backend** (`domain ← api ← {store, jobs, search, agents} ← {loop, chat, usage} ← service`):
 
 - `domain`: plain types and rules. No I/O, no async runtime, no database.
@@ -35,8 +38,8 @@ Libraries. Keep each crate small and single-purpose: compile times are the agent
   the daemon stores that account on every chat turn and task session. `record` is the recorder behind
   `cargo run -p ot-agents --example record_agent -- <claude|codex|antigravity|cursor|opencode|copilot> <scenario>|all`, with a
   sanitizer per driver (see `fixtures/replays/README.md`); never hand-edit a recording. The ignored live
-  tests `tests/live_codex.rs`, `tests/live_antigravity.rs`, `tests/live_cursor.rs`, `tests/live_opencode.rs` and `tests/live_copilot.rs` run the real CLI and spend a little usage:
-  `cargo nextest run -p ot-agents --run-ignored only -E 'binary(live_codex)'`. A usage limit cannot be
+  tests `tests/it/live_codex.rs`, `tests/it/live_antigravity.rs`, `tests/it/live_cursor.rs`, `tests/it/live_opencode.rs` and `tests/it/live_copilot.rs` run the real CLI and spend a little usage:
+  `cargo nextest run -p ot-agents --run-ignored only -E 'test(/^live_codex::/)'`. A usage limit cannot be
   provoked safely, so each driver's decoder is tested with synthetic lines (`assert_usage_limited`).
   `process::run` gives the CLI its own process group; a run that is dropped (a cancel, a lost lease) is
   stopped with SIGTERM to the group and SIGKILL after `STOP_GRACE`, never SIGKILL alone.

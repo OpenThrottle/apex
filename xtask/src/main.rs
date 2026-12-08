@@ -14,7 +14,9 @@ mod port_palettes;
 mod profile_app;
 mod spacing;
 mod sqlx_prepare;
+mod sweep;
 mod terminal_timing;
+mod test_layout;
 mod tokens;
 mod workspace;
 
@@ -38,6 +40,20 @@ enum Command {
     CheckBoundaries,
     /// Fail on a padding, gap or line height in either view layer that is not a design token.
     CheckSpacing,
+    /// Fail when a crate has more than one top-level `tests/*.rs` file (one test binary each).
+    CheckTests,
+    /// Delete build units in `target/` that nothing has written to lately (cargo never does).
+    Sweep {
+        /// Delete units whose newest file is older than this many days.
+        #[arg(long, default_value_t = 2)]
+        days: u64,
+        /// List what would be deleted without deleting it.
+        #[arg(long)]
+        dry_run: bool,
+        /// Sweep every checkout `git worktree list` knows, not only this one.
+        #[arg(long)]
+        all_worktrees: bool,
+    },
     /// Print the workspace crates a change touches, plus every crate that depends on them.
     Affected {
         /// The ref to diff against, through its merge-base with HEAD.
@@ -220,6 +236,19 @@ fn main() -> anyhow::Result<()> {
         Command::Ci => ci::run(&root),
         Command::CheckBoundaries => boundaries::run(&root),
         Command::CheckSpacing => spacing::run(&root),
+        Command::CheckTests => test_layout::run(&root),
+        Command::Sweep {
+            days,
+            dry_run,
+            all_worktrees,
+        } => sweep::run(
+            &root,
+            &sweep::Options {
+                days,
+                dry_run,
+                all_worktrees,
+            },
+        ),
         Command::Affected { base, format } => affected::run(&root, &base, format),
         Command::Codegen { check } => codegen::run(&root, Mode::from_check(check)),
         Command::SqlxPrepare { check } => sqlx_prepare::run(&root, Mode::from_check(check)),

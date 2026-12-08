@@ -1,0 +1,20 @@
+//! Every integration test of this crate, as one binary: one module per area.
+
+mod actions;
+mod app;
+mod chat;
+mod chat_states;
+mod commander;
+mod common;
+mod dictation;
+mod driver;
+mod file_mentions;
+mod ids;
+mod issue_links;
+mod multi_repo;
+mod repositories_onboarding;
+mod repository_skills;
+mod scheduling;
+mod terminals;
+mod toasts;
+mod usage;
