@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT e.chain_id, c.name, e.state\n           FROM chain_entries e JOIN chains c ON c.id = e.chain_id\n           WHERE e.plan_id = ?1 AND (?2 IS NULL OR e.chain_id <> ?2)\n           ORDER BY e.created_at, e.chain_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "chain_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chain_entries",
+            "name": "chain_id"
+          }
+        }
+      },
+      {
+        "name": "name",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chains",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chain_entries",
+            "name": "state"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "28bd00d794f35039d512d4f9726066fb752b92099bb6113dd534fe3d4ab4ac9b"
+}

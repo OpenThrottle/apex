@@ -29,7 +29,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
              `model` and `effort` default to the chat's last settings; its access and \
              checkouts stay as the user set them. Returns the turn id. With `wait: true` it then waits as wait_for_chat does (up to \
              `timeoutSeconds`, default 600) and returns how the turn ended. To start a new chat \
-             use delegate_task.",
+             use delegate_chat (or delegate_task for an OT task).",
             send_chat_message,
         ),
         tool::<Wait, _, _>(

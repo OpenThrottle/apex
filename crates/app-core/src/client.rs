@@ -16,31 +16,31 @@ use ot_client::domain::{
     SkillVisibility, WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
 };
 use ot_client::domain::{
-    AgentClient, AgentClientId, AgentStatus, AgentTier, AvatarMime, Chat, ChatChild, ChatCounts,
-    ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListFilter, ChatListItem,
+    AgentClient, AgentClientId, AgentStatus, AgentTier, AvatarMime, ChainId, Chat, ChatChild,
+    ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListFilter, ChatListItem,
     ChatListView as ChatListKind, ChatRuleId, ChatTurn, ChatTurnId, Checkout, CheckoutId, Device,
-    DeviceId, DriverCapabilities, NewPlan, NewProject, NewSchedule, OutputChunk, PermissionChoice,
-    Plan, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, ProjectId,
-    ProjectPatch, QuestionAnswers, Repository, RepositoryId, RepositoryPatch, RunId, RunStatus,
-    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchResults, Task, TaskId, TaskPatch,
-    TurnEdit, UsageRange, WorkStatus,
+    DeviceId, DriverCapabilities, Loop, LoopId, NewPlan, NewProject, NewSchedule, OutputChunk,
+    PermissionChoice, Plan, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort,
+    ProjectId, ProjectPatch, QuestionAnswers, Repository, RepositoryId, RepositoryPatch, RunId,
+    RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchResults, Task, TaskId,
+    TaskPatch, TurnEdit, UsageRange, WorkStatus,
 };
 use ot_client::{
-    AgentSessionChange, Base64Bytes, ChangesBase, ChatAppCall, ChatAppResolution, ChatChanges,
-    ChatSent, ChatSession, ChatStreamEvent, ChatTurnsPage, Conflict, Cursor, DirectoryListing,
-    EntityChanged, FieldError, FileSearchParams, FileSearchResult, ForgeCredentialStatus,
-    ForgeCredentialUpdate, IdMatch, IssueCredentialStatus, IssueCredentialUpdate, IssueList,
-    IssuesStatus, LoopQueue, LoopQueueSettingsPatch, McpCatalogEntry, McpImportPick, McpImportScan,
-    McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
-    McpSecretSaved, ModelFetchEvent, ModelFetchStart, ModelStatus, NewMcpInstance, OtApiClient,
-    Page, PairingInvite, PathInfo, PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanPage,
-    ProjectAvatar, ProjectSummary, RepoActionResult, ResolvedItem, RewindConfirm, RewindPreview,
-    RewindResult, ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
-    ScheduledWorktree, ScheduledWorktreeSize, SettingEntry, ShipMessages, SourceControlStatus,
-    TaskStatusChanged, TerminalEvent, TerminalForeground, TerminalId, TerminalOutput,
-    TerminalSearchResult, TerminalSummary, TurnSettings, UsageSummary, WakeSetting,
-    WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
-    WorktreeSettingsState, codes,
+    AgentSessionChange, Base64Bytes, ChainDetail, ChainSettingsPatch, ChangesBase, ChatAppCall,
+    ChatAppResolution, ChatChanges, ChatSent, ChatSession, ChatStreamEvent, ChatTurnsPage,
+    Conflict, Cursor, DirectoryListing, EntityChanged, FieldError, FileSearchParams,
+    FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, IssueCredentialStatus,
+    IssueCredentialUpdate, IssueList, IssuesStatus, LoopDelegated, LoopSettingsPatch, LoopStarted,
+    LoopsOverview, McpCatalogEntry, McpImportPick, McpImportScan, McpImported, McpInstancePatch,
+    McpInstanceRef, McpInstanceState, McpOAuthStarted, McpSecretSaved, ModelFetchEvent,
+    ModelFetchStart, ModelStatus, NewMcpInstance, OtApiClient, Page, PairingInvite, PathInfo,
+    PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
+    RepoActionResult, ResolvedItem, RewindConfirm, RewindPreview, RewindResult, RunSettled,
+    ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
+    ScheduledWorktreeSize, SettingEntry, ShipMessages, SourceControlStatus, TaskStatusChanged,
+    TerminalEvent, TerminalForeground, TerminalId, TerminalOutput, TerminalSearchResult,
+    TerminalSummary, TurnSettings, UsageSummary, WakeSetting, WakeSettingUpdate,
+    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState, codes,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -409,6 +409,14 @@ pub trait AppClient: Send + Sync + 'static {
         status: RunStatus,
         reason: Option<String>,
     ) -> impl Future<Output = Fallible<PlanRun>> + Send;
+    /// Mark a `FAILED` run recovered by hand (`run.settle` as `COMPLETED` with the pull request
+    /// its work shipped as; otd reads the head commit from the run's worktree). `changed` is false
+    /// when the run was not a failed one and nothing was recorded.
+    fn run_mark_recovered(
+        &self,
+        id: RunId,
+        pr_number: i64,
+    ) -> impl Future<Output = Fallible<RunSettled>> + Send;
     /// Output chunks of the plan with an id above `after`, oldest first, at most `limit`.
     fn output_list(
         &self,
@@ -926,34 +934,89 @@ pub trait AppClient: Send + Sync + 'static {
     /// Each registered agent CLI: installed, version, login and the account a run would bill
     /// (`agents.list`; the daemon caches it for about a minute).
     fn agents_list(&self) -> impl Future<Output = Fallible<Vec<AgentStatus>>> + Send;
-    // ----- the loop queue -----
+    // ----- chains (OT plan 01a25266) -----
 
-    /// The loop queue with its entries (`loopQueue.get`).
-    fn loop_queue_get(&self) -> impl Future<Output = Fallible<LoopQueue>> + Send;
-    /// Append plans (`loopQueue.add`); a plan already queued refuses the whole call.
-    fn loop_queue_add(
+    /// Every chain, each whole (`chain.list`).
+    fn chain_list(&self) -> impl Future<Output = Fallible<Vec<ChainDetail>>> + Send;
+    /// Create a chain of plans as the user, not started (`chain.create`).
+    fn chain_create(
         &self,
+        name: String,
         plan_ids: Vec<PlanId>,
-    ) -> impl Future<Output = Fallible<LoopQueue>> + Send;
-    fn loop_queue_remove(
+    ) -> impl Future<Output = Fallible<ChainDetail>> + Send;
+    /// Append plans (`chain.add`); a plan already in it, or held elsewhere, refuses the whole call.
+    fn chain_add(
         &self,
+        id: ChainId,
+        plan_ids: Vec<PlanId>,
+    ) -> impl Future<Output = Fallible<ChainDetail>> + Send;
+    fn chain_remove(
+        &self,
+        id: ChainId,
         plan_id: PlanId,
-    ) -> impl Future<Output = Fallible<LoopQueue>> + Send;
-    /// The queued entries in a new order, naming each exactly once (`loopQueue.reorder`).
-    fn loop_queue_reorder(
+    ) -> impl Future<Output = Fallible<ChainDetail>> + Send;
+    /// The queued entries in a new order, naming each exactly once (`chain.reorder`).
+    fn chain_reorder(
         &self,
+        id: ChainId,
         plan_ids: Vec<PlanId>,
-    ) -> impl Future<Output = Fallible<LoopQueue>> + Send;
-    fn loop_queue_retry(&self, plan_id: PlanId)
-    -> impl Future<Output = Fallible<LoopQueue>> + Send;
-    fn loop_queue_clear_finished(&self) -> impl Future<Output = Fallible<LoopQueue>> + Send;
-    fn loop_queue_update_settings(
+    ) -> impl Future<Output = Fallible<ChainDetail>> + Send;
+    fn chain_retry(
         &self,
-        patch: LoopQueueSettingsPatch,
-    ) -> impl Future<Output = Fallible<LoopQueue>> + Send;
-    fn loop_queue_start(&self) -> impl Future<Output = Fallible<LoopQueue>> + Send;
-    fn loop_queue_pause(&self) -> impl Future<Output = Fallible<LoopQueue>> + Send;
-    fn loop_queue_stop(&self) -> impl Future<Output = Fallible<LoopQueue>> + Send;
+        id: ChainId,
+        plan_id: PlanId,
+    ) -> impl Future<Output = Fallible<ChainDetail>> + Send;
+    fn chain_clear_finished(
+        &self,
+        id: ChainId,
+    ) -> impl Future<Output = Fallible<ChainDetail>> + Send;
+    fn chain_update_settings(
+        &self,
+        id: ChainId,
+        patch: ChainSettingsPatch,
+    ) -> impl Future<Output = Fallible<ChainDetail>> + Send;
+    fn chain_start(&self, id: ChainId) -> impl Future<Output = Fallible<ChainDetail>> + Send;
+    fn chain_pause(&self, id: ChainId) -> impl Future<Output = Fallible<ChainDetail>> + Send;
+    fn chain_stop(&self, id: ChainId) -> impl Future<Output = Fallible<ChainDetail>> + Send;
+    /// Delete a chain with no entry running; its loops stay (`chain.delete`).
+    fn chain_delete(&self, id: ChainId) -> impl Future<Output = Fallible<()>> + Send;
+    /// Propose a chain under loop `parent` as the user (`chain.delegate`): it inherits the
+    /// parent's driver, model and effort, and starts unless the parent's auto-start children is
+    /// off.
+    fn chain_delegate(
+        &self,
+        parent: LoopId,
+        name: String,
+        plan_ids: Vec<PlanId>,
+    ) -> impl Future<Output = Fallible<ChainDetail>> + Send;
+
+    // ----- loops (OT plan 01a25266) -----
+
+    /// Every loop and chain the Loops view draws, in one call (`loop.overview`).
+    fn loop_overview(&self) -> impl Future<Output = Fallible<LoopsOverview>> + Send;
+    /// Start a plan's loop as the user, with the plan's own settings (`loop.start`).
+    fn loop_start(&self, plan_id: PlanId) -> impl Future<Output = Fallible<LoopStarted>> + Send;
+    /// Start a paused, failed or stopped loop again (`loop.resume`).
+    fn loop_resume(&self, id: LoopId) -> impl Future<Output = Fallible<LoopStarted>> + Send;
+    /// Stop a loop, and with `stop_children` every loop and chain it delegated (`loop.stop`).
+    fn loop_stop(
+        &self,
+        id: LoopId,
+        stop_children: bool,
+    ) -> impl Future<Output = Fallible<Loop>> + Send;
+    /// Delete a loop that is not active (`loop.delete`).
+    fn loop_delete(&self, id: LoopId) -> impl Future<Output = Fallible<()>> + Send;
+    fn loop_update_settings(
+        &self,
+        id: LoopId,
+        patch: LoopSettingsPatch,
+    ) -> impl Future<Output = Fallible<Loop>> + Send;
+    /// Propose a loop of `plan_id` under loop `parent` as the user (`loop.delegate`).
+    fn loop_delegate(
+        &self,
+        parent: LoopId,
+        plan_id: PlanId,
+    ) -> impl Future<Output = Fallible<LoopDelegated>> + Send;
     /// The same, looked up afresh: PATH re-resolved and the cache bypassed (`agents.refresh`).
     fn agents_refresh(&self) -> impl Future<Output = Fallible<Vec<AgentStatus>>> + Send;
     /// The PATH the daemon runs with and where it came from (`path.get`).
@@ -1812,6 +1875,13 @@ impl AppClient for ot_client::Client {
     ) -> Fallible<PlanRun> {
         OtApiClient::run_settle(self, id, status, None, None, reason)
             .await
+            .map(|settled| settled.run)
+            .map_err(failure)
+    }
+
+    async fn run_mark_recovered(&self, id: RunId, pr_number: i64) -> Fallible<RunSettled> {
+        OtApiClient::run_settle(self, id, RunStatus::Completed, None, Some(pr_number), None)
+            .await
             .map_err(failure)
     }
 
@@ -2646,59 +2716,119 @@ impl AppClient for ot_client::Client {
         OtApiClient::agents_refresh(self).await.map_err(failure)
     }
 
-    async fn loop_queue_get(&self) -> Fallible<LoopQueue> {
-        OtApiClient::loop_queue_get(self).await.map_err(failure)
+    async fn chain_list(&self) -> Fallible<Vec<ChainDetail>> {
+        OtApiClient::chain_list(self).await.map_err(failure)
     }
 
-    async fn loop_queue_add(&self, plan_ids: Vec<PlanId>) -> Fallible<LoopQueue> {
-        OtApiClient::loop_queue_add(self, plan_ids)
+    async fn chain_create(&self, name: String, plan_ids: Vec<PlanId>) -> Fallible<ChainDetail> {
+        OtApiClient::chain_create(self, name, plan_ids, None, None)
             .await
             .map_err(failure)
     }
 
-    async fn loop_queue_remove(&self, plan_id: PlanId) -> Fallible<LoopQueue> {
-        OtApiClient::loop_queue_remove(self, plan_id)
+    async fn chain_add(&self, id: ChainId, plan_ids: Vec<PlanId>) -> Fallible<ChainDetail> {
+        OtApiClient::chain_add(self, id, plan_ids)
             .await
             .map_err(failure)
     }
 
-    async fn loop_queue_reorder(&self, plan_ids: Vec<PlanId>) -> Fallible<LoopQueue> {
-        OtApiClient::loop_queue_reorder(self, plan_ids)
+    async fn chain_remove(&self, id: ChainId, plan_id: PlanId) -> Fallible<ChainDetail> {
+        OtApiClient::chain_remove(self, id, plan_id)
             .await
             .map_err(failure)
     }
 
-    async fn loop_queue_retry(&self, plan_id: PlanId) -> Fallible<LoopQueue> {
-        OtApiClient::loop_queue_retry(self, plan_id)
+    async fn chain_reorder(&self, id: ChainId, plan_ids: Vec<PlanId>) -> Fallible<ChainDetail> {
+        OtApiClient::chain_reorder(self, id, plan_ids)
             .await
             .map_err(failure)
     }
 
-    async fn loop_queue_clear_finished(&self) -> Fallible<LoopQueue> {
-        OtApiClient::loop_queue_clear_finished(self)
+    async fn chain_retry(&self, id: ChainId, plan_id: PlanId) -> Fallible<ChainDetail> {
+        OtApiClient::chain_retry(self, id, plan_id)
             .await
             .map_err(failure)
     }
 
-    async fn loop_queue_update_settings(
+    async fn chain_clear_finished(&self, id: ChainId) -> Fallible<ChainDetail> {
+        OtApiClient::chain_clear_finished(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chain_update_settings(
         &self,
-        patch: LoopQueueSettingsPatch,
-    ) -> Fallible<LoopQueue> {
-        OtApiClient::loop_queue_update_settings(self, patch)
+        id: ChainId,
+        patch: ChainSettingsPatch,
+    ) -> Fallible<ChainDetail> {
+        OtApiClient::chain_update_settings(self, id, patch)
             .await
             .map_err(failure)
     }
 
-    async fn loop_queue_start(&self) -> Fallible<LoopQueue> {
-        OtApiClient::loop_queue_start(self).await.map_err(failure)
+    async fn chain_start(&self, id: ChainId) -> Fallible<ChainDetail> {
+        OtApiClient::chain_start(self, id).await.map_err(failure)
     }
 
-    async fn loop_queue_pause(&self) -> Fallible<LoopQueue> {
-        OtApiClient::loop_queue_pause(self).await.map_err(failure)
+    async fn chain_pause(&self, id: ChainId) -> Fallible<ChainDetail> {
+        OtApiClient::chain_pause(self, id).await.map_err(failure)
     }
 
-    async fn loop_queue_stop(&self) -> Fallible<LoopQueue> {
-        OtApiClient::loop_queue_stop(self).await.map_err(failure)
+    async fn chain_stop(&self, id: ChainId) -> Fallible<ChainDetail> {
+        OtApiClient::chain_stop(self, id).await.map_err(failure)
+    }
+
+    async fn chain_delete(&self, id: ChainId) -> Fallible<()> {
+        OtApiClient::chain_delete(self, id).await.map_err(failure)
+    }
+
+    async fn chain_delegate(
+        &self,
+        parent: LoopId,
+        name: String,
+        plan_ids: Vec<PlanId>,
+    ) -> Fallible<ChainDetail> {
+        OtApiClient::chain_delegate(self, parent, name, plan_ids, None)
+            .await
+            .map_err(failure)
+    }
+
+    async fn loop_overview(&self) -> Fallible<LoopsOverview> {
+        OtApiClient::loop_overview(self, None)
+            .await
+            .map_err(failure)
+    }
+
+    async fn loop_start(&self, plan_id: PlanId) -> Fallible<LoopStarted> {
+        OtApiClient::loop_start(self, plan_id, None, None, None, None, None)
+            .await
+            .map_err(failure)
+    }
+
+    async fn loop_resume(&self, id: LoopId) -> Fallible<LoopStarted> {
+        OtApiClient::loop_resume(self, id).await.map_err(failure)
+    }
+
+    async fn loop_stop(&self, id: LoopId, stop_children: bool) -> Fallible<Loop> {
+        OtApiClient::loop_stop(self, id, Some(stop_children))
+            .await
+            .map_err(failure)
+    }
+
+    async fn loop_delete(&self, id: LoopId) -> Fallible<()> {
+        OtApiClient::loop_delete(self, id).await.map_err(failure)
+    }
+
+    async fn loop_update_settings(&self, id: LoopId, patch: LoopSettingsPatch) -> Fallible<Loop> {
+        OtApiClient::loop_update_settings(self, id, patch)
+            .await
+            .map_err(failure)
+    }
+
+    async fn loop_delegate(&self, parent: LoopId, plan_id: PlanId) -> Fallible<LoopDelegated> {
+        OtApiClient::loop_delegate(self, plan_id, parent, None, None, None, None, None)
+            .await
+            .map_err(failure)
     }
 
     async fn path_get(&self) -> Fallible<PathInfo> {

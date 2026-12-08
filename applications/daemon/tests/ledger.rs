@@ -287,3 +287,79 @@ async fn the_harvest_reads_a_gitlab_repositorys_squash_form() -> anyhow::Result<
     assert_eq!(run_of(&github_form), Some(None), "{ledger:?}");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_failed_run_marked_recovered_takes_its_worktree_head_onto_the_ledger()
+-> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let work = tempfile::tempdir()?;
+    git(work.path(), &["init", "-q", "-b", "main"])?;
+    let head = commit(work.path(), "feat: finished by hand")?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.unix().await?;
+    register(&client, work.path()).await?;
+    let (plan, _) = plan_with_tasks(&client, 1).await?;
+    let run = client
+        .run_register(plan.id, Some("m".to_owned()), Some("b".to_owned()), None)
+        .await?;
+    client
+        .run_set_checkout(run.id, work.path().to_string_lossy().into_owned())
+        .await?;
+    let failed = client
+        .run_settle(
+            run.id,
+            RunStatus::Failed,
+            None,
+            None,
+            Some("boom".to_owned()),
+        )
+        .await?;
+    assert!(failed.changed);
+    assert!(client.ledger_list(plan.id).await?.is_empty());
+
+    // "Mark recovered" names only the pull request: the commit is the worktree's head.
+    let recovered = client
+        .run_settle(run.id, RunStatus::Completed, None, Some(128), None)
+        .await?;
+    assert!(recovered.changed);
+    assert_eq!(recovered.run.status, RunStatus::Completed);
+    assert_eq!(recovered.run.head_sha.as_deref(), Some(head.as_str()));
+    assert_eq!(recovered.run.pr_number, Some(128));
+    assert_eq!(recovered.run.settled_reason.as_deref(), Some("boom"));
+    assert!(recovered.run.recovered_at.is_some());
+    let mut kinds: Vec<_> = client
+        .ledger_list(plan.id)
+        .await?
+        .iter()
+        .map(|a| a.kind)
+        .collect();
+    kinds.sort_by_key(|kind| kind.as_str());
+    assert_eq!(kinds, [ArtifactKind::GitCommit, ArtifactKind::PullRequest]);
+
+    // Once completed, a second recovery changes nothing.
+    let again = client
+        .run_settle(run.id, RunStatus::Completed, None, Some(129), None)
+        .await?;
+    assert!(!again.changed);
+    assert_eq!(again.run, recovered.run);
+
+    // A failed run whose worktree is gone needs the commit named.
+    let lost = client
+        .run_register(plan.id, Some("m".to_owned()), Some("b".to_owned()), None)
+        .await?;
+    client
+        .run_set_checkout(
+            lost.id,
+            dir.path().join("gone").to_string_lossy().into_owned(),
+        )
+        .await?;
+    client
+        .run_settle(lost.id, RunStatus::Failed, None, None, None)
+        .await?;
+    let refused = client
+        .run_settle(lost.id, RunStatus::Completed, None, Some(130), None)
+        .await;
+    assert!(is_code(&refused, codes::INVALID), "{refused:?}");
+    assert!(format!("{refused:?}").contains("headSha"), "{refused:?}");
+    Ok(())
+}

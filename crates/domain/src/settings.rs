@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    DEFAULT_BROWSER_ROOT, DEFAULT_REPOSITORIES_ROOT, ForgeKind, IssueTrackerKind, SettingSource,
-    check_location,
+    DEFAULT_BROWSER_ROOT, DEFAULT_MAX_CONCURRENT_LOOPS, DEFAULT_REPOSITORIES_ROOT, ForgeKind,
+    IssueTrackerKind, MAX_LOOP_SLOTS, SettingSource, check_location,
 };
 
 /// The string forms of the forge kinds a host mapping or `forge.kind` may name: the strings of
@@ -49,6 +49,8 @@ pub enum SettingType {
     OptionalArguments,
     /// An array of sites, each normalized by [`normalize_site`]; an empty one is allowed.
     SiteList,
+    /// A whole number of loop slots, 1 to [`MAX_LOOP_SLOTS`].
+    LoopSlots,
 }
 
 /// A key a setting can be stored under. Unknown keys are errors.
@@ -83,6 +85,8 @@ pub enum SettingKey {
     /// The arguments the terminal's shell starts with (global only): `null` is
     /// [`DEFAULT_SHELL_ARGS`].
     TerminalShellArgs,
+    /// How many loops run at once (global only); a loop beyond it waits for a slot.
+    LoopsMaxConcurrent,
 }
 
 /// The arguments an interactive terminal shell starts with when `terminal.shellArgs` is unset:
@@ -104,7 +108,7 @@ pub enum SettingError {
 
 impl SettingKey {
     /// Every key, in a stable order.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::ForgeGithubEnabled,
         Self::ForgeGitlabEnabled,
         Self::ForgeBitbucketEnabled,
@@ -124,6 +128,7 @@ impl SettingKey {
         Self::IssuesJiraProject,
         Self::TerminalShell,
         Self::TerminalShellArgs,
+        Self::LoopsMaxConcurrent,
     ];
 
     /// The stored and wire name.
@@ -149,6 +154,7 @@ impl SettingKey {
             Self::IssuesJiraProject => "issues.jira.project",
             Self::TerminalShell => "terminal.shell",
             Self::TerminalShellArgs => "terminal.shellArgs",
+            Self::LoopsMaxConcurrent => "loops.maxConcurrent",
         }
     }
 
@@ -182,6 +188,7 @@ impl SettingKey {
             Self::IssuesTracker => SettingType::OptionalIssueTracker,
             Self::TerminalShell => SettingType::OptionalExecutable,
             Self::TerminalShellArgs => SettingType::OptionalArguments,
+            Self::LoopsMaxConcurrent => SettingType::LoopSlots,
         }
     }
 
@@ -201,6 +208,7 @@ impl SettingKey {
                 | Self::BrowserAllowedSites
                 | Self::TerminalShell
                 | Self::TerminalShellArgs
+                | Self::LoopsMaxConcurrent
         )
     }
 
@@ -224,6 +232,7 @@ impl SettingKey {
                 }
                 .to_owned(),
             ),
+            SettingType::LoopSlots => Value::from(DEFAULT_MAX_CONCURRENT_LOOPS),
         }
     }
 
@@ -315,6 +324,15 @@ impl SettingKey {
                 }
                 Ok(Value::Array(out.into_iter().map(Value::String).collect()))
             }
+            SettingType::LoopSlots => value
+                .as_i64()
+                .filter(|n| (1..=MAX_LOOP_SLOTS).contains(n))
+                .map(Value::from)
+                .ok_or_else(|| {
+                    bad(&format!(
+                        "must be a whole number from 1 to {MAX_LOOP_SLOTS}"
+                    ))
+                }),
             SettingType::Location => {
                 let text = text(value)?;
                 check_location(&text)
@@ -468,6 +486,18 @@ pub fn site_allowed(sites: &[String], host: &str) -> bool {
     })
 }
 
+/// The typed form of a `loops.maxConcurrent` value: how many loop slots there are, clamped to
+/// 1..=[`MAX_LOOP_SLOTS`]; [`DEFAULT_MAX_CONCURRENT_LOOPS`] when it is not a number (which a
+/// validated value always is).
+#[must_use]
+pub fn loop_slots(value: &Value) -> usize {
+    let slots = value
+        .as_i64()
+        .unwrap_or(DEFAULT_MAX_CONCURRENT_LOOPS)
+        .clamp(1, MAX_LOOP_SLOTS);
+    usize::try_from(slots).unwrap_or(1)
+}
+
 /// The typed form of a `forge.hostMappings` value (host to kind). Entries that do not parse are
 /// skipped, which a validated value never has.
 #[must_use]
@@ -512,6 +542,35 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn loop_slots_are_a_global_whole_number_from_one_to_the_pool() {
+        let key = SettingKey::LoopsMaxConcurrent;
+        assert_eq!(key.as_str(), "loops.maxConcurrent");
+        assert_eq!(key.default_value(), json!(DEFAULT_MAX_CONCURRENT_LOOPS));
+        assert_eq!(key.validate_for(&json!(5), true), Ok(json!(5)));
+        assert_eq!(
+            key.validate_for(&json!(MAX_LOOP_SLOTS), true),
+            Ok(json!(MAX_LOOP_SLOTS))
+        );
+        for bad in [
+            json!(0),
+            json!(MAX_LOOP_SLOTS + 1),
+            json!(2.5),
+            json!("3"),
+            json!(null),
+        ] {
+            assert!(key.validate(&bad).is_err(), "{bad} is refused");
+        }
+        assert_eq!(
+            key.validate_for(&json!(2), false),
+            Err(SettingError::GlobalOnly("loops.maxConcurrent"))
+        );
+        assert_eq!(loop_slots(&json!(4)), 4);
+        assert_eq!(loop_slots(&json!(0)), 1);
+        assert_eq!(loop_slots(&json!(1000)), 16);
+        assert_eq!(loop_slots(&Value::Null), 3);
+    }
 
     #[test]
     fn every_default_is_valid_for_its_key() {

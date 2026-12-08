@@ -1,0 +1,807 @@
+//! Loops and chains (OT plan 01a25266): the plan guard of decision 4, loops by id with their
+//! attempts and delegation limits, chains by id running side by side, what a restart leaves, the
+//! change events, and ADR-25's unlink guard extended to active loops.
+
+use ot_api::domain::{
+    ChainEntryState, ChainId, ChainRefusal, ChainSettings, ChainState, ChatAccess, LoopId,
+    LoopOrigin, LoopOverrides, LoopRefusal, LoopState, MAX_CHILDREN_PER_LOOP, NewPlan, NewProject,
+    NewRepository, PlanHolder, PlanId, ProjectId, RunId,
+};
+use ot_api::{ChainDetail, ChainSettingsPatch, Change, LoopSettingsPatch};
+use ot_store::{
+    ChainEntryStart, INTERRUPTED_REASON, NewChain, NewLoop, Refusal, Store, StoreError,
+};
+
+async fn store() -> anyhow::Result<(tempfile::TempDir, Store)> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(&dir.path().join("otd.db")).await?;
+    Ok((dir, store))
+}
+
+async fn plan_in(store: &Store, project: Option<ProjectId>) -> anyhow::Result<PlanId> {
+    Ok(store
+        .create_plan(NewPlan {
+            title: "p".to_owned(),
+            author: "visormatt".to_owned(),
+            category: "feature".to_owned(),
+            project_id: project,
+            ..NewPlan::default()
+        })
+        .await?
+        .id)
+}
+
+async fn plan(store: &Store) -> anyhow::Result<PlanId> {
+    plan_in(store, None).await
+}
+
+fn user_loop(plan_id: PlanId) -> NewLoop {
+    NewLoop {
+        plan_id,
+        parent_loop_id: None,
+        overrides: LoopOverrides::default(),
+        access_cap: None,
+    }
+}
+
+fn child_loop(plan_id: PlanId, parent: LoopId) -> NewLoop {
+    NewLoop {
+        plan_id,
+        parent_loop_id: Some(parent),
+        overrides: LoopOverrides::default(),
+        access_cap: None,
+    }
+}
+
+fn new_chain(name: &str, plan_ids: Vec<PlanId>) -> NewChain {
+    NewChain {
+        name: name.to_owned(),
+        plan_ids,
+        ..NewChain::default()
+    }
+}
+
+fn loop_refusal<T: std::fmt::Debug>(result: Result<T, StoreError>) -> anyhow::Result<LoopRefusal> {
+    match result {
+        Err(StoreError::Refused(Refusal::Loop(refusal))) => Ok(refusal),
+        other => anyhow::bail!("expected a loop refusal, got {other:?}"),
+    }
+}
+
+fn chain_refusal<T: std::fmt::Debug>(
+    result: Result<T, StoreError>,
+) -> anyhow::Result<ChainRefusal> {
+    match result {
+        Err(StoreError::Refused(Refusal::Chain(refusal))) => Ok(refusal),
+        other => anyhow::bail!("expected a chain refusal, got {other:?}"),
+    }
+}
+
+/// The holder a `PlanBusy` refusal names.
+fn holder<T: std::fmt::Debug>(result: Result<T, StoreError>) -> anyhow::Result<PlanHolder> {
+    match loop_refusal(result)? {
+        LoopRefusal::PlanBusy { holder, .. } => Ok(holder),
+        other => anyhow::bail!("expected PlanBusy, got {other:?}"),
+    }
+}
+
+async fn run_of(store: &Store, plan_id: PlanId) -> anyhow::Result<RunId> {
+    Ok(store
+        .register_run(plan_id, "stub".to_owned(), None, None)
+        .await?
+        .id)
+}
+
+/// Begin the chain's first queued entry, as the runner will.
+async fn begin_next(store: &Store, chain: ChainId) -> anyhow::Result<(PlanId, ChainDetail)> {
+    let detail = store.chain(chain).await?;
+    let plan_id = detail
+        .next_queued()
+        .map(|item| item.entry.plan_id)
+        .ok_or_else(|| anyhow::anyhow!("nothing queued"))?;
+    let run_id = run_of(store, plan_id).await?;
+    let detail = store
+        .begin_chain_entry(
+            chain,
+            plan_id,
+            ChainEntryStart {
+                loop_id: LoopId::new_v7(),
+                run_id,
+                branch: Some(format!("ot/{plan_id}")),
+                base_branch: Some("main".to_owned()),
+                base_plan_id: None,
+            },
+        )
+        .await?;
+    Ok((plan_id, detail))
+}
+
+fn entry_state(detail: &ChainDetail, plan_id: PlanId) -> Option<ChainEntryState> {
+    detail
+        .entries
+        .iter()
+        .find(|item| item.entry.plan_id == plan_id)
+        .map(|item| item.entry.state)
+}
+
+#[tokio::test]
+async fn a_users_loop_waits_and_blocks_a_second_loop_of_its_plan() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let p = plan(&store).await?;
+    let first = store.create_loop(user_loop(p)).await?;
+    assert_eq!(first.state, LoopState::Waiting);
+    assert_eq!(first.origin, LoopOrigin::User);
+    assert_eq!(first.depth, 0);
+    assert!(first.settings.auto_start_children);
+
+    assert_eq!(
+        holder(store.create_loop(user_loop(p)).await)?,
+        PlanHolder::Loop {
+            loop_id: first.id,
+            state: LoopState::Waiting
+        }
+    );
+    assert_eq!(
+        store.plan_holder(p).await?,
+        Some(PlanHolder::Loop {
+            loop_id: first.id,
+            state: LoopState::Waiting
+        })
+    );
+
+    // A paused loop lets go of the plan, and starting it again asks the guard again.
+    store.pause_loop(first.id).await?;
+    assert_eq!(store.plan_holder(p).await?, None);
+    let second = store.create_loop(user_loop(p)).await?;
+    assert_eq!(
+        holder(store.start_loop(first.id).await)?,
+        PlanHolder::Loop {
+            loop_id: second.id,
+            state: LoopState::Waiting
+        }
+    );
+    assert!(matches!(
+        store.create_loop(user_loop(PlanId::new_v7())).await,
+        Err(StoreError::NotFound("plan"))
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn attempts_link_to_their_loop_and_a_retry_is_a_new_attempt() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let p = plan(&store).await?;
+    let other = plan(&store).await?;
+    let looped = store.create_loop(user_loop(p)).await?;
+
+    // An attempt must be a run of the loop's plan.
+    let stranger = run_of(&store, other).await?;
+    assert!(matches!(
+        store.begin_loop_attempt(looped.id, stranger).await,
+        Err(StoreError::NotFound(_))
+    ));
+    let first = run_of(&store, p).await?;
+    let running = store.begin_loop_attempt(looped.id, first).await?;
+    assert_eq!(running.state, LoopState::Running);
+    assert!(running.started_at.is_some());
+    // Running cannot begin again, nor pause.
+    assert!(matches!(
+        loop_refusal(store.begin_loop_attempt(looped.id, first).await)?,
+        LoopRefusal::IllegalTransition { .. }
+    ));
+    assert!(matches!(
+        loop_refusal(store.pause_loop(looped.id).await)?,
+        LoopRefusal::IllegalTransition { .. }
+    ));
+    let failed = store
+        .settle_loop(looped.id, LoopState::Failed, Some("tests failed"))
+        .await?;
+    assert_eq!(failed.state, LoopState::Failed);
+    assert_eq!(failed.failure_reason.as_deref(), Some("tests failed"));
+    assert!(failed.finished_at.is_some());
+    assert!(matches!(
+        store.settle_loop(looped.id, LoopState::Waiting, None).await,
+        Err(StoreError::Invalid(_))
+    ));
+
+    // A retry waits again and takes a second attempt.
+    let retried = store.start_loop(looped.id).await?;
+    assert_eq!(retried.state, LoopState::Waiting);
+    assert_eq!(retried.failure_reason, None);
+    let second = run_of(&store, p).await?;
+    store.begin_loop_attempt(looped.id, second).await?;
+    let done = store.settle_loop(looped.id, LoopState::Done, None).await?;
+    assert_eq!(done.state, LoopState::Done);
+    let attempts: Vec<RunId> = store
+        .list_runs(p)
+        .await?
+        .into_iter()
+        .map(|run| run.id)
+        .collect();
+    assert!(attempts.contains(&first) && attempts.contains(&second));
+    // Done is final.
+    assert!(matches!(
+        loop_refusal(store.start_loop(looped.id).await)?,
+        LoopRefusal::IllegalTransition { .. }
+    ));
+    assert_eq!(store.plan_loops(p).await?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_chain_entry_holds_its_plan_until_done_or_skipped() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let p = plan(&store).await?;
+    let q = plan(&store).await?;
+    let a = store
+        .create_chain(NewChain {
+            start: true,
+            ..new_chain("a", vec![p, q])
+        })
+        .await?;
+    let a_id = a.chain.id;
+    assert_eq!(a.chain.state, ChainState::Running);
+
+    // Queued: a loop, or another chain, is refused, naming the chain.
+    let queued = PlanHolder::Chain {
+        chain_id: a_id,
+        name: "a".to_owned(),
+        state: ChainEntryState::Queued,
+    };
+    assert_eq!(holder(store.create_loop(user_loop(p)).await)?, queued);
+    assert_eq!(
+        holder(store.create_chain(new_chain("b", vec![p])).await)?,
+        queued
+    );
+    let b = store
+        .create_chain(new_chain("b", Vec::new()))
+        .await?
+        .chain
+        .id;
+    assert_eq!(holder(store.chain_add(b, &[p]).await)?, queued);
+    // In the same chain it is already there.
+    assert!(matches!(
+        chain_refusal(store.chain_add(a_id, &[p]).await)?,
+        ChainRefusal::AlreadyInChain { .. }
+    ));
+
+    // Running: its loop is the holder, running, made by the chain.
+    let (_, detail) = begin_next(&store, a_id).await?;
+    let loop_id = detail.entries[0]
+        .entry
+        .loop_id
+        .ok_or_else(|| anyhow::anyhow!("the entry has no loop"))?;
+    let entry_loop = store
+        .get_loop(loop_id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("no loop"))?;
+    assert_eq!(entry_loop.state, LoopState::Running);
+    assert_eq!(
+        holder(store.create_loop(user_loop(p)).await)?,
+        PlanHolder::Loop {
+            loop_id,
+            state: LoopState::Running
+        }
+    );
+
+    // Failed: the loop failed with it, and the entry still holds the plan.
+    let after = store
+        .finish_chain_entry(a_id, p, ChainEntryState::Failed, Some("boom"))
+        .await?;
+    assert_eq!(entry_state(&after, p), Some(ChainEntryState::Failed));
+    let failed_loop = store.get_loop(loop_id).await?;
+    assert_eq!(failed_loop.map(|l| l.state), Some(LoopState::Failed));
+    assert_eq!(
+        holder(store.create_loop(user_loop(p)).await)?,
+        PlanHolder::Chain {
+            chain_id: a_id,
+            name: "a".to_owned(),
+            state: ChainEntryState::Failed
+        }
+    );
+    // Retrying the failed loop on its own is refused too: the chain holds the plan.
+    assert!(matches!(
+        holder(store.start_loop(loop_id).await)?,
+        PlanHolder::Chain { .. }
+    ));
+
+    // A retry in its own chain is allowed; skipping releases the plan.
+    store.chain_retry(a_id, p).await?;
+    store
+        .finish_chain_entry(a_id, p, ChainEntryState::Skipped, Some("not now"))
+        .await?;
+    assert_eq!(store.plan_holder(p).await?, None);
+    store.chain_add(b, &[p]).await?;
+    // Now b holds it, so a's skipped entry cannot be retried.
+    assert_eq!(
+        holder(store.chain_retry(a_id, p).await)?,
+        PlanHolder::Chain {
+            chain_id: b,
+            name: "b".to_owned(),
+            state: ChainEntryState::Queued
+        }
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn chains_run_side_by_side_one_entry_each() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let (p, q, r) = (
+        plan(&store).await?,
+        plan(&store).await?,
+        plan(&store).await?,
+    );
+    let a = store
+        .create_chain(NewChain {
+            start: true,
+            ..new_chain("a", vec![p, q])
+        })
+        .await?
+        .chain
+        .id;
+    let b = store
+        .create_chain(NewChain {
+            start: true,
+            ..new_chain("b", vec![r])
+        })
+        .await?
+        .chain
+        .id;
+    begin_next(&store, a).await?;
+    begin_next(&store, b).await?;
+    assert_eq!(store.active_loops().await?.len(), 2);
+    // But only one entry per chain.
+    let run = run_of(&store, q).await?;
+    let start = ChainEntryStart {
+        loop_id: LoopId::new_v7(),
+        run_id: run,
+        branch: None,
+        base_branch: None,
+        base_plan_id: None,
+    };
+    assert!(matches!(
+        chain_refusal(store.begin_chain_entry(a, q, start.clone()).await)?,
+        ChainRefusal::AnotherRunning { plan_id, .. } if plan_id == p
+    ));
+    // A chain that is not running begins nothing.
+    store
+        .finish_chain_entry(a, p, ChainEntryState::Done, None)
+        .await?;
+    store.pause_chain(a).await?;
+    store.halt_chain(a).await?;
+    assert!(matches!(
+        chain_refusal(store.begin_chain_entry(a, q, start).await)?,
+        ChainRefusal::ChainNotRunning {
+            state: ChainState::Paused,
+            ..
+        }
+    ));
+    assert_eq!(
+        store.list_chains().await?.len(),
+        3,
+        "a, b and the migrated Queue"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn chain_writes_take_ids_and_keep_their_rules() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let (p, q, r) = (
+        plan(&store).await?,
+        plan(&store).await?,
+        plan(&store).await?,
+    );
+    let chain = store.create_chain(new_chain("c", vec![p, q, r])).await?;
+    let id = chain.chain.id;
+    assert_eq!(chain.chain.state, ChainState::Idle);
+    assert!(chain.chain.settings.stack);
+
+    let reordered = store.chain_reorder(id, &[r, p, q]).await?;
+    let order: Vec<PlanId> = reordered.entries.iter().map(|i| i.entry.plan_id).collect();
+    assert_eq!(order, [r, p, q]);
+    store.chain_remove(id, q).await?;
+    assert!(matches!(
+        store.chain_reorder(id, &[r]).await,
+        Err(StoreError::Invalid(_))
+    ));
+
+    let patched = store
+        .update_chain_settings(
+            id,
+            ChainSettingsPatch {
+                name: Some("renamed".to_owned()),
+                stack: Some(false),
+                model: "opus".to_owned().into(),
+                ..ChainSettingsPatch::default()
+            },
+        )
+        .await?;
+    assert_eq!(patched.chain.name, "renamed");
+    assert!(!patched.chain.settings.stack);
+    assert_eq!(patched.chain.settings.model.as_deref(), Some("opus"));
+    assert!(matches!(
+        store
+            .update_chain_settings(
+                id,
+                ChainSettingsPatch {
+                    name: Some("  ".to_owned()),
+                    ..ChainSettingsPatch::default()
+                }
+            )
+            .await,
+        Err(StoreError::Invalid(_))
+    ));
+
+    // The chain's model goes to the loop its entry starts.
+    store.start_chain(id).await?;
+    let (first, detail) = begin_next(&store, id).await?;
+    assert_eq!(first, r);
+    let loop_id = detail.entries[0]
+        .entry
+        .loop_id
+        .ok_or_else(|| anyhow::anyhow!("no loop"))?;
+    let entry_loop = store
+        .get_loop(loop_id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("no loop"))?;
+    assert_eq!(entry_loop.settings.model.as_deref(), Some("opus"));
+    // A chain with an entry running cannot be deleted; stopping waits for it.
+    assert!(chain_refusal(store.delete_chain(id).await).is_ok());
+    let stopped = store.stop_chain(id).await?;
+    assert!(stopped.chain.stop_requested_at.is_some());
+    assert!(matches!(
+        chain_refusal(store.start_chain(id).await)?,
+        ChainRefusal::StopPending { .. }
+    ));
+    let settled = store
+        .finish_chain_entry(id, r, ChainEntryState::Done, None)
+        .await?;
+    assert_eq!(settled.chain.stop_requested_at, None);
+    assert_eq!(
+        store.get_loop(loop_id).await?.map(|l| l.state),
+        Some(LoopState::Done)
+    );
+    let cleared = store.chain_clear_finished(id).await?;
+    assert_eq!(cleared.entries.len(), 1);
+    store.delete_chain(id).await?;
+    assert!(matches!(
+        store.chain(id).await,
+        Err(StoreError::NotFound("chain"))
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn children_inherit_and_respect_the_delegation_limits() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let root_plan = plan(&store).await?;
+    let root = store
+        .create_loop(NewLoop {
+            overrides: LoopOverrides {
+                driver: Some("claude".to_owned()),
+                model: Some("opus".to_owned()),
+                ..LoopOverrides::default()
+            },
+            ..user_loop(root_plan)
+        })
+        .await?;
+
+    let child_plan = plan(&store).await?;
+    let child = store
+        .create_loop(NewLoop {
+            overrides: LoopOverrides {
+                model: Some("sonnet".to_owned()),
+                ..LoopOverrides::default()
+            },
+            ..child_loop(child_plan, root.id)
+        })
+        .await?;
+    assert_eq!(child.origin, LoopOrigin::Agent);
+    assert_eq!(child.depth, 1);
+    assert_eq!(child.parent_loop_id, Some(root.id));
+    assert_eq!(child.state, LoopState::Waiting, "the parent auto-starts");
+    assert_eq!(child.settings.driver.as_deref(), Some("claude"));
+    assert_eq!(child.settings.model.as_deref(), Some("sonnet"));
+
+    // With auto-start children off, the grandchild lands paused, and cannot delegate itself.
+    store
+        .update_loop_settings(
+            child.id,
+            LoopSettingsPatch {
+                auto_start_children: Some(false),
+                ..LoopSettingsPatch::default()
+            },
+        )
+        .await?;
+    let grandchild = store
+        .create_loop(child_loop(plan(&store).await?, child.id))
+        .await?;
+    assert_eq!(grandchild.depth, 2);
+    assert_eq!(grandchild.state, LoopState::Paused);
+    assert!(!grandchild.settings.auto_start_children);
+    assert!(matches!(
+        loop_refusal(
+            store
+                .create_loop(child_loop(plan(&store).await?, grandchild.id))
+                .await
+        )?,
+        LoopRefusal::TooDeep { .. }
+    ));
+    // A delegated chain under a parent that does not auto-start lands paused.
+    let paused_chain = store
+        .create_chain(NewChain {
+            parent_loop_id: Some(child.id),
+            ..new_chain("proposal", vec![plan(&store).await?])
+        })
+        .await?;
+    assert_eq!(paused_chain.chain.state, ChainState::Paused);
+    assert_eq!(paused_chain.chain.origin, LoopOrigin::Agent);
+
+    // The root has one child; a chain counts as one whatever its length.
+    let long = vec![
+        plan(&store).await?,
+        plan(&store).await?,
+        plan(&store).await?,
+    ];
+    let chain = store
+        .create_chain(NewChain {
+            parent_loop_id: Some(root.id),
+            ..new_chain("delegated", long)
+        })
+        .await?;
+    assert_eq!(chain.chain.state, ChainState::Running);
+    // Its entries' loops are the root's children, but the chain still counts once.
+    begin_next(&store, chain.chain.id).await?;
+    for _ in 2..MAX_CHILDREN_PER_LOOP {
+        store
+            .create_loop(child_loop(plan(&store).await?, root.id))
+            .await?;
+    }
+    assert!(matches!(
+        loop_refusal(
+            store
+                .create_loop(child_loop(plan(&store).await?, root.id))
+                .await
+        )?,
+        LoopRefusal::TooManyChildren { .. }
+    ));
+    let children = store.loop_children(root.id).await?;
+    assert_eq!(children.chains, [chain.chain.id]);
+    assert_eq!(
+        usize::try_from(MAX_CHILDREN_PER_LOOP)? - 1,
+        children.loops.len(),
+        "four direct loops; the chain entry's loop is the chain's"
+    );
+
+    // Deleting a parent unlinks its children; an active loop cannot be deleted.
+    assert!(matches!(
+        store.delete_loop(child.id).await,
+        Err(StoreError::Invalid(_))
+    ));
+    store.stop_loop(child.id, Some("not needed")).await?;
+    store.delete_loop(child.id).await?;
+    let orphan = store
+        .get_loop(grandchild.id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("the grandchild went with its parent"))?;
+    assert_eq!(orphan.parent_loop_id, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn active_loops_come_in_slot_order() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let parent = store.create_loop(user_loop(plan(&store).await?)).await?;
+    let parent_run = run_of(&store, parent.plan_id).await?;
+    store.begin_loop_attempt(parent.id, parent_run).await?;
+    let agent = store
+        .create_loop(child_loop(plan(&store).await?, parent.id))
+        .await?;
+    let user = store.create_loop(user_loop(plan(&store).await?)).await?;
+    let order: Vec<LoopId> = store
+        .active_loops()
+        .await?
+        .into_iter()
+        .map(|l| l.id)
+        .collect();
+    assert_eq!(order, [parent.id, user.id, agent.id]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_restart_fails_running_loops_and_pauses_their_chains() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let (p, q) = (plan(&store).await?, plan(&store).await?);
+    let chain = store
+        .create_chain(NewChain {
+            start: true,
+            ..new_chain("c", vec![p])
+        })
+        .await?
+        .chain
+        .id;
+    let (_, detail) = begin_next(&store, chain).await?;
+    let entry_loop = detail.entries[0]
+        .entry
+        .loop_id
+        .ok_or_else(|| anyhow::anyhow!("no loop"))?;
+    let alone = store.create_loop(user_loop(q)).await?;
+    let run = run_of(&store, q).await?;
+    store.begin_loop_attempt(alone.id, run).await?;
+    let waiting = store.create_loop(user_loop(plan(&store).await?)).await?;
+
+    let (interrupted, after) = store.mark_chain_interrupted(chain).await?;
+    assert_eq!(interrupted, Some(p));
+    assert_eq!(after.chain.state, ChainState::Paused);
+    let entry = &after.entries[0].entry;
+    assert_eq!(entry.state, ChainEntryState::Failed);
+    assert_eq!(entry.failure_reason.as_deref(), Some(INTERRUPTED_REASON));
+    assert!(entry.interrupted_at.is_some());
+    assert_eq!(
+        store.get_loop(entry_loop).await?.map(|l| l.state),
+        Some(LoopState::Failed)
+    );
+    // A second pass finds nothing to do.
+    assert_eq!(store.mark_chain_interrupted(chain).await?.0, None);
+
+    assert_eq!(store.mark_loops_interrupted().await?, [alone.id]);
+    let alone = store
+        .get_loop(alone.id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("no loop"))?;
+    assert_eq!(alone.state, LoopState::Failed);
+    assert_eq!(alone.failure_reason.as_deref(), Some(INTERRUPTED_REASON));
+    assert_eq!(
+        store.get_loop(waiting.id).await?.map(|l| l.state),
+        Some(LoopState::Waiting),
+        "a waiting loop waits on"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn changes_name_the_loop_or_chain() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let since = store
+        .changes_after(0, 1000)
+        .await?
+        .last()
+        .map_or(0, |event| event.event_id);
+    let p = plan(&store).await?;
+    let looped = store.create_loop(user_loop(p)).await?;
+    store.pause_loop(looped.id).await?;
+    // A repeat changes nothing and announces nothing.
+    store.pause_loop(looped.id).await?;
+    let chain = store
+        .create_chain(new_chain("c", Vec::new()))
+        .await?
+        .chain
+        .id;
+    let replayed: Vec<Change> = store
+        .changes_after(since, 100)
+        .await?
+        .into_iter()
+        .map(|event| event.change)
+        .collect();
+    assert_eq!(
+        replayed,
+        [
+            Change::LoopChanged(looped.id),
+            Change::LoopChanged(looped.id),
+            Change::ChainChanged(chain),
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_repository_with_an_active_loop_cannot_be_unlinked() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let project = store
+        .create_project(NewProject {
+            name: "p".to_owned(),
+            ..NewProject::default()
+        })
+        .await?
+        .project;
+    let repo = store
+        .register_repository(NewRepository {
+            name: "app".to_owned(),
+            ..NewRepository::default()
+        })
+        .await?;
+    store.link_repository(project.id, repo.id).await?;
+    // The plan names no repository: it runs in the project's only one (ADR-25).
+    let p = plan_in(&store, Some(project.id)).await?;
+    let looped = store.create_loop(user_loop(p)).await?;
+    match store.unlink_repository(project.id, repo.id).await {
+        Err(StoreError::Refused(Refusal::RepositoryInUse { plans, .. })) => assert_eq!(plans, 1),
+        other => anyhow::bail!("expected RepositoryInUse, got {other:?}"),
+    }
+    store.stop_loop(looped.id, None).await?;
+    store.unlink_repository(project.id, repo.id).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_delegated_chain_needs_a_plan_and_a_name() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    assert!(matches!(
+        store.create_chain(new_chain(" ", Vec::new())).await,
+        Err(StoreError::Invalid(_))
+    ));
+    assert!(matches!(
+        chain_refusal(
+            store
+                .create_chain(NewChain {
+                    start: true,
+                    ..new_chain("empty", Vec::new())
+                })
+                .await
+        )?,
+        ChainRefusal::NothingQueued { .. }
+    ));
+    assert!(matches!(
+        store
+            .create_chain(NewChain {
+                settings: ChainSettings {
+                    driver: Some(String::new()),
+                    ..ChainSettings::default()
+                },
+                ..new_chain("blank", Vec::new())
+            })
+            .await,
+        Err(StoreError::Invalid(_))
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_delegated_chains_loops_take_its_lineage_and_cap() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let root = store.create_loop(user_loop(plan(&store).await?)).await?;
+    let entry_plan = plan(&store).await?;
+    let chain = store
+        .create_chain(NewChain {
+            parent_loop_id: Some(root.id),
+            access_cap: Some(ChatAccess::AutoAcceptEdits),
+            ..new_chain("Delegated", vec![entry_plan])
+        })
+        .await?;
+    assert_eq!(chain.chain.access_cap, Some(ChatAccess::AutoAcceptEdits));
+    let (_, detail) = begin_next(&store, chain.chain.id).await?;
+    let loop_id = detail
+        .running()
+        .and_then(|item| item.entry.loop_id)
+        .ok_or_else(|| anyhow::anyhow!("no loop began"))?;
+    let looped = store
+        .get_loop(loop_id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("the entry's loop is missing"))?;
+    assert_eq!(looped.parent_loop_id, Some(root.id));
+    assert_eq!(looped.depth, 1);
+    assert_eq!(looped.origin, LoopOrigin::Agent);
+    assert_eq!(looped.access_cap, Some(ChatAccess::AutoAcceptEdits));
+    // The chain is the one child: its loop is not listed on its own.
+    let children = store.loop_children(root.id).await?;
+    assert!(children.loops.is_empty());
+    assert_eq!(children.chains, vec![chain.chain.id]);
+
+    // Deleting the parent unlinks the chain and its loop.
+    store.stop_loop(root.id, None).await?;
+    store.delete_loop(root.id).await?;
+    assert_eq!(
+        store.chain(chain.chain.id).await?.chain.parent_loop_id,
+        None
+    );
+    assert_eq!(
+        store
+            .get_loop(loop_id)
+            .await?
+            .map(|item| item.parent_loop_id),
+        Some(None)
+    );
+    Ok(())
+}

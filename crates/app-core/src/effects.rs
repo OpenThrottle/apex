@@ -148,33 +148,25 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(Event::LiveThreads(event));
         }
-        Effect::LoadLoopQueue { generation } => {
-            let event = match client.loop_queue_get().await {
-                Ok(queue) => crate::loop_queue::Event::Loaded { generation, queue },
+        Effect::LoadLoops { generation } => {
+            let event = match client.loop_overview().await {
+                Ok(overview) => crate::loops::Event::Loaded {
+                    generation,
+                    overview,
+                },
                 Err(failure) => {
                     out.failed(&failure);
-                    crate::loop_queue::Event::LoadFailed { generation }
+                    crate::loops::Event::LoadFailed { generation }
                 }
             };
-            out.send(Event::LoopQueue(event));
+            out.send(Event::Loops(event));
         }
-        Effect::WriteLoopQueue { write } => {
-            use crate::loop_queue::LoopQueueWrite as W;
-            let outcome = match &write {
-                W::Add(ids) => client.loop_queue_add(ids.clone()).await,
-                W::Remove(id) => client.loop_queue_remove(*id).await,
-                W::Reorder(ids) => client.loop_queue_reorder(ids.clone()).await,
-                W::Retry(id) => client.loop_queue_retry(*id).await,
-                W::ClearFinished => client.loop_queue_clear_finished().await,
-                W::Settings(patch) => client.loop_queue_update_settings(patch.clone()).await,
-                W::Start => client.loop_queue_start().await,
-                W::Pause => client.loop_queue_pause().await,
-                W::Stop => client.loop_queue_stop().await,
-            };
+        Effect::WriteLoops { write } => {
+            let outcome = write_loops(client, &write).await;
             if let Err(failure) = &outcome {
                 out.failed(failure);
             }
-            out.send(Event::LoopQueue(crate::loop_queue::Event::Written {
+            out.send(Event::Loops(crate::loops::Event::Written {
                 write,
                 outcome,
             }));
@@ -389,6 +381,19 @@ pub(crate) async fn perform<C: AppClient>(
                 Err(failure) => {
                     out.failed(&failure);
                     run_screen::Event::CloseOutFailed { failure }
+                }
+            };
+            out.send(Event::Run(event));
+        }
+        Effect::MarkRunRecovered { run_id, pr_number } => {
+            let event = match client.run_mark_recovered(run_id, pr_number).await {
+                Ok(settled) => run_screen::Event::Recovered {
+                    run: settled.run,
+                    changed: settled.changed,
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    run_screen::Event::RecoverFailed { failure }
                 }
             };
             out.send(Event::Run(event));
@@ -2500,6 +2505,77 @@ type Loaded = (
     Vec<ot_client::domain::Task>,
     Vec<ot_client::domain::PlanRun>,
 );
+
+/// Carry out one write to the loops and chains: a chain write answers with the whole chain.
+async fn write_loops<C: AppClient>(
+    client: &C,
+    write: &crate::loops::LoopsWrite,
+) -> Result<Option<ot_client::ChainDetail>, ClientFailure> {
+    use crate::loops::{ChainWrite as C, LoopsWrite as W};
+    Ok(match write {
+        W::StartLoop(plan) => {
+            client.loop_start(*plan).await?;
+            None
+        }
+        W::ResumeLoop(id) => {
+            client.loop_resume(*id).await?;
+            None
+        }
+        W::StopLoop { id, stop_children } => {
+            client.loop_stop(*id, *stop_children).await?;
+            None
+        }
+        W::DeleteLoop(id) => {
+            client.loop_delete(*id).await?;
+            None
+        }
+        W::LoopSettings(id, patch) => {
+            client.loop_update_settings(*id, patch.clone()).await?;
+            None
+        }
+        W::DelegatePlan { parent, plan_id } => {
+            client.loop_delegate(*parent, *plan_id).await?;
+            None
+        }
+        W::DelegateChain {
+            parent,
+            name,
+            plan_ids,
+        } => Some(
+            client
+                .chain_delegate(*parent, name.clone(), plan_ids.clone())
+                .await?,
+        ),
+        W::CreateChain { name, plan_ids } => {
+            Some(client.chain_create(name.clone(), plan_ids.clone()).await?)
+        }
+        W::DeleteChain(id) => {
+            client.chain_delete(*id).await?;
+            None
+        }
+        W::MaxConcurrent(slots) => {
+            client
+                .set_setting(
+                    SettingsScope::Global,
+                    SettingKey::LoopsMaxConcurrent,
+                    serde_json::Value::from(*slots),
+                )
+                .await?;
+            None
+        }
+        W::Chain(id, write) => Some(match write {
+            C::Add(ids) => client.chain_add(*id, ids.clone()).await?,
+            C::Remove(plan) => client.chain_remove(*id, *plan).await?,
+            C::Reorder(ids) => client.chain_reorder(*id, ids.clone()).await?,
+            C::Retry(plan) => client.chain_retry(*id, *plan).await?,
+            C::ClearFinished => client.chain_clear_finished(*id).await?,
+            C::Settings(patch) => client.chain_update_settings(*id, patch.clone()).await?,
+            C::Start => client.chain_start(*id).await?,
+            C::Pause => client.chain_pause(*id).await?,
+            C::Stop => client.chain_stop(*id).await?,
+        }),
+    })
+}
 
 async fn load_plan<C: AppClient>(client: &C, plan_id: PlanId) -> Result<Loaded, ClientFailure> {
     let plan = client.plan_get(plan_id).await?;

@@ -5,7 +5,9 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AgentAccountRecord, CheckoutId, JobId, PlanId, RunId, StatusParseError, UnixMillis};
+use crate::{
+    AgentAccountRecord, CheckoutId, JobId, LoopId, PlanId, RunId, StatusParseError, UnixMillis,
+};
 
 /// Where a run is. `Queued` and `InProgress` are open; the rest are settled and never change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -107,8 +109,26 @@ pub struct PlanRun {
     /// When the forge reported the run's pull request merged; none until then.
     #[serde(default)]
     pub pr_merged_at: Option<UnixMillis>,
-    /// Why it settled the way it did, when that is worth saying (a failure's cause).
+    /// Why it settled the way it did, when that is worth saying (a failure's cause). A run
+    /// recovered by hand keeps the failure it first settled with.
     pub settled_reason: Option<String>,
+    /// The ref its branch started from and its pull request targets, recorded when its worktree
+    /// was first prepared; a retarget (the stacked-on loop's pull request merged, or its branch
+    /// was deleted) moves it to the default branch. None until then, and for interactive runs.
+    #[serde(default)]
+    pub base_branch: Option<String>,
+    /// The commit `base_branch` pointed at when recorded. The runner works from this, never the
+    /// branch name, so deleting the base branch cannot fail the run.
+    #[serde(default)]
+    pub base_sha: Option<String>,
+    /// When a `FAILED` run was settled `COMPLETED` by hand ("Mark recovered") with the commit and
+    /// pull request its work shipped as. None for every other run.
+    #[serde(default)]
+    pub recovered_at: Option<UnixMillis>,
+    /// The loop this run is an attempt of (OT plan 01a25266); none for an interactive run or one
+    /// from before loops.
+    #[serde(default)]
+    pub loop_id: Option<LoopId>,
     /// The job that executes it; none for an interactive run.
     pub job_id: Option<JobId>,
     /// The account the run bills: that of the latest task session begun since the run was created

@@ -125,6 +125,22 @@ pub enum Event {
     CloseOutFailed {
         failure: ClientFailure,
     },
+    /// The user asked to mark a failed run recovered by hand: show the dialog.
+    RecoverTapped,
+    /// The dialog's pull request number field changed.
+    RecoverDraftChanged(String),
+    /// Mark recovered was pressed in the dialog.
+    RecoverConfirmed,
+    /// The dialog was dismissed.
+    RecoverDismissed,
+    /// `run.settle` answered: the run as it now is, and whether the call changed it.
+    Recovered {
+        run: PlanRun,
+        changed: bool,
+    },
+    RecoverFailed {
+        failure: ClientFailure,
+    },
     /// A row of the task rail was picked: show that task's output only.
     TaskSelected(TaskId),
     /// The All tasks / selected task switch.
@@ -149,6 +165,27 @@ pub struct CloseOutView {
     pub cancel_label: String,
     /// The settle is in flight: the choices are disabled.
     pub closing: bool,
+}
+
+/// The dialog that marks a failed run recovered by hand: the pull request its work shipped as.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecoverView {
+    pub heading: String,
+    pub message: String,
+    /// The field's label.
+    pub label: String,
+    pub placeholder: String,
+    /// The field's text as typed.
+    pub draft: String,
+    /// Said under the field when the text typed is not a pull request number.
+    pub error: Option<String>,
+    pub confirm_label: String,
+    pub can_confirm: bool,
+    /// Why Mark recovered is disabled; set whenever `can_confirm` is false.
+    pub confirm_disabled_reason: Option<String>,
+    pub cancel_label: String,
+    /// The settle is in flight: the field and the buttons are disabled.
+    pub recovering: bool,
 }
 
 /// One task row, ready to draw.
@@ -221,6 +258,8 @@ pub struct RunView {
     pub cancel_disabled_reason: Option<String>,
     /// The close-out confirmation, while it is open.
     pub close_out: Option<CloseOutView>,
+    /// The Mark recovered dialog, while it is open.
+    pub recover: Option<RecoverView>,
     /// The daemon is reachable.
     pub is_live: bool,
     /// From the offline cache, or the daemon is unreachable.
@@ -255,6 +294,12 @@ pub struct RunScreen {
     confirming_close_out: bool,
     /// A close-out settle is in flight.
     closing_out: bool,
+    /// The Mark recovered dialog is open.
+    confirming_recover: bool,
+    /// The pull request number typed in it.
+    recover_draft: String,
+    /// A Mark recovered settle is in flight.
+    recovering: bool,
     polling: bool,
     generation: u64,
     online: bool,
@@ -288,6 +333,9 @@ impl RunScreen {
             cancelling: false,
             confirming_close_out: false,
             closing_out: false,
+            confirming_recover: false,
+            recover_draft: String::new(),
+            recovering: false,
             polling: false,
             generation: 0,
             online: false,
@@ -360,6 +408,7 @@ impl RunScreen {
             self.starting = false;
             self.cancelling = false;
             self.closing_out = false;
+            self.recovering = false;
             self.polling = false;
         }
     }
@@ -620,6 +669,70 @@ impl RunScreen {
                     RetryTarget::Run(plan_id),
                 )
             }
+            Event::RecoverTapped => {
+                if self.recover_block().is_none() {
+                    self.confirming_recover = true;
+                    self.recover_draft.clear();
+                }
+                Vec::new()
+            }
+            Event::RecoverDraftChanged(text) => {
+                if self.confirming_recover && !self.recovering {
+                    self.recover_draft = text;
+                }
+                Vec::new()
+            }
+            Event::RecoverDismissed => {
+                if !self.recovering {
+                    self.confirming_recover = false;
+                }
+                Vec::new()
+            }
+            Event::RecoverConfirmed => {
+                let Some(run_id) = self.run.as_ref().map(|r| r.id) else {
+                    return Vec::new();
+                };
+                let Ok(pr_number) = parse_pr_number(&self.recover_draft) else {
+                    return Vec::new();
+                };
+                if !self.confirming_recover || self.recover_block().is_some() {
+                    return Vec::new();
+                }
+                self.recovering = true;
+                vec![Effect::MarkRunRecovered { run_id, pr_number }]
+            }
+            Event::Recovered { run, changed } => {
+                if self.run.as_ref().map(|r| r.id) != Some(run.id) {
+                    return Vec::new();
+                }
+                self.recovering = false;
+                self.confirming_recover = false;
+                self.recover_draft.clear();
+                self.run = Some(run);
+                // The run's tasks and the plan's own status changed with it.
+                self.loading = true;
+                let mut effects = vec![
+                    Effect::LoadRun { plan_id },
+                    Effect::ReloadPlans,
+                    Effect::Persist,
+                ];
+                if !changed {
+                    effects
+                        .push(Effect::Toast(Toast::info("Nothing changed").with_body(
+                            "The run was no longer failed, so nothing was recorded.",
+                        )));
+                }
+                effects
+            }
+            Event::RecoverFailed { failure } => {
+                self.recovering = false;
+                Toast::action_failed_retry(
+                    "Could not mark the run recovered",
+                    &failure,
+                    Intent::ConfirmMarkRunRecovered,
+                    RetryTarget::Run(plan_id),
+                )
+            }
             Event::TaskSelected(task_id) => {
                 if self.tasks.iter().any(|t| t.id == task_id) {
                     self.scope_task = Some(task_id);
@@ -746,6 +859,56 @@ impl RunScreen {
         })
     }
 
+    /// Whether Mark recovered is offered: the run failed, so its work may have been finished by
+    /// hand and shipped.
+    fn recover_offered(&self) -> bool {
+        self.run
+            .as_ref()
+            .is_some_and(|r| r.status == RunStatus::Failed)
+    }
+
+    /// Why Mark recovered cannot be used now; only asked of a run that offers it.
+    fn recover_block(&self) -> Option<String> {
+        if !self.recover_offered() {
+            Some("Only a failed run can be marked recovered".to_owned())
+        } else if !self.online {
+            Some(OFFLINE_REASON.to_owned())
+        } else if self.recovering {
+            Some("Marking the run recovered…".to_owned())
+        } else {
+            None
+        }
+    }
+
+    /// The Mark recovered dialog, while it is open.
+    fn recover_view(&self) -> Option<RecoverView> {
+        if !self.confirming_recover || !self.recover_offered() {
+            return None;
+        }
+        let parsed = parse_pr_number(&self.recover_draft);
+        let error = match &parsed {
+            Err(reason) if !self.recover_draft.trim().is_empty() => Some(reason.clone()),
+            _ => None,
+        };
+        let confirm_disabled_reason = self.recover_block().or_else(|| parsed.err());
+        Some(RecoverView {
+            heading: "Mark recovered".to_owned(),
+            message: "The work of this failed run was finished by hand. Record the pull request \
+                      it shipped as: the run becomes Completed, its loop and chain entry Done, \
+                      and its failure reason is kept."
+                .to_owned(),
+            label: "Pull request number".to_owned(),
+            placeholder: "123".to_owned(),
+            draft: self.recover_draft.clone(),
+            error,
+            confirm_label: "Mark recovered".to_owned(),
+            can_confirm: confirm_disabled_reason.is_none(),
+            confirm_disabled_reason,
+            cancel_label: "Cancel".to_owned(),
+            recovering: self.recovering,
+        })
+    }
+
     /// The tasks in the plan's run order.
     fn ordered_tasks(&self) -> Vec<&TaskSnapshot> {
         let mut ordered: Vec<&TaskSnapshot> = self.tasks.iter().collect();
@@ -845,6 +1008,7 @@ impl RunScreen {
         );
         let copy = self.output_text().is_empty().then_some("No output to copy");
         let close_out = self.close_out_block();
+        let recover = self.recover_block();
         run_layout::run_toolbar(&run_layout::ToolbarInput {
             plan_title: self.title(),
             live_run: self.is_open(),
@@ -855,6 +1019,8 @@ impl RunScreen {
             worktree_block: worktree.as_deref(),
             close_out_offered: self.close_out_offered(),
             close_out_block: close_out.as_deref(),
+            recover_offered: self.recover_offered(),
+            recover_block: recover.as_deref(),
             plan_id: &plan_id,
         })
     }
@@ -873,11 +1039,22 @@ impl RunScreen {
         let (run_status_label, run_tone) = match &self.run {
             None => ("No run yet".to_owned(), Tone::Neutral),
             Some(_) if cancelling => ("Cancelling…".to_owned(), Tone::Warning),
+            Some(run) if run.recovered_at.is_some() => (
+                format!("{} · recovered by hand", run_label(run.status)),
+                Tone::of_run(run.status),
+            ),
             Some(run) => (run_label(run.status).to_owned(), Tone::of_run(run.status)),
         };
         let (banner, banner_tone) = match (&self.error, &self.run) {
             (Some(error), _) => (Some(error.clone()), Tone::Danger),
             (None, Some(run)) => match run.status {
+                RunStatus::Completed if run.recovered_at.is_some() => (
+                    Some(run.settled_reason.as_ref().map_or_else(
+                        || "Recovered by hand after it failed".to_owned(),
+                        |r| format!("Recovered by hand after it failed: {r}"),
+                    )),
+                    Tone::Success,
+                ),
                 RunStatus::Completed => (Some("Run complete".to_owned()), Tone::Success),
                 RunStatus::Failed => {
                     (
@@ -1046,10 +1223,27 @@ impl RunScreen {
             can_cancel: cancel_disabled_reason.is_none(),
             cancel_disabled_reason,
             close_out: self.close_out_view(),
+            recover: self.recover_view(),
             is_live: self.online,
             stale: !self.online,
             loading: self.loading,
         }
+    }
+}
+
+/// The pull request number typed in the Mark recovered dialog: digits only, at least 1. The
+/// error says why the text is not one.
+fn parse_pr_number(text: &str) -> Result<i64, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("Enter the pull request number".to_owned());
+    }
+    if !text.chars().all(|c| c.is_ascii_digit()) {
+        return Err("Use digits only".to_owned());
+    }
+    match text.parse::<i64>() {
+        Ok(n) if n >= 1 => Ok(n),
+        _ => Err("Enter a pull request number of 1 or more".to_owned()),
     }
 }
 
@@ -1789,7 +1983,7 @@ mod tests {
         let primary = screen.toolbar().primary.expect("primary").action;
         assert_eq!(
             (primary.label.as_str(), &primary.intent),
-            ("Run plan", &Intent::StartRun)
+            ("Start loop", &Intent::StartRun)
         );
         screen.set_online(false);
         let primary = screen.toolbar().primary.expect("primary").action;
@@ -1833,15 +2027,15 @@ mod tests {
         }
         // An executor-owned run settles itself.
         assert!(more_labels(&open(RunStatus::InProgress, true)).is_empty());
-        // A settled run, `STALE` included, has nothing to close out.
-        for status in [
-            RunStatus::Completed,
-            RunStatus::Cancelled,
-            RunStatus::Failed,
-            RunStatus::Stale,
-        ] {
+        // A settled run, `STALE` included, has nothing to close out (a failed one offers Mark
+        // recovered instead).
+        for status in [RunStatus::Completed, RunStatus::Cancelled, RunStatus::Stale] {
             assert!(more_labels(&open(status, false)).is_empty(), "{status}");
         }
+        assert_eq!(
+            more_labels(&open(RunStatus::Failed, false)),
+            ["Mark recovered"]
+        );
         let mut screen = open(RunStatus::InProgress, false);
         screen.update(Event::CloseOutTapped);
         // Settled while the confirmation is open: it goes away.
@@ -1976,5 +2170,169 @@ mod tests {
         assert!(!toasts.is_empty());
         let confirm = screen.view().close_out.expect("still open");
         assert!(!confirm.closing && confirm.choices.iter().all(ToolbarActionView::enabled));
+    }
+
+    fn failed_screen() -> RunScreen {
+        let mut failed = run(PlanId::new_v7(), RunStatus::Failed);
+        failed.settled_reason = Some("tests failed".to_owned());
+        loaded(vec![snap(1, WorkStatus::Blocked)], vec![failed]).0
+    }
+
+    #[test]
+    fn mark_recovered_is_offered_only_for_a_failed_run() {
+        let plan = PlanId::new_v7();
+        for status in [
+            RunStatus::Queued,
+            RunStatus::InProgress,
+            RunStatus::Completed,
+            RunStatus::Cancelled,
+            RunStatus::Stale,
+        ] {
+            let mut r = run(plan, status);
+            r.job_id = Some(JobId::new_v7());
+            let (mut screen, _) = loaded(vec![snap(1, WorkStatus::InProgress)], vec![r]);
+            assert!(
+                !more_labels(&screen).contains(&"Mark recovered".to_owned()),
+                "{status}"
+            );
+            screen.update(Event::RecoverTapped);
+            assert_eq!(screen.view().recover, None, "{status}");
+        }
+        let screen = failed_screen();
+        let action = screen.toolbar().more.remove(0);
+        assert_eq!(
+            (action.label.as_str(), &action.intent),
+            ("Mark recovered", &Intent::MarkRunRecovered)
+        );
+        assert!(action.enabled());
+    }
+
+    #[test]
+    fn mark_recovered_is_disabled_offline_and_cannot_be_opened() {
+        let mut screen = failed_screen();
+        screen.set_online(false);
+        let action = screen.toolbar().more.remove(0);
+        assert_eq!(action.disabled_reason.as_deref(), Some(OFFLINE_REASON));
+        assert!(screen.update(Event::RecoverTapped).is_empty());
+        assert_eq!(screen.view().recover, None);
+    }
+
+    #[test]
+    fn the_recover_dialog_takes_only_a_pull_request_number_of_one_or_more() {
+        let mut screen = failed_screen();
+        // Confirming without having been asked does nothing.
+        assert!(screen.update(Event::RecoverConfirmed).is_empty());
+
+        screen.update(Event::RecoverTapped);
+        let dialog = screen.view().recover.expect("dialog");
+        assert_eq!(dialog.heading, "Mark recovered");
+        assert_eq!(dialog.confirm_label, "Mark recovered");
+        // Blank: disabled, but no error until something is typed.
+        assert!(!dialog.can_confirm && dialog.error.is_none());
+        assert!(dialog.confirm_disabled_reason.is_some());
+        for bad in [
+            "",
+            "  ",
+            "0",
+            "abc",
+            "#12",
+            "1.5",
+            "-3",
+            "99999999999999999999",
+        ] {
+            screen.update(Event::RecoverDraftChanged(bad.to_owned()));
+            let dialog = screen.view().recover.expect("dialog");
+            assert!(!dialog.can_confirm, "{bad:?}");
+            assert_eq!(dialog.error.is_some(), !bad.trim().is_empty(), "{bad:?}");
+            assert!(screen.update(Event::RecoverConfirmed).is_empty(), "{bad:?}");
+        }
+        screen.update(Event::RecoverDraftChanged(" 42 ".to_owned()));
+        let dialog = screen.view().recover.expect("dialog");
+        assert!(dialog.can_confirm && dialog.error.is_none());
+
+        // Dismissing closes it without sending anything, and reopening starts blank.
+        assert!(screen.update(Event::RecoverDismissed).is_empty());
+        assert_eq!(screen.view().recover, None);
+        screen.update(Event::RecoverTapped);
+        assert_eq!(screen.view().recover.expect("dialog").draft, "");
+    }
+
+    #[test]
+    fn mark_recovered_settles_with_the_number_and_refreshes() {
+        let mut screen = failed_screen();
+        let run_id = screen.run.as_ref().expect("run").id;
+        screen.update(Event::RecoverTapped);
+        screen.update(Event::RecoverDraftChanged("42".to_owned()));
+        let effects = screen.update(Event::RecoverConfirmed);
+        assert_eq!(
+            effects,
+            [Effect::MarkRunRecovered {
+                run_id,
+                pr_number: 42
+            }]
+        );
+        let dialog = screen.view().recover.expect("open");
+        assert!(dialog.recovering && !dialog.can_confirm);
+        // A second confirm while it is in flight sends nothing.
+        assert!(screen.update(Event::RecoverConfirmed).is_empty());
+
+        let mut recovered = screen.run.clone().expect("run");
+        recovered.status = RunStatus::Completed;
+        recovered.pr_number = Some(42);
+        recovered.recovered_at = Some(UnixMillis(1));
+        let effects = screen.update(Event::Recovered {
+            run: recovered,
+            changed: true,
+        });
+        assert_eq!(
+            effects,
+            [
+                Effect::LoadRun {
+                    plan_id: screen.plan_id()
+                },
+                Effect::ReloadPlans,
+                Effect::Persist
+            ]
+        );
+        let view = screen.view();
+        assert_eq!(view.run_status_label, "Completed · recovered by hand");
+        assert_eq!(
+            view.banner.as_deref(),
+            Some("Recovered by hand after it failed: tests failed")
+        );
+        assert_eq!(view.recover, None);
+        assert!(screen.toolbar().more.is_empty());
+    }
+
+    #[test]
+    fn a_recover_that_changed_nothing_says_so() {
+        let mut screen = failed_screen();
+        screen.update(Event::RecoverTapped);
+        screen.update(Event::RecoverDraftChanged("7".to_owned()));
+        screen.update(Event::RecoverConfirmed);
+        let mut completed = screen.run.clone().expect("run");
+        completed.status = RunStatus::Completed;
+        let effects = screen.update(Event::Recovered {
+            run: completed,
+            changed: false,
+        });
+        assert_eq!(effects.len(), 4);
+        assert!(matches!(effects.last(), Some(Effect::Toast(_))));
+        assert_eq!(screen.view().run_status_label, "Completed");
+    }
+
+    #[test]
+    fn a_failed_recover_keeps_the_dialog_and_says_so() {
+        let mut screen = failed_screen();
+        screen.update(Event::RecoverTapped);
+        screen.update(Event::RecoverDraftChanged("7".to_owned()));
+        screen.update(Event::RecoverConfirmed);
+        let toasts = screen.update(Event::RecoverFailed {
+            failure: ClientFailure::new(crate::client::FailureKind::Other, "no"),
+        });
+        assert!(!toasts.is_empty());
+        let dialog = screen.view().recover.expect("still open");
+        assert!(!dialog.recovering && dialog.can_confirm);
+        assert_eq!(dialog.draft, "7");
     }
 }

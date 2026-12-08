@@ -9,6 +9,7 @@ mod activity;
 mod agent_accounts;
 mod agent_clients;
 mod agent_sessions;
+mod chains;
 mod chat_file_marks;
 mod chat_groups;
 mod chat_hub;
@@ -18,6 +19,7 @@ mod chat_permissions;
 mod chat_pull_requests;
 mod chat_rules;
 mod chat_snapshots;
+mod chat_tasks;
 pub use chat_pending_repositories::PendingRepository;
 pub use chat_permissions::DECLINED as QUESTION_DECLINED;
 pub use chat_pull_requests::UnmergedChatPullRequest;
@@ -30,7 +32,7 @@ mod error;
 mod events;
 mod ids;
 mod ledger;
-mod loop_queue;
+mod loops;
 mod mcp;
 mod messages;
 mod notes;
@@ -64,6 +66,7 @@ use sqlx::SqlitePool;
 use tokio::sync::{Notify, broadcast, watch};
 
 pub use agent_clients::NewAgentClient;
+pub use chains::{ChainEntryStart, NewChain};
 pub use chat_hub::{
     BufferedText, ChatJoin, ChatStreamItem, KIND_AGENT_SESSION_STARTED, KIND_TEXT, KIND_TURN_ADDED,
     KIND_TURN_REMOVED, KIND_TURN_UPDATED,
@@ -76,7 +79,7 @@ pub use chats::{
 pub use db::open_pool;
 pub use error::{ProjectActionRefusal, Refusal, ScheduleGuard, StoreError};
 pub use events::{EVENT_RETENTION_DAYS, FeedFilter, FeedRead};
-pub use loop_queue::{INTERRUPTED_REASON, QueueEntryStart};
+pub use loops::{INTERRUPTED_REASON, LoopChildren, NewLoop};
 pub use mcp::{McpEnablements, McpImportRecord, McpImportRow, McpLookup, McpRowPatch, NewMcpRow};
 pub use oauth_clients::OauthClient;
 pub use ot_api::domain;
@@ -87,7 +90,7 @@ pub use ot_api::{
 pub use plans::{PlanKey, PlanPageQuery, PlanPageRows};
 pub use projects::ProjectAvatar;
 pub use repositories::RemoteSet;
-pub use runs::{NewRun, UnmergedRunPullRequest};
+pub use runs::{NewRun, RunSettle, UnmergedRunPullRequest};
 pub use schedule_runs::{FiredRun, LimitResolution, ScheduleRunPageKey, ScheduleRunsPage};
 pub use schedules::AGENT_SCHEDULE_CAP;
 pub use search::{DirtyEntity, SearchText};

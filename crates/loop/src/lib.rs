@@ -24,7 +24,7 @@ mod summary;
 mod worktree;
 
 use ot_jobs::{Jobs, JobsError};
-use ot_store::domain::{JobId, PlanId, PlanRun, RunId, RunStatus};
+use ot_store::domain::{ChatAccess, JobId, LoopId, LoopOrigin, PlanId, PlanRun, RunId, RunStatus};
 use ot_store::{NewRun, Store, StoreError};
 use serde::{Deserialize, Serialize};
 
@@ -39,7 +39,7 @@ pub use forge::{
     read_credential, read_exact_credential,
 };
 pub use harvest::{HarvestError, HarvestReport, HarvestRunner, LEDGER_HARVEST, LedgerHarvests};
-pub use hooks::{HOOK_EVENTS, HookConfig, RUN_ID_ENV, SOCKET_ENV, hook_event};
+pub use hooks::{HOOK_EVENTS, HookConfig, LOOP_ID_ENV, RUN_ID_ENV, SOCKET_ENV, hook_event};
 pub use ot_agents::Drivers;
 pub use ot_search::default_model_dir;
 pub use pr_watch::{
@@ -73,8 +73,8 @@ pub(crate) struct PlanRunPayload {
 }
 
 /// A start's asks that the `plan_runs` row does not record: the effort its turns use, the branch
-/// the worktree starts from and the pull request targets, and whether the pull request must be a
-/// draft.
+/// the worktree starts from and the pull request targets (with the stacked-on loop's pull request,
+/// so the runner can tell when it merged), and whether the pull request must be a draft.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RunOverrides {
@@ -82,8 +82,20 @@ pub(crate) struct RunOverrides {
     pub(crate) effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) base_branch: Option<String>,
+    /// The pull request of the loop whose branch `base_branch` is. Once it has merged, the run
+    /// rebases onto the default branch and opens its pull request there instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) base_pr: Option<i64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) draft: bool,
+    /// The loop the run is an attempt of, carried here because the run's row is linked to it only
+    /// after the job is queued. The attempt's processes get it as `OT_LOOP_ID`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) loop_id: Option<LoopId>,
+    /// The most its agents may do (a delegated loop's [`ot_store::domain::Loop::access_cap`]):
+    /// the plan's run config `permissionMode` is lowered to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) access_cap: Option<ChatAccess>,
 }
 
 impl RunOverrides {
@@ -120,8 +132,21 @@ pub struct StartOptions {
     /// repository's default branch: the loop queue's stacking (a local branch an earlier run
     /// made, used as it is, never fetched). `None` keeps the default branch.
     pub base_branch: Option<String>,
+    /// The pull request of the loop whose branch `base_branch` is, when it has one. Before the
+    /// run opens its own pull request it asks the forge whether this one merged (or whether the
+    /// base branch is gone); if so it rebases its own commits onto the default branch and targets
+    /// that instead (OT plan 01a25266).
+    pub base_pr: Option<i64>,
     /// Open the pull request as a draft whatever the forge settings say.
     pub draft: bool,
+    /// Who started the loop the run is an attempt of. A free loop slot goes to a user's run
+    /// before an agent's, then to the oldest ([`LoopOrigin::slot_rank`]).
+    pub origin: LoopOrigin,
+    /// The loop the run is an attempt of; its processes get it as [`LOOP_ID_ENV`].
+    pub loop_id: Option<LoopId>,
+    /// The most the run's agents may do: a delegated loop's access cap (OT plan 01a25266). `None`
+    /// leaves the plan's run config `permissionMode` as it is.
+    pub access_cap: Option<ChatAccess>,
 }
 
 /// Starting and reading plan runs.
@@ -156,7 +181,10 @@ impl PlanRuns {
         let overrides = RunOverrides {
             effort: options.effort,
             base_branch: options.base_branch,
+            base_pr: options.base_pr,
             draft: options.draft,
+            loop_id: options.loop_id,
+            access_cap: options.access_cap,
         };
         let model = options
             .model
@@ -169,7 +197,10 @@ impl PlanRuns {
         })
         .map_err(JobsError::from)?;
         let mut tx = self.store.begin().await?;
-        let job = self.jobs.enqueue_in(&mut tx, PLAN_RUN, &payload).await?;
+        let job = self
+            .jobs
+            .enqueue_ranked_in(&mut tx, PLAN_RUN, &payload, options.origin.slot_rank())
+            .await?;
         let run = self
             .store
             .create_run_in(
@@ -215,12 +246,14 @@ mod tests {
             run_id,
             overrides: RunOverrides {
                 base_branch: Some("ot/first-0123abcd".to_owned()),
+                base_pr: Some(126),
                 draft: true,
                 ..RunOverrides::default()
             },
         };
         let json = serde_json::to_value(&stacked)?;
         assert_eq!(json["overrides"]["baseBranch"], "ot/first-0123abcd");
+        assert_eq!(json["overrides"]["basePr"], 126);
         assert_eq!(json["overrides"]["draft"], true);
         let back: PlanRunPayload = serde_json::from_value(json)?;
         assert_eq!(back.overrides, stacked.overrides);

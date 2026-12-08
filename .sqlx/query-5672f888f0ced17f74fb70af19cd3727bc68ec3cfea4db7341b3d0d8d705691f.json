@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT c.id FROM chains c\n             WHERE c.state IN ('RUNNING', 'PAUSING')\n                OR EXISTS (SELECT 1 FROM chain_entries e\n                           WHERE e.chain_id = c.id AND e.state = 'RUNNING')\n             ORDER BY c.created_at, c.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chains",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "5672f888f0ced17f74fb70af19cd3727bc68ec3cfea4db7341b3d0d8d705691f"
+}

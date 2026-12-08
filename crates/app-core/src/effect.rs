@@ -65,14 +65,14 @@ pub enum Effect {
     LoadLiveThreads {
         generation: u64,
     },
-    /// `loopQueue.get`, for the Loop queue panel. `generation` is echoed back, so an answer that
-    /// was overtaken is dropped.
-    LoadLoopQueue {
+    /// Everything the Loops view draws (`loop.overview`). `generation` is echoed back, so an
+    /// answer that was overtaken is dropped.
+    LoadLoops {
         generation: u64,
     },
-    /// One write to the loop queue; its answer is the whole queue.
-    WriteLoopQueue {
-        write: crate::loop_queue::LoopQueueWrite,
+    /// One write to the loops and chains; a chain write answers with the whole chain.
+    WriteLoops {
+        write: crate::loops::LoopsWrite,
     },
     /// Every project and every repository, archived ones included: the catalog the badges, names
     /// and pickers read.
@@ -260,6 +260,12 @@ pub enum Effect {
     CloseOutRun {
         run_id: RunId,
         status: RunStatus,
+    },
+    /// Mark a failed run recovered by hand: `run.settle` as `COMPLETED` with the pull request its
+    /// work shipped as. Reports `run_screen::Event::Recovered` or `RecoverFailed`.
+    MarkRunRecovered {
+        run_id: RunId,
+        pr_number: i64,
     },
     /// After `delay`, read the plan's output above `after` and the run's current state. A timer
     /// effect: the model polls by asking for the next one.

@@ -685,6 +685,7 @@ const fn tab_slug(tab: Tab) -> &'static str {
         Tab::Issues => "issues",
         Tab::Search => "search",
         Tab::Usage => "usage",
+        Tab::Loops => "loops",
         Tab::Settings => "settings",
     }
 }
@@ -699,6 +700,7 @@ const fn tab_title(tab: Tab) -> &'static str {
         Tab::Issues => "Issues",
         Tab::Search => "Search",
         Tab::Usage => "Usage",
+        Tab::Loops => "Loops",
         Tab::Settings => "Settings",
     }
 }
@@ -713,6 +715,7 @@ const fn tab_keywords(tab: Tab) -> &'static [&'static str] {
         Tab::Issues => &["bugs", "tickets", "linear", "jira", "tracker"],
         Tab::Search => &["find", "notes", "query"],
         Tab::Usage => &["cost", "tokens", "spend", "stats"],
+        Tab::Loops => &["chains", "slots", "runs", "queue", "delegate"],
         Tab::Settings => &["preferences", "options", "devices", "connection"],
     }
 }

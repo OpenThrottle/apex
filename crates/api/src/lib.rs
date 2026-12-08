@@ -10,6 +10,7 @@
 mod actions;
 mod agent_client;
 mod browser;
+mod chain;
 mod chat;
 mod chat_changes;
 mod chat_rewind;
@@ -21,7 +22,6 @@ mod fs;
 mod id;
 mod issues;
 mod local_models;
-mod loop_queue;
 mod mcp;
 mod model;
 mod page;
@@ -29,6 +29,7 @@ mod pairing;
 mod path;
 mod phone;
 mod project;
+mod run;
 mod scheduled_worktrees;
 mod scheduling;
 mod settings;
@@ -46,24 +47,25 @@ use jsonrpsee::proc_macros::rpc;
 use jsonrpsee::types::ErrorObjectOwned;
 pub use ot_domain as domain;
 use ot_domain::{
-    Activity, AddedFolder, AgentClient, AgentClientId, AgentStatus, AgentTier, ArtifactKind, Chat,
-    ChatAccess, ChatChild, ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem,
-    ChatListView, ChatRule, ChatRuleId, ChatSort, ChatState, ChatTurn, ChatTurnId, Checkout,
-    CheckoutId, CloneEvent, CloneStart, CloneStatus, CreatedRepository, Device, DeviceId,
-    DiscoveryReport, DriverCapabilities, ForgeKind, HideReason, Issue, IssueComment, IssueCounts,
-    IssueFilter, IssueLabel, IssueMilestone, IssuePriority, IssueStateReason, IssueSummary,
-    IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity,
-    LinearTeam, LinkedWork, McpField, McpScope, McpTransport, MessageKind, MessageStatus,
-    NewCheckout, NewIssue, NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote,
-    NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionChoice,
-    Plan, PlanDraft, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag,
-    ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectId,
-    ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository,
-    RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedSetting, RunId, RunMcpServer,
-    RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec,
-    SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, SkillName, SkillScope,
-    SkillVisibility, Task, TaskDraft, TaskId, TaskPatch, TurnEdit, UnixMillis, UsageRange,
-    WorkArtifact, WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
+    Activity, AddedFolder, AgentClient, AgentClientId, AgentStatus, AgentTier, ArtifactKind,
+    ChainId, ChainSettings, Chat, ChatAccess, ChatChild, ChatCounts, ChatGroup, ChatGroupId,
+    ChatId, ChatIssueLink, ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSort, ChatState,
+    ChatTurn, ChatTurnId, Checkout, CheckoutId, CloneEvent, CloneStart, CloneStatus,
+    CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities, ForgeKind,
+    HideReason, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel, IssueMilestone,
+    IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType,
+    IssueUser, JiraProject, JobId, LastActivity, LinearTeam, LinkedWork, Loop, LoopId, McpField,
+    McpScope, McpTransport, MessageKind, MessageStatus, NewCheckout, NewIssue, NewNote, NewPlan,
+    NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask, Note,
+    NoteId, NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft, PlanId, PlanIssueLink,
+    PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction, ProjectActionId,
+    ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch,
+    PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId,
+    RepositoryPatch, ResolvedCheckout, ResolvedSetting, RunId, RunMcpServer, RunSkill, RunStatus,
+    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec, SearchResults,
+    SearchSource, SessionId, SettingKey, SettingsScope, SkillName, SkillScope, SkillVisibility,
+    Task, TaskDraft, TaskId, TaskPatch, TurnEdit, UnixMillis, UsageRange, WorkArtifact,
+    WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
     WorktreeSettingsPatch,
 };
 
@@ -72,6 +74,10 @@ pub use actions::{
     TERMINAL_SEARCH_MAX_MATCHES, TerminalEvent, TerminalExit, TerminalForeground, TerminalId,
     TerminalKind, TerminalOutput, TerminalScreenText, TerminalSearchMatch, TerminalSearchResult,
     TerminalStatus, TerminalSummary,
+};
+pub use chain::{
+    ChainDetail, ChainItem, ChainSettingsPatch, LoopChildren, LoopDelegated, LoopItem,
+    LoopSettingsPatch, LoopStarted, LoopsOverview, RECENT_LOOPS_DEFAULT, RECENT_LOOPS_MAX,
 };
 pub use chat::{
     AgentSessionChange, CHAT_PAGE_DEFAULT, CHAT_PAGE_MAX, CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX,
@@ -102,7 +108,6 @@ pub use local_models::{
     LocalEndpointConfig, LocalEndpointKey, LocalEndpointKind, LocalEndpointPreset,
     LocalEndpointState, LocalEndpointUpdate, LocalModelsTest, normalize_base_url,
 };
-pub use loop_queue::{LoopQueue, LoopQueueItem, LoopQueueSettingsPatch};
 pub use mcp::{
     McpCatalogEntry, McpImportCandidateState, McpImportFileState, McpImportPick, McpImportScan,
     McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
@@ -129,6 +134,7 @@ pub use project::{
     Base64Bytes, PlanActivity, ProjectAvatar, ProjectSummary, RepositoryActivity, RunTarget,
     RunTargetSource,
 };
+pub use run::RunSettled;
 pub use scheduled_worktrees::{
     KeptWorktree, PrunedBranch, RemovedScheduledWorktree, ScheduledWorktree, ScheduledWorktreeSize,
     ScheduledWorktreeState, ScheduledWorktreeSummary, WorktreeRemoval,
@@ -471,14 +477,16 @@ pub trait OtApi {
     #[method(name = "task.reorder", param_kind = map)]
     async fn task_reorder(&self, plan_id: PlanId, task_ids: Vec<TaskId>) -> RpcResult<Vec<Task>>;
 
-    /// Queue a run of the plan: a `plan_runs` row plus the job that executes it, in one
-    /// transaction. A worker picks the job up. `model` and `branch` are recorded on the run.
-    /// `model` defaults to the one the plan's `runConfig` pins (`run.model`); with none, each
-    /// task's model is routed and the run's `sessionModels` say what ran. `driver` defaults to
-    /// the one the plan's `runConfig` names (`run.driver`), then `claude`; `stub` only moves task
-    /// statuses. An agent driver (`claude`, `codex`, …) runs the OT Loop: a worktree of the plan's
-    /// repository (`repositoryId`) on `branch` (default `ot/<plan slug>-<id prefix>`), one agent
-    /// turn, validation and commit per task, then one squashed commit and a draft pull request.
+    /// Start the plan's loop and return its attempt: `loop.start` with `driver` and `model` as the
+    /// loop's settings and `branch` for the attempt, kept for callers that want the run. The
+    /// attempt is a `plan_runs` row plus the job that executes it, in one transaction; a loop slot
+    /// picks it up. `model` defaults to the one the plan's `runConfig` pins (`run.model`); with
+    /// none, each task's model is routed and the run's `sessionModels` say what ran. `driver`
+    /// defaults to the one the plan's `runConfig` names (`run.driver`), then `claude`; `stub` only
+    /// moves task statuses. An agent driver (`claude`, `codex`, …) runs the OT Loop: a worktree of
+    /// the plan's repository on `branch` (default `ot/<plan slug>-<id prefix>`), one agent turn,
+    /// validation and commit per task, then one squashed commit and a draft pull request. Refused
+    /// like `loop.start` while the plan is held.
     #[method(name = "run.start", param_kind = map)]
     async fn run_start(
         &self,
@@ -519,7 +527,10 @@ pub trait OtApi {
 
     /// End the run as `COMPLETED`, `FAILED`, `CANCELLED` or `STALE`, optionally recording the
     /// commit and pull request it produced and why. Settling a run that is already settled changes
-    /// nothing and returns it as it is.
+    /// nothing, and `changed` says so, with one exception: a `FAILED` run settled `COMPLETED` with
+    /// both `headSha` and `prNumber` is recovered ("Mark recovered": its work shipped by hand). It
+    /// records the work-ledger artifacts, keeps its failure as `settledReason`, stamps
+    /// `recoveredAt`, and marks its chain entry and loop `DONE`.
     #[method(name = "run.settle", param_kind = map)]
     async fn run_settle(
         &self,
@@ -528,7 +539,7 @@ pub trait OtApi {
         head_sha: Option<String>,
         pr_number: Option<i64>,
         reason: Option<String>,
-    ) -> RpcResult<PlanRun>;
+    ) -> RpcResult<RunSettled>;
 
     /// Report an agent hook event (`session-start`, `stop`, ...) from inside a run: `ot hook
     /// <event>` calls this with the run id the runner put in the agent's environment and the
@@ -563,60 +574,185 @@ pub trait OtApi {
     #[method(name = "run.get", param_kind = map)]
     async fn run_get(&self, id: RunId) -> RpcResult<Option<PlanRun>>;
 
-    /// The loop queue (one per daemon) in one call: its state, settings and entries in queue
-    /// order, each with its plan's title, category, status and task counts, its run's status,
-    /// branch and pull request, the repository it runs in and the plan it stacks on.
-    #[method(name = "loopQueue.get")]
-    async fn loop_queue_get(&self) -> RpcResult<LoopQueue>;
-
-    /// Append plans to the queue, in the order given. A plan already in the queue, in any state,
-    /// is refused (`LOOP_QUEUE_REFUSED`, `alreadyQueued`), and then none is added. Allowed while
-    /// the queue runs.
-    #[method(name = "loopQueue.add", param_kind = map)]
-    async fn loop_queue_add(&self, plan_ids: Vec<PlanId>) -> RpcResult<LoopQueue>;
-
-    /// Take a queued plan out of the queue. Only a queued entry can be removed (`notQueued`);
-    /// allowed while the queue runs.
-    #[method(name = "loopQueue.remove", param_kind = map)]
-    async fn loop_queue_remove(&self, plan_id: PlanId) -> RpcResult<LoopQueue>;
-
-    /// Put the queued entries in the order given, which must name every queued entry exactly
-    /// once. Running and finished entries keep their places; the queued ones take the queued
-    /// places in the new order. Allowed while the queue runs.
-    #[method(name = "loopQueue.reorder", param_kind = map)]
-    async fn loop_queue_reorder(&self, plan_ids: Vec<PlanId>) -> RpcResult<LoopQueue>;
-
-    /// Queue a failed or skipped entry again, at the end, clearing what its last run recorded.
-    #[method(name = "loopQueue.retry", param_kind = map)]
-    async fn loop_queue_retry(&self, plan_id: PlanId) -> RpcResult<LoopQueue>;
-
-    /// Remove every done, failed and skipped entry, so their plans can be queued again.
-    #[method(name = "loopQueue.clearFinished")]
-    async fn loop_queue_clear_finished(&self) -> RpcResult<LoopQueue>;
-
-    /// Change the queue's settings: stacking, what a failure does, and the driver, model and
-    /// effort every run uses. A change applies from the next entry the queue starts.
-    #[method(name = "loopQueue.updateSettings", param_kind = map)]
-    async fn loop_queue_update_settings(
+    /// Start the plan's loop with its first attempt, as the user (OT plan 01a25266). When the
+    /// plan's latest loop failed, was stopped or is paused, that loop goes again (a retry is a new
+    /// attempt of the same loop) with any settings given applied; otherwise a new loop is created.
+    /// The attempt is a `plan_runs` row queued for a loop slot: it runs once one is free, a user's
+    /// loops before an agent's, then the oldest. Refused (`LOOP_REFUSED`, `planBusy`, naming the
+    /// loop or chain) while the plan has an active loop or a chain entry that holds it.
+    /// `driver`, `model`, `effort` and `autoStartChildren` are the loop's settings (absent keeps a
+    /// resumed loop's, or the defaults); `branch` names the attempt's branch.
+    #[method(name = "loop.start", param_kind = map)]
+    async fn loop_start(
         &self,
-        patch: LoopQueueSettingsPatch,
-    ) -> RpcResult<LoopQueue>;
+        plan_id: PlanId,
+        driver: Option<String>,
+        model: Option<String>,
+        effort: Option<String>,
+        auto_start_children: Option<bool>,
+        branch: Option<String>,
+    ) -> RpcResult<LoopStarted>;
 
-    /// Run the queue, or resume it when paused or stopped, or cancel a pending pause. Refused with
+    #[method(name = "loop.get", param_kind = map)]
+    async fn loop_get(&self, id: LoopId) -> RpcResult<Option<Loop>>;
+
+    /// The active loops (running or waiting for a slot) in slot order: running first, then the
+    /// waiting ones, a user's before an agent's, oldest first.
+    #[method(name = "loop.active")]
+    async fn loop_active(&self) -> RpcResult<Vec<Loop>>;
+
+    /// Every loop and chain the Loops view draws, in one call: how many slots there are, the
+    /// active loops in slot order, the paused ones, the `recentLimit` latest finished ones (20
+    /// when absent, at most 100) and every chain.
+    #[method(name = "loop.overview", param_kind = map)]
+    async fn loop_overview(&self, recent_limit: Option<u32>) -> RpcResult<LoopsOverview>;
+
+    /// Every loop of a plan, newest first. Each loop's attempts are `run.list`'s runs carrying its
+    /// `loopId`.
+    #[method(name = "loop.listByPlan", param_kind = map)]
+    async fn loop_list_by_plan(&self, plan_id: PlanId) -> RpcResult<Vec<Loop>>;
+
+    /// Start a loop again by id: a paused one (a proposed child) or a failed or stopped one gets a
+    /// new attempt. Refused while something else holds its plan (`planBusy`) or from a state that
+    /// cannot start (`illegalTransition`, from running, waiting or done).
+    #[method(name = "loop.resume", param_kind = map)]
+    async fn loop_resume(&self, id: LoopId) -> RpcResult<LoopStarted>;
+
+    /// Stop a loop: it becomes `STOPPED`, and the runner cancels its attempt in hand. Stopping a
+    /// stopped loop changes nothing; a done one is refused (`illegalTransition`). Its children
+    /// keep going unless `stopChildren` is true: then every loop and chain it delegated, and theirs
+    /// in turn, is stopped too (a finished one is left as it is). `loop.children` counts them for
+    /// the "also stop N children" offer.
+    #[method(name = "loop.stop", param_kind = map)]
+    async fn loop_stop(&self, id: LoopId, stop_children: Option<bool>) -> RpcResult<Loop>;
+
+    /// What a loop delegated: its child loops and chains, oldest first.
+    #[method(name = "loop.children", param_kind = map)]
+    async fn loop_children(&self, id: LoopId) -> RpcResult<LoopChildren>;
+
+    /// Delegate a loop of `planId` from loop `parentLoopId` (an agent names the loop its attempt
+    /// runs in, `OT_LOOP_ID`; an agent's parent must be running). The child sits one deeper than
+    /// its parent (`LOOP_REFUSED`, `tooDeep`, past depth 2) and counts against its parent's five
+    /// children (`tooManyChildren`). It inherits the parent's driver, model, effort and auto-start
+    /// children unless given here, and its agents' access is capped at the parent's. It waits
+    /// for a slot at once, after the user's loops, unless the parent's auto-start children is
+    /// off: then it lands `PAUSED` with no attempt, for `loop.resume` to start. The parent never
+    /// waits for it. `branch` names the attempt's branch when it starts at once. Refused while
+    /// the plan is held (`planBusy`).
+    #[method(name = "loop.delegate", param_kind = map)]
+    #[allow(clippy::too_many_arguments)]
+    async fn loop_delegate(
+        &self,
+        plan_id: PlanId,
+        parent_loop_id: LoopId,
+        driver: Option<String>,
+        model: Option<String>,
+        effort: Option<String>,
+        auto_start_children: Option<bool>,
+        branch: Option<String>,
+    ) -> RpcResult<LoopDelegated>;
+
+    /// Change a loop's driver, model, effort or auto-start children. A change applies from its
+    /// next attempt (and to children it delegates from then on).
+    #[method(name = "loop.updateSettings", param_kind = map)]
+    async fn loop_update_settings(&self, id: LoopId, patch: LoopSettingsPatch) -> RpcResult<Loop>;
+
+    /// Delete a loop that is not active. Its attempts stay, unlinked; its children are unlinked,
+    /// not deleted.
+    #[method(name = "loop.delete", param_kind = map)]
+    async fn loop_delete(&self, id: LoopId) -> RpcResult<()>;
+
+    /// Every chain, oldest first, each whole as `chain.get` reads it.
+    #[method(name = "chain.list")]
+    async fn chain_list(&self) -> RpcResult<Vec<ChainDetail>>;
+
+    /// A chain in one call: its state, settings and entries in order, each with its plan's title,
+    /// category, status and task counts, its loop and attempt, branch and pull request, the
+    /// repository it runs in and the plan it stacks on (within this chain only).
+    #[method(name = "chain.get", param_kind = map)]
+    async fn chain_get(&self, id: ChainId) -> RpcResult<ChainDetail>;
+
+    /// Create a chain of plans, in the order given, as the user. `settings` defaults to stacking,
+    /// stop on failure and the plans' own driver, model and effort. With `start`, it runs at once
+    /// (it needs a plan). Every plan is checked against the plan guard (`LOOP_REFUSED`,
+    /// `planBusy`); a plan named twice is refused (`CHAIN_REFUSED`, `alreadyInChain`).
+    #[method(name = "chain.create", param_kind = map)]
+    async fn chain_create(
+        &self,
+        name: String,
+        plan_ids: Vec<PlanId>,
+        settings: Option<ChainSettings>,
+        start: Option<bool>,
+    ) -> RpcResult<ChainDetail>;
+
+    /// Delegate a chain of plans from loop `parentLoopId`, as `loop.delegate` delegates a loop:
+    /// the chain is one child of the parent, whatever its length, and checked against the same
+    /// limits; its loops sit one deeper than the parent. `settings` defaults to stacking, stop on
+    /// failure and the parent's driver, model and effort (each one given here wins). It runs at
+    /// once unless the parent's auto-start children is off: then it lands `PAUSED`.
+    #[method(name = "chain.delegate", param_kind = map)]
+    async fn chain_delegate(
+        &self,
+        parent_loop_id: LoopId,
+        name: String,
+        plan_ids: Vec<PlanId>,
+        settings: Option<ChainSettings>,
+    ) -> RpcResult<ChainDetail>;
+
+    /// Delete a chain that has no entry running. Its loops stay.
+    #[method(name = "chain.delete", param_kind = map)]
+    async fn chain_delete(&self, id: ChainId) -> RpcResult<()>;
+
+    /// Append plans to the chain, in the order given. A plan already in it, in any state, is
+    /// refused (`alreadyInChain`), as is one another loop or chain holds (`LOOP_REFUSED`,
+    /// `planBusy`); then none is added. Allowed while the chain runs.
+    #[method(name = "chain.add", param_kind = map)]
+    async fn chain_add(&self, id: ChainId, plan_ids: Vec<PlanId>) -> RpcResult<ChainDetail>;
+
+    /// Take a queued plan out of the chain. Only a queued entry can be removed (`notQueued`);
+    /// allowed while the chain runs.
+    #[method(name = "chain.remove", param_kind = map)]
+    async fn chain_remove(&self, id: ChainId, plan_id: PlanId) -> RpcResult<ChainDetail>;
+
+    /// Put the chain's queued entries in the order given, which must name every queued entry
+    /// exactly once. Running and finished entries keep their places. Allowed while it runs.
+    #[method(name = "chain.reorder", param_kind = map)]
+    async fn chain_reorder(&self, id: ChainId, plan_ids: Vec<PlanId>) -> RpcResult<ChainDetail>;
+
+    /// Queue a failed or skipped entry again, at the end, clearing what its last attempt
+    /// recorded. Its next attempt is a new attempt of the same loop.
+    #[method(name = "chain.retry", param_kind = map)]
+    async fn chain_retry(&self, id: ChainId, plan_id: PlanId) -> RpcResult<ChainDetail>;
+
+    /// Remove every done, failed and skipped entry of the chain, so their plans can be put to
+    /// work again.
+    #[method(name = "chain.clearFinished", param_kind = map)]
+    async fn chain_clear_finished(&self, id: ChainId) -> RpcResult<ChainDetail>;
+
+    /// Change a chain's name or settings: stacking, what a failure does, and the driver, model
+    /// and effort its loops use. A change applies from the next entry the chain starts.
+    #[method(name = "chain.updateSettings", param_kind = map)]
+    async fn chain_update_settings(
+        &self,
+        id: ChainId,
+        patch: ChainSettingsPatch,
+    ) -> RpcResult<ChainDetail>;
+
+    /// Run the chain, or resume it when paused or stopped, or cancel a pending pause. Refused with
     /// nothing queued (`nothingQueued`) or while a stop is still being carried out
-    /// (`stopPending`). Starting a running queue changes nothing.
-    #[method(name = "loopQueue.start")]
-    async fn loop_queue_start(&self) -> RpcResult<LoopQueue>;
+    /// (`stopPending`). Starting a running chain changes nothing.
+    #[method(name = "chain.start", param_kind = map)]
+    async fn chain_start(&self, id: ChainId) -> RpcResult<ChainDetail>;
 
-    /// Pause after the entry in hand: the queue becomes `PAUSING`, and `PAUSED` at the next
+    /// Pause after the entry in hand: the chain becomes `PAUSING`, and `PAUSED` at the next
     /// boundary. Refused unless running (`illegalTransition`).
-    #[method(name = "loopQueue.pause")]
-    async fn loop_queue_pause(&self) -> RpcResult<LoopQueue>;
+    #[method(name = "chain.pause", param_kind = map)]
+    async fn chain_pause(&self, id: ChainId) -> RpcResult<ChainDetail>;
 
-    /// Stop the queue now: it becomes `STOPPED`, and an entry in hand is recorded in
+    /// Stop the chain now: it becomes `STOPPED`, and an entry in hand is recorded in
     /// `stopRequestedAt` for the runner to cancel. Refused while idle.
-    #[method(name = "loopQueue.stop")]
-    async fn loop_queue_stop(&self) -> RpcResult<LoopQueue>;
+    #[method(name = "chain.stop", param_kind = map)]
+    async fn chain_stop(&self, id: ChainId) -> RpcResult<ChainDetail>;
 
     /// Begin work on a task: ends the plan's open session, if any, and opens a new one.
     #[method(name = "session.beginTask", param_kind = map)]
@@ -1157,7 +1293,7 @@ pub trait OtApi {
     #[method(name = "agents.refresh")]
     async fn agents_refresh(&self) -> RpcResult<Vec<AgentStatus>>;
 
-    /// The chats this chat's agent delegated (`delegate_task`, plan 01a2344c), oldest first, each
+    /// The chats this chat's agent delegated (`delegate_chat` or `delegate_task`, plans 01a2344c and 01a25266), oldest first, each
     /// with its state: the parent's Agents list. Soft-deleted children are left out. Unknown chats
     /// are `NOT_FOUND`.
     #[method(name = "chat.children", param_kind = map)]
@@ -1374,13 +1510,17 @@ pub trait OtApi {
         settings: Option<TurnSettings>,
     ) -> RpcResult<ChatSent>;
 
-    /// Delegate a task to a child chat (plan 01a2344c, the `delegate_task` tool): a new chat whose
+    /// Delegate to a child chat (plan 01a2344c, the `delegate_chat` and `delegate_task` tools): a new chat whose
     /// parent is `parentChatId`, on any driver, that runs `prompt` now. `driver` defaults to the
     /// parent's. Of `settings`, `model` and `effort` default to the parent's when the driver is
     /// the same, else the driver's defaults, and `access` to the parent's; `targets` and
     /// `worktree` are refused, since `target` (default `sameCheckout`) says where it works. The
     /// parent's transcript gets a `childStarted` event (under its running turn, if any). A
-    /// deleted parent is refused.
+    /// deleted parent is refused. With `taskId` (plan 01a25266, the `delegate_task` tool; the
+    /// free-form call is `delegate_chat`), the child is bound to that OT task: it is named after
+    /// the task, its turn's subject is the task, the task goes `IN_PROGRESS` as it starts, and `COMPLETED` once one of the
+    /// child's turns finishes cleanly. A task that does not exist is `NOT_FOUND`, and a `subject`
+    /// naming another task or plan is refused.
     #[method(name = "chat.delegate", param_kind = map)]
     async fn chat_delegate(
         &self,
@@ -1389,6 +1529,7 @@ pub trait OtApi {
         driver: Option<String>,
         settings: Option<TurnSettings>,
         target: Option<DelegateTarget>,
+        task_id: Option<TaskId>,
     ) -> RpcResult<ChatSent>;
 
     /// What the session drawer shows for a chat (OT plan 180bae08): its targets with their

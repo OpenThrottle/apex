@@ -1,0 +1,206 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id, plan_id, state, origin, parent_loop_id, depth, access_cap, driver, model,\n                    effort, auto_start_children, failure_reason, created_at, updated_at, started_at,\n                    finished_at\n             FROM loops l\n             WHERE l.parent_loop_id = ?1\n               AND NOT EXISTS (SELECT 1 FROM chain_entries e\n                               JOIN chains c ON c.id = e.chain_id\n                               WHERE e.loop_id = l.id AND c.parent_loop_id = ?1)\n             ORDER BY created_at, id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "loops",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "plan_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "loops",
+            "name": "plan_id"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "loops",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "origin",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "loops",
+            "name": "origin"
+          }
+        }
+      },
+      {
+        "name": "parent_loop_id",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "loops",
+            "name": "parent_loop_id"
+          }
+        }
+      },
+      {
+        "name": "depth",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "loops",
+            "name": "depth"
+          }
+        }
+      },
+      {
+        "name": "access_cap",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "loops",
+            "name": "access_cap"
+          }
+        }
+      },
+      {
+        "name": "driver",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "loops",
+            "name": "driver"
+          }
+        }
+      },
+      {
+        "name": "model",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "loops",
+            "name": "model"
+          }
+        }
+      },
+      {
+        "name": "effort",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "loops",
+            "name": "effort"
+          }
+        }
+      },
+      {
+        "name": "auto_start_children",
+        "ordinal": 10,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "loops",
+            "name": "auto_start_children"
+          }
+        }
+      },
+      {
+        "name": "failure_reason",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "loops",
+            "name": "failure_reason"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 12,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "loops",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 13,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "loops",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "name": "started_at",
+        "ordinal": 14,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "loops",
+            "name": "started_at"
+          }
+        }
+      },
+      {
+        "name": "finished_at",
+        "ordinal": 15,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "loops",
+            "name": "finished_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      true,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "3700b085ad665899f3348f90033a0e541cdcc79b2aa2081bc2157509cd0c3ea8"
+}

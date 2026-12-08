@@ -147,6 +147,14 @@ id_type!(
     /// A schedule run's id: a row of `schedule_runs`.
     ScheduleRunId
 );
+id_type!(
+    /// A loop's id: a row of `loops` (OT plan 01a25266). Its attempts are `plan_runs` rows.
+    LoopId
+);
+id_type!(
+    /// A chain's id: a row of `chains` (OT plan 01a25266).
+    ChainId
+);
 
 #[cfg(test)]
 mod tests {

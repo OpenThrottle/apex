@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE loops\n               SET state = 'FAILED', failure_reason = ?1, finished_at = ?2, updated_at = ?2\n               WHERE state = 'RUNNING'\n               RETURNING id AS \"id!\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "loops",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "44880c182d317cc0951644cf4279071a33f7f9a784847942eb797994860b7278"
+}

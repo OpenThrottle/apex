@@ -6,6 +6,7 @@
 mod activity;
 mod agent;
 mod agent_client;
+mod chain;
 mod chat;
 mod chat_rule;
 mod clone;
@@ -18,7 +19,7 @@ mod ids;
 mod issue;
 mod jsonc;
 mod ledger;
-mod loop_queue;
+mod loops;
 mod mcp;
 mod mcp_import;
 mod message;
@@ -60,6 +61,10 @@ pub use agent_client::{
     AGENT_CLIENT_IDLE_EXPIRY_MS, AGENT_CLIENT_NAME_MAX, AgentClient, AgentClientKind,
     AgentClientParseError, AgentTier,
 };
+pub use chain::{
+    Chain, ChainCommand, ChainEntry, ChainEntryState, ChainRefusal, ChainSettings, ChainState,
+    MIGRATED_QUEUE_CHAIN_NAME, OnFailure, StackSlot, stack_base,
+};
 pub use chat::{
     AgentSession, AgentSessionEnd, CHAT_GROUP_NAME_MAX, CHILD_REQUEST_EVENT, Chat, ChatAccess,
     ChatActivity, ChatActivityKind, ChatAgentEvent, ChatAttention, ChatChild, ChatCounts,
@@ -81,10 +86,10 @@ pub use device::Device;
 pub use forge::{ForgeKind, ForgeKindParseError, forge_kind_for_host};
 pub use id_query::{ID_FRAGMENT_MIN, IdQuery, IdRange, fragment_range};
 pub use ids::{
-    AgentAccountId, AgentClientId, ArtifactId, ChatGroupId, ChatId, ChatRuleId, ChatTurnId,
-    CheckoutId, DeviceId, IdParseError, JobId, McpInstanceId, MessageId, NoteId, PlanId,
-    ProjectActionId, ProjectFolderId, ProjectId, RepositoryId, RunId, ScheduleId, ScheduleRunId,
-    SessionId, TaskId,
+    AgentAccountId, AgentClientId, ArtifactId, ChainId, ChatGroupId, ChatId, ChatRuleId,
+    ChatTurnId, CheckoutId, DeviceId, IdParseError, JobId, LoopId, McpInstanceId, MessageId,
+    NoteId, PlanId, ProjectActionId, ProjectFolderId, ProjectId, RepositoryId, RunId, ScheduleId,
+    ScheduleRunId, SessionId, TaskId,
 };
 pub use issue::{
     ChatIssueLink, HideReason, ISSUE_LIST_LIMIT_DEFAULT, ISSUE_LIST_LIMIT_MAX, Issue,
@@ -101,9 +106,9 @@ pub use jsonc::strip_jsonc;
 pub use ledger::{
     ArtifactKind, CommitFooters, NewArtifact, WorkArtifact, is_commit_sha, parse_commit_footers,
 };
-pub use loop_queue::{
-    LoopQueueRefusal, LoopQueueSettings, LoopQueueState, OnFailure, QueueCommand, QueueEntry,
-    QueueEntryState, StackSlot, stack_base,
+pub use loops::{
+    DEFAULT_MAX_CONCURRENT_LOOPS, Loop, LoopOrigin, LoopOverrides, LoopRefusal, LoopSettings,
+    LoopState, MAX_CHILDREN_PER_LOOP, MAX_LOOP_DEPTH, MAX_LOOP_SLOTS, PlanHolder, check_delegation,
 };
 pub use mcp::{
     BUILTIN_MCP_NAME, MCP_NAME_MAX, McpAuth, McpAuthMethod, McpField, McpInstance, McpName,
@@ -162,7 +167,8 @@ pub use search::{SearchHit, SearchMode, SearchResults, SearchSource, SearchSourc
 pub use session::WorkSession;
 pub use settings::{
     DEFAULT_SHELL_ARGS, FORGE_KINDS, ResolvedSetting, SettingError, SettingKey, SettingType,
-    allowed_sites, host_mappings, normalize_site, resolve_setting, shell_args, site_allowed,
+    allowed_sites, host_mappings, loop_slots, normalize_site, resolve_setting, shell_args,
+    site_allowed,
 };
 pub use skill::{
     HiddenSkill, SKILL_NAME_MAX, SkillName, SkillNameError, SkillRepositoryOverride, SkillScope,

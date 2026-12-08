@@ -34,6 +34,10 @@ struct RunRow {
     job_id: Option<String>,
     pr_url: Option<String>,
     pr_merged_at: Option<i64>,
+    base_branch: Option<String>,
+    base_sha: Option<String>,
+    recovered_at: Option<i64>,
+    loop_id: Option<String>,
 }
 
 impl TryFrom<RunRow> for PlanRun {
@@ -62,6 +66,13 @@ impl TryFrom<RunRow> for PlanRun {
             pr_number: row.pr_number,
             pr_url: row.pr_url,
             pr_merged_at: row.pr_merged_at.map(UnixMillis),
+            base_branch: row.base_branch,
+            base_sha: row.base_sha,
+            recovered_at: row.recovered_at.map(UnixMillis),
+            loop_id: row
+                .loop_id
+                .map(|id| id.parse().map_err(StoreError::corrupt))
+                .transpose()?,
             settled_reason: row.settled_reason,
             job_id: row
                 .job_id
@@ -72,6 +83,14 @@ impl TryFrom<RunRow> for PlanRun {
             session_models: Vec::new(),
         })
     }
+}
+
+/// What [`Store::settle_run_reporting`] did: the run as it now is, and whether the call changed it
+/// (`false` for a run that was already settled and not recovered).
+#[derive(Clone, Debug)]
+pub struct RunSettle {
+    pub run: PlanRun,
+    pub changed: bool,
 }
 
 /// A run to insert. The caller picks the id so it can put it in the job's payload first.
@@ -134,7 +153,8 @@ async fn get_run_in(conn: &mut SqliteConnection, id: &str) -> Result<Option<Plan
         RunRow,
         "SELECT id, plan_id, driver, model, branch, checkout, checkout_id, status, attempts,
                 cancel_requested_at, last_heartbeat_at, created_at, updated_at, settled_at,
-                head_sha, pr_number, settled_reason, job_id, pr_url, pr_merged_at
+                head_sha, pr_number, settled_reason, job_id, pr_url, pr_merged_at,
+                base_branch, base_sha, recovered_at, loop_id
          FROM plan_runs WHERE id = ?1",
         id,
     )
@@ -253,7 +273,8 @@ impl Store {
             RunRow,
             "SELECT id, plan_id, driver, model, branch, checkout, checkout_id, status, attempts,
                     cancel_requested_at, last_heartbeat_at, created_at, updated_at, settled_at,
-                    head_sha, pr_number, settled_reason, job_id, pr_url, pr_merged_at
+                    head_sha, pr_number, settled_reason, job_id, pr_url, pr_merged_at,
+                base_branch, base_sha, recovered_at, loop_id
              FROM plan_runs WHERE plan_id = ?1 ORDER BY created_at DESC, id DESC",
             plan_id,
         )
@@ -419,7 +440,9 @@ impl Store {
     }
 
     /// End an open run. One statement, so of two racing settles exactly one wins and the other
-    /// finds the run settled: it changes nothing and gets the run back as it is.
+    /// finds the run settled: it changes nothing and gets the run back as it is (unless it
+    /// recovers a failed run; see [`Self::settle_run_reporting`], which also says whether
+    /// anything changed).
     ///
     /// `pr_url` is the address the forge gave for the pull request the run opened, stored beside
     /// its number so clients can link a draft PR before it merges. `None` when the run opened no
@@ -433,6 +456,31 @@ impl Store {
         pr_url: Option<&str>,
         reason: Option<&str>,
     ) -> Result<PlanRun, StoreError> {
+        Ok(self
+            .settle_run_reporting(id, status, head_sha, pr_number, pr_url, reason)
+            .await?
+            .run)
+    }
+
+    /// End an open run as `status`, optionally with the commit and pull request it produced and
+    /// why, and say whether that changed anything.
+    ///
+    /// A settled run stays as it is, with one exception: a `FAILED` run settled `COMPLETED` with
+    /// both `head_sha` and `pr_number` is recovered (its work was shipped by hand). It records the
+    /// commit and pull request and the work-ledger artifacts a normal completed settle does, keeps
+    /// its failure in `settled_reason`, stamps `recovered_at`, and marks the chain entry that ran
+    /// it `DONE` with its pull request, and its loop `DONE` when it was the loop's latest
+    /// attempt. Anything else on a settled run changes nothing, and [`RunSettle::changed`] says
+    /// so.
+    pub async fn settle_run_reporting(
+        &self,
+        id: RunId,
+        status: RunStatus,
+        head_sha: Option<&str>,
+        pr_number: Option<i64>,
+        pr_url: Option<&str>,
+        reason: Option<&str>,
+    ) -> Result<RunSettle, StoreError> {
         if !status.is_settled() {
             return Err(StoreError::Invalid(format!(
                 "a run settles as COMPLETED, FAILED, CANCELLED or STALE, not {status}"
@@ -440,7 +488,7 @@ impl Store {
         }
         let id_text = id.to_string();
         let completed = status == RunStatus::Completed;
-        let status = status.as_str();
+        let status_text = status.as_str();
         let now = UnixMillis::now().0;
         let mut tx = self.begin().await?;
         let done = sqlx::query!(
@@ -449,7 +497,7 @@ impl Store {
                  pr_url = ?6, settled_reason = ?7
              WHERE id = ?1 AND status IN ('QUEUED', 'IN_PROGRESS')",
             id_text,
-            status,
+            status_text,
             now,
             head_sha,
             pr_number,
@@ -458,22 +506,136 @@ impl Store {
         )
         .execute(&mut *tx)
         .await?;
+        if done.rows_affected() == 0 {
+            let run = get_run_in(&mut tx, &id_text)
+                .await?
+                .ok_or(StoreError::NotFound("run"))?;
+            return match (run.status, status, head_sha, pr_number) {
+                (RunStatus::Failed, RunStatus::Completed, Some(sha), Some(number)) => {
+                    self.recover_run_in(tx, run, sha, number, pr_url, now).await
+                }
+                _ => Ok(RunSettle {
+                    run,
+                    changed: false,
+                }),
+            };
+        }
         let run = get_run_in(&mut tx, &id_text)
             .await?
             .ok_or(StoreError::NotFound("run"))?;
-        if done.rows_affected() == 1 {
-            record_run_settled_in(&mut tx, &run).await?;
-        }
+        record_run_settled_in(&mut tx, &run).await?;
         // What a completed run shipped goes on the work ledger in the same transaction, so a
         // crash cannot settle it without. Only the settle that won writes; recording is
         // idempotent anyway. A ledger failure must not keep a run from settling.
-        if completed
-            && done.rows_affected() == 1
-            && let Err(err) = record_run_artifacts_in(&mut tx, &run).await
-        {
+        if completed && let Err(err) = record_run_artifacts_in(&mut tx, &run).await {
             tracing::error!(run_id = %run.id, %err, "could not record a settled run's artifacts");
         }
         tx.commit().await?;
+        Ok(RunSettle { run, changed: true })
+    }
+
+    /// Recover the `FAILED` run `run` as `COMPLETED` with `head_sha` and pull request `pr_number`,
+    /// on `tx`, which this commits. See [`Self::settle_run_reporting`].
+    async fn recover_run_in(
+        &self,
+        mut tx: sqlx::Transaction<'static, sqlx::Sqlite>,
+        run: PlanRun,
+        head_sha: &str,
+        pr_number: i64,
+        pr_url: Option<&str>,
+        now: i64,
+    ) -> Result<RunSettle, StoreError> {
+        if pr_number < 1 {
+            return Err(StoreError::Invalid(
+                "a pull request number starts at 1".to_owned(),
+            ));
+        }
+        let id_text = run.id.to_string();
+        sqlx::query!(
+            "UPDATE plan_runs
+             SET status = 'COMPLETED', head_sha = ?2, pr_number = ?3,
+                 pr_url = coalesce(?4, pr_url), recovered_at = ?5, updated_at = ?5
+             WHERE id = ?1 AND status = 'FAILED'",
+            id_text,
+            head_sha,
+            pr_number,
+            pr_url,
+            now,
+        )
+        .execute(&mut *tx)
+        .await?;
+        let recovered = get_run_in(&mut tx, &id_text)
+            .await?
+            .ok_or(StoreError::NotFound("run"))?;
+        record_run_settled_in(&mut tx, &recovered).await?;
+        if let Err(err) = record_run_artifacts_in(&mut tx, &recovered).await {
+            tracing::error!(run_id = %recovered.id, %err, "could not record a recovered run's artifacts");
+        }
+        let changes = crate::chains::recover_attempt_in(&mut tx, &recovered, now).await?;
+        self.commit_changes(tx, &changes, now).await?;
+        tracing::info!(run_id = %recovered.id, pr_number, "a failed run was recovered by hand");
+        Ok(RunSettle {
+            run: recovered,
+            changed: true,
+        })
+    }
+
+    /// Record the base the run's branch started from: the ref (`origin/main`, or a stacked-on
+    /// loop's branch) and the commit it pointed at. Set once, when the worktree is first
+    /// prepared; [`Self::retarget_run`] moves it.
+    pub async fn set_run_base(
+        &self,
+        id: RunId,
+        base_branch: &str,
+        base_sha: &str,
+    ) -> Result<PlanRun, StoreError> {
+        let id_text = id.to_string();
+        let now = UnixMillis::now().0;
+        let mut tx = self.begin().await?;
+        sqlx::query!(
+            "UPDATE plan_runs SET base_branch = ?2, base_sha = ?3, updated_at = ?4 WHERE id = ?1",
+            id_text,
+            base_branch,
+            base_sha,
+            now,
+        )
+        .execute(&mut *tx)
+        .await?;
+        let run = get_run_in(&mut tx, &id_text)
+            .await?
+            .ok_or(StoreError::NotFound("run"))?;
+        tx.commit().await?;
+        Ok(run)
+    }
+
+    /// The runner moved the run off a stacked-on branch (its pull request merged or the branch
+    /// was deleted) onto `base_branch` at `base_sha`: the run records the new base, and the
+    /// chain entry that runs it, if any, records `entry_base` (the branch's name without its
+    /// remote) as its `base_branch`, keeping `base_plan_id` for the lineage.
+    pub async fn retarget_run(
+        &self,
+        id: RunId,
+        base_branch: &str,
+        base_sha: &str,
+        entry_base: &str,
+    ) -> Result<PlanRun, StoreError> {
+        let id_text = id.to_string();
+        let now = UnixMillis::now().0;
+        let mut tx = self.begin().await?;
+        sqlx::query!(
+            "UPDATE plan_runs SET base_branch = ?2, base_sha = ?3, updated_at = ?4 WHERE id = ?1",
+            id_text,
+            base_branch,
+            base_sha,
+            now,
+        )
+        .execute(&mut *tx)
+        .await?;
+        let run = get_run_in(&mut tx, &id_text)
+            .await?
+            .ok_or(StoreError::NotFound("run"))?;
+        let changes = crate::chains::retarget_entry_in(&mut tx, run.id, entry_base, now).await?;
+        self.commit_changes(tx, &changes, now).await?;
         Ok(run)
     }
 
@@ -528,7 +690,9 @@ impl Store {
                          updated_at AS "updated_at!", settled_at AS "settled_at?", head_sha AS "head_sha?",
                          pr_number AS "pr_number?",
                          settled_reason AS "settled_reason?", job_id AS "job_id?",
-                         pr_url AS "pr_url?", pr_merged_at AS "pr_merged_at?""#,
+                         pr_url AS "pr_url?", pr_merged_at AS "pr_merged_at?",
+                         base_branch AS "base_branch?", base_sha AS "base_sha?",
+                         recovered_at AS "recovered_at?", loop_id AS "loop_id?""#,
             now,
         )
         .fetch_all(&mut *tx)
@@ -548,7 +712,9 @@ impl Store {
                              updated_at AS "updated_at!", settled_at AS "settled_at?", head_sha AS "head_sha?",
                          pr_number AS "pr_number?",
                              settled_reason AS "settled_reason?", job_id AS "job_id?",
-                         pr_url AS "pr_url?", pr_merged_at AS "pr_merged_at?""#,
+                         pr_url AS "pr_url?", pr_merged_at AS "pr_merged_at?",
+                         base_branch AS "base_branch?", base_sha AS "base_sha?",
+                         recovered_at AS "recovered_at?", loop_id AS "loop_id?""#,
                 now,
                 timeout,
                 cutoff,

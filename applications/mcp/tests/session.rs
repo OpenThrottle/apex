@@ -53,6 +53,9 @@ const EXPECTED_TOOLS: &[&str] = &[
     "delete_plan",
     "delete_plan_output",
     "delete_task",
+    "delegate_chain",
+    "delegate_chat",
+    "delegate_plan",
     "delegate_task",
     "end_session",
     "get_activity_by_date",
@@ -177,6 +180,9 @@ async fn connect_with<H: ClientHandler>(
         .env("GITHUB_USER", "tester")
         .env_remove("CLAUDECODE")
         .env_remove("CLAUDE_CODE_ENTRYPOINT")
+        // The test names its parents; an agent's own chat or loop must not leak in.
+        .env_remove("OT_CHAT_ID")
+        .env_remove("OT_LOOP_ID")
         .env("RUST_LOG", "warn")
         .current_dir(cwd);
     Ok(handler.serve(TokioChildProcess::new(command)?).await?)
@@ -1055,10 +1061,10 @@ async fn every_tool_works_against_a_real_daemon() -> anyhow::Result<()> {
     )
     .await?;
 
-    // --- delegate_task (plan 01a2344c): a child chat of `chat`, waited on -----------------------
+    // --- delegate_chat (plan 01a2344c): a child chat of `chat`, waited on -----------------------
     let delegated = s
         .ok(
-            "delegate_task",
+            "delegate_chat",
             json!({
                 "prompt": "Summarise the flaky test",
                 "parentChatId": chat.id.to_string(),
@@ -1080,16 +1086,69 @@ async fn every_tool_works_against_a_real_daemon() -> anyhow::Result<()> {
     let parent_turns = direct.chat_turns(chat.id, None, None).await?;
     assert!(parent_turns.turns.is_empty(), "no parent turn was running");
     s.err(
-        "delegate_task",
+        "delegate_chat",
         json!({ "prompt": "go", "parentChatId": chat.id.to_string(), "target": "machine" }),
     )
     .await?;
     s.err(
-        "delegate_task",
+        "delegate_chat",
         json!({ "prompt": "go", "parentChatId": "00000000-0000-4000-8000-000000000000" }),
     )
     .await?;
-    s.err("delegate_task", json!({ "prompt": "go" })).await?;
+    s.err("delegate_chat", json!({ "prompt": "go" })).await?;
+
+    // --- delegate_task (plan 01a25266): a child chat bound to an OT task ------------------------
+    let bound = s
+        .ok(
+            "create_task",
+            json!({ "planId": plan_id, "title": "Delegated work" }),
+        )
+        .await?;
+    let bound_id = str_at(&bound, "/task/id")?.to_owned();
+    let delegated = s
+        .ok(
+            "delegate_task",
+            json!({
+                "taskId": bound_id,
+                "parentChatId": chat.id.to_string(),
+                "wait": true,
+                "timeoutMinutes": 1,
+            }),
+        )
+        .await?;
+    assert_eq!(str_at(&delegated, "/taskId")?, bound_id);
+    assert_eq!(str_at(&delegated, "/chat/title")?, "Delegated work");
+    // The child's turn failed, so the task stays started rather than completed.
+    assert_eq!(str_at(&delegated, "/status")?, "FAILED");
+    assert_eq!(str_at(&delegated, "/taskStatus")?, "IN_PROGRESS");
+    let missing = s
+        .err(
+            "delegate_task",
+            json!({ "prompt": "go", "parentChatId": chat.id.to_string() }),
+        )
+        .await?;
+    assert!(missing.contains("delegate_chat"), "{missing}");
+    // Out of the way of the plan's completion below.
+    s.ok("delete_task", json!({ "id": bound_id })).await?;
+    s.err(
+        "delegate_task",
+        json!({ "taskId": "00000000-0000-4000-8000-000000000000", "parentChatId": chat.id.to_string() }),
+    )
+    .await?;
+
+    // --- delegate_plan and delegate_chain (plan 01a25266): no loop here to delegate from -------
+    let no_loop = s.err("delegate_plan", json!({ "planId": plan_id })).await?;
+    assert!(no_loop.contains("parentLoopId"), "{no_loop}");
+    s.err(
+        "delegate_plan",
+        json!({ "planId": plan_id, "parentLoopId": "00000000-0000-4000-8000-000000000000" }),
+    )
+    .await?;
+    s.err(
+        "delegate_chain",
+        json!({ "name": "Ship", "planIds": [], "parentLoopId": "00000000-0000-4000-8000-000000000000" }),
+    )
+    .await?;
 
     // --- send_chat_message, wait_for_chat, get_events and the feed (plan 01a23a7f) -------------
     let cursor = s.ok("get_events", json!({})).await?;
@@ -1209,6 +1268,7 @@ async fn every_tool_works_against_a_real_daemon() -> anyhow::Result<()> {
         .await?;
     assert_eq!(str_at(&settled, "/run/status")?, "COMPLETED");
     assert_eq!(settled["run"]["prNumber"], json!(9));
+    assert_eq!(settled["changed"], json!(true));
     let again = s
         .ok(
             "settle_plan_run",
@@ -1220,6 +1280,7 @@ async fn every_tool_works_against_a_real_daemon() -> anyhow::Result<()> {
         "COMPLETED",
         "settling twice changes nothing"
     );
+    assert_eq!(again["changed"], json!(false), "and says so");
     let unknown = s
         .ok(
             "settle_plan_run",

@@ -201,13 +201,25 @@ impl Jobs {
         kind: &str,
         payload: &Value,
     ) -> Result<Job, JobsError> {
+        self.enqueue_ranked_in(conn, kind, payload, 0).await
+    }
+
+    /// [`Jobs::enqueue_in`] with a claim `priority`: among due jobs a worker admits, a lower
+    /// priority is claimed first, then the earlier due, then the oldest. Plain enqueues are 0.
+    pub async fn enqueue_ranked_in(
+        &self,
+        conn: &mut SqliteConnection,
+        kind: &str,
+        payload: &Value,
+        priority: i64,
+    ) -> Result<Job, JobsError> {
         let id = Uuid::now_v7().to_string();
         let payload = serde_json::to_string(payload)?;
         let now = UnixMillis::now().0;
         sqlx::query_as!(
             JobRow,
-            r#"INSERT INTO jobs (id, kind, payload, run_after, created_at, updated_at)
-               VALUES (?1, ?2, ?3, ?4, ?4, ?4)
+            r#"INSERT INTO jobs (id, kind, payload, priority, run_after, created_at, updated_at)
+               VALUES (?1, ?2, ?3, ?5, ?4, ?4, ?4)
                RETURNING id AS "id!", kind AS "kind!", payload AS "payload!", status AS "status!",
                          attempts AS "attempts!", max_attempts AS "max_attempts!", last_error,
                          created_at AS "created_at!", updated_at AS "updated_at!""#,
@@ -215,6 +227,7 @@ impl Jobs {
             kind,
             payload,
             now,
+            priority,
         )
         .fetch_one(conn)
         .await?
@@ -257,8 +270,9 @@ impl Jobs {
         .transpose()
     }
 
-    /// Claim the oldest due job: a queued one, or a running one whose lease expired (its worker
-    /// died). One statement, so two workers can never claim the same job.
+    /// Claim the next due job (the lowest `priority` number, then the earliest due, then the
+    /// oldest): a queued one, or a running one whose lease expired (its worker died). One
+    /// statement, so two workers can never claim the same job.
     pub async fn claim(&self, owner: &str) -> Result<Option<Lease>, JobsError> {
         self.claim_kinds(owner, &KindFilter::Any).await
     }
@@ -290,7 +304,7 @@ impl Jobs {
                      AND (status = 'QUEUED' OR (status = 'RUNNING' AND lease_expires_at < ?3))
                      AND (?4 IS NULL OR kind IN (SELECT value FROM json_each(?4)))
                      AND (?5 IS NULL OR kind NOT IN (SELECT value FROM json_each(?5)))
-                   ORDER BY run_after, created_at
+                   ORDER BY priority, run_after, created_at
                    LIMIT 1)
                RETURNING id AS "id!", kind AS "kind!", payload AS "payload!", status AS "status!",
                          attempts AS "attempts!", max_attempts AS "max_attempts!", last_error,

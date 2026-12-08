@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chain_entries\n             SET branch = coalesce(?3, branch), pr_number = coalesce(?4, pr_number),\n                 pr_url = coalesce(?5, pr_url), updated_at = ?6\n             WHERE chain_id = ?1 AND plan_id = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "25cb328750dbf83b2eb0dea1609d738570db7414f3c44ee783d06cd7e0edf28c"
+}

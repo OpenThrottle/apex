@@ -1,7 +1,7 @@
 //! The durable `events` table: replay for subscribers that were away, and pruning.
 
 use ot_api::domain::{
-    ChatId, PlanId, ProjectId, RepositoryId, ScheduleId, SettingsScope, UnixMillis,
+    ChainId, ChatId, LoopId, PlanId, ProjectId, RepositoryId, ScheduleId, SettingsScope, UnixMillis,
 };
 pub(crate) use ot_api::{Change, EntityChanged};
 use ot_api::{FeedEvent, FeedItem, FeedKind, TaskStatusChanged};
@@ -32,9 +32,8 @@ const MCP_ENTITY: &str = "mcp";
 const PROJECT_ACTIONS_CHANGED: &str = "repository.actionsChanged";
 const PLAN_RUNS_CHANGED: &str = "plan.runsChanged";
 const SKILLS_CHANGED: &str = "skills.changed";
-const LOOP_QUEUE_CHANGED: &str = "loop.queueChanged";
-/// The `entity_id` of a change to the loop queue, of which there is one.
-const LOOP_QUEUE_ENTITY: &str = "loop_queue";
+const LOOP_CHANGED: &str = "loop.changed";
+const CHAIN_CHANGED: &str = "chain.changed";
 /// The `entity_id` of a change to skill visibility, which names no one entity.
 const SKILLS_ENTITY: &str = "skills";
 
@@ -58,7 +57,8 @@ fn change_parts(change: Change) -> (&'static str, String) {
         Change::SkillsChanged => (SKILLS_CHANGED, SKILLS_ENTITY.to_owned()),
         Change::ProjectActionsChanged(id) => (PROJECT_ACTIONS_CHANGED, id.to_string()),
         Change::PlanRunsChanged(id) => (PLAN_RUNS_CHANGED, id.to_string()),
-        Change::LoopQueueChanged => (LOOP_QUEUE_CHANGED, LOOP_QUEUE_ENTITY.to_owned()),
+        Change::LoopChanged(id) => (LOOP_CHANGED, id.to_string()),
+        Change::ChainChanged(id) => (CHAIN_CHANGED, id.to_string()),
     }
 }
 
@@ -87,7 +87,8 @@ fn parse_change(kind: &str, id: &str) -> Result<Change, StoreError> {
         PLAN_RUNS_CHANGED => {
             Change::PlanRunsChanged(id.parse::<PlanId>().map_err(StoreError::corrupt)?)
         }
-        LOOP_QUEUE_CHANGED => Change::LoopQueueChanged,
+        LOOP_CHANGED => Change::LoopChanged(id.parse::<LoopId>().map_err(StoreError::corrupt)?),
+        CHAIN_CHANGED => Change::ChainChanged(id.parse::<ChainId>().map_err(StoreError::corrupt)?),
         other => return Err(StoreError::corrupt(format!("unknown event kind {other}"))),
     })
 }
@@ -254,7 +255,7 @@ impl Store {
         sqlx::query!(
             r#"SELECT id AS "id!", kind AS "kind!", entity_id, at AS "at!"
                FROM events
-               WHERE id > ?1 AND (kind LIKE 'project.%' OR kind LIKE 'repository.%' OR kind LIKE 'schedule.%' OR kind LIKE 'settings.%' OR kind LIKE 'mcp.%' OR kind = 'plan.runsChanged' OR kind = 'loop.queueChanged')
+               WHERE id > ?1 AND (kind LIKE 'project.%' OR kind LIKE 'repository.%' OR kind LIKE 'schedule.%' OR kind LIKE 'settings.%' OR kind LIKE 'mcp.%' OR kind = 'plan.runsChanged' OR kind = 'loop.changed' OR kind = 'chain.changed')
                ORDER BY id
                LIMIT ?2"#,
             after,

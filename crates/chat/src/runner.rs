@@ -1272,6 +1272,11 @@ impl ChatRunner {
         {
             Ok(_) => {
                 if status == TurnStatus::Completed {
+                    // A chat delegated for an OT task completes it on a clean finish (plan
+                    // 01a25266, decision 7); a failure here never fails the turn.
+                    if let Err(err) = self.store.complete_chat_task(turn.chat_id).await {
+                        tracing::warn!(%err, chat = %turn.chat_id, "could not complete the chat's task");
+                    }
                     self.start_next(turn.chat_id).await;
                 }
             }

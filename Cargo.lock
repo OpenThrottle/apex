@@ -4678,6 +4678,7 @@ dependencies = [
 name = "ot-git"
 version = "0.0.0"
 dependencies = [
+ "anyhow",
  "nix 0.31.4",
  "serde_json",
  "sha2 0.10.9",

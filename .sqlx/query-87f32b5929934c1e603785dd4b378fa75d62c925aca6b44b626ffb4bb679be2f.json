@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE loops\n             SET driver = CASE WHEN ?2 THEN ?3 ELSE driver END,\n                 model = CASE WHEN ?4 THEN ?5 ELSE model END,\n                 effort = CASE WHEN ?6 THEN ?7 ELSE effort END,\n                 auto_start_children = coalesce(?8, auto_start_children),\n                 updated_at = ?9\n             WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 9
+    },
+    "nullable": []
+  },
+  "hash": "87f32b5929934c1e603785dd4b378fa75d62c925aca6b44b626ffb4bb679be2f"
+}

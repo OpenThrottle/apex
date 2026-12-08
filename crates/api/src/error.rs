@@ -2,7 +2,8 @@
 
 use jsonrpsee::types::{ErrorObject, ErrorObjectOwned};
 use ot_domain::{
-    ChatId, ChatTurnId, LoopQueueRefusal, PlanId, ProjectId, PublishStep, Repository, RepositoryId,
+    ChainRefusal, ChatId, ChatTurnId, LoopRefusal, PlanId, ProjectId, PublishStep, Repository,
+    RepositoryId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -51,9 +52,12 @@ pub mod codes {
     pub const CHAT_BUSY: i32 = -32027;
     /// The chat is archived, so it takes no new turn until it is unarchived (`chat.unarchive`).
     pub const CHAT_ARCHIVED: i32 = -32028;
-    /// The loop queue's rules refused the request: `data` is a [`Conflict::LoopQueue`] whose
-    /// `kind` names the rule.
-    pub const LOOP_QUEUE_REFUSED: i32 = -32029;
+    /// A loop's rules refused the request (the plan is held by another loop or a chain entry, an
+    /// illegal move, a delegation limit): `data` is a [`Conflict::Loop`] whose `kind` names it.
+    pub const LOOP_REFUSED: i32 = -32030;
+    /// A chain's rules refused the request: `data` is a [`Conflict::Chain`] whose `kind` names
+    /// the rule.
+    pub const CHAIN_REFUSED: i32 = -32031;
     pub const INVALID: i32 = -32602;
     pub const INTERNAL: i32 = -32603;
 }
@@ -183,10 +187,12 @@ pub enum Conflict {
     /// The project has as many repositories linked as it may.
     #[error("a project may have at most {max} repositories; unlink one first")]
     ProjectRepositoryCapReached { max: u32 },
-    /// The loop queue's rules refused the request (an illegal state change, a plan already
-    /// queued, an entry that is no longer queued, …).
+    /// A loop's rules refused the request.
     #[error("{0}")]
-    LoopQueue(LoopQueueRefusal),
+    Loop(LoopRefusal),
+    /// A chain's rules refused the request.
+    #[error("{0}")]
+    Chain(ChainRefusal),
 }
 
 /// Why a primary checkout cannot be used.
@@ -274,7 +280,8 @@ impl Conflict {
             Self::ProjectFolderCapReached { .. } | Self::ProjectRepositoryCapReached { .. } => {
                 codes::PROJECT_CAP_REACHED
             }
-            Self::LoopQueue(_) => codes::LOOP_QUEUE_REFUSED,
+            Self::Loop(_) => codes::LOOP_REFUSED,
+            Self::Chain(_) => codes::CHAIN_REFUSED,
         }
     }
 
@@ -404,6 +411,7 @@ impl From<ApiError> for ErrorObjectOwned {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ot_domain::{ChainEntryState, ChainId, LoopId, PlanHolder};
 
     #[test]
     fn a_conflict_round_trips_through_the_error_object() {
@@ -420,13 +428,35 @@ mod tests {
     }
 
     #[test]
-    fn a_loop_queue_refusal_round_trips_through_the_error_object() {
-        let conflict = Conflict::LoopQueue(LoopQueueRefusal::AlreadyQueued {
+    fn loop_and_chain_refusals_round_trip_through_the_error_object() {
+        let busy = Conflict::Loop(LoopRefusal::PlanBusy {
             plan_id: PlanId::new_v7(),
+            holder: PlanHolder::Chain {
+                chain_id: ChainId::new_v7(),
+                name: "Queue".to_owned(),
+                state: ChainEntryState::Queued,
+            },
         });
-        let object: ErrorObjectOwned = ApiError::Conflict(conflict.clone()).into();
-        assert_eq!(object.code(), codes::LOOP_QUEUE_REFUSED);
-        assert_eq!(Conflict::from_error(&object), Some(conflict));
+        let deep = Conflict::Loop(LoopRefusal::TooDeep {
+            parent_loop_id: LoopId::new_v7(),
+            depth: 2,
+            max: 2,
+        });
+        let many = Conflict::Loop(LoopRefusal::TooManyChildren {
+            parent_loop_id: LoopId::new_v7(),
+            max: 5,
+        });
+        for conflict in [busy, deep, many] {
+            let object: ErrorObjectOwned = ApiError::Conflict(conflict.clone()).into();
+            assert_eq!(object.code(), codes::LOOP_REFUSED);
+            assert_eq!(Conflict::from_error(&object), Some(conflict));
+        }
+        let chain = Conflict::Chain(ChainRefusal::NothingQueued {
+            chain_id: ChainId::new_v7(),
+        });
+        let object: ErrorObjectOwned = ApiError::Conflict(chain.clone()).into();
+        assert_eq!(object.code(), codes::CHAIN_REFUSED);
+        assert_eq!(Conflict::from_error(&object), Some(chain));
     }
 
     #[test]

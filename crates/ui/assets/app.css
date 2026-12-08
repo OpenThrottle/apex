@@ -699,7 +699,7 @@ details > summary::-webkit-details-marker { display: none; }
 .select { border: 1px solid transparent; border-radius: var(--ot-radius-sm); background: none; color: var(--ot-color-text); font: inherit; padding: var(--ot-space-xs) 0; max-width: calc(150px * var(--ot-text-scale)); }
 .select:hover:not(:disabled) { background: var(--ot-color-surface-raised); border-color: var(--ot-color-border); }
 .select:disabled { opacity: var(--ot-opacity-disabled); }
-/* Setting dropdowns (loop queue, plan Next run): one width, body text, the caret inset like the text. */
+/* Setting dropdowns (chain settings, plan Next run): one width, body text, the caret inset like the text. */
 .lq-setting .select, .run-config .select { appearance: none; box-sizing: border-box; width: 100%; max-width: none; min-width: 0; font-size: var(--ot-font-size-body); border-color: var(--ot-color-border); padding: var(--ot-space-xs) calc(var(--ot-space-sm) + var(--ot-space-lg)) var(--ot-space-xs) var(--ot-space-sm); background-color: var(--ot-color-input-background); background-image: linear-gradient(45deg, transparent 50%, var(--ot-color-text-muted) 50%), linear-gradient(135deg, var(--ot-color-text-muted) 50%, transparent 50%); background-size: calc(4px * var(--ot-text-scale)) calc(4px * var(--ot-text-scale)); background-repeat: no-repeat; background-position: calc(100% - var(--ot-space-sm) - 4px * var(--ot-text-scale)) 50%, calc(100% - var(--ot-space-sm)) 50%; text-overflow: ellipsis; }
 .lq-setting .select:hover:not(:disabled), .run-config .select:hover:not(:disabled) { background-color: var(--ot-color-surface-raised); }
 /* The Next run panel: the loop settings' rows (label column, full-width dropdowns). */
@@ -1574,7 +1574,7 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .plans-group-head { display: flex; align-items: baseline; gap: var(--ot-space-sm); padding: var(--ot-space-lg) var(--ot-space-lg) var(--ot-space-sm); font-size: var(--ot-font-size-caption); color: var(--ot-color-text-muted); }
 .plans-group-label { font-weight: 600; color: var(--tone); }
 .plans-rows { margin: 0; padding: 0; list-style: none; }
-.plan-row { display: grid; grid-template-columns: calc(10px * var(--ot-text-scale)) var(--ot-layout-dot) minmax(0, 1fr) calc(140px * var(--ot-text-scale)) calc(136px * var(--ot-text-scale)) calc(136px * var(--ot-text-scale)); align-items: center; column-gap: var(--ot-space-md); padding: var(--ot-space-md) var(--ot-space-lg); border-bottom: 1px solid var(--ot-color-border); cursor: pointer; }
+.plan-row { display: grid; grid-template-columns: var(--ot-layout-dot) minmax(0, 1fr) calc(140px * var(--ot-text-scale)) calc(136px * var(--ot-text-scale)) calc(136px * var(--ot-text-scale)); align-items: center; column-gap: var(--ot-space-md); padding: var(--ot-space-md) var(--ot-space-lg); border-bottom: 1px solid var(--ot-color-border); cursor: pointer; }
 .plan-row:hover { background: color-mix(in srgb, var(--ot-color-border) 40%, transparent); }
 .plan-row:hover .plan-row-title { color: var(--ot-color-tone-active); }
 .plan-row .dot { align-self: center; margin: 0; }
@@ -1588,26 +1588,24 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .plan-row-progress .progress { flex: 1; min-width: 0; }
 .plan-row-count, .plan-row-none { color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .plan-row-action { min-width: 0; display: flex; align-items: center; justify-content: flex-end; gap: var(--ot-space-xs); }
-.plan-row-grip { color: var(--ot-color-text-muted); cursor: grab; user-select: none; }
-.plan-row-grip.off { visibility: hidden; }
 .plan-row-menu { position: relative; }
 .plan-row-menu-list { right: 0; }
-/* A narrow list (a small window, or the Loop queue panel open) drops the note column: the note sits under the title instead, so the title never collapses. */
+/* A narrow list drops the note column: the note sits under the title instead, so the title never collapses. */
 @container plans (max-width: 760px) {
-  .plan-row { grid-template-columns: calc(10px * var(--ot-text-scale)) var(--ot-layout-dot) minmax(0, 1fr) calc(112px * var(--ot-text-scale)) calc(136px * var(--ot-text-scale)); }
-  .plan-row-grip, .plan-row .dot { grid-row: 1 / span 2; }
-  .plan-row-main { grid-column: 3; grid-row: 1; }
-  .plan-row-note { grid-column: 3; grid-row: 2; font-size: var(--ot-font-size-caption); }
-  .plan-row-progress { grid-column: 4; grid-row: 1 / span 2; }
-  .plan-row-action { grid-column: 5; grid-row: 1 / span 2; }
+  .plan-row { grid-template-columns: var(--ot-layout-dot) minmax(0, 1fr) calc(112px * var(--ot-text-scale)) calc(136px * var(--ot-text-scale)); }
+  .plan-row .dot { grid-row: 1 / span 2; }
+  .plan-row-main { grid-column: 2; grid-row: 1; }
+  .plan-row-note { grid-column: 2; grid-row: 2; font-size: var(--ot-font-size-caption); }
+  .plan-row-progress { grid-column: 3; grid-row: 1 / span 2; }
+  .plan-row-action { grid-column: 4; grid-row: 1 / span 2; }
 }
-/* Very narrow (a small window with the Loop queue open): the bar and count drop under the note,
+/* Very narrow: the bar and count drop under the note,
    so the title keeps the width the fixed columns would otherwise take. */
 @container plans (max-width: 520px) {
-  .plan-row { grid-template-columns: calc(10px * var(--ot-text-scale)) var(--ot-layout-dot) minmax(0, 1fr) auto; }
-  .plan-row-grip, .plan-row .dot { grid-row: 1 / span 3; }
-  .plan-row-progress { grid-column: 3; grid-row: 3; max-width: calc(160px * var(--ot-text-scale)); margin-top: var(--ot-space-xxs); }
-  .plan-row-action { grid-column: 4; grid-row: 1 / span 3; }
+  .plan-row { grid-template-columns: var(--ot-layout-dot) minmax(0, 1fr) auto; }
+  .plan-row .dot { grid-row: 1 / span 3; }
+  .plan-row-progress { grid-column: 2; grid-row: 3; max-width: calc(160px * var(--ot-text-scale)); margin-top: var(--ot-space-xxs); }
+  .plan-row-action { grid-column: 3; grid-row: 1 / span 3; }
 }
 .plans-empty { display: flex; flex-direction: column; align-items: center; gap: var(--ot-space-md); }
 .plans-empty-actions { display: flex; gap: var(--ot-space-sm); }
@@ -1784,13 +1782,10 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .ny-send { display: flex; justify-content: flex-end; }
 .ny-sheet .ny-panel { height: 100%; }
 
-/* The Loop queue panel (loop_queue.rs): a right-hand column beside the plans list, a sheet on a narrow window. */
-.lq-pane { flex: none; width: calc(320px * var(--ot-text-scale)); border-left: 1px solid var(--ot-color-border); background: var(--ot-color-surface); display: flex; flex-direction: column; min-height: 0; }
-.lq { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-.lq-head { display: flex; align-items: center; gap: var(--ot-space-sm); padding: var(--ot-space-md) var(--ot-space-lg); border-bottom: 1px solid var(--ot-color-border); flex: none; }
-.lq-head .h2 { margin: 0; }
-.lq-hide { margin-left: auto; }
-.lq-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--ot-space-md); padding: var(--ot-space-md) var(--ot-space-lg); }
+/* The Loops pane (loops.rs): a right-hand column beside the plans list, a sheet on a narrow window. */
+.lq-chain { display: flex; flex-direction: column; gap: var(--ot-space-md); }
+.lq-chain-head { display: flex; align-items: center; gap: var(--ot-space-sm); }
+.lq-chain-name { font-weight: 600; }
 .lq-summary { display: flex; justify-content: space-between; align-items: baseline; font-weight: 600; }
 .lq-segments { display: flex; gap: var(--ot-space-xxs); }
 .lq-segment { height: 6px; border-radius: 3px; background: var(--ot-color-border); overflow: hidden; display: flex; }
@@ -1828,7 +1823,6 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .lq-drop-label { font-weight: 600; }
 .lq-drop-hint { color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
 .lq-drop.active { background: color-mix(in srgb, var(--ot-color-tone-active) calc(var(--ot-opacity-selection) * 200%), transparent); border-style: solid; }
-.lq-clear { align-self: flex-start; }
 .lq-settings { display: flex; flex-direction: column; gap: var(--ot-space-sm); border-top: 1px solid var(--ot-color-border); padding-top: var(--ot-space-md); }
 .lq-setting { display: grid; grid-template-columns: calc(72px * var(--ot-text-scale)) minmax(0, 1fr); align-items: center; gap: var(--ot-space-md); }
 .lq-setting .field-label { font-size: var(--ot-font-size-body); }
@@ -1836,7 +1830,6 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .lq-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--ot-space-sm); }
 .lq-actions .btn:only-child { grid-column: 1 / -1; }
 .lq-actions .btn { width: 100%; }
-.lq-sheet .lq-body { padding: var(--ot-space-md) 0; }
 .lq-rail-gap { flex: none; width: calc(18px * var(--ot-text-scale)); }
 
 /* The open issue (issues.rs): the shared rail, the issue with its Activity panel, the property column, the message box. */
@@ -2122,3 +2115,63 @@ button.issue-act:hover .issue-act-text, .issue-pr:hover .issue-act-text { text-d
   .skill-row .skill-text { flex-wrap: wrap; row-gap: var(--ot-space-xxs); }
   .skill-row .seg { justify-self: start; }
 }
+/* The Loops screen (OT plan 01a25266): the slots, the lineage tree, the chains and Recent. A tree
+   row is indented by its `--depth`, a step of --ot-space-xl per generation. */
+.screen.loops { width: 100%; max-width: calc(960px * var(--ot-text-scale)); box-sizing: border-box; gap: var(--ot-space-lg); }
+.loops-slots { display: flex; flex-direction: column; }
+.loops-slots-main { display: flex; align-items: center; flex-wrap: wrap; gap: var(--ot-space-sm); }
+.loops-pips { display: flex; gap: var(--ot-space-xxs); }
+.loops-pip { width: calc(10px * var(--ot-text-scale)); height: calc(10px * var(--ot-text-scale)); box-sizing: border-box; border-radius: 50%; border: 2px solid var(--ot-color-border); }
+.loops-pip.on { background: var(--ot-color-tone-active); border-color: var(--ot-color-tone-active); }
+.loops-slots-label { font-weight: 600; }
+.loops-slots-waiting { color: var(--ot-color-text-muted); }
+.loops-slots-settings { margin-left: auto; }
+.loops-section { display: flex; flex-direction: column; gap: var(--ot-space-sm); }
+.loops-heading { margin: 0; font-size: var(--ot-font-size-caption); font-weight: 600; color: var(--ot-color-text-muted); }
+.loops-heading-row { display: flex; align-items: center; justify-content: space-between; gap: var(--ot-space-sm); }
+.loops-empty { color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); padding: var(--ot-space-sm) 0; }
+.loops-tree, .loops-recent { display: flex; flex-direction: column; border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-md); background: var(--ot-color-surface-raised); overflow: hidden; }
+.loop-row { position: relative; display: flex; align-items: flex-start; gap: var(--ot-space-md); padding: var(--ot-space-md) var(--ot-space-lg); padding-left: calc(var(--ot-space-lg) + var(--depth, 0) * var(--ot-space-xl)); border-bottom: 1px solid var(--ot-color-border); }
+.loops-tree > :last-child, .loops-recent > :last-child { border-bottom: 0; }
+.loop-row .dot { flex: none; margin: var(--ot-space-xs) 0 0; }
+.loop-branch { position: absolute; top: 0; left: calc(var(--ot-space-lg) + (var(--depth, 1) - 1) * var(--ot-space-xl) + var(--ot-space-xxs)); width: calc(var(--ot-space-xl) - var(--ot-space-sm)); height: calc(var(--ot-space-md) + 0.7em); box-sizing: border-box; border-left: 2px solid var(--ot-color-border); border-bottom: 2px solid var(--ot-color-border); border-bottom-left-radius: var(--ot-radius-sm); }
+.loop-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--ot-space-xxs); }
+.loop-row-title-line { display: flex; align-items: center; flex-wrap: wrap; gap: var(--ot-space-sm); }
+.loop-row-title { font: inherit; font-weight: 600; color: inherit; text-align: left; overflow-wrap: anywhere; background: none; border: 0; padding: 0; }
+button.loop-row-title { cursor: pointer; }
+button.loop-row-title:hover:not(:disabled) { color: var(--ot-color-tone-active); }
+.loop-row-tag { font-size: var(--ot-font-size-micro); color: var(--ot-color-text-muted); border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-sm); padding: 0 var(--ot-space-xs); }
+.loop-row-status { display: flex; flex-wrap: wrap; gap: var(--ot-space-xs); font-size: var(--ot-font-size-caption); color: var(--ot-color-text-muted); }
+.loop-row-state { font-weight: 600; color: var(--tone); }
+.loop-row-state.t-neutral { color: var(--ot-color-text-muted); }
+.loop-row-note { font-size: var(--ot-font-size-caption); color: var(--tone); }
+.loop-row-settings { font-size: var(--ot-font-size-caption); color: var(--ot-color-text-muted); }
+.loop-row .progress { max-width: calc(280px * var(--ot-text-scale)); margin: var(--ot-space-xxs) 0; }
+.loop-row-actions { flex: none; display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: var(--ot-space-xs); }
+.loop-chain-icon { flex: none; width: calc(16px * var(--ot-text-scale)); height: calc(16px * var(--ot-text-scale)); margin: var(--ot-space-xxs) 0 0; color: var(--ot-color-text-muted); }
+.loops-chain-fold { padding: var(--ot-space-md) var(--ot-space-lg); padding-left: calc(var(--ot-space-lg) + (var(--depth, 0) + 1) * var(--ot-space-xl)); border-bottom: 1px solid var(--ot-color-border); background: var(--ot-color-surface); }
+.loops-chains { display: grid; grid-template-columns: repeat(auto-fill, minmax(calc(320px * var(--ot-text-scale)), 1fr)); align-items: start; gap: var(--ot-space-md); }
+.loops-recent-toggle { align-self: flex-start; display: flex; align-items: center; gap: var(--ot-space-xs); font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+.lq-tools { display: flex; flex-wrap: wrap; gap: var(--ot-space-sm); }
+button.lq-drop { font: inherit; cursor: pointer; }
+button.lq-drop:disabled { cursor: default; opacity: 0.6; }
+.menu button.danger { color: var(--ot-color-tone-danger); }
+.plan-loop { display: flex; flex-direction: column; gap: var(--ot-space-sm); }
+.plan-loop .loops-tree { margin: 0 0 var(--ot-space-sm); }
+@media (max-width: 640px) {
+  .loop-row { flex-wrap: wrap; }
+  .loop-row-actions { flex-basis: 100%; }
+}
+/* The plan picker: delegate a plan or a chain, make a chain, add plans to one. */
+.loops-pick { display: flex; flex-direction: column; gap: var(--ot-space-md); }
+.loops-pick-field { display: flex; flex-direction: column; gap: var(--ot-space-xxs); }
+.loops-pick-list { display: flex; flex-direction: column; max-height: calc(320px * var(--ot-text-scale)); overflow-y: auto; border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-md); }
+.loops-pick-row { display: flex; align-items: center; gap: var(--ot-space-md); padding: var(--ot-space-sm) var(--ot-space-md); font: inherit; color: inherit; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--ot-color-border); cursor: pointer; }
+.loops-pick-row:last-child { border-bottom: 0; }
+.loops-pick-row:hover { background: color-mix(in srgb, var(--ot-color-border) 40%, transparent); }
+.loops-pick-row.selected { background: color-mix(in srgb, var(--ot-color-tone-active) calc(var(--ot-opacity-selection) * 100%), transparent); }
+.loops-pick-mark { flex: none; width: calc(20px * var(--ot-text-scale)); height: calc(20px * var(--ot-text-scale)); box-sizing: border-box; border-radius: 50%; border: 2px solid var(--ot-color-border); display: flex; align-items: center; justify-content: center; font-size: var(--ot-font-size-micro); font-weight: 600; }
+.loops-pick-row.selected .loops-pick-mark { background: var(--ot-color-tone-active); border-color: var(--ot-color-tone-active); color: var(--ot-color-on-accent); }
+.loops-pick-text { min-width: 0; display: flex; flex-direction: column; }
+.loops-pick-title { font-weight: 600; overflow-wrap: anywhere; }
+.loops-pick-meta { font-size: var(--ot-font-size-caption); color: var(--ot-color-text-muted); }

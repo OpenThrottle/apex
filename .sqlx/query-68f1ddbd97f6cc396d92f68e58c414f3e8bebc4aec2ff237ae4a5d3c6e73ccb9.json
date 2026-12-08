@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT count(*) AS \"n!: i64\" FROM chain_entries\n           WHERE chain_id = ?1 AND state = 'QUEUED'",
+  "describe": {
+    "columns": [
+      {
+        "name": "n!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "68f1ddbd97f6cc396d92f68e58c414f3e8bebc4aec2ff237ae4a5d3c6e73ccb9"
+}

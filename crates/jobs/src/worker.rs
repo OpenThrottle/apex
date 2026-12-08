@@ -76,6 +76,16 @@ pub struct Worker<H> {
     owner: String,
     config: WorkerConfig,
     kinds: KindFilter,
+    slot: Option<Slot>,
+}
+
+/// A worker's place in a pool whose size can change while it runs: the worker claims only while
+/// `index` is below `open`. One fewer open slot lets the job under way finish and claims nothing
+/// more; one more wakes the worker.
+#[derive(Debug)]
+struct Slot {
+    index: usize,
+    open: watch::Receiver<usize>,
 }
 
 impl<H: Handler> Worker<H> {
@@ -88,7 +98,16 @@ impl<H: Handler> Worker<H> {
             owner,
             config,
             kinds: KindFilter::Any,
+            slot: None,
         }
+    }
+
+    /// Make this worker slot `index` of a pool of which `open` says how many slots are open: it
+    /// claims only while `index < *open.borrow()`. Lets a setting size the pool without a restart.
+    #[must_use]
+    pub fn with_slot(mut self, index: usize, open: watch::Receiver<usize>) -> Self {
+        self.slot = Some(Slot { index, open });
+        self
     }
 
     /// Claim only the kinds `kinds` admits.
@@ -107,9 +126,27 @@ impl<H: Handler> Worker<H> {
     /// Claim and run jobs until shutdown. A job already running when shutdown comes is finished
     /// first. After a job it claims again at once; with nothing to claim it waits for a
     /// [`Jobs::wake`] or the idle poll. Database errors are logged and retried the same way.
-    pub async fn run(self, mut shutdown: watch::Receiver<bool>) {
+    ///
+    /// A worker with a [`Worker::with_slot`] whose slot is closed claims nothing and waits for
+    /// the pool to grow instead.
+    pub async fn run(mut self, mut shutdown: watch::Receiver<bool>) {
         let mut due = self.jobs.due();
         while !*shutdown.borrow() {
+            if let Some(slot) = &mut self.slot {
+                let open = *slot.open.borrow_and_update();
+                if slot.index >= open {
+                    tokio::select! {
+                        changed = slot.open.changed() => {
+                            if changed.is_err() {
+                                // Nobody can open the slot any more: wait for shutdown.
+                                let _ = shutdown.wait_for(|stop| *stop).await;
+                            }
+                        }
+                        _ = shutdown.changed() => {}
+                    }
+                    continue;
+                }
+            }
             // Mark the signal seen before claiming, so a wake during the claim is not lost.
             due.borrow_and_update();
             match self.jobs.claim_kinds(&self.owner, &self.kinds).await {

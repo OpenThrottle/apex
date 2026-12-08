@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE plan_runs\n             SET status = 'COMPLETED', head_sha = ?2, pr_number = ?3,\n                 pr_url = coalesce(?4, pr_url), recovered_at = ?5, updated_at = ?5\n             WHERE id = ?1 AND status = 'FAILED'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "ed85d5d4e000bcb84cd6133445336dc9333e67a40780025e202a3ee3f108834e"
+}

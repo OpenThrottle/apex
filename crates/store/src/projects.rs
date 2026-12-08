@@ -348,7 +348,8 @@ impl Store {
 
     /// Remove a repository from a project. Not being linked is a no-op. Refused
     /// ([`Refusal::RepositoryInUse`]) while one of the project's plans has the repository as its
-    /// `repository_id`, because the plan's repository must stay one of its project's.
+    /// `repository_id`, because the plan's repository must stay one of its project's, or has an
+    /// active loop running in it ([`plans_in_repository_in`]).
     pub async fn unlink_repository(
         &self,
         project_id: ProjectId,
@@ -369,14 +370,7 @@ impl Store {
         .await?;
         let mut events = Vec::new();
         if linked > 0 {
-            let plans = sqlx::query_scalar!(
-                r#"SELECT count(*) AS "n!: i64" FROM plans
-                   WHERE project_id = ?1 AND repository_id = ?2"#,
-                project,
-                repository,
-            )
-            .fetch_one(&mut *tx)
-            .await?;
+            let plans = plans_in_repository_in(&mut tx, &project, &repository).await?;
             if plans > 0 {
                 return Err(Refusal::RepositoryInUse {
                     project_id,
@@ -521,4 +515,37 @@ impl Store {
             version: u32::try_from(row.avatar_version).map_err(StoreError::corrupt)?,
         }))
     }
+}
+
+/// How many of the project's plans run in the repository, which keeps it from being unlinked
+/// (ADR-25, extended by plan 01a25266): those whose own `repository_id` it is, and those without
+/// one that have an active loop (running or waiting for a slot) in it, through an attempt's
+/// checkout of it or because it is the project's only non-archived repository (their run target).
+pub(crate) async fn plans_in_repository_in(
+    conn: &mut SqliteConnection,
+    project: &str,
+    repository: &str,
+) -> Result<i64, StoreError> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT count(*) AS "n!: i64" FROM plans p
+           WHERE p.project_id = ?1
+             AND (p.repository_id = ?2
+                  OR (p.repository_id IS NULL
+                      AND EXISTS (
+                          SELECT 1 FROM loops l
+                          WHERE l.plan_id = p.id AND l.state IN ('WAITING', 'RUNNING')
+                            AND (EXISTS (SELECT 1 FROM plan_runs r
+                                         JOIN repository_checkouts c ON c.id = r.checkout_id
+                                         WHERE r.loop_id = l.id AND c.repository_id = ?2)
+                                 OR (EXISTS (SELECT 1 FROM repositories
+                                             WHERE id = ?2 AND archived_at IS NULL)
+                                     AND (SELECT count(*) FROM project_repositories pr
+                                          JOIN repositories rp ON rp.id = pr.repository_id
+                                          WHERE pr.project_id = ?1
+                                            AND rp.archived_at IS NULL) = 1)))))"#,
+        project,
+        repository,
+    )
+    .fetch_one(conn)
+    .await?)
 }

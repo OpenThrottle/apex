@@ -35,37 +35,39 @@ use ot_app_core::{
     AgentInstallView, AgentPathNoteView, AgentRowView, AgentSetupView, AgentTestView,
     AlreadyClonedView, AppAskView, AppDecidedView, AppSurfaceView, AppView, ArchivedBarView,
     AvatarImage, AvatarRef, AvatarState, BreadcrumbView, BrowserConfirmView, BrowserInput,
-    BrowserSettingsView, BrowserSitesView, BrowserToggleView, ChatDropTarget, ChatGrouping,
-    ChatGroupingOptionView, ChatInlineAction, ChatInlineActionView, ChatListView, ChatPhase,
-    ChatRowState, ChatRowView, ChatSectionKind, ChatSectionView, ChatSortOptionView, ChatTab,
-    ChatView, CheckoutRowView, ChildAgentRowView, ChoiceView, CloneProgressView, CloneView,
-    CloseOutView, CommanderGroupView, CommanderRowKind, CommanderRowView, CommanderView,
-    ComposerView, ConnectionAction, ConnectionBanner, ConnectionStatus, ConnectionView,
-    ContextView, CostView, Credentials, CrumbView, DaemonLifecycle, DeviceRowView,
-    DictationModelStatus, DictationModelView, DictationPhase, DictationSettingsView, DictationView,
-    DrawerView, DriverChoiceView, EnvironmentRow, ExtraPathView, FileMentionKind, FileMentionView,
-    FilterChipView, FolderBrowserView, FolderEntryView, ForgeTabView, GroupTargetKind,
-    GroupTargetView, HighlightRange, InFlightView, InitialiseView, Intent, IntervalUnitChoiceView,
-    IssuedTokenView, LastRunView, LivePlanView, LiveThreadView, LocalChoiceView, LocalModelsInput,
-    LocalModelsSettingsView, LocalModelsTestView, LoopActionView, LoopCardState, LoopCardView,
-    LoopPhase, LoopQueueInput, LoopQueuePanelView, LoopSegmentView, LoopSettingsView,
-    LoopStopConfirmView, McpAddByUrlView, MentionKey, MisfireChoiceView, ModelDownloadState,
-    ModelDownloadView, NeedsYouOptionView, NeedsYouPermissionView, NeedsYouQuestionView,
-    NeedsYouReplyView, NeedsYouRequestView, NeedsYouView, NewGroupView, NewProjectView,
-    NewThreadIssueView, NewThreadIssuesView, NewThreadView, OpenLinkView, OwnerChoiceView,
-    PairView, PairingView, PanelNoticeView, PermissionCardView, PermissionOutcome, PhoneAccessView,
-    PlanDetailView, PlanFilter, PlanGroup, PlanGroupView, PlanIssueView, PlanProjectEditView,
-    PlanRowActionKind, PlanRowActionView, PlanRowView, PlanState, PlanStateKind, PlanTab,
-    PlanTaskRowView, PlansView, PreviewFireView, PrimaryActionView, ProjectBadge, ProjectChoice,
-    ProjectChoiceView, ProjectColumnsView, ProjectCompactRowView, ProjectDeleteConfirmView,
-    ProjectDetailInput, ProjectDetailView, ProjectEditorView, ProjectGroupView, ProjectKeyHintView,
-    ProjectMissingFolderView, ProjectOpenWorkView, ProjectPlanGroupView, ProjectPlanProgressView,
-    ProjectPlanRowView, ProjectRefView, ProjectRepositoryRowView, ProjectRowView,
-    ProjectSetupStepKind, ProjectSetupStepView, ProjectSetupView, ProjectsGroupBy,
-    ProjectsGroupChoiceView, ProjectsInput, ProjectsSort, ProjectsSortChoiceView, ProjectsTab,
-    ProjectsTabView, ProjectsView, PropertyRowView, PublishIncompleteView, PublishInput,
-    PublishView, QuestionCardView, QuestionOptionView, QuestionOutcome, QuestionReply,
-    QuestionView, QueueHeaderView, QueuedTurnView, RecentThreadView, RecentThreadsView,
+    BrowserSettingsView, BrowserSitesView, BrowserToggleView, ChainCardState, ChainCardView,
+    ChainInput, ChainPanelView, ChainPhase, ChainRowView, ChainSegmentView, ChainSettingsView,
+    ChatDropTarget, ChatGrouping, ChatGroupingOptionView, ChatInlineAction, ChatInlineActionView,
+    ChatListView, ChatPhase, ChatRowState, ChatRowView, ChatSectionKind, ChatSectionView,
+    ChatSortOptionView, ChatTab, ChatView, CheckoutRowView, ChildAgentRowView, ChoiceView,
+    CloneProgressView, CloneView, CloseOutView, CommanderGroupView, CommanderRowKind,
+    CommanderRowView, CommanderView, ComposerView, ConnectionAction, ConnectionBanner,
+    ConnectionStatus, ConnectionView, ContextView, CostView, Credentials, CrumbView,
+    DaemonLifecycle, DeviceRowView, DictationModelStatus, DictationModelView, DictationPhase,
+    DictationSettingsView, DictationView, DrawerView, DriverChoiceView, EnvironmentRow,
+    ExtraPathView, FileMentionKind, FileMentionView, FilterChipView, FolderBrowserView,
+    FolderEntryView, ForgeTabView, GroupTargetKind, GroupTargetView, HighlightRange, InFlightView,
+    InitialiseView, Intent, IntervalUnitChoiceView, IssuedTokenView, LastRunView, LivePlanView,
+    LiveThreadView, LocalChoiceView, LocalModelsInput, LocalModelsSettingsView,
+    LocalModelsTestView, LoopActionView, LoopNodeView, LoopPlanChoiceView, LoopRowView,
+    LoopStateView, LoopStopConfirmView, LoopsInput, LoopsView, McpAddByUrlView, MentionKey,
+    MisfireChoiceView, ModelDownloadState, ModelDownloadView, NeedsYouOptionView,
+    NeedsYouPermissionView, NeedsYouQuestionView, NeedsYouReplyView, NeedsYouRequestView,
+    NeedsYouView, NewGroupView, NewProjectView, NewThreadIssueView, NewThreadIssuesView,
+    NewThreadView, OpenLinkView, OwnerChoiceView, PairView, PairingView, PanelNoticeView,
+    PermissionCardView, PermissionOutcome, PhoneAccessView, PlanDetailView, PlanFilter, PlanGroup,
+    PlanGroupView, PlanIssueView, PlanProjectEditView, PlanRowActionKind, PlanRowActionView,
+    PlanRowView, PlanState, PlanStateKind, PlanTab, PlanTaskRowView, PlansView, PreviewFireView,
+    PrimaryActionView, ProjectBadge, ProjectChoice, ProjectChoiceView, ProjectColumnsView,
+    ProjectCompactRowView, ProjectDeleteConfirmView, ProjectDetailInput, ProjectDetailView,
+    ProjectEditorView, ProjectGroupView, ProjectKeyHintView, ProjectMissingFolderView,
+    ProjectOpenWorkView, ProjectPlanGroupView, ProjectPlanProgressView, ProjectPlanRowView,
+    ProjectRefView, ProjectRepositoryRowView, ProjectRowView, ProjectSetupStepKind,
+    ProjectSetupStepView, ProjectSetupView, ProjectsGroupBy, ProjectsGroupChoiceView,
+    ProjectsInput, ProjectsSort, ProjectsSortChoiceView, ProjectsTab, ProjectsTabView,
+    ProjectsView, PropertyRowView, PublishIncompleteView, PublishInput, PublishView,
+    QuestionCardView, QuestionOptionView, QuestionOutcome, QuestionReply, QuestionView,
+    QueueHeaderView, QueuedTurnView, RecentThreadView, RecentThreadsView, RecoverView,
     ReferenceKind, ReferenceView, RemoteRepositoryRowView, RepositoriesGroupBy,
     RepositoriesGroupChoiceView, RepositoriesInput, RepositoriesSort, RepositoriesSortChoiceView,
     RepositoriesTab, RepositoriesTabView, RepositoriesView, RepositoryAddToProjectView,
@@ -502,6 +504,7 @@ pub struct LiveThreadView {
 #[uniffi::remote(Enum)]
 pub enum Tab {
     Plans,
+    Loops,
     Chats,
     Scheduled,
     Projects,
@@ -1295,8 +1298,8 @@ pub enum Intent {
     SavePlanProject,
     CancelPlanProject,
     LoadMorePlans,
-    LoopQueue {
-        input: LoopQueueInput,
+    Loops {
+        input: LoopsInput,
     },
     SetPlanRunDriver {
         driver: String,
@@ -1323,6 +1326,12 @@ pub enum Intent {
         status: String,
     },
     CancelCloseOutRun,
+    MarkRunRecovered,
+    SetRecoverPrNumber {
+        text: String,
+    },
+    ConfirmMarkRunRecovered,
+    CancelMarkRunRecovered,
     SetQuery {
         query: String,
     },
@@ -3461,8 +3470,8 @@ pub struct PlanRowView {
     pub branch: Option<String>,
     pub meta: String,
     pub action: Option<PlanRowActionView>,
-    pub loop_queue_number: Option<u32>,
-    pub can_queue: bool,
+    pub loop_label: Option<String>,
+    pub can_start_loop: bool,
 }
 
 #[uniffi::remote(Enum)]
@@ -3593,7 +3602,6 @@ pub struct PlansView {
     pub loading_more: bool,
     pub stale: bool,
     pub empty_message: Option<String>,
-    pub loop_queue: LoopQueuePanelView,
 }
 
 #[uniffi::remote(Record)]
@@ -4592,7 +4600,58 @@ pub struct AddActionView {
 }
 
 #[uniffi::remote(Enum)]
-pub enum LoopQueueInput {
+pub enum LoopsInput {
+    StartLoop {
+        plan_id: String,
+    },
+    ResumeLoop {
+        loop_id: String,
+    },
+    RequestStopLoop {
+        loop_id: String,
+    },
+    RequestStopChain {
+        chain_id: String,
+    },
+    CancelStop,
+    ConfirmStop {
+        stop_children: bool,
+    },
+    DeleteLoop {
+        loop_id: String,
+    },
+    SetAutoStartChildren {
+        loop_id: String,
+        on: bool,
+    },
+    DelegatePlan {
+        parent_loop_id: String,
+        plan_id: String,
+    },
+    DelegateChain {
+        parent_loop_id: String,
+        name: String,
+        plan_ids: Vec<String>,
+    },
+    CreateChain {
+        name: String,
+        plan_ids: Vec<String>,
+    },
+    DeleteChain {
+        chain_id: String,
+    },
+    Chain {
+        chain_id: String,
+        input: ChainInput,
+    },
+    ToggleRecent,
+    SetMaxConcurrent {
+        slots: u32,
+    },
+}
+
+#[uniffi::remote(Enum)]
+pub enum ChainInput {
     Add {
         plan_id: String,
     },
@@ -4630,9 +4689,6 @@ pub enum LoopQueueInput {
     },
     Start,
     Pause,
-    RequestStop,
-    CancelStop,
-    ConfirmStop,
     Retry {
         plan_id: String,
     },
@@ -4640,7 +4696,74 @@ pub enum LoopQueueInput {
 }
 
 #[uniffi::remote(Enum)]
-pub enum LoopPhase {
+pub enum LoopStateView {
+    Paused,
+    Waiting,
+    Running,
+    Done,
+    Failed,
+    Stopped,
+}
+
+#[uniffi::remote(Record)]
+pub struct LoopActionView {
+    pub label: String,
+    pub enabled: bool,
+    pub reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct LoopRowView {
+    pub loop_id: String,
+    pub plan_id: String,
+    pub title: String,
+    pub state: LoopStateView,
+    pub status: String,
+    pub tone: Tone,
+    pub progress: Option<f32>,
+    pub origin_label: Option<String>,
+    pub settings_label: String,
+    pub failure: Option<String>,
+    pub run_id: Option<String>,
+    pub attempts: u32,
+    pub attempts_label: Option<String>,
+    pub chain_name: Option<String>,
+    pub auto_start_children: bool,
+    pub children: u32,
+    pub stop: LoopActionView,
+    pub resume: Option<LoopActionView>,
+    pub can_delete: bool,
+    pub delegate: LoopActionView,
+}
+
+#[uniffi::remote(Record)]
+pub struct ChainRowView {
+    pub chain_id: String,
+    pub name: String,
+    pub phase: ChainPhase,
+    pub status_label: Option<String>,
+    pub tone: Tone,
+    pub summary: String,
+    pub origin_label: Option<String>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum LoopNodeView {
+    Loop { depth: u32, row: LoopRowView },
+    Chain { depth: u32, chain: ChainRowView },
+}
+
+#[uniffi::remote(Record)]
+pub struct LoopStopConfirmView {
+    pub heading: String,
+    pub message: String,
+    pub confirm_label: String,
+    pub cancel_label: String,
+    pub also_stop_children_label: Option<String>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ChainPhase {
     Building,
     Running,
     Pausing,
@@ -4649,7 +4772,7 @@ pub enum LoopPhase {
 }
 
 #[uniffi::remote(Enum)]
-pub enum LoopCardState {
+pub enum ChainCardState {
     Queued,
     Running,
     Done,
@@ -4658,20 +4781,20 @@ pub enum LoopCardState {
 }
 
 #[uniffi::remote(Record)]
-pub struct LoopSegmentView {
+pub struct ChainSegmentView {
     pub plan_id: String,
     pub weight: u32,
     pub progress: f32,
-    pub state: LoopCardState,
+    pub state: ChainCardState,
     pub label: String,
 }
 
 #[uniffi::remote(Record)]
-pub struct LoopCardView {
+pub struct ChainCardView {
     pub plan_id: String,
     pub number: u32,
     pub title: String,
-    pub state: LoopCardState,
+    pub state: ChainCardState,
     pub status: String,
     pub tone: Tone,
     pub stack_note: String,
@@ -4688,14 +4811,7 @@ pub struct LoopCardView {
 }
 
 #[uniffi::remote(Record)]
-pub struct LoopActionView {
-    pub label: String,
-    pub enabled: bool,
-    pub reason: Option<String>,
-}
-
-#[uniffi::remote(Record)]
-pub struct LoopSettingsView {
+pub struct ChainSettingsView {
     pub stack: bool,
     pub skip_on_failure: bool,
     pub drivers: Vec<DriverChoiceView>,
@@ -4704,40 +4820,60 @@ pub struct LoopSettingsView {
     pub editable: bool,
     pub disabled_reason: Option<String>,
     pub summary: Vec<String>,
-    pub keep_awake: Option<String>,
 }
 
 #[uniffi::remote(Record)]
-pub struct LoopStopConfirmView {
-    pub heading: String,
-    pub message: String,
-    pub confirm_label: String,
-    pub cancel_label: String,
-}
-
-#[uniffi::remote(Record)]
-pub struct LoopQueuePanelView {
-    pub loaded: bool,
-    pub phase: LoopPhase,
+pub struct ChainPanelView {
+    pub chain_id: String,
+    pub name: String,
+    pub phase: ChainPhase,
     pub status_label: Option<String>,
     pub tone: Tone,
     pub summary: String,
+    pub origin_label: Option<String>,
     pub plan_count: u32,
     pub task_count: u32,
     pub tasks_done: u32,
-    pub segments: Vec<LoopSegmentView>,
+    pub segments: Vec<ChainSegmentView>,
     pub base_label: String,
-    pub cards: Vec<LoopCardView>,
+    pub cards: Vec<ChainCardView>,
     pub drop_label: String,
     pub empty_hint: Option<String>,
-    pub settings: LoopSettingsView,
+    pub settings: ChainSettingsView,
     pub start: LoopActionView,
     pub pause: LoopActionView,
     pub stop: LoopActionView,
     pub can_clear_finished: bool,
-    pub confirm_stop: Option<LoopStopConfirmView>,
-    pub busy: bool,
+    pub can_delete: bool,
     pub can_add: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct LoopsView {
+    pub loaded: bool,
+    pub slots_used: u32,
+    pub slots_total: u32,
+    pub slots_label: String,
+    pub slots_max: u32,
+    pub waiting_label: Option<String>,
+    pub tree: Vec<LoopNodeView>,
+    pub empty_hint: Option<String>,
+    pub recent: Vec<LoopRowView>,
+    pub recent_open: bool,
+    pub recent_label: String,
+    pub chains: Vec<ChainPanelView>,
+    pub confirm_stop: Option<LoopStopConfirmView>,
+    pub keep_awake: Option<String>,
+    pub busy: bool,
+    pub can_create: bool,
+    pub plan_choices: Vec<LoopPlanChoiceView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct LoopPlanChoiceView {
+    pub plan_id: String,
+    pub title: String,
+    pub meta: String,
 }
 
 #[uniffi::remote(Enum)]
@@ -5417,6 +5553,7 @@ pub struct RunView {
     pub can_cancel: bool,
     pub cancel_disabled_reason: Option<String>,
     pub close_out: Option<CloseOutView>,
+    pub recover: Option<RecoverView>,
     pub is_live: bool,
     pub stale: bool,
     pub loading: bool,
@@ -5430,6 +5567,22 @@ pub struct CloseOutView {
     pub choices: Vec<ToolbarActionView>,
     pub cancel_label: String,
     pub closing: bool,
+}
+
+/// The dialog that marks a failed run recovered by hand.
+#[uniffi::remote(Record)]
+pub struct RecoverView {
+    pub heading: String,
+    pub message: String,
+    pub label: String,
+    pub placeholder: String,
+    pub draft: String,
+    pub error: Option<String>,
+    pub confirm_label: String,
+    pub can_confirm: bool,
+    pub confirm_disabled_reason: Option<String>,
+    pub cancel_label: String,
+    pub recovering: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -7556,6 +7709,7 @@ pub enum ScreenView {
     Usage {
         view: UsageScreenView,
     },
+    Loops,
     Settings {
         view: SettingsView,
     },
@@ -7666,6 +7820,7 @@ pub struct AppView {
     pub tabs: Vec<TabEntry>,
     pub live_plans: Vec<LivePlanView>,
     pub live_threads: Vec<LiveThreadView>,
+    pub loops: LoopsView,
     pub can_go_back: bool,
     pub can_go_history_back: bool,
     pub can_go_forward: bool,

@@ -685,7 +685,8 @@ impl SourceControl {
             SettingKey::SourceControlRemote => status.remote.source,
             SettingKey::SourceControlDraft => status.draft.source,
             SettingKey::SourceControlBaseBranch => status.base_branch.source,
-            // Not source-control settings: Settings > Worktrees, Issues and Terminal own them.
+            // Not source-control settings: Settings > Worktrees, Issues, Terminal and Loops own
+            // them.
             SettingKey::RepositoriesLocation
             | SettingKey::BrowserLocation
             | SettingKey::BrowserAllowedSites
@@ -694,7 +695,8 @@ impl SourceControl {
             | SettingKey::IssuesJiraSite
             | SettingKey::IssuesJiraProject
             | SettingKey::TerminalShell
-            | SettingKey::TerminalShellArgs => return None,
+            | SettingKey::TerminalShellArgs
+            | SettingKey::LoopsMaxConcurrent => return None,
         })
     }
 

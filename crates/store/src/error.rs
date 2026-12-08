@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use ot_api::domain::{
-    ChatId, ChatTurnId, LoopQueueRefusal, PlanId, ProjectId, Repository, RepositoryId,
+    ChainRefusal, ChatId, ChatTurnId, LoopRefusal, PlanId, ProjectId, Repository, RepositoryId,
 };
 use ot_schedule::ScheduleError;
 
@@ -87,14 +87,24 @@ pub enum Refusal {
     /// The project has as many repositories linked as it may (`PROJECT_REPOSITORY_CAP`).
     #[error("a project may have at most {max} repositories; unlink one first")]
     ProjectRepositoryCap { max: usize },
-    /// The loop queue's rules refused the request.
+    /// A loop's rules refused the request: an illegal move, a plan already held by an active
+    /// loop or a chain entry (decision 4 of plan 01a25266), or a delegation limit.
     #[error("{0}")]
-    LoopQueue(LoopQueueRefusal),
+    Loop(LoopRefusal),
+    /// A chain's rules refused the request.
+    #[error("{0}")]
+    Chain(ChainRefusal),
 }
 
-impl From<LoopQueueRefusal> for StoreError {
-    fn from(refusal: LoopQueueRefusal) -> Self {
-        Self::Refused(Refusal::LoopQueue(refusal))
+impl From<LoopRefusal> for StoreError {
+    fn from(refusal: LoopRefusal) -> Self {
+        Self::Refused(Refusal::Loop(refusal))
+    }
+}
+
+impl From<ChainRefusal> for StoreError {
+    fn from(refusal: ChainRefusal) -> Self {
+        Self::Refused(Refusal::Chain(refusal))
     }
 }
 

@@ -1,0 +1,43 @@
+//! Loop slots (OT plan 01a25266, decision 3): `plan_run` jobs get a pool of
+//! [`MAX_LOOP_SLOTS`] workers of their own, and the global `loops.maxConcurrent` setting decides
+//! how many of them claim. A loop beyond it waits as a queued job; the claim takes a user's run
+//! before an agent's, then the oldest (the job's priority, [`ot_api::domain::LoopOrigin`]).
+
+use ot_api::domain::{MAX_LOOP_SLOTS, SettingKey, loop_slots};
+
+use crate::Service;
+
+/// How many loop workers the daemon starts: every slot the setting may open.
+pub(crate) fn pool_size() -> usize {
+    usize::try_from(MAX_LOOP_SLOTS).unwrap_or(1)
+}
+
+impl Service {
+    /// Read `loops.maxConcurrent` and open that many loop slots. A lower value lets the runs
+    /// under way finish and claims nothing more until one is free; a higher one starts waiting
+    /// runs at once. On a read failure the slots stay as they were.
+    pub(crate) async fn refresh_loop_slots(&self) {
+        match self
+            .store
+            .resolve_setting(SettingKey::LoopsMaxConcurrent, None)
+            .await
+        {
+            Ok(resolved) => {
+                let open = loop_slots(&resolved.value);
+                self.loop_slots.send_if_modified(|slots| {
+                    let changed = *slots != open;
+                    *slots = open;
+                    changed
+                });
+            }
+            Err(err) => tracing::warn!(%err, "could not read how many loops may run at once"),
+        }
+    }
+
+    /// After a settings write: refresh the slots when it was `loops.maxConcurrent`.
+    pub(crate) async fn on_setting_changed(&self, key: SettingKey) {
+        if key == SettingKey::LoopsMaxConcurrent {
+            self.refresh_loop_slots().await;
+        }
+    }
+}

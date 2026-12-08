@@ -9,6 +9,7 @@ mod diff;
 mod git;
 mod inspect;
 mod push;
+mod repository_lock;
 mod snapshot;
 mod status;
 mod worktree;
@@ -24,6 +25,7 @@ pub use inspect::{
     remote_tracking_copies, submodule_paths, toplevel,
 };
 pub use push::{PushError, PushOutcome, push_upstream, push_with_upstream};
+pub use repository_lock::{RepositoryGuard, lock_repository};
 pub use snapshot::{
     DroppedCommits, MARKER as SNAPSHOT_MARKER, Snapshot, capture_tree, delete_refs,
     delete_snapshot_refs, dropped_commits, files_changed, list_refs, prune_snapshots,

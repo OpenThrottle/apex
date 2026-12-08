@@ -6,62 +6,68 @@ use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::{SubscriptionResult, async_trait};
 use ot_api::domain::{
     Activity, AddedFolder, AgentClient, AgentClientId, AgentSessionEnd, AgentStatus, AgentTier,
-    ArtifactKind, Chat, ChatAccess, ChatAgentEvent, ChatChild, ChatCounts, ChatGroup, ChatGroupId,
-    ChatId, ChatIssueLink, ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSettledBy,
-    ChatSort, ChatState, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, CloneEvent,
-    CloneStart, CloneStatus, CreatedRepository, Device, DeviceId, DiscoveryReport,
-    DriverCapabilities, ForgeKind, HideReason, IdQuery, Issue, IssueComment, IssueCounts,
-    IssueFilter, IssueLabel, IssueMilestone, IssuePriority, IssueStateReason, IssueSummary,
-    IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity,
-    LinearTeam, LinkedWork, McpField, McpScope, McpTransport, MessageKind, MessageStatus,
-    NewArtifact, NewChat, NewChatTurn, NewCheckout, NewIssue, NewNote, NewPlan, NewProject,
-    NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask, Note, NoteId,
-    NotePatch, OutputChunk, PermissionAnswer, PermissionChoice, PermissionResolvedBy, Plan,
-    PlanDraft, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag,
-    ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId,
-    ProjectFolderKind, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
-    RemoteRepository, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedSetting,
-    RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun,
-    ScheduleRunId, ScheduleRunTrigger, ScheduleSpec, SearchResults, SearchSource, SessionId,
-    SettingKey, SettingsScope, SkillName, SkillScope, SkillVisibility, Task, TaskDraft, TaskId,
-    TaskPatch, TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
+    ArtifactKind, ChainId, ChainSettings, Chat, ChatAccess, ChatAgentEvent, ChatChild, ChatCounts,
+    ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem, ChatListView, ChatRule,
+    ChatRuleId, ChatSettledBy, ChatSort, ChatState, ChatSubject, ChatTurn, ChatTurnId, Checkout,
+    CheckoutId, CheckoutKind, CloneEvent, CloneStart, CloneStatus, CreatedRepository, Device,
+    DeviceId, DiscoveryReport, DriverCapabilities, ForgeKind, HideReason, IdQuery, Issue,
+    IssueComment, IssueCounts, IssueFilter, IssueLabel, IssueMilestone, IssuePriority,
+    IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser,
+    JiraProject, JobId, LastActivity, LinearTeam, LinkedWork, Loop, LoopId, LoopOverrides,
+    McpField, McpScope, McpTransport, MessageKind, MessageStatus, NewArtifact, NewChat,
+    NewChatTurn, NewCheckout, NewIssue, NewNote, NewPlan, NewProject, NewProjectAction,
+    NewProjectRemote, NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk,
+    PermissionAnswer, PermissionChoice, PermissionResolvedBy, Plan, PlanDraft, PlanId,
+    PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction,
+    ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectFolderKind,
+    ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository,
+    Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedSetting, RuleSpec, RunId,
+    RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId,
+    ScheduleRunTrigger, ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey,
+    SettingsScope, SkillName, SkillScope, SkillVisibility, Task, TaskDraft, TaskId, TaskPatch,
+    TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
     WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch,
     activity_window, derive_title, describe_in_zone,
 };
 use ot_api::{
     AgentSessionChange, ApiError, Base64Bytes, BrowserEndpoint, BrowserOpened, BrowserStatus,
-    CHILD_STARTED_EVENT, Change, ChatAppCall, ChatAppResolution, ChatAppResource, ChatSent,
-    ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, ChildStarted, Conflict, Cursor,
-    DaemonInfo, DelegateTarget, DirectoryListing, FeedKind, FeedPage, FileSearchParams,
-    FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, IssueCredentialStatus,
-    IssueCredentialUpdate, IssueList, IssuedAgentClient, IssuesStatus, LocalEndpointConfig,
-    LocalEndpointState, LocalEndpointUpdate, LocalModelsTest, LoopQueue, LoopQueueSettingsPatch,
-    McpCatalogEntry, McpImportPick, McpImportScan, McpImported, McpInstancePatch, McpInstanceRef,
-    McpInstanceState, McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo,
-    ModelFetchEvent, ModelFetchStart, ModelStatus, NewAgentClient, NewMcpInstance, NewWorktree,
-    OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PathInfo, PathUpdate,
-    PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, PrunedBranch,
-    RepositoryActivity, RepositorySkills, ResolvedItem, RpcResult, RunTarget, ScheduleListChanged,
-    ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
-    ScheduledWorktreeSize, SessionActivity, SessionContext, SessionCost, SessionSettings,
-    SessionTarget, SessionToolCall, SettingEntry, SkillFolder, SourceControlStatus,
-    TerminalForeground, TerminalId, TerminalScreenText, TerminalSearchResult, TerminalSummary,
-    TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid,
-    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
-    WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit,
-    id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
+    CHILD_STARTED_EVENT, ChainDetail, ChainSettingsPatch, Change, ChatAppCall, ChatAppResolution,
+    ChatAppResource, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage,
+    ChildStarted, Conflict, Cursor, DaemonInfo, DelegateTarget, DirectoryListing, FeedKind,
+    FeedPage, FileSearchParams, FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate,
+    IdMatch, IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuedAgentClient,
+    IssuesStatus, LocalEndpointConfig, LocalEndpointState, LocalEndpointUpdate, LocalModelsTest,
+    LoopChildren, LoopDelegated, LoopSettingsPatch, LoopStarted, LoopsOverview, McpCatalogEntry,
+    McpImportPick, McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
+    McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo, ModelFetchEvent, ModelFetchStart,
+    ModelStatus, NewAgentClient, NewMcpInstance, NewWorktree, OtApiServer, Page, PairedDevice,
+    PairedDevices, PairingInvite, PathInfo, PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanPage,
+    ProjectAvatar, ProjectSummary, PrunedBranch, RepositoryActivity, RepositorySkills,
+    ResolvedItem, RpcResult, RunSettled, RunTarget, ScheduleListChanged, ScheduleListItem,
+    SchedulePreview, ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, SessionActivity,
+    SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry,
+    SkillFolder, SourceControlStatus, TerminalForeground, TerminalId, TerminalScreenText,
+    TerminalSearchResult, TerminalSummary, TextGenConfig, TextGenState, TextGenTest, TextGenUpdate,
+    TurnSettings, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry,
+    WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState, chat_page_limit,
+    chat_turns_limit, cleanup_log_limit, feed_page_limit, id_resolve_limit, item_resolve_ids,
+    plan_page_limit, schedule_runs_limit,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
-use ot_loop::{LoopError, ReapError, ReapMode, SearchError, StartOptions};
+use ot_loop::{LoopError, ReapError, ReapMode, SearchError};
 use ot_store::{
-    ChatPageKey, ChatPageQuery, ChatStreamItem, FeedFilter, PlanKey, PlanPageQuery,
+    ChatPageKey, ChatPageQuery, ChatStreamItem, FeedFilter, NewChain, PlanKey, PlanPageQuery,
     ProjectActionRefusal, Refusal as StoreRefusal, ScheduleGuard, StoreError,
 };
 use tokio::sync::broadcast::error::RecvError;
 
+use crate::loops::{LoopRequest, check_request};
 use crate::pairing::{Refusal, new_token};
 use crate::{Caller, Service};
+
+/// The reason `loop.stop` records.
+const STOPPED_BY_USER: &str = "stopped by the user";
 
 /// How many events one replay query reads.
 const REPLAY_PAGE: i64 = 500;
@@ -77,6 +83,26 @@ const SEARCH_LIMIT_MAX: u32 = 100;
 
 fn invalid<T>(why: &str) -> RpcResult<T> {
     Err(ApiError::Invalid(why.to_owned()).into())
+}
+
+/// The commit a failed run's recovered work ended on: the head of the run's worktree, where the
+/// work was finished by hand. `Err` says why it cannot be told.
+async fn recovered_head(run: &PlanRun) -> Result<String, String> {
+    let checkout = run
+        .checkout
+        .as_deref()
+        .map(std::path::Path::new)
+        .filter(|path| path.is_dir())
+        .ok_or_else(|| "its worktree is gone".to_owned())?;
+    let git = ot_git::Git::new("git");
+    git.run(
+        checkout,
+        &["rev-parse", "--verify", "HEAD^{commit}"],
+        &tokio_util::sync::CancellationToken::new(),
+    )
+    .await
+    .map(|sha| sha.trim().to_owned())
+    .map_err(|err| err.to_string())
 }
 
 fn blank(text: &str) -> bool {
@@ -185,7 +211,8 @@ fn refusal_error(refusal: StoreRefusal) -> ApiError {
                 max: u32::try_from(max).unwrap_or(u32::MAX),
             })
         }
-        StoreRefusal::LoopQueue(refusal) => ApiError::Conflict(Conflict::LoopQueue(refusal)),
+        StoreRefusal::Loop(refusal) => ApiError::Conflict(Conflict::Loop(refusal)),
+        StoreRefusal::Chain(refusal) => ApiError::Conflict(Conflict::Chain(refusal)),
         StoreRefusal::Schedule(err) => crate::scheduling::schedule_error(err),
         StoreRefusal::ScheduleGuard(guard) => match guard {
             ScheduleGuard::KeyRequired => ApiError::Invalid(guard.to_string()),
@@ -197,7 +224,7 @@ fn refusal_error(refusal: StoreRefusal) -> ApiError {
     }
 }
 
-fn loop_error(err: LoopError) -> jsonrpsee::types::ErrorObjectOwned {
+pub(crate) fn loop_error(err: LoopError) -> jsonrpsee::types::ErrorObjectOwned {
     match err {
         LoopError::PlanNotFound => ApiError::NotFound("plan".to_owned()).into(),
         LoopError::RepositoryNotFound => ApiError::NotFound("repository".to_owned()).into(),
@@ -1367,13 +1394,15 @@ impl OtApiServer for Service {
         {
             return invalid("a run's model, branch and driver cannot be blank");
         }
-        let options = StartOptions {
-            model,
+        let request = LoopRequest {
+            overrides: LoopOverrides {
+                driver,
+                model,
+                ..LoopOverrides::default()
+            },
             branch,
-            driver,
-            ..StartOptions::default()
         };
-        self.runs.start(plan_id, options).await.map_err(loop_error)
+        Ok(self.start_plan_loop(plan_id, request).await?.run)
     }
 
     async fn run_register(
@@ -1421,12 +1450,36 @@ impl OtApiServer for Service {
         head_sha: Option<String>,
         pr_number: Option<i64>,
         reason: Option<String>,
-    ) -> RpcResult<PlanRun> {
+    ) -> RpcResult<RunSettled> {
         if pr_number.is_some_and(|n| n < 1) {
             return invalid("a pull request number starts at 1");
         }
-        self.store
-            .settle_run(
+        let mut head_sha = head_sha
+            .map(|sha| sha.trim().to_owned())
+            .filter(|sha| !sha.is_empty());
+        // "Mark recovered" from the app names only the pull request: the commit is the head of
+        // the run's worktree, where the work was recovered.
+        if status == RunStatus::Completed && pr_number.is_some() && head_sha.is_none() {
+            let run = self
+                .store
+                .get_run(id)
+                .await
+                .map_err(store_error)?
+                .ok_or_else(|| store_error(ot_store::StoreError::NotFound("run")))?;
+            if run.status == RunStatus::Failed {
+                match recovered_head(&run).await {
+                    Ok(sha) => head_sha = Some(sha),
+                    Err(why) => {
+                        return invalid(&format!(
+                            "could not tell which commit run {id} shipped as ({why}); pass headSha"
+                        ));
+                    }
+                }
+            }
+        }
+        let settled = self
+            .store
+            .settle_run_reporting(
                 id,
                 status,
                 head_sha.as_deref(),
@@ -1435,7 +1488,11 @@ impl OtApiServer for Service {
                 reason.as_deref(),
             )
             .await
-            .map_err(store_error)
+            .map_err(store_error)?;
+        Ok(RunSettled {
+            run: settled.run,
+            changed: settled.changed,
+        })
     }
 
     async fn run_hook_event(
@@ -1476,65 +1533,230 @@ impl OtApiServer for Service {
         self.runs.get(id).await.map_err(loop_error)
     }
 
-    async fn loop_queue_get(&self) -> RpcResult<LoopQueue> {
-        self.store.loop_queue().await.map_err(store_error)
-    }
-
-    async fn loop_queue_add(&self, plan_ids: Vec<PlanId>) -> RpcResult<LoopQueue> {
-        self.store
-            .loop_queue_add(&plan_ids)
-            .await
-            .map_err(store_error)
-    }
-
-    async fn loop_queue_remove(&self, plan_id: PlanId) -> RpcResult<LoopQueue> {
-        self.store
-            .loop_queue_remove(plan_id)
-            .await
-            .map_err(store_error)
-    }
-
-    async fn loop_queue_reorder(&self, plan_ids: Vec<PlanId>) -> RpcResult<LoopQueue> {
-        self.store
-            .loop_queue_reorder(&plan_ids)
-            .await
-            .map_err(store_error)
-    }
-
-    async fn loop_queue_retry(&self, plan_id: PlanId) -> RpcResult<LoopQueue> {
-        self.store
-            .loop_queue_retry(plan_id)
-            .await
-            .map_err(store_error)
-    }
-
-    async fn loop_queue_clear_finished(&self) -> RpcResult<LoopQueue> {
-        self.store
-            .loop_queue_clear_finished()
-            .await
-            .map_err(store_error)
-    }
-
-    async fn loop_queue_update_settings(
+    async fn loop_start(
         &self,
-        patch: LoopQueueSettingsPatch,
-    ) -> RpcResult<LoopQueue> {
+        plan_id: PlanId,
+        driver: Option<String>,
+        model: Option<String>,
+        effort: Option<String>,
+        auto_start_children: Option<bool>,
+        branch: Option<String>,
+    ) -> RpcResult<LoopStarted> {
+        let request = LoopRequest {
+            overrides: LoopOverrides {
+                driver,
+                model,
+                effort,
+                auto_start_children,
+            },
+            branch,
+        };
+        check_request(&request)?;
+        self.start_plan_loop(plan_id, request).await
+    }
+
+    async fn loop_get(&self, id: LoopId) -> RpcResult<Option<Loop>> {
+        self.store.get_loop(id).await.map_err(store_error)
+    }
+
+    async fn loop_active(&self) -> RpcResult<Vec<Loop>> {
+        self.store.active_loops().await.map_err(store_error)
+    }
+
+    async fn loop_overview(&self, recent_limit: Option<u32>) -> RpcResult<LoopsOverview> {
+        let recent = recent_limit
+            .unwrap_or(ot_api::RECENT_LOOPS_DEFAULT)
+            .clamp(1, ot_api::RECENT_LOOPS_MAX);
+        let (active, paused, recent) = self
+            .store
+            .loop_overview(recent)
+            .await
+            .map_err(store_error)?;
+        let chains = self.store.list_chains().await.map_err(store_error)?;
+        let max_concurrent = self
+            .store
+            .resolve_setting(SettingKey::LoopsMaxConcurrent, None)
+            .await
+            .map(|resolved| ot_api::domain::loop_slots(&resolved.value))
+            .map_err(store_error)?;
+        Ok(LoopsOverview {
+            max_concurrent: u32::try_from(max_concurrent).unwrap_or(u32::MAX),
+            active,
+            paused,
+            recent,
+            chains,
+        })
+    }
+
+    async fn loop_list_by_plan(&self, plan_id: PlanId) -> RpcResult<Vec<Loop>> {
+        self.store.plan_loops(plan_id).await.map_err(store_error)
+    }
+
+    async fn loop_resume(&self, id: LoopId) -> RpcResult<LoopStarted> {
+        self.resume_loop(id).await
+    }
+
+    async fn loop_stop(&self, id: LoopId, stop_children: Option<bool>) -> RpcResult<Loop> {
+        self.stop_loop_tree(id, STOPPED_BY_USER, stop_children.unwrap_or(false))
+            .await
+    }
+
+    async fn loop_children(&self, id: LoopId) -> RpcResult<LoopChildren> {
+        Service::loop_children(self, id).await
+    }
+
+    async fn loop_delegate(
+        &self,
+        plan_id: PlanId,
+        parent_loop_id: LoopId,
+        driver: Option<String>,
+        model: Option<String>,
+        effort: Option<String>,
+        auto_start_children: Option<bool>,
+        branch: Option<String>,
+    ) -> RpcResult<LoopDelegated> {
+        let request = LoopRequest {
+            overrides: LoopOverrides {
+                driver,
+                model,
+                effort,
+                auto_start_children,
+            },
+            branch,
+        };
+        check_request(&request)?;
+        self.delegate_loop(parent_loop_id, plan_id, request).await
+    }
+
+    async fn chain_delegate(
+        &self,
+        parent_loop_id: LoopId,
+        name: String,
+        plan_ids: Vec<PlanId>,
+        settings: Option<ChainSettings>,
+    ) -> RpcResult<ChainDetail> {
+        if let Some(settings) = &settings {
+            let blank_setting = |value: &Option<String>| value.as_deref().is_some_and(blank);
+            if blank_setting(&settings.driver)
+                || blank_setting(&settings.model)
+                || blank_setting(&settings.effort)
+            {
+                return invalid(
+                    "a chain's driver, model and effort cannot be blank; leave one out",
+                );
+            }
+        }
+        self.delegate_chain(parent_loop_id, name, plan_ids, settings)
+            .await
+    }
+
+    async fn loop_update_settings(&self, id: LoopId, patch: LoopSettingsPatch) -> RpcResult<Loop> {
         self.store
-            .loop_queue_update_settings(patch)
+            .update_loop_settings(id, patch)
             .await
             .map_err(store_error)
     }
 
-    async fn loop_queue_start(&self) -> RpcResult<LoopQueue> {
-        self.store.loop_queue_start().await.map_err(store_error)
+    async fn loop_delete(&self, id: LoopId) -> RpcResult<()> {
+        self.store.delete_loop(id).await.map_err(store_error)
     }
 
-    async fn loop_queue_pause(&self) -> RpcResult<LoopQueue> {
-        self.store.loop_queue_pause().await.map_err(store_error)
+    async fn chain_list(&self) -> RpcResult<Vec<ChainDetail>> {
+        self.store.list_chains().await.map_err(store_error)
     }
 
-    async fn loop_queue_stop(&self) -> RpcResult<LoopQueue> {
-        self.store.loop_queue_stop().await.map_err(store_error)
+    async fn chain_get(&self, id: ChainId) -> RpcResult<ChainDetail> {
+        self.store.chain(id).await.map_err(store_error)
+    }
+
+    async fn chain_create(
+        &self,
+        name: String,
+        plan_ids: Vec<PlanId>,
+        settings: Option<ChainSettings>,
+        start: Option<bool>,
+    ) -> RpcResult<ChainDetail> {
+        let settings = settings.unwrap_or_default();
+        let blank_setting = |value: &Option<String>| value.as_deref().is_some_and(blank);
+        if blank_setting(&settings.driver)
+            || blank_setting(&settings.model)
+            || blank_setting(&settings.effort)
+        {
+            return invalid("a chain's driver, model and effort cannot be blank; leave one out");
+        }
+        self.store
+            .create_chain(NewChain {
+                name,
+                settings,
+                plan_ids,
+                parent_loop_id: None,
+                access_cap: None,
+                start: start.unwrap_or(false),
+            })
+            .await
+            .map_err(store_error)
+    }
+
+    async fn chain_delete(&self, id: ChainId) -> RpcResult<()> {
+        self.store.delete_chain(id).await.map_err(store_error)
+    }
+
+    async fn chain_add(&self, id: ChainId, plan_ids: Vec<PlanId>) -> RpcResult<ChainDetail> {
+        self.store
+            .chain_add(id, &plan_ids)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn chain_remove(&self, id: ChainId, plan_id: PlanId) -> RpcResult<ChainDetail> {
+        self.store
+            .chain_remove(id, plan_id)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn chain_reorder(&self, id: ChainId, plan_ids: Vec<PlanId>) -> RpcResult<ChainDetail> {
+        self.store
+            .chain_reorder(id, &plan_ids)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn chain_retry(&self, id: ChainId, plan_id: PlanId) -> RpcResult<ChainDetail> {
+        self.store
+            .chain_retry(id, plan_id)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn chain_clear_finished(&self, id: ChainId) -> RpcResult<ChainDetail> {
+        self.store
+            .chain_clear_finished(id)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn chain_update_settings(
+        &self,
+        id: ChainId,
+        patch: ChainSettingsPatch,
+    ) -> RpcResult<ChainDetail> {
+        self.store
+            .update_chain_settings(id, patch)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn chain_start(&self, id: ChainId) -> RpcResult<ChainDetail> {
+        self.store.start_chain(id).await.map_err(store_error)
+    }
+
+    async fn chain_pause(&self, id: ChainId) -> RpcResult<ChainDetail> {
+        self.store.pause_chain(id).await.map_err(store_error)
+    }
+
+    async fn chain_stop(&self, id: ChainId) -> RpcResult<ChainDetail> {
+        self.store.stop_chain(id).await.map_err(store_error)
     }
 
     async fn session_begin_task(
@@ -2762,9 +2984,9 @@ impl OtApiServer for Service {
         driver: Option<String>,
         settings: Option<TurnSettings>,
         target: Option<DelegateTarget>,
+        task_id: Option<TaskId>,
     ) -> RpcResult<ChatSent> {
-        let title = derive_title(&prompt);
-        if title.is_empty() {
+        if derive_title(&prompt).is_empty() {
             return invalid("a prompt needs words");
         }
         let TurnSettings {
@@ -2778,6 +3000,40 @@ impl OtApiServer for Service {
             // A delegated chat starts without the browser, whatever the caller named.
             browser: _,
         } = settings.unwrap_or_default();
+        // A child bound to an OT task is about that task, and named after it (plan 01a25266,
+        // decision 7).
+        let task = match task_id {
+            Some(task_id) => Some(
+                self.store
+                    .get_task(task_id)
+                    .await
+                    .map_err(store_error)?
+                    .ok_or_else(|| ApiError::NotFound("task".to_owned()))?,
+            ),
+            None => None,
+        };
+        let subject = match (&task, subject) {
+            (Some(task), Some(given))
+                if given.plan_id != task.plan_id
+                    || given.task_id.is_some_and(|id| id != task.id) =>
+            {
+                return invalid("`subject` names another task than `taskId`");
+            }
+            (Some(task), _) => Some(ChatSubject {
+                plan_id: task.plan_id,
+                task_id: Some(task.id),
+            }),
+            (None, subject) => subject,
+        };
+        let title = match &task {
+            Some(task) => derive_title(&task.title),
+            None => derive_title(&prompt),
+        };
+        let title = if title.is_empty() {
+            derive_title(&prompt)
+        } else {
+            title
+        };
         if let Some(subject) = subject {
             self.ensure_plan(subject.plan_id).await?;
         }
@@ -2820,10 +3076,10 @@ impl OtApiServer for Service {
                 (Vec::new(), Some(wanted))
             }
             DelegateTarget::Machine { .. } => {
-                // The daemons do not talk to each other: the delegate_task tool reaches a linked
+                // The daemons do not talk to each other: the delegate_chat tool reaches a linked
                 // machine itself, with this machine's paired credentials for it.
                 return invalid(
-                    "otd delegates on this machine only; the delegate_task tool reaches a linked \
+                    "otd delegates on this machine only; the delegate_chat tool reaches a linked \
                      machine with its paired credentials",
                 );
             }
@@ -2868,6 +3124,26 @@ impl OtApiServer for Service {
             )
             .await
             .map_err(store_error)?;
+        // Bound before its turn can start, so a fast clean finish still completes the task.
+        if let Some(task) = &task {
+            let bound = async {
+                self.store.bind_chat_task(child.id, task.id).await?;
+                if task.status != WorkStatus::InProgress {
+                    let patch = TaskPatch {
+                        status: Some(WorkStatus::InProgress),
+                        ..TaskPatch::default()
+                    };
+                    self.store.update_task(task.id, patch).await?;
+                }
+                Ok::<_, StoreError>(())
+            };
+            if let Err(err) = bound.await {
+                if let Err(err) = self.store.delete_chat(child.id).await {
+                    tracing::warn!(%err, "could not drop the child of a failed delegation");
+                }
+                return Err(store_error(err));
+            }
+        }
         let new_turn = NewChatTurn {
             chat_id: child.id,
             prompt,
@@ -3517,6 +3793,7 @@ impl OtApiServer for Service {
             .await
             .map_err(store_error)?;
         self.drop_issue_candidates_for(scope, key);
+        self.on_setting_changed(key).await;
         self.setting_entry(scope, key).await
     }
 
@@ -3531,6 +3808,7 @@ impl OtApiServer for Service {
             .await
             .map_err(store_error)?;
         self.drop_issue_candidates_for(scope, key);
+        self.on_setting_changed(key).await;
         self.setting_entry(scope, key).await
     }
 

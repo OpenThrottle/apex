@@ -1506,7 +1506,7 @@ mod tests {
         );
         let toolbar = screen.toolbar();
         let primary = toolbar.primary.expect("primary");
-        assert_eq!(primary.action.label, "Run plan");
+        assert_eq!(primary.action.label, "Start loop");
         assert_eq!(
             primary.action.disabled_reason,
             screen.view().start_disabled_reason

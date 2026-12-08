@@ -47,7 +47,7 @@ use crate::effect::Effect;
 use crate::issue_settings::IssueSettingsInput;
 use crate::issues::{self, IssuesInput, IssuesScreen, IssuesView};
 use crate::issues_prefs::IssuesPrefs;
-use crate::loop_queue::{self, LoopModel, LoopQueueInput};
+use crate::loops::{self, LoopsInput, LoopsModel, LoopsView};
 use crate::mcp_settings::{self, McpInput};
 use crate::model_fetch::{self, ModelFetch};
 use crate::needs_you;
@@ -101,6 +101,9 @@ use toasts::{copy_text_effects, sample_toasts};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tab {
     Plans,
+    /// Loops and chains (OT plan 01a25266): the slots, the loops at work as a lineage tree, and
+    /// the chains.
+    Loops,
     Chats,
     /// Scheduled runs (plan 9be2c046): the schedules list.
     Scheduled,
@@ -115,9 +118,10 @@ pub enum Tab {
 
 impl Tab {
     /// Every tab, in the order the sidebar, the bottom bar and the palette list them.
-    pub const ORDER: [Self; 9] = [
+    pub const ORDER: [Self; 10] = [
         Self::Chats,
         Self::Plans,
+        Self::Loops,
         Self::Scheduled,
         Self::Projects,
         Self::Repositories,
@@ -381,9 +385,9 @@ pub enum Intent {
     /// In the picker: save the project and repository together.
     SavePlanProject,
     CancelPlanProject,
-    /// On the plans list: the Loop queue panel's controls, and a plan row's Add to loop queue.
-    LoopQueue {
-        input: LoopQueueInput,
+    /// The Loops view's controls, and a plan row's Start loop and Add to chain.
+    Loops {
+        input: LoopsInput,
     },
     /// On the plans list: load the next page (the view's `can_load_more` says whether it would
     /// do anything; it is ignored otherwise).
@@ -421,6 +425,16 @@ pub enum Intent {
     },
     /// On the run screen: dismiss the close-out confirmation.
     CancelCloseOutRun,
+    /// On the run screen: ask to mark a failed run recovered by hand (the view shows `recover`).
+    MarkRunRecovered,
+    /// The recover dialog's pull request number field changed (every keystroke).
+    SetRecoverPrNumber {
+        text: String,
+    },
+    /// On the recover dialog: settle the run `COMPLETED` with the pull request number entered.
+    ConfirmMarkRunRecovered,
+    /// On the run screen: dismiss the recover dialog.
+    CancelMarkRunRecovered,
     /// The query box changed (every keystroke): searches after a pause.
     SetQuery {
         query: String,
@@ -1247,8 +1261,8 @@ pub enum Event {
     LivePlans(sidebar::Event),
     /// The sidebar's live threads (see [`crate::sidebar`]).
     LiveThreads(sidebar::ThreadEvent),
-    /// The Loop queue panel (see [`crate::loop_queue`]).
-    LoopQueue(loop_queue::Event),
+    /// The Loops view (see [`crate::loops`]).
+    Loops(loops::Event),
     Detail(detail::Event),
     Run(run_screen::Event),
     TaskPanel(task_panel::Event),
@@ -1473,6 +1487,8 @@ enum Route {
     },
     Search,
     Usage,
+    /// The Loops view (`AppView::loops`).
+    Loops,
     /// One page of Settings; `Tab::Settings` opens General.
     Settings(SettingsPage),
     /// The chat list; on a wide layout it also shows the selected conversation.
@@ -1501,6 +1517,7 @@ impl Route {
             Self::Issues | Self::Issue { .. } => Tab::Issues,
             Self::Search => Tab::Search,
             Self::Usage => Tab::Usage,
+            Self::Loops => Tab::Loops,
             Self::Settings(_) => Tab::Settings,
             Self::Chats | Self::Chat => Tab::Chats,
             Self::Scheduled | Self::Schedule(_) | Self::ScheduleEditor => Tab::Scheduled,
@@ -1552,6 +1569,8 @@ pub enum ScreenView {
     Usage {
         view: UsageScreenView,
     },
+    /// The Loops view: what it draws is `AppView::loops`, current on every screen.
+    Loops,
     Settings {
         view: SettingsView,
     },
@@ -1657,6 +1676,9 @@ pub struct AppView {
     pub live_plans: Vec<LivePlanView>,
     /// The threads that need you or are working, nested under Threads.
     pub live_threads: Vec<LiveThreadView>,
+    /// The Loops view in the sidebar (OT plan 01a25266): slots, the loops and chains at work as
+    /// a lineage tree, Recent, and every chain's editor. Kept fresh whatever screen is on show.
+    pub loops: LoopsView,
     /// `Intent::Back` does something: a screen is stacked on the tab's root. It drives the
     /// navigation bar's back button, which goes up the stack, never across tabs.
     pub can_go_back: bool,
@@ -1715,8 +1737,8 @@ pub struct App {
     live_plans: LivePlans,
     /// The threads under Threads in the sidebar: those that need you or are working.
     live_threads: LiveThreads,
-    /// The Loop queue panel beside the plans list.
-    loop_queue: LoopModel,
+    /// The Loops view: every loop and chain (see [`crate::loops`]).
+    loops: LoopsModel,
     detail: Option<PlanDetailScreen>,
     /// The last route entered showed `detail`'s plan (the plan or one of its tasks): moving to
     /// another of its routes needs no reload, the status stream keeps it fresh (plan f7745a8b).
@@ -1944,7 +1966,7 @@ impl App {
             plans,
             live_plans: LivePlans::default(),
             live_threads: LiveThreads::new(live_threads_clock),
-            loop_queue: LoopModel::default(),
+            loops: LoopsModel::default(),
             detail: None,
             detail_entered: false,
             resume: None,
@@ -2024,7 +2046,7 @@ impl App {
         self.plans.set_online(online);
         self.live_plans.set_online(online);
         self.live_threads.set_online(online);
-        self.loop_queue.set_online(online);
+        self.loops.set_online(online);
         if let Some(detail) = &mut self.detail {
             detail.set_online(online);
         }
@@ -2136,7 +2158,7 @@ impl App {
             Event::Plans(event) => self.plans.update(event),
             Event::LivePlans(event) => self.live_plans.update(event),
             Event::LiveThreads(event) => self.live_threads.update(event),
-            Event::LoopQueue(event) => self.loop_queue.update(event),
+            Event::Loops(event) => self.loops.update(event),
             Event::Detail(event) => {
                 let mut effects = self
                     .detail
@@ -2623,7 +2645,7 @@ impl App {
         let mut effects = self.plans.update(plans::Event::Refresh);
         effects.extend(self.live_plans.update(sidebar::Event::Refresh));
         effects.extend(self.live_threads.update(sidebar::ThreadEvent::Refresh));
-        effects.extend(self.loop_queue.update(loop_queue::Event::Refresh));
+        effects.extend(self.loops.update(loops::Event::Refresh));
         if let Some(detail) = self
             .detail
             .as_mut()
@@ -2987,8 +3009,8 @@ impl App {
             task_id: change.task_id,
             status: change.status,
         });
-        // The loop queue's running entry shows its task position.
-        let queue_effects = self.loop_queue.update(loop_queue::Event::RunMoved);
+        // The Loops view's running loops and chain entries show their task position.
+        let queue_effects = self.loops.update(loops::Event::RunMoved);
         // The sidebar's live plans follow every task, whichever screen is open.
         let mut effects = self.live_plans.update(sidebar::Event::TaskStatus {
             plan_id: change.plan_id,
@@ -3027,7 +3049,7 @@ impl App {
                 path,
             } => {
                 self.agent_setup = Some((agents.clone(), capabilities.clone()));
-                self.loop_queue.set_agent_setup(&agents, &capabilities);
+                self.loops.set_agent_setup(&agents, &capabilities);
                 let mut effects = self
                     .composer
                     .update(composer::Event::AgentsLoaded(agents.clone()));
@@ -3143,15 +3165,18 @@ impl App {
         if let Change::PlanRunsChanged(_) = event.change {
             // A run that went stale or ended moves a plan in or out of the sidebar's live list.
             let mut effects = self.live_plans.update(sidebar::Event::Refresh);
-            // A run settling emits no queue event: the running entry's progress comes from here.
-            effects.extend(self.loop_queue.update(loop_queue::Event::RunMoved));
+            // A run settling emits no loop event: the running loops' progress comes from here.
+            effects.extend(self.loops.update(loops::Event::RunMoved));
             effects.push(Effect::Persist);
             return effects;
         }
-        // Nor is the loop queue: the Plans panel reads `loopQueue.get`, so a loop another client
-        // started or changed shows here.
-        if event.change == Change::LoopQueueChanged {
-            let mut effects = self.loop_queue.update(loop_queue::Event::Refresh);
+        // Nor are loops and chains: the Loops view reads them all, so a loop another client (or
+        // a delegating agent) started or changed shows here.
+        if matches!(
+            event.change,
+            Change::ChainChanged(_) | Change::LoopChanged(_)
+        ) {
+            let mut effects = self.loops.update(loops::Event::Refresh);
             effects.push(Effect::Persist);
             return effects;
         }
@@ -3177,7 +3202,8 @@ impl App {
             | Change::SkillsChanged
             | Change::ProjectActionsChanged(_)
             | Change::PlanRunsChanged(_)
-            | Change::LoopQueueChanged => (None, None),
+            | Change::LoopChanged(_)
+            | Change::ChainChanged(_) => (None, None),
             Change::ScheduleChanged(id)
             | Change::ScheduleDeleted(id)
             | Change::ScheduleRunChanged(id) => {
@@ -3632,6 +3658,7 @@ impl App {
                     Tab::Issues => Route::Issues,
                     Tab::Search => Route::Search,
                     Tab::Usage => Route::Usage,
+                    Tab::Loops => Route::Loops,
                     Tab::Settings => Route::Settings(SettingsPage::General),
                     Tab::Chats => Route::Chats,
                     Tab::Scheduled => Route::Scheduled,
@@ -3848,6 +3875,11 @@ impl App {
                     .update(issues::Event::Input(IssuesInput::Refresh)),
                 Some(Route::Search) => self.search.update(search::Event::Refresh),
                 Some(Route::Usage) => self.usage.update(usage::Event::Refresh),
+                Some(Route::Loops) => {
+                    let mut effects = self.loops.update(loops::Event::Refresh);
+                    effects.extend(self.plans.update(plans::Event::Refresh));
+                    effects
+                }
                 Some(Route::Settings(_)) => self.settings.update(settings::Event::Refresh),
                 Some(Route::Chats) => self.chat_list.update(chat_list::Event::Refresh),
                 Some(Route::Scheduled) => self.scheduled.update(scheduled::Event::Refresh),
@@ -3910,7 +3942,7 @@ impl App {
                 Err(_) => Vec::new(),
             },
             Intent::LoadMorePlans => self.plans.update(plans::Event::LoadMore),
-            Intent::LoopQueue { input } => self.loop_queue.update(loop_queue::Event::Input(input)),
+            Intent::Loops { input } => self.loops.update(loops::Event::Input(input)),
             Intent::Repositories { input } => self.repositories_intent(input),
             Intent::RepositoryDetail { input } => match input {
                 RepositoryDetailInput::SetTab { tab } => {
@@ -4039,6 +4071,12 @@ impl App {
                 Err(_) => Vec::new(),
             },
             Intent::CancelCloseOutRun => self.run_event(run_screen::Event::CloseOutDismissed),
+            Intent::MarkRunRecovered => self.run_event(run_screen::Event::RecoverTapped),
+            Intent::SetRecoverPrNumber { text } => {
+                self.run_event(run_screen::Event::RecoverDraftChanged(text))
+            }
+            Intent::ConfirmMarkRunRecovered => self.run_event(run_screen::Event::RecoverConfirmed),
+            Intent::CancelMarkRunRecovered => self.run_event(run_screen::Event::RecoverDismissed),
             Intent::SelectRunTask { task_id } => match task_id.parse() {
                 Ok(id) => self.run_event(run_screen::Event::TaskSelected(id)),
                 Err(_) => Vec::new(),
@@ -4997,9 +5035,9 @@ impl App {
         match self.stack.last().cloned() {
             Some(Route::Plans) => {
                 let mut effects = self.plans.update(plans::Event::Opened);
-                effects.extend(self.loop_queue.update(loop_queue::Event::Refresh));
-                if self.online() && !self.loop_queue.agents_loaded() {
-                    // The panel's Run with choices.
+                effects.extend(self.loops.update(loops::Event::Refresh));
+                if self.online() && !self.loops.agents_loaded() {
+                    // The chains' Run with choices.
                     effects.push(Effect::LoadAgents);
                 }
                 effects
@@ -5152,6 +5190,16 @@ impl App {
             }
             Some(Route::Search) => Vec::new(),
             Some(Route::Usage) => self.usage.update(usage::Event::Opened),
+            Some(Route::Loops) => {
+                // The plans feed the delegate and new-chain pickers.
+                let mut effects = self.plans.update(plans::Event::Opened);
+                effects.extend(self.loops.update(loops::Event::Refresh));
+                if self.online() && !self.loops.agents_loaded() {
+                    // The chains' Run with choices.
+                    effects.push(Effect::LoadAgents);
+                }
+                effects
+            }
             Some(Route::Settings(page)) => {
                 // Opened on its own it starts at the top; `open_dictation_settings` asks again.
                 self.settings.clear_reveal();
@@ -5466,6 +5514,7 @@ impl App {
                     .filter(|r| r.archived_at.is_none())
                     .count(),
             ),
+            Tab::Loops => self.loops.active_count(),
             Tab::Issues | Tab::Search | Tab::Usage | Tab::Settings => None,
         }
         .filter(|n| *n > 0)
@@ -5498,6 +5547,15 @@ impl App {
             toast_overflow,
             live_plans: self.live_plans.view(self.open_plan()),
             live_threads: self.live_threads.view(self.selected_chat()),
+            loops: {
+                let mut view = self.loops.view();
+                if matches!(self.stack.last(), Some(Route::Loops)) {
+                    let mut plans = self.plans.view();
+                    self.loops.decorate(&mut plans);
+                    view.plan_choices = LoopsModel::plan_choices(&plans.rows);
+                }
+                view
+            },
             settings_pages: SettingsPage::entries(self.settings.page())
                 .into_iter()
                 .map(|mut entry| {
@@ -5650,7 +5708,7 @@ impl App {
                         let mut view = self
                             .plans
                             .view_in(&self.catalog, &self.commander.prefs().projects);
-                        self.loop_queue.decorate(&mut view);
+                        self.loops.decorate(&mut view);
                         view
                     },
                 },
@@ -5761,6 +5819,7 @@ impl App {
                 },
                 "Usage".to_owned(),
             ),
+            Route::Loops => (ScreenView::Loops, "Loops".to_owned()),
             Route::Settings(_) => {
                 let mut view = self.settings.view((
                     &connection.label,
@@ -5975,6 +6034,7 @@ mod tests {
             ScreenView::Issues { .. } => "issues",
             ScreenView::Search { .. } => "search",
             ScreenView::Usage { .. } => "usage",
+            ScreenView::Loops => "loops",
             ScreenView::Settings { .. } => "settings",
             ScreenView::ChatList { .. } => "chats",
             ScreenView::Chat { .. } => "chat",
@@ -6207,6 +6267,25 @@ mod tests {
     }
 
     #[test]
+    fn the_loops_tab_reads_the_loops_and_the_plans_its_pickers_offer() {
+        let mut app = app();
+        let effects = app.update(Event::Intent(Intent::OpenTab { tab: Tab::Loops }));
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::LoadLoops { .. }))
+        );
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::LoadPlans { .. }))
+        );
+        let view = app.view();
+        assert_eq!((view.tab, view.title.as_str()), (Tab::Loops, "Loops"));
+        assert!(matches!(view.screen, ScreenView::Loops));
+    }
+
+    #[test]
     fn view_lists_tabs_threads_first() {
         let app = app();
         let tabs: Vec<Tab> = app.view().tabs.iter().map(|entry| entry.tab).collect();
@@ -6215,6 +6294,7 @@ mod tests {
             [
                 Tab::Chats,
                 Tab::Plans,
+                Tab::Loops,
                 Tab::Scheduled,
                 Tab::Projects,
                 Tab::Repositories,

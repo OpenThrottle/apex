@@ -37,11 +37,14 @@ pub(crate) fn tools() -> Vec<ToolDef> {
              shipped), CANCELLED (a deliberate stop) or FAILED (you gave up or crashed out). Call \
              this on EVERY exit path: an unsettled run sits IN_PROGRESS, reads as live, and holds \
              its worktree marked busy until otd's stale sweep settles it. Settling an \
-             already-settled or unknown run is a safe no-op. On COMPLETED, also pass headSha (the \
-             branch head you pushed) and prNumber (the PR you opened): otd records the \
-             work-ledger git_commit and pull_request artifacts for you, resolving the repo from \
-             the run's checkout, so there is no separate ledger ritual to remember after the \
-             merge. Omit both on any exit that opened no PR.",
+             already-settled or unknown run is a safe no-op, and the reply says nothing changed. \
+             On COMPLETED, also pass headSha (the branch head you pushed) and prNumber (the PR \
+             you opened): otd records the work-ledger git_commit and pull_request artifacts for \
+             you, resolving the repo from the run's checkout, so there is no separate ledger \
+             ritual to remember after the merge. Omit both on any exit that opened no PR. One \
+             exception to the no-op: a FAILED run whose work was recovered by hand may be settled \
+             COMPLETED with headSha and prNumber; otd records the ledger artifacts, keeps the \
+             original failure reason, and marks its chain entry and loop DONE.",
             settle_plan_run,
         ),
         tool::<WorktreeCheckout, _, _>(
@@ -164,10 +167,28 @@ async fn settle_plan_run(shared: Arc<Shared>, args: SettleRun) -> ToolResult {
         )
         .await;
     match settled {
-        Ok(run) => Ok(Outcome::new(
-            format!("Settled plan run {} as {}.", run.id, run.status),
-            json!({ "run": to_json(&run)? }),
-        )),
+        Ok(settled) => {
+            let run = &settled.run;
+            let text = if !settled.changed {
+                format!(
+                    "Plan run {} was already {}; nothing changed.",
+                    run.id, run.status
+                )
+            } else if run.recovered_at.is_some() {
+                format!(
+                    "Recovered plan run {} as {} with PR #{}; its original failure is kept.",
+                    run.id,
+                    run.status,
+                    run.pr_number.unwrap_or_default()
+                )
+            } else {
+                format!("Settled plan run {} as {}.", run.id, run.status)
+            };
+            Ok(Outcome::new(
+                text,
+                json!({ "run": to_json(run)?, "changed": settled.changed }),
+            ))
+        }
         // A soft no-op: the loop and a backstop can both try to settle one run.
         Err(err) if is_not_found(&err) => Ok(Outcome::new(
             format!("No plan run {run_id} to settle (never existed). Nothing to do."),

@@ -24,7 +24,7 @@
 //! landed is completed without redoing it, and an interrupted task restarts from a clean tree.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -48,15 +48,15 @@ use uuid::Uuid;
 
 use crate::availability::{DriverCheck, RegistryCheck};
 use crate::config::RunConfig;
-use crate::forge::{ForgeError, ForgeRegistry, PullRequestRequest};
-use crate::hooks::{self, HookConfig, RUN_ID_ENV, SOCKET_ENV};
+use crate::forge::{ForgeError, ForgeRegistry, PullRequestRequest, PullRequestState};
+use crate::hooks::{self, HookConfig, LOOP_ID_ENV, RUN_ID_ENV, SOCKET_ENV};
 use crate::output::{Lines, PlanOutput};
 use crate::prompt::{PromptInput, build_prompt, commit_fix_prompt, tail, validation_fix_prompt};
 use crate::routing;
 use crate::summary;
 use crate::worktree::{self, Committed, Workspace};
 use crate::{PLAN_RUN, PlanRunPayload, RunOverrides, STUB_DRIVER, StubPlanRunner};
-use ot_git::{Git, GitError, slug};
+use ot_git::{Git, GitError, resolves, slug};
 use ot_textgen::{PullRequestText, TextContext, TextGen, TextKind};
 
 /// The longest task summary kept.
@@ -386,6 +386,58 @@ fn branch_name(run: &PlanRun, plan: &Plan, prefix: &str) -> String {
     )
 }
 
+/// The base a run recorded when its worktree was first prepared, if it did: a resumed attempt
+/// reuses it rather than resolve the base branch again.
+fn recorded_base(run: &PlanRun) -> Option<(String, String)> {
+    let branch = run
+        .base_branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|b| !b.is_empty())?;
+    let sha = run
+        .base_sha
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    Some((branch.to_owned(), sha.to_owned()))
+}
+
+/// The commit `rev` names in `dir`.
+async fn commit_of(
+    git: &Git,
+    dir: &Path,
+    rev: &str,
+    cancel: &CancellationToken,
+) -> Result<String, GitError> {
+    let object = format!("{rev}^{{commit}}");
+    Ok(git
+        .run(
+            dir,
+            &["rev-parse", "--verify", "--end-of-options", &object],
+            cancel,
+        )
+        .await?
+        .trim()
+        .to_owned())
+}
+
+/// `base` without its `<remote>/` prefix: the branch name a pull request targets.
+fn branch_name_of<'a>(base: &'a str, remote: &str) -> &'a str {
+    base.strip_prefix(remote)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .unwrap_or(base)
+}
+
+/// What [`Inner::retarget`] decided before the pull request opens.
+enum Retarget {
+    /// The base stands (or the run never stacked).
+    Kept,
+    /// Rebased onto the default branch: the workspace that targets it.
+    Moved(Box<Workspace>),
+    /// The retarget could not be made; the run fails with this reason.
+    Refused(String),
+}
+
 fn branch_for(explicit: Option<&str>, title: &str, plan_id: &str, prefix: &str) -> String {
     if let Some(branch) = explicit.map(str::trim).filter(|b| !b.is_empty()) {
         return branch.to_owned();
@@ -464,8 +516,10 @@ impl Inner {
             .get_plan(plan_id)
             .await?
             .ok_or_else(|| Stop::Fail("the plan no longer exists".to_owned()))?;
-        let config = RunConfig::from_plan(plan.run_config.as_ref())
+        let mut config = RunConfig::from_plan(plan.run_config.as_ref())
             .map_err(|err| Stop::Fail(err.to_string()))?;
+        // A delegated loop's agents never do more than its parent's (OT plan 01a25266).
+        config.cap_access(overrides.access_cap);
         // Before the worktree: a driver that cannot run fails the run now, with the fix.
         self.availability
             .check(&run.driver)
@@ -482,6 +536,7 @@ impl Inner {
                 &plan,
                 &config,
                 overrides.base_branch.as_deref(),
+                overrides.base_pr,
                 cancel,
             )
             .await?;
@@ -666,6 +721,7 @@ impl Inner {
         plan: &Plan,
         config: &RunConfig,
         stack_on: Option<&str>,
+        base_pr: Option<i64>,
         cancel: &CancellationToken,
     ) -> Result<Workspace, Stop> {
         let (repository, primary) = self.repository(plan).await?;
@@ -694,25 +750,40 @@ impl Inner {
             .resolve(&repository, config.remote.as_deref())
             .await
             .map_err(|err| Stop::Fail(err.to_string()))?;
-        let stack_on = stack_on.map(str::trim).filter(|b| !b.is_empty());
-        let base = ot_git::base_ref(
-            &self.git,
-            &primary,
-            stack_on.or(forge
-                .base
-                .as_deref()
-                .or(repository.default_branch.as_deref())),
-            &forge.remote,
-            // An earlier run's branch is this daemon's own work: the local one is the truth.
-            settings.start_from_remote && stack_on.is_none(),
-            cancel,
-        )
-        .await?;
-        if stack_on.is_some_and(|on| on == branch) {
+        let requested = stack_on.map(str::trim).filter(|b| !b.is_empty());
+        if requested.is_some_and(|on| on == branch) {
             return Err(Stop::Fail(format!(
                 "the run's branch {branch:?} cannot stack on itself"
             )));
         }
+        let default_branch = forge
+            .base
+            .clone()
+            .or_else(|| repository.default_branch.clone())
+            .filter(|b| !b.trim().is_empty());
+        let (base, base_sha) = match recorded_base(run) {
+            // A resumed attempt: the base was fixed when the worktree was first prepared, and
+            // is never looked up by name again.
+            Some(recorded) => recorded,
+            None => {
+                self.resolve_base(
+                    run,
+                    &primary,
+                    &forge.remote,
+                    requested,
+                    default_branch.as_deref(),
+                    settings.start_from_remote,
+                    cancel,
+                )
+                .await?
+            }
+        };
+        let stacked = requested
+            .filter(|on| *on == base)
+            .map(|on| worktree::StackedBase {
+                branch: on.to_owned(),
+                pr: base_pr,
+            });
         let home = std::env::var_os("HOME").map(PathBuf::from);
         let root = match settings.location.as_deref().map(str::trim) {
             Some(location) if !location.is_empty() => {
@@ -734,7 +805,8 @@ impl Inner {
                 path: &path,
                 existing: &existing,
                 branch: &branch,
-                base: &base,
+                // The recorded commit, not the ref: a stacked-on branch may be gone by a retry.
+                base: &base_sha,
                 submodules: settings.submodules,
             },
             cancel,
@@ -768,9 +840,78 @@ impl Inner {
             path,
             branch,
             base,
+            base_sha,
+            stacked,
+            primary,
+            default_branch,
             forge,
             managed_ignored,
         })
+    }
+
+    /// Fix a new run's base and record it on the run: the ref its branch starts from (the
+    /// stacked-on branch `stack_on`, else the default branch, fetched first under
+    /// `start_from_remote`) and the commit it points at. A stacked-on branch that no longer exists
+    /// locally (its loop's pull request merged and the branch was deleted) is not stacked on: the
+    /// run starts from the default branch, and records that as a retarget, chain entry included.
+    #[allow(clippy::too_many_arguments)]
+    async fn resolve_base(
+        &self,
+        run: &PlanRun,
+        primary: &Path,
+        remote: &str,
+        stack_on: Option<&str>,
+        default_branch: Option<&str>,
+        start_from_remote: bool,
+        cancel: &CancellationToken,
+    ) -> Result<(String, String), Stop> {
+        // Fetching the base writes the primary checkout's refs and `FETCH_HEAD`: one loop at a
+        // time per repository. Released before `prepare`, which takes the lock itself.
+        let locked = ot_git::lock_repository(primary, cancel).await?;
+        let mut gone = None;
+        let stack_on = match stack_on {
+            Some(on)
+                if !resolves(&self.git, primary, &format!("refs/heads/{on}"), cancel).await =>
+            {
+                gone = Some(on);
+                None
+            }
+            other => other,
+        };
+        let base = ot_git::base_ref(
+            &self.git,
+            primary,
+            stack_on.or(default_branch),
+            remote,
+            // An earlier run's branch is this daemon's own work: the local one is the truth.
+            start_from_remote && stack_on.is_none(),
+            cancel,
+        )
+        .await?;
+        let base_sha = commit_of(&self.git, primary, &base, cancel).await?;
+        drop(locked);
+        match gone {
+            Some(on) => {
+                let entry_base = default_branch.unwrap_or(&base);
+                self.store
+                    .retarget_run(run.id, &base, &base_sha, entry_base)
+                    .await?;
+                PlanOutput::new(self.store.clone(), run.plan_id)
+                    .line(
+                        None,
+                        &format!(
+                            "[loop] retargeted: the stacked-on branch {on} no longer exists, so \
+                             this loop starts from {base} ({}) instead",
+                            short(&base_sha)
+                        ),
+                    )
+                    .await;
+            }
+            None => {
+                self.store.set_run_base(run.id, &base, &base_sha).await?;
+            }
+        }
+        Ok((base, base_sha))
     }
 
     /// A branch name written by the text generator, for the `generated` branch naming (OT plan
@@ -1197,6 +1338,11 @@ impl Inner {
             (RUN_ID_ENV.into(), ctx.run.id.to_string().into()),
             ("OT_PLAN_ID".into(), ctx.plan.id.to_string().into()),
         ];
+        // The loop the attempt belongs to: what `ot-mcp` names as the parent when its agent
+        // delegates a loop or chain, as `OT_CHAT_ID` names a chat's.
+        if let Some(loop_id) = ctx.overrides.loop_id.or(ctx.run.loop_id) {
+            env.push((LOOP_ID_ENV.into(), loop_id.to_string().into()));
+        }
         if let Some(task_id) = task_id {
             env.push(("OT_TASK_ID".into(), task_id.to_string().into()));
         }
@@ -1445,13 +1591,169 @@ impl Inner {
         Ok(None)
     }
 
+    /// Before a stacked run opens its pull request: if the loop it stacked on has had its pull
+    /// request merged, or its branch is gone, rebase this run's own commits (those after the
+    /// recorded base commit) onto the default branch, record the retarget, and hand back the
+    /// workspace that targets the default branch. A rebase conflict is aborted and refused with
+    /// the reason, so no pull request opens against the wrong base.
+    async fn retarget(&self, ctx: &Ctx<'_>) -> Result<Retarget, Stop> {
+        let ws = &ctx.ws;
+        let Some(stacked) = &ws.stacked else {
+            return Ok(Retarget::Kept);
+        };
+        let Some(why) = self.base_landed(ctx, stacked).await? else {
+            return Ok(Retarget::Kept);
+        };
+        let Some(default_branch) = ws.default_branch.as_deref() else {
+            return Ok(Retarget::Refused(format!(
+                "the base branch {} {why}, and the repository has no default branch to retarget \
+                 the pull request to",
+                stacked.branch
+            )));
+        };
+        let git = &self.git;
+        let locked = ot_git::lock_repository(&ws.primary, ctx.cancel).await?;
+        let onto = match ot_git::base_ref(
+            git,
+            &ws.primary,
+            Some(default_branch),
+            &ws.forge.remote,
+            true,
+            ctx.cancel,
+        )
+        .await
+        {
+            Ok(onto) => onto,
+            Err(GitError::Cancelled) => return Err(Stop::LeaseLost),
+            Err(err) => {
+                return Ok(Retarget::Refused(format!(
+                    "the base branch {} {why}, and the default branch {default_branch} could \
+                     not be found to retarget onto: {err}",
+                    stacked.branch
+                )));
+            }
+        };
+        let onto_sha = commit_of(git, &ws.primary, &onto, ctx.cancel).await?;
+        drop(locked);
+        let upstream = ws.merge_base(git, ctx.cancel).await?;
+        ctx.out
+            .line(
+                None,
+                &format!(
+                    "[loop] the base branch {} {why}: rebasing this loop's commits after {} onto \
+                     {onto} ({})",
+                    stacked.branch,
+                    short(&upstream),
+                    short(&onto_sha)
+                ),
+            )
+            .await;
+        match ws
+            .rebase_onto(git, &onto_sha, &upstream, ctx.cancel)
+            .await?
+        {
+            worktree::Rebased::Sha(head) => {
+                self.store
+                    .retarget_run(ctx.run.id, &onto, &onto_sha, default_branch)
+                    .await?;
+                ctx.out
+                    .line(
+                        None,
+                        &format!(
+                            "[loop] retargeted: the pull request targets {default_branch} \
+                             instead of {}; the branch is now at {}",
+                            stacked.branch,
+                            short(&head)
+                        ),
+                    )
+                    .await;
+                Ok(Retarget::Moved(Box::new(Workspace {
+                    base: onto,
+                    base_sha: onto_sha,
+                    stacked: None,
+                    ..ws.clone()
+                })))
+            }
+            worktree::Rebased::Conflict(output) => Ok(Retarget::Refused(format!(
+                "the base branch {} {why}, and rebasing this loop's commits onto {onto} \
+                 conflicted, so no pull request was opened (it would have had the wrong base). \
+                 Rebase by hand in {} with `git rebase --onto {onto} {upstream}`, then open the \
+                 pull request against {default_branch}.\n{}",
+                stacked.branch,
+                ws.path.display(),
+                tail(&output, VALIDATION_TAIL)
+            ))),
+        }
+    }
+
+    /// Why the stacked-on loop's branch is no longer a base, if it is not: its pull request has
+    /// merged (asked of the forge), or the branch is gone (deleted locally, or deleted on the
+    /// remote after it was pushed there). `None` when it still stands, or the forge could not
+    /// say and the branch is still there.
+    async fn base_landed(
+        &self,
+        ctx: &Ctx<'_>,
+        stacked: &worktree::StackedBase,
+    ) -> Result<Option<String>, Stop> {
+        let ws = &ctx.ws;
+        if let Some(number) = stacked.pr {
+            match ws
+                .forge
+                .forge
+                .pull_request(&ws.path, number, ctx.cancel)
+                .await
+            {
+                Ok(pr) if pr.state == PullRequestState::Merged => {
+                    return Ok(Some(format!("merged as pull request #{number}")));
+                }
+                Ok(_) => {}
+                Err(ForgeError::Cancelled) => return Err(Stop::LeaseLost),
+                Err(ForgeError::Failed(why)) => {
+                    tracing::info!(run_id = %ctx.run.id, number, %why, "could not ask whether the base's pull request merged");
+                }
+            }
+        }
+        let git = &self.git;
+        let local = format!("refs/heads/{}", stacked.branch);
+        if !resolves(git, &ws.path, &local, ctx.cancel).await {
+            return Ok(Some("was deleted".to_owned()));
+        }
+        // Only a branch that was pushed can be gone from the remote: one that never left this
+        // machine still stands.
+        let remote = &ws.forge.remote;
+        let tracking = format!("refs/remotes/{remote}/{}", stacked.branch);
+        if !remote.starts_with('-') && resolves(git, &ws.path, &tracking, ctx.cancel).await {
+            let listed = git
+                .output(
+                    &ws.path,
+                    &["ls-remote", "--heads", remote, &local],
+                    ctx.cancel,
+                )
+                .await?;
+            if listed.success && listed.stdout.trim().is_empty() {
+                return Ok(Some(format!("was deleted from {remote}")));
+            }
+        }
+        Ok(None)
+    }
+
     /// After the last task: squash the branch, open its pull request and settle the run.
     async fn finish(&self, ctx: &Ctx<'_>) -> Result<(), Stop> {
         if self.at_boundary(ctx).await? {
             return Ok(());
         }
+        let retargeted = match self.retarget(ctx).await? {
+            Retarget::Kept => None,
+            Retarget::Moved(ws) => Some(*ws),
+            Retarget::Refused(reason) => {
+                self.settle(ctx, RunStatus::Failed, None, None, &reason)
+                    .await?;
+                return Ok(());
+            }
+        };
+        let ws = retargeted.as_ref().unwrap_or(&ctx.ws);
         let git = &self.git;
-        let commits = ctx.ws.commits(git, ctx.cancel).await?;
+        let commits = ws.commits(git, ctx.cancel).await?;
         if commits.is_empty() {
             self.complete_plan(ctx).await?;
             self.settle(ctx, RunStatus::Completed, None, None, "no changes to ship")
@@ -1460,14 +1762,14 @@ impl Inner {
         }
         let derived = squash_message(&ctx.plan, &commits);
         let already = matches!(commits.as_slice(), [only] if only.message.trim() == derived.trim());
-        let before = ctx.ws.head(git, ctx.cancel).await?;
+        let before = ws.head(git, ctx.cancel).await?;
         let mut message = derived.clone();
         let head = if already {
             before.clone()
         } else {
             let generated = self.generated_squash_message(&ctx.plan, &commits).await;
             let head = match generated {
-                Some(generated) => match ctx.ws.squash(git, &generated, ctx.cancel).await {
+                Some(generated) => match ws.squash(git, &generated, ctx.cancel).await {
                     Ok(head) => {
                         message = generated;
                         head
@@ -1475,10 +1777,10 @@ impl Inner {
                     // A hook refused the generated message: the plan's own is the fallback.
                     Err(err) => {
                         tracing::info!(run_id = %ctx.run.id, %err, "the generated squash message was refused");
-                        ctx.ws.squash(git, &derived, ctx.cancel).await?
+                        ws.squash(git, &derived, ctx.cancel).await?
                     }
                 },
-                None => ctx.ws.squash(git, &derived, ctx.cancel).await?,
+                None => ws.squash(git, &derived, ctx.cancel).await?,
             };
             ctx.out
                 .line(
@@ -1498,7 +1800,7 @@ impl Inner {
                 .await;
             if let Some(failure) = self.validate(ctx, None).await? {
                 if !already {
-                    ctx.ws.restore(git, &before, ctx.cancel).await?;
+                    ws.restore(git, &before, ctx.cancel).await?;
                     ctx.out
                         .line(
                             None,
@@ -1524,18 +1826,13 @@ impl Inner {
             ),
         };
         let body = format!("{body}\n\nOpened by the OT Loop (run {}).", ctx.run.id);
-        let resolved = &ctx.ws.forge;
+        let resolved = &ws.forge;
         let request = PullRequestRequest {
             kind: resolved.kind,
-            worktree: ctx.ws.path.clone(),
+            worktree: ws.path.clone(),
             remote: resolved.remote.clone(),
-            branch: ctx.ws.branch.clone(),
-            base: ctx
-                .ws
-                .base
-                .strip_prefix(&format!("{}/", resolved.remote))
-                .unwrap_or(&ctx.ws.base)
-                .to_owned(),
+            branch: ws.branch.clone(),
+            base: branch_name_of(&ws.base, &resolved.remote).to_owned(),
             draft: resolved.draft || ctx.overrides.draft,
             head_sha: head.clone(),
             title,

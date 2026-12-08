@@ -8,6 +8,7 @@
 //! Every key is optional and unknown keys are ignored, so a v1 plan's config still reads.
 
 use ot_agents::PermissionMode;
+use ot_store::domain::ChatAccess;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -91,6 +92,25 @@ fn run_text(run_config: Option<&Value>, key: &str) -> Option<String> {
 }
 
 impl RunConfig {
+    /// What its agents may do unasked, as a chat access mode: default is supervised, accept
+    /// edits is auto-accept edits, bypass is full access.
+    #[must_use]
+    pub const fn access(&self) -> ChatAccess {
+        match self.permission {
+            PermissionMode::Default => ChatAccess::Supervised,
+            PermissionMode::AcceptEdits => ChatAccess::AutoAcceptEdits,
+            PermissionMode::Bypass => ChatAccess::FullAccess,
+        }
+    }
+
+    /// Lower its permission to `cap`, a delegated loop's [`ot_store::domain::Loop::access_cap`]
+    /// (OT plan 01a25266): a child's agents never do more than its parent's. `None` leaves it.
+    pub fn cap_access(&mut self, cap: Option<ChatAccess>) {
+        if let Some(cap) = cap {
+            self.permission = self.access().capped_at(cap).into();
+        }
+    }
+
     /// Read a plan's `run_config`; none at all is the default configuration.
     pub fn from_plan(run_config: Option<&Value>) -> Result<Self, RunConfigError> {
         let mut config = Self::default();
@@ -141,6 +161,24 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_cap_only_ever_lowers_the_permission() -> Result<(), RunConfigError> {
+        let mut config = RunConfig::default();
+        assert_eq!(config.access(), ChatAccess::FullAccess);
+        config.cap_access(None);
+        assert_eq!(config.permission, PermissionMode::Bypass);
+        config.cap_access(Some(ChatAccess::AutoAcceptEdits));
+        assert_eq!(config.permission, PermissionMode::AcceptEdits);
+        let mut asks = RunConfig::from_plan(Some(&json!({"run": {"permissionMode": "default"}})))?;
+        asks.cap_access(Some(ChatAccess::FullAccess));
+        assert_eq!(
+            asks.permission,
+            PermissionMode::Default,
+            "a cap never raises it"
+        );
+        Ok(())
+    }
 
     #[test]
     fn no_config_is_the_default() -> Result<(), RunConfigError> {

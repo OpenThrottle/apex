@@ -30,10 +30,10 @@ use ot_client::{
     McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
     McpSecretSaved, ModelFetchStart, ModelStatus, NewMcpInstance, Page, PhoneAccess,
     PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, RepoActionResult, ResolvedItem,
-    ResolvedKind, RewindConfirm, RewindPreview, RewindResult, ScheduleListItem, SchedulePreview,
-    ScheduleRunStarted, ShipMessages, TaskStatusChanged, TurnSettings, UsageSummary, WakeSetting,
-    WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeSettingsState,
-    cleanup_log_limit, id_resolve_limit, plan_page_limit,
+    ResolvedKind, RewindConfirm, RewindPreview, RewindResult, RunSettled, ScheduleListItem,
+    SchedulePreview, ScheduleRunStarted, ShipMessages, TaskStatusChanged, TurnSettings,
+    UsageSummary, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent,
+    WorktreeSettingsState, cleanup_log_limit, id_resolve_limit, plan_page_limit,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -48,7 +48,7 @@ mod actions;
 mod chat;
 mod issues;
 pub use issues::DEMO_ISSUE_LOGIN;
-mod loop_queue;
+mod loops;
 mod mcp;
 mod model;
 mod multi_repo;
@@ -157,8 +157,8 @@ struct State {
     schedule: scheduling::ScheduleState,
     /// Project actions and their terminals (plan 69db36ec).
     actions_state: actions::ActionState,
-    /// The loop queue.
-    loop_queue: loop_queue::LoopQueueFake,
+    /// The loops and chains.
+    loops: loops::LoopsFake,
     /// MCP servers (OT plan c95247a4).
     mcp: mcp::McpState,
     /// Source control settings and forge logins.
@@ -435,7 +435,7 @@ impl MemoryDaemon {
                     multi: multi_repo::MultiRepoState::default(),
                     schedule: scheduling::ScheduleState::default(),
                     actions_state: actions::ActionState::default(),
-                    loop_queue: loop_queue::LoopQueueFake::default(),
+                    loops: loops::LoopsFake::default(),
                     mcp: mcp::McpState::default(),
                     source_control: source_control::SourceControlState::default(),
                     issues: issues::IssuesState::default(),
@@ -484,6 +484,9 @@ impl MemoryDaemon {
             daemon.start_simulated_run(daemon.bench_plan_id(), None, None);
         }
         daemon.stage_model(std::env::var("OT_DEMO_MODEL").ok().as_deref());
+        if std::env::var_os("OT_DEMO_LOOPS").is_some() {
+            daemon.seed_demo_loops();
+        }
         daemon
     }
 
@@ -589,6 +592,10 @@ impl MemoryDaemon {
                     pr_url: None,
                     pr_merged_at: None,
                     settled_reason: reason.map(str::to_owned),
+                    base_branch: None,
+                    base_sha: None,
+                    recovered_at: None,
+                    loop_id: None,
                     job_id: None,
                     agent_account: Some(demo_account()),
                     session_models: Vec::new(),
@@ -1216,6 +1223,10 @@ impl MemoryDaemon {
                 pr_url: None,
                 pr_merged_at: None,
                 settled_reason: None,
+                base_branch: None,
+                base_sha: None,
+                recovered_at: None,
+                loop_id: None,
                 job_id: None,
                 agent_account: None,
                 session_models: Vec::new(),
@@ -1556,6 +1567,31 @@ impl AppClient for MemoryDaemon {
             .find(|r| r.id == id)
             .cloned()
             .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, "run not found"))
+    }
+
+    async fn run_mark_recovered(&self, id: RunId, pr_number: i64) -> Fallible<RunSettled> {
+        self.reach()?;
+        let mut state = self.state();
+        let now = UnixMillis::now();
+        let run = state
+            .runs
+            .iter_mut()
+            .find(|r| r.id == id)
+            .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, "run not found"))?;
+        let changed = run.status == RunStatus::Failed;
+        if changed {
+            // The failure stays as the reason; the run is completed with its pull request.
+            run.status = RunStatus::Completed;
+            run.pr_number = Some(pr_number);
+            run.recovered_at = Some(now);
+            run.updated_at = now;
+        }
+        let run = run.clone();
+        if changed && let Some(plan) = state.plans.iter_mut().find(|p| p.id == run.plan_id) {
+            plan.status = WorkStatus::Completed;
+            plan.updated_at = now;
+        }
+        Ok(RunSettled { run, changed })
     }
 
     async fn output_list(
@@ -3262,47 +3298,134 @@ impl AppClient for MemoryDaemon {
         Ok(self.agents_now())
     }
 
-    async fn loop_queue_get(&self) -> Fallible<ot_client::LoopQueue> {
-        self.loop_queue_get_now()
+    async fn chain_list(&self) -> Fallible<Vec<ot_client::ChainDetail>> {
+        self.chain_list_now()
     }
 
-    async fn loop_queue_add(&self, plan_ids: Vec<PlanId>) -> Fallible<ot_client::LoopQueue> {
-        self.loop_queue_add_now(plan_ids)
-    }
-
-    async fn loop_queue_remove(&self, plan_id: PlanId) -> Fallible<ot_client::LoopQueue> {
-        self.loop_queue_remove_now(plan_id)
-    }
-
-    async fn loop_queue_reorder(&self, plan_ids: Vec<PlanId>) -> Fallible<ot_client::LoopQueue> {
-        self.loop_queue_reorder_now(plan_ids)
-    }
-
-    async fn loop_queue_retry(&self, plan_id: PlanId) -> Fallible<ot_client::LoopQueue> {
-        self.loop_queue_retry_now(plan_id)
-    }
-
-    async fn loop_queue_clear_finished(&self) -> Fallible<ot_client::LoopQueue> {
-        self.loop_queue_clear_finished_now()
-    }
-
-    async fn loop_queue_update_settings(
+    async fn chain_create(
         &self,
-        patch: ot_client::LoopQueueSettingsPatch,
-    ) -> Fallible<ot_client::LoopQueue> {
-        self.loop_queue_settings_now(patch)
+        name: String,
+        plan_ids: Vec<PlanId>,
+    ) -> Fallible<ot_client::ChainDetail> {
+        self.chain_create_now(name, plan_ids, ot_client::domain::LoopOrigin::User, None)
     }
 
-    async fn loop_queue_start(&self) -> Fallible<ot_client::LoopQueue> {
-        self.loop_queue_command_now(ot_client::domain::QueueCommand::Start)
+    async fn chain_add(
+        &self,
+        id: ot_client::domain::ChainId,
+        plan_ids: Vec<PlanId>,
+    ) -> Fallible<ot_client::ChainDetail> {
+        self.chain_add_now(id, plan_ids)
     }
 
-    async fn loop_queue_pause(&self) -> Fallible<ot_client::LoopQueue> {
-        self.loop_queue_command_now(ot_client::domain::QueueCommand::Pause)
+    async fn chain_remove(
+        &self,
+        id: ot_client::domain::ChainId,
+        plan_id: PlanId,
+    ) -> Fallible<ot_client::ChainDetail> {
+        self.chain_remove_now(id, plan_id)
     }
 
-    async fn loop_queue_stop(&self) -> Fallible<ot_client::LoopQueue> {
-        self.loop_queue_command_now(ot_client::domain::QueueCommand::Stop)
+    async fn chain_reorder(
+        &self,
+        id: ot_client::domain::ChainId,
+        plan_ids: Vec<PlanId>,
+    ) -> Fallible<ot_client::ChainDetail> {
+        self.chain_reorder_now(id, plan_ids)
+    }
+
+    async fn chain_retry(
+        &self,
+        id: ot_client::domain::ChainId,
+        plan_id: PlanId,
+    ) -> Fallible<ot_client::ChainDetail> {
+        self.chain_retry_now(id, plan_id)
+    }
+
+    async fn chain_clear_finished(
+        &self,
+        id: ot_client::domain::ChainId,
+    ) -> Fallible<ot_client::ChainDetail> {
+        self.chain_clear_finished_now(id)
+    }
+
+    async fn chain_update_settings(
+        &self,
+        id: ot_client::domain::ChainId,
+        patch: ot_client::ChainSettingsPatch,
+    ) -> Fallible<ot_client::ChainDetail> {
+        self.chain_settings_now(id, patch)
+    }
+
+    async fn chain_start(
+        &self,
+        id: ot_client::domain::ChainId,
+    ) -> Fallible<ot_client::ChainDetail> {
+        self.chain_command_now(id, ot_client::domain::ChainCommand::Start)
+    }
+
+    async fn chain_pause(
+        &self,
+        id: ot_client::domain::ChainId,
+    ) -> Fallible<ot_client::ChainDetail> {
+        self.chain_command_now(id, ot_client::domain::ChainCommand::Pause)
+    }
+
+    async fn chain_stop(&self, id: ot_client::domain::ChainId) -> Fallible<ot_client::ChainDetail> {
+        self.chain_command_now(id, ot_client::domain::ChainCommand::Stop)
+    }
+
+    async fn chain_delete(&self, id: ot_client::domain::ChainId) -> Fallible<()> {
+        self.chain_delete_now(id)
+    }
+
+    async fn chain_delegate(
+        &self,
+        parent: ot_client::domain::LoopId,
+        name: String,
+        plan_ids: Vec<PlanId>,
+    ) -> Fallible<ot_client::ChainDetail> {
+        self.chain_delegate_now(parent, name, plan_ids)
+    }
+
+    async fn loop_overview(&self) -> Fallible<ot_client::LoopsOverview> {
+        self.loop_overview_now()
+    }
+
+    async fn loop_start(&self, plan_id: PlanId) -> Fallible<ot_client::LoopStarted> {
+        self.loop_start_now(plan_id)
+    }
+
+    async fn loop_resume(&self, id: ot_client::domain::LoopId) -> Fallible<ot_client::LoopStarted> {
+        self.loop_resume_now(id)
+    }
+
+    async fn loop_stop(
+        &self,
+        id: ot_client::domain::LoopId,
+        stop_children: bool,
+    ) -> Fallible<ot_client::domain::Loop> {
+        self.loop_stop_now(id, stop_children)
+    }
+
+    async fn loop_delete(&self, id: ot_client::domain::LoopId) -> Fallible<()> {
+        self.loop_delete_now(id)
+    }
+
+    async fn loop_update_settings(
+        &self,
+        id: ot_client::domain::LoopId,
+        patch: ot_client::LoopSettingsPatch,
+    ) -> Fallible<ot_client::domain::Loop> {
+        self.loop_settings_now(id, patch)
+    }
+
+    async fn loop_delegate(
+        &self,
+        parent: ot_client::domain::LoopId,
+        plan_id: PlanId,
+    ) -> Fallible<ot_client::LoopDelegated> {
+        self.loop_delegate_now(parent, plan_id)
     }
 
     async fn path_get(&self) -> Fallible<ot_client::PathInfo> {

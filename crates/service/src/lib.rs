@@ -9,6 +9,7 @@ mod agent;
 mod agent_clients;
 mod auto_settle;
 mod browser;
+mod chain_runner;
 mod chat_git;
 mod chat_repositories;
 mod chat_rewind;
@@ -23,7 +24,8 @@ mod host_fs;
 mod issues;
 mod local_discovery;
 mod local_models;
-mod loop_queue_runner;
+mod loop_slots;
+mod loops;
 mod mcp;
 mod mcp_import;
 mod model_fetch;
@@ -59,9 +61,9 @@ use ot_chat::{CHAT_TURN_JOB, ChatConfig, ChatRunner};
 use ot_jobs::KindFilter;
 use ot_jobs::{Jobs, JobsError, Worker, WorkerConfig};
 use ot_loop::{
-    ForgeRegistry, HarvestRunner, LedgerHarvests, PR_WATCH, PlanRunner, PlanRuns, PrWatchConfig,
-    PullRequestWatcher, PullRequestWatches, Reaper, ReaperConfig, RunnerConfig, SEARCH_INDEX,
-    Search, SearchError, SearchQueue, WORKTREE_REAP,
+    ForgeRegistry, HarvestRunner, LedgerHarvests, PLAN_RUN, PR_WATCH, PlanRunner, PlanRuns,
+    PrWatchConfig, PullRequestWatcher, PullRequestWatches, Reaper, ReaperConfig, RunnerConfig,
+    SEARCH_INDEX, Search, SearchError, SearchQueue, WORKTREE_REAP,
 };
 use ot_store::domain::UnixMillis;
 use ot_store::{EVENT_RETENTION_DAYS, Store, StoreError};
@@ -75,10 +77,10 @@ use crate::phone::PhoneState;
 use crate::power::PowerState;
 use crate::scheduler::SchedulerState;
 
+pub use chain_runner::STOPPED_REASON;
 pub use clone::REPOSITORY_CLONE;
 pub use folders::{add_folder, register_folder};
 pub use local_models::KEY_REF as LOCAL_MODELS_KEY_REF;
-pub use loop_queue_runner::STOPPED_REASON;
 pub use model_fetch::{MODEL_FETCH, ModelFileSpec, ModelSource};
 pub use ot_agents::mcp::BuiltinMcp;
 use ot_agents::mcp::McpContext;
@@ -230,9 +232,9 @@ pub struct Config {
     /// The text-generation choice used until one is saved (plan 01a23a7f). `Off` here, so tests
     /// and embedders never run an agent for a title; `otd` passes `Automatic`.
     pub textgen_default: ot_api::TextGenMode,
-    /// How often the loop queue's runner looks for its running entry's run to settle, besides
-    /// at once on every queue change.
-    pub loop_queue_poll: Duration,
+    /// How often the chain runner looks for the attempts it watches to settle, besides at once
+    /// on every chain or loop change.
+    pub loop_poll: Duration,
 }
 
 /// Which transcripts the usage scan reads.
@@ -311,7 +313,7 @@ impl Default for Config {
             browser: ot_browser::BrowserHost::system(),
             file_index: ot_file_index::RegistryConfig::default(),
             textgen_default: ot_api::TextGenMode::Off,
-            loop_queue_poll: Duration::from_secs(2),
+            loop_poll: Duration::from_secs(2),
         }
     }
 }
@@ -421,9 +423,12 @@ pub struct Service {
     schedule_changed: Arc<Notify>,
     /// What the scheduler remembers between ticks.
     scheduler: Arc<Mutex<SchedulerState>>,
-    /// The loop queue runner's keep-awake hold while the queue works; its lock keeps the
-    /// runner's steps from overlapping.
-    loop_queue_awake: Arc<tokio::sync::Mutex<Option<ot_power::Awake>>>,
+    /// The daemon-wide keep-awake hold while any loop is active or any chain runs (decision 6);
+    /// its lock keeps the chain runner's steps from overlapping.
+    loops_awake: Arc<tokio::sync::Mutex<Option<ot_power::Awake>>>,
+    /// How many loop slots are open (`loops.maxConcurrent`): the loop workers claim only in
+    /// slots below it.
+    loop_slots: Arc<watch::Sender<usize>>,
     /// Where MCP server secrets live, how the built-in instance runs and who refreshes OAuth
     /// tokens (OT plan c95247a4).
     mcp: McpContext,
@@ -567,7 +572,10 @@ impl Service {
             agent_clients_changed: broadcast::channel(64).0,
             schedule_changed: Arc::new(Notify::new()),
             scheduler: Arc::new(Mutex::new(SchedulerState::default())),
-            loop_queue_awake: Arc::default(),
+            loops_awake: Arc::default(),
+            loop_slots: Arc::new(
+                watch::channel(ot_api::domain::loop_slots(&serde_json::Value::Null)).0,
+            ),
             mcp,
             oauth,
             clones: clone::Clones::default(),
@@ -594,6 +602,13 @@ impl Service {
     #[must_use]
     pub const fn store(&self) -> &Store {
         &self.store
+    }
+
+    /// The fake forge every repository maps to, when the service was opened with
+    /// `ForgeChoice::Fake` (tests): what it answers about pull requests can be set through it.
+    #[must_use]
+    pub fn fake_forge(&self) -> Option<&Arc<ot_loop::FakeForge>> {
+        self.forges.fake_forge()
     }
 
     /// The built-in worktree settings defaults: the flag's location when `otd` was started with
@@ -890,10 +905,11 @@ impl Service {
                 queue: self.search_queue.clone(),
             },
         });
-        // Two lanes over the one queue: a plan run can take hours, and indexing must not wait
-        // behind it, so search jobs have a worker of their own.
+        // Lanes over the one queue: a plan run can take hours, and nothing else must wait behind
+        // it, so the general lane takes every kind but those with lanes of their own.
         let worker = Worker::new(self.jobs.clone(), Arc::clone(&handler), self.config.worker)
             .with_kinds(KindFilter::Except(vec![
+                PLAN_RUN.to_owned(),
                 SEARCH_INDEX.to_owned(),
                 CHAT_TURN_JOB.to_owned(),
                 WORKTREE_REAP.to_owned(),
@@ -902,6 +918,16 @@ impl Service {
                 REPOSITORY_CLONE.to_owned(),
                 MODEL_FETCH.to_owned(),
             ]));
+        // Plan runs get one lane per loop slot; `loops.maxConcurrent` decides how many claim, and
+        // the claim order (the job's priority) puts a user's loop before an agent's.
+        self.refresh_loop_slots().await;
+        let loop_workers: Vec<_> = (0..loop_slots::pool_size())
+            .map(|slot| {
+                Worker::new(self.jobs.clone(), Arc::clone(&handler), self.config.worker)
+                    .with_kinds(KindFilter::Only(vec![PLAN_RUN.to_owned()]))
+                    .with_slot(slot, self.loop_slots.subscribe())
+            })
+            .collect();
         // Chat turns get lanes of their own too, so a chat never waits behind a plan run. A turn
         // that waits behind another of its chat (send-now) holds a lane, hence more than one.
         let chat_workers: Vec<_> = (0..CHAT_LANES)
@@ -930,10 +956,10 @@ impl Service {
         let reap_worker = Worker::new(self.jobs.clone(), handler, self.config.worker).with_kinds(
             KindFilter::Only(vec![WORKTREE_REAP.to_owned(), PR_WATCH.to_owned()]),
         );
-        // Before anything is claimed: a loop entry a restart interrupted is marked and its run
-        // settled, so the orphan release below never resumes it.
-        if let Err(err) = self.recover_loop_queue().await {
-            tracing::warn!(%err, "could not recover the loop queue after the start");
+        // Before anything is claimed: each chain entry a restart interrupted is marked and its
+        // run settled, so the orphan release below never resumes it (decision 13).
+        if let Err(err) = self.recover_chains().await {
+            tracing::warn!(%err, "could not recover the chains after the start");
         }
         // Neither has claimed anything yet, so this releases only what a dead daemon left.
         let released = self.jobs.release_orphans(worker.owner()).await?;
@@ -958,6 +984,7 @@ impl Service {
         let search_shutdown = shutdown.clone();
         let wake_service = self.clone();
         let chat_shutdown = shutdown.clone();
+        let loop_shutdown = shutdown.clone();
         let reap_shutdown = shutdown.clone();
         let reap_schedule_shutdown = shutdown.clone();
         let reap_service = self.clone();
@@ -977,8 +1004,8 @@ impl Service {
         let review_shutdown = shutdown.clone();
         let review_service = self.clone();
         let mut usage_stop_watch = shutdown.clone();
-        let loop_queue_shutdown = shutdown.clone();
-        let loop_queue_service = self.clone();
+        let chain_shutdown = shutdown.clone();
+        let chain_service = self.clone();
         let due_jobs = self.jobs.clone();
         let due_shutdown = shutdown.clone();
         Ok(tokio::spawn(async move {
@@ -986,6 +1013,7 @@ impl Service {
                 // One look for due jobs a tick, for every worker: they wait on it, not the table.
                 due_jobs.watch_due(JOB_DUE_POLL, due_shutdown),
                 run_lanes(chat_workers, chat_shutdown),
+                run_lanes(loop_workers, loop_shutdown),
                 run_lanes(clone_workers, clone_shutdown),
                 model_worker.run(model_shutdown),
                 usage_worker.run(usage_shutdown),
@@ -1008,7 +1036,7 @@ impl Service {
                 settle_service.auto_settle_loop(settle_shutdown),
                 review_service.review_watch_loop(review_shutdown),
                 wake_service.search_wake_loop(wake_shutdown),
-                loop_queue_service.loop_queue_loop(loop_queue_shutdown),
+                chain_service.chain_loop(chain_shutdown),
                 async move {
                     if scheduler_service.config.run_scheduler {
                         scheduler_service.scheduler_loop(scheduler_shutdown).await;

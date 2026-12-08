@@ -198,12 +198,22 @@ properties column (`DrawerView::properties`: Status … Started, branch with Cop
 changed files that open the changes at the file with `ChangesInput::Reveal`, Keys) and decides whether the
 strip of repositories and linked issues shows (`ChatView::strip_visible`).
 
-The Loop queue panel (plan 5d8063eb) is `PlansView::loop_queue`, a `LoopQueuePanelView` beside the plans
-list: numbered `cards` (stack base, task progress, Draft PR link, View run), `segments`, `settings`, the `start`,
-`pause` and `stop` actions with their disabled reasons, and `confirm_stop` while Stop loop is being confirmed. Every change goes through `Intent::LoopQueue { input }` (`Add`, `Remove`,
-`MoveUp`, `MoveDown`, `Move { plan_id, before }` for a drop, the settings inputs, `Start`, `Pause`,
-`RequestStop` then `ConfirmStop` or `CancelStop`, `Retry`, `ClearFinished`); a drag is only a shortcut for
-one of them. The panel follows `loop.queueChanged` from any client.
+Loops and chains (plan 01a25266) are `AppView::loops`, a `LoopsView` current whatever screen is on show. The
+sidebar's `Tab::Loops` opens `ScreenView::Loops` (no payload: draw `AppView::loops`), a plan's Loop tab draws
+`LoopsView::loop_of(plan_id)` over its attempts, and Settings › General draws the slot cap (`slots_total`, 1 to
+`slots_max`, sent as `SetMaxConcurrent { slots }`, which writes `loops.maxConcurrent`). `plan_choices` (the plans
+a delegate or a new chain may name) is filled only while the Loops tab is on top. It holds the slots header (`slots_label`, "2 of 3 slots", and `waiting_label`), the active and paused loops and
+the chains at work as a lineage `tree` of `LoopNodeView`s in drawing order (each with its `depth`), a
+`recent` list folded behind `recent_open`, every chain's editor in `chains` (`ChainPanelView`: numbered
+`cards`, `segments`, `settings`, `start`/`pause`/`stop` with disabled reasons) and `confirm_stop` while a
+stop is being confirmed (`also_stop_children_label` when a loop has children). It is one `loop.overview`
+read, refreshed on any loop or chain change and, while anything works, on task and run changes. Every change
+goes through `Intent::Loops { input }` (`StartLoop`, `ResumeLoop`, `RequestStopLoop`/`RequestStopChain`
+then `ConfirmStop { stop_children }` or `CancelStop`, `DeleteLoop`, `SetAutoStartChildren`, `DelegatePlan`,
+`DelegateChain`, `CreateChain`, `DeleteChain`, `ToggleRecent`, `SetMaxConcurrent`, and `Chain { chain_id, input }` for one
+chain's `Add`, `AddBefore`, `Remove`, `MoveUp`, `MoveDown`, `Move { plan_id, before }`, settings, `Start`,
+`Pause`, `Retry`, `ClearFinished`); a drag is only a shortcut for one of them. Plan rows carry `loop_label`
+(what holds the plan) and `can_start_loop`.
 
 The Needs-you panel (OT plan "threads UX round") is `ChatListView::needs_you`, a `NeedsYouView` that is `None`
 while no loaded thread waits on a question or a permission request: draw it as a column beside the threads list (folded

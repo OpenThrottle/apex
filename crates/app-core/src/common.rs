@@ -316,37 +316,56 @@ pub fn conflict_message(conflict: &ot_client::Conflict) -> String {
         Conflict::ActionCapReached { .. }
         | Conflict::ActionNameTaken { .. }
         | Conflict::ActionShortcutTaken { .. } => conflict.to_string(),
-        Conflict::LoopQueue(refusal) => loop_queue_sentence(refusal),
+        Conflict::Loop(refusal) => loop_sentence(refusal),
+        Conflict::Chain(refusal) => chain_sentence(refusal),
     }
 }
 
-/// A loop queue refusal as a plain sentence.
-fn loop_queue_sentence(refusal: &ot_client::domain::LoopQueueRefusal) -> String {
-    use ot_client::domain::{LoopQueueRefusal, QueueCommand};
+/// A loop refusal as a plain sentence.
+fn loop_sentence(refusal: &ot_client::domain::LoopRefusal) -> String {
+    use ot_client::domain::{LoopRefusal, PlanHolder};
     match refusal {
-        LoopQueueRefusal::IllegalTransition { command, .. } => match command {
-            QueueCommand::Pause => "The queue isn't running, so there's nothing to pause.",
-            QueueCommand::Stop => "The queue isn't running, so there's nothing to stop.",
-            QueueCommand::Start
-            | QueueCommand::Halt
-            | QueueCommand::Drain
-            | QueueCommand::Interrupt => "The queue can't do that right now.",
+        LoopRefusal::PlanBusy {
+            holder: PlanHolder::Loop { .. },
+            ..
+        } => "That plan already has a loop running or waiting for a slot.".to_owned(),
+        LoopRefusal::PlanBusy {
+            holder: PlanHolder::Chain { name, .. },
+            ..
+        } => format!("That plan is already waiting, running or failed in the chain \"{name}\"."),
+        LoopRefusal::IllegalTransition { .. }
+        | LoopRefusal::TooDeep { .. }
+        | LoopRefusal::TooManyChildren { .. } => refusal.to_string(),
+    }
+}
+
+/// A chain refusal as a plain sentence.
+fn chain_sentence(refusal: &ot_client::domain::ChainRefusal) -> String {
+    use ot_client::domain::{ChainCommand, ChainRefusal};
+    match refusal {
+        ChainRefusal::IllegalTransition { command, .. } => match command {
+            ChainCommand::Pause => "The chain isn't running, so there's nothing to pause.",
+            ChainCommand::Stop => "The chain isn't running, so there's nothing to stop.",
+            ChainCommand::Start
+            | ChainCommand::Halt
+            | ChainCommand::Drain
+            | ChainCommand::Interrupt => "The chain can't do that right now.",
         }
         .to_owned(),
-        LoopQueueRefusal::IllegalEntryTransition { .. } => {
-            "That plan can't change like that in the queue.".to_owned()
+        ChainRefusal::IllegalEntryTransition { .. } => {
+            "That plan can't change like that in the chain.".to_owned()
         }
-        LoopQueueRefusal::AlreadyQueued { .. } => "That plan is already in the queue.".to_owned(),
-        LoopQueueRefusal::NotQueued { .. } => {
+        ChainRefusal::AlreadyInChain { .. } => "That plan is already in the chain.".to_owned(),
+        ChainRefusal::NotQueued { .. } => {
             "That plan has already started, so it can't be moved or removed.".to_owned()
         }
-        LoopQueueRefusal::NothingQueued => "Add a plan to the queue first.".to_owned(),
-        LoopQueueRefusal::AnotherRunning { .. } => {
-            "Another plan in the queue is still running.".to_owned()
+        ChainRefusal::NothingQueued { .. } => "Add a plan to the chain first.".to_owned(),
+        ChainRefusal::AnotherRunning { .. } => {
+            "Another plan in the chain is still running.".to_owned()
         }
-        LoopQueueRefusal::QueueNotRunning { .. } => "The queue isn't running.".to_owned(),
-        LoopQueueRefusal::StopPending { .. } => {
-            "The queue is still stopping. Try again in a moment.".to_owned()
+        ChainRefusal::ChainNotRunning { .. } => "The chain isn't running.".to_owned(),
+        ChainRefusal::StopPending { .. } => {
+            "The chain is still stopping. Try again in a moment.".to_owned()
         }
     }
 }

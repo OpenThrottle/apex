@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM chain_entries\n             WHERE chain_id = ?1 AND state IN ('DONE', 'FAILED', 'SKIPPED')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "9c68ef6e481d6aacfad5702cec0fb58b5d6614eebfa809bb0eb111d99589fdce"
+}

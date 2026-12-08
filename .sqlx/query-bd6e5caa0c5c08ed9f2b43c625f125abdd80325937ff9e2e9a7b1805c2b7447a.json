@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO loops (id, plan_id, state, origin, parent_loop_id, depth, driver, model,\n                            effort, auto_start_children, created_at, updated_at, started_at,\n                            access_cap)\n         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 13
+    },
+    "nullable": []
+  },
+  "hash": "bd6e5caa0c5c08ed9f2b43c625f125abdd80325937ff9e2e9a7b1805c2b7447a"
+}

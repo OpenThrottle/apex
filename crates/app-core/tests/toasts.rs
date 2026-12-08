@@ -662,6 +662,10 @@ fn plan_run(plan_id: PlanId, status: RunStatus, reason: Option<&str>) -> PlanRun
         pr_url: None,
         pr_merged_at: None,
         settled_reason: reason.map(str::to_owned),
+        base_branch: None,
+        base_sha: None,
+        recovered_at: None,
+        loop_id: None,
         job_id: None,
         agent_account: None,
         session_models: Vec::new(),
@@ -1067,5 +1071,26 @@ async fn the_memory_daemon_tells_both_merges_on_its_streams() -> anyhow::Result<
     );
     let runs = daemon.run_list(plan_id).await?;
     assert_eq!(runs[0].pr_url.as_deref(), Some(PR));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_memory_daemon_marks_only_a_failed_run_recovered() -> anyhow::Result<()> {
+    use ot_app_core::client::AppClient as _;
+    let daemon = MemoryDaemon::empty();
+    let plan_id = PlanId::new_v7();
+    let failed = plan_run(plan_id, RunStatus::Failed, Some("tests failed"));
+    daemon.add_run(failed.clone());
+
+    let settled = daemon.run_mark_recovered(failed.id, 42).await?;
+    assert!(settled.changed);
+    assert_eq!(settled.run.status, RunStatus::Completed);
+    assert_eq!(settled.run.pr_number, Some(42));
+    assert!(settled.run.recovered_at.is_some());
+    assert_eq!(settled.run.settled_reason.as_deref(), Some("tests failed"));
+
+    let again = daemon.run_mark_recovered(failed.id, 43).await?;
+    assert!(!again.changed);
+    assert_eq!(again.run.pr_number, Some(42));
     Ok(())
 }

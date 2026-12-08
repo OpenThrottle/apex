@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO chat_tasks (chat_id, task_id, created_at) VALUES (?1, ?2, ?3)\n             ON CONFLICT (chat_id) DO UPDATE SET task_id = excluded.task_id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "e7f1092ee9584522b01c55b33f248543c12ae78724a6e623a8f2533385790c7e"
+}
