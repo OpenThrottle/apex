@@ -5,11 +5,15 @@
 //! it. A form checks what it can before asking the daemon (a blank name, a chord that needs a
 //! second modifier or is reserved, a name or chord another action holds) with the domain's own
 //! messages, and shows what the daemon still refuses next to the field it concerns.
+//!
+//! Suggestions are the scripts of the repository's `package.json` (`actions.suggest`), read again
+//! each time the panel opens. A script already saved, by command or by name ignoring case, is not
+//! shown; adding one is a plain create with no shortcut.
 
 use ot_client::Conflict;
 use ot_client::domain::{
-    ActionShortcut, MAX_ACTIONS_PER_REPOSITORY, ProjectAction, ProjectActionId, RepositoryId,
-    clean_action_command, clean_action_name,
+    ActionShortcut, ActionSuggestion, ActionSuggestionSource, MAX_ACTIONS_PER_REPOSITORY,
+    ProjectAction, ProjectActionId, RepositoryId, clean_action_command, clean_action_name,
 };
 
 use super::rows::first_line;
@@ -54,6 +58,13 @@ pub enum ActionsInput {
     /// Put the actions in this order (a drag); ids left out follow in their old order.
     Reorder {
         action_ids: Vec<String>,
+    },
+    /// Open the suggestions panel and read the repository's `package.json` again.
+    Suggest,
+    CloseSuggestions,
+    /// Save the suggestion of this name as an action, with no shortcut.
+    AddSuggestion {
+        name: String,
     },
 }
 
@@ -160,6 +171,26 @@ pub struct ActionsSettings {
     form: Option<Form>,
     /// A write is on its way.
     working: bool,
+    /// The write on its way adds a suggestion, not the form's action.
+    adding_suggestion: bool,
+    suggestions_open: bool,
+    /// `actions.suggest` was asked and has not answered.
+    suggestions_loading: bool,
+}
+
+/// Whether `suggestion` is already one of `actions`: the same command, or a name taken ignoring
+/// case (the rule [`check`] applies to the form).
+fn already_saved(suggestion: &ActionSuggestion, actions: &[ProjectAction]) -> bool {
+    let name = suggestion.name.to_lowercase();
+    actions
+        .iter()
+        .any(|a| a.command == suggestion.command || a.name.to_lowercase() == name)
+}
+
+const fn source_label(source: ActionSuggestionSource) -> &'static str {
+    match source {
+        ActionSuggestionSource::PackageJson => "package.json",
+    }
 }
 
 impl ActionsSettings {
@@ -169,6 +200,9 @@ impl ActionsSettings {
             repository_id,
             form: None,
             working: false,
+            adding_suggestion: false,
+            suggestions_open: false,
+            suggestions_loading: false,
         }
     }
 
@@ -181,11 +215,13 @@ impl ActionsSettings {
         id.parse().ok()
     }
 
-    /// Apply an input against the repository's current `actions`.
+    /// Apply an input against the repository's current `actions` and its last answered
+    /// `suggestions`.
     pub fn update(
         &mut self,
         input: ActionsInput,
         actions: &[ProjectAction],
+        suggestions: Option<&[ActionSuggestion]>,
         online: bool,
     ) -> Vec<Effect> {
         match input {
@@ -238,6 +274,54 @@ impl ActionsSettings {
                     .collect();
                 self.write(ActionWrite::Reorder(ids), online)
             }
+            ActionsInput::Suggest => {
+                self.suggestions_open = true;
+                if !online {
+                    return Vec::new();
+                }
+                self.suggestions_loading = true;
+                vec![Effect::LoadActionSuggestions {
+                    repository_id: self.repository_id,
+                }]
+            }
+            ActionsInput::CloseSuggestions => {
+                self.suggestions_open = false;
+                Vec::new()
+            }
+            ActionsInput::AddSuggestion { name } => {
+                if actions.len() >= MAX_ACTIONS_PER_REPOSITORY {
+                    return Vec::new();
+                }
+                let Some(suggestion) = suggestions
+                    .unwrap_or_default()
+                    .iter()
+                    .find(|s| s.name == name && !already_saved(s, actions))
+                else {
+                    return Vec::new();
+                };
+                let write = ActionWrite::Create {
+                    name: suggestion.name.clone(),
+                    command: suggestion.command.clone(),
+                    shortcut: None,
+                };
+                let effects = self.write(write, online);
+                if !effects.is_empty() {
+                    self.adding_suggestion = true;
+                }
+                effects
+            }
+        }
+    }
+
+    /// `actions.suggest` answered, or failed: a failure is a toast, and the panel shows its empty
+    /// state.
+    pub fn suggestions_answered(&mut self, failure: Option<&ClientFailure>) -> Vec<Effect> {
+        let was_loading = std::mem::take(&mut self.suggestions_loading);
+        match failure {
+            Some(failure) if was_loading && self.suggestions_open => {
+                Toast::action_failed("Could not read package.json", failure)
+            }
+            _ => Vec::new(),
         }
     }
 
@@ -306,6 +390,12 @@ impl ActionsSettings {
     /// A write finished.
     pub fn written(&mut self, kind: WriteKind, failure: Option<&ClientFailure>) -> Vec<Effect> {
         self.working = false;
+        if std::mem::take(&mut self.adding_suggestion) {
+            // The form, if one is open, was not what wrote: leave it as it is.
+            return failure.map_or_else(Vec::new, |failure| {
+                Toast::action_failed("Could not add the action", failure)
+            });
+        }
         let Some(failure) = failure else {
             if matches!(kind, WriteKind::Create | WriteKind::Update) {
                 self.form = None;
@@ -342,10 +432,18 @@ impl ActionsSettings {
     pub fn view(
         &self,
         actions: &[ProjectAction],
+        suggestions: Option<&[ActionSuggestion]>,
         loaded: bool,
         online: bool,
     ) -> ActionsSettingsView {
-        view(Some(self), self.repository_id, actions, loaded, online)
+        view(
+            Some(self),
+            self.repository_id,
+            actions,
+            suggestions,
+            loaded,
+            online,
+        )
     }
 }
 
@@ -447,6 +545,45 @@ pub struct ActionFormView {
     pub save_disabled_reason: Option<String>,
 }
 
+/// A script that could be saved as an action.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActionSuggestionRowView {
+    /// What `ActionsInput::AddSuggestion` names.
+    pub name: String,
+    /// `pnpm run test`.
+    pub command: String,
+    /// Where it was read: "package.json".
+    pub source: String,
+    /// The add button's accessible name: "Add test as an action".
+    pub add_label: String,
+}
+
+/// The "Suggest from package.json" trigger and the panel it opens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActionSuggestionsView {
+    /// The trigger: "Suggest from package.json".
+    pub trigger_label: String,
+    pub can_suggest: bool,
+    pub suggest_disabled_reason: Option<String>,
+    /// The panel is open.
+    pub open: bool,
+    /// The file is being read.
+    pub loading: bool,
+    /// "Reading package.json…".
+    pub loading_label: String,
+    /// The scripts not already saved, in the file's order.
+    pub rows: Vec<ActionSuggestionRowView>,
+    /// With no row once the file is read: "No scripts found in package.json" or "Every script is
+    /// already an action".
+    pub empty: Option<String>,
+    pub can_add: bool,
+    pub add_disabled_reason: Option<String>,
+    /// The add buttons' text: "Add".
+    pub add_label: String,
+    /// The panel's close button: "Done".
+    pub close_label: String,
+}
+
 /// One repository's actions editor, ready to draw.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActionsSettingsView {
@@ -458,6 +595,7 @@ pub struct ActionsSettingsView {
     pub can_add: bool,
     pub add_disabled_reason: Option<String>,
     pub form: Option<ActionFormView>,
+    pub suggestions: ActionSuggestionsView,
     /// A write is on its way.
     pub working: bool,
     /// The list has not arrived yet.
@@ -474,6 +612,7 @@ pub fn view(
     state: Option<&ActionsSettings>,
     repository_id: RepositoryId,
     actions: &[ProjectAction],
+    suggestions: Option<&[ActionSuggestion]>,
     loaded: bool,
     online: bool,
 ) -> ActionsSettingsView {
@@ -517,10 +656,63 @@ pub fn view(
         form: state
             .and_then(|s| s.form.as_ref())
             .map(|form| form_view(form, actions, online, working)),
+        suggestions: suggestions_view(state, actions, suggestions, online, working),
         working,
         loading: !loaded,
         stale: !online,
         labels: ActionsLabelsView::new(),
+    }
+}
+
+fn suggestions_view(
+    state: Option<&ActionsSettings>,
+    actions: &[ProjectAction],
+    suggestions: Option<&[ActionSuggestion]>,
+    online: bool,
+    working: bool,
+) -> ActionSuggestionsView {
+    let open = state.is_some_and(|s| s.suggestions_open);
+    let loading = open && state.is_some_and(|s| s.suggestions_loading);
+    let all = if open { suggestions } else { None };
+    let rows: Vec<ActionSuggestionRowView> = all
+        .unwrap_or_default()
+        .iter()
+        .filter(|s| !already_saved(s, actions))
+        .map(|s| ActionSuggestionRowView {
+            name: s.name.clone(),
+            command: s.command.clone(),
+            source: source_label(s.source).to_owned(),
+            add_label: format!("Add {} as an action", s.name),
+        })
+        .collect();
+    let empty = match all {
+        Some(_) if loading || !rows.is_empty() => None,
+        Some([]) => Some("No scripts found in package.json".to_owned()),
+        Some(_) => Some("Every script is already an action".to_owned()),
+        None => None,
+    };
+    let add_disabled_reason = if actions.len() >= MAX_ACTIONS_PER_REPOSITORY {
+        Some(cap_reason())
+    } else if !online {
+        Some(OFFLINE_REASON.to_owned())
+    } else if working {
+        Some("Saving".to_owned())
+    } else {
+        None
+    };
+    ActionSuggestionsView {
+        trigger_label: "Suggest from package.json".to_owned(),
+        can_suggest: online,
+        suggest_disabled_reason: (!online).then(|| OFFLINE_REASON.to_owned()),
+        open,
+        loading,
+        loading_label: "Reading package.json\u{2026}".to_owned(),
+        rows,
+        empty,
+        can_add: add_disabled_reason.is_none(),
+        add_disabled_reason,
+        add_label: "Add".to_owned(),
+        close_label: "Done".to_owned(),
     }
 }
 
@@ -611,7 +803,14 @@ mod label_tests {
             created_at: UnixMillis(1),
             updated_at: UnixMillis(1),
         };
-        let view = view(None, repository, std::slice::from_ref(&action), true, true);
+        let view = view(
+            None,
+            repository,
+            std::slice::from_ref(&action),
+            None,
+            true,
+            true,
+        );
         assert_eq!(view.labels.title, "Actions");
         assert_eq!(view.labels.add, "Add action");
         assert_eq!(view.labels.loading, "Loading actions\u{2026}");

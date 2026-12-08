@@ -115,6 +115,21 @@ impl App {
 
     pub(super) fn actions_event(&mut self, event: actions::Event) -> Vec<Effect> {
         self.actions.update(&event);
+        let answered = match &event {
+            actions::Event::SuggestionsLoaded { repository_id, .. } => Some((*repository_id, None)),
+            actions::Event::SuggestionsFailed {
+                repository_id,
+                failure,
+            } => Some((*repository_id, Some(failure))),
+            _ => None,
+        };
+        if let Some((repository_id, failure)) = answered {
+            return self
+                .actions_settings
+                .as_mut()
+                .filter(|s| s.repository_id() == repository_id)
+                .map_or_else(Vec::new, |s| s.suggestions_answered(failure));
+        }
         if let actions::Event::Written {
             repository_id,
             kind,
@@ -191,9 +206,10 @@ impl App {
         }
         let mut effects = self.actions.want(repository_id);
         let list = self.actions.list(repository_id).to_vec();
+        let suggestions = self.actions.suggestions(repository_id).map(<[_]>::to_vec);
         let online = self.online();
         if let Some(settings) = self.actions_settings.as_mut() {
-            effects.extend(settings.update(input, &list, online));
+            effects.extend(settings.update(input, &list, suggestions.as_deref(), online));
         }
         effects
     }
@@ -311,6 +327,7 @@ impl App {
                 .filter(|s| s.repository_id() == repository_id),
             repository_id,
             self.actions.list(repository_id),
+            self.actions.suggestions(repository_id),
             self.actions.is_loaded(repository_id),
             self.online(),
         )

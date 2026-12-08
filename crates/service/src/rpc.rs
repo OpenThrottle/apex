@@ -4664,6 +4664,13 @@ impl OtApiServer for Service {
         self.actions_list_impl(repository_id).await
     }
 
+    async fn actions_suggest(
+        &self,
+        repository_id: RepositoryId,
+    ) -> RpcResult<Vec<ot_api::domain::ActionSuggestion>> {
+        self.actions_suggest_impl(repository_id).await
+    }
+
     async fn actions_get(&self, id: ProjectActionId) -> RpcResult<ProjectAction> {
         self.actions_get_impl(id).await
     }

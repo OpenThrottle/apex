@@ -47,10 +47,10 @@ use jsonrpsee::proc_macros::rpc;
 use jsonrpsee::types::ErrorObjectOwned;
 pub use ot_domain as domain;
 use ot_domain::{
-    Activity, AddedFolder, AgentClient, AgentClientId, AgentStatus, AgentTier, ArtifactKind,
-    ChainId, ChainSettings, Chat, ChatAccess, ChatChild, ChatCounts, ChatGroup, ChatGroupId,
-    ChatId, ChatIssueLink, ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSort, ChatState,
-    ChatTurn, ChatTurnId, Checkout, CheckoutId, CloneEvent, CloneStart, CloneStatus,
+    ActionSuggestion, Activity, AddedFolder, AgentClient, AgentClientId, AgentStatus, AgentTier,
+    ArtifactKind, ChainId, ChainSettings, Chat, ChatAccess, ChatChild, ChatCounts, ChatGroup,
+    ChatGroupId, ChatId, ChatIssueLink, ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSort,
+    ChatState, ChatTurn, ChatTurnId, Checkout, CheckoutId, CloneEvent, CloneStart, CloneStatus,
     CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities, ForgeKind,
     HideReason, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel, IssueMilestone,
     IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType,
@@ -2653,6 +2653,16 @@ pub trait OtApi {
     /// `entity.subscribeChanges` as `projectActionsChanged`.
     #[method(name = "actions.list", param_kind = map)]
     async fn actions_list(&self, repository_id: RepositoryId) -> RpcResult<Vec<ProjectAction>>;
+
+    /// Candidate actions read on demand from the repository's primary checkout: one per root
+    /// `package.json` script, in file order, run with the project's package manager. Every script
+    /// is answered, saved or not. `NOT_FOUND` for an unknown repository; no primary checkout, no
+    /// `package.json` or one over 1 MiB is an empty list.
+    #[method(name = "actions.suggest", param_kind = map)]
+    async fn actions_suggest(
+        &self,
+        repository_id: RepositoryId,
+    ) -> RpcResult<Vec<ActionSuggestion>>;
 
     /// One action; `NOT_FOUND` for an unknown id.
     #[method(name = "actions.get", param_kind = map)]

@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use common::{Daemon, PATIENCE, Timing};
 use ot_client::domain::{
-    Checkout, CheckoutKind, MAX_ACTIONS_PER_REPOSITORY, NewCheckout, NewProjectAction,
-    NewRepository, ProjectAction, Repository,
+    ActionSuggestion, ActionSuggestionSource, Checkout, CheckoutKind, MAX_ACTIONS_PER_REPOSITORY,
+    NewCheckout, NewProjectAction, NewRepository, ProjectAction, Repository,
 };
 use ot_client::{
     Base64Bytes, Change, Client, Conflict, EntityChanged, OtApiClient, Subscription, TerminalEvent,
@@ -252,6 +252,58 @@ async fn the_fifty_first_action_is_refused_and_a_phone_may_not_run_one() -> anyh
     assert!(
         matches!(&denied, Err(ot_client::ClientError::Call(e)) if e.code() == codes::FORBIDDEN),
         "{denied:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn suggestions_come_from_the_primary_checkouts_package_json() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let work = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.unix().await?;
+    let (repo, _checkout) = setup(&client, work.path()).await?;
+
+    // No package.json: nothing to suggest.
+    assert!(client.actions_suggest(repo.id).await?.is_empty());
+
+    std::fs::write(
+        work.path().join("package.json"),
+        r#"{"scripts":{"test":"vitest","dev":"vite","pretest":"tsc","build":"vite build"}}"#,
+    )?;
+    std::fs::write(
+        work.path().join("pnpm-lock.yaml"),
+        "lockfileVersion: '9.0'\n",
+    )?;
+    // A saved action does not hide its script: that is the app's job.
+    action(&client, &repo, "Dev", "pnpm run dev").await?;
+    let suggestion = |name: &str| ActionSuggestion {
+        name: name.to_owned(),
+        command: format!("pnpm run {name}"),
+        source: ActionSuggestionSource::PackageJson,
+    };
+    assert_eq!(
+        client.actions_suggest(repo.id).await?,
+        [suggestion("test"), suggestion("dev"), suggestion("build")]
+    );
+
+    // Read on demand: a removed file is noticed on the next call.
+    std::fs::remove_file(work.path().join("package.json"))?;
+    assert!(client.actions_suggest(repo.id).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn suggestions_for_an_unknown_repository_are_not_found() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.unix().await?;
+    let unknown = client
+        .actions_suggest(ot_client::domain::RepositoryId::new_v7())
+        .await;
+    assert!(
+        matches!(&unknown, Err(ot_client::ClientError::Call(e)) if e.code() == codes::NOT_FOUND),
+        "{unknown:?}"
     );
     Ok(())
 }

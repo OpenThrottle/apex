@@ -172,8 +172,9 @@ pub mod window_title;
 pub mod worktree_settings;
 
 pub use actions::{
-    ActionFormView, ActionRunRowView, ActionRunState, ActionSettingsRowView, ActionsInput,
-    ActionsLabelsView, ActionsSettingsView,
+    ActionFormView, ActionRunRowView, ActionRunState, ActionSettingsRowView,
+    ActionSuggestionRowView, ActionSuggestionsView, ActionsInput, ActionsLabelsView,
+    ActionsSettingsView,
 };
 pub use add_repository::{
     AddAction, AddActionView, AddFolderView, AddRepositoryInput, AddRepositoryView,

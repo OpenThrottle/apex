@@ -44,6 +44,22 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
             };
             out.send(Event::Actions(event));
         }
+        Effect::LoadActionSuggestions { repository_id } => {
+            let event = match client.actions_suggest(repository_id).await {
+                Ok(suggestions) => actions::Event::SuggestionsLoaded {
+                    repository_id,
+                    suggestions,
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    actions::Event::SuggestionsFailed {
+                        repository_id,
+                        failure,
+                    }
+                }
+            };
+            out.send(Event::Actions(event));
+        }
         Effect::LoadActionCheckouts => {
             let event = match client.checkout_list(None).await {
                 Ok(checkouts) => actions::Event::CheckoutsLoaded(checkouts),

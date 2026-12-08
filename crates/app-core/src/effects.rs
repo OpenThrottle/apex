@@ -2365,6 +2365,7 @@ pub(crate) async fn perform<C: AppClient>(
             });
         }
         effect @ (Effect::LoadProjectActions { .. }
+        | Effect::LoadActionSuggestions { .. }
         | Effect::LoadActionCheckouts
         | Effect::WriteProjectAction { .. }
         | Effect::RunProjectAction { .. }

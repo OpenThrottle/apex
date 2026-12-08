@@ -1,6 +1,6 @@
 //! Project actions headless (plan 69db36ec): the driver over the in-memory daemon, through a
 //! repository's actions editor, the palette's Actions group, the session drawer's Actions
-//! section, which checkout a run goes to, and shortcut dispatch.
+//! section, which checkout a run goes to, shortcut dispatch, and suggestions from `package.json`.
 
 mod common;
 
@@ -8,9 +8,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::Frames;
-use ot_app_core::actions::{ActionRunState, ActionsInput, ActionsSettingsView};
-use ot_app_core::domain::{CheckoutId, ProjectActionId, RepositoryId};
+use ot_app_core::actions::{
+    ActionRunState, ActionSuggestionsView, ActionWrite, ActionsInput, ActionsSettings,
+    ActionsSettingsView,
+};
+use ot_app_core::domain::{
+    ActionSuggestion, ActionSuggestionSource, CheckoutId, ProjectAction, ProjectActionId,
+    RepositoryId, UnixMillis,
+};
 use ot_app_core::driver::{self, Controller, Demo, Options, ViewSink};
+use ot_app_core::effect::Effect;
 use ot_app_core::memory::MemoryDaemon;
 use ot_app_core::{AppConfig, AppView, ChatView, CommanderGroupView, Intent, ScreenView, Tab};
 use ot_client::TerminalExit;
@@ -217,11 +224,15 @@ async fn the_editor_lists_validates_and_saves_with_the_count_against_the_cap() -
             text: "cmd+alt+l".into(),
         },
     );
+    // The frame between the two inputs still has the reserved chord's error: wait past it.
     let view = frames
         .until("the taken chord", |v| {
-            editor(v)
-                .and_then(|e| e.form.as_ref())
-                .is_some_and(|f| f.name_error.is_none() && f.shortcut_error.is_some())
+            editor(v).and_then(|e| e.form.as_ref()).is_some_and(|f| {
+                f.name_error.is_none()
+                    && f.shortcut_error
+                        .as_deref()
+                        .is_some_and(|m| m.contains("Lint"))
+            })
         })
         .await?;
     assert!(
@@ -721,5 +732,232 @@ async fn without_a_current_repository_a_shortcut_and_a_run_do_nothing_and_offlin
     assert!(view.terminal_panel.open);
     assert_eq!(daemon.action_runs(), 0);
     let _: ProjectActionId = action.id;
+    Ok(())
+}
+
+// ----- suggestions from package.json -----
+
+fn script(name: &str) -> ActionSuggestion {
+    ActionSuggestion {
+        name: name.to_owned(),
+        command: format!("pnpm run {name}"),
+        source: ActionSuggestionSource::PackageJson,
+    }
+}
+
+fn saved(n: u128, name: &str, command: &str) -> ProjectAction {
+    ProjectAction {
+        id: ProjectActionId::from(id(0x9_0000 + n)),
+        repository_id: apex(),
+        name: name.to_owned(),
+        command: command.to_owned(),
+        shortcut: None,
+        sort_order: i64::try_from(n).unwrap_or_default(),
+        created_at: UnixMillis(1),
+        updated_at: UnixMillis(1),
+    }
+}
+
+fn suggestions_of(view: &AppView) -> Option<&ActionSuggestionsView> {
+    editor(view).map(|e| &e.suggestions)
+}
+
+fn row_names(view: &ActionSuggestionsView) -> Vec<&str> {
+    view.rows.iter().map(|r| r.name.as_str()).collect()
+}
+
+#[test]
+fn suggest_asks_for_the_file_and_shows_loading_until_it_answers() {
+    let mut settings = ActionsSettings::new(apex());
+    let closed = settings.view(&[], None, true, true).suggestions;
+    assert_eq!(closed.trigger_label, "Suggest from package.json");
+    assert!(!closed.open && closed.can_suggest);
+
+    let effects = settings.update(ActionsInput::Suggest, &[], None, true);
+    assert_eq!(
+        effects,
+        vec![Effect::LoadActionSuggestions {
+            repository_id: apex()
+        }]
+    );
+    let shown = settings.view(&[], None, true, true).suggestions;
+    assert!(shown.open && shown.loading);
+    assert_eq!(shown.empty, None);
+
+    assert!(settings.suggestions_answered(None).is_empty());
+    let answered = [script("test")];
+    let shown = settings.view(&[], Some(&answered), true, true).suggestions;
+    assert!(!shown.loading);
+    assert_eq!(row_names(&shown), ["test"]);
+    assert_eq!(shown.rows[0].command, "pnpm run test");
+    assert_eq!(shown.rows[0].source, "package.json");
+
+    // Each open reads the file again.
+    settings.update(ActionsInput::CloseSuggestions, &[], Some(&answered), true);
+    assert!(
+        !settings
+            .view(&[], Some(&answered), true, true)
+            .suggestions
+            .open
+    );
+    assert_eq!(
+        settings.update(ActionsInput::Suggest, &[], Some(&answered), true),
+        vec![Effect::LoadActionSuggestions {
+            repository_id: apex()
+        }]
+    );
+}
+
+#[test]
+fn a_suggestion_already_saved_by_command_or_name_is_hidden() {
+    let mut settings = ActionsSettings::new(apex());
+    settings.update(ActionsInput::Suggest, &[], None, true);
+    settings.suggestions_answered(None);
+    let actions = [
+        saved(1, "LINT", "cargo clippy"),
+        saved(2, "Compile", "pnpm run build"),
+    ];
+    let answered = [script("lint"), script("build"), script("test")];
+    let shown = settings
+        .view(&actions, Some(&answered), true, true)
+        .suggestions;
+    assert_eq!(row_names(&shown), ["test"]);
+    assert_eq!(shown.empty, None);
+
+    let every = [saved(3, "test", "pnpm run test")];
+    let shown = settings
+        .view(&every, Some(&answered[2..]), true, true)
+        .suggestions;
+    assert!(shown.rows.is_empty());
+    assert_eq!(
+        shown.empty.as_deref(),
+        Some("Every script is already an action")
+    );
+    let shown = settings.view(&[], Some(&[]), true, true).suggestions;
+    assert_eq!(
+        shown.empty.as_deref(),
+        Some("No scripts found in package.json")
+    );
+}
+
+#[test]
+fn adding_a_suggestion_is_a_create_with_no_shortcut_and_disabled_at_the_cap() {
+    let mut settings = ActionsSettings::new(apex());
+    settings.update(ActionsInput::Suggest, &[], None, true);
+    settings.suggestions_answered(None);
+    let answered = [script("test")];
+    let effects = settings.update(
+        ActionsInput::AddSuggestion {
+            name: "test".into(),
+        },
+        &[],
+        Some(&answered),
+        true,
+    );
+    assert_eq!(
+        effects,
+        vec![Effect::WriteProjectAction {
+            repository_id: apex(),
+            write: ActionWrite::Create {
+                name: "test".into(),
+                command: "pnpm run test".into(),
+                shortcut: None,
+            },
+        }]
+    );
+
+    let mut settings = ActionsSettings::new(apex());
+    settings.update(ActionsInput::Suggest, &[], None, true);
+    settings.suggestions_answered(None);
+    let full: Vec<ProjectAction> = (0..50)
+        .map(|n| saved(n, &format!("Action {n}"), "true"))
+        .collect();
+    let shown = settings
+        .view(&full, Some(&answered), true, true)
+        .suggestions;
+    assert!(!shown.can_add);
+    assert!(
+        shown
+            .add_disabled_reason
+            .as_deref()
+            .is_some_and(|r| r.contains("at most 50")),
+        "{shown:?}"
+    );
+    let effects = settings.update(
+        ActionsInput::AddSuggestion {
+            name: "test".into(),
+        },
+        &full,
+        Some(&answered),
+        true,
+    );
+    assert!(effects.is_empty());
+}
+
+#[tokio::test]
+async fn an_added_suggestion_leaves_the_open_panel_once_saved() -> anyhow::Result<()> {
+    let daemon = quick();
+    daemon.add_action(apex(), "Lint", "cargo clippy", None)?;
+    daemon.set_action_suggestions(apex(), vec![script("lint"), script("test"), script("dev")]);
+    let (controller, frames) = start(&daemon);
+    open_apex(&controller);
+    frames
+        .until("the editor", |v| {
+            editor(v).is_some_and(|e| e.rows.len() == 1)
+        })
+        .await?;
+    input(&controller, ActionsInput::Suggest);
+    let view = frames
+        .until("the suggestions", |v| {
+            suggestions_of(v).is_some_and(|s| s.open && !s.loading && !s.rows.is_empty())
+        })
+        .await?;
+    let shown = suggestions_of(&view).ok_or_else(|| anyhow::anyhow!("suggestions"))?;
+    assert_eq!(row_names(shown), ["test", "dev"], "lint is saved already");
+
+    input(
+        &controller,
+        ActionsInput::AddSuggestion {
+            name: "test".into(),
+        },
+    );
+    let view = frames
+        .until("the added action", |v| {
+            editor(v).is_some_and(|e| e.rows.len() == 2 && e.suggestions.rows.len() == 1)
+        })
+        .await?;
+    let shown = editor(&view).ok_or_else(|| anyhow::anyhow!("editor"))?;
+    assert!(shown.suggestions.open, "the panel stays open");
+    assert_eq!(row_names(&shown.suggestions), ["dev"]);
+    assert_eq!(shown.rows[1].name, "test");
+    assert_eq!(shown.rows[1].command, "pnpm run test");
+    assert_eq!(shown.rows[1].shortcut, None);
+    assert!(shown.form.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_read_shows_the_empty_state_and_a_toast() -> anyhow::Result<()> {
+    let daemon = quick();
+    daemon.set_action_suggestions(apex(), vec![script("test")]);
+    daemon.refuse_action_suggestions(Some("permission denied"));
+    let (controller, frames) = start(&daemon);
+    open_apex(&controller);
+    frames
+        .until("the editor", |v| editor(v).is_some_and(|e| !e.loading))
+        .await?;
+    input(&controller, ActionsInput::Suggest);
+    let view = frames
+        .until("the failure", |v| {
+            !v.toasts.is_empty() && suggestions_of(v).is_some_and(|s| s.empty.is_some())
+        })
+        .await?;
+    assert_eq!(view.toasts[0].title, "Could not read package.json");
+    let shown = suggestions_of(&view).ok_or_else(|| anyhow::anyhow!("suggestions"))?;
+    assert!(shown.open && !shown.loading && shown.rows.is_empty());
+    assert_eq!(
+        shown.empty.as_deref(),
+        Some("No scripts found in package.json")
+    );
     Ok(())
 }

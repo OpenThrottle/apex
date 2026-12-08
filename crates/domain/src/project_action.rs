@@ -58,6 +58,28 @@ pub struct ProjectActionPatch {
     pub shortcut: Patch<ActionShortcut>,
 }
 
+/// A command the repository already defines that could be saved as an action, offered in the
+/// actions editor. Nothing stores it: adding one saves a plain [`NewProjectAction`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionSuggestion {
+    /// What the action would be called, for a script its name.
+    pub name: String,
+    /// The shell command it would run, for a script `<package manager> run <script>`.
+    pub command: String,
+    /// The file it was read from.
+    pub source: ActionSuggestionSource,
+}
+
+/// Where an [`ActionSuggestion`] came from. Only `package.json` is read today; the variant lets
+/// `Cargo.toml` aliases, a `Makefile` or a `justfile` join later without changing the RPC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ActionSuggestionSource {
+    /// A script of the root `package.json`.
+    PackageJson,
+}
+
 /// An action's name or command that cannot be saved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ActionFieldError {

@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use ot_client::PrunedBranch;
 use ot_client::domain::{
-    AddedFolder, CloneEvent, CloneStart, CloneStatus, CreatedRepository, DiscoveryReport,
-    ForgeKind, HideReason, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel,
-    IssueMilestone, IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind,
+    ActionSuggestion, AddedFolder, CloneEvent, CloneStart, CloneStatus, CreatedRepository,
+    DiscoveryReport, ForgeKind, HideReason, Issue, IssueComment, IssueCounts, IssueFilter,
+    IssueLabel, IssueMilestone, IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind,
     IssueTransition, IssueType, IssueUser, JiraProject, JobId, LinearTeam, LinkedWork, McpField,
     McpScope, McpTransport, NewIssue, NewProjectAction, NewProjectRemote, ProjectAction,
     ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId, PublishedRepository,
@@ -1282,6 +1282,11 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         repository_id: RepositoryId,
     ) -> impl Future<Output = Fallible<Vec<ProjectAction>>> + Send;
+    /// Candidate actions from the primary checkout's `package.json` (`actions.suggest`).
+    fn actions_suggest(
+        &self,
+        repository_id: RepositoryId,
+    ) -> impl Future<Output = Fallible<Vec<ActionSuggestion>>> + Send;
     fn actions_create(
         &self,
         action: NewProjectAction,
@@ -3286,6 +3291,15 @@ impl AppClient for ot_client::Client {
 
     async fn actions_list(&self, repository_id: RepositoryId) -> Fallible<Vec<ProjectAction>> {
         OtApiClient::actions_list(self, repository_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn actions_suggest(
+        &self,
+        repository_id: RepositoryId,
+    ) -> Fallible<Vec<ActionSuggestion>> {
+        OtApiClient::actions_suggest(self, repository_id)
             .await
             .map_err(failure)
     }

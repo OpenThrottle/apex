@@ -3406,6 +3406,162 @@ public func FfiConverterTypeActionSettingsRowView_lift(_ buf: RustBuffer) throws
 }
 
 
+public struct ActionSuggestionRowView: Equatable, Hashable {
+    public var name: String
+    public var command: String
+    public var source: String
+    public var addLabel: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(name: String, command: String, source: String, addLabel: String) {
+        self.name = name
+        self.command = command
+        self.source = source
+        self.addLabel = addLabel
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ActionSuggestionRowView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeActionSuggestionRowView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ActionSuggestionRowView {
+        return
+            try ActionSuggestionRowView(
+                name: FfiConverterString.read(from: &buf), 
+                command: FfiConverterString.read(from: &buf), 
+                source: FfiConverterString.read(from: &buf), 
+                addLabel: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ActionSuggestionRowView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.command, into: &buf)
+        FfiConverterString.write(value.source, into: &buf)
+        FfiConverterString.write(value.addLabel, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeActionSuggestionRowView_lift(_ buf: RustBuffer) throws -> ActionSuggestionRowView {
+    return try FfiConverterTypeActionSuggestionRowView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeActionSuggestionRowView_lower(_ value: ActionSuggestionRowView) -> RustBuffer {
+    return FfiConverterTypeActionSuggestionRowView.lower(value)
+}
+
+
+public struct ActionSuggestionsView: Equatable, Hashable {
+    public var triggerLabel: String
+    public var canSuggest: Bool
+    public var suggestDisabledReason: String?
+    public var `open`: Bool
+    public var loading: Bool
+    public var loadingLabel: String
+    public var rows: [ActionSuggestionRowView]
+    public var empty: String?
+    public var canAdd: Bool
+    public var addDisabledReason: String?
+    public var addLabel: String
+    public var closeLabel: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(triggerLabel: String, canSuggest: Bool, suggestDisabledReason: String?, `open`: Bool, loading: Bool, loadingLabel: String, rows: [ActionSuggestionRowView], empty: String?, canAdd: Bool, addDisabledReason: String?, addLabel: String, closeLabel: String) {
+        self.triggerLabel = triggerLabel
+        self.canSuggest = canSuggest
+        self.suggestDisabledReason = suggestDisabledReason
+        self.`open` = `open`
+        self.loading = loading
+        self.loadingLabel = loadingLabel
+        self.rows = rows
+        self.empty = empty
+        self.canAdd = canAdd
+        self.addDisabledReason = addDisabledReason
+        self.addLabel = addLabel
+        self.closeLabel = closeLabel
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ActionSuggestionsView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeActionSuggestionsView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ActionSuggestionsView {
+        return
+            try ActionSuggestionsView(
+                triggerLabel: FfiConverterString.read(from: &buf), 
+                canSuggest: FfiConverterBool.read(from: &buf), 
+                suggestDisabledReason: FfiConverterOptionString.read(from: &buf), 
+                open: FfiConverterBool.read(from: &buf), 
+                loading: FfiConverterBool.read(from: &buf), 
+                loadingLabel: FfiConverterString.read(from: &buf), 
+                rows: FfiConverterSequenceTypeActionSuggestionRowView.read(from: &buf), 
+                empty: FfiConverterOptionString.read(from: &buf), 
+                canAdd: FfiConverterBool.read(from: &buf), 
+                addDisabledReason: FfiConverterOptionString.read(from: &buf), 
+                addLabel: FfiConverterString.read(from: &buf), 
+                closeLabel: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ActionSuggestionsView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.triggerLabel, into: &buf)
+        FfiConverterBool.write(value.canSuggest, into: &buf)
+        FfiConverterOptionString.write(value.suggestDisabledReason, into: &buf)
+        FfiConverterBool.write(value.`open`, into: &buf)
+        FfiConverterBool.write(value.loading, into: &buf)
+        FfiConverterString.write(value.loadingLabel, into: &buf)
+        FfiConverterSequenceTypeActionSuggestionRowView.write(value.rows, into: &buf)
+        FfiConverterOptionString.write(value.empty, into: &buf)
+        FfiConverterBool.write(value.canAdd, into: &buf)
+        FfiConverterOptionString.write(value.addDisabledReason, into: &buf)
+        FfiConverterString.write(value.addLabel, into: &buf)
+        FfiConverterString.write(value.closeLabel, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeActionSuggestionsView_lift(_ buf: RustBuffer) throws -> ActionSuggestionsView {
+    return try FfiConverterTypeActionSuggestionsView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeActionSuggestionsView_lower(_ value: ActionSuggestionsView) -> RustBuffer {
+    return FfiConverterTypeActionSuggestionsView.lower(value)
+}
+
+
 public struct ActionsLabelsView: Equatable, Hashable {
     public var title: String
     public var note: String
@@ -3532,6 +3688,7 @@ public struct ActionsSettingsView: Equatable, Hashable {
     public var canAdd: Bool
     public var addDisabledReason: String?
     public var form: ActionFormView?
+    public var suggestions: ActionSuggestionsView
     public var working: Bool
     public var loading: Bool
     public var stale: Bool
@@ -3539,7 +3696,7 @@ public struct ActionsSettingsView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(repositoryId: String, rows: [ActionSettingsRowView], countLabel: String, atCap: Bool, canAdd: Bool, addDisabledReason: String?, form: ActionFormView?, working: Bool, loading: Bool, stale: Bool, labels: ActionsLabelsView) {
+    public init(repositoryId: String, rows: [ActionSettingsRowView], countLabel: String, atCap: Bool, canAdd: Bool, addDisabledReason: String?, form: ActionFormView?, suggestions: ActionSuggestionsView, working: Bool, loading: Bool, stale: Bool, labels: ActionsLabelsView) {
         self.repositoryId = repositoryId
         self.rows = rows
         self.countLabel = countLabel
@@ -3547,6 +3704,7 @@ public struct ActionsSettingsView: Equatable, Hashable {
         self.canAdd = canAdd
         self.addDisabledReason = addDisabledReason
         self.form = form
+        self.suggestions = suggestions
         self.working = working
         self.loading = loading
         self.stale = stale
@@ -3576,6 +3734,7 @@ public struct FfiConverterTypeActionsSettingsView: FfiConverterRustBuffer {
                 canAdd: FfiConverterBool.read(from: &buf), 
                 addDisabledReason: FfiConverterOptionString.read(from: &buf), 
                 form: FfiConverterOptionTypeActionFormView.read(from: &buf), 
+                suggestions: FfiConverterTypeActionSuggestionsView.read(from: &buf), 
                 working: FfiConverterBool.read(from: &buf), 
                 loading: FfiConverterBool.read(from: &buf), 
                 stale: FfiConverterBool.read(from: &buf), 
@@ -3591,6 +3750,7 @@ public struct FfiConverterTypeActionsSettingsView: FfiConverterRustBuffer {
         FfiConverterBool.write(value.canAdd, into: &buf)
         FfiConverterOptionString.write(value.addDisabledReason, into: &buf)
         FfiConverterOptionTypeActionFormView.write(value.form, into: &buf)
+        FfiConverterTypeActionSuggestionsView.write(value.suggestions, into: &buf)
         FfiConverterBool.write(value.working, into: &buf)
         FfiConverterBool.write(value.loading, into: &buf)
         FfiConverterBool.write(value.stale, into: &buf)
@@ -40067,6 +40227,10 @@ public enum ActionsInput: Equatable, Hashable {
     )
     case reorder(actionIds: [String]
     )
+    case suggest
+    case closeSuggestions
+    case addSuggestion(name: String
+    )
 
 
 
@@ -40116,6 +40280,13 @@ public struct FfiConverterTypeActionsInput: FfiConverterRustBuffer {
         )
         
         case 11: return .reorder(actionIds: try FfiConverterSequenceString.read(from: &buf)
+        )
+        
+        case 12: return .suggest
+        
+        case 13: return .closeSuggestions
+        
+        case 14: return .addSuggestion(name: try FfiConverterString.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -40176,6 +40347,19 @@ public struct FfiConverterTypeActionsInput: FfiConverterRustBuffer {
         case let .reorder(actionIds):
             writeInt(&buf, Int32(11))
             FfiConverterSequenceString.write(actionIds, into: &buf)
+            
+        
+        case .suggest:
+            writeInt(&buf, Int32(12))
+        
+        
+        case .closeSuggestions:
+            writeInt(&buf, Int32(13))
+        
+        
+        case let .addSuggestion(name):
+            writeInt(&buf, Int32(14))
+            FfiConverterString.write(name, into: &buf)
             
         }
     }
@@ -61175,6 +61359,31 @@ fileprivate struct FfiConverterSequenceTypeActionSettingsRowView: FfiConverterRu
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeActionSettingsRowView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeActionSuggestionRowView: FfiConverterRustBuffer {
+    typealias SwiftType = [ActionSuggestionRowView]
+
+    public static func write(_ value: [ActionSuggestionRowView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeActionSuggestionRowView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ActionSuggestionRowView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ActionSuggestionRowView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeActionSuggestionRowView.read(from: &buf))
         }
         return seq
     }

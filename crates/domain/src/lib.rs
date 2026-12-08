@@ -139,9 +139,9 @@ pub use project::{
     ProjectValueError, derive_abbreviation, project_color_for, project_palette,
 };
 pub use project_action::{
-    ACTION_NAME_MAX, ActionFieldError, ActionShortcut, MAX_ACTIONS_PER_REPOSITORY,
-    NewProjectAction, ProjectAction, ProjectActionPatch, RESERVED_SHORTCUTS, ShortcutError,
-    clean_action_command, clean_action_name,
+    ACTION_NAME_MAX, ActionFieldError, ActionShortcut, ActionSuggestion, ActionSuggestionSource,
+    MAX_ACTIONS_PER_REPOSITORY, NewProjectAction, ProjectAction, ProjectActionPatch,
+    RESERVED_SHORTCUTS, ShortcutError, clean_action_command, clean_action_name,
 };
 pub use project_folder::{
     DiscoveryReport, PROJECT_FOLDER_CAP, PROJECT_REPOSITORY_CAP, ProjectFolder, ProjectFolderKind,

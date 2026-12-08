@@ -73,7 +73,13 @@ async fn a_subscriber_sees_a_run_move_every_task() -> anyhow::Result<()> {
     let run = client
         .run_start(plan.id, None, None, Some("stub".to_owned()))
         .await?;
-    assert_eq!(run.status, RunStatus::Queued);
+    // `other`'s one-task stub run can finish under load before `run_start` reads the run back,
+    // letting the runner claim this one first: either state is a run that has not finished.
+    assert!(
+        matches!(run.status, RunStatus::Queued | RunStatus::InProgress),
+        "{:?}",
+        run.status
+    );
 
     let mut seen = Vec::new();
     while seen.len() < 6 {
