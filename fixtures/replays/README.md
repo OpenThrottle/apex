@@ -82,7 +82,11 @@ service. OpenCode 1 is not supported: the status probe reports it as the reason 
 unavailable. The access mode is not in
 the argv: the driver sets `OPENCODE_CONFIG_CONTENT` to permission rules (`edit` and `bash` denied,
 `edit` allowed, or both allowed with `--auto`; `external_directory` denied except each extra
-directory, the catch-all first because the last matching rule wins). OpenCode 2's refusal names no
+directory, the catch-all first because the last matching rule wins). Supervised and accept-edits
+also deny `automation_*` and set `"automations":false`: an automation outlives the run and fires
+under OpenCode's background service with the user's own permissions, so `automation-denied`
+(OpenCode only, 2026-12-08, recorded in a throwaway `HOME`) has the model call
+`tools.automation.create` inside `execute` and get `Unknown tool 'automation.create'`. OpenCode 2's refusal names no
 allowed directory, so the prompt's prefix names each extra directory (`multi-dir` reads `<EXTRA1>` on
 its first call). OpenCode 2's command tool is `shell` (1.x: `bash`); the `bash` rule still governs it,
 and with it denied the tool is not offered. No system-prompt flag (a prefix) and no effort (`--variant` is model-specific and an unknown one is ignored, so `thinking` runs

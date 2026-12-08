@@ -334,6 +334,15 @@ mod tests {
             (PermissionMode::AcceptEdits, "allow", "deny", false),
             (PermissionMode::Bypass, "allow", "allow", true),
         ];
+        // Supervised and accept-edits deny the automation tools and turn automations off, as
+        // the OpenCode driver does.
+        let automations = |auto: bool| {
+            if auto {
+                (r#""automation_*":"allow""#, "")
+            } else {
+                (r#""automation_*":"deny""#, r#","automations":false"#)
+            }
+        };
         for (key, provider) in [(None, PROVIDER), (Some(KEY), PROVIDER_WITH_KEY)] {
             for (permission, edit, bash, auto) in rules {
                 let spec = driver(key)
@@ -345,10 +354,11 @@ mod tests {
                 }
                 expected.extend(["-m", "local/qwen3:8b", "--", "hi"]);
                 assert_eq!(args(&spec), expected, "{permission:?}");
+                let (automation, off) = automations(auto);
                 assert_eq!(
                     config(&spec),
                     format!(
-                        r#"{{{provider},"permission":{{"edit":"{edit}","bash":"{bash}","external_directory":{{"*":"deny"}}}}}}"#
+                        r#"{{{provider},"permission":{{"edit":"{edit}","bash":"{bash}",{automation},"external_directory":{{"*":"deny"}}}}{off}}}"#
                     ),
                     "{permission:?}"
                 );
