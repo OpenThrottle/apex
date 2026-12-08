@@ -33,6 +33,6 @@ pub use snapshot::{
 };
 pub use status::{ChangeKind, Status, StatusEntry, status};
 pub use worktree::{
-    Placement, base_ref, branch_of, delete_branch, prepare, remove_worktree, resolves, slug,
-    valid_branch,
+    Placement, base_ref, branch_of, delete_branch, prepare, remote_default_branch, remove_worktree,
+    resolves, slug, valid_branch,
 };

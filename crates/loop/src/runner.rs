@@ -1604,14 +1604,23 @@ impl Inner {
         let Some(why) = self.base_landed(ctx, stacked).await? else {
             return Ok(Retarget::Kept);
         };
-        let Some(default_branch) = ws.default_branch.as_deref() else {
+        let git = &self.git;
+        // Neither the forge nor the repository record named a default branch: fall back to the
+        // one the remote's HEAD points at, rather than strand a finished run.
+        let remote_head = match ws.default_branch {
+            Some(_) => None,
+            None => {
+                ot_git::remote_default_branch(git, &ws.primary, &ws.forge.remote, ctx.cancel).await
+            }
+        };
+        let Some(default_branch) = ws.default_branch.as_deref().or(remote_head.as_deref()) else {
             return Ok(Retarget::Refused(format!(
                 "the base branch {} {why}, and the repository has no default branch to retarget \
-                 the pull request to",
-                stacked.branch
+                 the pull request to (none is recorded, and {}/HEAD is not set; set the \
+                 repository's default branch, or run `git remote set-head {} --auto`)",
+                stacked.branch, ws.forge.remote, ws.forge.remote
             )));
         };
-        let git = &self.git;
         let locked = ot_git::lock_repository(&ws.primary, ctx.cancel).await?;
         let onto = match ot_git::base_ref(
             git,

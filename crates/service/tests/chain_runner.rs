@@ -16,7 +16,7 @@ use anyhow::{Context, ensure};
 use ot_agents::claude::ClaudeDriver;
 use ot_api::domain::{
     ChainEntryState, ChainId, ChainSettings, ChainState, CheckoutKind, LoopState, NewCheckout,
-    NewPlan, NewRepository, NewTask, OnFailure, PlanId, RunStatus,
+    NewPlan, NewRepository, NewTask, OnFailure, Patch, PlanId, RepositoryPatch, RunStatus,
 };
 use ot_api::{ChainDetail, ChainItem};
 use ot_power::FakePower;
@@ -984,6 +984,45 @@ async fn a_base_squash_merged_mid_run_is_retargeted_at_pull_request_time() -> an
     assert_eq!(run.base_sha.as_deref(), Some(squash.as_str()));
     let output = rig.output(b).await?;
     assert!(output.contains("merged as pull request #1"), "{output}");
+    assert!(output.contains("[loop] retargeted"), "{output}");
+    Ok(())
+}
+
+/// No default branch is recorded for the repository and the forge names none: the retarget
+/// falls back to the branch `origin/HEAD` points at instead of failing a finished run.
+#[tokio::test]
+async fn a_retarget_without_a_recorded_default_branch_follows_the_remote_head() -> anyhow::Result<()>
+{
+    let rig = Rig::new().await?;
+    let store = rig.service.store();
+    for repository in store.list_repositories(false).await? {
+        let patch = RepositoryPatch {
+            name: None,
+            default_branch: Patch::Clear,
+        };
+        store.update_repository(repository.id, patch).await?;
+    }
+    git_in(&rig.work(), &["remote", "set-head", "origin", "main"])?;
+    let main = rig.rev("main")?;
+    let (a, b, id, ba) = stacked_pair_at_the_gate(&rig, "MODE_GATE write the second").await?;
+    let a_head = rig.rev(&ba)?;
+    rig.fake()?
+        .set_pull_request_state(1, ot_loop::PullRequestState::Merged);
+    rig.open_gate()?;
+    let chain = rig
+        .wait_until(id, "the chain to drain", |q| {
+            q.chain.state == ChainState::Idle
+        })
+        .await?;
+    let second = entry(&chain, b)?;
+    assert_eq!(second.entry.state, ChainEntryState::Done, "{second:#?}");
+    assert_eq!(state(&chain, a), Some(ChainEntryState::Done));
+    let bb = branch(&chain, b)?;
+    assert_eq!(rig.rev(&format!("{bb}~1"))?, main);
+    assert!(!rig.is_ancestor(&a_head, &bb)?);
+    let bases: Vec<String> = rig.pull_requests()?.into_iter().map(|pr| pr.1).collect();
+    assert_eq!(bases, ["main", "main"]);
+    let output = rig.output(b).await?;
     assert!(output.contains("[loop] retargeted"), "{output}");
     Ok(())
 }
