@@ -54,14 +54,14 @@ use ot_domain::{
     LinearTeam, LinkedWork, McpField, McpScope, McpTransport, MessageKind, MessageStatus,
     NewCheckout, NewIssue, NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote,
     NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionChoice,
-    Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction,
-    ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch,
-    PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId,
-    RepositoryPatch, ResolvedCheckout, ResolvedSetting, RunId, RunMcpServer, RunSkill, RunStatus,
-    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec, SearchResults,
-    SearchSource, SessionId, SettingKey, SettingsScope, SkillName, SkillScope, SkillVisibility,
-    Task, TaskDraft, TaskId, TaskPatch, TurnEdit, UnixMillis, UsageRange, WorkArtifact,
-    WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
+    Plan, PlanDraft, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag,
+    ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectId,
+    ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository,
+    RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedSetting, RunId, RunMcpServer,
+    RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec,
+    SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, SkillName, SkillScope,
+    SkillVisibility, Task, TaskDraft, TaskId, TaskPatch, TurnEdit, UnixMillis, UsageRange,
+    WorkArtifact, WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
     WorktreeSettingsPatch,
 };
 
@@ -381,6 +381,32 @@ pub trait OtApi {
     /// candidates, or `RUN_TARGET_NONE`).
     #[method(name = "plan.runTarget", param_kind = map)]
     async fn plan_run_target(&self, plan_id: PlanId) -> RpcResult<RunTarget>;
+
+    /// Link an issue to a plan; returns the plan's links, oldest first. `reference` is an issue key
+    /// (`42`, `#42`, `ENG-42`) or an issue's URL on its tracker. The issue is read from the tracker
+    /// of the plan's repository (`plan.runTarget`): a plan with no repository is `INVALID`, one
+    /// whose project has several is `RUN_TARGET_AMBIGUOUS`, an issue the tracker does not have is
+    /// `NOT_FOUND`. Linking it again refreshes its title and URL. The plan then shows in the
+    /// issue's `issues.linkedWork`; nothing is written back to the tracker.
+    #[method(name = "plan.linkIssue", param_kind = map)]
+    async fn plan_link_issue(
+        &self,
+        plan_id: PlanId,
+        reference: String,
+    ) -> RpcResult<Vec<PlanIssueLink>>;
+
+    /// Unlink an issue from a plan (a no-op when it is not linked); returns the plan's links.
+    #[method(name = "plan.unlinkIssue", param_kind = map)]
+    async fn plan_unlink_issue(
+        &self,
+        plan_id: PlanId,
+        repository_id: RepositoryId,
+        key: String,
+    ) -> RpcResult<Vec<PlanIssueLink>>;
+
+    /// A plan's linked issues, oldest first.
+    #[method(name = "plan.issueLinks", param_kind = map)]
+    async fn plan_issue_links(&self, plan_id: PlanId) -> RpcResult<Vec<PlanIssueLink>>;
 
     /// Update a plan. `projectId` and `repositoryId` may be set or cleared; a repository must be
     /// one of the project's (`REPOSITORY_NOT_IN_PROJECT`).
@@ -2040,8 +2066,10 @@ pub trait OtApi {
     async fn issues_counts(&self, repository_id: RepositoryId) -> RpcResult<IssueCounts>;
 
     /// The OpenThrottle work linked to each of up to 100 issue keys of a repository, in one
-    /// call: one entry per key given (in that order, duplicates once), each listing every thread
-    /// the issue is linked to with its title, run state and first pull request. A key nothing is
+    /// call: one entry per key given (in that order, duplicates once), each listing the plans the
+    /// issue is linked to (title, status, completed and total tasks), then every thread it is
+    /// linked to with its title, run state and first pull request, oldest link first within each
+    /// kind. Nothing is written back to the tracker. A key nothing is
     /// linked to has no entries. More than 100 keys is `INVALID`. A read.
     #[method(name = "issues.linkedWork", param_kind = map)]
     async fn issues_linked_work(

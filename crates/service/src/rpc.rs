@@ -17,14 +17,14 @@ use ot_api::domain::{
     NewArtifact, NewChat, NewChatTurn, NewCheckout, NewIssue, NewNote, NewPlan, NewProject,
     NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask, Note, NoteId,
     NotePatch, OutputChunk, PermissionAnswer, PermissionChoice, PermissionResolvedBy, Plan,
-    PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction,
-    ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectFolderKind,
-    ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository,
-    Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedSetting, RuleSpec, RunId,
-    RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId,
-    ScheduleRunTrigger, ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey,
-    SettingsScope, SkillName, SkillScope, SkillVisibility, Task, TaskDraft, TaskId, TaskPatch,
-    TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
+    PlanDraft, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag,
+    ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId,
+    ProjectFolderKind, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
+    RemoteRepository, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedSetting,
+    RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun,
+    ScheduleRunId, ScheduleRunTrigger, ScheduleSpec, SearchResults, SearchSource, SessionId,
+    SettingKey, SettingsScope, SkillName, SkillScope, SkillVisibility, Task, TaskDraft, TaskId,
+    TaskPatch, TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
     WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch,
     activity_window, derive_title, describe_in_zone,
 };
@@ -782,7 +782,7 @@ impl Service {
     }
 
     /// `NOT_FOUND` unless the plan exists. Checked before a chat or turn that names it is written.
-    async fn ensure_plan(&self, plan_id: PlanId) -> RpcResult<()> {
+    pub(crate) async fn ensure_plan(&self, plan_id: PlanId) -> RpcResult<()> {
         match self.store.get_plan(plan_id).await.map_err(store_error)? {
             Some(_) => Ok(()),
             None => Err(ApiError::NotFound("plan".to_owned()).into()),
@@ -1249,6 +1249,27 @@ impl OtApiServer for Service {
             .resolve_run_target(plan_id)
             .await
             .map_err(store_error)
+    }
+
+    async fn plan_link_issue(
+        &self,
+        plan_id: PlanId,
+        reference: String,
+    ) -> RpcResult<Vec<PlanIssueLink>> {
+        Self::plan_link_issue(self, plan_id, &reference).await
+    }
+
+    async fn plan_unlink_issue(
+        &self,
+        plan_id: PlanId,
+        repository_id: RepositoryId,
+        key: String,
+    ) -> RpcResult<Vec<PlanIssueLink>> {
+        Self::plan_unlink_issue(self, plan_id, repository_id, &key).await
+    }
+
+    async fn plan_issue_links(&self, plan_id: PlanId) -> RpcResult<Vec<PlanIssueLink>> {
+        Self::plan_issue_links(self, plan_id).await
     }
 
     async fn plan_update(&self, id: PlanId, patch: PlanPatch) -> RpcResult<Plan> {

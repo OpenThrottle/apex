@@ -7,10 +7,15 @@
 //! checkout of the issue's repository (the composer's checkouts). "New chat" creates a chat with
 //! no turn on the repository's primary checkout (`chat.create`), links the issue, and opens it:
 //! the issue goes to the agent with the chat's first prompt.
+//!
+//! "Create plan from issue" is the screen's own (it holds the issue); the app opens the plan once
+//! it is made and linked.
 
 use std::cmp::Reverse;
 
-use ot_client::domain::{Chat, ChatId, CheckoutId, CheckoutKind, RepositoryId, SettingsScope};
+use ot_client::domain::{
+    Chat, ChatId, CheckoutId, CheckoutKind, PlanId, RepositoryId, SettingsScope,
+};
 
 use super::{App, Route};
 use crate::chat_prefs::WidthClass;
@@ -276,6 +281,25 @@ impl App {
             self.chat_list.upsert_chat(*chat, false);
             let push = self.width == WidthClass::Narrow;
             effects.extend(self.open_chat(Some(chat_id.to_string()), push));
+        }
+        effects
+    }
+
+    /// "Create plan from issue" answered: show it on the issue, and open the new plan.
+    pub(super) fn plan_created_from_issue(
+        &mut self,
+        token: u64,
+        result: Result<PlanId, ClientFailure>,
+    ) -> Vec<Effect> {
+        let created = result.as_ref().ok().copied();
+        let mut effects = self
+            .issues
+            .update(issues::Event::PlanCreated { token, result });
+        if let Some(plan_id) = created {
+            effects.push(Effect::ReloadPlans);
+            effects.extend(self.intent(crate::Intent::OpenPlan {
+                plan_id: plan_id.to_string(),
+            }));
         }
         effects
     }

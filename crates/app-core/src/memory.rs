@@ -12,15 +12,16 @@ use ot_client::domain::{
     Chat, ChatChild, ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatListFilter, ChatListItem,
     ChatListView as ChatListKind, ChatRuleId, ChatTurn, ChatTurnId, Checkout, CheckoutId,
     CheckoutKind, CloneStart, CloneStatus, CreatedRepository, Device, DeviceId, DiscoveryReport,
-    DriverCapabilities, ForgeKind, IdQuery, JobId, MAX_AVATAR_BYTES, McpField, McpScope,
+    DriverCapabilities, ForgeKind, IdQuery, JobId, MAX_AVATAR_BYTES, McpField, McpScope, NewPlan,
     NewProject, NewProjectRemote, NewSchedule, Note, NoteId, OutputChunk, Patch, PermissionChoice,
-    Plan, PlanId, PlanLatestRun, PlanListItem, PlanMessage, PlanPatch, PlanRun, PlanSort, Project,
-    ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers,
-    RemoteOwner, RemoteRepository, Repository, RepositoryId, RepositoryPatch, RunId, RunStatus,
-    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchHit, SearchMode, SearchResults,
-    SearchSource, SettingsScope, Task, TaskId, TurnEdit, UnixMillis, UsageEntry, UsageRange,
-    WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeOverrides,
-    WorktreeSettings, WorktreeSettingsPatch, project_color_for, resolve_worktree_settings,
+    Plan, PlanId, PlanIssueLink, PlanLatestRun, PlanListItem, PlanMessage, PlanPatch, PlanRun,
+    PlanSort, Project, ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch,
+    PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId,
+    RepositoryPatch, RunId, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec,
+    SearchHit, SearchMode, SearchResults, SearchSource, SettingsScope, Task, TaskId, TurnEdit,
+    UnixMillis, UsageEntry, UsageRange, WorkStatus, WorkspaceImport, WorktreeCommandKind,
+    WorktreeCommands, WorktreeOverrides, WorktreeSettings, WorktreeSettingsPatch,
+    project_color_for, resolve_worktree_settings,
 };
 use ot_client::{
     AgentSessionChange, Base64Bytes, Change, ChangesBase, ChatChanges, ChatSent, ChatSession,
@@ -2541,6 +2542,73 @@ impl AppClient for MemoryDaemon {
             ));
         }
         Ok(())
+    }
+
+    async fn plan_create(&self, plan: NewPlan) -> Fallible<Plan> {
+        self.reach()?;
+        if plan.title.trim().is_empty() {
+            return Err(ClientFailure::new(
+                FailureKind::Invalid,
+                "a plan needs a title",
+            ));
+        }
+        let now = UnixMillis::now();
+        let plan = Plan {
+            id: plan.id.unwrap_or_else(PlanId::new_v7),
+            title: plan.title,
+            description: plan.description,
+            status: WorkStatus::Pending,
+            author: plan.author,
+            category: plan.category,
+            summary: None,
+            created_at: now,
+            updated_at: now,
+            completed_at: None,
+            assignee: plan.assignee,
+            run_config: plan.run_config,
+            job_run_hooks: plan.job_run_hooks,
+            repository_id: plan.repository_id,
+            project_id: plan.project_id,
+        };
+        self.insert_plan(plan.clone(), Vec::new());
+        Ok(plan)
+    }
+
+    async fn plan_delete(&self, id: PlanId) -> Fallible<()> {
+        self.reach()?;
+        let mut state = self.state();
+        let before = state.plans.len();
+        state.plans.retain(|p| p.id != id);
+        if state.plans.len() == before {
+            return Err(not_found("plan"));
+        }
+        state.tasks.retain(|t| t.plan_id != id);
+        state.issues.plan_links.retain(|(plan, _)| *plan != id);
+        Ok(())
+    }
+
+    async fn plan_link_issue(
+        &self,
+        plan_id: PlanId,
+        reference: String,
+    ) -> Fallible<Vec<PlanIssueLink>> {
+        self.reach()?;
+        self.plan_link_issue_now(plan_id, &reference)
+    }
+
+    async fn plan_unlink_issue(
+        &self,
+        plan_id: PlanId,
+        repository_id: RepositoryId,
+        key: String,
+    ) -> Fallible<Vec<PlanIssueLink>> {
+        self.reach()?;
+        self.plan_unlink_issue_now(plan_id, repository_id, &key)
+    }
+
+    async fn plan_issue_links(&self, plan_id: PlanId) -> Fallible<Vec<PlanIssueLink>> {
+        self.reach()?;
+        self.plan_issue_links_now(plan_id)
     }
 
     async fn plan_update(&self, id: PlanId, patch: PlanPatch) -> Fallible<Plan> {

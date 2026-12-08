@@ -304,6 +304,30 @@ fn Inspector(view: PlanDetailView) -> Element {
             if let Some(repo) = &view.repository {
                 Field { label: "Repository", value: repo.clone() }
             }
+            if !view.issues.is_empty() {
+                div { class: "field",
+                    div { class: "field-label",
+                        if view.issues.len() == 1 { "Issue" } else { "Issues" }
+                    }
+                    div { class: "field-value field-links",
+                        for issue in view.issues.iter() {
+                            {
+                                let intent = issue.intent.clone();
+                                rsx! {
+                                    button {
+                                        key: "{issue.url}",
+                                        r#type: "button",
+                                        class: "field-link",
+                                        title: "{issue.url}",
+                                        onclick: move |_| send(intent.clone()),
+                                        "{issue.label}"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             Field { label: "Created", value: date_time(view.created_at_ms) }
             Field { label: "Updated", value: date_time(view.updated_at_ms) }
         }

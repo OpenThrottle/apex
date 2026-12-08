@@ -10,8 +10,9 @@ use ot_client::domain::{
     IssueSort, IssueState, IssueStateCategory, IssueStateFilter, IssueStateReason, IssueSummary,
     IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, LINKED_WORK_KEYS_MAX,
     LinearTeam, LinkedThreadPullRequest, LinkedThreadPullRequestState, LinkedWork, LinkedWorkEntry,
-    NewIssue, Repository, RepositoryId, SettingKey, SettingsScope, UnixMillis, clone_url_host,
-    forge_kind_for_host, host_mappings, issue_key_from_url, jira_site_host, mask_secret,
+    NewIssue, PlanId, PlanIssueLink, Repository, RepositoryId, SettingKey, SettingsScope,
+    UnixMillis, clone_url_host, forge_kind_for_host, host_mappings, issue_key_from_url,
+    jira_site_host, mask_secret,
 };
 use ot_client::{IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuesStatus, Resolved};
 
@@ -53,6 +54,8 @@ pub(super) struct IssuesState {
     lists: usize,
     /// Each chat's linked issues, in the order they were linked.
     links: Vec<(ChatId, ChatIssueLink)>,
+    /// Each plan's linked issues, in the order they were linked.
+    pub(crate) plan_links: Vec<(PlanId, PlanIssueLink)>,
 }
 
 /// What the viewer may do on a tracker that supports it all: the demo's GitHub boards.
@@ -739,6 +742,31 @@ fn check_repository(state: &State, id: Option<RepositoryId>) -> Fallible<()> {
 }
 
 /// A chat's links, oldest first.
+fn plan_links_of(state: &State, plan_id: PlanId) -> Vec<PlanIssueLink> {
+    state
+        .issues
+        .plan_links
+        .iter()
+        .filter(|(plan, _)| *plan == plan_id)
+        .map(|(_, link)| link.clone())
+        .collect()
+}
+
+/// The tracker key a link names: `reference` is a key (`42`, `#42`, `ENG-42`) or an issue's URL.
+fn reference_key(reference: &str) -> Fallible<String> {
+    let reference = reference.trim();
+    match issue_key_from_url(reference) {
+        Some(key) => Ok(key),
+        None if reference.contains("://") => {
+            Err(invalid(format!("{reference} is not an issue's URL")))
+        }
+        None if reference.is_empty() => Err(invalid(
+            "name an issue: its key (42, #42, ENG-42) or its URL",
+        )),
+        None => Ok(reference.to_owned()),
+    }
+}
+
 fn links_of(state: &State, chat_id: ChatId) -> Vec<ChatIssueLink> {
     state
         .issues
@@ -858,7 +886,25 @@ impl MemoryDaemon {
             if found.iter().any(|work| &work.key == key) {
                 continue;
             }
-            let entries = state
+            let plans = state
+                .issues
+                .plan_links
+                .iter()
+                .filter(|(_, link)| link.repository_id == repository_id && &link.key == key)
+                .filter_map(|(plan_id, link)| {
+                    let plan = state.plans.iter().find(|p| p.id == *plan_id)?;
+                    let tasks = || state.tasks.iter().filter(|t| t.plan_id == plan.id);
+                    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+                    Some(LinkedWorkEntry::Plan {
+                        plan_id: plan.id,
+                        title: plan.title.clone(),
+                        status: plan.status,
+                        completed_tasks: count(tasks().filter(|t| t.status.is_resolved()).count()),
+                        total_tasks: count(tasks().count()),
+                        linked_at: Some(link.linked_at),
+                    })
+                });
+            let threads = state
                 .issues
                 .links
                 .iter()
@@ -882,8 +928,8 @@ impl MemoryDaemon {
                         }),
                         linked_at: Some(link.linked_at),
                     })
-                })
-                .collect();
+                });
+            let entries = plans.chain(threads).collect();
             found.push(LinkedWork {
                 key: key.clone(),
                 entries,
@@ -913,19 +959,7 @@ impl MemoryDaemon {
         chat_id: ChatId,
         reference: &str,
     ) -> Fallible<Vec<ChatIssueLink>> {
-        let reference = reference.trim();
-        let key = match issue_key_from_url(reference) {
-            Some(key) => key,
-            None if reference.contains("://") => {
-                return Err(invalid(format!("{reference} is not an issue's URL")));
-            }
-            None if reference.is_empty() => {
-                return Err(invalid(
-                    "name an issue: its key (42, #42, ENG-42) or its URL",
-                ));
-            }
-            None => reference.to_owned(),
-        };
+        let key = reference_key(reference)?;
         let repository_id = {
             let state = self.state();
             let chat = state
@@ -977,6 +1011,110 @@ impl MemoryDaemon {
         }
         state.chat.touch(chat_id);
         Ok(links_of(&state, chat_id))
+    }
+
+    /// The repository a plan's issues are read from, as `plan.runTarget` picks it: the plan's
+    /// own, else its project's only one.
+    fn plan_repository(&self, plan_id: PlanId) -> Fallible<RepositoryId> {
+        let state = self.state();
+        let plan = state
+            .plans
+            .iter()
+            .find(|p| p.id == plan_id)
+            .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, "plan not found"))?;
+        if let Some(repository) = plan.repository_id.as_deref().and_then(|r| r.parse().ok()) {
+            return Ok(repository);
+        }
+        let mut candidates = state
+            .links
+            .iter()
+            .filter(|(project, _)| Some(*project) == plan.project_id)
+            .map(|(_, repository)| *repository);
+        match (candidates.next(), candidates.next()) {
+            (Some(only), None) => Ok(only),
+            (None, _) => Err(invalid(
+                "this plan has no repository, so it has no tracker to read issues from; give it \
+                 a repository first",
+            )),
+            (Some(_), Some(_)) => Err(invalid(
+                "this plan's project has several repositories; give the plan one first",
+            )),
+        }
+    }
+
+    /// `plan.linkIssue`: read the issue from the tracker of the plan's repository and link it
+    /// (again: its title and URL are refreshed).
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for an unknown plan or issue, `Invalid` for a plan with no repository or a URL
+    /// that names no issue.
+    pub fn plan_link_issue_now(
+        &self,
+        plan_id: PlanId,
+        reference: &str,
+    ) -> Fallible<Vec<PlanIssueLink>> {
+        let key = reference_key(reference)?;
+        let repository_id = self.plan_repository(plan_id)?;
+        let summary = self.issues_get_now(repository_id, &key)?.summary;
+        let mut state = self.state();
+        let links = &mut state.issues.plan_links;
+        match links.iter_mut().find(|(plan, link)| {
+            *plan == plan_id && link.repository_id == repository_id && link.key == summary.key
+        }) {
+            Some((_, link)) => {
+                link.display_key = summary.display_key();
+                link.title.clone_from(&summary.title);
+                link.url.clone_from(&summary.url);
+            }
+            None => links.push((
+                plan_id,
+                PlanIssueLink {
+                    repository_id,
+                    display_key: summary.display_key(),
+                    key: summary.key,
+                    title: summary.title,
+                    url: summary.url,
+                    tracker: summary.tracker,
+                    linked_at: UnixMillis::now(),
+                },
+            )),
+        }
+        Ok(plan_links_of(&state, plan_id))
+    }
+
+    /// `plan.unlinkIssue` (a no-op when it is not linked).
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for an unknown plan.
+    pub fn plan_unlink_issue_now(
+        &self,
+        plan_id: PlanId,
+        repository_id: RepositoryId,
+        key: &str,
+    ) -> Fallible<Vec<PlanIssueLink>> {
+        let mut state = self.state();
+        if !state.plans.iter().any(|p| p.id == plan_id) {
+            return Err(ClientFailure::new(FailureKind::NotFound, "plan not found"));
+        }
+        state.issues.plan_links.retain(|(plan, link)| {
+            !(*plan == plan_id && link.repository_id == repository_id && link.key == key)
+        });
+        Ok(plan_links_of(&state, plan_id))
+    }
+
+    /// `plan.issueLinks`.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for an unknown plan.
+    pub fn plan_issue_links_now(&self, plan_id: PlanId) -> Fallible<Vec<PlanIssueLink>> {
+        let state = self.state();
+        if !state.plans.iter().any(|p| p.id == plan_id) {
+            return Err(ClientFailure::new(FailureKind::NotFound, "plan not found"));
+        }
+        Ok(plan_links_of(&state, plan_id))
     }
 
     /// `chat.unlinkIssue` (a no-op when it is not linked).

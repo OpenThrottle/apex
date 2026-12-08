@@ -273,6 +273,9 @@ button.row:hover:not(:disabled) { background: var(--ot-color-border); }
 .fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(calc(160px * var(--ot-text-scale)), 1fr)); gap: var(--ot-space-md); margin-top: var(--ot-space-sm); }
 .field-label { color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
 .field-value { overflow-wrap: anywhere; }
+.field-links { display: flex; flex-direction: column; align-items: flex-start; gap: var(--ot-space-xxs); }
+.field-link { border: 0; background: none; padding: 0; color: var(--ot-color-tone-active); font: inherit; text-align: left; overflow-wrap: anywhere; }
+.field-link:hover { text-decoration: underline; }
 
 .actions { display: flex; flex-wrap: wrap; gap: var(--ot-space-md); align-items: flex-start; margin-top: var(--ot-space-sm); }
 .action { max-width: calc(240px * var(--ot-text-scale)); }
@@ -1866,7 +1869,7 @@ button.issue-act:hover .issue-act-text, .issue-pr:hover .issue-act-text { text-d
 .issue-branch { display: flex; align-items: center; gap: var(--ot-space-md); width: 100%; margin-top: var(--ot-space-xs); padding: var(--ot-space-xs) var(--ot-space-sm); border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-sm); background: var(--ot-color-surface); color: inherit; font: inherit; text-align: left; box-sizing: border-box; }
 .issue-branch-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--ot-font-mono); font-size: var(--ot-font-size-mono); }
 .issue-branch-copy { flex: none; color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
-.issue-link-chat { margin-top: var(--ot-space-xs); }
+.issue-work-actions { display: flex; flex-wrap: wrap; gap: var(--ot-space-sm); margin-top: var(--ot-space-xs); }
 .status-menu { right: auto; left: 0; min-width: calc(260px * var(--ot-text-scale)); padding: 0; }
 .status-menu-head { display: flex; align-items: center; justify-content: space-between; gap: var(--ot-space-md); padding: var(--ot-space-sm) var(--ot-space-md); border-bottom: 1px solid var(--ot-color-border); color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
 .status-menu-note { padding: var(--ot-space-sm) var(--ot-space-md); color: var(--ot-color-text-muted); }

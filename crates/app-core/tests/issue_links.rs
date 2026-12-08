@@ -15,7 +15,10 @@ use ot_app_core::conversation::ChatView;
 use ot_app_core::driver::{self, Controller, Demo, Options, ViewSink};
 use ot_app_core::memory::MemoryDaemon;
 use ot_app_core::{AppConfig, AppView, Intent, IssueDetailView, IssuesInput, ScreenView, Tab};
-use ot_client::domain::{ChatId, Checkout, CheckoutKind, IssueFilter, IssueSummary, RepositoryId};
+use ot_client::domain::{
+    ChatId, Checkout, CheckoutKind, IssueFilter, IssueSummary, LinkedWorkEntry, NewPlan,
+    RepositoryId,
+};
 
 fn start(daemon: &MemoryDaemon) -> (Controller, Arc<Frames>) {
     let frames = Frames::new();
@@ -365,5 +368,153 @@ async fn the_issues_browser_links_an_issue_to_a_chat_of_its_repository_or_a_new_
         .find(|c| c.repository_id == apex.repository_id && c.kind == CheckoutKind::Primary)
         .context("apex's primary checkout")?;
     assert_eq!(created.targets, vec![primary.id]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_plan_created_for_an_issue_links_it_and_leads_its_linked_work() -> anyhow::Result<()> {
+    let daemon = quick();
+    let (chat_id, checkout) = seeded_chat(&daemon, "Fix the flaky run screen test").await?;
+    let repository_id = checkout.repository_id;
+    let issues = open_issues(&daemon, repository_id).await?;
+    let issue = &issues[0];
+    daemon.chat_link_issue(chat_id, issue.key.clone()).await?;
+
+    let bare = daemon
+        .plan_create(NewPlan {
+            title: "No repository".to_owned(),
+            author: "matt".to_owned(),
+            category: "feature".to_owned(),
+            ..NewPlan::default()
+        })
+        .await?;
+    let refused = daemon.plan_link_issue(bare.id, issue.key.clone()).await;
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|e| e.message.contains("no repository")),
+        "{refused:?}"
+    );
+
+    let plan = daemon
+        .plan_create(NewPlan {
+            title: issue.title.clone(),
+            author: "matt".to_owned(),
+            category: "feature".to_owned(),
+            repository_id: Some(repository_id.to_string()),
+            ..NewPlan::default()
+        })
+        .await?;
+    let links = daemon.plan_link_issue(plan.id, issue.url.clone()).await?;
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].key, issue.key);
+    assert_eq!(links[0].display_key, issue.display_key());
+    assert_eq!(daemon.plan_issue_links(plan.id).await?, links);
+
+    let work = daemon
+        .issues_linked_work(repository_id, vec![issue.key.clone()])
+        .await?;
+    let entries = &work[0].entries;
+    assert_eq!(entries.len(), 2);
+    assert!(
+        matches!(&entries[0], LinkedWorkEntry::Plan { plan_id, total_tasks: 0, .. } if *plan_id == plan.id),
+        "{entries:?}"
+    );
+    assert!(matches!(&entries[1], LinkedWorkEntry::Thread { .. }));
+
+    let left = daemon
+        .plan_unlink_issue(plan.id, repository_id, issue.key.clone())
+        .await?;
+    assert!(left.is_empty());
+    Ok(())
+}
+
+fn plan_detail(view: &AppView) -> Option<&ot_app_core::PlanDetailView> {
+    match &view.screen {
+        ScreenView::PlanDetail { view } => Some(view),
+        _ => None,
+    }
+}
+
+#[tokio::test]
+async fn create_plan_from_issue_opens_the_plan_and_shows_it_on_the_issue() -> anyhow::Result<()> {
+    let daemon = quick();
+    let (_, checkout) = seeded_chat(&daemon, "Fix the flaky run screen test").await?;
+    let repository_id = checkout.repository_id;
+    let issues = open_issues(&daemon, repository_id).await?;
+    let issue = daemon
+        .issues_get(repository_id, issues[1].key.clone())
+        .await?;
+    let (controller, frames) = start(&daemon);
+    frames.until("online", |v| v.connection.online).await?;
+    controller.intent(Intent::OpenIssues {
+        repository_id: Some(repository_id.to_string()),
+    });
+    frames
+        .until("the issues list", |v| match &v.screen {
+            ScreenView::Issues { view } => view.loaded && !view.rows().is_empty(),
+            _ => false,
+        })
+        .await?;
+    controller.intent(Intent::Issues {
+        input: IssuesInput::OpenIssue {
+            key: issue.summary.key.clone(),
+        },
+    });
+    let view = frames
+        .until("create plan works", |v| {
+            issue_detail(v).is_some_and(|d| d.can_create_plan)
+        })
+        .await?;
+    let detail = issue_detail(&view).context("detail")?;
+    assert_eq!(detail.create_plan_label, "Create plan from issue");
+    assert!(detail.create_plan_disabled_reason.is_none());
+    assert!(detail.work.plans.is_empty());
+
+    // The plan is made, linked and opened; its detail names the issue.
+    controller.intent(Intent::Issues {
+        input: IssuesInput::CreatePlan,
+    });
+    let view = frames
+        .until("the new plan with its issue", |v| {
+            plan_detail(v).is_some_and(|p| p.title == issue.summary.title && !p.issues.is_empty())
+        })
+        .await?;
+    let shown = plan_detail(&view).context("plan detail")?;
+    assert_eq!(
+        shown.issues[0].label,
+        format!("{} {}", issue.summary.display_key(), issue.summary.title)
+    );
+    assert_eq!(shown.issues[0].url, issue.summary.url);
+    let plan = daemon
+        .plan_get(shown.plan_id.parse()?)
+        .await?
+        .context("the plan")?;
+    assert_eq!(plan.repository_id, Some(repository_id.to_string()));
+    let description = plan.description.context("a description")?;
+    assert!(description.starts_with(&issue.summary.url), "{description}");
+    if !issue.body.trim().is_empty() {
+        assert!(description.ends_with(issue.body.trim()), "{description}");
+    }
+
+    // The plan's issue opens in the Issues screen, where the plan leads its linked work.
+    controller.intent(shown.issues[0].intent.clone());
+    let view = frames
+        .until("the issue with its plan", |v| {
+            issue_detail(v).is_some_and(|d| {
+                d.key == issue.summary.key && !d.work.plans.is_empty() && !d.creating_plan
+            })
+        })
+        .await?;
+    let row = &issue_detail(&view).context("detail")?.work.plans[0];
+    assert_eq!(row.plan_id, plan.id.to_string());
+    assert_eq!(row.progress_label, "0/0");
+    assert_eq!(row.label, format!("Plan \u{b7} {} \u{b7} 0/0", plan.title));
+    assert_eq!(
+        row.open,
+        Intent::OpenPlan {
+            plan_id: plan.id.to_string()
+        }
+    );
     Ok(())
 }

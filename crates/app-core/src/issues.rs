@@ -49,8 +49,8 @@ use std::collections::HashMap;
 use ot_client::domain::{
     Chat, ChatId, HideReason, Issue, IssueComment, IssueCounts, IssueFilter, IssuePriorityRank,
     IssueSort, IssueState, IssueStateCategory, IssueStateFilter, IssueStateReason, IssueSummary,
-    IssueTrackerKind, IssueTransition, LINKED_WORK_KEYS_MAX, LinkedWork, NewIssue, RepositoryId,
-    SettingsScope,
+    IssueTrackerKind, IssueTransition, LINKED_WORK_KEYS_MAX, LinkedWork, NewIssue, NewPlan, PlanId,
+    RepositoryId, SettingsScope,
 };
 use ot_client::{CheckoutProblem, Conflict, IssueList};
 use ot_markdown::Document;
@@ -81,8 +81,8 @@ mod rows;
 use detail::DetailPanel;
 pub use detail::{
     IssueActivityKind, IssueActivityRowView, IssueActivityTab, IssueActivityView, IssueBranchView,
-    IssueDockMode, IssueDockModeView, IssueDockView, IssuePullRequestView, IssueStatusMenuView,
-    IssueStatusRowView, IssueThreadView, IssueWorkView,
+    IssueDockMode, IssueDockModeView, IssueDockView, IssuePlanView, IssuePullRequestView,
+    IssueStatusMenuView, IssueStatusRowView, IssueThreadView, IssueWorkView,
 };
 pub use list::{
     CachedListing, IssueFilterButtonView, IssueFilterKind, IssueGroupBy, IssueGroupChoiceView,
@@ -174,6 +174,9 @@ pub enum IssuesInput {
     /// The menu's "New chat": create a chat on the repository's primary checkout, link the issue
     /// to it, and open it.
     LinkToNewChat,
+    /// "Create plan from issue": a plan titled after the open issue, on its repository, with the
+    /// issue's link and body as its description. The issue is linked to it and it opens.
+    CreatePlan,
     /// "Quote reply" on the issue (`comment_id` `None`) or a comment: put it, or the part of it
     /// the user selected, in the comment composer as a Markdown quote and focus the composer.
     QuoteReply {
@@ -468,6 +471,12 @@ pub enum Event {
     LinkedToChat {
         token: u64,
         result: Result<LinkedChat, ClientFailure>,
+    },
+    /// "Create plan from issue" answered (`token` echoes the effect): the new plan, linked to
+    /// the issue, or why not.
+    PlanCreated {
+        token: u64,
+        result: Result<PlanId, ClientFailure>,
     },
     /// A picker's candidates were read (`refresh` echoes the effect: an open picker's read, as
     /// against the quiet one that decides whether the type and milestone controls exist).
@@ -780,7 +789,19 @@ pub struct IssueDetailView {
     pub linking_chat: bool,
     /// "Linked to Fix the flaky test" after a link went through.
     pub link_chat_status: Option<String>,
+    /// "Create plan from issue": sends `CreatePlan`.
+    pub create_plan_label: String,
+    /// It works now (online, the issue read, no plan being made); the reason says why not.
+    pub can_create_plan: bool,
+    pub create_plan_disabled_reason: Option<String>,
+    /// The plan is being made and linked.
+    pub creating_plan: bool,
 }
+
+/// Who a plan made from an issue is written by: the app knows no GitHub login to name.
+const PLAN_FROM_ISSUE_AUTHOR: &str = "openthrottle";
+/// The category a plan made from an issue starts in.
+const PLAN_FROM_ISSUE_CATEGORY: &str = "feature";
 
 /// How many chats the "Link to chat" menu offers.
 pub const LINK_CHAT_CHOICES_MAX: usize = 8;
@@ -990,6 +1011,8 @@ struct Detail {
     linking: Option<(u64, String)>,
     /// The title of the chat the issue was last linked to.
     linked_to: Option<String>,
+    /// The token of the "Create plan from issue" in flight.
+    creating_plan: Option<u64>,
     /// The editor that is open: one at a time.
     editing: Option<Edit>,
     /// The write in flight: one at a time.
@@ -1688,6 +1711,7 @@ impl IssuesScreen {
             sending: false,
             linking: None,
             linked_to: None,
+            creating_plan: None,
             editing: None,
             working: None,
             pending_delete: None,
@@ -1953,6 +1977,7 @@ impl IssuesScreen {
                 Vec::new()
             }
             Event::Asked { token, result } => self.asked(token, result),
+            Event::PlanCreated { token, result } => self.plan_created(token, result),
             Event::LinkedToChat { token, result } if self.row_link == Some(token) => {
                 self.row_link = None;
                 match result {
@@ -2367,6 +2392,8 @@ impl IssuesScreen {
             | IssuesInput::OpenRepository
             | IssuesInput::LinkToChat { .. }
             | IssuesInput::LinkToNewChat => Vec::new(),
+            // The app opens the plan once it is made (`app/issues_wiring.rs`).
+            IssuesInput::CreatePlan => self.start_plan(),
             IssuesInput::QuoteReply {
                 comment_id,
                 selection,
@@ -2931,6 +2958,99 @@ impl IssuesScreen {
         Some((token, detail.repository_id, detail.key.clone()))
     }
 
+    fn create_plan_blocked(&self, detail: &Detail) -> Option<&'static str> {
+        if !self.online {
+            Some(OFFLINE_REASON)
+        } else if detail.creating_plan.is_some() {
+            Some("Creating the plan")
+        } else if detail.issue.is_none() && detail.error.is_some() {
+            Some("The issue could not be read")
+        } else if detail.issue.is_none() {
+            Some("Loading the issue")
+        } else {
+            None
+        }
+    }
+
+    /// "Create plan from issue": the effect that makes the plan and links the open issue to it,
+    /// or nothing when it does not work now.
+    fn start_plan(&mut self) -> Vec<Effect> {
+        let Some(detail) = self.detail.as_ref() else {
+            return Vec::new();
+        };
+        if self.create_plan_blocked(detail).is_some() {
+            return Vec::new();
+        }
+        let Some(issue) = detail.issue.as_ref() else {
+            return Vec::new();
+        };
+        let body = issue.body.trim();
+        let description = if body.is_empty() {
+            issue.summary.url.clone()
+        } else {
+            format!("{}\n\n{body}", issue.summary.url)
+        };
+        let plan = NewPlan {
+            id: None,
+            title: issue.summary.title.clone(),
+            description: Some(description),
+            author: PLAN_FROM_ISSUE_AUTHOR.to_owned(),
+            category: PLAN_FROM_ISSUE_CATEGORY.to_owned(),
+            assignee: None,
+            run_config: None,
+            job_run_hooks: None,
+            repository_id: Some(detail.repository_id.to_string()),
+            project_id: None,
+            tags: Vec::new(),
+        };
+        let key = detail.key.clone();
+        let token = token_after(&mut self.next_token);
+        if let Some(detail) = self.detail.as_mut() {
+            detail.creating_plan = Some(token);
+        }
+        vec![Effect::CreatePlanFromIssue {
+            token,
+            plan: Box::new(plan),
+            key,
+        }]
+    }
+
+    /// "Create plan from issue" answered: on success the issue's linked work is read again, so
+    /// the plan shows under it when the user comes back. The app opens the plan.
+    fn plan_created(&mut self, token: u64, result: Result<PlanId, ClientFailure>) -> Vec<Effect> {
+        let Some(detail) = self
+            .detail
+            .as_mut()
+            .filter(|d| d.creating_plan == Some(token))
+        else {
+            return Vec::new();
+        };
+        detail.creating_plan = None;
+        let (repository_id, key) = (detail.repository_id, detail.key.clone());
+        match result {
+            Ok(_) if self.online => {
+                let token = token_after(&mut self.next_token);
+                if let Some(detail) = &mut self.detail {
+                    detail.panel.linked_token = token;
+                }
+                vec![Effect::LoadIssueLinkedWork {
+                    token,
+                    repository_id,
+                    keys: vec![key],
+                }]
+            }
+            Ok(_) => Vec::new(),
+            Err(failure) => Toast::action_failed_retry(
+                "Could not create the plan",
+                &failure,
+                Intent::Issues {
+                    input: IssuesInput::CreatePlan,
+                },
+                crate::toasts::RetryTarget::Issues(repository_id),
+            ),
+        }
+    }
+
     /// Show why a link could not start (no primary checkout, say).
     #[allow(clippy::unused_self)]
     pub(crate) fn link_refused(&self, why: &str) -> Vec<Effect> {
@@ -3010,6 +3130,7 @@ impl IssuesScreen {
         let comment_disabled_reason = self.comment_blocked(detail).map(str::to_owned);
         let transition_disabled_reason = self.transition_blocked(detail).map(str::to_owned);
         let link_disabled_reason = self.link_blocked(detail).map(str::to_owned);
+        let create_plan_disabled_reason = self.create_plan_blocked(detail).map(str::to_owned);
         let position = self.position(detail);
         let list_note = match self.group_by {
             IssueGroupBy::None => String::new(),
@@ -3116,6 +3237,10 @@ impl IssuesScreen {
                 .linked_to
                 .as_ref()
                 .map(|title| format!("Linked to {title}")),
+            create_plan_label: "Create plan from issue".to_owned(),
+            can_create_plan: create_plan_disabled_reason.is_none(),
+            create_plan_disabled_reason,
+            creating_plan: detail.creating_plan.is_some(),
         }
     }
 
@@ -3701,10 +3826,12 @@ mod tests {
                         result: d.issues_linked_work_now(repository_id, &keys),
                     },
                     // A toast and the saved view are the shell's, not the daemon's: they stay in
-                    // `asked`. So does a message to the agent: the test answers it.
+                    // `asked`. So do a message to the agent and a plan to make: the test answers
+                    // them.
                     Effect::Toast(_)
                     | Effect::SaveIssuesPrefs { .. }
-                    | Effect::AskAgentAboutIssue { .. } => continue,
+                    | Effect::AskAgentAboutIssue { .. }
+                    | Effect::CreatePlanFromIssue { .. } => continue,
                     other => panic!("unexpected effect {other:?}"),
                 };
                 queue.extend(self.screen.update(event));
@@ -7064,5 +7191,168 @@ mod tests {
                 .and_then(|p| p.disabled_reason.as_deref()),
             Some(OFFLINE_REASON)
         );
+    }
+
+    #[test]
+    fn create_plan_from_issue_asks_for_a_plan_titled_after_it_and_reads_its_linked_work_again() {
+        let mut rig = Rig::new();
+        let key = open_first(&mut rig);
+        let d = detail(&rig);
+        assert_eq!(d.create_plan_label, "Create plan from issue");
+        assert!(d.can_create_plan && d.create_plan_disabled_reason.is_none());
+        let issue = rig
+            .daemon
+            .issues_get_now(rig.apex, &key)
+            .expect("the issue");
+
+        rig.asked.clear();
+        rig.input(IssuesInput::CreatePlan);
+        let Some(Effect::CreatePlanFromIssue {
+            token,
+            plan,
+            key: asked_key,
+        }) = rig.asked.first().cloned()
+        else {
+            panic!("a plan is asked for: {:?}", rig.asked);
+        };
+        assert_eq!(asked_key, key);
+        assert_eq!(plan.title, issue.summary.title);
+        assert_eq!(plan.repository_id, Some(rig.apex.to_string()));
+        let description = plan.description.clone().expect("a description");
+        assert!(description.starts_with(&issue.summary.url));
+        if !issue.body.trim().is_empty() {
+            assert_eq!(
+                description,
+                format!("{}\n\n{}", issue.summary.url, issue.body.trim())
+            );
+        }
+        let d = detail(&rig);
+        assert!(d.creating_plan && !d.can_create_plan);
+        assert_eq!(
+            d.create_plan_disabled_reason.as_deref(),
+            Some("Creating the plan")
+        );
+        // A second press while one is in flight asks for nothing.
+        rig.asked.clear();
+        rig.input(IssuesInput::CreatePlan);
+        assert!(rig.asked.is_empty());
+
+        // A stale answer is dropped; the right one reads the issue's linked work again.
+        assert!(
+            rig.screen
+                .update(Event::PlanCreated {
+                    token: token + 100,
+                    result: Ok(PlanId::new_v7()),
+                })
+                .is_empty()
+        );
+        let effects = rig.screen.update(Event::PlanCreated {
+            token,
+            result: Ok(PlanId::new_v7()),
+        });
+        assert!(
+            matches!(effects.as_slice(), [Effect::LoadIssueLinkedWork { keys, .. }] if *keys == [key.clone()]),
+            "{effects:?}"
+        );
+        assert!(!detail(&rig).creating_plan);
+    }
+
+    #[test]
+    fn create_plan_says_why_it_cannot_and_a_failure_offers_a_retry() {
+        let mut rig = Rig::new();
+        open_first(&mut rig);
+        rig.input(IssuesInput::CreatePlan);
+        let Some(Effect::CreatePlanFromIssue { token, .. }) = rig.asked.last().cloned() else {
+            panic!("a plan is asked for");
+        };
+        let effects = rig.screen.update(Event::PlanCreated {
+            token,
+            result: Err(ClientFailure::new(
+                crate::client::FailureKind::Invalid,
+                "this plan has no repository",
+            )),
+        });
+        let [Effect::Toast(toast)] = effects.as_slice() else {
+            panic!("a toast: {effects:?}");
+        };
+        let copy = format!("{toast:?}");
+        assert!(
+            copy.contains("Could not create the plan") && copy.contains("Retry"),
+            "{copy}"
+        );
+        assert!(detail(&rig).can_create_plan);
+
+        rig.screen.set_online(false);
+        let d = detail(&rig);
+        assert!(!d.can_create_plan);
+        assert_eq!(
+            d.create_plan_disabled_reason.as_deref(),
+            Some(OFFLINE_REASON)
+        );
+        rig.asked.clear();
+        rig.input(IssuesInput::CreatePlan);
+        assert!(rig.asked.is_empty());
+    }
+
+    #[test]
+    fn a_linked_plan_shows_in_the_list_column_and_leads_the_work_panel() {
+        let mut rig = Rig::new();
+        let key = open_first(&mut rig);
+        let plan_id = PlanId::new_v7();
+        let work = LinkedWork {
+            key: key.clone(),
+            entries: vec![
+                LinkedWorkEntry::Plan {
+                    plan_id,
+                    title: "Command Center messages".to_owned(),
+                    status: ot_client::domain::WorkStatus::InProgress,
+                    completed_tasks: 2,
+                    total_tasks: 5,
+                    linked_at: Some(UnixMillis(1)),
+                },
+                LinkedWorkEntry::Thread {
+                    chat_id: ChatId::new_v7(),
+                    title: "One".to_owned(),
+                    state: ot_client::domain::ChatState::Idle,
+                    pull_request: None,
+                    linked_at: Some(UnixMillis(2)),
+                },
+            ],
+        };
+        let linked = list::linked_work_view(&work).expect("linked work");
+        assert_eq!(linked.text, "Plan \u{b7} 2 of 5 tasks");
+        assert_eq!(linked.tone, Tone::Active);
+        assert_eq!(linked.more.as_deref(), Some("+1"));
+
+        let token = rig
+            .asked
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                Effect::LoadIssueLinkedWork { token, keys, .. } if *keys == [key.clone()] => {
+                    Some(*token)
+                }
+                _ => None,
+            })
+            .expect("the issue's linked work was read");
+        rig.screen.update(Event::LinkedWorkLoaded {
+            token,
+            repository_id: rig.apex,
+            result: Ok(vec![work]),
+        });
+        let plans = detail(&rig).work.plans;
+        assert_eq!(plans.len(), 1, "{plans:?}");
+        assert_eq!(
+            plans[0].label,
+            "Plan \u{b7} Command Center messages \u{b7} 2/5"
+        );
+        assert_eq!(plans[0].status_label, "Running");
+        assert_eq!(
+            plans[0].open,
+            Intent::OpenPlan {
+                plan_id: plan_id.to_string()
+            }
+        );
+        assert_eq!(detail(&rig).work.threads.len(), 1);
     }
 }

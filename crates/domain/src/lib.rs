@@ -94,8 +94,8 @@ pub use issue::{
     IssueStateFilter, IssueStateReason, IssueSummary, IssueTrackerKind, IssueTrackerKindParseError,
     IssueTransition, IssueType, IssueUser, JiraProject, LINKED_WORK_KEYS_MAX, LinearTeam,
     LinkedPullRequest, LinkedPullRequestState, LinkedThreadPullRequest,
-    LinkedThreadPullRequestState, LinkedWork, LinkedWorkEntry, NewIssue, issue_key_from_url,
-    jira_site_host,
+    LinkedThreadPullRequestState, LinkedWork, LinkedWorkEntry, NewIssue, PlanIssueLink,
+    issue_key_from_url, jira_site_host,
 };
 pub use jsonc::strip_jsonc;
 pub use ledger::{

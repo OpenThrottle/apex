@@ -23,7 +23,7 @@ use super::{
 };
 use crate::Intent;
 use crate::chat_ref::{CopyActionView, pr_label};
-use crate::common::{OFFLINE_REASON, Tone};
+use crate::common::{OFFLINE_REASON, Tone, work_label};
 use crate::effect::Effect;
 use crate::properties::{PropertyPickerView, PropertyRowView};
 use crate::rail::{RailGroupView, RailRowView, RailView};
@@ -152,6 +152,24 @@ pub struct IssueThreadView {
     pub open: Intent,
 }
 
+/// A plan the issue is linked to, with its progress.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IssuePlanView {
+    pub plan_id: String,
+    pub title: String,
+    /// "Plan · Command Center messages · 2/5": the row as one line.
+    pub label: String,
+    /// "2/5": tasks no more work will happen on, of all of them.
+    pub progress_label: String,
+    /// "Running", "Done", "Pending".
+    pub status_label: String,
+    pub tone: Tone,
+    /// "Linked 3 d ago".
+    pub linked_label: Option<String>,
+    /// Sends `OpenPlan`.
+    pub open: Intent,
+}
+
 /// The git branch for the issue, with its copy action.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IssueBranchView {
@@ -161,11 +179,13 @@ pub struct IssueBranchView {
     pub copy: CopyActionView,
 }
 
-/// "Work in OpenThrottle": every linked thread and pull request, and the branch.
+/// "Work in OpenThrottle": every linked plan, thread and pull request, and the branch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IssueWorkView {
     /// "Work in OpenThrottle".
     pub heading: String,
+    /// Before the threads, the oldest link first.
+    pub plans: Vec<IssuePlanView>,
     /// Most recent first.
     pub threads: Vec<IssueThreadView>,
     /// "None yet".
@@ -279,21 +299,24 @@ struct ThreadRef<'a> {
 fn threads_of(work: &LinkedWork) -> Vec<ThreadRef<'_>> {
     work.entries
         .iter()
-        .map(|entry| {
+        .filter_map(|entry| {
             let LinkedWorkEntry::Thread {
                 chat_id,
                 title,
                 state,
                 pull_request,
                 linked_at,
-            } = entry;
-            ThreadRef {
+            } = entry
+            else {
+                return None;
+            };
+            Some(ThreadRef {
                 chat_id: *chat_id,
                 title,
                 state: *state,
                 pull_request: pull_request.as_ref(),
                 linked_at: *linked_at,
-            }
+            })
         })
         .collect()
 }
@@ -799,12 +822,51 @@ impl IssuesScreen {
         });
         IssueWorkView {
             heading: "Work in OpenThrottle".to_owned(),
+            plans: self.plan_views(detail),
             threads,
             threads_empty: "None yet".to_owned(),
             pull_requests,
             pull_requests_empty: "None yet".to_owned(),
             branch,
         }
+    }
+
+    /// The linked plans, in the order linked work lists them (the oldest link first).
+    fn plan_views(&self, detail: &Detail) -> Vec<IssuePlanView> {
+        let Some(work) = self.linked_of(detail) else {
+            return Vec::new();
+        };
+        work.entries
+            .iter()
+            .filter_map(|entry| {
+                let LinkedWorkEntry::Plan {
+                    plan_id,
+                    title,
+                    status,
+                    completed_tasks,
+                    total_tasks,
+                    linked_at,
+                } = entry
+                else {
+                    return None;
+                };
+                let progress_label = format!("{completed_tasks}/{total_tasks}");
+                Some(IssuePlanView {
+                    plan_id: plan_id.to_string(),
+                    title: title.clone(),
+                    label: format!("Plan \u{b7} {title} \u{b7} {progress_label}"),
+                    progress_label,
+                    status_label: work_label(*status).to_owned(),
+                    tone: Tone::of_work(*status),
+                    linked_label: linked_at.map(|linked| {
+                        format!("Linked {}", relative_time(self.clock.now_ms(), linked.0))
+                    }),
+                    open: Intent::OpenPlan {
+                        plan_id: plan_id.to_string(),
+                    },
+                })
+            })
+            .collect()
     }
 
     /// The linked threads, most recent first.

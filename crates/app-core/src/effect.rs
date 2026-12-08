@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use ot_client::domain::{
     ChatGroupId, ChatId, ChatRuleId, ChatTurnId, CheckoutId, DeviceId, ForgeKind, IssueFilter,
-    IssueTrackerKind, JobId, McpField, McpInstanceId, McpScope, McpTransport, NewIssue,
+    IssueTrackerKind, JobId, McpField, McpInstanceId, McpScope, McpTransport, NewIssue, NewPlan,
     NewProjectRemote, PermissionChoice, PlanId, PlanSort, ProjectActionId, ProjectFolderId,
     ProjectId, QuestionAnswers, RepositoryId, RunId, RunStatus, ScheduleId, ScheduleRunId,
     ScheduleSpec, SettingKey, SettingsScope, SkillName, SkillScope, TaskId, UsageRange, WorkStatus,
@@ -547,6 +547,14 @@ pub enum Effect {
     LinkIssueToNewChat {
         token: u64,
         checkout_id: CheckoutId,
+        key: String,
+    },
+    /// The Issues detail's "Create plan from issue": create `plan` (titled after the issue, on
+    /// its repository), then link issue `key` to it. A plan whose link fails is deleted. `token`
+    /// is echoed with `issues::Event::PlanCreated`.
+    CreatePlanFromIssue {
+        token: u64,
+        plan: Box<NewPlan>,
         key: String,
     },
     /// The Issues detail's "Ask the agent": send `prompt` to `chat_id` (the issue's most recent

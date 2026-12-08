@@ -1,0 +1,88 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT l.issue_key AS \"issue_key!\", p.id AS \"plan_id!\", p.title AS \"title!\",\n                      p.status AS \"status!\", l.linked_at AS \"linked_at!\",\n                      (SELECT COUNT(*) FROM tasks t WHERE t.plan_id = p.id) AS \"total!: i64\",\n                      (SELECT COUNT(*) FROM tasks t WHERE t.plan_id = p.id\n                         AND t.status IN ('COMPLETED', 'SKIPPED', 'PROMOTED', 'CANCELED'))\n                          AS \"completed!: i64\"\n               FROM plan_issue_links l\n               JOIN plans p ON p.id = l.plan_id\n               WHERE l.repository_id = ?1\n                 AND l.issue_key IN (SELECT value FROM json_each(?2))\n               ORDER BY l.linked_at, p.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "issue_key!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_issue_links",
+            "name": "issue_key"
+          }
+        }
+      },
+      {
+        "name": "plan_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "title!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "status!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "name": "linked_at!",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_issue_links",
+            "name": "linked_at"
+          }
+        }
+      },
+      {
+        "name": "total!: i64",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "completed!: i64",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "6cdaa4f318f717df46c77853b8becd22c2eb992092bae70da7bb933bcb828df5"
+}

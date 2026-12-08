@@ -929,7 +929,8 @@ fn Inspector(detail: IssueDetailView, picker: Option<IssueChoicePickerView>) -> 
     }
 }
 
-/// "Work in OpenThrottle": threads, pull requests and the branch, with the link-to-chat menu.
+/// "Work in OpenThrottle": plans first, then threads, pull requests and the branch, with the
+/// link-to-chat menu and "Create plan from issue".
 #[component]
 fn Work(detail: IssueDetailView) -> Element {
     let work = detail.work.clone();
@@ -944,9 +945,35 @@ fn Work(detail: IssueDetailView) -> Element {
         .link_new_chat_disabled_reason
         .clone()
         .unwrap_or_default();
+    let create_plan_tip = detail
+        .create_plan_disabled_reason
+        .clone()
+        .unwrap_or_default();
     rsx! {
         section { class: "props", aria_label: "{work.heading}",
             h2 { class: "props-title", "{work.heading}" }
+            for plan in work.plans.iter() {
+                {
+                    let open = plan.open.clone();
+                    let tip = match &plan.linked_label {
+                        Some(linked) => format!("{} \u{b7} {}\n{linked}", plan.title, plan.status_label),
+                        None => format!("{} \u{b7} {}", plan.title, plan.status_label),
+                    };
+                    rsx! {
+                        button {
+                            key: "{plan.plan_id}",
+                            r#type: "button",
+                            class: "props-row props-pick",
+                            title: "{tip}",
+                            onclick: move |_| send(open.clone()),
+                            Dot { tone: plan.tone, active: false }
+                            span { class: "props-label", "Plan" }
+                            span { class: "props-label issue-work-title", "{plan.title}" }
+                            span { class: "props-value toned {tone(plan.tone)}", "{plan.progress_label}" }
+                        }
+                    }
+                }
+            }
             if work.threads.is_empty() {
                 EmptyRow { label: "Thread", empty: work.threads_empty.clone() }
             } else {
@@ -1001,10 +1028,11 @@ fn Work(detail: IssueDetailView) -> Element {
                     span { class: "issue-branch-copy", "{branch.copy.label}" }
                 }
             }
+            div { class: "issue-work-actions",
             div { class: "issue-menu",
                 button {
                     r#type: "button",
-                    class: "btn issue-link-chat",
+                    class: "btn",
                     disabled: !link_enabled,
                     title: "{link_tip}",
                     aria_haspopup: "menu",
@@ -1051,6 +1079,19 @@ fn Work(detail: IssueDetailView) -> Element {
                         }
                     }
                 }
+            }
+            button {
+                r#type: "button",
+                class: "btn",
+                disabled: !detail.can_create_plan,
+                title: "{create_plan_tip}",
+                aria_busy: "{detail.creating_plan}",
+                onclick: |_| input(IssuesInput::CreatePlan),
+                "{detail.create_plan_label}"
+                if detail.creating_plan {
+                    span { class: "spinner", "…" }
+                }
+            }
             }
             if let Some(status) = &detail.link_chat_status {
                 div { class: "ws-status", role: "status", "{status}" }
@@ -1958,6 +1999,10 @@ mod tests {
             link_new_chat_disabled_reason: None,
             linking_chat: false,
             link_chat_status: Some("Linked to Fix the flaky test".to_owned()),
+            create_plan_label: "Create plan from issue".to_owned(),
+            can_create_plan: true,
+            create_plan_disabled_reason: None,
+            creating_plan: false,
             position: None,
             rail_title: String::new(),
             rail_note: String::new(),
@@ -1979,6 +2024,18 @@ mod tests {
             },
             work: ot_app_core::IssueWorkView {
                 heading: "Work in OpenThrottle".to_owned(),
+                plans: vec![ot_app_core::IssuePlanView {
+                    plan_id: "p1".to_owned(),
+                    title: "Command Center messages".to_owned(),
+                    label: "Plan \u{b7} Command Center messages \u{b7} 0/3".to_owned(),
+                    progress_label: "0/3".to_owned(),
+                    status_label: "Pending".to_owned(),
+                    tone: Tone::Neutral,
+                    linked_label: Some("Linked 2 h ago".to_owned()),
+                    open: ot_app_core::Intent::OpenPlan {
+                        plan_id: "p1".to_owned(),
+                    },
+                }],
                 threads: Vec::new(),
                 threads_empty: "None yet".to_owned(),
                 pull_requests: Vec::new(),

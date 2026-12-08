@@ -217,19 +217,35 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::Plans(event));
         }
         Effect::LoadPlan { plan_id } => {
-            let event = match load_plan(client, plan_id).await {
-                Ok((plan, tasks, runs)) => detail::Event::Loaded {
-                    plan_id,
-                    plan,
-                    tasks,
-                    runs,
-                },
+            let (event, found) = match load_plan(client, plan_id).await {
+                Ok((plan, tasks, runs)) => {
+                    let found = plan.is_some();
+                    let event = detail::Event::Loaded {
+                        plan_id,
+                        plan,
+                        tasks,
+                        runs,
+                    };
+                    (event, found)
+                }
                 Err(failure) => {
                     out.failed(&failure);
-                    detail::Event::LoadFailed { plan_id, failure }
+                    (detail::Event::LoadFailed { plan_id, failure }, false)
                 }
             };
             out.send(Event::Detail(event));
+            // The plan's issues follow it; a failure leaves the list as it was.
+            if found {
+                match client.plan_issue_links(plan_id).await {
+                    Ok(links) => {
+                        out.send(Event::Detail(detail::Event::IssueLinksLoaded {
+                            plan_id,
+                            links,
+                        }));
+                    }
+                    Err(failure) => out.failed(&failure),
+                }
+            }
         }
         Effect::ResolveItems { plan_id, ids } => match client.resolve_items(ids).await {
             Ok(items) => out.send(Event::Detail(detail::Event::ItemsResolved {
@@ -2306,6 +2322,7 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::UnlinkChatIssue { .. }
         | Effect::LinkIssueToChat { .. }
         | Effect::LinkIssueToNewChat { .. }
+        | Effect::CreatePlanFromIssue { .. }
         | Effect::AskAgentAboutIssue { .. }) => issues::perform(client, effect, out).await,
         Effect::Persist
         | Effect::RepositoryDebounce { .. }
