@@ -1,4 +1,4 @@
-//! The OpenCode driver against the recorded sessions in `fixtures/replays/opencode` (opencode 1.19.6,
+//! The OpenCode driver against the recorded sessions in `fixtures/replays/opencode` (opencode 2.4.1,
 //! OpenCode Zen's free `opencode/big-pickle`).
 
 use std::path::{Path, PathBuf};
@@ -27,7 +27,7 @@ fn recordings() -> anyhow::Result<Vec<Recording>> {
         .map(|p| Recording::load(p))
         .collect::<Result<_, _>>()?;
     anyhow::ensure!(
-        recordings.len() >= 15,
+        recordings.len() >= 16,
         "expected every scenario, fork included"
     );
     Ok(recordings)
@@ -224,6 +224,19 @@ fn scenarios_decode_to_the_right_events() -> anyhow::Result<()> {
     assert!(!tools(&denied).contains(&"write"));
     assert_eq!(finished(&denied).and_then(|(_, r)| r), Some("denied."));
     assert_eq!(tools(&decode(&recording("accept-edits")?)), ["write"]);
+    // Supervised denies the automation tools: Code Mode no longer has `automation.create`, so
+    // the run cannot schedule a prompt that outlives it (plan 4d660f18).
+    let automation = recording("automation-denied")?;
+    assert!(
+        automation
+            .stdout
+            .iter()
+            .any(|line| line.contains("Unknown tool 'automation.create'")),
+        "automation-denied"
+    );
+    let automation = decode(&automation);
+    assert_eq!(tools(&automation), ["execute"]);
+    assert_eq!(finished(&automation).and_then(|(_, r)| r), Some("denied"));
     // OpenCode 2 calls its command tool `shell` (1.x: `bash`); the `bash` permission rule still
     // governs it.
     assert!(tools(&decode(&recording("full-access")?)).contains(&"shell"));

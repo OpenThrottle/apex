@@ -14,9 +14,12 @@
 //!
 //! | Access | Rules | Flag |
 //! | --- | --- | --- |
-//! | supervised | `edit` and `bash` denied | |
-//! | auto-accept edits | `edit` allowed, `bash` denied | |
-//! | full access | `edit` and `bash` allowed | `--auto` |
+//! | supervised | `edit`, `bash` and `automation_*` denied, `automations` off | |
+//! | auto-accept edits | `edit` allowed, `bash` and `automation_*` denied, `automations` off | |
+//! | full access | `edit`, `bash` and `automation_*` allowed | `--auto` |
+//!
+//! Automations are denied because one outlives the run: it fires later under OpenCode's
+//! background service and the user's own permissions ([`OpencodeDriver::permission_rules`]).
 //!
 //! Every mode denies `external_directory` except the extra directories of the request, so the
 //! working directory plus those is the whole workspace. A denied call ends `error` with "The user
@@ -211,16 +214,25 @@ impl OpencodeDriver {
         format!("{{{}}}", Self::permission_rules(permission, add_dirs))
     }
 
-    /// The `"permission":{…}` member of the inline config, without the braces around it, so
-    /// another driver of the same CLI can put its own members beside it ([`crate::local`]).
+    /// The access mode's members of the inline config, without the braces around them, so
+    /// another driver of the same CLI can put its own members beside them ([`crate::local`]):
+    /// `"permission":{…}`, and in supervised and accept-edits `"automations":false`.
     /// Written by hand: rule order matters (the last match wins), and a JSON map would sort the
     /// keys.
+    ///
+    /// Supervised and accept-edits also deny the automation tools (`automation_*`) and turn
+    /// automations off. An automation is saved in OpenCode's data-dir database, outlives the
+    /// `--standalone` server and fires later under whichever server opens that database next,
+    /// with the user's own permissions: a prompt automation is not checked when it is created, so
+    /// it would get a shell command run after the run ends (probed on 2.4.1, plan 4d660f18).
+    /// `execute` (Code Mode) and subagents stay allowed: `bash: deny` already takes `shell` out of
+    /// both.
     #[must_use]
     pub fn permission_rules(permission: PermissionMode, add_dirs: &[PathBuf]) -> String {
-        let (edit, bash) = match permission {
-            PermissionMode::Default => ("deny", "deny"),
-            PermissionMode::AcceptEdits => ("allow", "deny"),
-            PermissionMode::Bypass => ("allow", "allow"),
+        let (edit, bash, automation) = match permission {
+            PermissionMode::Default => ("deny", "deny", "deny"),
+            PermissionMode::AcceptEdits => ("allow", "deny", "deny"),
+            PermissionMode::Bypass => ("allow", "allow", "allow"),
         };
         let mut dirs = vec![format!("{}:\"deny\"", quoted("*"))];
         for dir in add_dirs {
@@ -228,10 +240,14 @@ impl OpencodeDriver {
             let dir = dir.trim_end_matches('/');
             dirs.push(format!("{}:\"allow\"", quoted(&format!("{dir}/**"))));
         }
-        format!(
-            "\"permission\":{{\"edit\":\"{edit}\",\"bash\":\"{bash}\",\"external_directory\":{{{}}}}}",
+        let mut rules = format!(
+            "\"permission\":{{\"edit\":\"{edit}\",\"bash\":\"{bash}\",\"automation_*\":\"{automation}\",\"external_directory\":{{{}}}}}",
             dirs.join(",")
-        )
+        );
+        if automation == "deny" {
+            rules.push_str(",\"automations\":false");
+        }
+        rules
     }
 
     /// What a driver of this CLI declares, as `id` and `name` offering `models`: every access
@@ -599,6 +615,23 @@ mod tests {
         assert!(
             OpencodeDriver::args(&request(PermissionMode::Bypass)).contains(&"--auto".to_owned())
         );
+        Ok(())
+    }
+
+    #[test]
+    fn only_full_access_lets_the_run_schedule_an_automation() -> anyhow::Result<()> {
+        let rules = |p| -> anyhow::Result<Value> {
+            Ok(serde_json::from_str(&OpencodeDriver::config(p, &[]))?)
+        };
+        for mode in [PermissionMode::Default, PermissionMode::AcceptEdits] {
+            let config = rules(mode)?;
+            assert_eq!(config["permission"]["automation_*"], "deny", "{config}");
+            assert_eq!(config["automations"], false, "{config}");
+            assert!(config["permission"].get("execute").is_none(), "{config}");
+        }
+        let full = rules(PermissionMode::Bypass)?;
+        assert_eq!(full["permission"]["automation_*"], "allow");
+        assert!(full.get("automations").is_none(), "{full}");
         Ok(())
     }
 
