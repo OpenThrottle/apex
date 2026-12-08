@@ -1,4 +1,4 @@
-//! Settings › Worktrees › Browser (plan 01a25310): where the dedicated browser profile lives, which
+//! Settings › Browser (plan 01a25310): where the dedicated browser profile lives, which
 //! browser is installed, and the two things to do with it: open it in a visible window to sign in to a
 //! site, and clear it. A sub-model of the settings screen, built like [`crate::local_models_settings`].
 //!

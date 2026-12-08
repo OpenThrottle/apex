@@ -381,6 +381,9 @@ pub enum Effect {
     SetWake {
         enabled: bool,
     },
+    /// Read which repositories have settings of their own (`settings.overrides`), for the
+    /// scope bar's status line on Worktrees, Source control and Issues.
+    LoadSettingsOverrides,
     /// Read a scope's worktree settings (OT plan 4ae66d2c).
     LoadWorktreeSettings {
         scope: SettingsScope,

@@ -13,10 +13,11 @@
 //! (`model.status`, see [`crate::model_fetch`]) and fill `SettingsView::model`; `search_mode` is still
 //! how the last search was answered.
 //!
-//! Settings is split into pages (OT plan a276701b), [`SettingsPage`]: General (connection, search,
-//! offline cache and dictation), Appearance (see [`crate::appearance`]), Agents, Worktrees, Source control, Issues, MCP
-//! Servers, Connected agents (see [`crate::agent_clients_settings`]) and Devices (phone access and
-//! pairing). The page is part of the route; this screen keeps the one on show so that opening or
+//! Settings is split into 14 pages in 5 groups (OT plans a276701b and 01a253e4), [`SettingsPage`]
+//! and [`SettingsGroup`]: App (General, Appearance, Terminal, Dictation), Agents (Agent CLIs,
+//! Models, MCP & Skills, Browser, Connected agents), Repositories (Worktrees, Source control,
+//! Issues), Automation (Scheduled runs) and Access (Devices). Identifiers from before the
+//! regrouping still resolve, to the page their rows moved to ([`SettingsPage::from_id`]). The page is part of the route; this screen keeps the one on show so that opening or
 //! refreshing a page loads only what that page shows, and so the pairing poll runs only while
 //! Devices is showing. The Worktrees (OT plan 4ae66d2c) and MCP servers sections are sub-models of
 //! this screen, [`WorktreesSettings`] and [`McpSettings`]. See [`crate::worktree_settings`].
@@ -45,47 +46,128 @@ use crate::terminal_settings::{self, TerminalSettings, TerminalSettingsView};
 use crate::textgen_settings::{self, TextGenSettings, TextGenSettingsView};
 use crate::worktree_settings::{self, WorktreeSettingsView, WorktreesSettings};
 
-/// One page of Settings. The order of [`SettingsPage::ALL`] is the order both UIs list them in.
+/// One page of Settings. The order of [`SettingsPage::ALL`] is the order both UIs list them in:
+/// grouped by [`SettingsGroup`], in the group's order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SettingsPage {
-    /// Connection, search, the offline cache, dictation and the shell the integrated terminal
-    /// runs: what opening Settings shows.
+    /// Connection, search, the offline cache, loops and the composer: what opening Settings shows.
     #[default]
     General,
-    /// The colour scheme, palette, accent, fonts and text size, and the terminal's font, size and
-    /// theme.
+    /// The colour scheme, palette, accent, fonts and text size.
     Appearance,
-    /// The agent CLIs: versions, login and the billed account.
-    Agents,
+    /// The shell the integrated terminal runs, and its font, size and theme.
+    Terminal,
+    /// The speech model dictation runs on, its download and how dictation has been used.
+    Dictation,
+    /// The agent CLIs: versions, login and the billed account, and the folders agents are found
+    /// in. Was "Agents".
+    AgentClis,
+    /// The background text generator (titles, branch names, commit and PR text) and the local
+    /// models endpoint. Was part of "Agents".
+    Models,
+    /// The MCP servers and skills agent runs can use.
+    Mcp,
+    /// The dedicated browser profile agents sign in with. Was part of "Worktrees".
+    Browser,
+    /// The outside agents that use OpenThrottle through `ot-mcp`, and setting one up (plan
+    /// 01a23a7f).
+    ConnectedAgents,
     /// Where worktrees go, how their branches are named and when they are cleaned up.
     Worktrees,
     /// The version control systems, forges and pull request defaults.
     SourceControl,
     /// Which issue tracker a repository's issues come from, and the Linear and Jira logins.
     Issues,
-    /// The MCP servers agent runs can use.
-    Mcp,
-    /// The outside agents that use OpenThrottle through `ot-mcp`, and setting one up (plan
-    /// 01a23a7f).
-    ConnectedAgents,
+    /// Waking the Mac, notifying about runs and the worktrees scheduled runs left behind. Was
+    /// split over "General" and "Worktrees".
+    ScheduledRuns,
     /// Phone access, pairing and the paired devices.
     Devices,
 }
 
-impl SettingsPage {
-    /// Every page, in the order they are listed: General first, then the rest alphabetically by
-    /// [`Self::label`] (a test keeps it so).
-    pub const ALL: [Self; 9] = [
-        Self::General,
+/// A heading the Settings sidebar lists pages under. The order of [`SettingsGroup::ALL`] is the
+/// order they are listed in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SettingsGroup {
+    /// This app: General, Appearance, Terminal and Dictation.
+    #[default]
+    App,
+    /// What agents run with: their CLIs, models, MCP and skills, the browser, and outside agents.
+    Agents,
+    /// Per repository, with defaults: worktrees, source control and issues.
+    Repositories,
+    /// Runs that start on their own.
+    Automation,
+    /// Who else reaches this daemon: phones.
+    Access,
+}
+
+impl SettingsGroup {
+    /// Every group, in the order they are listed.
+    pub const ALL: [Self; 5] = [
+        Self::App,
         Self::Agents,
-        Self::Appearance,
-        Self::ConnectedAgents,
-        Self::Devices,
-        Self::Issues,
-        Self::Mcp,
-        Self::SourceControl,
-        Self::Worktrees,
+        Self::Repositories,
+        Self::Automation,
+        Self::Access,
     ];
+
+    /// The group's heading.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::App => "App",
+            Self::Agents => "Agents",
+            Self::Repositories => "Repositories",
+            Self::Automation => "Automation",
+            Self::Access => "Access",
+        }
+    }
+
+    /// The group's pages, in the order they are listed.
+    #[must_use]
+    pub fn pages(self) -> Vec<SettingsPage> {
+        SettingsPage::ALL
+            .into_iter()
+            .filter(|page| page.group() == self)
+            .collect()
+    }
+}
+
+impl SettingsPage {
+    /// Every page, in the order they are listed: by group, in each group's order.
+    pub const ALL: [Self; 14] = [
+        Self::General,
+        Self::Appearance,
+        Self::Terminal,
+        Self::Dictation,
+        Self::AgentClis,
+        Self::Models,
+        Self::Mcp,
+        Self::Browser,
+        Self::ConnectedAgents,
+        Self::Worktrees,
+        Self::SourceControl,
+        Self::Issues,
+        Self::ScheduledRuns,
+        Self::Devices,
+    ];
+
+    /// The group the page is listed under.
+    #[must_use]
+    pub const fn group(self) -> SettingsGroup {
+        match self {
+            Self::General | Self::Appearance | Self::Terminal | Self::Dictation => {
+                SettingsGroup::App
+            }
+            Self::AgentClis | Self::Models | Self::Mcp | Self::Browser | Self::ConnectedAgents => {
+                SettingsGroup::Agents
+            }
+            Self::Worktrees | Self::SourceControl | Self::Issues => SettingsGroup::Repositories,
+            Self::ScheduledRuns => SettingsGroup::Automation,
+            Self::Devices => SettingsGroup::Access,
+        }
+    }
 
     /// The page's name, as the sidebar and the page's title show it.
     #[must_use]
@@ -93,13 +175,116 @@ impl SettingsPage {
         match self {
             Self::General => "General",
             Self::Appearance => "Appearance",
-            Self::Agents => "Agents",
+            Self::Terminal => "Terminal",
+            Self::Dictation => "Dictation",
+            Self::AgentClis => "Agent CLIs",
+            Self::Models => "Models",
+            Self::Mcp => "MCP & Skills",
+            Self::Browser => "Browser",
+            Self::ConnectedAgents => "Connected agents",
             Self::Worktrees => "Worktrees",
             Self::SourceControl => "Source control",
             Self::Issues => "Issues",
-            Self::Mcp => "MCP & Skills",
-            Self::ConnectedAgents => "Connected agents",
+            Self::ScheduledRuns => "Scheduled runs",
             Self::Devices => "Devices",
+        }
+    }
+
+    /// The one line under the page's title.
+    #[must_use]
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::General => "The daemon connection, search, the offline cache and the composer.",
+            Self::Appearance => "Colour scheme, palette, accent, fonts and text size.",
+            Self::Terminal => "The shell the integrated terminal runs, and how it looks.",
+            Self::Dictation => "The speech model dictation runs on, and how much you have used it.",
+            Self::AgentClis => {
+                "The agent CLIs on this Mac: versions, logins and the account each one bills."
+            }
+            Self::Models => {
+                "What writes titles, branch names and commit text, and your local models."
+            }
+            Self::Mcp => "The MCP servers and skills agent runs can use.",
+            Self::Browser => "The signed-in browser profile agents use, and the sites it may open.",
+            Self::ConnectedAgents => "Outside agents that use OpenThrottle through ot-mcp.",
+            Self::Worktrees => {
+                "Where worktrees go, how their branches are named and when they are cleaned up."
+            }
+            Self::SourceControl => "Version control, forges and pull request defaults.",
+            Self::Issues => "Where each repository's issues come from, and tracker logins.",
+            Self::ScheduledRuns => {
+                "Waking this Mac, notifications, and the worktrees scheduled runs leave behind."
+            }
+            Self::Devices => "Phone access, pairing and the devices you have paired.",
+        }
+    }
+
+    /// The page has per-repository overrides, so it shows the scope bar under its header.
+    #[must_use]
+    pub const fn per_repository(self) -> bool {
+        matches!(self, Self::Worktrees | Self::SourceControl | Self::Issues)
+    }
+
+    /// The page's stable identifier, for deep links (`OT_APP_SETTINGS_SECTION`).
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Appearance => "appearance",
+            Self::Terminal => "terminal",
+            Self::Dictation => "dictation",
+            Self::AgentClis => "agent-clis",
+            Self::Models => "models",
+            Self::Mcp => "mcp",
+            Self::Browser => "browser",
+            Self::ConnectedAgents => "connected-agents",
+            Self::Worktrees => "worktrees",
+            Self::SourceControl => "source-control",
+            Self::Issues => "issues",
+            Self::ScheduledRuns => "scheduled-runs",
+            Self::Devices => "devices",
+        }
+    }
+
+    /// The page an identifier names: a page's [`Self::id`], or one from before the regrouping
+    /// (`agents`, `local-models`, `scheduled-worktrees` …), which lands on the page its rows
+    /// moved to.
+    #[must_use]
+    pub fn from_id(id: &str) -> Option<Self> {
+        if let Some(page) = Self::ALL.into_iter().find(|page| page.id() == id) {
+            return Some(page);
+        }
+        Some(match id {
+            "agents" => Self::AgentClis,
+            "local-models" | "textgen" | "background-text" => Self::Models,
+            "mcp-servers" | "skills" => Self::Mcp,
+            "shell" => Self::Terminal,
+            "scheduled-worktrees" | "wake" | "notifications" => Self::ScheduledRuns,
+            _ => return None,
+        })
+    }
+
+    /// The page a section's scroll anchor ([`SettingsReveal::anchor`]) sits on, so a request for
+    /// a section opens the page that now holds it.
+    #[must_use]
+    pub fn of_anchor(anchor: &str) -> Option<Self> {
+        Some(match anchor {
+            dictation_settings::ANCHOR => Self::Dictation,
+            local_models_settings::ANCHOR => Self::Models,
+            browser_settings::ANCHOR => Self::Browser,
+            mcp_settings::ANCHOR => Self::Mcp,
+            agent_clients_settings::ANCHOR => Self::ConnectedAgents,
+            _ => return None,
+        })
+    }
+
+    fn entry(self, selected: Self) -> SettingsPageEntry {
+        SettingsPageEntry {
+            page: self,
+            group: self.group(),
+            label: self.label().to_owned(),
+            description: self.description().to_owned(),
+            selected: self == selected,
         }
     }
 
@@ -108,23 +293,49 @@ impl SettingsPage {
     pub fn entries(selected: Self) -> Vec<SettingsPageEntry> {
         Self::ALL
             .into_iter()
-            .map(|page| SettingsPageEntry {
-                page,
-                label: page.label().to_owned(),
-                selected: page == selected,
+            .map(|page| page.entry(selected))
+            .collect()
+    }
+
+    /// The entries under their group headings, with `selected` marked: the Settings sidebar.
+    #[must_use]
+    pub fn groups(selected: Self) -> Vec<SettingsGroupEntry> {
+        SettingsGroup::ALL
+            .into_iter()
+            .map(|group| SettingsGroupEntry {
+                group,
+                label: group.label().to_owned(),
+                pages: group
+                    .pages()
+                    .into_iter()
+                    .map(|page| page.entry(selected))
+                    .collect(),
             })
             .collect()
     }
 }
 
-/// A page of Settings as a list shows it: the sidebar's sub-items under Settings, a narrow
-/// layout's page picker and the phone's index list.
+/// A page of Settings as a list shows it: the Settings sidebar, a narrow layout's page picker and
+/// the phone's index list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SettingsPageEntry {
     pub page: SettingsPage,
+    /// The group it is listed under.
+    pub group: SettingsGroup,
+    /// The page's name, also its title.
     pub label: String,
+    /// The one line under the page's title.
+    pub description: String,
     /// It is the page on show.
     pub selected: bool,
+}
+
+/// A group heading of the Settings sidebar and the pages under it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingsGroupEntry {
+    pub group: SettingsGroup,
+    pub label: String,
+    pub pages: Vec<SettingsPageEntry>,
 }
 
 /// What can happen to the settings screen.
@@ -227,6 +438,8 @@ pub enum Event {
     AgentClients(agent_clients_settings::Event),
     /// Something in the Source control section.
     SourceControl(source_control::Event),
+    /// Which repositories have settings of their own arrived (`Effect::LoadSettingsOverrides`).
+    OverridesLoaded(Vec<ot_client::RepositoryOverrides>),
     /// Something in the Issues section.
     Issues(issue_settings::Event),
     /// Something in the shell rows (General page).
@@ -256,7 +469,7 @@ pub enum Event {
     RefreshAgentsTapped,
 }
 
-/// Settings › Agents › Extra PATH folders. Every string is final copy.
+/// Settings › Agent CLIs › Extra PATH folders. Every string is final copy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtraPathView {
     pub title: String,
@@ -380,6 +593,8 @@ pub struct SettingsView {
     pub page: SettingsPage,
     /// Every page, in order, with `page` selected.
     pub pages: Vec<SettingsPageEntry>,
+    /// The same pages under their group headings: the Settings sidebar.
+    pub groups: Vec<SettingsGroupEntry>,
     /// Where the app connects: the daemon's socket path (or "Demo data").
     pub socket_path: String,
     /// "Connected", "Connecting…" or "Offline".
@@ -426,11 +641,11 @@ pub struct SettingsView {
     pub agents_path_note: Option<AgentPathNoteView>,
     /// The `extra_path` folders and the PATH agents run with. `None` until `path.get` has answered.
     pub extra_path: Option<ExtraPathView>,
-    /// Which generator writes chat titles, branch names and commit and PR text (Agents page).
+    /// Which generator writes chat titles, branch names and commit and PR text (Models page).
     pub textgen: TextGenSettingsView,
-    /// The local models endpoint the `local` agent runs on (Agents page).
+    /// The local models endpoint the `local` agent runs on (Models page).
     pub local_models: LocalModelsSettingsView,
-    /// The browser profile: its folder, the sign-in window and clearing it (Worktrees page).
+    /// The browser profile: its folder, the sign-in window and clearing it (Browser page).
     pub browser: BrowserSettingsView,
     /// The outside agents connected through `ot-mcp` (Connected agents page).
     pub agent_clients: AgentClientsSettingsView,
@@ -452,8 +667,8 @@ pub struct SettingsView {
     pub source_control: SourceControlView,
     /// Which tracker issues come from, and the Linear and Jira logins and bindings.
     pub issues: IssueSettingsView,
-    /// The shell terminals run and its arguments (General page). The terminal's font, size and
-    /// theme rows sit on the Appearance page, from the device's prefs:
+    /// The shell terminals run and its arguments (Terminal page). The terminal's font, size and
+    /// theme rows sit on the same page, from the device's prefs:
     /// [`crate::AppearancePrefs::terminal_page`].
     pub terminal: TerminalSettingsView,
     /// The worktrees scheduled runs left behind: size, run, dirty or unpushed, and removing them.
@@ -481,9 +696,12 @@ pub struct SettingsView {
 /// once per request, and again when the same section is asked for a second time.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SettingsReveal {
-    /// The section's id, such as [`dictation_settings::ANCHOR`].
+    /// The section's id, such as [`dictation_settings::ANCHOR`], or a row's
+    /// [`crate::setting_key`].
     pub anchor: String,
     pub token: u64,
+    /// Highlight it for a moment once there: a Search settings hit.
+    pub highlight: bool,
 }
 
 /// `a, b` or one per line, as a list; empty entries and repeats dropped.
@@ -555,6 +773,8 @@ pub struct SettingsScreen {
     /// often dictated text was edited before sending.
     dictation_usage: Option<String>,
     reveal: Option<SettingsReveal>,
+    /// The last scroll request's token, kept when the request is cleared so the next one differs.
+    reveal_token: u64,
     /// The page on show, or last on show while Settings is off screen.
     page: SettingsPage,
     /// Settings is on screen (between `Opened` and `Left`).
@@ -609,6 +829,7 @@ impl SettingsScreen {
             dictation_model: DictationModelView::default(),
             dictation_usage: None,
             reveal: None,
+            reveal_token: 0,
             page: SettingsPage::General,
             showing: false,
         }
@@ -631,10 +852,20 @@ impl SettingsScreen {
 
     /// Scroll to the section `anchor` names.
     pub(crate) fn reveal(&mut self, anchor: &str) {
-        let token = self.reveal.as_ref().map_or(1, |r| r.token + 1);
+        self.reveal_with(anchor, false);
+    }
+
+    /// Scroll to the row whose `setting_key` is `key`, and highlight it.
+    pub(crate) fn reveal_row(&mut self, key: &str) {
+        self.reveal_with(key, true);
+    }
+
+    fn reveal_with(&mut self, anchor: &str, highlight: bool) {
+        self.reveal_token += 1;
         self.reveal = Some(SettingsReveal {
             anchor: anchor.to_owned(),
-            token,
+            token: self.reveal_token,
+            highlight,
         });
     }
 
@@ -1001,9 +1232,24 @@ impl SettingsScreen {
                 self.wake_error = message;
                 vec![Effect::LoadWake]
             }
-            Event::Worktrees(event) => self.worktrees.update(event),
-            Event::SourceControl(event) => self.source_control.update(event),
-            Event::Issues(event) => self.issues.update(event),
+            Event::Worktrees(event) => {
+                let saved = matches!(event, worktree_settings::Event::Saved { .. });
+                with_overrides(self.worktrees.update(event), saved)
+            }
+            Event::SourceControl(event) => {
+                let written = matches!(event, source_control::Event::Written { .. });
+                with_overrides(self.source_control.update(event), written)
+            }
+            Event::Issues(event) => {
+                let written = matches!(event, issue_settings::Event::Written { .. });
+                with_overrides(self.issues.update(event), written)
+            }
+            Event::OverridesLoaded(overrides) => {
+                self.worktrees.set_overrides(&overrides);
+                self.source_control.set_overrides(&overrides);
+                self.issues.set_overrides(&overrides);
+                Vec::new()
+            }
             Event::Terminal(event) => self.terminal.update(event),
             Event::ScheduledWorktrees(event) => self.scheduled_worktrees.update(event),
             Event::TextGen(event) => self.textgen.update(event),
@@ -1092,42 +1338,49 @@ impl SettingsScreen {
             return Vec::new();
         }
         match self.page {
-            SettingsPage::General => {
-                let mut effects = vec![Effect::Ping];
-                if self.pairing_unavailable.is_none() {
-                    effects.push(Effect::LoadWake);
-                }
-                // The shell is the daemon's.
-                effects.extend(self.terminal.update(terminal_settings::Event::Opened));
-                effects
-            }
-            // Held on the device, the terminal's font, size and theme too: nothing to load.
+            SettingsPage::General => vec![Effect::Ping],
+            // Held on the device: nothing to load.
             SettingsPage::Appearance => Vec::new(),
-            SettingsPage::Agents => {
-                let mut effects = vec![Effect::LoadAgents];
-                effects.extend(self.textgen.update(textgen_settings::Event::Opened));
+            // The shell is the daemon's; the font, size and theme are held on the device.
+            SettingsPage::Terminal => self.terminal.update(terminal_settings::Event::Opened),
+            // The speech model's state is the app's (`dictation_model`), checked as it opens.
+            SettingsPage::Dictation => Vec::new(),
+            SettingsPage::AgentClis => vec![Effect::LoadAgents],
+            SettingsPage::Models => {
+                let mut effects = self.textgen.update(textgen_settings::Event::Opened);
                 effects.extend(
                     self.local_models
                         .update(local_models_settings::Event::Opened),
                 );
                 effects
             }
-            SettingsPage::Worktrees => {
-                let mut effects = self.worktrees.update(worktree_settings::Event::Opened);
+            SettingsPage::Browser => self.browser.update(browser_settings::Event::Shown),
+            SettingsPage::Worktrees => with_overrides(
+                self.worktrees.update(worktree_settings::Event::Opened),
+                self.online,
+            ),
+            SettingsPage::ScheduledRuns => {
+                let mut effects = Vec::new();
+                if self.pairing_unavailable.is_none() {
+                    effects.push(Effect::LoadWake);
+                }
                 effects.extend(
                     self.scheduled_worktrees
                         .update(scheduled_worktrees::Event::Opened),
                 );
-                effects.extend(self.browser.update(browser_settings::Event::Shown));
                 effects
             }
             // Reading it asks the forge CLIs what they are, so it waits until the page opens.
-            SettingsPage::SourceControl => self
-                .source_control
-                .update(source_control::Event::Input(SourceControlInput::Open)),
-            SettingsPage::Issues => self
-                .issues
-                .update(issue_settings::Event::Input(IssueSettingsInput::Open)),
+            SettingsPage::SourceControl => with_overrides(
+                self.source_control
+                    .update(source_control::Event::Input(SourceControlInput::Open)),
+                self.online,
+            ),
+            SettingsPage::Issues => with_overrides(
+                self.issues
+                    .update(issue_settings::Event::Input(IssueSettingsInput::Open)),
+                self.online,
+            ),
             SettingsPage::Mcp => self.mcp.update(mcp_settings::Event::Opened),
             SettingsPage::ConnectedAgents => self
                 .agent_clients
@@ -1338,6 +1591,7 @@ impl SettingsScreen {
         SettingsView {
             page: self.page,
             pages: SettingsPage::entries(self.page),
+            groups: SettingsPage::groups(self.page),
             socket_path: self.socket_path.clone(),
             connection_label: connection.0.to_owned(),
             connection_tone: connection.1,
@@ -1433,6 +1687,15 @@ impl SettingsScreen {
     }
 }
 
+/// `effects`, plus a fresh read of which repositories have their own settings when `reload`:
+/// a per-repository page opened, or saved something.
+fn with_overrides(mut effects: Vec<Effect>, reload: bool) -> Vec<Effect> {
+    if reload {
+        effects.push(Effect::LoadSettingsOverrides);
+    }
+    effects
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1442,21 +1705,90 @@ mod tests {
     }
 
     #[test]
+    fn the_scope_bars_count_comes_from_the_overrides_list_and_follows_a_save() {
+        let mut screen = SettingsScreen::new("/tmp/otd.sock".to_owned(), None);
+        screen.set_online(true);
+        open(&mut screen, SettingsPage::SourceControl);
+        let status = |screen: &SettingsScreen| {
+            let view = screen.view(("", Tone::Neutral, None));
+            (
+                view.worktrees.scope_status,
+                view.source_control.scope_status,
+                view.issues.scope_status,
+            )
+        };
+        assert_eq!(
+            status(&screen),
+            (
+                "The defaults".to_owned(),
+                "The defaults".to_owned(),
+                "The defaults".to_owned()
+            )
+        );
+        let one = ot_client::domain::RepositoryId::new_v7();
+        let two = ot_client::domain::RepositoryId::new_v7();
+        screen.update(Event::OverridesLoaded(vec![
+            ot_client::RepositoryOverrides {
+                repository_id: one,
+                keys: vec![
+                    ot_client::domain::SettingKey::SourceControlDraft,
+                    ot_client::domain::SettingKey::IssuesTracker,
+                ],
+                worktrees: true,
+            },
+            ot_client::RepositoryOverrides {
+                repository_id: two,
+                keys: vec![ot_client::domain::SettingKey::ForgeKind],
+                worktrees: false,
+            },
+        ]));
+        assert_eq!(
+            status(&screen),
+            (
+                "The defaults · 1 repository has its own".to_owned(),
+                "The defaults · 2 repositories have their own".to_owned(),
+                "The defaults · 1 repository has its own".to_owned()
+            )
+        );
+        // A write on any of the three pages reads the list again.
+        let scope = ot_client::domain::SettingsScope::Global;
+        assert_eq!(
+            screen.update(Event::SourceControl(source_control::Event::Written {
+                scope
+            })),
+            [
+                Effect::LoadSourceControl {
+                    scope,
+                    refresh: false
+                },
+                Effect::LoadSettingsOverrides,
+            ]
+        );
+    }
+
+    #[test]
     fn each_page_loads_only_what_it_shows_and_only_when_online() {
         let mut screen = SettingsScreen::new("/tmp/otd.sock".to_owned(), None);
         assert_eq!(open(&mut screen, SettingsPage::General), []);
         screen.set_online(true);
+        assert_eq!(open(&mut screen, SettingsPage::General), [Effect::Ping]);
+        assert_eq!(open(&mut screen, SettingsPage::Appearance), []);
         assert_eq!(
-            open(&mut screen, SettingsPage::General),
-            [Effect::Ping, Effect::LoadWake, Effect::LoadTerminalSettings]
+            open(&mut screen, SettingsPage::Terminal),
+            [Effect::LoadTerminalSettings]
+        );
+        assert_eq!(open(&mut screen, SettingsPage::Dictation), []);
+        assert_eq!(
+            open(&mut screen, SettingsPage::AgentClis),
+            [Effect::LoadAgents]
         );
         assert_eq!(
-            open(&mut screen, SettingsPage::Agents),
-            [
-                Effect::LoadAgents,
-                Effect::LoadTextGen,
-                Effect::LoadLocalModels
-            ]
+            open(&mut screen, SettingsPage::Models),
+            [Effect::LoadTextGen, Effect::LoadLocalModels]
+        );
+        assert_eq!(
+            open(&mut screen, SettingsPage::Browser),
+            [Effect::LoadBrowser]
         );
         assert_eq!(
             open(&mut screen, SettingsPage::Worktrees),
@@ -1469,22 +1801,34 @@ mod tests {
                     token: 1,
                     after: None,
                 },
-                Effect::LoadScheduledWorktrees { token: 1 },
-                Effect::LoadBrowser
+                Effect::LoadSettingsOverrides,
+            ]
+        );
+        assert_eq!(
+            open(&mut screen, SettingsPage::ScheduledRuns),
+            [
+                Effect::LoadWake,
+                Effect::LoadScheduledWorktrees { token: 1 }
             ]
         );
         assert_eq!(
             open(&mut screen, SettingsPage::SourceControl),
-            [Effect::LoadSourceControl {
-                scope: ot_client::domain::SettingsScope::Global,
-                refresh: false
-            }]
+            [
+                Effect::LoadSourceControl {
+                    scope: ot_client::domain::SettingsScope::Global,
+                    refresh: false
+                },
+                Effect::LoadSettingsOverrides,
+            ]
         );
         assert_eq!(
             open(&mut screen, SettingsPage::Issues),
-            [Effect::LoadIssueSettings {
-                scope: ot_client::domain::SettingsScope::Global
-            }]
+            [
+                Effect::LoadIssueSettings {
+                    scope: ot_client::domain::SettingsScope::Global
+                },
+                Effect::LoadSettingsOverrides,
+            ]
         );
         assert_eq!(
             open(&mut screen, SettingsPage::Mcp),
@@ -1512,14 +1856,10 @@ mod tests {
             screen.update(Event::Refresh),
             open(&mut screen, SettingsPage::Devices)
         );
-        open(&mut screen, SettingsPage::Agents);
+        open(&mut screen, SettingsPage::Models);
         assert_eq!(
             screen.update(Event::Refresh),
-            [
-                Effect::LoadAgents,
-                Effect::LoadTextGen,
-                Effect::LoadLocalModels
-            ]
+            [Effect::LoadTextGen, Effect::LoadLocalModels]
         );
     }
 
@@ -1650,32 +1990,140 @@ mod tests {
     }
 
     #[test]
-    fn the_general_page_reads_the_shell_settings_when_it_opens() {
+    fn the_terminal_page_reads_the_shell_settings_when_it_opens() {
         let mut screen = online();
         let effects = screen.update(Event::Opened {
-            page: SettingsPage::General,
+            page: SettingsPage::Terminal,
         });
         assert!(
             effects.contains(&Effect::LoadTerminalSettings),
             "{effects:?}"
         );
         assert_eq!(view(&screen).terminal.shell.label, "Shell");
-        let effects = screen.update(Event::Opened {
-            page: SettingsPage::Appearance,
-        });
-        assert!(!effects.contains(&Effect::LoadTerminalSettings));
+        for page in [SettingsPage::General, SettingsPage::Appearance] {
+            let effects = screen.update(Event::Opened { page });
+            assert!(!effects.contains(&Effect::LoadTerminalSettings), "{page:?}");
+        }
     }
 
     #[test]
-    fn general_leads_and_every_other_page_is_listed_alphabetically() {
-        assert_eq!(SettingsPage::ALL[0], SettingsPage::General);
-        let rest: Vec<String> = SettingsPage::ALL[1..]
-            .iter()
-            .map(|page| page.label().to_lowercase())
+    fn fourteen_pages_are_listed_in_five_groups_in_order() {
+        let listed: Vec<(&str, Vec<&str>)> = SettingsGroup::ALL
+            .into_iter()
+            .map(|group| {
+                (
+                    group.label(),
+                    group.pages().into_iter().map(SettingsPage::label).collect(),
+                )
+            })
             .collect();
-        let mut sorted = rest.clone();
-        sorted.sort();
-        assert_eq!(rest, sorted, "a new page goes in its alphabetical place");
+        assert_eq!(
+            listed,
+            [
+                (
+                    "App",
+                    vec!["General", "Appearance", "Terminal", "Dictation"]
+                ),
+                (
+                    "Agents",
+                    vec![
+                        "Agent CLIs",
+                        "Models",
+                        "MCP & Skills",
+                        "Browser",
+                        "Connected agents"
+                    ]
+                ),
+                (
+                    "Repositories",
+                    vec!["Worktrees", "Source control", "Issues"]
+                ),
+                ("Automation", vec!["Scheduled runs"]),
+                ("Access", vec!["Devices"]),
+            ]
+        );
+        // `ALL` is the groups' pages run together, so a flat list reads in the same order.
+        let flat: Vec<_> = SettingsGroup::ALL
+            .into_iter()
+            .flat_map(SettingsGroup::pages)
+            .collect();
+        assert_eq!(flat, SettingsPage::ALL);
+        assert_eq!(SettingsPage::ALL[0], SettingsPage::default());
+    }
+
+    #[test]
+    fn every_page_has_a_title_a_description_and_a_unique_id() {
+        let mut ids = BTreeSet::new();
+        for page in SettingsPage::ALL {
+            assert!(!page.label().is_empty(), "{page:?}");
+            let line = page.description();
+            assert!(
+                line.ends_with('.') && !line.contains('\n'),
+                "{page:?}: {line}"
+            );
+            assert!(ids.insert(page.id()), "{page:?} repeats an id");
+            assert_eq!(SettingsPage::from_id(page.id()), Some(page));
+        }
+    }
+
+    #[test]
+    fn only_the_repository_pages_have_a_scope_bar() {
+        let scoped: Vec<_> = SettingsPage::ALL
+            .into_iter()
+            .filter(|page| page.per_repository())
+            .collect();
+        assert_eq!(
+            scoped,
+            [
+                SettingsPage::Worktrees,
+                SettingsPage::SourceControl,
+                SettingsPage::Issues
+            ]
+        );
+        assert!(
+            scoped
+                .iter()
+                .all(|page| page.group() == SettingsGroup::Repositories)
+        );
+    }
+
+    #[test]
+    fn identifiers_from_before_the_regrouping_land_where_their_rows_went() {
+        for (old, page) in [
+            ("general", SettingsPage::General),
+            ("appearance", SettingsPage::Appearance),
+            ("agents", SettingsPage::AgentClis),
+            ("local-models", SettingsPage::Models),
+            ("textgen", SettingsPage::Models),
+            ("mcp", SettingsPage::Mcp),
+            ("terminal", SettingsPage::Terminal),
+            ("shell", SettingsPage::Terminal),
+            ("dictation", SettingsPage::Dictation),
+            ("browser", SettingsPage::Browser),
+            ("scheduled-worktrees", SettingsPage::ScheduledRuns),
+            ("worktrees", SettingsPage::Worktrees),
+            ("source-control", SettingsPage::SourceControl),
+            ("issues", SettingsPage::Issues),
+            ("connected-agents", SettingsPage::ConnectedAgents),
+            ("devices", SettingsPage::Devices),
+        ] {
+            assert_eq!(SettingsPage::from_id(old), Some(page), "{old}");
+        }
+        assert_eq!(SettingsPage::from_id("nope"), None);
+        // A section another screen sends the user to opens the page that now holds it.
+        for (anchor, page) in [
+            (dictation_settings::ANCHOR, SettingsPage::Dictation),
+            (local_models_settings::ANCHOR, SettingsPage::Models),
+            (browser_settings::ANCHOR, SettingsPage::Browser),
+            (mcp_settings::ANCHOR, SettingsPage::Mcp),
+            (
+                agent_clients_settings::ANCHOR,
+                SettingsPage::ConnectedAgents,
+            ),
+        ] {
+            assert_eq!(SettingsPage::of_anchor(anchor), Some(page), "{anchor}");
+        }
+        assert_eq!(SettingsPage::of_anchor("settings-nowhere"), None);
     }
 
     #[test]
@@ -1686,24 +2134,21 @@ mod tests {
         open(&mut screen, SettingsPage::Mcp);
         let view = view(&screen);
         assert_eq!(view.page, SettingsPage::Mcp);
-        let labels: Vec<_> = view.pages.iter().map(|e| e.label.as_str()).collect();
-        assert_eq!(
-            labels,
-            [
-                "General",
-                "Agents",
-                "Appearance",
-                "Connected agents",
-                "Devices",
-                "Issues",
-                "MCP & Skills",
-                "Source control",
-                "Worktrees"
-            ]
-        );
+        let pages: Vec<_> = view.pages.iter().map(|e| e.page).collect();
+        assert_eq!(pages, SettingsPage::ALL);
         let selected: Vec<_> = view.pages.iter().filter(|e| e.selected).collect();
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].page, SettingsPage::Mcp);
+        assert_eq!(selected[0].group, SettingsGroup::Agents);
+        assert_eq!(selected[0].description, SettingsPage::Mcp.description());
+        let grouped: Vec<_> = view
+            .groups
+            .iter()
+            .flat_map(|group| group.pages.iter().cloned())
+            .collect();
+        assert_eq!(grouped, view.pages);
+        assert_eq!(view.groups.len(), SettingsGroup::ALL.len());
+        assert_eq!(view.groups[1].label, "Agents");
     }
 
     #[test]
@@ -1761,7 +2206,7 @@ mod tests {
         let mut screen = online();
         open(&mut screen, SettingsPage::Devices);
         screen.update(Event::PairTapped);
-        open(&mut screen, SettingsPage::Agents);
+        open(&mut screen, SettingsPage::AgentClis);
         assert_eq!(screen.update(Event::PairingStarted(invite())), []);
         assert!(view(&screen).pairing.is_some());
     }

@@ -900,6 +900,15 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(Event::Settings(event));
         }
+        Effect::LoadSettingsOverrides => {
+            match client.repository_overrides().await {
+                Ok(overrides) => {
+                    out.send(Event::Settings(settings::Event::OverridesLoaded(overrides)))
+                }
+                // The status line goes without its count; the page itself still works.
+                Err(failure) => out.failed(&failure),
+            }
+        }
         Effect::LoadWorktreeSettings { scope } => {
             let event = match client.worktree_settings(scope).await {
                 Ok(state) => worktrees::Event::Loaded { state },

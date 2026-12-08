@@ -158,7 +158,7 @@ chat shows `driver_name` fixed, with `driver_disabled_reason`) send `SetChatDriv
 `SetPlanRunModel`, `SetPlanRunEffort`; settings' `agents` rows (version, login, billed account, `fix`) have
 `RefreshAgents`. A driver whose CLI is missing or logged out has `can_select: false` and its one-line fix in
 `disabled_reason` (`login: unknown` never disables one). A driver that is installed but cannot run now (the `local` driver's endpoint is unset or does not answer, `AgentStatus::unavailable`) is disabled the same way, with that reason.
-Settings › Agents › Local models (plan 22da6d99) is `SettingsView::local_models`, a `LocalModelsSettingsView` that sends `Intent::LocalModels` (`SetKind`, `EditUrl`/`SetBaseUrl`/`ResetUrl`, `SetKey`/`SaveKey`/`ClearKey`, `Save`, `Test`); the URL rules are `LocalEndpointConfig::resolved_base_url`'s, and the key is never in a view's `Debug`. `billed_account` on a turn and a run is drawn as is.
+Settings › Models › Local models (plan 22da6d99) is `SettingsView::local_models`, a `LocalModelsSettingsView` that sends `Intent::LocalModels` (`SetKind`, `EditUrl`/`SetBaseUrl`/`ResetUrl`, `SetKey`/`SaveKey`/`ClearKey`, `Save`, `Test`); the URL rules are `LocalEndpointConfig::resolved_base_url`'s, and the key is never in a view's `Debug`. `billed_account` on a turn and a run is drawn as is.
 
 The plan chat dock (plan 43854e09) is `PlanDetailView::dock` / `TaskDetailView::dock`, a `DockView`: while
 a plan or task screen is on top, the app's one conversation and composer are the plan's chat (`thread`,

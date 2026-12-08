@@ -31,8 +31,8 @@ use std::fmt;
 
 use ot_client::domain::{ForgeKind, RepositoryId, SettingKey, SettingSource, SettingsScope};
 use ot_client::{
-    ForgeAuth, ForgeCredentialStatus, ForgeCredentialUpdate, ForgeRow, Resolved,
-    SourceControlStatus, VcsRow, VcsState,
+    ForgeAuth, ForgeCredentialStatus, ForgeCredentialUpdate, ForgeRow, RepositoryOverrides,
+    Resolved, SourceControlStatus, VcsRow, VcsState,
 };
 use serde_json::{Value, json};
 
@@ -40,6 +40,7 @@ use crate::catalog::Catalog;
 use crate::client::{ClientFailure, FailureKind};
 use crate::common::{OFFLINE_REASON, Tone};
 use crate::effect::Effect;
+use crate::settings_scope::{RESET_TO_DEFAULTS, SCOPE_LABEL, ScopedPage, scope_status};
 use crate::worktree_settings::{WorktreeScopeGroupView, scope_picker};
 
 /// The host Bitbucket Cloud's login is saved for.
@@ -76,6 +77,9 @@ pub enum SourceControlInput {
     Open,
     /// "Refresh": ask the forge CLIs again, whatever the daemon has cached.
     Refresh,
+    /// "Reset to defaults" in the scope bar: every setting of this page the shown repository
+    /// stores inherits again. Only for a repository.
+    ResetScope,
     /// The scope picker: a repository id, or `None` for All repositories.
     ScopeChanged {
         repository_id: Option<String>,
@@ -299,11 +303,18 @@ pub struct ForgeKindView {
 /// The section, ready to draw.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceControlView {
-    /// "Applying settings for", before the picker.
+    /// "Settings for", before the picker.
     pub scope_label: String,
     pub scope_groups: Vec<WorktreeScopeGroupView>,
     pub scope_selected_label: String,
     pub scope_repository_id: Option<String>,
+    /// After the picker: whose values show and how many repositories have their own, "The
+    /// defaults · 2 repositories have their own".
+    pub scope_status: String,
+    /// "Reset to defaults".
+    pub scope_reset_label: String,
+    /// The shown repository has settings of its own, so "Reset to defaults" (`ResetScope`) works.
+    pub scope_can_reset: bool,
     /// Whether the picker works (reading, so also on a phone).
     pub scope_enabled: bool,
     /// Values for the shown scope have arrived.
@@ -363,6 +374,8 @@ pub struct SourceControl {
     credential_hints: BTreeMap<ForgeKind, String>,
     credential_busy: BTreeSet<ForgeKind>,
     error: Option<String>,
+    /// The repositories with settings of their own on this page; none until the list arrives.
+    overriding: Option<BTreeSet<RepositoryId>>,
 }
 
 impl Default for SourceControl {
@@ -418,7 +431,26 @@ impl SourceControl {
             credential_hints: BTreeMap::new(),
             credential_busy: BTreeSet::new(),
             error: None,
+            overriding: None,
         }
+    }
+
+    /// Which repositories have settings of their own arrived (`settings.overrides`).
+    pub(crate) fn set_overrides(&mut self, overrides: &[RepositoryOverrides]) {
+        self.overriding = Some(ScopedPage::SourceControl.overriding(overrides));
+    }
+
+    /// The keys of this page the shown scope itself stores.
+    fn own_keys(&self) -> Vec<SettingKey> {
+        SettingKey::ALL
+            .into_iter()
+            .filter(|&key| ScopedPage::SourceControl.has_key(key) && self.is_own(key))
+            .collect()
+    }
+
+    /// The shown scope stores at least one setting of this page.
+    fn stores_any(&self) -> bool {
+        !self.own_keys().is_empty()
     }
 
     /// This client cannot change the daemon's configuration, for the reason given (a phone).
@@ -644,6 +676,15 @@ impl SourceControl {
                 Ok(key) if self.is_own(key) => self.write(key, None),
                 _ => Vec::new(),
             },
+            SourceControlInput::ResetScope => {
+                if self.repository_id().is_none() {
+                    return Vec::new();
+                }
+                self.own_keys()
+                    .into_iter()
+                    .flat_map(|key| self.write(key, None))
+                    .collect()
+            }
             SourceControlInput::CredentialSubmitted { credential } => {
                 self.credential_submitted(credential)
             }
@@ -917,7 +958,10 @@ impl SourceControl {
             detect_label: "Detect from remote".to_owned(),
         });
         SourceControlView {
-            scope_label: "Applying settings for".to_owned(),
+            scope_label: SCOPE_LABEL.to_owned(),
+            scope_status: scope_status(self.scope, self.stores_any(), self.overriding.as_ref()),
+            scope_reset_label: RESET_TO_DEFAULTS.to_owned(),
+            scope_can_reset: self.repository_id().is_some() && can_change && self.stores_any(),
             scope_groups,
             scope_selected_label,
             scope_repository_id: self.repository_id().map(|id| id.to_string()),
@@ -1338,6 +1382,91 @@ mod tests {
             repository_id: None,
         });
         assert_eq!(rig.model.view().scope_selected_label, "All repositories");
+    }
+
+    #[test]
+    fn the_scope_bar_counts_overrides_and_resets_a_repository_to_the_defaults() {
+        let mut rig = Rig::new();
+        let view = rig.model.view();
+        assert_eq!(view.scope_label, "Settings for");
+        assert_eq!(view.scope_reset_label, "Reset to defaults");
+        // Until the list arrives there is no count; All repositories never resets from the bar.
+        assert_eq!(view.scope_status, "The defaults");
+        assert!(!view.scope_can_reset);
+        rig.model
+            .set_overrides(&rig.daemon.repository_overrides_now());
+        assert_eq!(
+            rig.model.view().scope_status,
+            "The defaults · No repository has its own"
+        );
+
+        rig.show_apex();
+        let view = rig.model.view();
+        assert_eq!(
+            view.scope_status,
+            "Uses the defaults · No repository has its own"
+        );
+        assert!(!view.scope_can_reset, "nothing of its own to reset");
+
+        rig.input(SourceControlInput::DraftToggled { on: false });
+        rig.input(SourceControlInput::BaseBranchCommitted {
+            text: "develop".to_owned(),
+        });
+        let view = rig.model.view();
+        assert_eq!(
+            view.scope_status,
+            "Its own settings · 1 repository has its own"
+        );
+        assert!(view.scope_can_reset);
+        let listed = rig.daemon.repository_overrides_now();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            listed[0].keys,
+            vec![
+                SettingKey::SourceControlDraft,
+                SettingKey::SourceControlBaseBranch
+            ]
+        );
+
+        rig.asked.clear();
+        rig.input(SourceControlInput::ResetScope);
+        let cleared: Vec<_> = rig
+            .asked
+            .iter()
+            .filter_map(|e| match e {
+                Effect::WriteSourceControl {
+                    scope,
+                    key,
+                    value: None,
+                } => Some((*scope, *key)),
+                _ => None,
+            })
+            .collect();
+        let apex = SettingsScope::Repository(rig.apex);
+        assert_eq!(
+            cleared,
+            vec![
+                (apex, SettingKey::SourceControlDraft),
+                (apex, SettingKey::SourceControlBaseBranch)
+            ]
+        );
+        assert!(rig.daemon.repository_overrides_now().is_empty());
+        let view = rig.model.view();
+        assert_eq!(
+            view.scope_status,
+            "Uses the defaults · No repository has its own"
+        );
+        assert!(!view.scope_can_reset);
+        assert!(view.draft.on, "back to the default");
+
+        // At All repositories the bar's reset does nothing.
+        rig.input(SourceControlInput::ScopeChanged {
+            repository_id: None,
+        });
+        rig.input(SourceControlInput::DraftToggled { on: false });
+        rig.asked.clear();
+        rig.input(SourceControlInput::ResetScope);
+        assert!(rig.asked.is_empty());
     }
 
     #[test]

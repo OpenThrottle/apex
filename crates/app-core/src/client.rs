@@ -35,12 +35,13 @@ use ot_client::{
     McpInstanceRef, McpInstanceState, McpOAuthStarted, McpSecretSaved, ModelFetchEvent,
     ModelFetchStart, ModelStatus, NewMcpInstance, OtApiClient, Page, PairingInvite, PathInfo,
     PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
-    RepoActionResult, ResolvedItem, RewindConfirm, RewindPreview, RewindResult, RunSettled,
-    ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
-    ScheduledWorktreeSize, SettingEntry, ShipMessages, SourceControlStatus, TaskStatusChanged,
-    TerminalEvent, TerminalForeground, TerminalId, TerminalOutput, TerminalSearchResult,
-    TerminalSummary, TurnSettings, UsageSummary, WakeSetting, WakeSettingUpdate,
-    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState, codes,
+    RepoActionResult, RepositoryOverrides, ResolvedItem, RewindConfirm, RewindPreview,
+    RewindResult, RunSettled, ScheduleListChanged, ScheduleListItem, SchedulePreview,
+    ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, SettingEntry, ShipMessages,
+    SourceControlStatus, TaskStatusChanged, TerminalEvent, TerminalForeground, TerminalId,
+    TerminalOutput, TerminalSearchResult, TerminalSummary, TurnSettings, UsageSummary, WakeSetting,
+    WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
+    WorktreeSettingsState, codes,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -558,6 +559,10 @@ pub trait AppClient: Send + Sync + 'static {
         repository_id: Option<RepositoryId>,
         refresh: bool,
     ) -> impl Future<Output = Fallible<SourceControlStatus>> + Send;
+    /// Every repository that stores settings of its own (`settings.overrides`).
+    fn repository_overrides(
+        &self,
+    ) -> impl Future<Output = Fallible<Vec<RepositoryOverrides>>> + Send;
     /// One setting as a scope stores it (`settings.get`): its own value, or the default.
     fn get_setting(
         &self,
@@ -2143,6 +2148,10 @@ impl AppClient for ot_client::Client {
         OtApiClient::source_control_status(self, repository_id, Some(refresh))
             .await
             .map_err(failure)
+    }
+
+    async fn repository_overrides(&self) -> Fallible<Vec<RepositoryOverrides>> {
+        OtApiClient::settings_overrides(self).await.map_err(failure)
     }
 
     async fn get_setting(&self, scope: SettingsScope, key: SettingKey) -> Fallible<SettingEntry> {

@@ -1770,7 +1770,7 @@ async fn settings_lists_the_agents_and_a_plan_runs_on_the_driver_picked_for_it()
     let (controller, frames) = start(&daemon, options(None));
 
     controller.intent(Intent::OpenSettingsPage {
-        page: SettingsPage::Agents,
+        page: SettingsPage::AgentClis,
     });
     let view = frames
         .until("the agents", |v| {

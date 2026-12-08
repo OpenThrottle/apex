@@ -73,6 +73,7 @@ pub mod agent_clients_settings;
 pub mod agents;
 pub mod app;
 pub mod appearance;
+pub mod appearance_preview;
 pub mod avatars;
 pub mod badge;
 pub mod browser_settings;
@@ -149,6 +150,8 @@ pub mod scheduled_worktrees;
 pub mod search;
 pub mod session_commands;
 pub mod settings;
+mod settings_scope;
+pub mod settings_search;
 pub mod sidebar;
 pub mod skills_settings;
 pub mod source;
@@ -191,6 +194,7 @@ pub use appearance::{
     AppearancePageView, AppearancePrefs, AppearanceScheme, AppearanceView, FontChoice,
     FontChoiceView, FontDesign, FontRowView, PaletteSwatchView, SchemeChoiceView,
 };
+pub use appearance_preview::{AppearancePreviewView, PreviewLanguage, PreviewLanguageChoiceView};
 pub use avatars::{AvatarCache, AvatarImage};
 pub use badge::{AvatarRef, ProjectBadge, ProjectRefView};
 pub use browser_settings::{
@@ -395,9 +399,10 @@ pub use session_commands::{
     SessionActionView, SessionCommand, SessionDividerKind, SessionDividerView, SlashCommandView,
 };
 pub use settings::{
-    DeviceRowView, ExtraPathView, NotificationsView, PairingView, PhoneAccessView, SettingsPage,
-    SettingsPageEntry, SettingsReveal, SettingsView, WakeView,
+    DeviceRowView, ExtraPathView, NotificationsView, PairingView, PhoneAccessView, SettingsGroup,
+    SettingsGroupEntry, SettingsPage, SettingsPageEntry, SettingsReveal, SettingsView, WakeView,
 };
+pub use settings_search::{SettingsSearchHit, no_settings_match, search_settings, setting_key};
 pub use sidebar::{LIVE_PLANS_SHOWN, LIVE_THREADS_SHOWN, LivePlanView, LiveThreadView};
 pub use skills_settings::{
     HiddenSkillRowView, SkillChoiceView, SkillOverrideRowView, SkillsInput, SkillsRepositoryView,

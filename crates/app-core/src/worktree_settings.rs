@@ -31,8 +31,8 @@ use ot_client::domain::{
     WorktreeSettingsPatch, normalize_branch_prefix,
 };
 use ot_client::{
-    CleanupAction, CleanupPolicy, Cursor, Page, WorktreeCleanupEntry, WorktreeCleanupEvent,
-    WorktreeSettingsState,
+    CleanupAction, CleanupPolicy, Cursor, Page, RepositoryOverrides, WorktreeCleanupEntry,
+    WorktreeCleanupEvent, WorktreeSettingsState,
 };
 
 use crate::catalog::Catalog;
@@ -40,6 +40,7 @@ use crate::client::{ClientFailure, FailureKind};
 use crate::common::{Clock, OFFLINE_REASON, Tone};
 use crate::effect::Effect;
 use crate::scheduled::relative_time;
+use crate::settings_scope::{RESET_TO_DEFAULTS, SCOPE_LABEL, ScopedPage, scope_status};
 use crate::toasts::Toast;
 
 /// The day count "Delete inactive worktrees" turns on with when it was never set.
@@ -60,7 +61,7 @@ pub enum WorktreeField {
     DryRun,
     /// The global repositories location: not a worktree setting, shown beside the worktree one.
     RepositoriesLocation,
-    /// The browser profile folder (Settings › Worktrees › Browser): its row is built by
+    /// The browser profile folder (Settings › Browser): its row is built by
     /// `browser_settings`, which owns it.
     BrowserLocation,
 }
@@ -463,7 +464,7 @@ pub struct WorktreeCleanupLogView {
 /// The Worktrees section, ready to draw.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorktreeSettingsView {
-    /// "Applying settings for", before the picker.
+    /// "Settings for", before the picker.
     pub scope_label: String,
     pub scope_groups: Vec<WorktreeScopeGroupView>,
     /// The picker's current choice: the repository's name, or "All repositories".
@@ -472,6 +473,13 @@ pub struct WorktreeSettingsView {
     pub scope_repository_id: Option<String>,
     /// Whether the picker works.
     pub scope_enabled: bool,
+    /// After the picker: whose values show and how many repositories have their own, "The
+    /// defaults · 2 repositories have their own".
+    pub scope_status: String,
+    /// "Reset to defaults".
+    pub scope_reset_label: String,
+    /// The shown repository has its own settings, so "Reset to defaults" (`ResetScope`) works.
+    pub scope_can_reset: bool,
     /// Values for the shown scope have arrived (or were cached); until then the fields show the
     /// built-in defaults, disabled.
     pub loaded: bool,
@@ -587,6 +595,8 @@ pub struct WorktreesSettings {
     commands_error: Option<String>,
     /// The command being approved or revoked.
     command_busy: Option<WorktreeCommandKind>,
+    /// The repositories with worktree settings of their own; none until the list arrives.
+    overriding: Option<BTreeSet<RepositoryId>>,
 }
 
 impl Default for WorktreesSettings {
@@ -621,7 +631,13 @@ impl WorktreesSettings {
             commands: None,
             commands_error: None,
             command_busy: None,
+            overriding: None,
         }
+    }
+
+    /// Which repositories have settings of their own arrived (`settings.overrides`).
+    pub(crate) fn set_overrides(&mut self, overrides: &[RepositoryOverrides]) {
+        self.overriding = Some(ScopedPage::Worktrees.overriding(overrides));
     }
 
     /// Where the log's "5 min ago" reads "now" from.
@@ -1624,7 +1640,7 @@ impl WorktreesSettings {
         let (scope_groups, scope_selected_label) = self.scope_picker();
         let stores_something = stored != &WorktreeOverrides::default();
         WorktreeSettingsView {
-            scope_label: "Applying settings for".to_owned(),
+            scope_label: SCOPE_LABEL.to_owned(),
             scope_groups,
             scope_selected_label,
             scope_repository_id: match self.scope {
@@ -1632,6 +1648,9 @@ impl WorktreesSettings {
                 SettingsScope::Repository(id) => Some(id.to_string()),
             },
             scope_enabled: self.online,
+            scope_status: scope_status(self.scope, stores_something, self.overriding.as_ref()),
+            scope_reset_label: RESET_TO_DEFAULTS.to_owned(),
+            scope_can_reset: scope_is_repository && can_change && stores_something,
             loaded,
             stale: !self.online,
             can_change,
@@ -2422,7 +2441,7 @@ mod tests {
                 view.cleanup_heading.as_str(),
                 view.scope_label.as_str()
             ),
-            ("Creation", "Branches", "Cleanup", "Applying settings for")
+            ("Creation", "Branches", "Cleanup", "Settings for")
         );
         assert_eq!(
             view.location.info.description,
@@ -2778,6 +2797,9 @@ mod tests {
         });
         rig.input(WorktreeInput::DryRunToggled { on: true });
         rig.take_asked();
+        let view = rig.view();
+        assert!(view.scope_can_reset, "the scope bar resets a repository");
+        assert!(view.scope_status.starts_with("Its own settings"));
 
         // A field with nothing stored has nothing to reset.
         rig.input(WorktreeInput::ResetField {
@@ -2807,7 +2829,8 @@ mod tests {
         ));
         let view = rig.view();
         assert_eq!(view.submodules.selected, "none");
-        assert!(!view.dry_run.on && !view.can_reset_scope);
+        assert!(!view.dry_run.on && !view.can_reset_scope && !view.scope_can_reset);
+        assert!(view.scope_status.starts_with("Uses the defaults"));
         assert!(
             rig.daemon
                 .worktree_settings_now(GLOBAL)

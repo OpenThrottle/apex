@@ -51,6 +51,7 @@ mod schedule_editor;
 mod scheduled;
 mod search;
 mod settings;
+mod settings_nav;
 mod settings_rows;
 mod shell;
 mod shortcuts;

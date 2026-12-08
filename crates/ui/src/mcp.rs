@@ -76,14 +76,14 @@ fn OpenUrl(open: Option<McpOpenUrlView>) -> Element {
     rsx! {}
 }
 
-/// Settings › MCP servers.
+/// Settings › MCP & Skills: the configured servers (the intro as their caption), adding one from a
+/// preset or by URL, then the hidden skills.
 #[component]
 pub fn McpSection(view: McpSettingsView) -> Element {
     rsx! {
         OpenUrl { open: view.open_url.clone() }
         div { id: "{view.anchor}",
             div { class: "ws-page",
-                div { class: "subtitle", "{view.intro}" }
                 if let Some(error) = &view.error {
                     Banner { text: error.clone(), tone: Tone::Danger }
                 }
@@ -94,9 +94,12 @@ pub fn McpSection(view: McpSettingsView) -> Element {
                     div { class: "subtitle", "{reason}" }
                 }
                 if let Some(message) = &view.empty_message {
+                    div { class: "subtitle", "{view.intro}" }
                     div { class: "subtitle", "{message}" }
                 } else {
-                    SettingsSection { title: view.servers_heading.clone(),
+                    SettingsSection {
+                        title: view.servers_heading.clone(),
+                        description: Some(view.intro.clone()),
                         for server in view.servers.iter() {
                             ServerRow { key: "{server.id}", server: server.clone() }
                             if server.selected && let Some(manage) = view.manage.clone() {

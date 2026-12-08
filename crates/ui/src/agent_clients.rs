@@ -9,8 +9,8 @@ use ot_app_core::{
     AgentSetupView, Intent, IssuedTokenView, Tone,
 };
 
-use crate::common::{ActionButton, Banner, Empty, Segmented, send};
-use crate::settings_rows::{Chevron, SettingsSection};
+use crate::common::{ActionButton, Banner, Segmented, send};
+use crate::settings_rows::{Chevron, RowButton, SettingsSection};
 
 fn agents(input: AgentClientsInput) {
     send(Intent::AgentClients { input });
@@ -19,16 +19,16 @@ fn agents(input: AgentClientsInput) {
 #[component]
 pub fn AgentClientsPage(view: AgentClientsSettingsView) -> Element {
     rsx! {
-        div { id: "{view.anchor}",
-            p { class: "para", "{view.explanation}" }
+        div { id: "{view.anchor}", class: "ws-page",
             if let Some(reason) = &view.unavailable {
+                p { class: "para", "{view.explanation}" }
                 Banner { text: reason.clone(), tone: Tone::Neutral }
             } else {
-                SetupSection { setup: view.setup.clone(), reason: view.disabled_reason.clone() }
                 if let Some(issued) = &view.issued {
                     IssuedToken { issued: issued.clone() }
                 }
                 ConnectedList { view: view.clone() }
+                SetupSection { setup: view.setup.clone(), reason: view.disabled_reason.clone() }
             }
         }
     }
@@ -141,31 +141,32 @@ fn IssuedToken(issued: IssuedTokenView) -> Element {
     }
 }
 
+/// The connected agents, one row each, with Refresh at the right of the heading and the page's
+/// explanation as the caption.
 #[component]
 fn ConnectedList(view: AgentClientsSettingsView) -> Element {
     rsx! {
-        section { class: "ws-section",
-            h3 { class: "ws-heading", "Connected" }
-            if let Some(error) = &view.error {
-                Banner { text: error.clone(), tone: Tone::Danger }
-            }
-            if view.clients.is_empty() {
-                Empty { text: view.empty_message.clone() }
-            } else {
-                ul { class: "card list",
-                    for row in view.clients.iter() {
-                        ClientRow { key: "{row.id}", row: row.clone(), reason: view.disabled_reason.clone() }
-                    }
-                }
-            }
-            div { class: "actions",
-                ActionButton {
+        SettingsSection {
+            title: "Connected".to_owned(),
+            description: Some(view.explanation.clone()),
+            action: rsx! {
+                RowButton {
                     label: if view.refreshing { "Refreshing…".to_owned() } else { "Refresh".to_owned() },
                     enabled: view.can_refresh,
                     reason: view.disabled_reason.clone(),
-                    primary: false,
                     onclick: |()| agents(AgentClientsInput::Refresh),
                 }
+            },
+            if let Some(error) = &view.error {
+                div { class: "ws-note", role: "alert",
+                    span { class: "ws-error", "{error}" }
+                }
+            }
+            if view.clients.is_empty() {
+                div { class: "ws-note", "{view.empty_message}" }
+            }
+            for row in view.clients.iter() {
+                ClientRow { key: "{row.id}", row: row.clone(), reason: view.disabled_reason.clone() }
             }
         }
     }
@@ -197,13 +198,10 @@ fn TierSelect(id: String, name: String, tiers: Vec<AgentChoiceView>, enabled: bo
 fn ClientRow(row: AgentClientRowView, reason: Option<String>) -> Element {
     let id = row.id.clone();
     rsx! {
-        li { class: "row static agent-row",
-            div { class: "row-main",
-                div { class: "title-row",
-                    div { class: "row-title", "{row.name}" }
-                    TierSelect { id: row.id.clone(), name: row.name.clone(), tiers: row.tiers.clone(), enabled: row.can_change }
-                }
-                div { class: if row.expired { "row-sub t-warning" } else { "row-sub" }, "{row.detail}" }
+        div { class: "ws-row agent-client", "data-row": "client-{row.id}",
+            div { class: "ws-row-text",
+                div { class: "ws-row-title", "{row.name}" }
+                div { class: if row.expired { "ws-row-desc t-warning" } else { "ws-row-desc" }, "{row.detail}" }
                 if let Some(hint) = &row.hint {
                     div { class: "caption", "{hint}" }
                 }
@@ -291,6 +289,9 @@ fn ClientRow(row: AgentClientRowView, reason: Option<String>) -> Element {
                         }
                     }
                 }
+            }
+            div { class: "ws-row-control",
+                TierSelect { id: row.id.clone(), name: row.name.clone(), tiers: row.tiers.clone(), enabled: row.can_change }
             }
         }
     }

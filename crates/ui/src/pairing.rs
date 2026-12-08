@@ -7,8 +7,8 @@
 use dioxus::prelude::*;
 use ot_app_core::{Intent, PairingView, SettingsView, Tone};
 
-use crate::common::{ActionButton, Banner, Empty, date_time, send};
-use crate::settings_rows::SettingsSection;
+use crate::common::{ActionButton, Banner, date_time, send};
+use crate::settings_rows::{PlainRow, RowButton, RowButtonKind, SettingsSection};
 
 /// `text` as an SVG QR code on a white tile, or `None` if it is too long to encode.
 pub(crate) fn qr_svg(text: &str) -> Option<String> {
@@ -23,72 +23,75 @@ pub(crate) fn qr_svg(text: &str) -> Option<String> {
     )
 }
 
+/// "Paired devices": each device as a row with Revoke, then "Pair a phone" (or the code on show).
 #[component]
 pub fn DevicesSection(view: SettingsView) -> Element {
     rsx! {
-        SettingsSection { title: "Paired devices".to_owned(), padded: true,
-            if let Some(pairing) = &view.pairing {
-                PairingCode { pairing: pairing.clone() }
-            } else {
-                div { class: "actions",
-                    ActionButton {
-                        label: if view.pairing_busy { "Pairing…".to_owned() } else { "Pair a phone".to_owned() },
-                        enabled: view.can_pair,
-                        reason: view.pair_disabled_reason.clone(),
-                        primary: true,
-                        onclick: move |()| send(Intent::StartPairing),
-                    }
-                    if view.pair_needs_phone_access {
-                        ActionButton {
-                            label: "Turn on phone access".to_owned(),
-                            enabled: view.phone_access.as_ref().is_some_and(|p| p.can_change),
-                            reason: view.phone_access.as_ref().and_then(|p| p.change_disabled_reason.clone()),
-                            primary: false,
-                            onclick: move |()| send(Intent::SetPhoneAccess { enabled: true }),
+        SettingsSection { title: "Paired devices".to_owned(),
+            if let Some(error) = &view.devices_error {
+                div { class: "ws-note", role: "alert",
+                    span { class: "ws-error", "{error}" }
+                }
+            }
+            if let Some(notice) = &view.devices_notice {
+                div { class: "ws-note", role: "status", "{notice}" }
+            }
+            if view.devices.is_empty() {
+                div { class: "ws-note", "{view.devices_empty_message}" }
+            }
+            for device in view.devices.iter() {
+                {
+                    let id = device.id.clone();
+                    rsx! {
+                        PlainRow {
+                            key: "{device.id}",
+                            id: format!("device-{}", device.id),
+                            label: device.name.clone(),
+                            description: match device.last_seen_ms {
+                                Some(ms) => format!("Last seen {}", date_time(ms)),
+                                None => "Never connected".to_owned(),
+                            },
+                            if device.can_revoke {
+                                button {
+                                    r#type: "button",
+                                    class: "btn",
+                                    title: "Disconnect this device and make it pair again",
+                                    onclick: move |_| send(Intent::RevokeDevice { device_id: id.clone() }),
+                                    "Revoke"
+                                }
+                            }
                         }
                     }
                 }
-                if view.pair_needs_phone_access {
-                    div { class: "caption",
-                        "A phone can pair only while phone access is on: it is what lets a phone reach this Mac. Turn it on here or above, then pair."
-                    }
+            }
+            if let Some(pairing) = &view.pairing {
+                div { class: "ws-row ws-row-stack",
+                    PairingCode { pairing: pairing.clone() }
                 }
-            }
-            if let Some(error) = &view.devices_error {
-                Banner { text: error.clone(), tone: Tone::Danger }
-            }
-            if let Some(notice) = &view.devices_notice {
-                Banner { text: notice.clone(), tone: Tone::Success }
-            }
-        }
-        if view.devices.is_empty() {
-            Empty { text: view.devices_empty_message.clone() }
-        } else {
-            ul { class: "card list",
-                for device in view.devices.iter() {
-                    {
-                        let id = device.id.clone();
-                        rsx! {
-                            li { key: "{device.id}", class: "row static",
-                                div { class: "row-main",
-                                    div { class: "row-title", "{device.name}" }
-                                    div { class: "row-sub",
-                                        if let Some(ms) = device.last_seen_ms {
-                                            "Last seen {date_time(ms)}"
-                                        } else {
-                                            "Never connected"
-                                        }
-                                    }
-                                }
-                                if device.can_revoke {
-                                    button {
-                                        class: "btn",
-                                        title: "Disconnect this device and make it pair again",
-                                        onclick: move |_| send(Intent::RevokeDevice { device_id: id.clone() }),
-                                        "Revoke"
-                                    }
-                                }
+            } else {
+                PlainRow {
+                    id: "devices-pair",
+                    label: "Pair a phone".to_owned(),
+                    description: if view.pair_needs_phone_access {
+                        "A phone can pair only while phone access is on: it is what lets a phone reach this Mac.".to_owned()
+                    } else {
+                        "Shows a one-time code to scan with the OpenThrottle app on your phone.".to_owned()
+                    },
+                    div { class: "ws-inline",
+                        if view.pair_needs_phone_access {
+                            RowButton {
+                                label: "Turn on phone access".to_owned(),
+                                enabled: view.phone_access.as_ref().is_some_and(|p| p.can_change),
+                                reason: view.phone_access.as_ref().and_then(|p| p.change_disabled_reason.clone()),
+                                onclick: move |()| send(Intent::SetPhoneAccess { enabled: true }),
                             }
+                        }
+                        RowButton {
+                            label: if view.pairing_busy { "Pairing…".to_owned() } else { "Pair a phone".to_owned() },
+                            kind: RowButtonKind::Primary,
+                            enabled: view.can_pair,
+                            reason: view.pair_disabled_reason.clone(),
+                            onclick: move |()| send(Intent::StartPairing),
                         }
                     }
                 }

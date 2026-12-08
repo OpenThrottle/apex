@@ -335,25 +335,16 @@ fn start_intents() -> Vec<Intent> {
         }
     }
     if let Some(section) = var("OT_APP_SETTINGS_SECTION") {
-        let page = match section.as_str() {
-            "general" => Some(ot_ui::SettingsPage::General),
-            "appearance" => Some(ot_ui::SettingsPage::Appearance),
-            "agents" => Some(ot_ui::SettingsPage::Agents),
-            "worktrees" => Some(ot_ui::SettingsPage::Worktrees),
-            "source-control" => Some(ot_ui::SettingsPage::SourceControl),
-            "connected-agents" => Some(ot_ui::SettingsPage::ConnectedAgents),
-            "devices" => Some(ot_ui::SettingsPage::Devices),
-            _ => None,
-        };
+        // `from_id` also takes the names from before the 14-page regrouping (`agents`, …).
+        let page = ot_ui::SettingsPage::from_id(&section);
         match (section.as_str(), page) {
-            ("mcp", _) => intents.push(Intent::OpenMcpSettings),
             ("local-models", _) => intents.push(Intent::OpenLocalModelsSettings),
             (_, Some(page)) => {
                 intents.push(Intent::OpenTab { tab: Tab::Settings });
                 intents.push(Intent::OpenSettingsPage { page });
             }
             (other, None) => eprintln!(
-                "ot-app: unknown OT_APP_SETTINGS_SECTION {other:?}; try general, appearance, terminal, agents, local-models, worktrees, source-control, mcp, connected-agents or devices"
+                "ot-app: unknown OT_APP_SETTINGS_SECTION {other:?}; try general, appearance, terminal, dictation, agent-clis, models, local-models, mcp, browser, connected-agents, worktrees, source-control, issues, scheduled-runs or devices"
             ),
         }
     }

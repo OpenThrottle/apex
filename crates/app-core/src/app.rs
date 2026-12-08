@@ -75,7 +75,7 @@ use crate::scheduled::{self, ScheduleSetup, ScheduleWritten, ScheduledScreen, Sc
 use crate::scheduled_worktrees;
 use crate::search::{self, DEBOUNCE, SearchScreen, SearchView};
 use crate::session_commands::SessionCommand;
-use crate::settings::{self, SettingsPage, SettingsPageEntry, SettingsScreen, SettingsView};
+use crate::settings::{self, SettingsPage, SettingsScreen, SettingsView};
 use crate::sidebar::{self, LivePlanView, LivePlans, LiveThreadView, LiveThreads};
 use crate::source_control::{self, SourceControlInput};
 use crate::stepper::StepperView;
@@ -523,7 +523,7 @@ pub enum Intent {
     LocalModels {
         input: crate::local_models_settings::LocalModelsInput,
     },
-    /// Something in Settings › Worktrees › Browser (plan 01a25310).
+    /// Something in Settings › Browser (plan 01a25310).
     Browser {
         input: crate::browser_settings::BrowserInput,
     },
@@ -920,6 +920,12 @@ pub enum Intent {
     OpenSettingsPage {
         page: SettingsPage,
     },
+    /// A Search settings hit: show `page` of Settings, scrolled to the row whose
+    /// `setting_key` is `key` and highlighted for a moment.
+    OpenSettingsRow {
+        page: SettingsPage,
+        key: String,
+    },
     /// On a project's detail: add, import, remove or rescan its folders (OT plan a2a61f62). The
     /// shell opens its folder panel when `ProjectFoldersView::add_panel_request` or
     /// `import_panel_request` changes, and answers with `FolderChosen`, `WorkspaceChosen` or
@@ -1010,9 +1016,9 @@ pub enum Intent {
     /// Hide the navigation sidebar (the tabs column on a wide window), or show it again (⌘B,
     /// Ctrl+B off Apple platforms). Not remembered across launches.
     ToggleSidebar,
-    /// Expand or collapse the Settings group in the sidebar (its pages under the Settings row).
-    /// Opening Settings expands it by itself.
-    ToggleSettingsGroup,
+    /// Leave Settings for the screen the user opened it from ("Back to app" and Esc in the
+    /// Settings sidebar), or for Plans when there is none. Ignored outside Settings.
+    LeaveSettings,
     /// Hide or show the navigation sidebar, idempotently: the binding a UI hands its framework
     /// (SwiftUI's `NavigationSplitView(columnVisibility:)` writes its value back, sometimes more
     /// than once per click while the view is still on its way), where a toggle would flip twice.
@@ -1709,13 +1715,6 @@ pub struct AppView {
     pub problem: Option<ScreenProblem>,
     /// The ⌘K palette, drawn over `screen` while it is open; `None` while it is closed.
     pub commander: Option<CommanderView>,
-    /// The pages of Settings, to list as sub-items under the Settings row in the sidebar, with
-    /// the one on show selected (none while another tab is). Always listed: a UI draws them only
-    /// while `settings_expanded`, so it can animate the group opening and closing.
-    pub settings_pages: Vec<SettingsPageEntry>,
-    /// The Settings group in the sidebar is expanded: opening Settings expands it, leaving
-    /// folds it, and `Intent::ToggleSettingsGroup` flips it in between.
-    pub settings_expanded: bool,
     /// The navigation sidebar is hidden (`Intent::ToggleSidebar`). Only a wide layout has one;
     /// a narrow one keeps its tab bar whatever this says.
     pub sidebar_hidden: bool,
@@ -1823,8 +1822,8 @@ pub struct App {
     width: WidthClass,
     /// The navigation sidebar is hidden (`Intent::ToggleSidebar`).
     sidebar_hidden: bool,
-    /// The sidebar's Settings group is expanded (`Intent::ToggleSettingsGroup`).
-    settings_expanded: bool,
+    /// The stack Settings was opened from, for `Intent::LeaveSettings`; empty outside Settings.
+    settings_return: Vec<Route>,
     /// Bumped each time a new thread is asked for; see `ChatView::focus_composer`.
     composer_focus: u64,
     /// The `conversation_epoch` of the new thread `composer_focus` was bumped for.
@@ -1858,11 +1857,16 @@ impl App {
         dictation_usage_text(self.config.dictation_available, &self.dictation_usage)
     }
 
-    /// Settings' General page, scrolled to Dictation: the mic's answer while the model is
-    /// missing.
+    /// Settings' Dictation page: the mic's answer while the model is missing.
     fn open_dictation_settings(&mut self) -> Vec<Effect> {
-        let effects = self.open_settings_page(SettingsPage::General);
-        self.settings.reveal(dictation_settings::ANCHOR);
+        self.open_settings_section(dictation_settings::ANCHOR)
+    }
+
+    /// The Settings page that holds the section `anchor`, scrolled to it.
+    fn open_settings_section(&mut self, anchor: &str) -> Vec<Effect> {
+        let page = SettingsPage::of_anchor(anchor).unwrap_or_default();
+        let effects = self.open_settings_page(page);
+        self.settings.reveal(anchor);
         effects
     }
 
@@ -1966,7 +1970,7 @@ impl App {
             conversation_epoch: 0,
             width: WidthClass::default(),
             sidebar_hidden: false,
-            settings_expanded: false,
+            settings_return: Vec::new(),
             composer_focus: 0,
             composer_focus_epoch: 0,
             actions: Actions::default(),
@@ -2121,16 +2125,18 @@ impl App {
         }
         let was_in_settings = matches!(before.last(), Some(Route::Settings(_)));
         if !was_in_settings && matches!(self.stack.last(), Some(Route::Settings(_))) {
-            // Arriving at Settings expands its group in the sidebar.
-            self.settings_expanded = true;
+            // Arriving at Settings remembers where from, for "Back to app".
+            self.settings_return = before;
         }
         if was_in_settings && !matches!(self.stack.last(), Some(Route::Settings(_))) {
-            // Leaving Settings folds its group back down to the foot of the sidebar.
-            self.settings_expanded = false;
+            self.settings_return.clear();
             // Nothing on screen watches for a new device any more.
             self.settings.update(settings::Event::Left);
         }
         if let Some(route) = deleted {
+            if self.settings_return.contains(&route) {
+                self.settings_return.clear();
+            }
             self.history.forget(&route);
         }
         effects
@@ -4588,12 +4594,15 @@ impl App {
             }
             Intent::OpenDictationSettings => self.open_dictation_settings(),
             Intent::OpenLocalModelsSettings => {
-                let effects = self.open_settings_page(SettingsPage::Agents);
-                self.settings.reveal(crate::local_models_settings::ANCHOR);
-                effects
+                self.open_settings_section(crate::local_models_settings::ANCHOR)
             }
             Intent::OpenMcpSettings => self.open_settings_page(SettingsPage::Mcp),
             Intent::OpenSettingsPage { page } => self.open_settings_page(page),
+            Intent::OpenSettingsRow { page, key } => {
+                let effects = self.open_settings_page(page);
+                self.settings.reveal_row(&key);
+                effects
+            }
             Intent::ProjectFolders { input } => self.project_intent(projects::Event::Folders(
                 project_folders::Event::Input(input),
             )),
@@ -4725,9 +4734,17 @@ impl App {
                 self.sidebar_hidden = !self.sidebar_hidden;
                 Vec::new()
             }
-            Intent::ToggleSettingsGroup => {
-                self.settings_expanded = !self.settings_expanded;
-                Vec::new()
+            Intent::LeaveSettings => {
+                if !matches!(self.stack.last(), Some(Route::Settings(_))) {
+                    return Vec::new();
+                }
+                let back = std::mem::take(&mut self.settings_return);
+                self.stack = if back.is_empty() {
+                    vec![Route::Plans]
+                } else {
+                    back
+                };
+                self.enter()
             }
             Intent::SetSidebarHidden { hidden } => {
                 self.sidebar_hidden = hidden;
@@ -5229,7 +5246,7 @@ impl App {
                 // Opened on its own it starts at the top; `open_dictation_settings` asks again.
                 self.settings.clear_reveal();
                 let mut effects = self.settings.update(settings::Event::Opened { page });
-                if page == SettingsPage::General {
+                if page == SettingsPage::Dictation {
                     effects.extend(self.dictation_model.check());
                 }
                 effects
@@ -5581,14 +5598,6 @@ impl App {
                 }
                 view
             },
-            settings_pages: SettingsPage::entries(self.settings.page())
-                .into_iter()
-                .map(|mut entry| {
-                    entry.selected &= tab == Tab::Settings;
-                    entry
-                })
-                .collect(),
-            settings_expanded: self.settings_expanded,
             screen,
             title,
             tab,
@@ -6896,9 +6905,12 @@ mod tests {
         );
         assert_eq!(
             effects,
-            [Effect::LoadIssueSettings {
-                scope: ot_client::domain::SettingsScope::Repository(site.id)
-            }]
+            [
+                Effect::LoadIssueSettings {
+                    scope: ot_client::domain::SettingsScope::Repository(site.id)
+                },
+                Effect::LoadSettingsOverrides,
+            ]
         );
         let ScreenView::Settings { view } = app.view().screen else {
             panic!("settings");
@@ -7507,8 +7519,8 @@ mod tests {
         assert_eq!(screen_name(&app), "search");
         assert_eq!(
             intent(&mut app, Intent::OpenTab { tab: Tab::Settings }),
-            [Effect::Ping, Effect::LoadWake, Effect::LoadTerminalSettings],
-            "Settings opens on General: the round trip, the wake setting and the terminal's shell"
+            [Effect::Ping],
+            "Settings opens on General: the round trip"
         );
         assert!(
             intent(
@@ -9094,16 +9106,19 @@ mod tests {
     }
 
     #[test]
-    fn settings_opens_on_general_and_the_sidebar_lists_its_pages_only_while_it_is_selected() {
+    fn settings_opens_on_general_and_its_sidebar_marks_the_page_on_show() {
         let mut app = app();
-        assert!(!app.view().settings_expanded);
-        assert!(app.view().settings_pages.iter().all(|e| !e.selected));
         intent(&mut app, Intent::OpenTab { tab: Tab::Settings });
-        assert!(app.view().settings_expanded);
-        assert_eq!(settings_view(&app).page, SettingsPage::General);
-        let pages = app.view().settings_pages;
-        assert_eq!(pages.len(), SettingsPage::ALL.len());
-        assert!(pages[0].selected && pages[0].page == SettingsPage::General);
+        let view = settings_view(&app);
+        assert_eq!(view.page, SettingsPage::General);
+        let selected: Vec<_> = view
+            .groups
+            .iter()
+            .flat_map(|g| &g.pages)
+            .filter(|e| e.selected)
+            .collect();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].page, SettingsPage::General);
 
         intent(
             &mut app,
@@ -9117,31 +9132,51 @@ mod tests {
             !view.can_go_back,
             "a page replaces the route, it is not stacked"
         );
-        let selected: Vec<_> = view.settings_pages.iter().filter(|e| e.selected).collect();
+        let view = settings_view(&app);
+        assert_eq!(view.page, SettingsPage::Worktrees);
+        let selected: Vec<_> = view
+            .groups
+            .iter()
+            .flat_map(|g| &g.pages)
+            .filter(|e| e.selected)
+            .collect();
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].page, SettingsPage::Worktrees);
-        assert_eq!(settings_view(&app).page, SettingsPage::Worktrees);
-
-        intent(&mut app, Intent::OpenTab { tab: Tab::Plans });
-        assert!(app.view().settings_pages.iter().all(|e| !e.selected));
     }
 
     #[test]
-    fn the_settings_group_expands_on_arrival_and_toggles() {
+    fn leaving_settings_returns_to_the_screen_it_was_opened_from() {
         let mut app = app();
-        assert!(!app.view().settings_expanded);
+        intent(&mut app, Intent::OpenTab { tab: Tab::Usage });
         intent(&mut app, Intent::OpenTab { tab: Tab::Settings });
-        assert!(app.view().settings_expanded);
-        intent(&mut app, Intent::ToggleSettingsGroup);
-        let view = app.view();
-        assert!(!view.settings_expanded);
-        assert_eq!(view.tab, Tab::Settings, "collapsing keeps the screen");
-        intent(&mut app, Intent::ToggleSettingsGroup);
-        assert!(app.view().settings_expanded);
-        intent(&mut app, Intent::OpenTab { tab: Tab::Plans });
-        assert!(!app.view().settings_expanded, "leaving folds it");
-        intent(&mut app, Intent::OpenTab { tab: Tab::Settings });
-        assert!(app.view().settings_expanded);
+        for page in [SettingsPage::Terminal, SettingsPage::Devices] {
+            intent(&mut app, Intent::OpenSettingsPage { page });
+        }
+        intent(&mut app, Intent::LeaveSettings);
+        assert_eq!(screen_name(&app), "usage");
+
+        // Outside Settings it does nothing.
+        intent(&mut app, Intent::LeaveSettings);
+        assert_eq!(screen_name(&app), "usage");
+
+        // Opened straight on a page (a deep link, the palette) it remembers the screen too.
+        intent(&mut app, Intent::OpenTab { tab: Tab::Search });
+        intent(
+            &mut app,
+            Intent::OpenSettingsPage {
+                page: SettingsPage::Browser,
+            },
+        );
+        intent(&mut app, Intent::LeaveSettings);
+        assert_eq!(screen_name(&app), "search");
+    }
+
+    #[test]
+    fn leaving_settings_with_nowhere_to_return_opens_plans() {
+        let mut app = app();
+        app.stack = vec![Route::Settings(SettingsPage::General)];
+        intent(&mut app, Intent::LeaveSettings);
+        assert_eq!(app.stack, vec![Route::Plans]);
     }
 
     #[test]
@@ -9150,7 +9185,7 @@ mod tests {
         intent(&mut app, Intent::OpenTab { tab: Tab::Usage });
         intent(&mut app, Intent::OpenTab { tab: Tab::Settings });
         for page in [
-            SettingsPage::Agents,
+            SettingsPage::AgentClis,
             SettingsPage::Mcp,
             SettingsPage::Devices,
         ] {
@@ -9170,7 +9205,7 @@ mod tests {
         let effects = intent(
             &mut app,
             Intent::OpenSettingsPage {
-                page: SettingsPage::Agents,
+                page: SettingsPage::AgentClis,
             },
         );
         assert!(effects.contains(&Effect::LoadAgents), "{effects:?}");
@@ -9191,11 +9226,11 @@ mod tests {
     }
 
     #[test]
-    fn the_local_models_deep_link_opens_agents_scrolled_to_the_section() {
+    fn the_local_models_deep_link_opens_models_scrolled_to_the_section() {
         let mut app = app();
         intent(&mut app, Intent::OpenLocalModelsSettings);
         let view = settings_view(&app);
-        assert_eq!(view.page, SettingsPage::Agents);
+        assert_eq!(view.page, SettingsPage::Models);
         assert_eq!(
             view.reveal.as_ref().map(|r| r.anchor.as_str()),
             Some(crate::local_models_settings::ANCHOR)
@@ -9207,7 +9242,43 @@ mod tests {
     }
 
     #[test]
-    fn the_dictation_deep_link_opens_general_scrolled_to_dictation() {
+    fn a_search_hit_opens_its_page_scrolled_to_the_row_and_highlighted() {
+        let mut app = app();
+        let hit = crate::search_settings("dry run")
+            .into_iter()
+            .next()
+            .expect("a hit");
+        let key = hit.key.expect("a row");
+        intent(
+            &mut app,
+            Intent::OpenSettingsRow {
+                page: hit.page,
+                key: key.clone(),
+            },
+        );
+        let view = settings_view(&app);
+        assert_eq!(view.page, SettingsPage::Worktrees);
+        let reveal = view.reveal.expect("a scroll request");
+        assert_eq!(
+            (reveal.anchor.as_str(), reveal.highlight),
+            (key.as_str(), true)
+        );
+
+        // The same row again scrolls again; a plain deep link does not highlight.
+        intent(
+            &mut app,
+            Intent::OpenSettingsRow {
+                page: SettingsPage::Worktrees,
+                key,
+            },
+        );
+        assert!(settings_view(&app).reveal.expect("again").token > reveal.token);
+        intent(&mut app, Intent::OpenDictationSettings);
+        assert!(!settings_view(&app).reveal.expect("dictation").highlight);
+    }
+
+    #[test]
+    fn the_dictation_deep_link_opens_the_dictation_page() {
         let mut app = app();
         intent(
             &mut app,
@@ -9217,7 +9288,7 @@ mod tests {
         );
         intent(&mut app, Intent::OpenDictationSettings);
         let view = settings_view(&app);
-        assert_eq!(view.page, SettingsPage::General);
+        assert_eq!(view.page, SettingsPage::Dictation);
         assert_eq!(
             view.reveal.as_ref().map(|r| r.anchor.as_str()),
             Some(dictation_settings::ANCHOR)

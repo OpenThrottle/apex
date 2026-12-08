@@ -904,7 +904,7 @@ fn drain_blocked<'a>(tabs: impl Iterator<Item = &'a Tab>) -> Vec<String> {
 
 /// What the agent is told when a host is not on the list.
 pub(super) fn not_allowed(host: &str) -> String {
-    format!("{host} is not on the browser's allowed sites (Settings › Worktrees › Browser)")
+    format!("{host} is not on the browser's allowed sites (Settings › Browser)")
 }
 
 /// The host of `url` (already a valid http or https URL), lower-case; empty when it has none.

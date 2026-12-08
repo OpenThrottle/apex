@@ -2171,6 +2171,11 @@ impl AppClient for MemoryDaemon {
         self.source_control_status_now(repository_id, refresh)
     }
 
+    async fn repository_overrides(&self) -> Fallible<Vec<ot_client::RepositoryOverrides>> {
+        self.reach()?;
+        Ok(self.repository_overrides_now())
+    }
+
     async fn get_setting(
         &self,
         scope: SettingsScope,

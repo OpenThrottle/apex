@@ -4,12 +4,12 @@
 use std::collections::BTreeMap;
 
 use ot_client::domain::{
-    ForgeKind, RepositoryId, SettingKey, SettingSource, SettingsScope, host_mappings, mask_secret,
-    resolve_setting,
+    ForgeKind, RepositoryId, SettingKey, SettingSource, SettingsScope, WorktreeOverrides,
+    host_mappings, mask_secret, resolve_setting,
 };
 use ot_client::{
-    ForgeAuth, ForgeCredentialStatus, ForgeCredentialUpdate, ForgeRow, Resolved, SettingEntry,
-    SourceControlStatus, VcsRow, VcsState,
+    ForgeAuth, ForgeCredentialStatus, ForgeCredentialUpdate, ForgeRow, RepositoryOverrides,
+    Resolved, SettingEntry, SourceControlStatus, VcsRow, VcsState,
 };
 use serde_json::Value;
 
@@ -303,6 +303,33 @@ impl MemoryDaemon {
         }
         state.source_control.writes += 1;
         Ok(Self::entry(&state, scope, key))
+    }
+
+    /// `settings.overrides` as the demo daemon answers it: each repository that stores a setting
+    /// or a worktree field of its own, by id.
+    pub fn repository_overrides_now(&self) -> Vec<RepositoryOverrides> {
+        let state = self.state();
+        let mut by_repository: BTreeMap<RepositoryId, (Vec<SettingKey>, bool)> = BTreeMap::new();
+        for (id, row) in &state.source_control.repositories {
+            if !row.is_empty() {
+                let mut keys: Vec<_> = row.keys().copied().collect();
+                keys.sort_by_key(|key| SettingKey::ALL.iter().position(|k| k == key));
+                by_repository.entry(*id).or_default().0 = keys;
+            }
+        }
+        for (id, stored) in &state.worktree_repositories {
+            if *stored != WorktreeOverrides::default() {
+                by_repository.entry(*id).or_default().1 = true;
+            }
+        }
+        by_repository
+            .into_iter()
+            .map(|(repository_id, (keys, worktrees))| RepositoryOverrides {
+                repository_id,
+                keys,
+                worktrees,
+            })
+            .collect()
     }
 
     /// `settings.clear` as the demo daemon answers it.

@@ -708,6 +708,11 @@ RustBuffer uniffi_ot_ffi_fn_func_appearance_prefs_from_json(RustBuffer json, Rus
 RustBuffer uniffi_ot_ffi_fn_func_appearance_prefs_to_json(RustBuffer prefs, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_PREVIEW
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_PREVIEW
+RustBuffer uniffi_ot_ffi_fn_func_appearance_preview(RustBuffer prefs, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_TERMINAL_PAGE
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_TERMINAL_PAGE
 RustBuffer uniffi_ot_ffi_fn_func_appearance_terminal_page(RustBuffer prefs, RustCallStatus *_Nonnull out_status
@@ -736,6 +741,11 @@ RustBuffer uniffi_ot_ffi_fn_func_appearance_with_mono_font(RustBuffer prefs, Rus
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_WITH_PALETTE
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_WITH_PALETTE
 RustBuffer uniffi_ot_ffi_fn_func_appearance_with_palette(RustBuffer prefs, RustBuffer palette, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_WITH_PREVIEW_LANGUAGE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_WITH_PREVIEW_LANGUAGE
+RustBuffer uniffi_ot_ffi_fn_func_appearance_with_preview_language(RustBuffer prefs, RustBuffer language, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_WITH_SCHEME
@@ -1238,6 +1248,12 @@ uint16_t uniffi_ot_ffi_checksum_func_appearance_prefs_to_json(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_PREVIEW
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_PREVIEW
+uint16_t uniffi_ot_ffi_checksum_func_appearance_preview(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_TERMINAL_PAGE
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_TERMINAL_PAGE
 uint16_t uniffi_ot_ffi_checksum_func_appearance_terminal_page(void
@@ -1271,6 +1287,12 @@ uint16_t uniffi_ot_ffi_checksum_func_appearance_with_mono_font(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_WITH_PALETTE
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_WITH_PALETTE
 uint16_t uniffi_ot_ffi_checksum_func_appearance_with_palette(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_WITH_PREVIEW_LANGUAGE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_WITH_PREVIEW_LANGUAGE
+uint16_t uniffi_ot_ffi_checksum_func_appearance_with_preview_language(void
     
 );
 #endif

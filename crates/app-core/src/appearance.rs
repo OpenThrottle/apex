@@ -18,6 +18,7 @@ use ot_design_tokens::{DEFAULT_PALETTE, Palette, Tokens};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
+use crate::appearance_preview::{AppearancePreviewView, PreviewLanguage};
 use crate::terminal_appearance::{
     TERMINAL_THEME_FOLLOW_APP, TerminalFont, clamp_terminal_font_size, default_terminal_font_size,
     normalised_terminal_theme,
@@ -244,6 +245,8 @@ pub struct AppearancePrefs {
     pub terminal_font_size: u16,
     /// `follow-app` or a built-in terminal theme's id.
     pub terminal_theme: String,
+    /// The language the Preview card's code sample shows.
+    pub preview_language: PreviewLanguage,
 }
 
 impl Default for AppearancePrefs {
@@ -257,6 +260,7 @@ impl Default for AppearancePrefs {
             terminal_font: TerminalFont::SameAsAppMono,
             terminal_font_size: default_terminal_font_size(),
             terminal_theme: TERMINAL_THEME_FOLLOW_APP.to_owned(),
+            preview_language: PreviewLanguage::default(),
         }
     }
 }
@@ -293,6 +297,8 @@ impl AppearancePrefs {
                 })
                 .map_or(defaults.terminal_font_size, clamp_terminal_font_size),
             terminal_theme: text("terminalTheme").map_or(defaults.terminal_theme, str::to_owned),
+            preview_language: text("previewLanguage")
+                .map_or(defaults.preview_language, PreviewLanguage::from_id),
         }
         .normalised()
     }
@@ -384,6 +390,18 @@ impl AppearancePrefs {
     pub fn with_terminal_theme(mut self, id: &str) -> Self {
         id.clone_into(&mut self.terminal_theme);
         self.normalised()
+    }
+
+    #[must_use]
+    pub fn with_preview_language(mut self, language: PreviewLanguage) -> Self {
+        self.preview_language = language;
+        self.normalised()
+    }
+
+    /// The Appearance page's Preview card, showing the chosen language.
+    #[must_use]
+    pub fn preview(&self) -> AppearancePreviewView {
+        AppearancePreviewView::new(self.preview_language)
     }
 
     /// What both UIs apply.
@@ -612,7 +630,8 @@ pub struct SchemeChoiceView {
     pub selected: bool,
 }
 
-/// One palette in the swatch grid. `light` and `dark` each hold five colours as `#RRGGBB`:
+/// One palette in the palette select, its chips from its own tokens. `light` and `dark` each hold
+/// five colours as `#RRGGBB`:
 /// surface, raised surface, text, active tone, success tone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PaletteSwatchView {
@@ -858,6 +877,23 @@ mod tests {
         let plain = AppearancePrefs::default().to_json();
         assert!(!plain.contains("accent"));
         assert!(plain.contains("\"monoFont\":\"system-mono\""));
+        assert!(plain.contains("\"previewLanguage\":\"rust\""));
+    }
+
+    #[test]
+    fn the_preview_language_is_remembered() {
+        let prefs = AppearancePrefs::default().with_preview_language(PreviewLanguage::CSharp);
+        let json = prefs.to_json();
+        let value: Value = serde_json::from_str(&json).unwrap_or_default();
+        assert_eq!(value["previewLanguage"], "csharp");
+        assert_eq!(AppearancePrefs::from_json(&json), prefs);
+        assert_eq!(prefs.preview().file_name, "Retry.cs");
+        // An unknown or mistyped language reads as the default, without touching the rest.
+        let odd = AppearancePrefs::from_json("{\"scheme\":\"dark\",\"previewLanguage\":\"cobol\"}");
+        assert_eq!(odd.preview_language, PreviewLanguage::Rust);
+        assert_eq!(odd.scheme, AppearanceScheme::Dark);
+        let typed = AppearancePrefs::from_json("{\"previewLanguage\":7}");
+        assert_eq!(typed.preview_language, PreviewLanguage::Rust);
     }
 
     #[test]

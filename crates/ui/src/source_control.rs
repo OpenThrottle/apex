@@ -12,7 +12,7 @@ use ot_app_core::{
 };
 
 use crate::common::{Banner, Dot, Pill, send};
-use crate::settings_rows::{Chevron, ScopeBar, SettingsSection};
+use crate::settings_rows::{Chevron, RowButton, ScopeBar, SettingsSection};
 
 fn input(input: SourceControlInput) {
     send(Intent::SourceControl { input });
@@ -32,7 +32,11 @@ pub fn SourceControlSection(view: SourceControlView) -> Element {
                 groups: view.scope_groups.clone(),
                 selected_label: view.scope_selected_label.clone(),
                 enabled: view.scope_enabled,
+                status: view.scope_status.clone(),
+                reset_label: view.scope_reset_label.clone(),
+                can_reset: view.scope_can_reset,
                 onchange: |repository_id| input(SourceControlInput::ScopeChanged { repository_id }),
+                onreset: |()| input(SourceControlInput::ResetScope),
             }
             if let Some(reason) = &view.disabled_reason {
                 div { class: "subtitle", "{reason}" }
@@ -53,24 +57,20 @@ pub fn SourceControlSection(view: SourceControlView) -> Element {
                         VcsRow { key: "{row.name}", row: row.clone() }
                     }
                 }
-                section { class: "ws-section",
-                    div { class: "sc-heading",
-                        h3 { class: "ws-heading", "{view.forges_heading}" }
-                        button {
-                            r#type: "button",
-                            class: "btn",
-                            disabled: !view.can_refresh,
-                            onclick: |_| input(SourceControlInput::Refresh),
-                            "{view.refresh_label}"
-                        }
+                SettingsSection {
+                    title: view.forges_heading.clone(),
+                    action: rsx! {
                         if view.refreshing {
-                            span { class: "subtitle", "…" }
+                            span { class: "ws-unit", "…" }
                         }
-                    }
-                    div { class: "ws-card",
-                        for forge in view.forges.iter() {
-                            ForgeRow { key: "{forge.forge}", forge: forge.clone(), locked }
+                        RowButton {
+                            label: view.refresh_label.clone(),
+                            enabled: view.can_refresh,
+                            onclick: |()| input(SourceControlInput::Refresh),
                         }
+                    },
+                    for forge in view.forges.iter() {
+                        ForgeRow { key: "{forge.forge}", forge: forge.clone(), locked }
                     }
                 }
                 SettingsSection { title: view.pull_requests_heading.clone(),

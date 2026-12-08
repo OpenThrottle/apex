@@ -200,3 +200,66 @@ async fn invalid_writes_are_refused_and_save_nothing() -> anyhow::Result<()> {
     assert!(store.list_settings(SettingsScope::Global).await?.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn repository_overrides_lists_each_repository_that_stores_something() -> anyhow::Result<()> {
+    use ot_api::domain::{Patch, WorktreeSettingsPatch};
+    let (_dir, store) = store().await?;
+    let api = repository(&store, "api").await?;
+    let web = repository(&store, "web").await?;
+    let _plain = repository(&store, "plain").await?;
+    assert!(store.repository_overrides().await?.is_empty());
+
+    // Global values are the defaults, not an override.
+    store
+        .set_setting(SettingsScope::Global, REMOTE, &json!("fork"))
+        .await?;
+    let api_scope = SettingsScope::Repository(api.id);
+    store
+        .set_setting(api_scope, SettingKey::IssuesTracker, &json!("linear"))
+        .await?;
+    store
+        .set_setting(api_scope, REMOTE, &json!("upstream"))
+        .await?;
+    store
+        .set_worktree_settings(
+            SettingsScope::Repository(web.id),
+            WorktreeSettingsPatch {
+                dry_run: Patch::Set(true),
+                ..WorktreeSettingsPatch::default()
+            },
+        )
+        .await?;
+
+    let mut listed = store.repository_overrides().await?;
+    listed.sort_by_key(|o| o.repository_id);
+    let mut expected = vec![
+        ot_api::RepositoryOverrides {
+            repository_id: api.id,
+            keys: vec![REMOTE, SettingKey::IssuesTracker],
+            worktrees: false,
+        },
+        ot_api::RepositoryOverrides {
+            repository_id: web.id,
+            keys: Vec::new(),
+            worktrees: true,
+        },
+    ];
+    expected.sort_by_key(|o| o.repository_id);
+    assert_eq!(listed, expected);
+
+    // A worktree row whose every field inherits again stores nothing.
+    store
+        .set_worktree_settings(
+            SettingsScope::Repository(web.id),
+            WorktreeSettingsPatch {
+                dry_run: Patch::Clear,
+                ..WorktreeSettingsPatch::default()
+            },
+        )
+        .await?;
+    let listed = store.repository_overrides().await?;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].repository_id, api.id);
+    Ok(())
+}

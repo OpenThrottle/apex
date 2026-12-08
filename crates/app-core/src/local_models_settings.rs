@@ -1,4 +1,4 @@
-//! Settings › Agents › Local models (plan 22da6d99): the OpenAI-compatible endpoint the `local`
+//! Settings › Models › Local models (plan 22da6d99): the OpenAI-compatible endpoint the `local`
 //! agent driver runs open models on (Ollama, LM Studio or any other), its optional API key, and a
 //! "Test connection" action. A sub-model of the settings screen, built like
 //! [`crate::textgen_settings`].

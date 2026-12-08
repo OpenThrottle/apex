@@ -1,31 +1,35 @@
-//! Settings, one page at a time (app-core's `SettingsPage`): General (connection, search, offline
-//! cache, scheduled runs' wake and notifications, dictation), Agents, Worktrees, Source control, MCP Servers, Connected agents and Devices (phone access and paired devices).
-//! A wide window lists the pages under Settings in the sidebar; a narrow one shows them as a
-//! segmented control at the top of the screen.
+//! Settings, one page at a time (app-core's `SettingsPage`, 14 pages in 5 groups): General,
+//! Appearance, Terminal, Dictation; Agent CLIs, Models, MCP & Skills, Browser, Connected agents;
+//! Worktrees, Source control, Issues; Scheduled runs; Devices.
+//! Every page is a centred 680px column under its title and one-line description
+//! (`SettingsPageColumn`). A wide window lists the pages under Settings in the sidebar; a narrow
+//! one shows them as a segmented control at the top of the screen.
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    AgentRowView, AppearanceScheme, BrowserInput, BrowserSettingsView, BrowserSitesView,
-    DictationModelStatus, DictationSettingsView, ExtraPathView, FontChoice, FontRowView, Intent,
-    LocalModelsInput, LocalModelsSettingsView, LoopsInput, LoopsView, NotificationsView,
-    ScheduledWorktreeInput, ScheduledWorktreesView, SettingsPage, SettingsView, TerminalFont,
-    TerminalSettingsInput, TerminalSettingsView, TerminalShellRowView, TextGenChoiceView,
-    TextGenInput, TextGenSettingsView, Tone, WakeView, WorktreeCommandsView, WorktreeField,
-    WorktreeGroup, WorktreeInput, WorktreeSettingsView,
+    AgentRowView, AppearancePreviewView, AppearanceScheme, BrowserInput, BrowserSettingsView,
+    BrowserSitesView, DictationModelStatus, DictationSettingsView, ExtraPathView, FontChoice,
+    FontRowView, Intent, LocalModelsInput, LocalModelsSettingsView, LoopsInput, LoopsView,
+    NotificationsView, PaletteSwatchView, PreviewLanguage, ScheduledWorktreeInput,
+    ScheduledWorktreesView, SettingsPage, SettingsView, TerminalFont, TerminalSettingsInput,
+    TerminalSettingsView, TerminalShellRowView, TextGenChoiceView, TextGenInput,
+    TextGenSettingsView, Tone, WakeView, WorktreeCommandsView, WorktreeField, WorktreeGroup,
+    WorktreeInput, WorktreeSettingsView,
 };
 
 use crate::agent_clients::AgentClientsPage;
 use crate::appearance::{AppearancePrefs, update};
 use crate::common::{
-    ActionButton, Banner, Field, Modal, Pill, Progress, Segmented, copy, date_time, open_url, send,
+    ActionButton, Banner, Modal, Pill, Progress, Segmented, copy, date_time, open_url, send,
 };
 use crate::mcp::McpSection;
 use crate::model_download::ModelDownloadRow;
 use crate::pairing::DevicesSection;
 use crate::phone::PhoneAccessSection;
 use crate::settings_rows::{
-    AdvancedRow, Chevron, ChoiceRow, InactiveRow, PlainRow, ScopeBar, SettingsSection, TextRow,
-    ToggleRow,
+    AdvancedRow, Chevron, ChoiceRow, InactiveRow, PillRow, PlainRow, RowButton, RowButtonKind,
+    ScopeBar, SelectOption, SelectRow, SettingsPageColumn, SettingsSection, TextRow, ToggleRow,
+    ValueRow,
 };
 use crate::source_control::SourceControlSection;
 use crate::text_scale::{TextScale, TextZoom, zoom};
@@ -56,29 +60,80 @@ fn terminal_settings(input: TerminalSettingsInput) {
 
 #[component]
 pub fn SettingsScreen(view: SettingsView, loops: LoopsView) -> Element {
-    // Another screen can send the user to one section (the composer's mic to Dictation): scroll
-    // there once per request.
+    // Another screen can send the user to one section (the composer's mic to Dictation), and a
+    // Search settings hit to one row: scroll there once per request. A row is found by its
+    // `setting_key` in `data-setting`, or failing that by a row title or card heading with the same
+    // key (rows drawn without the shared row components), and a hit lights it for a moment.
     let reveal = view.reveal.clone();
     use_effect(use_reactive!(|reveal| {
         if let Some(reveal) = reveal {
             let anchor = serde_json::to_string(&reveal.anchor).unwrap_or_default();
+            let highlight = reveal.highlight;
             // After the next frame, so the section is laid out; instant, because a smooth scroll is
             // cut short when the page re-renders under it.
             document::eval(&format!(
-                "requestAnimationFrame(() => document.getElementById({anchor})?.scrollIntoView({{block: 'start'}}));"
+                r"requestAnimationFrame(() => {{
+                    const a = {anchor};
+                    const key = (t) => 'setting' + t.toLowerCase().split(/[^\p{{L}}\p{{N}}]+/u).filter(Boolean).map((w) => '-' + w).join('');
+                    let el = document.getElementById(a)
+                        || document.querySelector('.settings [data-setting=' + JSON.stringify(a) + ']');
+                    if (!el) {{
+                        const title = [...document.querySelectorAll('.settings .ws-row-title, .settings .ws-heading')]
+                            .find((t) => key(t.textContent) === a);
+                        el = title && (title.closest('.ws-row') || title.closest('section'));
+                    }}
+                    if (!el) return;
+                    el.scrollIntoView({{block: {block}}});
+                    if ({highlight}) {{
+                        el.classList.remove('settings-flash');
+                        void el.offsetWidth;
+                        el.classList.add('settings-flash');
+                        setTimeout(() => el.classList.remove('settings-flash'), 1600);
+                    }}
+                }});",
+                block = if highlight { "'center'" } else { "'start'" },
             ));
         }
     }));
+    let page = view.page;
     rsx! {
-        div { class: "screen",
+        div { class: "screen settings",
             PagePicker { view: view.clone() }
+            SettingsPageColumn {
+                title: page.label().to_owned(),
+                description: page.description().to_owned(),
+                SettingsPageBody { view, loops }
+            }
+        }
+    }
+}
+
+/// The sections of the page on show.
+#[component]
+fn SettingsPageBody(view: SettingsView, loops: LoopsView) -> Element {
+    rsx! {
             match view.page {
                 SettingsPage::General => rsx! { GeneralPage { view, loops } },
                 SettingsPage::Appearance => rsx! { AppearancePage {} },
-                SettingsPage::Agents => rsx! { AgentsPage { view } },
-                SettingsPage::Worktrees => rsx! {
-                    WorktreesSection { view: view.worktrees }
-                    BrowserSection { view: view.browser }
+                SettingsPage::Terminal => rsx! {
+                    ShellSection { view: view.terminal }
+                    TerminalAppearanceSection {}
+                },
+                SettingsPage::Dictation => rsx! { DictationSection { view: view.dictation } },
+                SettingsPage::AgentClis => rsx! { AgentsPage { view } },
+                SettingsPage::Models => rsx! {
+                    TextGenSection { view: view.textgen }
+                    LocalModelsSection { view: view.local_models }
+                },
+                SettingsPage::Browser => rsx! { BrowserSection { view: view.browser } },
+                SettingsPage::Worktrees => rsx! { WorktreesSection { view: view.worktrees } },
+                SettingsPage::ScheduledRuns => rsx! {
+                    if let Some(wake) = view.wake.clone() {
+                        WakeSection { view: wake }
+                    }
+                    if let Some(notifications) = view.notifications.clone() {
+                        NotificationsSection { view: notifications }
+                    }
                     ScheduledWorktreesSection { view: view.scheduled_worktrees }
                 },
                 SettingsPage::SourceControl => rsx! { SourceControlSection { view: view.source_control } },
@@ -92,12 +147,11 @@ pub fn SettingsScreen(view: SettingsView, loops: LoopsView) -> Element {
                     DevicesSection { view }
                 },
             }
-        }
     }
 }
 
 /// The pages as a segmented control, for a narrow window, whose bottom tab bar has no room for
-/// them. A wide window hides it: its sidebar lists them under Settings.
+/// them. A wide window hides it: the Settings sidebar (`settings_nav`) lists them.
 #[component]
 fn PagePicker(view: SettingsView) -> Element {
     rsx! {
@@ -121,7 +175,7 @@ fn PagePicker(view: SettingsView) -> Element {
     }
 }
 
-/// General: the connection, search, the offline cache and dictation.
+/// General: the connection, search, the offline cache, loops and the composer.
 #[component]
 fn GeneralPage(view: SettingsView, loops: LoopsView) -> Element {
     let mode = view
@@ -129,56 +183,51 @@ fn GeneralPage(view: SettingsView, loops: LoopsView) -> Element {
         .clone()
         .unwrap_or_else(|| "Unknown".to_owned());
     rsx! {
-        SettingsSection { title: "Connection".to_owned(), padded: true,
-            div { class: "title-row",
-                Pill { label: view.connection_label.clone(), tone: view.connection_tone }
-                if let Some(ms) = view.latency_ms {
-                    span { class: "muted", "{ms} ms" }
-                }
+        SettingsSection { title: "Connection".to_owned(),
+            PillRow {
+                id: "general-connection",
+                label: "Daemon".to_owned(),
+                description: view.connection_detail.clone().unwrap_or_default(),
+                pill: view.connection_label.clone(),
+                tone: view.connection_tone,
+                note: view.latency_ms.map(|ms| format!("{ms} ms")),
             }
-            if let Some(detail) = &view.connection_detail {
-                div { class: "subtitle", "{detail}" }
-            }
-            div { class: "fields",
-                Field { label: "Daemon", value: view.socket_path.clone() }
+            ValueRow {
+                id: "general-socket",
+                label: "Socket".to_owned(),
+                value: view.socket_path.clone(),
+                sub: true,
             }
         }
         SettingsSection { title: "Search".to_owned(),
-            div { class: "ws-row",
-                div { class: "ws-row-text",
-                    div { class: "ws-row-title", "Mode" }
-                    if let Some(note) = &view.search_note {
-                        div { class: "ws-row-desc", "{note}" }
-                    }
-                }
-                div { class: "ws-row-control",
-                    span { class: "muted", "{mode}" }
-                }
+            ValueRow {
+                id: "general-search-mode",
+                label: "Mode".to_owned(),
+                description: view.search_note.clone().unwrap_or_default(),
+                value: mode,
             }
             ModelDownloadRow { view: view.model.clone() }
         }
-        SettingsSection { title: "Offline cache".to_owned(), padded: true,
-            div { class: "fields",
-                Field { label: "Location", value: view.cache_path.clone().unwrap_or_else(|| "Not cached".to_owned()) }
-                if let Some(ms) = view.cache_saved_at_ms {
-                    Field { label: "Saved", value: date_time(ms) }
+        SettingsSection { title: "Offline cache".to_owned(),
+            ValueRow {
+                id: "general-cache-location",
+                label: "Location".to_owned(),
+                value: view.cache_path.clone().unwrap_or_else(|| "Not cached".to_owned()),
+            }
+            if let Some(ms) = view.cache_saved_at_ms {
+                ValueRow {
+                    id: "general-cache-saved",
+                    label: "Saved".to_owned(),
+                    value: date_time(ms),
                 }
             }
         }
         LoopsSection { view: loops }
-        if let Some(wake) = view.wake.clone() {
-            WakeSection { view: wake }
-        }
-        if let Some(notifications) = view.notifications.clone() {
-            NotificationsSection { view: notifications }
-        }
         ComposerSection {
             on: view.live_markdown,
             label: view.live_markdown_label.clone(),
             description: view.live_markdown_description.clone(),
         }
-        DictationSection { view: view.dictation.clone() }
-        ShellSection { view: view.terminal.clone() }
     }
 }
 
@@ -189,26 +238,18 @@ fn LoopsSection(view: LoopsView) -> Element {
     let total = view.slots_total;
     rsx! {
         SettingsSection { title: "Loops".to_owned(),
-            PlainRow {
+            SelectRow {
                 id: "loops-slots",
                 label: "Loops at once".to_owned(),
                 description: "A loop started beyond this waits for a slot. Lowering it lets running loops finish.".to_owned(),
-                span { class: "ws-select",
-                    select {
-                        aria_labelledby: "loops-slots-title",
-                        aria_describedby: "loops-slots-desc",
-                        disabled: !view.loaded || !view.can_create,
-                        onchange: move |event| {
-                            if let Ok(slots) = event.value().parse::<u32>() {
-                                send(Intent::Loops { input: LoopsInput::SetMaxConcurrent { slots } });
-                            }
-                        },
-                        for n in 1..=view.slots_max {
-                            option { key: "{n}", value: "{n}", selected: n == total, "{n}" }
-                        }
+                options: (1..=view.slots_max).map(|n| SelectOption::new(n.to_string(), n.to_string())).collect::<Vec<_>>(),
+                selected: total.to_string(),
+                enabled: view.loaded && view.can_create,
+                onchange: move |value: String| {
+                    if let Ok(slots) = value.parse::<u32>() {
+                        send(Intent::Loops { input: LoopsInput::SetMaxConcurrent { slots } });
                     }
-                    Chevron { down: true }
-                }
+                },
             }
         }
     }
@@ -221,7 +262,7 @@ fn LoopsSection(view: LoopsView) -> Element {
 fn WakeSection(view: WakeView) -> Element {
     let enabled = view.enabled;
     rsx! {
-        SettingsSection { title: "Scheduled runs".to_owned(), padded: true,
+        SettingsSection { title: "Wake".to_owned(), padded: true,
             div { class: "title-row",
                 Pill {
                     label: if enabled { "On".to_owned() } else { "Off".to_owned() },
@@ -231,7 +272,7 @@ fn WakeSection(view: WakeView) -> Element {
             }
             p { class: "para", "{view.explanation}" }
             div { class: "actions",
-                ActionButton {
+                RowButton {
                     label: if view.busy {
                         "Working…".to_owned()
                     } else if enabled {
@@ -241,7 +282,7 @@ fn WakeSection(view: WakeView) -> Element {
                     },
                     enabled: view.can_change,
                     reason: view.change_disabled_reason.clone(),
-                    primary: !enabled,
+                    kind: if enabled { RowButtonKind::Danger } else { RowButtonKind::Primary },
                     onclick: move |()| send(Intent::SetWakeForSchedules { enabled: !enabled }),
                 }
             }
@@ -301,48 +342,52 @@ fn NotificationsSection(view: NotificationsView) -> Element {
     }
 }
 
-/// Agents: each CLI's version, login and billed account.
+/// Agent CLIs: each CLI's version, login and billed account as a row with its status on the
+/// right, then the folders agents are found in.
 #[component]
 fn AgentsPage(view: SettingsView) -> Element {
     rsx! {
-        SettingsSection { title: "Agents".to_owned(), padded: true,
+        SettingsSection {
+            title: "Installed".to_owned(),
+            action: rsx! {
+                RowButton {
+                    label: if view.agents_refreshing { "Refreshing…".to_owned() } else { "Refresh".to_owned() },
+                    enabled: view.can_refresh_agents,
+                    reason: view.refresh_agents_disabled_reason.clone(),
+                    onclick: move |()| send(Intent::RefreshAgents),
+                }
+            },
             if !view.agents_loaded {
-                div { class: "subtitle", "{view.agents_error.clone().unwrap_or_else(|| \"Checking the agent CLIs…\".to_owned())}" }
+                div { class: "ws-note", "{view.agents_error.clone().unwrap_or_else(|| \"Checking the agent CLIs…\".to_owned())}" }
             }
             for agent in view.agents.iter() {
                 AgentRow { key: "{agent.id}", agent: agent.clone() }
             }
             if view.agents_loaded && let Some(error) = &view.agents_error {
-                div { class: "composer-error", "{error}" }
-            }
-            if let Some(note) = &view.agents_path_note {
-                div { class: "agent-row",
-                    div { class: "caption", "{note.summary}" }
-                    if let Some(error) = &note.shell_error {
-                        div { class: "caption", "{error}" }
-                    }
-                    div { class: "caption", "{note.hint}" }
-                    if let Some(retry) = &note.retry {
-                        div { class: "caption", "{retry}" }
-                    }
+                div { class: "ws-note", role: "alert",
+                    span { class: "ws-error", "{error}" }
                 }
             }
-            div { class: "actions",
-                ActionButton {
-                    label: if view.agents_refreshing { "Refreshing…" } else { "Refresh" },
-                    enabled: view.can_refresh_agents,
-                    reason: view.refresh_agents_disabled_reason.clone(),
-                    onclick: move |()| send(Intent::RefreshAgents),
+            if let Some(note) = &view.agents_path_note {
+                div { class: "ws-row",
+                    div { class: "ws-row-text",
+                        div { class: "ws-row-title", "{note.summary}" }
+                        if let Some(error) = &note.shell_error {
+                            div { class: "ws-row-desc", "{error}" }
+                        }
+                        div { class: "ws-row-desc", "{note.hint}" }
+                        if let Some(retry) = &note.retry {
+                            div { class: "ws-row-desc", "{retry}" }
+                        }
+                    }
                 }
             }
         }
         if let Some(extra) = &view.extra_path {
-            SettingsSection { title: extra.title.clone(), padded: true,
+            SettingsSection { title: extra.title.clone(), description: Some(extra.explanation.clone()),
                 ExtraPathBlock { view: extra.clone() }
             }
         }
-        TextGenSection { view: view.textgen.clone() }
-        LocalModelsSection { view: view.local_models.clone() }
     }
 }
 
@@ -377,7 +422,7 @@ fn ChoicePicker(
     }
 }
 
-/// Settings › Agents › Background text (plan 01a23a7f): which generator writes titles, branch
+/// Settings › Models › Background text (plan 01a23a7f): which generator writes titles, branch
 /// names and commit and PR text, its key, a test, and the recent generations. app-core's view
 /// decides every word and what is enabled.
 #[component]
@@ -519,7 +564,7 @@ fn TextGenSection(view: TextGenSettingsView) -> Element {
     }
 }
 
-/// Settings › Agents › Local models (plan 22da6d99): the OpenAI-compatible endpoint the `local`
+/// Settings › Models › Local models (plan 22da6d99): the OpenAI-compatible endpoint the `local`
 /// agent runs on (Ollama, LM Studio or custom), its optional key and a connection test. app-core's
 /// view decides every word and what is enabled.
 #[component]
@@ -665,19 +710,19 @@ fn LocalModelsSection(view: LocalModelsSettingsView) -> Element {
 fn ExtraPathBlock(view: ExtraPathView) -> Element {
     let mut draft = use_signal(String::new);
     rsx! {
-        div { class: "agent-row",
-            div { class: "caption", "{view.explanation}" }
-            if view.folders.is_empty() {
-                div { class: "caption", "{view.empty_label}" }
-            }
-            for folder in view.folders.iter() {
-                div { class: "actions", key: "{folder}",
-                    pre { class: "code", "{folder}" }
-                    ActionButton {
+        if view.folders.is_empty() {
+            div { class: "ws-note", "{view.empty_label}" }
+        }
+        for folder in view.folders.iter() {
+            div { class: "ws-row", key: "{folder}",
+                div { class: "ws-row-text",
+                    code { class: "ws-row-title mono", "{folder}" }
+                }
+                div { class: "ws-row-control",
+                    RowButton {
                         label: "Remove".to_owned(),
                         enabled: view.can_change,
                         reason: view.change_disabled_reason.clone(),
-                        primary: false,
                         onclick: {
                             let folder = folder.clone();
                             move |()| send(Intent::RemoveExtraPath { folder: folder.clone() })
@@ -685,28 +730,40 @@ fn ExtraPathBlock(view: ExtraPathView) -> Element {
                     }
                 }
             }
-            if let Some(error) = &view.error {
-                div { class: "composer-error", role: "alert", "{error}" }
+        }
+        if let Some(error) = &view.error {
+            div { class: "ws-note", role: "alert",
+                span { class: "ws-error", "{error}" }
             }
-            div { class: "actions",
+        }
+        PlainRow {
+            id: "agents-extra-path-add",
+            label: "Add a folder".to_owned(),
+            description: String::new(),
+            div { class: "ws-inline",
                 input {
-                    class: "field",
+                    r#type: "text",
+                    class: "field ws-input",
+                    aria_labelledby: "agents-extra-path-add-title",
                     value: "{draft}",
                     disabled: !view.can_change,
                     placeholder: "/opt/homebrew/bin",
+                    spellcheck: false,
                     oninput: move |event| draft.set(event.value()),
                 }
-                ActionButton {
+                RowButton {
                     label: "Add".to_owned(),
                     enabled: view.can_change && !draft().trim().is_empty(),
                     reason: view.change_disabled_reason.clone(),
-                    primary: false,
                     onclick: move |()| {
                         send(Intent::AddExtraPath { folder: draft() });
                         draft.set(String::new());
                     },
                 }
             }
+        }
+        div { class: "ws-row ws-row-stack",
+            div { class: "ws-row-desc", "PATH agents run with" }
             pre { class: "code", "{view.effective}" }
         }
     }
@@ -905,7 +962,9 @@ fn BrowserSection(view: BrowserSettingsView) -> Element {
     }
 }
 
-/// The Worktrees section (OT plan 4ae66d2c): scope bar, then Creation, Branches and Cleanup cards.
+/// The Worktrees page (OT plan 4ae66d2c): scope bar, the repository's own commands, then the
+/// Creation, Branches and Cleanup cards (Preview and Clean up now in Cleanup's heading, their
+/// results at its foot) and Recent cleanup.
 #[component]
 fn WorktreesSection(view: WorktreeSettingsView) -> Element {
     let reset = |field: WorktreeField| worktrees(WorktreeInput::ResetField { field });
@@ -917,7 +976,11 @@ fn WorktreesSection(view: WorktreeSettingsView) -> Element {
                 groups: view.scope_groups.clone(),
                 selected_label: view.scope_selected_label.clone(),
                 enabled: view.scope_enabled,
+                status: view.scope_status.clone(),
+                reset_label: view.scope_reset_label.clone(),
+                can_reset: view.scope_can_reset,
                 onchange: |repository_id| worktrees(WorktreeInput::ScopeChanged { repository_id }),
+                onreset: |()| worktrees(WorktreeInput::ResetScope),
             }
             if let Some(reason) = &view.disabled_reason {
                 div { class: "subtitle", "{reason}" }
@@ -972,8 +1035,10 @@ fn WorktreesSection(view: WorktreeSettingsView) -> Element {
                         onreset: reset,
                     }
                 }
-                SettingsSection { title: view.cleanup_heading.clone(),
-                    div { class: "ws-note", "{view.cleanup_note}" }
+                SettingsSection {
+                    title: view.cleanup_heading.clone(),
+                    description: Some(view.cleanup_note.clone()),
+                    action: rsx! { CleanupActions { view: view.clone() } },
                     ToggleRow {
                         view: view.delete_with_deleted.clone(),
                         onchange: |on| worktrees(WorktreeInput::DeleteWithDeletedToggled { on }),
@@ -1002,8 +1067,21 @@ fn WorktreesSection(view: WorktreeSettingsView) -> Element {
                             onreset: reset,
                         }
                     }
+                    PreviewResults { view: view.clone() }
                 }
-                PreviewBlock { view: view.clone() }
+                CleanupLog { view: view.clone() }
+                // A repository resets from the scope bar; this stays for All repositories.
+                if view.can_reset_scope && view.scope_repository_id.is_none() {
+                    div { class: "ws-reset-scope",
+                        RowButton {
+                            label: view.reset_scope_label.clone(),
+                            enabled: view.can_change,
+                            reason: Some(view.reset_scope_description.clone()),
+                            onclick: |()| worktrees(WorktreeInput::ResetScope),
+                        }
+                        span { class: "ws-row-desc", "{view.reset_scope_description}" }
+                    }
+                }
             }
         }
     }
@@ -1015,8 +1093,7 @@ fn WorktreesSection(view: WorktreeSettingsView) -> Element {
 #[component]
 fn WorktreeCommands(view: WorktreeCommandsView) -> Element {
     rsx! {
-        SettingsSection { title: view.heading.clone(),
-            div { class: "ws-note", "{view.description}" }
+        SettingsSection { title: view.heading.clone(), description: Some(view.description.clone()),
             if let Some(error) = &view.error {
                 Banner { text: error.clone(), tone: Tone::Danger }
             }
@@ -1181,167 +1258,159 @@ fn ScheduledWorktreeRow(row: ot_app_core::ScheduledWorktreeRowView) -> Element {
     }
 }
 
-/// "Preview cleanup", "Clean up now", their results, "Recent cleanup" and "Reset this scope".
+/// "Preview cleanup" and "Clean up now", at the right of the Cleanup heading.
 #[component]
-fn PreviewBlock(view: WorktreeSettingsView) -> Element {
+fn CleanupActions(view: WorktreeSettingsView) -> Element {
     let preview = &view.preview;
     let clean_now = &view.clean_now;
-    let log = &view.cleanup_log;
     rsx! {
-        div { class: "ws-preview",
-            div { class: "actions",
-                ActionButton {
-                    label: preview.button_label.clone(),
-                    enabled: preview.can_run,
-                    reason: view.disabled_reason.clone(),
-                    primary: false,
-                    onclick: |()| worktrees(WorktreeInput::PreviewCleanup),
-                }
-                ActionButton {
-                    label: clean_now.button_label.clone(),
-                    enabled: clean_now.can_run,
-                    reason: view.disabled_reason.clone(),
-                    primary: false,
-                    onclick: |()| worktrees(WorktreeInput::CleanUpNow),
-                }
-                if view.can_reset_scope {
-                    ActionButton {
-                        label: view.reset_scope_label.clone(),
-                        enabled: view.can_change,
-                        reason: Some(view.reset_scope_description.clone()),
-                        primary: false,
-                        onclick: |()| worktrees(WorktreeInput::ResetScope),
+        RowButton {
+            label: preview.button_label.clone(),
+            enabled: preview.can_run,
+            reason: view.disabled_reason.clone(),
+            onclick: |()| worktrees(WorktreeInput::PreviewCleanup),
+        }
+        RowButton {
+            label: clean_now.button_label.clone(),
+            enabled: clean_now.can_run,
+            reason: view.disabled_reason.clone(),
+            onclick: |()| worktrees(WorktreeInput::CleanUpNow),
+        }
+    }
+}
+
+/// What "Preview cleanup" and "Clean up now" found, at the foot of the Cleanup card.
+#[component]
+fn PreviewResults(view: WorktreeSettingsView) -> Element {
+    let preview = &view.preview;
+    let clean_now = &view.clean_now;
+    rsx! {
+        if preview.running || clean_now.running {
+            div { class: "ws-note", "Working…" }
+        }
+        for error in [&preview.error, &clean_now.error].into_iter().flatten() {
+            div { class: "ws-note", role: "alert",
+                span { class: "ws-error", "{error}" }
+            }
+        }
+        for summary in [&clean_now.summary, &preview.summary].into_iter().flatten() {
+            div { class: "ws-note ws-preview-summary", "{summary}" }
+        }
+        for (index, row) in preview.rows.iter().enumerate() {
+            div { key: "{index}", class: "ws-row sub",
+                div { class: "ws-row-text",
+                    div { class: "ws-row-title", "{row.path}" }
+                    if let Some(branch) = &row.branch {
+                        div { class: "ws-row-desc", "{branch}" }
                     }
+                    div { class: "ws-row-desc", "{row.policy_label}: {row.reason}" }
                 }
-            }
-            if preview.running || clean_now.running {
-                div { class: "subtitle", "Working…" }
-            }
-            if let Some(error) = &preview.error {
-                Banner { text: error.clone(), tone: Tone::Danger }
-            }
-            if let Some(error) = &clean_now.error {
-                Banner { text: error.clone(), tone: Tone::Danger }
-            }
-            if let Some(summary) = &clean_now.summary {
-                div { class: "ws-preview-summary", "{summary}" }
-            }
-            if let Some(summary) = &preview.summary {
-                div { class: "ws-preview-summary", "{summary}" }
-            }
-            if !preview.rows.is_empty() {
-                div { class: "ws-card",
-                    for (index, row) in preview.rows.iter().enumerate() {
-                        div { key: "{index}", class: "ws-row",
-                            div { class: "ws-row-text",
-                                div { class: "ws-row-title", "{row.path}" }
-                                if let Some(branch) = &row.branch {
-                                    div { class: "ws-row-desc", "{branch}" }
-                                }
-                                div { class: "ws-row-desc", "{row.policy_label}: {row.reason}" }
-                            }
-                            div { class: "ws-row-control",
-                                Pill { label: row.action_label.clone(), tone: row.tone }
-                            }
-                        }
-                    }
+                div { class: "ws-row-control",
+                    Pill { label: row.action_label.clone(), tone: row.tone }
                 }
-            }
-            div { class: "ws-row-title", "{log.heading}" }
-            if let Some(error) = &log.error {
-                Banner { text: error.clone(), tone: Tone::Danger }
-            }
-            if log.rows.is_empty() {
-                if log.loading {
-                    div { class: "subtitle", "Working…" }
-                } else {
-                    div { class: "subtitle", "{log.empty_label}" }
-                }
-            } else {
-                div { class: "ws-card",
-                    for (index, row) in log.rows.iter().enumerate() {
-                        div { key: "{index}", class: "ws-row",
-                            div { class: "ws-row-text",
-                                div { class: "ws-row-title", "{row.path}" }
-                                if let Some(branch) = &row.branch {
-                                    div { class: "ws-row-desc", "{branch}" }
-                                }
-                                div { class: "ws-row-desc", "{row.policy_label}: {row.reason}" }
-                                div { class: "ws-row-desc", "{row.when_label}" }
-                            }
-                            div { class: "ws-row-control",
-                                Pill { label: row.action_label.clone(), tone: row.tone }
-                            }
-                        }
-                    }
-                }
-            }
-            if log.can_load_more || (log.loading && !log.rows.is_empty()) {
-                div { class: "actions",
-                    ActionButton {
-                        label: log.load_more_label.clone(),
-                        enabled: log.can_load_more,
-                        reason: view.disabled_reason.clone(),
-                        primary: false,
-                        onclick: |()| worktrees(WorktreeInput::LoadMoreCleanupLog),
-                    }
-                }
-            }
-            if view.can_reset_scope {
-                div { class: "subtitle", "{view.reset_scope_description}" }
             }
         }
     }
 }
 
-/// One agent CLI: its version, whether it can run, and the account a run on it would bill.
+/// "Recent cleanup": what cleanup removed or kept, newest first, and "Load more".
+#[component]
+fn CleanupLog(view: WorktreeSettingsView) -> Element {
+    let log = &view.cleanup_log;
+    let more = log.can_load_more || (log.loading && !log.rows.is_empty());
+    rsx! {
+        SettingsSection {
+            title: log.heading.clone(),
+            action: more.then(|| rsx! {
+                RowButton {
+                    label: log.load_more_label.clone(),
+                    enabled: log.can_load_more,
+                    reason: view.disabled_reason.clone(),
+                    onclick: |()| worktrees(WorktreeInput::LoadMoreCleanupLog),
+                }
+            }),
+            if let Some(error) = &log.error {
+                div { class: "ws-note", role: "alert",
+                    span { class: "ws-error", "{error}" }
+                }
+            }
+            if log.rows.is_empty() {
+                div { class: "ws-note",
+                    if log.loading { "Working…" } else { "{log.empty_label}" }
+                }
+            }
+            for (index, row) in log.rows.iter().enumerate() {
+                div { key: "{index}", class: "ws-row",
+                    div { class: "ws-row-text",
+                        div { class: "ws-row-title", "{row.path}" }
+                        if let Some(branch) = &row.branch {
+                            div { class: "ws-row-desc", "{branch}" }
+                        }
+                        div { class: "ws-row-desc", "{row.policy_label}: {row.reason}" }
+                        div { class: "ws-row-desc", "{row.when_label}" }
+                    }
+                    div { class: "ws-row-control",
+                        Pill { label: row.action_label.clone(), tone: row.tone }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One agent CLI as a settings row: name and version, the account a run on it would bill (or the
+/// fix it needs, or how to install it), and its status pill on the right.
 #[component]
 fn AgentRow(agent: AgentRowView) -> Element {
     rsx! {
-        div { class: "agent-row",
-            div { class: "title-row",
-                strong { "{agent.name}" }
-                if let Some(version) = &agent.version {
-                    span { class: "muted", "{version}" }
-                }
-                Pill { label: agent.status_label.clone(), tone: agent.tone }
-            }
-            if let Some(account) = &agent.account {
-                div { class: "caption", "Billed to {account}" }
-            } else if let Some(note) = &agent.account_note {
-                div { class: "caption", "{note}" }
-            }
-            if let Some(fix) = &agent.fix {
-                div { class: "caption warn", "{fix}" }
-            }
-            if let Some(install) = &agent.install {
-                div { class: "install",
-                    button {
-                        class: "link",
-                        r#type: "button",
-                        title: "{install.url}",
-                        onclick: {
-                            let url = install.url.clone();
-                            move |_| open_url(&url)
-                        },
-                        "{install.link_label}"
+        div { class: "ws-row", "data-row": "agent-{agent.id}",
+            div { class: "ws-row-text",
+                div { class: "ws-row-title",
+                    "{agent.name}"
+                    if let Some(version) = &agent.version {
+                        span { class: "ws-unit", " {version}" }
                     }
-                    for command in install.commands.iter() {
-                        div { key: "{command}", class: "install-command",
-                            code { class: "mono", "{command}" }
-                            button {
-                                class: "link",
-                                r#type: "button",
-                                onclick: {
-                                    let command = command.clone();
-                                    move |_| copy(&command, "command")
-                                },
-                                "{install.copy_label}"
+                }
+                if let Some(account) = &agent.account {
+                    div { class: "ws-row-desc", "Billed to {account}" }
+                } else if let Some(note) = &agent.account_note {
+                    div { class: "ws-row-desc", "{note}" }
+                }
+                if let Some(fix) = &agent.fix {
+                    div { class: "caption warn", "{fix}" }
+                }
+                if let Some(install) = &agent.install {
+                    div { class: "install",
+                        button {
+                            class: "link",
+                            r#type: "button",
+                            title: "{install.url}",
+                            onclick: {
+                                let url = install.url.clone();
+                                move |_| open_url(&url)
+                            },
+                            "{install.link_label}"
+                        }
+                        for command in install.commands.iter() {
+                            div { key: "{command}", class: "install-command",
+                                code { class: "mono", "{command}" }
+                                button {
+                                    class: "link",
+                                    r#type: "button",
+                                    onclick: {
+                                        let command = command.clone();
+                                        move |_| copy(&command, "command")
+                                    },
+                                    "{install.copy_label}"
+                                }
                             }
                         }
+                        div { class: "caption", "{install.refresh_hint}" }
                     }
-                    div { class: "caption", "{install.refresh_hint}" }
                 }
+            }
+            div { class: "ws-row-control",
+                Pill { label: agent.status_label.clone(), tone: agent.tone }
             }
         }
     }
@@ -1351,12 +1420,11 @@ fn AgentRow(agent: AgentRowView) -> Element {
 #[component]
 fn ComposerSection(on: bool, label: String, description: String) -> Element {
     rsx! {
-        SettingsSection { title: "Composer".to_owned(), padded: true,
-            div { class: "ws-row",
-                div { class: "ws-row-text",
-                    div { id: "composer-live-markdown-title", class: "ws-row-title", "{label}" }
-                    div { id: "composer-live-markdown-desc", class: "ws-row-desc", "{description}" }
-                }
+        SettingsSection { title: "Composer".to_owned(),
+            PlainRow {
+                id: "composer-live-markdown",
+                label,
+                description,
                 input {
                     r#type: "checkbox",
                     role: "switch",
@@ -1394,8 +1462,7 @@ fn AppearancePage() -> Element {
     let accent_value = page.accent.clone().unwrap_or(accent_default);
     rsx! {
         div { class: "ws-page",
-            AppearancePreview {}
-            div { class: "ws-card",
+            SettingsSection { title: "Color".to_owned(),
                 PlainRow {
                     id: "ap-scheme",
                     label: page.scheme_label.clone(),
@@ -1422,18 +1489,10 @@ fn AppearancePage() -> Element {
                     id: "ap-palette",
                     label: page.palette_label.clone(),
                     description: page.palette_help.clone(),
-                    div { class: "ap-swatches", role: "group", aria_labelledby: "ap-palette-title",
-                        for swatch in page.palettes.iter() {
-                            Swatch {
-                                key: "{swatch.id}",
-                                id: swatch.id.clone(),
-                                label: swatch.label.clone(),
-                                selected: swatch.selected,
-                                light: swatch.light.clone(),
-                                dark: swatch.dark.clone(),
-                                onchoose: move |id: String| update(appearance, |p| p.with_palette(&id)),
-                            }
-                        }
+                    ChipSelect {
+                        id: "ap-palette",
+                        choices: page.palettes.clone(),
+                        onchoose: move |id: String| update(appearance, |p| p.with_palette(&id)),
                     }
                 }
                 PlainRow {
@@ -1455,7 +1514,7 @@ fn AppearancePage() -> Element {
                     }
                 }
             }
-            div { class: "ws-card",
+            SettingsSection { title: "Text".to_owned(),
                 FontRow {
                     id: "ap-ui-font",
                     row: page.ui_font.clone(),
@@ -1493,12 +1552,12 @@ fn AppearancePage() -> Element {
                     }
                 }
             }
-            TerminalAppearanceSection {}
+            AppearancePreview { view: prefs.preview() }
         }
     }
 }
 
-/// Settings › General › Terminal: the shell the integrated terminal runs and its arguments (the
+/// Settings › Terminal › Shell: the shell the integrated terminal runs and its arguments (the
 /// daemon's settings).
 #[component]
 fn ShellSection(view: TerminalSettingsView) -> Element {
@@ -1530,7 +1589,7 @@ fn ShellSection(view: TerminalSettingsView) -> Element {
     }
 }
 
-/// Settings › Appearance › Terminal: the terminal's font, size and theme (this device's appearance
+/// Settings › Terminal › Appearance: the terminal's font, size and theme (this device's appearance
 /// prefs).
 #[component]
 fn TerminalAppearanceSection() -> Element {
@@ -1672,17 +1731,74 @@ fn ShellRow(
     }
 }
 
-/// A few lines drawn in the live tokens, so a change shows here as it is made.
+/// Settings › Appearance › Preview: an interface sample and a code sample drawn in the live tokens,
+/// so a change to the theme, palette, accent, fonts or size shows here as it is made. The samples
+/// are app-core's; only the chosen language is an input. The code is not syntax-highlighted: the
+/// app has no code highlighter yet (`ot-markdown` highlights Markdown source only).
 #[component]
-fn AppearancePreview() -> Element {
+fn AppearancePreview(view: AppearancePreviewView) -> Element {
+    let Some(appearance) = try_use_context::<Signal<AppearancePrefs>>() else {
+        return rsx! {};
+    };
+    let selected = view
+        .languages
+        .iter()
+        .find(|choice| choice.selected)
+        .map(|choice| choice.id.clone())
+        .unwrap_or_default();
+    // Numbers right-aligned to the widest, so the code starts in one column.
+    let width = view.lines.len().to_string().len();
+    let lines: Vec<(String, String)> = view
+        .lines
+        .iter()
+        .enumerate()
+        .map(|(index, line)| (format!("{:>width$}", index + 1), line.clone()))
+        .collect();
     rsx! {
-        div { class: "ap-preview", role: "img", aria_label: "Preview of the chosen appearance",
-            div { class: "ap-preview-title", "Preview" }
-            div { class: "ap-preview-body", "The quick brown fox jumps over the lazy dog." }
-            code { class: "mono", "cargo xtask ci --fast" }
-            div { class: "ap-preview-pills",
-                span { class: "ap-preview-pill", "Active" }
-                span { class: "ap-preview-pill ok", "Passed" }
+        SettingsSection { title: view.title.clone(), description: Some(view.description.clone()),
+            div { class: "ap-preview", aria_label: "Interface sample",
+                div { class: "ap-preview-row",
+                    div { class: "ap-preview-text",
+                        div { class: "ap-preview-title", "{view.row_title}" }
+                        div { class: "ap-preview-detail",
+                            "{view.row_detail} "
+                            span { class: "ap-preview-link", "{view.row_link}" }
+                        }
+                    }
+                    span { class: "pill ap-preview-pill", "{view.row_status}" }
+                    span { class: "btn primary ap-preview-button", aria_hidden: "true", "{view.row_action}" }
+                }
+            }
+            div { class: "ap-code",
+                div { class: "ap-code-head",
+                    span { class: "ap-code-file mono", "{view.file_name}" }
+                    span { class: "ws-select ap-code-language",
+                        select {
+                            aria_label: "{view.language_label}",
+                            onchange: move |event| {
+                                let language = PreviewLanguage::from_id(&event.value());
+                                update(appearance, |p| p.with_preview_language(language));
+                            },
+                            for choice in view.languages.iter() {
+                                option {
+                                    key: "{choice.id}",
+                                    value: "{choice.id}",
+                                    selected: choice.id == selected,
+                                    "{choice.label}"
+                                }
+                            }
+                        }
+                        Chevron { down: true }
+                    }
+                }
+                pre { class: "ap-code-body mono", aria_label: "Code sample in {view.file_name}",
+                    for (number, line) in lines.into_iter() {
+                        div { key: "{number}", class: "ap-code-line",
+                            span { class: "ap-code-number", aria_hidden: "true", "{number}" }
+                            span { class: "ap-code-text", "{line}" }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1700,20 +1816,6 @@ fn Swatch(
     dark: Vec<String>,
     onchoose: EventHandler<String>,
 ) -> Element {
-    let chips = |colors: &[String], class: &'static str| {
-        let frame = colors
-            .first()
-            .map(|background| format!("background: {background};"))
-            .unwrap_or_default();
-        let dots: Vec<String> = colors.iter().skip(1).cloned().collect();
-        rsx! {
-            span { class: "ap-chips {class}", style: "{frame}", aria_hidden: "true",
-                for (index, color) in dots.into_iter().enumerate() {
-                    span { key: "{index}", class: "ap-chip", style: "background: {color};" }
-                }
-            }
-        }
-    };
     rsx! {
         button {
             r#type: "button",
@@ -1723,6 +1825,160 @@ fn Swatch(
             {chips(&light, "light")}
             {chips(&dark, "dark")}
             span { class: "ap-swatch-label", "{label}" }
+        }
+    }
+}
+
+/// A strip of a palette's colours from its own tokens: the first is the strip's background, the
+/// rest its dots. `class` is `light` or `dark` (the stylesheet shows the one matching the scheme in
+/// force), plus `inline` for the small strip a [`ChipSelect`] draws.
+fn chips(colors: &[String], class: &str) -> Element {
+    let frame = colors
+        .first()
+        .map(|background| format!("background: {background};"))
+        .unwrap_or_default();
+    let dots: Vec<String> = colors.iter().skip(1).cloned().collect();
+    rsx! {
+        span { class: "ap-chips {class}", style: "{frame}", aria_hidden: "true",
+            for (index, color) in dots.into_iter().enumerate() {
+                span { key: "{index}", class: "ap-chip", style: "background: {color};" }
+            }
+        }
+    }
+}
+
+/// A select of palettes that shows colour chips: the closed control carries the chosen palette's
+/// chips beside its name, and each menu item its own chips, with a check on the current one. The
+/// keyboard stays on the control (Up and Down open the menu and move through it, Return or Space
+/// chooses, Escape and Tab close it); the menu names the highlighted item as the active
+/// descendant. Its row's title (`{id}-title`) labels it.
+#[component]
+fn ChipSelect(
+    id: String,
+    choices: Vec<PaletteSwatchView>,
+    onchoose: EventHandler<String>,
+) -> Element {
+    let mut open = use_signal(|| false);
+    let mut highlight = use_signal(|| 0_usize);
+    let current_index = choices.iter().position(|c| c.selected).unwrap_or(0);
+    let current = choices.get(current_index).cloned();
+    let len = choices.len();
+    let list_id = format!("{id}-list");
+    let option_id = move |index: usize| format!("{list_id}-{index}");
+    let active = open().then(|| option_id(highlight()));
+    let key_choices = choices.clone();
+    let mut show = move |at: usize| {
+        highlight.set(at);
+        open.set(true);
+    };
+    rsx! {
+        div { class: "ap-chip-select",
+            button {
+                r#type: "button",
+                class: "ap-chip-trigger",
+                role: "combobox",
+                aria_haspopup: "listbox",
+                aria_expanded: "{open()}",
+                aria_controls: "{id}-list",
+                aria_labelledby: "{id}-title",
+                aria_describedby: "{id}-desc",
+                aria_activedescendant: active,
+                disabled: len == 0,
+                onclick: move |_| {
+                    if open() {
+                        open.set(false);
+                    } else {
+                        show(current_index);
+                    }
+                },
+                onkeydown: move |event| {
+                    let key = event.key();
+                    if !open() {
+                        if matches!(key, Key::ArrowDown | Key::ArrowUp) {
+                            event.prevent_default();
+                            show(current_index);
+                        }
+                        return;
+                    }
+                    match key {
+                        Key::ArrowDown => {
+                            event.prevent_default();
+                            highlight.set((highlight() + 1).min(len.saturating_sub(1)));
+                        }
+                        Key::ArrowUp => {
+                            event.prevent_default();
+                            highlight.set(highlight().saturating_sub(1));
+                        }
+                        Key::Home => {
+                            event.prevent_default();
+                            highlight.set(0);
+                        }
+                        Key::End => {
+                            event.prevent_default();
+                            highlight.set(len.saturating_sub(1));
+                        }
+                        Key::Enter => {
+                            event.prevent_default();
+                            open.set(false);
+                            if let Some(choice) = key_choices.get(highlight()) {
+                                onchoose.call(choice.id.clone());
+                            }
+                        }
+                        Key::Character(ref text) if text == " " => {
+                            event.prevent_default();
+                            open.set(false);
+                            if let Some(choice) = key_choices.get(highlight()) {
+                                onchoose.call(choice.id.clone());
+                            }
+                        }
+                        Key::Escape | Key::Tab => open.set(false),
+                        _ => {}
+                    }
+                },
+                if let Some(current) = &current {
+                    {chips(&current.light, "inline light")}
+                    {chips(&current.dark, "inline dark")}
+                    span { class: "ap-chip-name", "{current.label}" }
+                }
+                Chevron { down: true }
+            }
+            if open() {
+                div { class: "menu-backdrop", onclick: move |_| open.set(false) }
+                div {
+                    id: "{id}-list",
+                    class: "menu ap-chip-menu",
+                    role: "listbox",
+                    aria_labelledby: "{id}-title",
+                    for (index, choice) in choices.iter().enumerate() {
+                        {
+                            let choice_id = choice.id.clone();
+                            let class = if index == highlight() { "ap-chip-option highlighted" } else { "ap-chip-option" };
+                            rsx! {
+                                div {
+                                    key: "{choice.id}",
+                                    id: option_id(index),
+                                    class,
+                                    role: "option",
+                                    aria_selected: "{choice.selected}",
+                                    onmouseenter: move |_| highlight.set(index),
+                                    // Keep the keyboard on the control when the pointer picks.
+                                    onmousedown: move |event| event.prevent_default(),
+                                    onclick: move |_| {
+                                        open.set(false);
+                                        onchoose.call(choice_id.clone());
+                                    },
+                                    {chips(&choice.light, "inline light")}
+                                    {chips(&choice.dark, "inline dark")}
+                                    span { class: "menu-label", "{choice.label}" }
+                                    span { class: "menu-check", aria_hidden: "true",
+                                        if choice.selected { "\u{2713}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
