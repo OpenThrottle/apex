@@ -154,6 +154,32 @@ pub async fn branch_of(git: &Git, dir: &Path, cancel: &CancellationToken) -> Opt
     out.success.then(|| out.stdout.trim().to_owned())
 }
 
+/// The branch `remote`'s HEAD points at (`refs/remotes/<remote>/HEAD`, set by `git clone` or
+/// `git remote set-head`), without the remote's prefix: the remote's default branch as this
+/// checkout last saw it. `None` when the remote has no HEAD recorded.
+pub async fn remote_default_branch(
+    git: &Git,
+    primary: &Path,
+    remote: &str,
+    cancel: &CancellationToken,
+) -> Option<String> {
+    if remote.is_empty() || remote.starts_with('-') {
+        return None;
+    }
+    let head = format!("refs/remotes/{remote}/HEAD");
+    let out = git
+        .output(
+            primary,
+            &["symbolic-ref", "--quiet", "--short", &head],
+            cancel,
+        )
+        .await
+        .ok()?;
+    let name = out.stdout.trim();
+    let branch = name.strip_prefix(remote)?.strip_prefix('/')?;
+    (out.success && !branch.is_empty()).then(|| branch.to_owned())
+}
+
 /// Where a run's worktree goes.
 #[derive(Clone, Copy, Debug)]
 pub struct Placement<'a> {
@@ -351,6 +377,43 @@ mod tests {
             .await
             .expect("forced");
         assert!(!resolves(&git, dir.path(), "refs/heads/ahead", &cancel).await);
+    }
+
+    #[tokio::test]
+    async fn a_remote_default_branch_comes_from_its_head() {
+        let dir = repo();
+        let (git, cancel) = (Git::new("git"), CancellationToken::new());
+        assert_eq!(
+            remote_default_branch(&git, dir.path(), "origin", &cancel).await,
+            None
+        );
+        sh(dir.path(), &["branch", "trunk"]);
+        sh(
+            dir.path(),
+            &["update-ref", "refs/remotes/origin/trunk", "trunk"],
+        );
+        sh(
+            dir.path(),
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/trunk",
+            ],
+        );
+        assert_eq!(
+            remote_default_branch(&git, dir.path(), "origin", &cancel)
+                .await
+                .as_deref(),
+            Some("trunk")
+        );
+        assert_eq!(
+            remote_default_branch(&git, dir.path(), "upstream", &cancel).await,
+            None
+        );
+        assert_eq!(
+            remote_default_branch(&git, dir.path(), "-x", &cancel).await,
+            None
+        );
     }
 
     #[tokio::test]
