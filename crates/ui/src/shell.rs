@@ -359,12 +359,18 @@ pub fn Shell(view: AppView) -> Element {
         view.screen,
         ScreenView::Projects { .. } | ScreenView::ProjectDetail { .. }
     );
-    let content_class =
-        if on_chats || on_schedules || on_issues || on_projects || inspector.is_some() {
-            "content fill"
-        } else {
-            "content"
-        };
+    let on_usage = matches!(view.screen, ScreenView::Usage { .. });
+    let content_class = if on_chats
+        || on_schedules
+        || on_issues
+        || on_projects
+        || on_usage
+        || inspector.is_some()
+    {
+        "content fill"
+    } else {
+        "content"
+    };
     let online = view.connection.online;
     let loops = view.loops.clone();
     let commander = view.commander.clone();

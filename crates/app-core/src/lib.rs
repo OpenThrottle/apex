@@ -439,9 +439,10 @@ pub use toasts::{
     Platform, RetryTarget, Toast, ToastAction, ToastActionView, ToastLink, ToastTone, ToastView,
 };
 pub use usage::{
-    UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView, UsageMetric,
-    UsageMetricChoiceView, UsageProviderRowView, UsageRangeChoiceView, UsageScreenView,
-    UsageTileView,
+    UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView, UsageChartTooltipView,
+    UsageCostLegendView, UsageCostTooltipView, UsageHoverStep, UsageMetric, UsageMetricChoiceView,
+    UsageProviderRowView, UsageRangeChoiceView, UsageScreenView, UsageTileView,
+    UsageTooltipRowView,
 };
 pub use worktree_settings::{
     WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeCleanNowView,
