@@ -31,8 +31,17 @@ use crate::common::{OFFLINE_REASON, Tone};
 use crate::composer::ChoiceView;
 use crate::effect::Effect;
 use crate::plans::{PlanRowView, PlansView};
+use crate::projects::ProjectKeyHintView;
 use crate::run_config;
 use crate::toasts::Toast;
+
+mod stacks;
+
+pub use stacks::{
+    StackAction, StackActionView, StackAddSlotView, StackCountsView, StackGroup, StackGroupView,
+    StackNodeKind, StackNodeState, StackNodeView, StackPanelView, StackRowView, StackTreeItemView,
+    StackTreeRowView,
+};
 
 // ----- inputs -----
 
@@ -100,6 +109,28 @@ pub enum LoopsInput {
     SetMaxConcurrent {
         slots: u32,
     },
+    /// Open a stack's panel (a row's id, `chain:<id>` or `loop:<id>`).
+    SelectStack {
+        stack_id: String,
+    },
+    /// Close the panel the user opened (the sheet, on a narrow window).
+    CloseStack,
+    /// K and J: open the stack `delta` rows away in the list.
+    StepStack {
+        delta: i32,
+    },
+    /// A card's "+" (`parent_plan_id`: that plan) or the slot off `main` (`None`): show the plan
+    /// picker there.
+    OpenAddSlot {
+        stack_id: String,
+        parent_plan_id: Option<String>,
+    },
+    CloseAddSlot,
+    /// A footer button of a stack's panel.
+    StackAction {
+        stack_id: String,
+        action: StackAction,
+    },
 }
 
 /// What one chain's editor sends.
@@ -157,12 +188,28 @@ pub enum ChainInput {
     },
     /// Remove the done, failed and skipped entries.
     ClearFinished,
+    /// Plans picked in an add slot: stacked on `parent_plan_id`, or starting from `main` with
+    /// none, after that parent's children, in the order given. Closes the slot.
+    AddUnder {
+        plan_ids: Vec<String>,
+        parent_plan_id: Option<String>,
+    },
+    /// A queued card dropped on another card (`parent_plan_id`), or on the slot off `main`
+    /// (`None`): it re-parents, with the plans stacked on it.
+    SetParent {
+        plan_id: String,
+        parent_plan_id: Option<String>,
+    },
 }
 
 /// One write to one chain.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChainWrite {
     Add(Vec<PlanId>),
+    /// Plans stacked on a plan (`None`: starting from `main`).
+    AddUnder(Vec<PlanId>, Option<PlanId>),
+    /// A queued entry moved under another parent (`None`: `main`).
+    SetParent(PlanId, Option<PlanId>),
     Remove(PlanId),
     /// Every queued entry, exactly once, in the new order.
     Reorder(Vec<PlanId>),
@@ -219,7 +266,8 @@ impl LoopsWrite {
             Self::DeleteChain(_) => "Could not delete the chain",
             Self::MaxConcurrent(_) => "Could not change how many loops run at once",
             Self::Chain(_, write) => match write {
-                ChainWrite::Add(_) => "Could not add to the chain",
+                ChainWrite::Add(_) | ChainWrite::AddUnder(..) => "Could not add to the stack",
+                ChainWrite::SetParent(..) => "Could not move the plan",
                 ChainWrite::Remove(_) => "Could not remove from the chain",
                 ChainWrite::Reorder(_) => "Could not reorder the chain",
                 ChainWrite::Retry(_) => "Could not queue the plan again",
@@ -527,6 +575,15 @@ pub struct LoopsView {
     pub can_create: bool,
     /// The plans a delegate or a new chain may name; the app fills it from the plans it holds.
     pub plan_choices: Vec<LoopPlanChoiceView>,
+    /// The main list: one row per stack, grouped by what the user must do (plan 01a25910).
+    pub groups: Vec<StackGroupView>,
+    /// Shown when there are no stacks.
+    pub stacks_empty_hint: Option<String>,
+    /// The open stack: the one chosen, else the first that needs the user, else the first.
+    pub panel: Option<StackPanelView>,
+    /// The user opened the panel: on a narrow window, show it as a sheet.
+    pub panel_chosen: bool,
+    pub key_hints: Vec<ProjectKeyHintView>,
 }
 
 impl LoopsView {
@@ -804,6 +861,12 @@ pub struct LoopsModel {
     /// lands.
     placing: Option<(ChainId, PlanId, PlanId)>,
     recent_open: bool,
+    /// The stack the user opened; the view falls back to a default when it is gone.
+    open_stack: Option<stacks::StackKey>,
+    /// The panel was opened by the user, not by default.
+    stack_chosen: bool,
+    /// The add slot "+" opened.
+    add_slot: Option<stacks::AddSlot>,
     agents: Vec<AgentStatus>,
     capabilities: Vec<DriverCapabilities>,
     agents_loaded: bool,
@@ -1174,6 +1237,15 @@ impl LoopsModel {
                 self.recent_open = !self.recent_open;
                 Vec::new()
             }
+            LoopsInput::SelectStack { stack_id } => self.select_stack(&stack_id),
+            LoopsInput::CloseStack => self.close_stack(),
+            LoopsInput::StepStack { delta } => self.step_stack(delta),
+            LoopsInput::OpenAddSlot {
+                stack_id,
+                parent_plan_id,
+            } => self.open_add_slot(&stack_id, parent_plan_id.as_deref()),
+            LoopsInput::CloseAddSlot => self.close_add_slot(),
+            LoopsInput::StackAction { stack_id, action } => self.stack_action(&stack_id, action),
             LoopsInput::SetMaxConcurrent { slots } => {
                 let held = self.overview.as_ref().map(|o| o.max_concurrent);
                 let slots = slots.clamp(1, MAX_LOOP_SLOTS as u32);
@@ -1367,6 +1439,48 @@ impl LoopsModel {
                 } else {
                     Vec::new()
                 }
+            }
+            ChainInput::AddUnder {
+                plan_ids,
+                parent_plan_id,
+            } => {
+                let parent = match parent_plan_id.as_deref().map(id::<PlanId>) {
+                    None => None,
+                    Some(Some(p)) if !absent(p) => Some(p),
+                    Some(_) => return Vec::new(),
+                };
+                let mut ids: Vec<PlanId> = Vec::new();
+                for plan in plan_ids.iter().filter_map(|p| id::<PlanId>(p)) {
+                    if absent(plan) && !ids.contains(&plan) {
+                        ids.push(plan);
+                    }
+                }
+                if ids.is_empty() {
+                    return Vec::new();
+                }
+                self.add_slot = None;
+                self.chain_write(chain_id, ChainWrite::AddUnder(ids, parent))
+            }
+            ChainInput::SetParent {
+                plan_id,
+                parent_plan_id,
+            } => {
+                let Some(plan) = id::<PlanId>(&plan_id).filter(|p| queued.contains(p)) else {
+                    return Vec::new();
+                };
+                let parent = match parent_plan_id.as_deref().map(id::<PlanId>) {
+                    None => None,
+                    Some(Some(p)) if !absent(p) => Some(p),
+                    Some(_) => return Vec::new(),
+                };
+                let current = chain.entry(plan).and_then(|i| i.entry.parent_plan_id);
+                let nodes = chain.nodes();
+                if current == parent
+                    || ot_client::domain::check_parent(chain_id, &nodes, plan, parent).is_err()
+                {
+                    return Vec::new();
+                }
+                self.chain_write(chain_id, ChainWrite::SetParent(plan, parent))
             }
         }
     }
@@ -1821,7 +1935,9 @@ impl LoopsModel {
         };
         let pause_block = self.offline().or_else(|| match chain.chain.state {
             ChainState::Running => None,
-            ChainState::Pausing => Some("The chain will pause after this plan.".to_owned()),
+            ChainState::Pausing => {
+                Some("The chain will pause once its running plans finish.".to_owned())
+            }
             _ => Some("The chain isn't running.".to_owned()),
         });
         ChainPanelView {
@@ -1846,7 +1962,7 @@ impl LoopsModel {
                 .then(|| "or choose Add to it from a plan's menu".to_owned()),
             settings: self.settings_view(chain),
             start: LoopActionView::new(start_label, self.chain_start_block(chain)),
-            pause: LoopActionView::new("Pause after this plan", pause_block),
+            pause: LoopActionView::new("Pause after the running plans", pause_block),
             stop: LoopActionView::new("Stop chain", self.chain_stop_block(chain)),
             can_clear_finished: !working
                 && chain.entries.iter().any(|i| i.entry.state.is_finished()),
@@ -1910,13 +2026,26 @@ impl LoopsModel {
                 busy: false,
                 can_create: false,
                 plan_choices: Vec::new(),
+                groups: Vec::new(),
+                stacks_empty_hint: None,
+                panel: None,
+                panel_chosen: false,
+                key_hints: Vec::new(),
             };
         };
         let used = overview.slots_in_use() as u32;
         let waiting = overview.waiting() as u32;
         let tree = self.tree();
         let recent: Vec<LoopRowView> = overview.recent.iter().map(|i| self.loop_row(i)).collect();
+        let (groups, panel) = self.stacks_view();
         LoopsView {
+            stacks_empty_hint: groups
+                .is_empty()
+                .then(|| "No stacks yet. Start a plan, or make a stack of plans.".to_owned()),
+            key_hints: self.stack_key_hints(!groups.is_empty()),
+            panel_chosen: self.stack_chosen && panel.is_some(),
+            groups,
+            panel,
             loaded: true,
             slots_used: used,
             slots_total: overview.max_concurrent,

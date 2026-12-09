@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO chain_entries (chain_id, plan_id, parent_plan_id, position, state,\n                                        created_at, updated_at)\n             VALUES (?1, ?2, ?3, ?4, 'QUEUED', ?5, ?5)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "83b2ff6cee63d1cd40987163b85685856986a6999696ff78429b4b1366a3d71e"
+}

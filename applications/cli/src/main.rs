@@ -4,6 +4,7 @@
 //! `ot thread` drives chats from a shell (plan 01a23a7f). `ot model` fetches the embedding model. `ot settings` reads and changes the daemon's settings (plan 01a239ed). `ot doctor` reports health (ADR-21); `ot pair`, `ot devices` and `ot phone-access` pair and manage phones (ADR-10); `ot daemon start|stop|status` runs `otd` headless (ADR-12). `ot import v1` copies v1's data in (ADR-18). `ot triage` drafts a bug report for review (plan 01a23a7f).
 
 mod browser;
+mod chain;
 mod cli_tools;
 mod daemon;
 mod doctor;
@@ -101,6 +102,12 @@ enum Command {
     Project {
         #[command(subcommand)]
         action: project::Action,
+    },
+    /// Read a chain of plans as a tree and change its shape: list, show, add (on a plan or on
+    /// `main`), move, reorder and remove (OT plan 01a25910).
+    Chain {
+        #[command(subcommand)]
+        action: chain::Action,
     },
     /// Read the terminals the daemon holds: list them, or print what one shows as plain text
     /// (OT plan 01a2445b). Read-only.
@@ -222,6 +229,7 @@ fn main() -> anyhow::Result<()> {
         Command::Cli { action } => cli_tools::run(action),
         Command::Repo { action } => repo::run(action),
         Command::Project { action } => project::run(action),
+        Command::Chain { action } => chain::run(action),
         Command::Terminal { action } => terminal::run(action),
         Command::Thread { action } => match thread::run(action)? {
             0 => Ok(()),

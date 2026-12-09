@@ -3,9 +3,9 @@
 //! change events, and ADR-25's unlink guard extended to active loops.
 
 use ot_api::domain::{
-    ChainEntryState, ChainId, ChainRefusal, ChainSettings, ChainState, ChatAccess, LoopId,
-    LoopOrigin, LoopOverrides, LoopRefusal, LoopState, MAX_CHILDREN_PER_LOOP, NewPlan, NewProject,
-    NewRepository, PlanHolder, PlanId, ProjectId, RunId,
+    ChainEntryState, ChainId, ChainNode, ChainRefusal, ChainSettings, ChainState, ChatAccess,
+    LoopId, LoopOrigin, LoopOverrides, LoopRefusal, LoopState, MAX_CHILDREN_PER_LOOP, NewPlan,
+    NewProject, NewRepository, PlanHolder, PlanId, ProjectId, RunId, ready_entries,
 };
 use ot_api::{ChainDetail, ChainSettingsPatch, Change, LoopSettingsPatch};
 use ot_store::{
@@ -95,10 +95,15 @@ async fn run_of(store: &Store, plan_id: PlanId) -> anyhow::Result<RunId> {
 /// Begin the chain's first queued entry, as the runner will.
 async fn begin_next(store: &Store, chain: ChainId) -> anyhow::Result<(PlanId, ChainDetail)> {
     let detail = store.chain(chain).await?;
-    let plan_id = detail
-        .next_queued()
-        .map(|item| item.entry.plan_id)
-        .ok_or_else(|| anyhow::anyhow!("nothing queued"))?;
+    let nodes: Vec<ChainNode> = detail
+        .entries
+        .iter()
+        .map(|item| ChainNode::of(&item.entry, item.repository_id))
+        .collect();
+    let plan_id = ready_entries(&nodes)
+        .first()
+        .copied()
+        .ok_or_else(|| anyhow::anyhow!("nothing ready"))?;
     let run_id = run_of(store, plan_id).await?;
     let detail = store
         .begin_chain_entry(
@@ -325,7 +330,7 @@ async fn a_chain_entry_holds_its_plan_until_done_or_skipped() -> anyhow::Result<
 }
 
 #[tokio::test]
-async fn chains_run_side_by_side_one_entry_each() -> anyhow::Result<()> {
+async fn chains_run_side_by_side_and_an_entry_waits_for_its_parent() -> anyhow::Result<()> {
     let (_dir, store) = store().await?;
     let (p, q, r) = (
         plan(&store).await?,
@@ -351,7 +356,7 @@ async fn chains_run_side_by_side_one_entry_each() -> anyhow::Result<()> {
     begin_next(&store, a).await?;
     begin_next(&store, b).await?;
     assert_eq!(store.active_loops().await?.len(), 2);
-    // But only one entry per chain.
+    // q stacks on p, so it waits for p to be done.
     let run = run_of(&store, q).await?;
     let start = ChainEntryStart {
         loop_id: LoopId::new_v7(),
@@ -361,8 +366,8 @@ async fn chains_run_side_by_side_one_entry_each() -> anyhow::Result<()> {
         base_plan_id: None,
     };
     assert!(matches!(
-        chain_refusal(store.begin_chain_entry(a, q, start.clone()).await)?,
-        ChainRefusal::AnotherRunning { plan_id, .. } if plan_id == p
+        store.begin_chain_entry(a, q, start.clone()).await,
+        Err(StoreError::Invalid(_))
     ));
     // A chain that is not running begins nothing.
     store
@@ -381,6 +386,216 @@ async fn chains_run_side_by_side_one_entry_each() -> anyhow::Result<()> {
         store.list_chains().await?.len(),
         3,
         "a, b and the migrated Queue"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn roots_of_one_chain_run_at_once_and_a_restart_interrupts_each() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let (p, q) = (plan(&store).await?, plan(&store).await?);
+    let mut new = new_chain("roots", vec![p, q]);
+    new.settings.stack = false;
+    new.start = true;
+    let chain = store.create_chain(new).await?.chain.id;
+    for plan_id in [p, q] {
+        let run_id = run_of(&store, plan_id).await?;
+        store
+            .begin_chain_entry(
+                chain,
+                plan_id,
+                ChainEntryStart {
+                    loop_id: LoopId::new_v7(),
+                    run_id,
+                    branch: Some(format!("ot/{plan_id}")),
+                    base_branch: Some("main".to_owned()),
+                    base_plan_id: None,
+                },
+            )
+            .await?;
+    }
+    let detail = store.chain(chain).await?;
+    assert_eq!(entry_state(&detail, p), Some(ChainEntryState::Running));
+    assert_eq!(entry_state(&detail, q), Some(ChainEntryState::Running));
+    assert_eq!(store.active_loops().await?.len(), 2);
+    // A running entry keeps the chain from being deleted.
+    assert!(matches!(
+        chain_refusal(store.delete_chain(chain).await)?,
+        ChainRefusal::AnotherRunning { .. }
+    ));
+
+    let (interrupted, after) = store.mark_chain_interrupted(chain).await?;
+    assert_eq!(interrupted, [p, q]);
+    assert_eq!(after.chain.state, ChainState::Paused);
+    for plan_id in [p, q] {
+        assert_eq!(entry_state(&after, plan_id), Some(ChainEntryState::Failed));
+    }
+    assert!(store.active_loops().await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_entry_restacks_within_its_chain_and_never_on_itself() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let (p, q, r, x) = (
+        plan(&store).await?,
+        plan(&store).await?,
+        plan(&store).await?,
+        plan(&store).await?,
+    );
+    // A stacking chain is a line: p, then q on p, then r on q.
+    let id = store
+        .create_chain(new_chain("tree", vec![p, q, r]))
+        .await?
+        .chain
+        .id;
+    let other = store
+        .create_chain(new_chain("other", vec![x]))
+        .await?
+        .chain
+        .id;
+    let parent_of = |detail: &ChainDetail, plan_id: PlanId| {
+        detail
+            .entries
+            .iter()
+            .find(|item| item.entry.plan_id == plan_id)
+            .and_then(|item| item.entry.parent_plan_id)
+    };
+    // r moves up beside q, so both stack on p.
+    let tree = store.chain_set_parent(id, r, Some(p)).await?;
+    assert_eq!(parent_of(&tree, q), Some(p));
+    assert_eq!(parent_of(&tree, r), Some(p));
+    // Stacking p on its own descendant, on itself, or on another chain's plan is refused.
+    assert!(matches!(
+        chain_refusal(store.chain_set_parent(id, p, Some(q)).await)?,
+        ChainRefusal::ParentCycle { .. }
+    ));
+    assert!(matches!(
+        chain_refusal(store.chain_set_parent(id, p, Some(p)).await)?,
+        ChainRefusal::ParentCycle { .. }
+    ));
+    assert!(matches!(
+        chain_refusal(store.chain_set_parent(id, q, Some(x)).await)?,
+        ChainRefusal::ParentNotInChain { .. }
+    ));
+    assert!(chain_refusal(store.chain_set_parent(other, x, Some(p)).await).is_ok());
+    // q starts from the default branch; r still stacks on p.
+    let tree = store.chain_set_parent(id, q, None).await?;
+    assert_eq!(parent_of(&tree, q), None);
+    assert_eq!(parent_of(&tree, r), Some(p));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_chain_is_built_and_reordered_as_a_tree() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let mut ids = Vec::new();
+    for _ in 0..7 {
+        ids.push(plan(&store).await?);
+    }
+    let [a, b, c, d, e, f, x] = ids[..] else {
+        anyhow::bail!("seven plans");
+    };
+    let tree_of = |detail: &ChainDetail| -> Vec<(usize, PlanId)> {
+        detail
+            .tree()
+            .iter()
+            .map(|row| (row.depth, row.item.entry.plan_id))
+            .collect()
+    };
+    // A tree: a and c from main, b on a; each parent comes before its children.
+    let chain = store
+        .create_chain(NewChain {
+            name: "tree".to_owned(),
+            tree: vec![
+                ot_api::ChainPlan::root(a),
+                ot_api::ChainPlan::under(b, a),
+                ot_api::ChainPlan::root(c),
+            ],
+            ..NewChain::default()
+        })
+        .await?;
+    let id = chain.chain.id;
+    assert_eq!(tree_of(&chain), [(0, a), (1, b), (0, c)]);
+    // A parent named after its child, or not in the chain, is refused, and nothing is created.
+    assert!(matches!(
+        chain_refusal(
+            store
+                .create_chain(NewChain {
+                    name: "backwards".to_owned(),
+                    tree: vec![ot_api::ChainPlan::under(d, e), ot_api::ChainPlan::root(e)],
+                    ..NewChain::default()
+                })
+                .await
+        )?,
+        ChainRefusal::ParentNotInChain { .. }
+    ));
+    // A flat list and a tree together are refused.
+    assert!(matches!(
+        store
+            .create_chain(NewChain {
+                name: "both".to_owned(),
+                plan_ids: vec![d],
+                tree: vec![ot_api::ChainPlan::root(e)],
+                ..NewChain::default()
+            })
+            .await,
+        Err(StoreError::Invalid(_))
+    ));
+
+    // Adding under a plan puts the new plans after its children; under main, after the roots.
+    let added = store.chain_add_under(id, &[d, e], Some(a)).await?;
+    assert_eq!(tree_of(&added), [(0, a), (1, b), (1, d), (1, e), (0, c)]);
+    let added = store.chain_add_under(id, &[f], None).await?;
+    assert_eq!(
+        tree_of(&added),
+        [(0, a), (1, b), (1, d), (1, e), (0, c), (0, f)]
+    );
+    // A parent from outside the chain is refused.
+    assert!(matches!(
+        chain_refusal(store.chain_add_under(id, &[x], Some(x)).await)?,
+        ChainRefusal::ParentNotInChain { .. }
+    ));
+    // A plan already in the chain is refused, wherever it is added.
+    assert!(matches!(
+        chain_refusal(store.chain_add_under(id, &[b], None).await)?,
+        ChainRefusal::AlreadyInChain { .. }
+    ));
+
+    // Siblings reorder among themselves; the rest of the tree keeps its order.
+    let reordered = store
+        .chain_reorder_children(id, Some(a), &[e, b, d])
+        .await?;
+    assert_eq!(
+        tree_of(&reordered),
+        [(0, a), (1, e), (1, b), (1, d), (0, c), (0, f)]
+    );
+    let reordered = store.chain_reorder_children(id, None, &[f, a, c]).await?;
+    assert_eq!(
+        tree_of(&reordered),
+        [(0, f), (0, a), (1, e), (1, b), (1, d), (0, c)]
+    );
+    // A reorder must name exactly the queued siblings.
+    assert!(matches!(
+        store.chain_reorder_children(id, Some(a), &[e, b]).await,
+        Err(StoreError::Invalid(_))
+    ));
+    assert!(matches!(
+        store
+            .chain_reorder_children(id, Some(a), &[e, b, d, c])
+            .await,
+        Err(StoreError::Invalid(_))
+    ));
+    assert!(matches!(
+        store.chain_reorder_children(id, Some(x), &[]).await,
+        Err(StoreError::NotFound(_))
+    ));
+
+    // Re-parenting moves a plan's subtree with it.
+    let moved = store.chain_set_parent(id, a, Some(c)).await?;
+    assert_eq!(
+        tree_of(&moved),
+        [(0, f), (0, c), (1, a), (2, e), (2, b), (2, d)]
     );
     Ok(())
 }
@@ -436,11 +651,14 @@ async fn chain_writes_take_ids_and_keep_their_rules() -> anyhow::Result<()> {
 
     // The chain's model goes to the loop its entry starts.
     store.start_chain(id).await?;
+    // The reorder moved r first, but removing q left r stacked on p, so p starts first.
     let (first, detail) = begin_next(&store, id).await?;
-    assert_eq!(first, r);
-    let loop_id = detail.entries[0]
-        .entry
-        .loop_id
+    assert_eq!(first, p);
+    let loop_id = detail
+        .entries
+        .iter()
+        .find(|item| item.entry.plan_id == p)
+        .and_then(|item| item.entry.loop_id)
         .ok_or_else(|| anyhow::anyhow!("no loop"))?;
     let entry_loop = store
         .get_loop(loop_id)
@@ -456,7 +674,7 @@ async fn chain_writes_take_ids_and_keep_their_rules() -> anyhow::Result<()> {
         ChainRefusal::StopPending { .. }
     ));
     let settled = store
-        .finish_chain_entry(id, r, ChainEntryState::Done, None)
+        .finish_chain_entry(id, p, ChainEntryState::Done, None)
         .await?;
     assert_eq!(settled.chain.stop_requested_at, None);
     assert_eq!(
@@ -633,7 +851,7 @@ async fn a_restart_fails_running_loops_and_pauses_their_chains() -> anyhow::Resu
     let waiting = store.create_loop(user_loop(plan(&store).await?)).await?;
 
     let (interrupted, after) = store.mark_chain_interrupted(chain).await?;
-    assert_eq!(interrupted, Some(p));
+    assert_eq!(interrupted, [p]);
     assert_eq!(after.chain.state, ChainState::Paused);
     let entry = &after.entries[0].entry;
     assert_eq!(entry.state, ChainEntryState::Failed);
@@ -644,7 +862,7 @@ async fn a_restart_fails_running_loops_and_pauses_their_chains() -> anyhow::Resu
         Some(LoopState::Failed)
     );
     // A second pass finds nothing to do.
-    assert_eq!(store.mark_chain_interrupted(chain).await?.0, None);
+    assert!(store.mark_chain_interrupted(chain).await?.0.is_empty());
 
     assert_eq!(store.mark_loops_interrupted().await?, [alone.id]);
     let alone = store

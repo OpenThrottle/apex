@@ -97,22 +97,25 @@ use ot_app_core::{
     SettingsReveal, SettingsView, SetupCell, SetupCellView, SkillChoiceBlockView, SkillContentKind,
     SkillContentView, SkillFieldView, SkillFileRowView, SkillGroupKind, SkillGroupView,
     SkillModeChoiceView, SkillRowView, SkillSourceLineView, SkillSourceView, SkillsCardView,
-    SkillsSummaryView, SlashCommandView, SortOptionView, SourceKind, StagedIssueView, StepperView,
-    SwatchView, Tab, TabEntry, TargetChoiceView, TargetGroupView, TaskDetailRowView,
-    TaskDetailView, TaskGroupView, TaskMessageView, TaskPanelView, TaskRefView, TaskRowView,
-    TaskTab, TerminalBytes, TerminalCloseConfirmView, TerminalPanelView, TerminalSearchHit,
-    TerminalSearchView, TerminalTabView, TerminalView, TextGenChoiceView, TextGenInput,
-    TextGenRowView, TextGenSettingsView, TextGenTestView, TextScale, ToastActionView, ToastTone,
-    ToastView, TokenRow, Tone, ToolCallView, ToolCategory, ToolbarActionView, ToolbarMenuView,
-    ToolbarStepperView, TurnItemView, TurnView, UnderlineTabView, UndoView, UsageBreakdown,
-    UsageBreakdownChoiceView, UsageBreakdownRowView, UsageChartTooltipView, UsageCostLegendView,
-    UsageCostTooltipView, UsageHoverStep, UsageMetric, UsageMetricChoiceView, UsageProviderRowView,
-    UsageRangeChoiceView, UsageScreenView, UsageTileView, UsageTooltipRowView, UsageView, WakeView,
-    WeekdayChipView, WidthClass, WorktreeAdvancedView, WorktreeChoiceOptionView,
-    WorktreeChoiceView, WorktreeCleanNowView, WorktreeCleanupLogRowView, WorktreeCleanupLogView,
-    WorktreeField, WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView, WorktreeInput,
-    WorktreePreviewRowView, WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView,
-    WorktreeSettingsView, WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
+    SkillsSummaryView, SlashCommandView, SortOptionView, SourceKind, StackAction, StackActionView,
+    StackAddSlotView, StackCountsView, StackGroup, StackGroupView, StackNodeKind, StackNodeState,
+    StackNodeView, StackPanelView, StackRowView, StackTreeItemView, StackTreeRowView,
+    StagedIssueView, StepperView, SwatchView, Tab, TabEntry, TargetChoiceView, TargetGroupView,
+    TaskDetailRowView, TaskDetailView, TaskGroupView, TaskMessageView, TaskPanelView, TaskRefView,
+    TaskRowView, TaskTab, TerminalBytes, TerminalCloseConfirmView, TerminalPanelView,
+    TerminalSearchHit, TerminalSearchView, TerminalTabView, TerminalView, TextGenChoiceView,
+    TextGenInput, TextGenRowView, TextGenSettingsView, TextGenTestView, TextScale, ToastActionView,
+    ToastTone, ToastView, TokenRow, Tone, ToolCallView, ToolCategory, ToolbarActionView,
+    ToolbarMenuView, ToolbarStepperView, TurnItemView, TurnView, UnderlineTabView, UndoView,
+    UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView, UsageChartTooltipView,
+    UsageCostLegendView, UsageCostTooltipView, UsageHoverStep, UsageMetric, UsageMetricChoiceView,
+    UsageProviderRowView, UsageRangeChoiceView, UsageScreenView, UsageTileView,
+    UsageTooltipRowView, UsageView, WakeView, WeekdayChipView, WidthClass, WorktreeAdvancedView,
+    WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeCleanNowView, WorktreeCleanupLogRowView,
+    WorktreeCleanupLogView, WorktreeField, WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView,
+    WorktreeInput, WorktreePreviewRowView, WorktreePreviewView, WorktreeScopeGroupView,
+    WorktreeScopeOptionView, WorktreeSettingsView, WorktreeSourceKind, WorktreeTextView,
+    WorktreeToggleView,
 };
 use ot_app_core::{
     AllowedRuleView, BranchRowView, ChangedFileRowView, ThreadPropertiesView, ThreadStatusView,
@@ -5093,6 +5096,22 @@ pub enum LoopsInput {
     SetMaxConcurrent {
         slots: u32,
     },
+    SelectStack {
+        stack_id: String,
+    },
+    CloseStack,
+    StepStack {
+        delta: i32,
+    },
+    OpenAddSlot {
+        stack_id: String,
+        parent_plan_id: Option<String>,
+    },
+    CloseAddSlot,
+    StackAction {
+        stack_id: String,
+        action: StackAction,
+    },
 }
 
 #[uniffi::remote(Enum)]
@@ -5138,6 +5157,14 @@ pub enum ChainInput {
         plan_id: String,
     },
     ClearFinished,
+    AddUnder {
+        plan_ids: Vec<String>,
+        parent_plan_id: Option<String>,
+    },
+    SetParent {
+        plan_id: String,
+        parent_plan_id: Option<String>,
+    },
 }
 
 #[uniffi::remote(Enum)]
@@ -5312,6 +5339,162 @@ pub struct LoopsView {
     pub busy: bool,
     pub can_create: bool,
     pub plan_choices: Vec<LoopPlanChoiceView>,
+    pub groups: Vec<StackGroupView>,
+    pub stacks_empty_hint: Option<String>,
+    pub panel: Option<StackPanelView>,
+    pub panel_chosen: bool,
+    pub key_hints: Vec<ProjectKeyHintView>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum StackGroup {
+    NeedsYou,
+    Running,
+    NotStarted,
+    Recent,
+}
+
+#[uniffi::remote(Enum)]
+pub enum StackNodeState {
+    Queued,
+    Held,
+    Waiting,
+    Running,
+    Paused,
+    Done,
+    Failed,
+    Skipped,
+    Stopped,
+}
+
+#[uniffi::remote(Enum)]
+pub enum StackNodeKind {
+    Plan,
+    Delegated,
+}
+
+#[uniffi::remote(Record)]
+pub struct StackNodeView {
+    pub key: String,
+    pub kind: StackNodeKind,
+    pub plan_id: Option<String>,
+    pub loop_id: Option<String>,
+    pub title: String,
+    pub state: StackNodeState,
+    pub status: String,
+    pub tone: Tone,
+    pub progress: Option<f32>,
+    pub relation: String,
+    pub failure: Option<String>,
+    pub pr_label: Option<String>,
+    pub pr_url: Option<String>,
+    pub run_id: Option<String>,
+    pub open_stack: Option<String>,
+    pub can_stack_on: bool,
+    pub can_move: bool,
+    pub indent_parent: Option<String>,
+    pub can_outdent: bool,
+    pub outdent_parent: Option<String>,
+    pub can_remove: bool,
+    pub can_retry: bool,
+    pub resume: Option<LoopActionView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct StackAddSlotView {
+    pub parent_plan_id: Option<String>,
+    pub label: String,
+    pub open: bool,
+    pub enabled: bool,
+}
+
+#[uniffi::remote(Enum)]
+pub enum StackTreeItemView {
+    Node(StackNodeView),
+    AddSlot(StackAddSlotView),
+}
+
+#[uniffi::remote(Record)]
+pub struct StackTreeRowView {
+    pub depth: u32,
+    pub last: bool,
+    pub rails: Vec<bool>,
+    pub has_children: bool,
+    pub item: StackTreeItemView,
+}
+
+#[uniffi::remote(Record)]
+pub struct StackCountsView {
+    pub plans: u32,
+    pub delegated: u32,
+    pub running: u32,
+    pub waiting: u32,
+    pub queued: u32,
+    pub held: u32,
+    pub done: u32,
+    pub failed: u32,
+    pub label: String,
+}
+
+#[uniffi::remote(Enum)]
+pub enum StackAction {
+    Start,
+    Pause,
+    Stop,
+    ClearFinished,
+    Delete,
+}
+
+#[uniffi::remote(Record)]
+pub struct StackActionView {
+    pub action: StackAction,
+    pub label: String,
+    pub enabled: bool,
+    pub reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct StackRowView {
+    pub stack_id: String,
+    pub name: String,
+    pub group: StackGroup,
+    pub selected: bool,
+    pub plans: u32,
+    pub branches: u32,
+    pub delegated: u32,
+    pub slots: u32,
+    pub shape: String,
+    pub status: String,
+    pub tone: Tone,
+    pub strip: Vec<StackNodeState>,
+    pub origin_label: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct StackGroupView {
+    pub group: StackGroup,
+    pub label: String,
+    pub count: u32,
+    pub folded: bool,
+    pub rows: Vec<StackRowView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct StackPanelView {
+    pub stack_id: String,
+    pub chain_id: Option<String>,
+    pub name: String,
+    pub group: StackGroup,
+    pub status_label: String,
+    pub tone: Tone,
+    pub status: String,
+    pub origin_label: Option<String>,
+    pub counts: StackCountsView,
+    pub base_label: String,
+    pub rows: Vec<StackTreeRowView>,
+    pub rules: Vec<String>,
+    pub settings: Option<ChainSettingsView>,
+    pub actions: Vec<StackActionView>,
 }
 
 #[uniffi::remote(Record)]

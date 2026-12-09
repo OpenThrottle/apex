@@ -4,8 +4,8 @@
 //! every draft pull request's base. Nothing is pushed and no real agent runs.
 //!
 //! A task's title picks what the stand-in does: `MODE_FAIL` exits with an error (the run fails),
-//! `MODE_HANG` sleeps (the run stays open until cancelled), `MODE_SLOW` succeeds after a second,
-//! anything else succeeds at once.
+//! `MODE_FLAKY` fails until [`Rig::fix_flaky`], `MODE_HANG` sleeps (the run stays open until
+//! cancelled), `MODE_SLOW` succeeds after a second, anything else succeeds at once.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -15,10 +15,11 @@ use std::time::Duration;
 use anyhow::{Context, ensure};
 use ot_agents::claude::ClaudeDriver;
 use ot_api::domain::{
-    ChainEntryState, ChainId, ChainSettings, ChainState, CheckoutKind, LoopState, NewCheckout,
-    NewPlan, NewRepository, NewTask, OnFailure, Patch, PlanId, RepositoryPatch, RunStatus,
+    ChainEntryState, ChainId, ChainSettings, ChainState, CheckoutKind, DelegatedProgress, LoopId,
+    LoopState, NewCheckout, NewPlan, NewRepository, NewTask, OnFailure, Patch, PlanId,
+    RepositoryPatch, RunStatus, TreeProgress, held_entries,
 };
-use ot_api::{ChainDetail, ChainItem};
+use ot_api::{ChainDetail, ChainItem, DelegatedWork};
 use ot_power::FakePower;
 use ot_service::{Config, Drivers, ForgeChoice, STOPPED_REASON, Service, UsageSources};
 use ot_store::NewChain;
@@ -47,16 +48,18 @@ fn git_in(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
 }
 
 /// The stand-in `claude`: every call is logged; a prompt with `MODE_FAIL` fails, one with
-/// `MODE_HANG` sleeps, any other writes a file (only inside a run's worktree) and succeeds,
+/// `MODE_FLAKY` fails until the fixed file exists, `MODE_HANG` sleeps, any other writes a file
+/// (only inside a run's worktree) and succeeds,
 /// `MODE_SLOW` after a second, `MODE_GATE` once the gate file exists. `MODE_CONFLICT` writes
 /// `shared.txt` rather than a file named for its process.
 fn stand_in(base: &Path) -> anyhow::Result<PathBuf> {
     use std::os::unix::fs::PermissionsExt as _;
     let script = base.join("fake-claude");
     let body = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\ncase \"$*\" in\n  *MODE_FAIL*) exit 3 ;;\n  *MODE_HANG*) exec sleep 120 ;;\n  *MODE_SLOW*) sleep 1 ;;\nesac\ncase \"$*\" in\n  *MODE_GATE*) while [ ! -f '{gate}' ]; do sleep 0.05; done ;;\nesac\ncase \"$PWD\" in\n  */worktrees/*) case \"$*\" in\n      *MODE_CONFLICT*) printf 'from the loop\\n' > shared.txt ;;\n      *) printf 'work by %s\\n' \"$$\" > \"work-$$.txt\" ;;\n    esac ;;\nesac\nprintf '%s\\n' '{SUCCESS}'\n",
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\ncase \"$*\" in\n  *MODE_FAIL*) exit 3 ;;\n  *MODE_FLAKY*) [ -f '{fixed}' ] || exit 3 ;;\n  *MODE_HANG*) exec sleep 120 ;;\n  *MODE_SLOW*) sleep 1 ;;\nesac\ncase \"$*\" in\n  *MODE_GATE*) while [ ! -f '{gate}' ]; do sleep 0.05; done ;;\nesac\ncase \"$PWD\" in\n  */worktrees/*) case \"$*\" in\n      *MODE_CONFLICT*) printf 'from the loop\\n' > shared.txt ;;\n      *) printf 'work by %s\\n' \"$$\" > \"work-$$.txt\" ;;\n    esac ;;\nesac\nprintf '%s\\n' '{SUCCESS}'\n",
         log = base.join("calls.log").display(),
         gate = base.join("gate").display(),
+        fixed = base.join("fixed").display(),
     );
     std::fs::write(&script, body)?;
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
@@ -211,6 +214,7 @@ impl Rig {
                     ..ChainSettings::default()
                 },
                 plan_ids: plans.to_vec(),
+                tree: Vec::new(),
                 parent_loop_id: None,
                 access_cap: None,
                 start: false,
@@ -294,6 +298,26 @@ impl Rig {
 
     fn remote(&self) -> PathBuf {
         self.base.join("remote.git")
+    }
+
+    /// Let every later `MODE_FLAKY` call of the stand-in succeed.
+    fn fix_flaky(&self) -> anyhow::Result<()> {
+        std::fs::write(self.base.join("fixed"), "fixed\n")?;
+        Ok(())
+    }
+
+    /// Stack queued entry `plan` of chain `id` on `parent` (`None`: start from main).
+    async fn restack(
+        &self,
+        id: ChainId,
+        plan: PlanId,
+        parent: Option<PlanId>,
+    ) -> anyhow::Result<()> {
+        self.service
+            .store()
+            .chain_set_parent(id, plan, parent)
+            .await?;
+        Ok(())
     }
 
     /// Let every `MODE_GATE` call of the stand-in go on.
@@ -504,71 +528,445 @@ async fn a_failure_under_stop_stops_the_chain_there() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A tree of two branches off main, `x` with `x1` beneath it and `y` with `y1`, under `SKIP`:
+/// `x` fails, which holds `x1`, while `y` and `y1` carry on to the end.
 #[tokio::test]
-async fn a_failure_under_skip_goes_on_stacking_on_the_last_completed_entry() -> anyhow::Result<()> {
+async fn a_failure_in_one_branch_holds_only_its_subtree() -> anyhow::Result<()> {
     let rig = Rig::new().await?;
-    let a = rig.plan("First", "Write one").await?;
-    let b = rig.plan("Second", "MODE_FAIL this one").await?;
-    let c = rig.plan("Third", "Write three").await?;
-    let id = rig.chain(&[a, b, c], true, OnFailure::Skip).await?;
+    let x = rig.plan("X", "MODE_FAIL this one").await?;
+    let x1 = rig.plan("X1", "Write x1").await?;
+    let y = rig.plan("Y", "MODE_SLOW write y").await?;
+    let y1 = rig.plan("Y1", "Write y1").await?;
+    let id = rig.chain(&[x, x1, y, y1], true, OnFailure::Skip).await?;
+    rig.restack(id, y, None).await?;
     rig.start_workers().await?;
-    rig.service.store().start_chain(id).await?;
+    let store = rig.service.store();
+    store.start_chain(id).await?;
+    // Nothing is left to start: the failure holds x1, so the chain pauses for the user.
+    let queue = rig
+        .wait_until(id, "the chain to pause on the failure", |q| {
+            q.chain.state == ChainState::Paused
+        })
+        .await?;
+    let failed = entry(&queue, x)?;
+    assert_eq!(failed.entry.state, ChainEntryState::Failed);
+    assert!(failed.entry.failure_reason.is_some());
+    assert_eq!(state(&queue, x1), Some(ChainEntryState::Queued));
+    assert_eq!(store.list_runs(x1).await?.len(), 0);
+    assert_eq!(state(&queue, y), Some(ChainEntryState::Done));
+    let after = entry(&queue, y1)?;
+    assert_eq!(after.entry.state, ChainEntryState::Done);
+    let by = branch(&queue, y)?;
+    assert_eq!(after.entry.base_plan_id, Some(y));
+    assert_eq!(after.entry.base_branch.as_deref(), Some(by.as_str()));
+    // Nothing more starts.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(store.list_runs(x1).await?.len(), 0);
+    rig.wait_holds(0).await?;
+    Ok(())
+}
+
+/// Retrying a failed entry and starting the chain again releases the subtree it held: the held
+/// entry stacks on the retried one's new branch.
+#[tokio::test]
+async fn resuming_a_failed_entry_continues_its_held_subtree() -> anyhow::Result<()> {
+    let rig = Rig::new().await?;
+    let a = rig.plan("First", "MODE_FLAKY write one").await?;
+    let b = rig.plan("Second", "Write two").await?;
+    let id = rig.chain(&[a, b], true, OnFailure::Skip).await?;
+    rig.start_workers().await?;
+    let store = rig.service.store();
+    store.start_chain(id).await?;
+    let queue = rig
+        .wait_until(id, "the failure to hold the chain", |q| {
+            q.chain.state == ChainState::Paused
+        })
+        .await?;
+    assert_eq!(state(&queue, a), Some(ChainEntryState::Failed));
+    assert_eq!(state(&queue, b), Some(ChainEntryState::Queued));
+    assert_eq!(store.list_runs(b).await?.len(), 0);
+
+    rig.fix_flaky()?;
+    store.chain_retry(id, a).await?;
+    store.start_chain(id).await?;
     let queue = rig
         .wait_until(id, "the chain to drain", |q| {
             q.chain.state == ChainState::Idle
         })
         .await?;
     assert_eq!(state(&queue, a), Some(ChainEntryState::Done));
-    assert_eq!(state(&queue, b), Some(ChainEntryState::Failed));
-    let third = entry(&queue, c)?;
-    assert_eq!(third.entry.state, ChainEntryState::Done);
+    assert_eq!(store.list_runs(a).await?.len(), 2);
+    let second = entry(&queue, b)?;
+    assert_eq!(second.entry.state, ChainEntryState::Done);
     let ba = branch(&queue, a)?;
-    assert_eq!(third.entry.base_plan_id, Some(a));
-    assert_eq!(third.entry.base_branch.as_deref(), Some(ba.as_str()));
-    let bc = branch(&queue, c)?;
-    assert_eq!(rig.rev(&format!("{bc}~1"))?, rig.rev(&ba)?);
-    let prs = rig.pull_requests()?;
+    assert_eq!(second.entry.base_plan_id, Some(a));
+    assert_eq!(second.entry.base_branch.as_deref(), Some(ba.as_str()));
     assert_eq!(
-        prs,
-        vec![(ba.clone(), "main".to_owned(), true), (bc, ba, true)]
+        rig.rev(&format!("{}~1", branch(&queue, b)?))?,
+        rig.rev(&ba)?
     );
     Ok(())
 }
 
+/// Plans side by side off main all start at once, each in its own loop slot: with the default
+/// three slots, three of four roots run and the fourth's attempt waits for a slot.
 #[tokio::test]
-async fn pause_after_this_plan_lets_the_run_finish_then_holds() -> anyhow::Result<()> {
+async fn roots_run_at_once_within_the_slot_limit() -> anyhow::Result<()> {
     let rig = Rig::new().await?;
-    let a = rig.plan("First", "MODE_SLOW write one").await?;
-    let b = rig.plan("Second", "Write two").await?;
-    let id = rig.chain(&[a, b], true, OnFailure::Stop).await?;
+    let mut roots = Vec::new();
+    for n in 1..=4 {
+        roots.push(
+            rig.plan(&format!("Root {n}"), &format!("MODE_GATE write root {n}"))
+                .await?,
+        );
+    }
+    let id = rig.chain(&roots, false, OnFailure::Stop).await?;
     let store = rig.service.store();
     rig.start_workers().await?;
     store.start_chain(id).await?;
-    rig.wait_until(id, "the first entry to run", |q| {
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        let chain = store.chain(id).await?;
+        let running = chain
+            .entries
+            .iter()
+            .filter(|item| item.run_status == Some(RunStatus::InProgress))
+            .count();
+        if running == 3 {
+            break;
+        }
+        ensure!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for three roots to run at once: {chain:#?}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let chain = store.chain(id).await?;
+    // Every root began; the one beyond the slots waits as a queued run.
+    assert!(
+        chain
+            .entries
+            .iter()
+            .all(|item| item.entry.state == ChainEntryState::Running),
+        "{chain:#?}"
+    );
+    let waiting: Vec<_> = chain
+        .entries
+        .iter()
+        .filter(|item| item.run_status == Some(RunStatus::Queued))
+        .collect();
+    assert_eq!(waiting.len(), 1, "{chain:#?}");
+
+    rig.open_gate()?;
+    let queue = rig
+        .wait_until(id, "the chain to drain", |q| {
+            q.chain.state == ChainState::Idle
+        })
+        .await?;
+    for plan in &roots {
+        let item = entry(&queue, *plan)?;
+        assert_eq!(item.entry.state, ChainEntryState::Done);
+        assert_eq!(item.entry.base_branch.as_deref(), Some("main"));
+    }
+    rig.wait_holds(0).await?;
+    Ok(())
+}
+
+/// A tree `a` with `b` and `c` beneath it: neither child starts until `a` completes, and both
+/// then branch from `a`'s branch and target it.
+#[tokio::test]
+async fn children_start_after_their_parent_completes_from_its_branch() -> anyhow::Result<()> {
+    let rig = Rig::new().await?;
+    let a = rig.plan("Parent", "MODE_GATE write the parent").await?;
+    let b = rig.plan("Left", "Write left").await?;
+    let c = rig.plan("Right", "Write right").await?;
+    let id = rig.chain(&[a, b, c], true, OnFailure::Stop).await?;
+    rig.restack(id, c, Some(a)).await?;
+    let store = rig.service.store();
+    rig.start_workers().await?;
+    store.start_chain(id).await?;
+    rig.wait_for_call("write the parent").await?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let queue = store.chain(id).await?;
+    assert_eq!(state(&queue, a), Some(ChainEntryState::Running));
+    for child in [b, c] {
+        assert_eq!(state(&queue, child), Some(ChainEntryState::Queued));
+        assert_eq!(store.list_runs(child).await?.len(), 0);
+    }
+
+    rig.open_gate()?;
+    let queue = rig
+        .wait_until(id, "the chain to drain", |q| {
+            q.chain.state == ChainState::Idle
+        })
+        .await?;
+    let ba = branch(&queue, a)?;
+    let parent_done = entry(&queue, a)?
+        .entry
+        .finished_at
+        .context("the parent never finished")?;
+    for child in [b, c] {
+        let item = entry(&queue, child)?;
+        assert_eq!(item.entry.state, ChainEntryState::Done, "{item:#?}");
+        assert_eq!(item.entry.base_plan_id, Some(a));
+        assert_eq!(item.entry.base_branch.as_deref(), Some(ba.as_str()));
+        assert!(item.entry.started_at.is_some_and(|at| at >= parent_done));
+        assert_eq!(
+            rig.rev(&format!("{}~1", branch(&queue, child)?))?,
+            rig.rev(&ba)?
+        );
+    }
+    let prs = rig.pull_requests()?;
+    assert_eq!(prs.len(), 3, "{prs:?}");
+    for (branch, base, _) in &prs {
+        let want = if *branch == ba { "main" } else { ba.as_str() };
+        assert_eq!(base, want, "{prs:?}");
+    }
+    Ok(())
+}
+
+/// Under `STOP` a failure stops the whole chain: the other branch's running entry is cancelled.
+#[tokio::test]
+async fn a_failure_under_stop_cancels_every_other_running_entry() -> anyhow::Result<()> {
+    let rig = Rig::new().await?;
+    let x = rig.plan("X", "MODE_FAIL this one").await?;
+    let y = rig.plan("Y", "MODE_HANG on this").await?;
+    let id = rig.chain(&[x, y], false, OnFailure::Stop).await?;
+    rig.start_workers().await?;
+    let store = rig.service.store();
+    store.start_chain(id).await?;
+    let queue = rig
+        .wait_until(id, "the stop to settle every entry", |q| {
+            q.chain.state == ChainState::Stopped
+                && q.running().is_none()
+                && q.chain.stop_requested_at.is_none()
+        })
+        .await?;
+    assert_eq!(state(&queue, x), Some(ChainEntryState::Failed));
+    let other = entry(&queue, y)?;
+    assert_eq!(other.entry.state, ChainEntryState::Failed);
+    assert_eq!(other.entry.failure_reason.as_deref(), Some(STOPPED_REASON));
+    assert_eq!(other.run_status, Some(RunStatus::Cancelled));
+    rig.wait_holds(0).await?;
+    Ok(())
+}
+
+/// Delegate a loop of `plan` from the loop chain `id`'s entry `delegator` runs as, once that
+/// entry's agent is at work. Returns the delegated loop.
+async fn delegate_from_entry(
+    rig: &Rig,
+    id: ChainId,
+    delegator: PlanId,
+    plan: PlanId,
+) -> anyhow::Result<LoopId> {
+    let module = ot_api::OtApiServer::into_rpc(rig.service.clone());
+    let queue = rig.service.store().chain(id).await?;
+    let parent = entry(&queue, delegator)?
+        .entry
+        .loop_id
+        .context("the delegator has no loop")?;
+    let delegated = rpc(
+        &module,
+        "loop.delegate",
+        serde_json::json!({ "planId": plan, "parentLoopId": parent }),
+    )
+    .await?;
+    let looped = delegated["loop"]["id"]
+        .as_str()
+        .context("no loop id")?
+        .parse()?;
+    let queue = rig.service.store().chain(id).await?;
+    let node = queue.delegated.first().context("no delegated node")?;
+    assert_eq!(node.delegated_by, delegator, "{queue:#?}");
+    assert_eq!(node.parent_loop_id, parent);
+    assert_eq!(
+        node.work,
+        DelegatedWork::Loop {
+            loop_id: looped,
+            plan_id: plan
+        }
+    );
+    Ok(looped)
+}
+
+/// A plan a running entry delegates is a node beneath it (decision 3). The entry stacked on the
+/// delegator starts once the delegator completes, while the delegated plan still runs (decision
+/// 4), and the chain is not finished until the delegated plan settles (decision 6).
+#[tokio::test]
+async fn a_stacked_entry_starts_while_its_parents_delegated_plan_runs() -> anyhow::Result<()> {
+    let rig = Rig::new().await?;
+    let store = rig.service.store();
+    let a = rig.plan("Parent", "MODE_GATE write the parent").await?;
+    let b = rig.plan("Child", "Write the child").await?;
+    let d = rig.plan("Delegated", "MODE_HANG delegated work").await?;
+    let id = rig.chain(&[a, b], true, OnFailure::Stop).await?;
+    rig.start_workers().await?;
+    store.start_chain(id).await?;
+    rig.wait_for_call("write the parent").await?;
+    let delegated = delegate_from_entry(&rig, id, a, d).await?;
+    rig.wait_for_call("delegated work").await?;
+    let queue = store.chain(id).await?;
+    assert_eq!(queue.delegated.len(), 1, "{queue:#?}");
+    assert_eq!(queue.delegated[0].title, "Delegated");
+    assert_eq!(queue.delegated[0].progress, DelegatedProgress::Running);
+    assert_eq!(state(&queue, b), Some(ChainEntryState::Queued));
+
+    rig.open_gate()?;
+    let queue = rig
+        .wait_until(id, "the stacked entry to complete", |q| {
+            state(q, b) == Some(ChainEntryState::Done)
+        })
+        .await?;
+    assert_eq!(state(&queue, a), Some(ChainEntryState::Done));
+    let child = entry(&queue, b)?;
+    assert_eq!(child.entry.base_plan_id, Some(a));
+    let delegated_loop = store.get_loop(delegated).await?.context("loop gone")?;
+    assert!(
+        child
+            .entry
+            .started_at
+            .is_some_and(|at| delegated_loop.finished_at.is_none_or(|end| at < end)),
+        "the child started while the delegated plan ran: {queue:#?} {delegated_loop:#?}"
+    );
+
+    // Every entry has settled, but the delegated plan has not: the chain is not finished.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let queue = store.chain(id).await?;
+    assert_eq!(queue.chain.state, ChainState::Running, "{queue:#?}");
+    assert_eq!(queue.delegated[0].progress, DelegatedProgress::Running);
+    assert_eq!(queue.progress(), TreeProgress::Running);
+    assert!(!queue.needs_you());
+
+    // Once it settles, the chain finishes.
+    store.stop_loop(delegated, Some("enough")).await?;
+    let queue = rig
+        .wait_until(id, "the chain to drain", |q| {
+            q.chain.state == ChainState::Idle
+        })
+        .await?;
+    assert_eq!(queue.delegated[0].progress, DelegatedProgress::Failed);
+    assert_eq!(queue.progress(), TreeProgress::Settled);
+    rig.wait_holds(0).await?;
+    Ok(())
+}
+
+/// A delegated plan that fails holds nothing, not even under `STOP`: the entry stacked on its
+/// delegator still runs and the chain carries on, but it needs the user (decision 5).
+#[tokio::test]
+async fn a_failed_delegated_plan_holds_nothing_and_needs_you() -> anyhow::Result<()> {
+    let rig = Rig::new().await?;
+    let store = rig.service.store();
+    let a = rig.plan("Parent", "MODE_GATE write the parent").await?;
+    let b = rig.plan("Child", "Write the child").await?;
+    let d = rig.plan("Delegated", "MODE_FAIL delegated work").await?;
+    let id = rig.chain(&[a, b], true, OnFailure::Stop).await?;
+    rig.start_workers().await?;
+    store.start_chain(id).await?;
+    rig.wait_for_call("write the parent").await?;
+    delegate_from_entry(&rig, id, a, d).await?;
+    let queue = rig
+        .wait_until(id, "the delegated plan to fail", |q| {
+            q.delegated
+                .first()
+                .is_some_and(|n| n.progress == DelegatedProgress::Failed)
+        })
+        .await?;
+    assert_eq!(queue.chain.state, ChainState::Running, "{queue:#?}");
+    assert!(queue.needs_you());
+    assert!(queue.delegated[0].failure_reason.is_some());
+    assert_eq!(state(&queue, a), Some(ChainEntryState::Running));
+    assert_eq!(state(&queue, b), Some(ChainEntryState::Queued));
+    assert!(held_entries(&queue.nodes()).is_empty());
+
+    rig.open_gate()?;
+    let queue = rig
+        .wait_until(id, "the chain to drain", |q| {
+            q.chain.state == ChainState::Idle
+        })
+        .await?;
+    assert_eq!(state(&queue, a), Some(ChainEntryState::Done));
+    let child = entry(&queue, b)?;
+    assert_eq!(child.entry.state, ChainEntryState::Done);
+    assert_eq!(child.entry.base_plan_id, Some(a));
+    assert!(queue.needs_you(), "the failure still waits for the user");
+    assert_eq!(queue.progress(), TreeProgress::Settled);
+    Ok(())
+}
+
+/// Pause lets every running entry finish and starts nothing more: roots `a` and `b` run, `c`
+/// beneath `a` waits until the chain is started again.
+#[tokio::test]
+async fn pause_lets_the_running_plans_finish_then_holds() -> anyhow::Result<()> {
+    let rig = Rig::new().await?;
+    let a = rig.plan("First", "MODE_GATE write one").await?;
+    let b = rig.plan("Second", "MODE_GATE write two").await?;
+    let c = rig.plan("Third", "Write three").await?;
+    let id = rig.chain(&[a, c, b], true, OnFailure::Stop).await?;
+    rig.restack(id, b, None).await?;
+    let store = rig.service.store();
+    rig.start_workers().await?;
+    store.start_chain(id).await?;
+    rig.wait_until(id, "both roots to run", |q| {
         state(q, a) == Some(ChainEntryState::Running)
+            && state(q, b) == Some(ChainEntryState::Running)
     })
     .await?;
     rig.wait_holds(1).await?;
     let pausing = store.pause_chain(id).await?;
     assert_eq!(pausing.chain.state, ChainState::Pausing);
+    rig.open_gate()?;
     let queue = rig
         .wait_until(id, "the chain to pause", |q| {
             q.chain.state == ChainState::Paused
         })
         .await?;
     assert_eq!(state(&queue, a), Some(ChainEntryState::Done));
-    assert_eq!(state(&queue, b), Some(ChainEntryState::Queued));
+    assert_eq!(state(&queue, b), Some(ChainEntryState::Done));
+    assert_eq!(state(&queue, c), Some(ChainEntryState::Queued));
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(store.list_runs(b).await?.len(), 0);
+    assert_eq!(store.list_runs(c).await?.len(), 0);
     rig.wait_holds(0).await?;
-    // Start resumes it: the second stacks on the first.
+    // Start resumes it: the third stacks on its parent, the first.
     store.start_chain(id).await?;
     let queue = rig
         .wait_until(id, "the chain to drain", |q| {
             q.chain.state == ChainState::Idle
         })
         .await?;
-    assert_eq!(entry(&queue, b)?.entry.base_plan_id, Some(a));
+    assert_eq!(entry(&queue, c)?.entry.base_plan_id, Some(a));
+    Ok(())
+}
+
+#[tokio::test]
+async fn stop_cancels_every_running_entry() -> anyhow::Result<()> {
+    let rig = Rig::new().await?;
+    let a = rig.plan("First", "MODE_HANG on one").await?;
+    let b = rig.plan("Second", "MODE_HANG on two").await?;
+    let id = rig.chain(&[a, b], false, OnFailure::Skip).await?;
+    rig.start_workers().await?;
+    let store = rig.service.store();
+    store.start_chain(id).await?;
+    rig.wait_until(id, "both runs to start", |q| {
+        q.entries
+            .iter()
+            .all(|item| item.run_status == Some(RunStatus::InProgress))
+    })
+    .await?;
+    let stopped = store.stop_chain(id).await?;
+    assert!(stopped.chain.stop_requested_at.is_some());
+    let queue = rig
+        .wait_until(id, "every entry to settle", |q| {
+            q.running().is_none() && q.chain.stop_requested_at.is_none()
+        })
+        .await?;
+    assert_eq!(queue.chain.state, ChainState::Stopped);
+    for plan in [a, b] {
+        let item = entry(&queue, plan)?;
+        assert_eq!(item.entry.state, ChainEntryState::Failed);
+        assert_eq!(item.entry.failure_reason.as_deref(), Some(STOPPED_REASON));
+        assert_eq!(item.run_status, Some(RunStatus::Cancelled));
+    }
     Ok(())
 }
 
@@ -724,6 +1122,71 @@ async fn a_restart_mid_chain_pauses_every_chain_and_never_reruns_an_entry() -> a
         "an interrupted entry's agent ran: {}",
         rig.calls()
     );
+    let _ = shutdown.send(true);
+    Ok(())
+}
+
+/// A restart while two roots of one chain run (`a`, and `b` with `c` beneath it) marks both
+/// interrupted, settles both attempts, and pauses the chain; retrying them and starting the chain
+/// runs each again, and then `c`, to the end.
+#[tokio::test]
+async fn a_restart_mid_run_recovers_every_running_entry() -> anyhow::Result<()> {
+    let rig = Rig::new().await?;
+    let a = rig.plan("First", "Write one").await?;
+    let b = rig.plan("Second", "Write two").await?;
+    let c = rig.plan("Third", "Write three").await?;
+    let id = rig.chain(&[a, b, c], true, OnFailure::Stop).await?;
+    rig.restack(id, b, None).await?;
+    // The first otd begins both roots, then dies before any worker ran a job.
+    rig.service.store().start_chain(id).await?;
+    rig.service.chain_step().await?;
+    let before = rig.service.store().chain(id).await?;
+    let mut runs = Vec::new();
+    for plan in [a, b] {
+        assert_eq!(state(&before, plan), Some(ChainEntryState::Running));
+        runs.push(entry(&before, plan)?.entry.run_id.context("no run")?);
+    }
+    assert_eq!(state(&before, c), Some(ChainEntryState::Queued));
+
+    let service = Rig::open(&rig.base, &rig.power).await?;
+    let (shutdown, _) = watch::channel(false);
+    service.spawn_worker(shutdown.subscribe()).await?;
+    let store = service.store();
+    let chain = store.chain(id).await?;
+    assert_eq!(chain.chain.state, ChainState::Paused, "{chain:#?}");
+    for (plan, run_id) in [a, b].into_iter().zip(runs) {
+        let item = entry(&chain, plan)?;
+        assert_eq!(item.entry.state, ChainEntryState::Failed);
+        assert!(item.entry.interrupted_at.is_some());
+        let run = store.get_run(run_id).await?.context("run gone")?;
+        assert_eq!(run.status, RunStatus::Failed);
+    }
+    assert_eq!(state(&chain, c), Some(ChainEntryState::Queued));
+
+    // Retried and started again, every interrupted entry and the one beneath them run.
+    store.chain_retry(id, a).await?;
+    store.chain_retry(id, b).await?;
+    store.start_chain(id).await?;
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    let queue = loop {
+        let chain = store.chain(id).await?;
+        if chain.chain.state == ChainState::Idle {
+            break chain;
+        }
+        ensure!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for the chain to drain: {chain:#?}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    for plan in [a, b, c] {
+        assert_eq!(
+            state(&queue, plan),
+            Some(ChainEntryState::Done),
+            "{queue:#?}"
+        );
+    }
+    assert_eq!(entry(&queue, c)?.entry.base_plan_id, Some(b));
     let _ = shutdown.send(true);
     Ok(())
 }

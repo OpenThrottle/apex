@@ -17953,10 +17953,15 @@ public struct LoopsView: Equatable, Hashable {
     public var busy: Bool
     public var canCreate: Bool
     public var planChoices: [LoopPlanChoiceView]
+    public var groups: [StackGroupView]
+    public var stacksEmptyHint: String?
+    public var panel: StackPanelView?
+    public var panelChosen: Bool
+    public var keyHints: [ProjectKeyHintView]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(loaded: Bool, slotsUsed: UInt32, slotsTotal: UInt32, slotsLabel: String, slotsMax: UInt32, waitingLabel: String?, tree: [LoopNodeView], emptyHint: String?, recent: [LoopRowView], recentOpen: Bool, recentLabel: String, chains: [ChainPanelView], confirmStop: LoopStopConfirmView?, keepAwake: String?, busy: Bool, canCreate: Bool, planChoices: [LoopPlanChoiceView]) {
+    public init(loaded: Bool, slotsUsed: UInt32, slotsTotal: UInt32, slotsLabel: String, slotsMax: UInt32, waitingLabel: String?, tree: [LoopNodeView], emptyHint: String?, recent: [LoopRowView], recentOpen: Bool, recentLabel: String, chains: [ChainPanelView], confirmStop: LoopStopConfirmView?, keepAwake: String?, busy: Bool, canCreate: Bool, planChoices: [LoopPlanChoiceView], groups: [StackGroupView], stacksEmptyHint: String?, panel: StackPanelView?, panelChosen: Bool, keyHints: [ProjectKeyHintView]) {
         self.loaded = loaded
         self.slotsUsed = slotsUsed
         self.slotsTotal = slotsTotal
@@ -17974,6 +17979,11 @@ public struct LoopsView: Equatable, Hashable {
         self.busy = busy
         self.canCreate = canCreate
         self.planChoices = planChoices
+        self.groups = groups
+        self.stacksEmptyHint = stacksEmptyHint
+        self.panel = panel
+        self.panelChosen = panelChosen
+        self.keyHints = keyHints
     }
 
     
@@ -18008,7 +18018,12 @@ public struct FfiConverterTypeLoopsView: FfiConverterRustBuffer {
                 keepAwake: FfiConverterOptionString.read(from: &buf), 
                 busy: FfiConverterBool.read(from: &buf), 
                 canCreate: FfiConverterBool.read(from: &buf), 
-                planChoices: FfiConverterSequenceTypeLoopPlanChoiceView.read(from: &buf)
+                planChoices: FfiConverterSequenceTypeLoopPlanChoiceView.read(from: &buf), 
+                groups: FfiConverterSequenceTypeStackGroupView.read(from: &buf), 
+                stacksEmptyHint: FfiConverterOptionString.read(from: &buf), 
+                panel: FfiConverterOptionTypeStackPanelView.read(from: &buf), 
+                panelChosen: FfiConverterBool.read(from: &buf), 
+                keyHints: FfiConverterSequenceTypeProjectKeyHintView.read(from: &buf)
         )
     }
 
@@ -18030,6 +18045,11 @@ public struct FfiConverterTypeLoopsView: FfiConverterRustBuffer {
         FfiConverterBool.write(value.busy, into: &buf)
         FfiConverterBool.write(value.canCreate, into: &buf)
         FfiConverterSequenceTypeLoopPlanChoiceView.write(value.planChoices, into: &buf)
+        FfiConverterSequenceTypeStackGroupView.write(value.groups, into: &buf)
+        FfiConverterOptionString.write(value.stacksEmptyHint, into: &buf)
+        FfiConverterOptionTypeStackPanelView.write(value.panel, into: &buf)
+        FfiConverterBool.write(value.panelChosen, into: &buf)
+        FfiConverterSequenceTypeProjectKeyHintView.write(value.keyHints, into: &buf)
     }
 }
 
@@ -35613,6 +35633,682 @@ public func FfiConverterTypeSourceControlView_lift(_ buf: RustBuffer) throws -> 
 }
 
 
+public struct StackActionView: Equatable, Hashable {
+    public var action: StackAction
+    public var label: String
+    public var enabled: Bool
+    public var reason: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(action: StackAction, label: String, enabled: Bool, reason: String?) {
+        self.action = action
+        self.label = label
+        self.enabled = enabled
+        self.reason = reason
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension StackActionView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeStackActionView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StackActionView {
+        return
+            try StackActionView(
+                action: FfiConverterTypeStackAction.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                enabled: FfiConverterBool.read(from: &buf), 
+                reason: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: StackActionView, into buf: inout [UInt8]) {
+        FfiConverterTypeStackAction.write(value.action, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterBool.write(value.enabled, into: &buf)
+        FfiConverterOptionString.write(value.reason, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStackActionView_lift(_ buf: RustBuffer) throws -> StackActionView {
+    return try FfiConverterTypeStackActionView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeStackActionView_lower(_ value: StackActionView) -> RustBuffer {
+    return FfiConverterTypeStackActionView.lower(value)
+}
+
+
+public struct StackAddSlotView: Equatable, Hashable {
+    public var parentPlanId: String?
+    public var label: String
+    public var `open`: Bool
+    public var enabled: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(parentPlanId: String?, label: String, `open`: Bool, enabled: Bool) {
+        self.parentPlanId = parentPlanId
+        self.label = label
+        self.`open` = `open`
+        self.enabled = enabled
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension StackAddSlotView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeStackAddSlotView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StackAddSlotView {
+        return
+            try StackAddSlotView(
+                parentPlanId: FfiConverterOptionString.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                open: FfiConverterBool.read(from: &buf), 
+                enabled: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: StackAddSlotView, into buf: inout [UInt8]) {
+        FfiConverterOptionString.write(value.parentPlanId, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterBool.write(value.`open`, into: &buf)
+        FfiConverterBool.write(value.enabled, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStackAddSlotView_lift(_ buf: RustBuffer) throws -> StackAddSlotView {
+    return try FfiConverterTypeStackAddSlotView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeStackAddSlotView_lower(_ value: StackAddSlotView) -> RustBuffer {
+    return FfiConverterTypeStackAddSlotView.lower(value)
+}
+
+
+public struct StackCountsView: Equatable, Hashable {
+    public var plans: UInt32
+    public var delegated: UInt32
+    public var running: UInt32
+    public var waiting: UInt32
+    public var queued: UInt32
+    public var held: UInt32
+    public var done: UInt32
+    public var failed: UInt32
+    public var label: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(plans: UInt32, delegated: UInt32, running: UInt32, waiting: UInt32, queued: UInt32, held: UInt32, done: UInt32, failed: UInt32, label: String) {
+        self.plans = plans
+        self.delegated = delegated
+        self.running = running
+        self.waiting = waiting
+        self.queued = queued
+        self.held = held
+        self.done = done
+        self.failed = failed
+        self.label = label
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension StackCountsView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeStackCountsView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StackCountsView {
+        return
+            try StackCountsView(
+                plans: FfiConverterUInt32.read(from: &buf), 
+                delegated: FfiConverterUInt32.read(from: &buf), 
+                running: FfiConverterUInt32.read(from: &buf), 
+                waiting: FfiConverterUInt32.read(from: &buf), 
+                queued: FfiConverterUInt32.read(from: &buf), 
+                held: FfiConverterUInt32.read(from: &buf), 
+                done: FfiConverterUInt32.read(from: &buf), 
+                failed: FfiConverterUInt32.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: StackCountsView, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.plans, into: &buf)
+        FfiConverterUInt32.write(value.delegated, into: &buf)
+        FfiConverterUInt32.write(value.running, into: &buf)
+        FfiConverterUInt32.write(value.waiting, into: &buf)
+        FfiConverterUInt32.write(value.queued, into: &buf)
+        FfiConverterUInt32.write(value.held, into: &buf)
+        FfiConverterUInt32.write(value.done, into: &buf)
+        FfiConverterUInt32.write(value.failed, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStackCountsView_lift(_ buf: RustBuffer) throws -> StackCountsView {
+    return try FfiConverterTypeStackCountsView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeStackCountsView_lower(_ value: StackCountsView) -> RustBuffer {
+    return FfiConverterTypeStackCountsView.lower(value)
+}
+
+
+public struct StackGroupView: Equatable, Hashable {
+    public var group: StackGroup
+    public var label: String
+    public var count: UInt32
+    public var folded: Bool
+    public var rows: [StackRowView]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(group: StackGroup, label: String, count: UInt32, folded: Bool, rows: [StackRowView]) {
+        self.group = group
+        self.label = label
+        self.count = count
+        self.folded = folded
+        self.rows = rows
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension StackGroupView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeStackGroupView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StackGroupView {
+        return
+            try StackGroupView(
+                group: FfiConverterTypeStackGroup.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                count: FfiConverterUInt32.read(from: &buf), 
+                folded: FfiConverterBool.read(from: &buf), 
+                rows: FfiConverterSequenceTypeStackRowView.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: StackGroupView, into buf: inout [UInt8]) {
+        FfiConverterTypeStackGroup.write(value.group, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterUInt32.write(value.count, into: &buf)
+        FfiConverterBool.write(value.folded, into: &buf)
+        FfiConverterSequenceTypeStackRowView.write(value.rows, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStackGroupView_lift(_ buf: RustBuffer) throws -> StackGroupView {
+    return try FfiConverterTypeStackGroupView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeStackGroupView_lower(_ value: StackGroupView) -> RustBuffer {
+    return FfiConverterTypeStackGroupView.lower(value)
+}
+
+
+public struct StackNodeView: Equatable, Hashable {
+    public var key: String
+    public var kind: StackNodeKind
+    public var planId: String?
+    public var loopId: String?
+    public var title: String
+    public var state: StackNodeState
+    public var status: String
+    public var tone: Tone
+    public var progress: Float?
+    public var relation: String
+    public var failure: String?
+    public var prLabel: String?
+    public var prUrl: String?
+    public var runId: String?
+    public var openStack: String?
+    public var canStackOn: Bool
+    public var canMove: Bool
+    public var indentParent: String?
+    public var canOutdent: Bool
+    public var outdentParent: String?
+    public var canRemove: Bool
+    public var canRetry: Bool
+    public var resume: LoopActionView?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(key: String, kind: StackNodeKind, planId: String?, loopId: String?, title: String, state: StackNodeState, status: String, tone: Tone, progress: Float?, relation: String, failure: String?, prLabel: String?, prUrl: String?, runId: String?, openStack: String?, canStackOn: Bool, canMove: Bool, indentParent: String?, canOutdent: Bool, outdentParent: String?, canRemove: Bool, canRetry: Bool, resume: LoopActionView?) {
+        self.key = key
+        self.kind = kind
+        self.planId = planId
+        self.loopId = loopId
+        self.title = title
+        self.state = state
+        self.status = status
+        self.tone = tone
+        self.progress = progress
+        self.relation = relation
+        self.failure = failure
+        self.prLabel = prLabel
+        self.prUrl = prUrl
+        self.runId = runId
+        self.openStack = openStack
+        self.canStackOn = canStackOn
+        self.canMove = canMove
+        self.indentParent = indentParent
+        self.canOutdent = canOutdent
+        self.outdentParent = outdentParent
+        self.canRemove = canRemove
+        self.canRetry = canRetry
+        self.resume = resume
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension StackNodeView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeStackNodeView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StackNodeView {
+        return
+            try StackNodeView(
+                key: FfiConverterString.read(from: &buf), 
+                kind: FfiConverterTypeStackNodeKind.read(from: &buf), 
+                planId: FfiConverterOptionString.read(from: &buf), 
+                loopId: FfiConverterOptionString.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                state: FfiConverterTypeStackNodeState.read(from: &buf), 
+                status: FfiConverterString.read(from: &buf), 
+                tone: FfiConverterTypeTone.read(from: &buf), 
+                progress: FfiConverterOptionFloat.read(from: &buf), 
+                relation: FfiConverterString.read(from: &buf), 
+                failure: FfiConverterOptionString.read(from: &buf), 
+                prLabel: FfiConverterOptionString.read(from: &buf), 
+                prUrl: FfiConverterOptionString.read(from: &buf), 
+                runId: FfiConverterOptionString.read(from: &buf), 
+                openStack: FfiConverterOptionString.read(from: &buf), 
+                canStackOn: FfiConverterBool.read(from: &buf), 
+                canMove: FfiConverterBool.read(from: &buf), 
+                indentParent: FfiConverterOptionString.read(from: &buf), 
+                canOutdent: FfiConverterBool.read(from: &buf), 
+                outdentParent: FfiConverterOptionString.read(from: &buf), 
+                canRemove: FfiConverterBool.read(from: &buf), 
+                canRetry: FfiConverterBool.read(from: &buf), 
+                resume: FfiConverterOptionTypeLoopActionView.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: StackNodeView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.key, into: &buf)
+        FfiConverterTypeStackNodeKind.write(value.kind, into: &buf)
+        FfiConverterOptionString.write(value.planId, into: &buf)
+        FfiConverterOptionString.write(value.loopId, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterTypeStackNodeState.write(value.state, into: &buf)
+        FfiConverterString.write(value.status, into: &buf)
+        FfiConverterTypeTone.write(value.tone, into: &buf)
+        FfiConverterOptionFloat.write(value.progress, into: &buf)
+        FfiConverterString.write(value.relation, into: &buf)
+        FfiConverterOptionString.write(value.failure, into: &buf)
+        FfiConverterOptionString.write(value.prLabel, into: &buf)
+        FfiConverterOptionString.write(value.prUrl, into: &buf)
+        FfiConverterOptionString.write(value.runId, into: &buf)
+        FfiConverterOptionString.write(value.openStack, into: &buf)
+        FfiConverterBool.write(value.canStackOn, into: &buf)
+        FfiConverterBool.write(value.canMove, into: &buf)
+        FfiConverterOptionString.write(value.indentParent, into: &buf)
+        FfiConverterBool.write(value.canOutdent, into: &buf)
+        FfiConverterOptionString.write(value.outdentParent, into: &buf)
+        FfiConverterBool.write(value.canRemove, into: &buf)
+        FfiConverterBool.write(value.canRetry, into: &buf)
+        FfiConverterOptionTypeLoopActionView.write(value.resume, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStackNodeView_lift(_ buf: RustBuffer) throws -> StackNodeView {
+    return try FfiConverterTypeStackNodeView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeStackNodeView_lower(_ value: StackNodeView) -> RustBuffer {
+    return FfiConverterTypeStackNodeView.lower(value)
+}
+
+
+public struct StackPanelView: Equatable, Hashable {
+    public var stackId: String
+    public var chainId: String?
+    public var name: String
+    public var group: StackGroup
+    public var statusLabel: String
+    public var tone: Tone
+    public var status: String
+    public var originLabel: String?
+    public var counts: StackCountsView
+    public var baseLabel: String
+    public var rows: [StackTreeRowView]
+    public var rules: [String]
+    public var settings: ChainSettingsView?
+    public var actions: [StackActionView]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(stackId: String, chainId: String?, name: String, group: StackGroup, statusLabel: String, tone: Tone, status: String, originLabel: String?, counts: StackCountsView, baseLabel: String, rows: [StackTreeRowView], rules: [String], settings: ChainSettingsView?, actions: [StackActionView]) {
+        self.stackId = stackId
+        self.chainId = chainId
+        self.name = name
+        self.group = group
+        self.statusLabel = statusLabel
+        self.tone = tone
+        self.status = status
+        self.originLabel = originLabel
+        self.counts = counts
+        self.baseLabel = baseLabel
+        self.rows = rows
+        self.rules = rules
+        self.settings = settings
+        self.actions = actions
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension StackPanelView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeStackPanelView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StackPanelView {
+        return
+            try StackPanelView(
+                stackId: FfiConverterString.read(from: &buf), 
+                chainId: FfiConverterOptionString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                group: FfiConverterTypeStackGroup.read(from: &buf), 
+                statusLabel: FfiConverterString.read(from: &buf), 
+                tone: FfiConverterTypeTone.read(from: &buf), 
+                status: FfiConverterString.read(from: &buf), 
+                originLabel: FfiConverterOptionString.read(from: &buf), 
+                counts: FfiConverterTypeStackCountsView.read(from: &buf), 
+                baseLabel: FfiConverterString.read(from: &buf), 
+                rows: FfiConverterSequenceTypeStackTreeRowView.read(from: &buf), 
+                rules: FfiConverterSequenceString.read(from: &buf), 
+                settings: FfiConverterOptionTypeChainSettingsView.read(from: &buf), 
+                actions: FfiConverterSequenceTypeStackActionView.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: StackPanelView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.stackId, into: &buf)
+        FfiConverterOptionString.write(value.chainId, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterTypeStackGroup.write(value.group, into: &buf)
+        FfiConverterString.write(value.statusLabel, into: &buf)
+        FfiConverterTypeTone.write(value.tone, into: &buf)
+        FfiConverterString.write(value.status, into: &buf)
+        FfiConverterOptionString.write(value.originLabel, into: &buf)
+        FfiConverterTypeStackCountsView.write(value.counts, into: &buf)
+        FfiConverterString.write(value.baseLabel, into: &buf)
+        FfiConverterSequenceTypeStackTreeRowView.write(value.rows, into: &buf)
+        FfiConverterSequenceString.write(value.rules, into: &buf)
+        FfiConverterOptionTypeChainSettingsView.write(value.settings, into: &buf)
+        FfiConverterSequenceTypeStackActionView.write(value.actions, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStackPanelView_lift(_ buf: RustBuffer) throws -> StackPanelView {
+    return try FfiConverterTypeStackPanelView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeStackPanelView_lower(_ value: StackPanelView) -> RustBuffer {
+    return FfiConverterTypeStackPanelView.lower(value)
+}
+
+
+public struct StackRowView: Equatable, Hashable {
+    public var stackId: String
+    public var name: String
+    public var group: StackGroup
+    public var selected: Bool
+    public var plans: UInt32
+    public var branches: UInt32
+    public var delegated: UInt32
+    public var slots: UInt32
+    public var shape: String
+    public var status: String
+    public var tone: Tone
+    public var strip: [StackNodeState]
+    public var originLabel: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(stackId: String, name: String, group: StackGroup, selected: Bool, plans: UInt32, branches: UInt32, delegated: UInt32, slots: UInt32, shape: String, status: String, tone: Tone, strip: [StackNodeState], originLabel: String?) {
+        self.stackId = stackId
+        self.name = name
+        self.group = group
+        self.selected = selected
+        self.plans = plans
+        self.branches = branches
+        self.delegated = delegated
+        self.slots = slots
+        self.shape = shape
+        self.status = status
+        self.tone = tone
+        self.strip = strip
+        self.originLabel = originLabel
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension StackRowView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeStackRowView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StackRowView {
+        return
+            try StackRowView(
+                stackId: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                group: FfiConverterTypeStackGroup.read(from: &buf), 
+                selected: FfiConverterBool.read(from: &buf), 
+                plans: FfiConverterUInt32.read(from: &buf), 
+                branches: FfiConverterUInt32.read(from: &buf), 
+                delegated: FfiConverterUInt32.read(from: &buf), 
+                slots: FfiConverterUInt32.read(from: &buf), 
+                shape: FfiConverterString.read(from: &buf), 
+                status: FfiConverterString.read(from: &buf), 
+                tone: FfiConverterTypeTone.read(from: &buf), 
+                strip: FfiConverterSequenceTypeStackNodeState.read(from: &buf), 
+                originLabel: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: StackRowView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.stackId, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterTypeStackGroup.write(value.group, into: &buf)
+        FfiConverterBool.write(value.selected, into: &buf)
+        FfiConverterUInt32.write(value.plans, into: &buf)
+        FfiConverterUInt32.write(value.branches, into: &buf)
+        FfiConverterUInt32.write(value.delegated, into: &buf)
+        FfiConverterUInt32.write(value.slots, into: &buf)
+        FfiConverterString.write(value.shape, into: &buf)
+        FfiConverterString.write(value.status, into: &buf)
+        FfiConverterTypeTone.write(value.tone, into: &buf)
+        FfiConverterSequenceTypeStackNodeState.write(value.strip, into: &buf)
+        FfiConverterOptionString.write(value.originLabel, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStackRowView_lift(_ buf: RustBuffer) throws -> StackRowView {
+    return try FfiConverterTypeStackRowView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeStackRowView_lower(_ value: StackRowView) -> RustBuffer {
+    return FfiConverterTypeStackRowView.lower(value)
+}
+
+
+public struct StackTreeRowView: Equatable, Hashable {
+    public var depth: UInt32
+    public var last: Bool
+    public var rails: [Bool]
+    public var hasChildren: Bool
+    public var item: StackTreeItemView
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(depth: UInt32, last: Bool, rails: [Bool], hasChildren: Bool, item: StackTreeItemView) {
+        self.depth = depth
+        self.last = last
+        self.rails = rails
+        self.hasChildren = hasChildren
+        self.item = item
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension StackTreeRowView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeStackTreeRowView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StackTreeRowView {
+        return
+            try StackTreeRowView(
+                depth: FfiConverterUInt32.read(from: &buf), 
+                last: FfiConverterBool.read(from: &buf), 
+                rails: FfiConverterSequenceBool.read(from: &buf), 
+                hasChildren: FfiConverterBool.read(from: &buf), 
+                item: FfiConverterTypeStackTreeItemView.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: StackTreeRowView, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.depth, into: &buf)
+        FfiConverterBool.write(value.last, into: &buf)
+        FfiConverterSequenceBool.write(value.rails, into: &buf)
+        FfiConverterBool.write(value.hasChildren, into: &buf)
+        FfiConverterTypeStackTreeItemView.write(value.item, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStackTreeRowView_lift(_ buf: RustBuffer) throws -> StackTreeRowView {
+    return try FfiConverterTypeStackTreeRowView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeStackTreeRowView_lower(_ value: StackTreeRowView) -> RustBuffer {
+    return FfiConverterTypeStackTreeRowView.lower(value)
+}
+
+
 public struct StagedIssueView: Equatable, Hashable {
     public var displayKey: String
     public var title: String
@@ -43923,6 +44619,10 @@ public enum ChainInput: Equatable, Hashable {
     case retry(planId: String
     )
     case clearFinished
+    case addUnder(planIds: [String], parentPlanId: String?
+    )
+    case setParent(planId: String, parentPlanId: String?
+    )
 
 
 
@@ -43985,6 +44685,12 @@ public struct FfiConverterTypeChainInput: FfiConverterRustBuffer {
         )
         
         case 15: return .clearFinished
+        
+        case 16: return .addUnder(planIds: try FfiConverterSequenceString.read(from: &buf), parentPlanId: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 17: return .setParent(planId: try FfiConverterString.read(from: &buf), parentPlanId: try FfiConverterOptionString.read(from: &buf)
+        )
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -44067,6 +44773,18 @@ public struct FfiConverterTypeChainInput: FfiConverterRustBuffer {
         case .clearFinished:
             writeInt(&buf, Int32(15))
         
+        
+        case let .addUnder(planIds,parentPlanId):
+            writeInt(&buf, Int32(16))
+            FfiConverterSequenceString.write(planIds, into: &buf)
+            FfiConverterOptionString.write(parentPlanId, into: &buf)
+            
+        
+        case let .setParent(planId,parentPlanId):
+            writeInt(&buf, Int32(17))
+            FfiConverterString.write(planId, into: &buf)
+            FfiConverterOptionString.write(parentPlanId, into: &buf)
+            
         }
     }
 }
@@ -52579,6 +53297,16 @@ public enum LoopsInput: Equatable, Hashable {
     case toggleRecent
     case setMaxConcurrent(slots: UInt32
     )
+    case selectStack(stackId: String
+    )
+    case closeStack
+    case stepStack(delta: Int32
+    )
+    case openAddSlot(stackId: String, parentPlanId: String?
+    )
+    case closeAddSlot
+    case stackAction(stackId: String, action: StackAction
+    )
 
 
 
@@ -52641,6 +53369,22 @@ public struct FfiConverterTypeLoopsInput: FfiConverterRustBuffer {
         case 14: return .toggleRecent
         
         case 15: return .setMaxConcurrent(slots: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 16: return .selectStack(stackId: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 17: return .closeStack
+        
+        case 18: return .stepStack(delta: try FfiConverterInt32.read(from: &buf)
+        )
+        
+        case 19: return .openAddSlot(stackId: try FfiConverterString.read(from: &buf), parentPlanId: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 20: return .closeAddSlot
+        
+        case 21: return .stackAction(stackId: try FfiConverterString.read(from: &buf), action: try FfiConverterTypeStackAction.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -52728,6 +53472,36 @@ public struct FfiConverterTypeLoopsInput: FfiConverterRustBuffer {
         case let .setMaxConcurrent(slots):
             writeInt(&buf, Int32(15))
             FfiConverterUInt32.write(slots, into: &buf)
+            
+        
+        case let .selectStack(stackId):
+            writeInt(&buf, Int32(16))
+            FfiConverterString.write(stackId, into: &buf)
+            
+        
+        case .closeStack:
+            writeInt(&buf, Int32(17))
+        
+        
+        case let .stepStack(delta):
+            writeInt(&buf, Int32(18))
+            FfiConverterInt32.write(delta, into: &buf)
+            
+        
+        case let .openAddSlot(stackId,parentPlanId):
+            writeInt(&buf, Int32(19))
+            FfiConverterString.write(stackId, into: &buf)
+            FfiConverterOptionString.write(parentPlanId, into: &buf)
+            
+        
+        case .closeAddSlot:
+            writeInt(&buf, Int32(20))
+        
+        
+        case let .stackAction(stackId,action):
+            writeInt(&buf, Int32(21))
+            FfiConverterString.write(stackId, into: &buf)
+            FfiConverterTypeStackAction.write(action, into: &buf)
             
         }
     }
@@ -58627,6 +59401,426 @@ public func FfiConverterTypeSourceKind_lift(_ buf: RustBuffer) throws -> SourceK
 
 
 
+public enum StackAction: Equatable, Hashable {
+    
+    case start
+    case pause
+    case stop
+    case clearFinished
+    case delete
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension StackAction: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeStackAction: FfiConverterRustBuffer {
+    typealias SwiftType = StackAction
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StackAction {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .start
+        
+        case 2: return .pause
+        
+        case 3: return .stop
+        
+        case 4: return .clearFinished
+        
+        case 5: return .delete
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: StackAction, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .start:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .pause:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .stop:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .clearFinished:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .delete:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStackAction_lift(_ buf: RustBuffer) throws -> StackAction {
+    return try FfiConverterTypeStackAction.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeStackAction_lower(_ value: StackAction) -> RustBuffer {
+    return FfiConverterTypeStackAction.lower(value)
+}
+
+
+
+
+public enum StackGroup: Equatable, Hashable {
+    
+    case needsYou
+    case running
+    case notStarted
+    case recent
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension StackGroup: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeStackGroup: FfiConverterRustBuffer {
+    typealias SwiftType = StackGroup
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StackGroup {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .needsYou
+        
+        case 2: return .running
+        
+        case 3: return .notStarted
+        
+        case 4: return .recent
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: StackGroup, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .needsYou:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .running:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .notStarted:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .recent:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStackGroup_lift(_ buf: RustBuffer) throws -> StackGroup {
+    return try FfiConverterTypeStackGroup.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeStackGroup_lower(_ value: StackGroup) -> RustBuffer {
+    return FfiConverterTypeStackGroup.lower(value)
+}
+
+
+
+
+public enum StackNodeKind: Equatable, Hashable {
+    
+    case plan
+    case delegated
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension StackNodeKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeStackNodeKind: FfiConverterRustBuffer {
+    typealias SwiftType = StackNodeKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StackNodeKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .plan
+        
+        case 2: return .delegated
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: StackNodeKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .plan:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .delegated:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStackNodeKind_lift(_ buf: RustBuffer) throws -> StackNodeKind {
+    return try FfiConverterTypeStackNodeKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeStackNodeKind_lower(_ value: StackNodeKind) -> RustBuffer {
+    return FfiConverterTypeStackNodeKind.lower(value)
+}
+
+
+
+
+public enum StackNodeState: Equatable, Hashable {
+    
+    case queued
+    case held
+    case waiting
+    case running
+    case paused
+    case done
+    case failed
+    case skipped
+    case stopped
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension StackNodeState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeStackNodeState: FfiConverterRustBuffer {
+    typealias SwiftType = StackNodeState
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StackNodeState {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .queued
+        
+        case 2: return .held
+        
+        case 3: return .waiting
+        
+        case 4: return .running
+        
+        case 5: return .paused
+        
+        case 6: return .done
+        
+        case 7: return .failed
+        
+        case 8: return .skipped
+        
+        case 9: return .stopped
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: StackNodeState, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .queued:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .held:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .waiting:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .running:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .paused:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .done:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .failed:
+            writeInt(&buf, Int32(7))
+        
+        
+        case .skipped:
+            writeInt(&buf, Int32(8))
+        
+        
+        case .stopped:
+            writeInt(&buf, Int32(9))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStackNodeState_lift(_ buf: RustBuffer) throws -> StackNodeState {
+    return try FfiConverterTypeStackNodeState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeStackNodeState_lower(_ value: StackNodeState) -> RustBuffer {
+    return FfiConverterTypeStackNodeState.lower(value)
+}
+
+
+
+
+public enum StackTreeItemView: Equatable, Hashable {
+    
+    case node(StackNodeView
+    )
+    case addSlot(StackAddSlotView
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension StackTreeItemView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeStackTreeItemView: FfiConverterRustBuffer {
+    typealias SwiftType = StackTreeItemView
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StackTreeItemView {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .node(try FfiConverterTypeStackNodeView.read(from: &buf)
+        )
+        
+        case 2: return .addSlot(try FfiConverterTypeStackAddSlotView.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: StackTreeItemView, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .node(v1):
+            writeInt(&buf, Int32(1))
+            FfiConverterTypeStackNodeView.write(v1, into: &buf)
+            
+        
+        case let .addSlot(v1):
+            writeInt(&buf, Int32(2))
+            FfiConverterTypeStackAddSlotView.write(v1, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStackTreeItemView_lift(_ buf: RustBuffer) throws -> StackTreeItemView {
+    return try FfiConverterTypeStackTreeItemView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeStackTreeItemView_lower(_ value: StackTreeItemView) -> RustBuffer {
+    return FfiConverterTypeStackTreeItemView.lower(value)
+}
+
+
+
+
 public enum StepDirection: Equatable, Hashable {
     
     case previous
@@ -61586,6 +62780,30 @@ fileprivate struct FfiConverterOptionTypeBrowserConfirmView: FfiConverterRustBuf
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeChainSettingsView: FfiConverterRustBuffer {
+    typealias SwiftType = ChainSettingsView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeChainSettingsView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeChainSettingsView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeChangesReviewView: FfiConverterRustBuffer {
     typealias SwiftType = ChangesReviewView?
 
@@ -64058,6 +65276,30 @@ fileprivate struct FfiConverterOptionTypeSettingsReveal: FfiConverterRustBuffer 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeStackPanelView: FfiConverterRustBuffer {
+    typealias SwiftType = StackPanelView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeStackPanelView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeStackPanelView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeStagedIssueView: FfiConverterRustBuffer {
     typealias SwiftType = StagedIssueView?
 
@@ -64988,6 +66230,31 @@ fileprivate struct FfiConverterOptionSequenceTypeQuestionReply: FfiConverterRust
         case 1: return try FfiConverterSequenceTypeQuestionReply.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceBool: FfiConverterRustBuffer {
+    typealias SwiftType = [Bool]
+
+    public static func write(_ value: [Bool], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterBool.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [Bool] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [Bool]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterBool.read(from: &buf))
+        }
+        return seq
     }
 }
 
@@ -69944,6 +71211,106 @@ fileprivate struct FfiConverterSequenceTypeSortOptionView: FfiConverterRustBuffe
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeStackActionView: FfiConverterRustBuffer {
+    typealias SwiftType = [StackActionView]
+
+    public static func write(_ value: [StackActionView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeStackActionView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [StackActionView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [StackActionView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeStackActionView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeStackGroupView: FfiConverterRustBuffer {
+    typealias SwiftType = [StackGroupView]
+
+    public static func write(_ value: [StackGroupView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeStackGroupView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [StackGroupView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [StackGroupView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeStackGroupView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeStackRowView: FfiConverterRustBuffer {
+    typealias SwiftType = [StackRowView]
+
+    public static func write(_ value: [StackRowView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeStackRowView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [StackRowView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [StackRowView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeStackRowView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeStackTreeRowView: FfiConverterRustBuffer {
+    typealias SwiftType = [StackTreeRowView]
+
+    public static func write(_ value: [StackTreeRowView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeStackTreeRowView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [StackTreeRowView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [StackTreeRowView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeStackTreeRowView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeSwatchView: FfiConverterRustBuffer {
     typealias SwiftType = [SwatchView]
 
@@ -71261,6 +72628,31 @@ fileprivate struct FfiConverterSequenceTypePromptSegment: FfiConverterRustBuffer
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypePromptSegment.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeStackNodeState: FfiConverterRustBuffer {
+    typealias SwiftType = [StackNodeState]
+
+    public static func write(_ value: [StackNodeState], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeStackNodeState.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [StackNodeState] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [StackNodeState]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeStackNodeState.read(from: &buf))
         }
         return seq
     }

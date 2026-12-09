@@ -1,26 +1,36 @@
-//! The chain runner (OT plan 01a25266, generalising plan 5d8063eb's single loop queue): drives
-//! every chain top to bottom, one entry at a time per chain, each entry a loop whose attempt is an
-//! ordinary plan run started through the same path as `run.start` (ADR-04's run and job, ADR-25's
-//! run target per loop). Chains run side by side; their attempts compete for loop slots like any
-//! other.
+//! The chain runner (OT plan 01a25266, generalising plan 5d8063eb's single loop queue; plan
+//! 01a25910 makes a chain a tree): drives every chain, starting each entry as soon as it is ready,
+//! each entry a loop whose attempt is an ordinary plan run started through the same path as
+//! `run.start` (ADR-04's run and job, ADR-25's run target per loop). Entries side by side and
+//! chains side by side all run at once; each attempt takes its own loop slot, so they compete for
+//! slots like any other run, and one beyond the slots waits as a queued job (decision 9).
 //!
 //! [`Service::chain_step`] holds the whole policy, and is safe to call any number of times. For
 //! each chain with work in hand ([`ot_store::Store::chains_in_hand`]):
 //!
-//! - **Begin.** The chain is `RUNNING` and no entry of it runs: its first queued entry's attempt
-//!   starts with the chain's driver, model and effort, a draft pull request, and, when it stacks
-//!   ([`stack_base`], which only looks inside this chain), the earlier entry's branch as the base
+//! - **Settle.** A running entry's attempt settled: its branch and pull request are recorded,
+//!   and it is `DONE` (completed) or `FAILED`, its loop with it. A failure holds the entries
+//!   beneath it ([`ot_api::domain::held_entries`]); under `SKIP` other branches carry on (decision 5), under
+//!   `STOP` the whole chain stops. A `STALE` attempt stops the chain whatever the setting; the
+//!   plan shows Needs you from its run.
+//! - **Begin.** The chain is `RUNNING`: every ready entry ([`ready_entries`]: no parent, or a done
+//!   one) starts with the chain's driver, model and effort, a draft pull request, and, when it
+//!   stacks ([`stack_base`], its parent only, never a sibling), the parent's branch as the base
 //!   of both its worktree and its pull request. Unstacked, the attempt takes the repository's
 //!   default branch as a single loop does.
-//! - **Settle.** The running entry's attempt settled: its branch and pull request are recorded,
-//!   and it is `DONE` (completed) or `FAILED`, its loop with it. A failure stops the chain under
-//!   `STOP` and is passed over under `SKIP`, where the next entry stacks on the last completed
-//!   one, never this one. A `STALE` attempt stops the chain whatever the setting; the plan shows
-//!   Needs you from its run.
-//! - **Stop.** A stop found an entry running: its attempt is cancelled the way Cancel run does
-//!   (`request_run_cancel`), and the entry settles `FAILED` when the attempt does.
-//! - **Boundaries.** With nothing running, `PAUSING` becomes `PAUSED`, and `RUNNING` with nothing
-//!   queued becomes `IDLE`.
+//! - **Stop.** A stop found entries running: each one's attempt is cancelled the way Cancel run
+//!   does (`request_run_cancel`), and each entry settles `FAILED` when its attempt does.
+//! - **Boundaries.** With nothing running, `PAUSING` becomes `PAUSED` (pause waits for every
+//!   running entry); `RUNNING` with nothing queued becomes `IDLE`, and `RUNNING` with queued
+//!   entries a failure holds and nothing it may start becomes `PAUSED`. Retrying the failed entry
+//!   and starting the chain releases its subtree. Neither happens while work an entry's loop
+//!   delegated is unsettled ([`ChainDetail::progress`]): the chain stays `RUNNING` until it settles
+//!   (decision 6).
+//!
+//! Delegated work (decisions 3-5) is a node beneath its delegator in [`ChainDetail::delegated`],
+//! run by its own loop or chain, not by this chain: it never holds the entries stacked on its
+//! delegator, and when it fails it holds nothing, only marking the chain as needing the user
+//! ([`ChainDetail::needs_you`]).
 //!
 //! A loop no chain drives is watched too: its loop settles with its attempt, and a stopped loop's
 //! open attempt is cancelled. One failing chain never holds up the others.
@@ -28,15 +38,15 @@
 //! The Mac is held awake, by one daemon-wide hold, while any loop is active or any chain runs
 //! (decision 6). Every write goes through the store, which records a `chain.changed` or
 //! `loop.changed` event, so clients follow along live. The loop around the step wakes on those
-//! events and polls for attempts settling. At startup, [`Service::recover_chains`] marks each
+//! events and polls for attempts settling. At startup, [`Service::recover_chains`] marks every
 //! entry a restart interrupted, settles its attempt `FAILED` and leaves its chain `PAUSED`
 //! (decision 13), so the job worker never resumes it.
 
 use std::path::PathBuf;
 
 use ot_api::domain::{
-    ChainEntryState, ChainId, ChainState, CheckoutKind, LoopId, LoopState, OnFailure, PlanId,
-    PlanRun, RunId, RunStatus, StackSlot, stack_base,
+    ChainEntryState, ChainId, ChainNode, ChainState, CheckoutKind, LoopId, LoopState, OnFailure,
+    PlanId, PlanRun, RunId, RunStatus, TreeProgress, ready_entries, stack_base,
 };
 use ot_api::{ChainDetail, ChainItem, Change};
 use ot_loop::{PullRequestState, RunConfig, StartOptions};
@@ -49,8 +59,8 @@ use crate::Service;
 /// The reason an entry the user's stop cancelled records.
 pub const STOPPED_REASON: &str = "stopped: the loop was stopped while it ran";
 
-/// The most moves one step makes in one chain; each finishes or begins an entry, so this only
-/// bounds a bug.
+/// The most moves one step makes in one chain; each finishes an entry or begins the ready ones,
+/// so this only bounds a bug.
 const MAX_MOVES: usize = 64;
 
 /// Whether a chain in `state` accepts the runner's stop (not from `IDLE`, nor a stop already
@@ -127,7 +137,7 @@ fn keep_first(first: &mut Option<StoreError>, err: StoreError, what: &str) {
 
 impl Service {
     /// Once at startup, before the job worker claims anything: every chain that was mid-run has
-    /// the entry it was running marked failed and interrupted, with its loop, and is left
+    /// each entry it was running marked failed and interrupted, with its loop, and is left
     /// `PAUSED` (`Store::mark_chain_interrupted`, decision 13). Each such entry's attempt is
     /// settled `FAILED` too, so the worker's orphan release does not resume it behind the user's
     /// back. A chain that fails to recover does not keep the others from it; the first error is
@@ -144,26 +154,25 @@ impl Service {
 
     async fn recover_chain(&self, id: ChainId) -> Result<(), StoreError> {
         let (interrupted, chain) = self.store.mark_chain_interrupted(id).await?;
-        let Some(plan_id) = interrupted else {
-            return Ok(());
-        };
-        let run_id = chain
-            .entries
-            .iter()
-            .find(|item| item.entry.plan_id == plan_id)
-            .and_then(|item| item.entry.run_id);
-        tracing::warn!(chain_id = %id, %plan_id, ?run_id, "otd restarted mid-chain: the chain is paused");
-        if let Some(run_id) = run_id {
-            self.store
-                .settle_run(
-                    run_id,
-                    RunStatus::Failed,
-                    None,
-                    None,
-                    None,
-                    Some(INTERRUPTED_REASON),
-                )
-                .await?;
+        for plan_id in interrupted {
+            let run_id = chain
+                .entries
+                .iter()
+                .find(|item| item.entry.plan_id == plan_id)
+                .and_then(|item| item.entry.run_id);
+            tracing::warn!(chain_id = %id, %plan_id, ?run_id, "otd restarted mid-chain: the chain is paused");
+            if let Some(run_id) = run_id {
+                self.store
+                    .settle_run(
+                        run_id,
+                        RunStatus::Failed,
+                        None,
+                        None,
+                        None,
+                        Some(INTERRUPTED_REASON),
+                    )
+                    .await?;
+            }
         }
         Ok(())
     }
@@ -190,7 +199,7 @@ impl Service {
     }
 
     /// One pass of the runner over every chain with work in hand and every loop no chain drives:
-    /// settle what settled, cancel what a stop is waiting on, begin each chain's next entry,
+    /// settle what settled, cancel what a stop is waiting on, begin each chain's ready entries,
     /// pause or drain at a boundary, and hold the Mac awake while any loop or chain works. Steps
     /// never overlap. A chain whose move fails is left for the next step; the others still move,
     /// and the first error is returned.
@@ -246,30 +255,64 @@ impl Service {
             Err(StoreError::NotFound(_)) => return Ok(false),
             Err(err) => return Err(err),
         };
-        if let Some(item) = chain.running() {
-            return self.chain_watch(&chain, item).await;
+        let running: Vec<&ChainItem> = chain
+            .entries
+            .iter()
+            .filter(|item| item.entry.state == ChainEntryState::Running)
+            .collect();
+        for item in &running {
+            // A settled entry may stop the chain or release its children: read it again.
+            if self.chain_watch(&chain, item).await? {
+                return Ok(true);
+            }
         }
         match chain.chain.state {
-            ChainState::Running => match chain.next_queued() {
-                Some(next) => {
-                    self.chain_begin(&chain, next).await?;
-                    Ok(true)
+            ChainState::Running => {
+                let nodes: Vec<ChainNode> = chain
+                    .entries
+                    .iter()
+                    .map(|item| ChainNode::of(&item.entry, item.repository_id))
+                    .collect();
+                let ready = ready_entries(&nodes);
+                let mut began = false;
+                for &plan_id in &ready {
+                    began |= self.chain_begin(&chain, &nodes, plan_id).await?;
                 }
-                None => {
-                    self.store.drain_chain(id).await?;
-                    Ok(false)
+                if began {
+                    return Ok(true);
                 }
-            },
+                if running.is_empty() && ready.is_empty() {
+                    if chain.progress() == TreeProgress::Running {
+                        // Delegated work is still unsettled: the chain runs until it settles
+                        // (decision 6), and a loop change wakes the runner when it does.
+                        return Ok(false);
+                    }
+                    let queued = chain
+                        .entries
+                        .iter()
+                        .any(|item| item.entry.state == ChainEntryState::Queued);
+                    if queued {
+                        // Nothing runs and nothing may start: a failure holds what is left.
+                        tracing::info!(chain_id = %id, "a failure holds every queued entry: pausing the chain");
+                        self.store.halt_chain(id).await?;
+                    } else {
+                        self.store.drain_chain(id).await?;
+                    }
+                }
+                Ok(false)
+            }
             ChainState::Pausing => {
-                self.store.halt_chain(id).await?;
+                if running.is_empty() {
+                    self.store.halt_chain(id).await?;
+                }
                 Ok(false)
             }
             ChainState::Idle | ChainState::Paused | ChainState::Stopped => Ok(false),
         }
     }
 
-    /// The running entry: cancel its attempt for a pending stop, or settle the entry once the
-    /// attempt has settled.
+    /// A running entry: cancel its attempt for a pending stop, or settle the entry once the
+    /// attempt has settled. `true` when the entry settled.
     async fn chain_watch(&self, chain: &ChainDetail, item: &ChainItem) -> Result<bool, StoreError> {
         let id = chain.chain.id;
         let plan_id = item.entry.plan_id;
@@ -345,27 +388,20 @@ impl Service {
         Ok(true)
     }
 
-    /// Start `next`'s attempt and mark its entry running, with the base it stacks on (within
-    /// this chain only).
-    async fn chain_begin(&self, chain: &ChainDetail, next: &ChainItem) -> Result<(), StoreError> {
+    /// Start `plan_id`'s attempt and mark its entry running, with the base it stacks on: its
+    /// parent's branch, within this chain only. `true` when the entry moved (began, or was passed
+    /// over because its run could not start); `false` when the chain changed under the runner and
+    /// the entry stays queued.
+    async fn chain_begin(
+        &self,
+        chain: &ChainDetail,
+        nodes: &[ChainNode],
+        plan_id: PlanId,
+    ) -> Result<bool, StoreError> {
         let id = chain.chain.id;
-        let plan_id = next.entry.plan_id;
-        let index = chain
-            .entries
-            .iter()
-            .position(|item| item.entry.plan_id == plan_id)
-            .unwrap_or(chain.entries.len());
-        let earlier: Vec<StackSlot> = chain.entries[..index]
-            .iter()
-            .map(|item| StackSlot {
-                plan_id: item.entry.plan_id,
-                state: item.entry.state,
-                repository_id: item.repository_id,
-            })
-            .collect();
         let settings = &chain.chain.settings;
-        // Every earlier entry has finished by now, so this is the plan, not a prediction.
-        let stacked = stack_base(settings.stack, next.repository_id, &earlier).and_then(|base| {
+        // The entry is ready, so its parent is done: this is the plan, not a prediction.
+        let stacked = stack_base(settings.stack, nodes, plan_id).and_then(|base| {
             chain
                 .entries
                 .iter()
@@ -428,7 +464,7 @@ impl Service {
                 {
                     self.store.stop_chain(id).await?;
                 }
-                return Ok(());
+                return Ok(true);
             }
         };
         let start = ChainEntryStart {
@@ -452,10 +488,10 @@ impl Service {
                     Some("the chain changed before the run began"),
                 )
                 .await?;
-        } else {
-            tracing::info!(chain_id = %id, %plan_id, run_id = %run.id, ?base_plan_id, "began a chain entry");
+            return Ok(false);
         }
-        Ok(())
+        tracing::info!(chain_id = %id, %plan_id, run_id = %run.id, ?base_plan_id, "began a chain entry");
+        Ok(true)
     }
 
     /// Why an entry should not stack on `branch`, the stacked-on loop's branch, if it should

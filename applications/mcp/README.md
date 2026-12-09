@@ -98,7 +98,8 @@ the app does, short of answering its prompts:
 - **`list_chats` / `get_chat`** find and read chats; **`delegate_chat`** starts a new one for free-form
   work, and **`delegate_task`** (`taskId` required) starts one bound to an OT task, which goes
   `IN_PROGRESS` as it starts and `COMPLETED` when its turn finishes cleanly.
-- **`delegate_plan`** (`planId`) and **`delegate_chain`** (`name`, `planIds`, optional `stack`,
+- **`delegate_plan`** (`planId`) and **`delegate_chain`** (`name`, then `planIds` for a line or
+  `tree` for a tree, each plan with the `parentPlanId` it stacks on; optional `stack`,
   `onFailure`) start a child loop or chain from the loop the agent runs in (`OT_LOOP_ID`, or
   `parentLoopId`). The parent never waits for them; depth is limited to 2 and a loop has at most 5
   children (plan 01a25266).

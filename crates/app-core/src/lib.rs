@@ -292,7 +292,9 @@ pub use loops::{
     ChainCardState, ChainCardView, ChainInput, ChainPanelView, ChainPhase, ChainRowView,
     ChainSegmentView, ChainSettingsView, ChainWrite, LoopActionView, LoopNodeView,
     LoopPlanChoiceView, LoopRowView, LoopStateView, LoopStopConfirmView, LoopsInput, LoopsModel,
-    LoopsView, LoopsWrite,
+    LoopsView, LoopsWrite, StackAction, StackActionView, StackAddSlotView, StackCountsView,
+    StackGroup, StackGroupView, StackNodeKind, StackNodeState, StackNodeView, StackPanelView,
+    StackRowView, StackTreeItemView, StackTreeRowView,
 };
 pub use mcp_import::{
     McpImportEvent, McpImportInput, McpImportRenameView, McpImportRowView, McpImportView,

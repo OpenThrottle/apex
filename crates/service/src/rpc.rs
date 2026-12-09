@@ -32,27 +32,27 @@ use ot_api::domain::{
 };
 use ot_api::{
     AgentSessionChange, ApiError, Base64Bytes, BrowserEndpoint, BrowserOpened, BrowserStatus,
-    CHILD_STARTED_EVENT, ChainDetail, ChainSettingsPatch, Change, ChatAppCall, ChatAppResolution,
-    ChatAppResource, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage,
-    ChildStarted, Conflict, Cursor, DaemonInfo, DelegateTarget, DirectoryListing, FeedKind,
-    FeedPage, FileSearchParams, FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate,
-    IdMatch, IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuedAgentClient,
-    IssuesStatus, LocalEndpointConfig, LocalEndpointState, LocalEndpointUpdate, LocalModelsTest,
-    LoopChildren, LoopDelegated, LoopSettingsPatch, LoopStarted, LoopsOverview, McpCatalogEntry,
-    McpImportPick, McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
-    McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo, ModelFetchEvent, ModelFetchStart,
-    ModelStatus, NewAgentClient, NewMcpInstance, NewWorktree, OtApiServer, Page, PairedDevice,
-    PairedDevices, PairingInvite, PathInfo, PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanPage,
-    ProjectAvatar, ProjectSummary, PrunedBranch, RepositoryActivity, RepositoryOverrides,
-    RepositorySkills, ResolvedItem, RpcResult, RunSettled, RunTarget, ScheduleListChanged,
-    ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
-    ScheduledWorktreeSize, SessionActivity, SessionContext, SessionCost, SessionSettings,
-    SessionTarget, SessionToolCall, SettingEntry, SkillFolder, SourceControlStatus,
-    TerminalForeground, TerminalId, TerminalScreenText, TerminalSearchResult, TerminalSummary,
-    TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid,
-    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
-    WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit,
-    id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
+    CHILD_STARTED_EVENT, ChainDetail, ChainPlan, ChainSettingsPatch, Change, ChatAppCall,
+    ChatAppResolution, ChatAppResource, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents,
+    ChatTurnsPage, ChildStarted, Conflict, Cursor, DaemonInfo, DelegateTarget, DirectoryListing,
+    FeedKind, FeedPage, FileSearchParams, FileSearchResult, ForgeCredentialStatus,
+    ForgeCredentialUpdate, IdMatch, IssueCredentialStatus, IssueCredentialUpdate, IssueList,
+    IssuedAgentClient, IssuesStatus, LocalEndpointConfig, LocalEndpointState, LocalEndpointUpdate,
+    LocalModelsTest, LoopChildren, LoopDelegated, LoopSettingsPatch, LoopStarted, LoopsOverview,
+    McpCatalogEntry, McpImportPick, McpImportScan, McpImported, McpInstancePatch, McpInstanceRef,
+    McpInstanceState, McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo,
+    ModelFetchEvent, ModelFetchStart, ModelStatus, NewAgentClient, NewMcpInstance, NewWorktree,
+    OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PathInfo, PathUpdate,
+    PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, PrunedBranch,
+    RepositoryActivity, RepositoryOverrides, RepositorySkills, ResolvedItem, RpcResult, RunSettled,
+    RunTarget, ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
+    ScheduledWorktree, ScheduledWorktreeSize, SessionActivity, SessionContext, SessionCost,
+    SessionSettings, SessionTarget, SessionToolCall, SettingEntry, SkillFolder,
+    SourceControlStatus, TerminalForeground, TerminalId, TerminalScreenText, TerminalSearchResult,
+    TerminalSummary, TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings,
+    UsageSummary, Uuid, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent,
+    WorktreeRemoval, WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit,
+    feed_page_limit, id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
@@ -108,6 +108,19 @@ async fn recovered_head(run: &PlanRun) -> Result<String, String> {
 
 fn blank(text: &str) -> bool {
     text.trim().is_empty()
+}
+
+/// A new chain's plans from `chain.create` or `chain.delegate`: a flat list (a line) or a tree,
+/// not both. Neither is an empty chain.
+fn chain_plans(
+    plan_ids: Option<Vec<PlanId>>,
+    tree: Option<Vec<ChainPlan>>,
+) -> RpcResult<(Vec<PlanId>, Vec<ChainPlan>)> {
+    let (plan_ids, tree) = (plan_ids.unwrap_or_default(), tree.unwrap_or_default());
+    if !plan_ids.is_empty() && !tree.is_empty() {
+        return invalid("give a chain's plans as `planIds` or as `tree`, not both");
+    }
+    Ok((plan_ids, tree))
 }
 
 fn check_wave(wave: Option<i64>) -> RpcResult<()> {
@@ -1633,8 +1646,9 @@ impl OtApiServer for Service {
         &self,
         parent_loop_id: LoopId,
         name: String,
-        plan_ids: Vec<PlanId>,
+        plan_ids: Option<Vec<PlanId>>,
         settings: Option<ChainSettings>,
+        tree: Option<Vec<ChainPlan>>,
     ) -> RpcResult<ChainDetail> {
         if let Some(settings) = &settings {
             let blank_setting = |value: &Option<String>| value.as_deref().is_some_and(blank);
@@ -1647,7 +1661,8 @@ impl OtApiServer for Service {
                 );
             }
         }
-        self.delegate_chain(parent_loop_id, name, plan_ids, settings)
+        let (plan_ids, tree) = chain_plans(plan_ids, tree)?;
+        self.delegate_chain(parent_loop_id, name, plan_ids, tree, settings)
             .await
     }
 
@@ -1673,9 +1688,10 @@ impl OtApiServer for Service {
     async fn chain_create(
         &self,
         name: String,
-        plan_ids: Vec<PlanId>,
+        plan_ids: Option<Vec<PlanId>>,
         settings: Option<ChainSettings>,
         start: Option<bool>,
+        tree: Option<Vec<ChainPlan>>,
     ) -> RpcResult<ChainDetail> {
         let settings = settings.unwrap_or_default();
         let blank_setting = |value: &Option<String>| value.as_deref().is_some_and(blank);
@@ -1685,11 +1701,13 @@ impl OtApiServer for Service {
         {
             return invalid("a chain's driver, model and effort cannot be blank; leave one out");
         }
+        let (plan_ids, tree) = chain_plans(plan_ids, tree)?;
         self.store
             .create_chain(NewChain {
                 name,
                 settings,
                 plan_ids,
+                tree,
                 parent_loop_id: None,
                 access_cap: None,
                 start: start.unwrap_or(false),
@@ -1705,6 +1723,42 @@ impl OtApiServer for Service {
     async fn chain_add(&self, id: ChainId, plan_ids: Vec<PlanId>) -> RpcResult<ChainDetail> {
         self.store
             .chain_add(id, &plan_ids)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn chain_add_under(
+        &self,
+        id: ChainId,
+        plan_ids: Vec<PlanId>,
+        parent_plan_id: Option<PlanId>,
+    ) -> RpcResult<ChainDetail> {
+        self.store
+            .chain_add_under(id, &plan_ids, parent_plan_id)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn chain_set_parent(
+        &self,
+        id: ChainId,
+        plan_id: PlanId,
+        parent_plan_id: Option<PlanId>,
+    ) -> RpcResult<ChainDetail> {
+        self.store
+            .chain_set_parent(id, plan_id, parent_plan_id)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn chain_reorder_children(
+        &self,
+        id: ChainId,
+        parent_plan_id: Option<PlanId>,
+        plan_ids: Vec<PlanId>,
+    ) -> RpcResult<ChainDetail> {
+        self.store
+            .chain_reorder_children(id, parent_plan_id, &plan_ids)
             .await
             .map_err(store_error)
     }

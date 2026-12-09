@@ -1,6 +1,13 @@
-//! Chains: optional ordered groups of loops, worked one after another and optionally stacked (OT
-//! plan 01a25266, which supersedes plan 5d8063eb's single loop queue). It extends ADR-04's runner
-//! with sequencing and uses ADR-25's run target per entry.
+//! Chains: optional groups of loops, worked in order and optionally stacked (OT plan 01a25266,
+//! which supersedes plan 5d8063eb's single loop queue). It extends ADR-04's runner with sequencing
+//! and uses ADR-25's run target per entry.
+//!
+//! A chain's entries form a tree (plan 01a25910): each entry has at most one parent, another entry
+//! of the same chain, or none and starts from the default branch. An entry starts once its parent
+//! is done, on the parent's branch; a failure holds only the entries beneath it; and the chain runs
+//! until every entry has settled. [`check_parent`], [`check_tree`], [`ready_entries`],
+//! [`held_entries`] and [`tree_progress`] decide that over [`ChainNode`]s. Today's line is the tree
+//! where each entry's parent is the one before it.
 //!
 //! A daemon holds any number of chains. Each entry is a plan, at most once per chain, with its own
 //! state; the chain has a state of its own and settings its loops run with. A loop exists on its
@@ -16,8 +23,8 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ChainId, ChatAccess, LoopId, LoopOrigin, PlanId, RepositoryId, RunId, StatusParseError,
-    UnixMillis,
+    ChainId, ChatAccess, LoopId, LoopOrigin, LoopState, PlanId, RepositoryId, RunId,
+    StatusParseError, UnixMillis,
 };
 
 /// The name the migrated single loop queue's chain carries.
@@ -25,11 +32,12 @@ pub const MIGRATED_QUEUE_CHAIN_NAME: &str = "Queue";
 
 /// Where a chain as a whole is.
 ///
-/// `Idle` has never run or ran out of entries; `Running` works its entries in order; `Pausing`
-/// finishes the entry in hand and then becomes `Paused`; `Paused` waits for `start` (also where a
-/// restart mid-chain leaves it, and where a delegated chain lands when its parent loop does not
-/// auto-start children); `Stopped` was stopped by the user or by a failure under
-/// [`OnFailure::Stop`], and waits for `start` too.
+/// `Idle` has never run or ran out of entries; `Running` starts every ready entry
+/// ([`ready_entries`]) as it becomes ready; `Pausing` lets the running entries finish, starts no
+/// more, and then becomes `Paused`; `Paused` waits for `start` (also where a restart mid-chain
+/// leaves it, where a chain lands when a failure holds every queued entry and nothing runs, and
+/// where a delegated chain lands when its parent loop does not auto-start children); `Stopped` was
+/// stopped by the user or by a failure under [`OnFailure::Stop`], and waits for `start` too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ChainState {
@@ -47,16 +55,17 @@ pub enum ChainState {
 pub enum ChainCommand {
     /// Run (or resume) the chain. From `Pausing` it cancels the pause.
     Start,
-    /// Finish the entry in hand, then pause.
+    /// Let the running entries finish, start no more, then pause.
     Pause,
-    /// Stop now: the runner cancels the entry in hand. The runner also stops the chain this way
+    /// Stop now: the runner cancels every running entry. The runner also stops the chain this way
     /// when an entry fails under [`OnFailure::Stop`].
     Stop,
-    /// The runner reached an entry boundary while pausing (or halted for its own reasons).
+    /// The runner found nothing running while pausing, or nothing it may start while a failure
+    /// holds the queued entries.
     Halt,
     /// The runner found nothing left queued.
     Drain,
-    /// otd started and found the chain mid-run: the entry in hand was interrupted.
+    /// otd started and found the chain mid-run: its running entries were interrupted.
     Interrupt,
 }
 
@@ -160,14 +169,15 @@ impl fmt::Display for ChainState {
 pub enum ChainEntryState {
     /// Waiting its turn. Only a queued entry can be removed or reordered.
     Queued,
-    /// Its loop is under way. At most one entry of a chain runs at a time.
+    /// Its loop is under way. Any number of a chain's entries run at once, each in its own loop
+    /// slot.
     Running,
     /// Its loop completed; later entries may stack on its branch.
     Done,
     /// Its loop failed, was cancelled, or was interrupted by a restart. Never stacked on.
     Failed,
-    /// Passed over (under [`OnFailure::Skip`], or because there was nothing to run). Never
-    /// stacked on.
+    /// Passed over (its run could not start). Never stacked on: its children start from its own
+    /// parent.
     Skipped,
 }
 
@@ -255,15 +265,16 @@ impl fmt::Display for ChainEntryState {
     }
 }
 
-/// What a chain does when an entry fails.
+/// What a chain does when an entry fails. Either way a failed entry is never stacked on, and the
+/// entries beneath it wait ([`held_entries`]) until it is retried and done.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum OnFailure {
-    /// Stop the chain (`Stopped`); the user starts it again.
+    /// Stop the whole chain (`Stopped`), cancelling every other running entry; the user starts it
+    /// again.
     #[default]
     Stop,
-    /// Go on with the next entry, which stacks on the last completed branch, never the failed
-    /// one.
+    /// Hold only the failed entry's subtree; other branches carry on (plan 01a25910, decision 5).
     Skip,
 }
 
@@ -294,7 +305,7 @@ impl FromStr for OnFailure {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChainSettings {
-    /// Each plan's branch starts from the last completed plan's branch in this chain (and its
+    /// Each plan's branch starts from its parent's branch in this chain ([`stack_base`], and its
     /// draft pull request targets it); off, every plan starts from the default branch. On by
     /// default.
     pub stack: bool,
@@ -353,7 +364,11 @@ pub struct Chain {
 pub struct ChainEntry {
     pub chain_id: ChainId,
     pub plan_id: PlanId,
-    /// Its place in the chain: the chain runs the lowest queued position next.
+    /// The entry it stacks on, by plan, always in the same chain; `None` starts from the default
+    /// branch. It starts once that entry is done.
+    #[serde(default)]
+    pub parent_plan_id: Option<PlanId>,
+    /// Its place among its siblings (the entries with the same parent): lower runs first.
     pub position: i64,
     pub state: ChainEntryState,
     /// The loop it started; a retry is a new attempt of the same loop.
@@ -380,7 +395,7 @@ pub struct ChainEntry {
     pub finished_at: Option<UnixMillis>,
 }
 
-/// What [`stack_base`] needs to know about an earlier entry of the same chain.
+/// What [`line_stack_base`] needs to know about an earlier entry of the same chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StackSlot {
     pub plan_id: PlanId,
@@ -389,8 +404,10 @@ pub struct StackSlot {
     pub repository_id: Option<RepositoryId>,
 }
 
-/// The plan whose branch an entry starts from, given the entries before it in its chain's order:
-/// `None` means the repository's default branch. Stacking never crosses chains.
+/// The line model's base: the plan whose branch an entry starts from, given the entries before it
+/// in its chain's order. `None` means the repository's default branch. Stacking never crosses
+/// chains. Kept for the store and runner until they record each entry's parent; the tree's base
+/// is [`stack_base`].
 ///
 /// With `stack` off, always `None`. Otherwise the last earlier entry in the same repository that
 /// is done, or that is queued or running and so expected to be done by then (a prediction; when
@@ -398,7 +415,7 @@ pub struct StackSlot {
 /// on, so after a skip the next plan stacks on the last completed one. An entry whose repository
 /// does not resolve never stacks.
 #[must_use]
-pub fn stack_base(
+pub fn line_stack_base(
     stack: bool,
     repository_id: Option<RepositoryId>,
     earlier: &[StackSlot],
@@ -418,6 +435,321 @@ pub fn stack_base(
                 )
         })
         .map(|slot| slot.plan_id)
+}
+
+/// What the tree functions need to know about one entry of a chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChainNode {
+    pub plan_id: PlanId,
+    /// The entry it stacks on; `None` starts from the default branch.
+    pub parent_plan_id: Option<PlanId>,
+    /// Its order among its siblings.
+    pub position: i64,
+    pub state: ChainEntryState,
+    /// The repository it runs in (ADR-25's run target), when it resolves to one.
+    pub repository_id: Option<RepositoryId>,
+}
+
+impl ChainNode {
+    /// The node of `entry`, given the repository its plan runs in.
+    #[must_use]
+    pub const fn of(entry: &ChainEntry, repository_id: Option<RepositoryId>) -> Self {
+        Self {
+            plan_id: entry.plan_id,
+            parent_plan_id: entry.parent_plan_id,
+            position: entry.position,
+            state: entry.state,
+            repository_id,
+        }
+    }
+}
+
+fn node(nodes: &[ChainNode], plan_id: PlanId) -> Option<&ChainNode> {
+    nodes.iter().find(|n| n.plan_id == plan_id)
+}
+
+/// The node `plan_id` starts after: its parent, passing over skipped ones (a skipped entry has
+/// nothing to stack on, so its children go on from its own parent, as a line did after a skip).
+/// `None` starts from the default branch. A parent that is not in `nodes`, or a cycle, ends the
+/// walk as if there were no parent; [`check_tree`] rejects both.
+fn effective_parent(nodes: &[ChainNode], plan_id: PlanId) -> Option<&ChainNode> {
+    let mut parent_id = node(nodes, plan_id)?.parent_plan_id;
+    for _ in 0..nodes.len() {
+        let parent = node(nodes, parent_id?)?;
+        if parent.state != ChainEntryState::Skipped {
+            return Some(parent);
+        }
+        parent_id = parent.parent_plan_id;
+    }
+    None
+}
+
+/// Every ancestor of `plan_id`, nearest first; stops at a missing parent or a cycle.
+fn ancestors(nodes: &[ChainNode], plan_id: PlanId) -> Vec<&ChainNode> {
+    let mut out: Vec<&ChainNode> = Vec::new();
+    let mut parent_id = node(nodes, plan_id).and_then(|n| n.parent_plan_id);
+    while let Some(parent) = parent_id.and_then(|id| node(nodes, id)) {
+        if parent.plan_id == plan_id || out.iter().any(|seen| seen.plan_id == parent.plan_id) {
+            break;
+        }
+        out.push(parent);
+        parent_id = parent.parent_plan_id;
+    }
+    out
+}
+
+/// The plan whose branch an entry starts from in the tree: its parent's (passing over skipped
+/// parents), never a sibling's. `None` means the repository's default branch.
+///
+/// With `stack` off, always `None`. Otherwise the parent, when it runs in the same repository and
+/// is done, or queued or running and so expected to be done by the time the entry starts (a
+/// prediction). A failed parent is never stacked on. An entry whose repository does not resolve,
+/// or whose parent runs elsewhere, starts from the default branch.
+#[must_use]
+pub fn stack_base(stack: bool, nodes: &[ChainNode], plan_id: PlanId) -> Option<PlanId> {
+    if !stack {
+        return None;
+    }
+    let repository_id = node(nodes, plan_id)?.repository_id?;
+    effective_parent(nodes, plan_id)
+        .filter(|parent| {
+            parent.repository_id == Some(repository_id)
+                && matches!(
+                    parent.state,
+                    ChainEntryState::Done | ChainEntryState::Running | ChainEntryState::Queued
+                )
+        })
+        .map(|parent| parent.plan_id)
+}
+
+/// The plans in tree order: depth first from the roots, siblings by position (then plan id, so the
+/// order is stable). A line comes out in its order. Nodes no root reaches (a cycle, or a parent
+/// that is not in `nodes`) follow, in position order.
+#[must_use]
+pub fn tree_order(nodes: &[ChainNode]) -> Vec<PlanId> {
+    let mut sorted: Vec<&ChainNode> = nodes.iter().collect();
+    sorted.sort_by_key(|n| (n.position, n.plan_id));
+    let mut out: Vec<PlanId> = Vec::with_capacity(nodes.len());
+    let mut stack: Vec<PlanId> = sorted
+        .iter()
+        .filter(|n| n.parent_plan_id.is_none())
+        .rev()
+        .map(|n| n.plan_id)
+        .collect();
+    while let Some(plan_id) = stack.pop() {
+        if out.contains(&plan_id) {
+            continue;
+        }
+        out.push(plan_id);
+        stack.extend(
+            sorted
+                .iter()
+                .filter(|n| n.parent_plan_id == Some(plan_id))
+                .rev()
+                .map(|n| n.plan_id),
+        );
+    }
+    for n in sorted {
+        if !out.contains(&n.plan_id) {
+            out.push(n.plan_id);
+        }
+    }
+    out
+}
+
+/// The queued entries that may start now, in [`tree_order`]: those with no parent, and those whose
+/// parent is done (passing over skipped parents). Entries side by side all start, as slots allow.
+#[must_use]
+pub fn ready_entries(nodes: &[ChainNode]) -> Vec<PlanId> {
+    tree_order(nodes)
+        .into_iter()
+        .filter(|&plan_id| {
+            node(nodes, plan_id).is_some_and(|n| n.state == ChainEntryState::Queued)
+                && effective_parent(nodes, plan_id)
+                    .is_none_or(|parent| parent.state == ChainEntryState::Done)
+        })
+        .collect()
+}
+
+/// The queued entries a failure holds, in [`tree_order`]: those with a failed ancestor. Only the
+/// failed entry's subtree is held; other branches carry on.
+#[must_use]
+pub fn held_entries(nodes: &[ChainNode]) -> Vec<PlanId> {
+    tree_order(nodes)
+        .into_iter()
+        .filter(|&plan_id| {
+            node(nodes, plan_id).is_some_and(|n| n.state == ChainEntryState::Queued)
+                && ancestors(nodes, plan_id)
+                    .iter()
+                    .any(|a| a.state == ChainEntryState::Failed)
+        })
+        .collect()
+}
+
+/// Where a chain's tree of entries is, whatever the chain's own [`ChainState`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TreeProgress {
+    /// Entries are queued and none has started yet.
+    NotStarted,
+    /// An entry is running or may start now. A chain stays here until every entry has settled or
+    /// is held, even while a failure holds one branch.
+    Running,
+    /// Nothing runs or may start, but queued entries wait beneath a failure: the user must retry
+    /// or remove it.
+    Held,
+    /// Every entry has finished (done, failed or skipped), or there are none.
+    Settled,
+}
+
+/// The tree's [`TreeProgress`].
+#[must_use]
+pub fn tree_progress(nodes: &[ChainNode]) -> TreeProgress {
+    if nodes.iter().all(|n| n.state.is_finished()) {
+        return TreeProgress::Settled;
+    }
+    if nodes.iter().any(|n| n.state == ChainEntryState::Running) {
+        return TreeProgress::Running;
+    }
+    if nodes.iter().all(|n| n.state == ChainEntryState::Queued) {
+        return TreeProgress::NotStarted;
+    }
+    if ready_entries(nodes).is_empty() {
+        TreeProgress::Held
+    } else {
+        TreeProgress::Running
+    }
+}
+
+/// Where a plan (or chain) that an entry's loop delegated is, as its chain counts it (plan
+/// 01a25910, decisions 3-6). Delegated work is a node directly beneath its delegator: it runs
+/// alongside it, never holds the entries stacked on it, and keeps the chain running until it has
+/// settled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum DelegatedProgress {
+    /// Waiting for a slot or running (a chain: running or pausing).
+    Running,
+    /// Held until the user starts it: a proposal, because the delegator's auto-start children
+    /// is off, or work the user held back.
+    Paused,
+    /// Finished with nothing left to do.
+    Done,
+    /// Failed or stopped (a chain: stopped, or finished with a failed entry). It holds nothing,
+    /// but waits for the user, who can resume it.
+    Failed,
+}
+
+impl DelegatedProgress {
+    /// A delegated loop's progress, from its state.
+    #[must_use]
+    pub const fn of_loop(state: LoopState) -> Self {
+        match state {
+            LoopState::Waiting | LoopState::Running => Self::Running,
+            LoopState::Paused => Self::Paused,
+            LoopState::Done => Self::Done,
+            LoopState::Failed | LoopState::Stopped => Self::Failed,
+        }
+    }
+
+    /// A delegated chain's progress, from its state and whether any of its entries failed or
+    /// is still queued.
+    #[must_use]
+    pub const fn of_chain(state: ChainState, any_failed: bool, any_queued: bool) -> Self {
+        match state {
+            ChainState::Running | ChainState::Pausing => Self::Running,
+            ChainState::Paused => Self::Paused,
+            ChainState::Stopped => Self::Failed,
+            ChainState::Idle if any_failed => Self::Failed,
+            // Idle with queued entries never ran: it waits to be started.
+            ChainState::Idle if any_queued => Self::Paused,
+            ChainState::Idle => Self::Done,
+        }
+    }
+
+    /// Whether it has settled: done or failed. Until every delegated node has, its chain runs.
+    #[must_use]
+    pub const fn is_settled(self) -> bool {
+        matches!(self, Self::Done | Self::Failed)
+    }
+
+    /// Whether it waits for the user: it failed, or it is held as a proposal.
+    #[must_use]
+    pub const fn needs_you(self) -> bool {
+        matches!(self, Self::Paused | Self::Failed)
+    }
+}
+
+/// What the tree functions need to know about one piece of delegated work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DelegatedNode {
+    /// The entry whose loop delegated it; it is drawn directly beneath that entry.
+    pub delegated_by: PlanId,
+    pub progress: DelegatedProgress,
+}
+
+/// The chain's [`TreeProgress`] counting its delegated work too (decision 6): while any delegated
+/// node is unsettled the chain is `Running`, even when its own entries have all settled or are
+/// held. Delegated work never changes which entries are ready or held (decisions 4 and 5).
+#[must_use]
+pub fn chain_progress(nodes: &[ChainNode], delegated: &[DelegatedNode]) -> TreeProgress {
+    if delegated.iter().any(|d| !d.progress.is_settled()) {
+        return TreeProgress::Running;
+    }
+    tree_progress(nodes)
+}
+
+/// Whether the chain waits for the user: an entry failed (holding its subtree, if any), or a
+/// delegated node failed or is held as a proposal (decision 5).
+#[must_use]
+pub fn tree_needs_you(nodes: &[ChainNode], delegated: &[DelegatedNode]) -> bool {
+    nodes.iter().any(|n| n.state == ChainEntryState::Failed)
+        || delegated.iter().any(|d| d.progress.needs_you())
+}
+
+/// `Ok` when `plan_id` may have `parent` as its parent in `chain_id`, whose entries are `nodes`:
+/// the parent must be another entry of the same chain (a plan from another chain is not among
+/// `nodes`), and not `plan_id` itself or one of its descendants, which would make a cycle. `None`
+/// (start from the default branch) is always allowed. Checks adding an entry and re-parenting one.
+pub fn check_parent(
+    chain_id: ChainId,
+    nodes: &[ChainNode],
+    plan_id: PlanId,
+    parent: Option<PlanId>,
+) -> Result<(), ChainRefusal> {
+    let Some(parent_plan_id) = parent else {
+        return Ok(());
+    };
+    if node(nodes, parent_plan_id).is_none() {
+        return Err(ChainRefusal::ParentNotInChain {
+            chain_id,
+            plan_id,
+            parent_plan_id,
+        });
+    }
+    let cycle = parent_plan_id == plan_id
+        || ancestors(nodes, parent_plan_id)
+            .iter()
+            .any(|a| a.plan_id == plan_id);
+    if cycle {
+        return Err(ChainRefusal::ParentCycle {
+            chain_id,
+            plan_id,
+            parent_plan_id,
+        });
+    }
+    Ok(())
+}
+
+/// `Ok` when `nodes` form a tree: every parent is an entry of `chain_id` itself and no entry is
+/// its own ancestor. The first offending entry, in position order, is refused.
+pub fn check_tree(chain_id: ChainId, nodes: &[ChainNode]) -> Result<(), ChainRefusal> {
+    let mut sorted: Vec<&ChainNode> = nodes.iter().collect();
+    sorted.sort_by_key(|n| (n.position, n.plan_id));
+    for n in sorted {
+        check_parent(chain_id, nodes, n.plan_id, n.parent_plan_id)?;
+    }
+    Ok(())
 }
 
 /// Why a chain refused a request that was otherwise well formed. The store raises it, the API
@@ -453,7 +785,7 @@ pub enum ChainRefusal {
     },
     #[error("chain {chain_id} has no queued plan to start")]
     NothingQueued { chain_id: ChainId },
-    /// Another entry of the chain is already running; one runs at a time per chain.
+    /// An entry of the chain is running, so the chain cannot be deleted.
     #[error("plan {plan_id} is already running in chain {chain_id}")]
     AnotherRunning { chain_id: ChainId, plan_id: PlanId },
     /// An entry can only start running while its chain is running.
@@ -465,6 +797,24 @@ pub enum ChainRefusal {
     /// A stop is still being carried out: the stopped entry has not settled yet.
     #[error("chain {chain_id} is still stopping plan {plan_id}")]
     StopPending { chain_id: ChainId, plan_id: PlanId },
+    /// An entry's parent must be another entry of the same chain.
+    #[error(
+        "plan {parent_plan_id} is not in chain {chain_id}, so plan {plan_id} cannot stack on it"
+    )]
+    ParentNotInChain {
+        chain_id: ChainId,
+        plan_id: PlanId,
+        parent_plan_id: PlanId,
+    },
+    /// The parent is the entry itself or stacks beneath it.
+    #[error(
+        "plan {plan_id} cannot stack on plan {parent_plan_id} in chain {chain_id}: it would stack on itself"
+    )]
+    ParentCycle {
+        chain_id: ChainId,
+        plan_id: PlanId,
+        parent_plan_id: PlanId,
+    },
 }
 
 #[cfg(test)]
@@ -593,7 +943,7 @@ mod tests {
     }
 
     #[test]
-    fn stacking_skips_failed_and_other_repositories() {
+    fn line_stacking_skips_failed_and_other_repositories() {
         let repo = RepositoryId::new_v7();
         let other = RepositoryId::new_v7();
         let slot = |state, repository_id| StackSlot {
@@ -606,16 +956,362 @@ mod tests {
         let elsewhere = slot(ChainEntryState::Done, Some(other));
         let skipped = slot(ChainEntryState::Skipped, Some(repo));
         let earlier = [done, failed, elsewhere, skipped];
-        assert_eq!(stack_base(true, Some(repo), &earlier), Some(done.plan_id));
-        assert_eq!(stack_base(false, Some(repo), &earlier), None);
-        assert_eq!(stack_base(true, None, &earlier), None);
-        assert_eq!(stack_base(true, Some(repo), &[]), None);
+        assert_eq!(
+            line_stack_base(true, Some(repo), &earlier),
+            Some(done.plan_id)
+        );
+        assert_eq!(line_stack_base(false, Some(repo), &earlier), None);
+        assert_eq!(line_stack_base(true, None, &earlier), None);
+        assert_eq!(line_stack_base(true, Some(repo), &[]), None);
         let queued = slot(ChainEntryState::Queued, Some(repo));
         assert_eq!(
-            stack_base(true, Some(repo), &[done, queued]),
+            line_stack_base(true, Some(repo), &[done, queued]),
             Some(queued.plan_id),
             "a queued entry before it is expected to complete first"
         );
+    }
+
+    /// A tree built from `(parent index, position, state)` rows, all in one repository.
+    fn tree(
+        rows: &[(Option<usize>, i64, ChainEntryState)],
+    ) -> (Vec<ChainNode>, Vec<PlanId>, RepositoryId) {
+        let repo = RepositoryId::new_v7();
+        let ids: Vec<PlanId> = rows.iter().map(|_| PlanId::new_v7()).collect();
+        let nodes = rows
+            .iter()
+            .zip(&ids)
+            .map(|(&(parent, position, state), &plan_id)| ChainNode {
+                plan_id,
+                parent_plan_id: parent.map(|i| ids[i]),
+                position,
+                state,
+                repository_id: Some(repo),
+            })
+            .collect();
+        (nodes, ids, repo)
+    }
+
+    #[test]
+    fn several_roots_off_main_start_together() {
+        use ChainEntryState::{Done, Queued, Running};
+        // a, b and c start from main; d stacks on b.
+        let (mut nodes, ids, _) = tree(&[
+            (None, 2, Queued),
+            (None, 1, Queued),
+            (None, 3, Queued),
+            (Some(1), 1, Queued),
+        ]);
+        assert_eq!(tree_order(&nodes), [ids[1], ids[3], ids[0], ids[2]]);
+        assert_eq!(ready_entries(&nodes), [ids[1], ids[0], ids[2]]);
+        assert_eq!(tree_progress(&nodes), TreeProgress::NotStarted);
+        for id in [ids[0], ids[1], ids[2]] {
+            assert_eq!(
+                stack_base(true, &nodes, id),
+                None,
+                "a root starts from main"
+            );
+        }
+        assert_eq!(stack_base(true, &nodes, ids[3]), Some(ids[1]));
+
+        nodes[1].state = Running;
+        assert_eq!(ready_entries(&nodes), [ids[0], ids[2]]);
+        assert_eq!(tree_progress(&nodes), TreeProgress::Running);
+        nodes[1].state = Done;
+        assert_eq!(ready_entries(&nodes), [ids[3], ids[0], ids[2]]);
+    }
+
+    #[test]
+    fn a_depth_of_three_stacks_on_each_parent_in_turn() {
+        use ChainEntryState::{Done, Queued};
+        // root → mid → leaf, and a sibling of mid that must not be stacked on by leaf.
+        let (mut nodes, ids, _) = tree(&[
+            (None, 1, Queued),
+            (Some(0), 1, Queued),
+            (Some(1), 1, Queued),
+            (Some(0), 2, Queued),
+        ]);
+        assert_eq!(tree_order(&nodes), [ids[0], ids[1], ids[2], ids[3]]);
+        assert_eq!(ready_entries(&nodes), [ids[0]]);
+        assert_eq!(stack_base(true, &nodes, ids[1]), Some(ids[0]));
+        assert_eq!(stack_base(true, &nodes, ids[2]), Some(ids[1]));
+        assert_eq!(
+            stack_base(true, &nodes, ids[3]),
+            Some(ids[0]),
+            "a sibling's base is the parent, never the sibling before it"
+        );
+        assert_eq!(stack_base(false, &nodes, ids[2]), None);
+
+        nodes[0].state = Done;
+        assert_eq!(ready_entries(&nodes), [ids[1], ids[3]]);
+        nodes[1].state = Done;
+        assert_eq!(ready_entries(&nodes), [ids[2], ids[3]]);
+        for n in &mut nodes {
+            n.state = Done;
+        }
+        assert_eq!(tree_progress(&nodes), TreeProgress::Settled);
+        assert_eq!(tree_progress(&[]), TreeProgress::Settled);
+    }
+
+    #[test]
+    fn a_failure_holds_only_its_subtree() {
+        use ChainEntryState::{Done, Failed, Queued, Running};
+        // a failed; b and its child c are held beneath it. d, another root, carries on.
+        let (mut nodes, ids, _) = tree(&[
+            (None, 1, Failed),
+            (Some(0), 1, Queued),
+            (Some(1), 1, Queued),
+            (None, 2, Running),
+            (Some(3), 1, Queued),
+        ]);
+        assert_eq!(held_entries(&nodes), [ids[1], ids[2]]);
+        assert_eq!(ready_entries(&nodes), Vec::<PlanId>::new());
+        assert_eq!(
+            stack_base(true, &nodes, ids[1]),
+            None,
+            "never on a failed branch"
+        );
+        assert_eq!(
+            tree_progress(&nodes),
+            TreeProgress::Running,
+            "running until every entry has settled"
+        );
+
+        nodes[3].state = Done;
+        assert_eq!(ready_entries(&nodes), [ids[4]]);
+        nodes[4].state = Done;
+        assert_eq!(tree_progress(&nodes), TreeProgress::Held);
+
+        // A retry queues the failed entry again and releases its subtree.
+        nodes[0].state = Queued;
+        assert_eq!(held_entries(&nodes), Vec::<PlanId>::new());
+        assert_eq!(ready_entries(&nodes), [ids[0]]);
+        assert_eq!(tree_progress(&nodes), TreeProgress::Running);
+
+        // A failed leaf holds nothing, and the chain settles.
+        let (leaf, _, _) = tree(&[(None, 1, Done), (Some(0), 1, Failed)]);
+        assert_eq!(held_entries(&leaf), Vec::<PlanId>::new());
+        assert_eq!(tree_progress(&leaf), TreeProgress::Settled);
+    }
+
+    #[test]
+    fn delegated_work_runs_alongside_and_keeps_the_chain_running() {
+        use ChainEntryState::{Done, Queued};
+        use DelegatedProgress as D;
+        // a is done and delegated work beneath it is still running; b stacks on a.
+        let (mut nodes, ids, _) = tree(&[(None, 1, Done), (Some(0), 1, Queued)]);
+        let mut delegated = [DelegatedNode {
+            delegated_by: ids[0],
+            progress: D::Running,
+        }];
+        assert_eq!(
+            ready_entries(&nodes),
+            [ids[1]],
+            "a stacked entry waits for its parent only, not the parent's delegated work"
+        );
+        nodes[1].state = Done;
+        assert_eq!(tree_progress(&nodes), TreeProgress::Settled);
+        assert_eq!(
+            chain_progress(&nodes, &delegated),
+            TreeProgress::Running,
+            "the chain runs until its delegated work settles"
+        );
+        assert!(!tree_needs_you(&nodes, &delegated));
+
+        // A failed delegated plan holds nothing, but waits for the user.
+        delegated[0].progress = D::Failed;
+        assert_eq!(chain_progress(&nodes, &delegated), TreeProgress::Settled);
+        assert!(tree_needs_you(&nodes, &delegated));
+        nodes[1].state = Queued;
+        assert_eq!(ready_entries(&nodes), [ids[1]]);
+        assert_eq!(held_entries(&nodes), Vec::<PlanId>::new());
+
+        // A proposal is unsettled and waits for the user.
+        delegated[0].progress = D::Paused;
+        assert_eq!(chain_progress(&nodes, &delegated), TreeProgress::Running);
+        assert!(tree_needs_you(&nodes, &delegated));
+    }
+
+    #[test]
+    fn delegated_progress_from_loops_and_chains() {
+        use DelegatedProgress as D;
+        let loops = [
+            (LoopState::Paused, D::Paused),
+            (LoopState::Waiting, D::Running),
+            (LoopState::Running, D::Running),
+            (LoopState::Done, D::Done),
+            (LoopState::Failed, D::Failed),
+            (LoopState::Stopped, D::Failed),
+        ];
+        for (state, progress) in loops {
+            assert_eq!(D::of_loop(state), progress, "{state}");
+        }
+        assert_eq!(D::of_chain(ChainState::Running, true, true), D::Running);
+        assert_eq!(D::of_chain(ChainState::Pausing, false, true), D::Running);
+        assert_eq!(D::of_chain(ChainState::Paused, false, true), D::Paused);
+        assert_eq!(D::of_chain(ChainState::Stopped, false, false), D::Failed);
+        assert_eq!(D::of_chain(ChainState::Idle, true, false), D::Failed);
+        assert_eq!(D::of_chain(ChainState::Idle, false, true), D::Paused);
+        assert_eq!(D::of_chain(ChainState::Idle, false, false), D::Done);
+        assert!(D::Done.is_settled() && D::Failed.is_settled());
+        assert!(!D::Running.is_settled() && !D::Paused.is_settled());
+    }
+
+    #[test]
+    fn a_line_behaves_as_today() {
+        use ChainEntryState::{Done, Failed, Queued, Running, Skipped};
+        // Today's stacked chain: each entry's parent is the one before it.
+        let (mut nodes, ids, repo) = tree(&[
+            (None, 1, Queued),
+            (Some(0), 1, Queued),
+            (Some(1), 1, Queued),
+            (Some(2), 1, Queued),
+        ]);
+        assert_eq!(tree_order(&nodes), ids);
+        // One at a time, in order, each on the branch before it.
+        for i in 0..ids.len() {
+            assert_eq!(ready_entries(&nodes), [ids[i]]);
+            let earlier: Vec<StackSlot> = nodes[..i]
+                .iter()
+                .map(|n| StackSlot {
+                    plan_id: n.plan_id,
+                    state: n.state,
+                    repository_id: n.repository_id,
+                })
+                .collect();
+            assert_eq!(
+                stack_base(true, &nodes, ids[i]),
+                line_stack_base(true, Some(repo), &earlier),
+                "entry {i}"
+            );
+            nodes[i].state = Running;
+            assert_eq!(ready_entries(&nodes), Vec::<PlanId>::new());
+            nodes[i].state = Done;
+        }
+        assert_eq!(tree_progress(&nodes), TreeProgress::Settled);
+
+        // A skipped entry is passed over: the next stacks on the last completed one.
+        nodes[1].state = Skipped;
+        nodes[2].state = Queued;
+        nodes[3].state = Queued;
+        assert_eq!(ready_entries(&nodes), [ids[2]]);
+        assert_eq!(stack_base(true, &nodes, ids[2]), Some(ids[0]));
+
+        // A failure stops the rest of the line, as `OnFailure::Stop` did.
+        nodes[1].state = Failed;
+        assert_eq!(held_entries(&nodes), [ids[2], ids[3]]);
+        assert_eq!(tree_progress(&nodes), TreeProgress::Held);
+    }
+
+    #[test]
+    fn a_parent_in_another_repository_is_not_stacked_on() {
+        use ChainEntryState::{Done, Queued};
+        let (mut nodes, ids, _) = tree(&[(None, 1, Done), (Some(0), 1, Queued)]);
+        nodes[0].repository_id = Some(RepositoryId::new_v7());
+        assert_eq!(stack_base(true, &nodes, ids[1]), None);
+        assert_eq!(
+            ready_entries(&nodes),
+            [ids[1]],
+            "it still waits for its parent"
+        );
+        nodes[1].repository_id = None;
+        assert_eq!(stack_base(true, &nodes, ids[1]), None);
+    }
+
+    #[test]
+    fn cycles_and_parents_from_another_chain_are_rejected() {
+        use ChainEntryState::Queued;
+        let chain_id = ChainId::new_v7();
+        let (nodes, ids, _) = tree(&[
+            (None, 1, Queued),
+            (Some(0), 1, Queued),
+            (Some(1), 1, Queued),
+        ]);
+        assert_eq!(check_tree(chain_id, &nodes), Ok(()));
+        assert_eq!(check_parent(chain_id, &nodes, ids[2], None), Ok(()));
+        assert_eq!(check_parent(chain_id, &nodes, ids[2], Some(ids[0])), Ok(()));
+
+        let cycle = |plan_id, parent_plan_id| {
+            Err(ChainRefusal::ParentCycle {
+                chain_id,
+                plan_id,
+                parent_plan_id,
+            })
+        };
+        assert_eq!(
+            check_parent(chain_id, &nodes, ids[0], Some(ids[2])),
+            cycle(ids[0], ids[2]),
+            "a descendant"
+        );
+        assert_eq!(
+            check_parent(chain_id, &nodes, ids[1], Some(ids[1])),
+            cycle(ids[1], ids[1]),
+            "itself"
+        );
+
+        // A plan that is an entry of another chain is not among this chain's nodes.
+        let (other_chain, other_ids, _) = tree(&[(None, 1, Queued)]);
+        assert_eq!(
+            check_parent(chain_id, &nodes, ids[2], Some(other_ids[0])),
+            Err(ChainRefusal::ParentNotInChain {
+                chain_id,
+                plan_id: ids[2],
+                parent_plan_id: other_ids[0],
+            })
+        );
+        let mut mixed = nodes.clone();
+        mixed[1].parent_plan_id = Some(other_chain[0].plan_id);
+        assert_eq!(
+            check_tree(chain_id, &mixed),
+            Err(ChainRefusal::ParentNotInChain {
+                chain_id,
+                plan_id: ids[1],
+                parent_plan_id: other_ids[0],
+            })
+        );
+
+        // A stored cycle is refused, and the read functions still terminate on it.
+        let mut looped = nodes;
+        looped[0].parent_plan_id = Some(ids[2]);
+        assert!(matches!(
+            check_tree(chain_id, &looped),
+            Err(ChainRefusal::ParentCycle { .. })
+        ));
+        assert_eq!(tree_order(&looped).len(), 3);
+        assert_eq!(ready_entries(&looped), Vec::<PlanId>::new());
+        assert_eq!(held_entries(&looped), Vec::<PlanId>::new());
+    }
+
+    #[test]
+    fn an_entry_without_a_parent_reads_from_older_json() -> Result<(), serde_json::Error> {
+        let entry = ChainEntry {
+            chain_id: ChainId::new_v7(),
+            plan_id: PlanId::new_v7(),
+            parent_plan_id: Some(PlanId::new_v7()),
+            position: 1,
+            state: ChainEntryState::Queued,
+            loop_id: None,
+            run_id: None,
+            branch: None,
+            base_branch: None,
+            base_plan_id: None,
+            pr_number: None,
+            pr_url: None,
+            failure_reason: None,
+            interrupted_at: None,
+            created_at: UnixMillis(1),
+            updated_at: UnixMillis(1),
+            started_at: None,
+            finished_at: None,
+        };
+        let mut json = serde_json::to_value(&entry)?;
+        assert!(json["parentPlanId"].is_string());
+        if let Some(object) = json.as_object_mut() {
+            object.remove("parentPlanId");
+        }
+        let read: ChainEntry = serde_json::from_value(json)?;
+        assert_eq!(read.parent_plan_id, None);
+        assert_eq!(ChainNode::of(&read, None).parent_plan_id, None);
+        Ok(())
     }
 
     #[test]

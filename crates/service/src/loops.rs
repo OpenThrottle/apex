@@ -19,7 +19,9 @@ use ot_api::domain::{
     ChainSettings, ChainState, ChatAccess, Loop, LoopId, LoopOverrides, LoopState, Patch, PlanId,
     RunStatus,
 };
-use ot_api::{ApiError, ChainDetail, LoopChildren, LoopDelegated, LoopSettingsPatch, LoopStarted};
+use ot_api::{
+    ApiError, ChainDetail, ChainPlan, LoopChildren, LoopDelegated, LoopSettingsPatch, LoopStarted,
+};
 use ot_loop::{RunConfig, StartOptions};
 use ot_store::{NewChain, NewLoop};
 
@@ -130,7 +132,8 @@ impl Service {
         })
     }
 
-    /// Delegate a chain of `plan_ids` from `parent_id`: one child of it, whatever its length.
+    /// Delegate a chain of plans from `parent_id`, `plan_ids` as a line or `tree` as a tree
+    /// ([`NewChain`]): one child of it, whatever its shape.
     /// Its default driver, model and effort are the parent's unless `settings` names them; its
     /// loops' agents are capped at the parent's access. It runs at once unless the parent's
     /// auto-start children is off, when it lands `PAUSED`.
@@ -139,6 +142,7 @@ impl Service {
         parent_id: LoopId,
         name: String,
         plan_ids: Vec<PlanId>,
+        tree: Vec<ChainPlan>,
         settings: Option<ChainSettings>,
     ) -> Result<ChainDetail, ErrorObjectOwned> {
         let parent = self.delegating_parent(parent_id).await?;
@@ -154,6 +158,7 @@ impl Service {
                 name,
                 settings,
                 plan_ids,
+                tree,
                 parent_loop_id: Some(parent.id),
                 access_cap,
                 start: false,

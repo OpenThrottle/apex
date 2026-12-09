@@ -1,0 +1,100 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT e.plan_id AS delegated_by, e.loop_id AS \"parent_loop_id!\", c.id, c.name,\n                  c.state, c.created_at,\n                  EXISTS (SELECT 1 FROM chain_entries x\n                          WHERE x.chain_id = c.id AND x.state = 'FAILED') AS \"any_failed!: bool\",\n                  EXISTS (SELECT 1 FROM chain_entries x\n                          WHERE x.chain_id = c.id AND x.state = 'QUEUED') AS \"any_queued!: bool\"\n           FROM chain_entries e\n           JOIN chains c ON c.parent_loop_id = e.loop_id\n           WHERE e.chain_id = ?1\n           ORDER BY c.created_at, c.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "delegated_by",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chain_entries",
+            "name": "plan_id"
+          }
+        }
+      },
+      {
+        "name": "parent_loop_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chain_entries",
+            "name": "loop_id"
+          }
+        }
+      },
+      {
+        "name": "id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chains",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "name",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chains",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chains",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chains",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "any_failed!: bool",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "any_queued!: bool",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "4d3ac4cd6107f5df3319ee80e29d17f107e4e53c498cc89a47cb8ae03b154109"
+}

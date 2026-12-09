@@ -3328,6 +3328,24 @@ impl AppClient for MemoryDaemon {
         self.chain_add_now(id, plan_ids)
     }
 
+    async fn chain_add_under(
+        &self,
+        id: ot_client::domain::ChainId,
+        plan_ids: Vec<PlanId>,
+        parent: Option<PlanId>,
+    ) -> Fallible<ot_client::ChainDetail> {
+        self.chain_add_under_now(id, plan_ids, parent)
+    }
+
+    async fn chain_set_parent(
+        &self,
+        id: ot_client::domain::ChainId,
+        plan_id: PlanId,
+        parent: Option<PlanId>,
+    ) -> Fallible<ot_client::ChainDetail> {
+        self.chain_set_parent_now(id, plan_id, parent)
+    }
+
     async fn chain_remove(
         &self,
         id: ot_client::domain::ChainId,

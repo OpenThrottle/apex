@@ -2620,6 +2620,8 @@ async fn write_loops<C: AppClient>(
         }
         W::Chain(id, write) => Some(match write {
             C::Add(ids) => client.chain_add(*id, ids.clone()).await?,
+            C::AddUnder(ids, parent) => client.chain_add_under(*id, ids.clone(), *parent).await?,
+            C::SetParent(plan, parent) => client.chain_set_parent(*id, *plan, *parent).await?,
             C::Remove(plan) => client.chain_remove(*id, *plan).await?,
             C::Reorder(ids) => client.chain_reorder(*id, ids.clone()).await?,
             C::Retry(plan) => client.chain_retry(*id, *plan).await?,

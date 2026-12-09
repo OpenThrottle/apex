@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT e.chain_id, e.plan_id, e.position, e.state, e.loop_id, e.run_id, e.branch,\n                  e.base_branch, e.base_plan_id, e.pr_number, e.pr_url, e.failure_reason,\n                  e.interrupted_at, e.created_at, e.updated_at, e.started_at, e.finished_at,\n                  p.title, p.category, p.status AS plan_status,\n                  (SELECT count(*) FROM tasks t\n                   WHERE t.plan_id = e.plan_id AND t.status = 'COMPLETED') AS \"tasks_done!: i64\",\n                  (SELECT count(*) FROM tasks t WHERE t.plan_id = e.plan_id) AS \"tasks_total!: i64\",\n                  r.status AS \"run_status?\"\n           FROM chain_entries e\n           JOIN plans p ON p.id = e.plan_id\n           LEFT JOIN plan_runs r ON r.id = e.run_id\n           WHERE e.chain_id = ?1\n           ORDER BY e.position, e.created_at, e.plan_id",
+  "query": "SELECT e.chain_id, e.plan_id, e.parent_plan_id, e.position, e.state, e.loop_id, e.run_id, e.branch,\n                  e.base_branch, e.base_plan_id, e.pr_number, e.pr_url, e.failure_reason,\n                  e.interrupted_at, e.created_at, e.updated_at, e.started_at, e.finished_at,\n                  p.title, p.category, p.status AS plan_status,\n                  (SELECT count(*) FROM tasks t\n                   WHERE t.plan_id = e.plan_id AND t.status = 'COMPLETED') AS \"tasks_done!: i64\",\n                  (SELECT count(*) FROM tasks t WHERE t.plan_id = e.plan_id) AS \"tasks_total!: i64\",\n                  r.status AS \"run_status?\"\n           FROM chain_entries e\n           JOIN plans p ON p.id = e.plan_id\n           LEFT JOIN plan_runs r ON r.id = e.run_id\n           WHERE e.chain_id = ?1\n           ORDER BY e.position, e.created_at, e.plan_id",
   "describe": {
     "columns": [
       {
@@ -26,8 +26,19 @@
         }
       },
       {
-        "name": "position",
+        "name": "parent_plan_id",
         "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chain_entries",
+            "name": "parent_plan_id"
+          }
+        }
+      },
+      {
+        "name": "position",
+        "ordinal": 3,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -38,7 +49,7 @@
       },
       {
         "name": "state",
-        "ordinal": 3,
+        "ordinal": 4,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -49,7 +60,7 @@
       },
       {
         "name": "loop_id",
-        "ordinal": 4,
+        "ordinal": 5,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -60,7 +71,7 @@
       },
       {
         "name": "run_id",
-        "ordinal": 5,
+        "ordinal": 6,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -71,7 +82,7 @@
       },
       {
         "name": "branch",
-        "ordinal": 6,
+        "ordinal": 7,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -82,7 +93,7 @@
       },
       {
         "name": "base_branch",
-        "ordinal": 7,
+        "ordinal": 8,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -93,7 +104,7 @@
       },
       {
         "name": "base_plan_id",
-        "ordinal": 8,
+        "ordinal": 9,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -104,7 +115,7 @@
       },
       {
         "name": "pr_number",
-        "ordinal": 9,
+        "ordinal": 10,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -115,7 +126,7 @@
       },
       {
         "name": "pr_url",
-        "ordinal": 10,
+        "ordinal": 11,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -126,7 +137,7 @@
       },
       {
         "name": "failure_reason",
-        "ordinal": 11,
+        "ordinal": 12,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -137,7 +148,7 @@
       },
       {
         "name": "interrupted_at",
-        "ordinal": 12,
+        "ordinal": 13,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -148,7 +159,7 @@
       },
       {
         "name": "created_at",
-        "ordinal": 13,
+        "ordinal": 14,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -159,7 +170,7 @@
       },
       {
         "name": "updated_at",
-        "ordinal": 14,
+        "ordinal": 15,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -170,7 +181,7 @@
       },
       {
         "name": "started_at",
-        "ordinal": 15,
+        "ordinal": 16,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -181,7 +192,7 @@
       },
       {
         "name": "finished_at",
-        "ordinal": 16,
+        "ordinal": 17,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -192,7 +203,7 @@
       },
       {
         "name": "title",
-        "ordinal": 17,
+        "ordinal": 18,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -203,7 +214,7 @@
       },
       {
         "name": "category",
-        "ordinal": 18,
+        "ordinal": 19,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -214,7 +225,7 @@
       },
       {
         "name": "plan_status",
-        "ordinal": 19,
+        "ordinal": 20,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -225,19 +236,19 @@
       },
       {
         "name": "tasks_done!: i64",
-        "ordinal": 20,
-        "type_info": "Integer",
-        "origin": "Expression"
-      },
-      {
-        "name": "tasks_total!: i64",
         "ordinal": 21,
         "type_info": "Integer",
         "origin": "Expression"
       },
       {
-        "name": "run_status?",
+        "name": "tasks_total!: i64",
         "ordinal": 22,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "run_status?",
+        "ordinal": 23,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -253,6 +264,7 @@
     "nullable": [
       false,
       false,
+      true,
       false,
       false,
       true,
@@ -276,5 +288,5 @@
       true
     ]
   },
-  "hash": "2ea1e5ffe0050eae9daef819dc74b612eb2dfa2703b9ed33f63c8201194e66ec"
+  "hash": "46cb8708370adaa71edd8f26ddf657fa0855a66c2470e83c6a3216a2d7df8215"
 }

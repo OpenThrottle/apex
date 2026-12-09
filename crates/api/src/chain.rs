@@ -2,8 +2,9 @@
 //! entry, and the patches that change a chain's or a loop's settings.
 
 use ot_domain::{
-    Chain, ChainEntry, ChainId, Loop, OnFailure, Patch, PlanId, PlanRun, RepositoryId, RunId,
-    RunStatus, WorkStatus,
+    Chain, ChainEntry, ChainId, ChainNode, DelegatedNode, DelegatedProgress, Loop, LoopId,
+    OnFailure, Patch, PlanId, PlanRun, RepositoryId, RunId, RunStatus, TreeProgress, WorkStatus,
+    chain_progress, tree_needs_you, tree_order,
 };
 use serde::{Deserialize, Serialize};
 
@@ -16,10 +17,14 @@ pub struct ChainDetail {
     pub chain: Chain,
     /// In chain order.
     pub entries: Vec<ChainItem>,
+    /// What its entries' loops delegated, each a node directly beneath its delegator (plan
+    /// 01a25910, decision 3), oldest first.
+    #[serde(default)]
+    pub delegated: Vec<DelegatedItem>,
 }
 
 impl ChainDetail {
-    /// The entry running now, if any.
+    /// The first entry running now, in chain order, if any; several may run at once.
     #[must_use]
     pub fn running(&self) -> Option<&ChainItem> {
         self.entries
@@ -34,6 +39,171 @@ impl ChainDetail {
             .iter()
             .find(|item| item.entry.state == ot_domain::ChainEntryState::Queued)
     }
+
+    /// Its entries as the tree functions see them.
+    #[must_use]
+    pub fn nodes(&self) -> Vec<ChainNode> {
+        self.entries
+            .iter()
+            .map(|item| ChainNode::of(&item.entry, item.repository_id))
+            .collect()
+    }
+
+    /// Its delegated work as the tree functions see it.
+    #[must_use]
+    pub fn delegated_nodes(&self) -> Vec<DelegatedNode> {
+        self.delegated
+            .iter()
+            .map(|item| DelegatedNode {
+                delegated_by: item.delegated_by,
+                progress: item.progress,
+            })
+            .collect()
+    }
+
+    /// Where its tree is, delegated work included: `Running` until every entry and every
+    /// delegated node has settled or is held (decision 6).
+    #[must_use]
+    pub fn progress(&self) -> TreeProgress {
+        chain_progress(&self.nodes(), &self.delegated_nodes())
+    }
+
+    /// Whether it waits for the user: a failed entry, or delegated work that failed or waits as
+    /// a proposal (decision 5).
+    #[must_use]
+    pub fn needs_you(&self) -> bool {
+        tree_needs_you(&self.nodes(), &self.delegated_nodes())
+    }
+
+    /// The entry of `plan_id`, if it is in the chain.
+    #[must_use]
+    pub fn entry(&self, plan_id: PlanId) -> Option<&ChainItem> {
+        self.entries
+            .iter()
+            .find(|item| item.entry.plan_id == plan_id)
+    }
+
+    /// The entries stacked directly on `parent` (`None`: those that start from `main`), in
+    /// sibling order.
+    #[must_use]
+    pub fn children(&self, parent: Option<PlanId>) -> Vec<&ChainItem> {
+        let mut children: Vec<&ChainItem> = self
+            .entries
+            .iter()
+            .filter(|item| item.entry.parent_plan_id == parent)
+            .collect();
+        children.sort_by_key(|item| (item.entry.position, item.entry.plan_id));
+        children
+    }
+
+    /// The chain read as a tree: every entry depth first from the ones that start from `main`,
+    /// siblings in order, each with its depth (0 for a root). A line comes out in its order, each
+    /// entry one deeper than the last.
+    #[must_use]
+    pub fn tree(&self) -> Vec<ChainTreeRow<'_>> {
+        tree_order(&self.nodes())
+            .into_iter()
+            .filter_map(|plan_id| {
+                let item = self.entry(plan_id)?;
+                Some(ChainTreeRow {
+                    depth: self.depth(plan_id),
+                    item,
+                })
+            })
+            .collect()
+    }
+
+    /// How many ancestors `plan_id` has in the chain: 0 for an entry that starts from `main`.
+    /// A parent missing from the chain ends the walk, and so does a cycle.
+    fn depth(&self, plan_id: PlanId) -> usize {
+        let mut depth = 0;
+        let mut at = self
+            .entry(plan_id)
+            .and_then(|item| item.entry.parent_plan_id);
+        while let Some(parent) = at {
+            if depth >= self.entries.len() {
+                break;
+            }
+            let Some(item) = self.entry(parent) else {
+                break;
+            };
+            depth += 1;
+            at = item.entry.parent_plan_id;
+        }
+        depth
+    }
+}
+
+/// One entry of [`ChainDetail::tree`] with its depth beneath `main`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChainTreeRow<'a> {
+    /// 0 for an entry that starts from `main`, 1 for one stacked on such an entry, and so on.
+    pub depth: usize,
+    pub item: &'a ChainItem,
+}
+
+/// One plan of a chain given as a tree (`chain.create` and `chain.delegate`'s `tree`): the plan
+/// and the plan it stacks on, which must come before it in the same list. `None` starts it from
+/// `main`. Siblings run in the order they are given.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChainPlan {
+    pub plan_id: PlanId,
+    #[serde(default)]
+    pub parent_plan_id: Option<PlanId>,
+}
+
+impl ChainPlan {
+    /// A plan that starts from `main`.
+    #[must_use]
+    pub const fn root(plan_id: PlanId) -> Self {
+        Self {
+            plan_id,
+            parent_plan_id: None,
+        }
+    }
+
+    /// A plan stacked on `parent`.
+    #[must_use]
+    pub const fn under(plan_id: PlanId, parent: PlanId) -> Self {
+        Self {
+            plan_id,
+            parent_plan_id: Some(parent),
+        }
+    }
+}
+
+/// Work an entry's loop delegated, shown as a node directly beneath that entry and marked
+/// "delegated by" it. It runs alongside its delegator, holds nothing when it fails, and keeps the
+/// chain running until it settles.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DelegatedItem {
+    /// The entry whose loop delegated it.
+    pub delegated_by: PlanId,
+    /// That entry's loop: the delegated work's parent loop.
+    pub parent_loop_id: LoopId,
+    /// A loop of one plan, or a chain.
+    pub work: DelegatedWork,
+    /// The plan's title, or the chain's name.
+    pub title: String,
+    pub progress: DelegatedProgress,
+    /// Why a delegated loop failed or was stopped.
+    pub failure_reason: Option<String>,
+}
+
+/// What an entry's loop delegated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum DelegatedWork {
+    /// A loop of one plan.
+    Loop { loop_id: LoopId, plan_id: PlanId },
+    /// A chain of plans: one node, whatever its length.
+    Chain { chain_id: ChainId },
 }
 
 /// One chain entry with its plan's title, category, status and task counts, its run's status,
@@ -54,8 +224,8 @@ pub struct ChainItem {
     /// The status of [`ChainEntry::run_id`]'s run.
     pub run_status: Option<RunStatus>,
     /// The plan whose branch it starts from: the recorded base once it started, else the
-    /// prediction ([`ot_domain::stack_base`], within this chain only). `None` means the default
-    /// branch.
+    /// prediction ([`ot_domain::stack_base`]: its parent's branch, within this chain only). `None`
+    /// means the default branch.
     pub stacks_on: Option<PlanId>,
 }
 
