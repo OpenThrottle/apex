@@ -3,10 +3,26 @@
 An agent's own web tools fetch pages logged out, without JavaScript, so a link behind a login (a
 claude.ai artifact, a dashboard, a ticket) gives it an empty shell. OpenThrottle can lend a thread a
 real browser instead: a browser profile of its own, kept apart from your everyday browser, which
-holds only the sign-ins you make in it. Agents get it as an MCP server named `browser`, the same way
-on every driver that takes OpenThrottle's MCP servers: today Claude Code and Codex. On the other
-drivers the switch has no effect yet. Codex adds a run's servers to the ones in your own
-`config.toml` rather than replacing them.
+holds only the sign-ins you make in it. Agents get it as an MCP server named `browser`, on every
+driver that takes OpenThrottle's MCP servers. On the other drivers the Browser switch stays off and
+says "This agent cannot use the browser".
+
+| Driver | Browser | How a run's servers are passed | Your own servers |
+| --- | --- | --- | --- |
+| Claude Code | Yes | `--mcp-config`, with `--strict-mcp-config` | Left out: the run gets exactly its own |
+| Codex | Yes | One `-c mcp_servers={…}` override | Merged; a run's server of the same name wins |
+| GitHub Copilot | Yes | `--additional-mcp-config`, tools allowed with `--allow-tool` | Merged; a run's server of the same name wins |
+| Cursor | Yes | A plugin in a temp folder (`--plugin-dir`) | Merged (the ones you approved) |
+| OpenCode | Yes | The inline config, `OPENCODE_CONFIG_CONTENT` | Merged; a run's server of the same name wins |
+| Local models | Yes | As OpenCode, which runs them | As OpenCode |
+| Antigravity | No | A headless `agy` run reads servers only from your own config file | — |
+| Grok | No | Not supported yet | — |
+
+A server's secrets go in as environment variable references, never their values, and the
+browser's tools run without a prompt in every access mode. Tool names differ by driver: Copilot
+reserves the name `browser` for its own tools, so there they are `ot-browser-*`. Cursor loads the
+servers as a plugin, so its tools are `plugin-ot-browser-*`, and outside full access a Cursor run
+with the browser on does not read the repository's own `.cursor/cli.json`.
 
 ## What you need
 
@@ -61,7 +77,7 @@ The `browser` server's tools:
 | --- | --- |
 | `open` | Opens an `http` or `https` URL in a new tab of the agent's own and waits for it to load. |
 | `read_text` | The page's visible text, including every frame (a design canvas draws each artboard in a frame of its own), each labelled with its address. It waits for script-drawn pages to stop changing. |
-| `screenshot` | The viewport, the full page, or one element by CSS selector, such as a single artboard. |
+| `screenshot` | The viewport, the full page, or one element by CSS selector, such as a single artboard. A tab the page reports hidden (so possibly a stale frame) is brought to the front and captured once more; a visible one never takes focus. |
 | `click`, `type` | Click an element or a point; type into a field, optionally pressing Enter. |
 | `list_tabs`, `switch_tab`, `close_tab` | The agent's own tabs. It never sees yours or another thread's. |
 

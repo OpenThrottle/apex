@@ -413,8 +413,22 @@ impl ChatRunner {
             }
         }
         let repository_id = self.turn_repository(&started).await;
-        let mcp = self.mcp(&started, repository_id, chat.browser).await;
-        request.mcp = Some(mcp.resolution.clone());
+        // Only a driver that takes MCP servers is handed them; the rest would ignore them, so none
+        // are prepared and the CLI's own configuration is left alone.
+        let mcp = if driver.capabilities().mcp {
+            let mcp = self.mcp(&started, repository_id, chat.browser).await;
+            request.mcp = Some(mcp.resolution.clone());
+            mcp
+        } else {
+            if chat.browser {
+                tracing::warn!(
+                    turn = %started.id,
+                    driver = %chat.driver,
+                    "the thread has the browser on, but its driver cannot take MCP servers"
+                );
+            }
+            PreparedMcp::default()
+        };
         // A driver may bring a browser of its own (Codex's in-app browser), which is not signed in.
         if mcp
             .resolution

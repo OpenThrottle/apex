@@ -811,6 +811,8 @@ fn other_capabilities(id: &str, name: &str, models: &[(&str, &str)]) -> DriverCa
         native_compact: false,
         allowed_commands: false,
         hide_skills: false,
+        // Like the real drivers: Codex takes MCP servers, the others not yet.
+        mcp: id == "codex",
     }
 }
 
@@ -850,6 +852,7 @@ fn capabilities() -> DriverCapabilities {
         native_compact: true,
         allowed_commands: false,
         hide_skills: false,
+        mcp: true,
     }
 }
 

@@ -13,7 +13,8 @@
 //!  "permission":{…}}
 //! ```
 //!
-//! and the model is named `-m local/<model>`. An endpoint's key reaches the child only inside that
+//! and the model is named `-m local/<model>`. A run's MCP servers follow the permission rules as
+//! the `opencode` driver renders them ([`OpencodeDriver::mcp_servers`]). An endpoint's key reaches the child only inside that
 //! variable, never the argv.
 //!
 //! The argv and environment are the `opencode` driver's ([`OpencodeDriver::args`],
@@ -27,7 +28,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use ot_api::domain::{DriverCapabilities, ModelOption};
+use ot_api::domain::{DriverCapabilities, McpResolution, ModelOption};
 use serde_json::Value;
 
 use crate::opencode::{BINARY, OpencodeDecoder, OpencodeDriver};
@@ -159,13 +160,15 @@ impl LocalDriver {
     }
 
     /// The inline config (`OPENCODE_CONFIG_CONTENT`): the `local` provider at `endpoint` offering
-    /// `model`, then the `opencode` driver's permission rules, unchanged and in their order.
+    /// `model`, then the `opencode` driver's permission rules and the run's MCP servers `mcp`,
+    /// unchanged and in their order ([`OpencodeDriver::permission_rules`]).
     #[must_use]
     pub fn config(
         endpoint: &LocalEndpoint,
         model: &str,
         permission: PermissionMode,
         add_dirs: &[PathBuf],
+        mcp: Option<&McpResolution>,
     ) -> String {
         let mut options = format!("\"baseURL\":{}", quoted(&endpoint.base_url));
         if let Some(key) = &endpoint.api_key {
@@ -177,7 +180,7 @@ impl LocalDriver {
             quoted(ID),
             quoted(PROVIDER_PACKAGE),
             quoted(NAME),
-            OpencodeDriver::permission_rules(permission, add_dirs)
+            OpencodeDriver::permission_rules(permission, add_dirs, mcp)
         )
     }
 
@@ -242,7 +245,13 @@ impl AgentDriver for LocalDriver {
         let endpoint = self.models.endpoint().ok_or(NOT_CONFIGURED)?;
         let model = self.model(request)?;
         let env = OpencodeDriver::env(
-            Self::config(&endpoint, &model, request.permission, &request.add_dirs),
+            Self::config(
+                &endpoint,
+                &model,
+                request.permission,
+                &request.add_dirs,
+                request.mcp.as_ref(),
+            ),
             request.cwd.as_deref(),
         );
         Ok(CommandSpec {
@@ -266,6 +275,10 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+    use std::collections::BTreeMap;
+
+    use ot_api::domain::{McpName, McpResolvedTransport, McpServerSpec};
+
     use crate::opencode::CONFIG_ENV;
     use crate::record::sanitize::{PathToken, Sanitizer};
     use crate::{Session, child_env};
@@ -372,13 +385,28 @@ mod tests {
     #[test]
     fn the_permission_rules_are_the_opencode_drivers_in_their_order() -> anyhow::Result<()> {
         let dirs = [PathBuf::from("/a \"b\"/"), PathBuf::from("/c")];
+        let mcp = McpResolution {
+            included: vec![McpServerSpec {
+                name: "browser".parse::<McpName>()?,
+                transport: McpResolvedTransport::Stdio {
+                    command: "/opt/ot/ot-mcp".to_owned(),
+                    args: vec!["--browser".to_owned()],
+                    env: BTreeMap::new(),
+                },
+                allowed_tools: vec!["*".to_owned()],
+            }],
+            skipped: Vec::new(),
+        };
         let config = LocalDriver::config(
             &endpoint(None),
             "qwen3:8b",
             PermissionMode::AcceptEdits,
             &dirs,
+            Some(&mcp),
         );
-        let rules = OpencodeDriver::permission_rules(PermissionMode::AcceptEdits, &dirs);
+        let rules =
+            OpencodeDriver::permission_rules(PermissionMode::AcceptEdits, &dirs, Some(&mcp));
+        assert!(rules.contains(r#""browser_*":"allow""#), "{rules}");
         assert!(config.ends_with(&format!("{rules}}}")), "{config}");
         let deny = config.find(r#""*":"deny""#).unwrap_or(usize::MAX);
         let allow = config.find(r#""/a \"b\"/**":"allow""#).unwrap_or(0);
@@ -398,7 +426,7 @@ mod tests {
             base_url: "http://host/v\"1".to_owned(),
             api_key: Some(SecretValue::new("k\"ey\\")),
         };
-        let config = LocalDriver::config(&odd, "hf.co/a\"b:Q4", PermissionMode::Default, &[]);
+        let config = LocalDriver::config(&odd, "hf.co/a\"b:Q4", PermissionMode::Default, &[], None);
         let json: Value = serde_json::from_str(&config)?;
         let local = &json["provider"]["local"];
         assert_eq!(local["options"]["baseURL"], "http://host/v\"1");
@@ -568,6 +596,7 @@ mod tests {
         assert_eq!(local.access_modes, opencode.access_modes);
         assert_eq!(local.max_targets, opencode.max_targets);
         assert_eq!(local.fork, opencode.fork);
+        assert!(local.mcp && opencode.mcp);
         assert!(LocalDriver::default().capabilities().models.is_empty());
         assert_eq!(driver(None).binary(), OpencodeDriver::default().binary());
     }

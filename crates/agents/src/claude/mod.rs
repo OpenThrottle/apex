@@ -299,6 +299,7 @@ impl AgentDriver for ClaudeDriver {
             native_compact: true,
             allowed_commands: true,
             hide_skills: true,
+            mcp: true,
         }
     }
 

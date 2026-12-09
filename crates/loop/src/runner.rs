@@ -1736,7 +1736,12 @@ impl Inner {
             add_dirs: Vec::new(),
             partial: true,
             permission_prompts: false,
-            mcp: Some(ctx.mcp.resolution.clone()),
+            // Only a driver that takes MCP servers is handed them (the rest would ignore them).
+            mcp: ctx
+                .driver
+                .capabilities()
+                .mcp
+                .then(|| ctx.mcp.resolution.clone()),
             allowed_commands: Vec::new(),
             hidden_skills: ctx.hidden_skills.clone(),
         };

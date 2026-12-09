@@ -80,6 +80,8 @@ async fn serve() -> std::io::Result<(SocketAddr, Log, Scripted)> {
         let mut paused_ids = 0;
         // Isolated worlds made for reading, by context id: the session and frame of each.
         let mut worlds: Vec<(String, String)> = Vec::new();
+        // Targets brought to the front.
+        let mut activated: std::collections::HashSet<String> = std::collections::HashSet::new();
         while let Some(Ok(Message::Text(text))) = ws.next().await {
             let request: Value = serde_json::from_str(text.as_str()).unwrap_or_default();
             let id = request["id"].clone();
@@ -181,6 +183,11 @@ async fn serve() -> std::io::Result<(SocketAddr, Log, Scripted)> {
                             "SD2" => json!({ "url": "about:srcdoc", "title": "", "text": "   " }),
                             _ => json!({ "url": url, "title": title, "text": body }),
                         }
+                    } else if expression.contains("visibilityState") {
+                        // A page at a "background" address is hidden until its tab is activated.
+                        let target = on.strip_prefix("S-").unwrap_or_default();
+                        let hidden = url.contains("background") && !activated.contains(target);
+                        json!({ "url": url, "title": title, "hidden": hidden })
                     } else if expression.contains("window.scrollX") {
                         json!({ "x": 0, "y": 5 })
                     } else {
@@ -277,8 +284,11 @@ async fn serve() -> std::io::Result<(SocketAddr, Log, Scripted)> {
                     }
                     json!({})
                 }
+                "Target.activateTarget" => {
+                    activated.extend(params["targetId"].as_str().map(str::to_owned));
+                    json!({})
+                }
                 "Page.enable"
-                | "Target.activateTarget"
                 | "Target.closeTarget"
                 | "Input.insertText"
                 | "Input.dispatchKeyEvent" => {
@@ -594,6 +604,49 @@ async fn a_screenshot_of_an_element_clips_to_its_box_in_its_frame() -> anyhow::R
         .await?;
     assert!(is_error(&missing));
     assert!(text_of(&missing).contains("no element matches"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_painted_capture_never_brings_its_tab_forward() -> anyhow::Result<()> {
+    let h = Harness::new().await?;
+    h.call("open", json!({ "url": "https://example.test/" }))
+        .await?;
+    let shot = h.call("screenshot", json!({})).await?;
+    assert!(!is_error(&shot), "{}", text_of(&shot));
+    assert_eq!(h.calls("Page.captureScreenshot").len(), 1);
+    assert!(
+        h.calls("Target.activateTarget").is_empty(),
+        "a visible tab keeps the user's focus"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_hidden_tab_is_brought_forward_and_captured_once_more() -> anyhow::Result<()> {
+    let h = Harness::new().await?;
+    h.call("open", json!({ "url": "https://example.test/background" }))
+        .await?;
+    let shot = h
+        .call("screenshot", json!({ "selector": ".artboard" }))
+        .await?;
+    assert!(!is_error(&shot), "{}", text_of(&shot));
+    assert!(
+        text_of(&shot).contains("https://example.test/background"),
+        "{}",
+        text_of(&shot)
+    );
+    let activated = h.calls("Target.activateTarget");
+    assert_eq!(activated.len(), 1);
+    assert_eq!(activated[0].params["targetId"], "T1");
+    let shots = h.calls("Page.captureScreenshot");
+    assert_eq!(shots.len(), 2, "one retry, no more");
+    assert_eq!(shots[0].params, shots[1].params, "the same capture again");
+
+    // Now in front, the next capture needs no retry.
+    h.call("screenshot", json!({})).await?;
+    assert_eq!(h.calls("Target.activateTarget").len(), 1);
+    assert_eq!(h.calls("Page.captureScreenshot").len(), 3);
     Ok(())
 }
 

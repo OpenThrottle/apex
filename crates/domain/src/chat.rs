@@ -292,6 +292,12 @@ pub struct DriverCapabilities {
     /// skills; a run on one without it warns that they may still load.
     #[serde(default)]
     pub hide_skills: bool,
+    /// Whether the driver can take OpenThrottle's MCP servers for a run (Claude's `--mcp-config`,
+    /// Codex's `-c mcp_servers={...}`). Only a driver that has it is handed
+    /// [`RunRequest::mcp`]; the composer's Browser switch stays off for one that has not, since
+    /// the browser is an MCP server.
+    #[serde(default)]
+    pub mcp: bool,
 }
 
 impl DriverCapabilities {
