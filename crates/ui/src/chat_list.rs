@@ -833,13 +833,6 @@ fn ChatRow(
             document::eval(FIT_MENU);
         }
     }));
-    let note_class = tone(row.tone);
-    let meta = [row.project.as_deref(), row.branch.as_deref()]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" \u{b7} ");
-    let has_note = !row.lead.is_empty() || !row.line.is_empty();
     rsx! {
         li {
             class: "{class}",
@@ -864,8 +857,8 @@ fn ChatRow(
                     menu.set(Some(id.clone()));
                 }
             },
-            Dot { tone: row.tone, active: row.running }
             if renaming {
+                Dot { tone: row.tone, active: row.running }
                 div { class: "chat-row-edit",
                     NameField {
                         initial: row.title.clone(),
@@ -878,81 +871,9 @@ fn ChatRow(
                     }
                 }
             } else {
-                div { class: "chat-row-main",
-                    // The click bubbles to the row; this is the keyboard's way in.
-                    button { class: "chat-row-title",
-                        if row.unread {
-                            span { class: "unread-dot", role: "img", aria_label: "Unread" }
-                        }
-                        if row.pinned {
-                            Icon { d: ICON_PIN, class: "pin", filled: true }
-                        }
-                        span { class: "chat-row-text", "{row.title}" }
-                    }
-                    span { class: "chat-row-sub",
-                        if !meta.is_empty() {
-                            span { class: "chat-row-meta", "{meta}" }
-                        }
-                        if row.scheduled {
-                            span {
-                                class: "sched-mark",
-                                title: row.schedule_name.clone().unwrap_or_else(|| "Made by a schedule".to_owned()),
-                                Icon { d: crate::scheduled::ICON_CLOCK }
-                                match &row.schedule_name {
-                                    Some(name) => format!("Scheduled · {name}"),
-                                    None => "Scheduled".to_owned(),
-                                }
-                            }
-                        }
-                        if let Some(plan) = &row.plan_title {
-                            span { class: "sched-mark", title: "{plan}",
-                                Icon { d: ICON_PLAN }
-                                "{plan}"
-                            }
-                        }
-                        if row.settled && row.caption.is_none() && !hide_badge {
-                            span { class: "settled-badge", "Settled" }
-                        }
-                        if let Some(caption) = &row.caption {
-                            span { class: "settled-caption", "{caption}" }
-                        }
-                        if let Some(snippet) = &row.snippet {
-                            span { class: "chat-row-snippet", "{snippet}" }
-                        }
-                    }
-                }
-                span { class: "chat-row-note {note_class}",
-                    if has_note {
-                        if !row.lead.is_empty() {
-                            span { class: "chat-row-lead", "{row.lead}" }
-                        }
-                        if !row.line.is_empty() {
-                            span { class: "chat-row-line", " {row.line}" }
-                        }
-                    }
-                }
-                // Empty when the time is not known (a search hit for a thread the list has not loaded).
-                span { class: "chat-row-time", "{row.last_activity}" }
+                ChatRowCells { row: row.clone(), hide_badge }
                 div { class: "chat-row-action",
-                    if let Some(action) = &row.inline_action {
-                        button {
-                            class: "btn toolbar-btn",
-                            aria_label: "{action.label} {row.title}",
-                            onclick: {
-                                let chat_id = action.chat_id.clone();
-                                let review = action.action == ChatInlineAction::Review;
-                                move |event: MouseEvent| {
-                                    event.stop_propagation();
-                                    if review {
-                                        send(Intent::ReviewChat { chat_id: chat_id.clone() });
-                                    } else {
-                                        open_chat(Some(chat_id.clone()));
-                                    }
-                                }
-                            },
-                            "{action.label}"
-                        }
-                    }
+                    InlineAction { row: row.clone() }
                     button {
                         class: "icon-btn chat-row-more",
                         aria_label: "Thread actions",
@@ -990,6 +911,124 @@ fn ChatRow(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// One thread on one row, as both lists draw it: the state dot, the title (unread, pinned), the
+/// project or branch and marks under it, the state's lead and line, and the time. The rows around
+/// it decide what else the row does: the Threads list adds rename, drag and the menu; the Project
+/// page's list only opens the thread.
+#[component]
+pub(crate) fn ChatRowCells(row: ChatRowView, #[props(default)] hide_badge: bool) -> Element {
+    let note_class = tone(row.tone);
+    let meta = [row.project.as_deref(), row.branch.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ");
+    let has_note = !row.lead.is_empty() || !row.line.is_empty();
+    rsx! {
+        Dot { tone: row.tone, active: row.running }
+        div { class: "chat-row-main",
+            // The click bubbles to the row; this is the keyboard's way in.
+            button { class: "chat-row-title",
+                if row.unread {
+                    span { class: "unread-dot", role: "img", aria_label: "Unread" }
+                }
+                if row.pinned {
+                    Icon { d: ICON_PIN, class: "pin", filled: true }
+                }
+                span { class: "chat-row-text", "{row.title}" }
+            }
+            span { class: "chat-row-sub",
+                if !meta.is_empty() {
+                    span { class: "chat-row-meta", "{meta}" }
+                }
+                if row.scheduled {
+                    span {
+                        class: "sched-mark",
+                        title: row.schedule_name.clone().unwrap_or_else(|| "Made by a schedule".to_owned()),
+                        Icon { d: crate::scheduled::ICON_CLOCK }
+                        match &row.schedule_name {
+                            Some(name) => format!("Scheduled · {name}"),
+                            None => "Scheduled".to_owned(),
+                        }
+                    }
+                }
+                if let Some(plan) = &row.plan_title {
+                    span { class: "sched-mark", title: "{plan}",
+                        Icon { d: ICON_PLAN }
+                        "{plan}"
+                    }
+                }
+                if row.settled && row.caption.is_none() && !hide_badge {
+                    span { class: "settled-badge", "Settled" }
+                }
+                if let Some(caption) = &row.caption {
+                    span { class: "settled-caption", "{caption}" }
+                }
+                if let Some(snippet) = &row.snippet {
+                    span { class: "chat-row-snippet", "{snippet}" }
+                }
+            }
+        }
+        span { class: "chat-row-note {note_class}",
+            if has_note {
+                if !row.lead.is_empty() {
+                    span { class: "chat-row-lead", "{row.lead}" }
+                }
+                if !row.line.is_empty() {
+                    span { class: "chat-row-line", " {row.line}" }
+                }
+            }
+        }
+        // Empty when the time is not known (a search hit for a thread the list has not loaded).
+        span { class: "chat-row-time", "{row.last_activity}" }
+    }
+}
+
+/// A row's inline button (Reply, Approve or Review), when its state has one. Review opens the
+/// thread with its changes open; the others open the thread.
+#[component]
+pub(crate) fn InlineAction(row: ChatRowView) -> Element {
+    let Some(action) = row.inline_action.clone() else {
+        return rsx! {};
+    };
+    rsx! {
+        button {
+            class: "btn toolbar-btn",
+            aria_label: "{action.label} {row.title}",
+            onclick: {
+                let chat_id = action.chat_id.clone();
+                let review = action.action == ChatInlineAction::Review;
+                move |event: MouseEvent| {
+                    event.stop_propagation();
+                    if review {
+                        send(Intent::ReviewChat { chat_id: chat_id.clone() });
+                    } else {
+                        open_chat(Some(chat_id.clone()));
+                    }
+                }
+            },
+            "{action.label}"
+        }
+    }
+}
+
+/// A thread in a read-only list (the Project page's Threads tab): the same cells as the Threads
+/// list, opened on click, with no menu, rename or drag.
+#[component]
+pub(crate) fn ReadOnlyChatRow(row: ChatRowView) -> Element {
+    let id = row.id.clone();
+    rsx! {
+        li {
+            class: "chat-row",
+            onclick: move |_| open_chat(Some(id.clone())),
+            ChatRowCells { row: row.clone() }
+            div { class: "chat-row-action",
+                InlineAction { row: row.clone() }
             }
         }
     }

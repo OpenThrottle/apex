@@ -565,6 +565,17 @@ impl<K: Connector> Shared<K> {
                     handle.abort();
                 }
             }
+            Effect::ScopedChatsDebounce {
+                scope,
+                token,
+                delay,
+            } => {
+                let out = self.out.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    out.send(scope.route(crate::scoped_chats::Event::RefreshDue { token }));
+                });
+            }
             Effect::ChatFilterDebounce { token, delay } => {
                 let out = self.out.clone();
                 tokio::spawn(async move {

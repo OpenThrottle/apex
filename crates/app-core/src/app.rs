@@ -2408,6 +2408,24 @@ impl App {
                         .update(sidebar::ThreadEvent::Changed(Box::new(item.clone()))),
                     _ => Vec::new(),
                 };
+                // So does an open project page's Threads tab.
+                let project = self.project.as_mut().filter(|p| {
+                    in_stack(
+                        &self.stack,
+                        |route| matches!(route, Route::Project(id) if *id == p.project_id()),
+                    )
+                });
+                if let (chat_list::Event::Changed { item, .. }, Some(project)) = (&event, project) {
+                    let project_id = project.project_id();
+                    let exists = self.catalog.project(project_id).is_some();
+                    effects.extend(project.update(
+                        projects::Event::Threads {
+                            project_id,
+                            event: crate::scoped_chats::Event::Changed(Box::new(item.clone())),
+                        },
+                        exists,
+                    ));
+                }
                 effects.extend(self.chat_list.update(event));
                 if let Some(chat) = fresh {
                     effects.extend(
@@ -3061,6 +3079,8 @@ impl App {
         match self.stack.last() {
             Some(Route::Chat) => {}
             Some(Route::Chats) if push => self.stack.push(Route::Chat),
+            // A row of the Project page's Threads tab: back returns to the page, on that tab.
+            Some(Route::Project(_)) if push && chat_id.is_some() => self.stack.push(Route::Chat),
             Some(Route::Chats) => {}
             _ => {
                 self.stack = if push {
@@ -3901,6 +3921,19 @@ impl App {
                 ProjectDetailInput::CancelDelete => {
                     self.project_intent(projects::Event::CancelDelete)
                 }
+                ProjectDetailInput::SetTab { tab } => {
+                    self.project_intent(projects::Event::SetTab(tab))
+                }
+                ProjectDetailInput::ShowMoreThreads => match self.project.as_ref() {
+                    Some(p) => {
+                        let project_id = p.project_id();
+                        self.project_intent(projects::Event::Threads {
+                            project_id,
+                            event: crate::scoped_chats::Event::LoadMore,
+                        })
+                    }
+                    None => Vec::new(),
+                },
             },
             Intent::OpenProject { project_id } => match project_id.parse() {
                 Ok(id) => {
@@ -5825,8 +5858,16 @@ impl App {
             Some(Route::Run { .. }) => self.run_on_top().map(RunScreen::toolbar),
             Some(Route::Project(id)) => Some(
                 match self.project.as_ref().filter(|p| p.project_id() == *id) {
-                    Some(screen) => screen.view(&self.catalog, &self.projects_list),
-                    None => ProjectDetailScreen::new(*id).view(&self.catalog, &self.projects_list),
+                    Some(screen) => screen.view(
+                        &self.catalog,
+                        &self.projects_list,
+                        self.config.clock.now_ms(),
+                    ),
+                    None => ProjectDetailScreen::new(*id).view(
+                        &self.catalog,
+                        &self.projects_list,
+                        self.config.clock.now_ms(),
+                    ),
                 }
                 .toolbar,
             ),
@@ -5933,8 +5974,16 @@ impl App {
             }
             Route::Project(id) => {
                 let view = match self.project.as_ref().filter(|p| p.project_id() == *id) {
-                    Some(screen) => screen.view(&self.catalog, &self.projects_list),
-                    None => ProjectDetailScreen::new(*id).view(&self.catalog, &self.projects_list),
+                    Some(screen) => screen.view(
+                        &self.catalog,
+                        &self.projects_list,
+                        self.config.clock.now_ms(),
+                    ),
+                    None => ProjectDetailScreen::new(*id).view(
+                        &self.catalog,
+                        &self.projects_list,
+                        self.config.clock.now_ms(),
+                    ),
                 };
                 let title = view.name.clone();
                 (ScreenView::ProjectDetail { view }, title)
@@ -9233,6 +9282,47 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_opened_from_the_project_page_goes_back_to_its_threads_tab() {
+        let mut app = app();
+        intent(&mut app, Intent::OpenTab { tab: Tab::Projects });
+        let id = ProjectId::new_v7();
+        intent(
+            &mut app,
+            Intent::OpenProject {
+                project_id: id.to_string(),
+            },
+        );
+        intent(
+            &mut app,
+            Intent::ProjectDetail {
+                input: ProjectDetailInput::SetTab {
+                    tab: projects::ProjectTab::Threads,
+                },
+            },
+        );
+        let chat_id = ChatId::new_v7();
+        intent(
+            &mut app,
+            Intent::OpenChat {
+                chat_id: Some(chat_id.to_string()),
+            },
+        );
+        assert_eq!(
+            app.stack,
+            [Route::Projects, Route::Project(id), Route::Chat],
+            "the thread opens over the Project page"
+        );
+        assert_eq!(screen_name(&app), "chat");
+        intent(&mut app, Intent::Back);
+        assert_eq!(app.stack, [Route::Projects, Route::Project(id)]);
+        assert_eq!(
+            app.project.as_ref().map(ProjectDetailScreen::tab),
+            Some(projects::ProjectTab::Threads),
+            "the page kept its tab"
+        );
+    }
+
+    #[test]
     fn the_new_tabs_open_their_lists_and_details_and_load_the_catalog() {
         let mut app = app();
         assert_eq!(
@@ -9255,7 +9345,12 @@ mod tests {
             [
                 Effect::LoadCatalog,
                 Effect::LoadProjectPlans { project_id: id },
-                Effect::LoadProjectFolders { project_id: id }
+                Effect::LoadProjectFolders { project_id: id },
+                Effect::LoadScopedChats {
+                    scope: crate::scoped_chats::ChatScope::Project(id),
+                    token: 1,
+                    after: None
+                }
             ]
         );
         assert_eq!(

@@ -1202,6 +1202,57 @@ pub(crate) fn row_summary(item: &ChatListItem, state: ChatRowState) -> RowSummar
     }
 }
 
+/// A row as the Threads list draws it, read-only: no menu, copy entries, rename, pin or delete,
+/// and not selected. The list adds those; an embedded list (`crate::scoped_chats`) uses it as is.
+pub(crate) fn read_only_row(item: &ChatListItem, now: i64) -> ChatRowView {
+    let state = row_state(item);
+    let summary = row_summary(item, state);
+    ChatRowView {
+        state,
+        tone: summary.tone,
+        lead: summary.lead,
+        line: summary.line,
+        project: item.detail.place.as_ref().and_then(|p| p.project.clone()),
+        branch: item.detail.place.as_ref().and_then(|p| p.branch.clone()),
+        inline_action: summary.action.map(|action| ChatInlineActionView {
+            action,
+            label: match action {
+                ChatInlineAction::Reply => "Reply",
+                ChatInlineAction::Approve => "Approve",
+                ChatInlineAction::Review => "Review",
+            }
+            .to_owned(),
+            chat_id: item.chat.id.to_string(),
+        }),
+        last_activity: relative_time(now, item.chat.updated_at.0),
+        id: item.chat.id.to_string(),
+        title: if item.chat.title.trim().is_empty() {
+            "New thread".to_owned()
+        } else {
+            item.chat.title.clone()
+        },
+        pinned: item.chat.pinned,
+        running: item.running,
+        updated_at_ms: item.chat.updated_at.0,
+        unread: item.chat.unread,
+        scheduled: item.chat.schedule_id.is_some(),
+        schedule_id: item.chat.schedule_id.map(|id| id.to_string()),
+        schedule_name: None,
+        plan_id: item.chat.plan_id.map(|id| id.to_string()),
+        plan_title: None,
+        snippet: None,
+        settled: is_settled(&item.chat),
+        caption: settled_caption(&item.chat),
+        selected: false,
+        actions: Vec::new(),
+        copy_actions: Vec::new(),
+        can_rename: false,
+        can_pin: false,
+        can_delete: false,
+        delete_disabled_reason: None,
+    }
+}
+
 impl ChatListScreen {
     #[must_use]
     pub fn new(clock: Clock) -> Self {
@@ -3116,44 +3167,7 @@ impl ChatListScreen {
     pub fn view(&self, selected: Option<ChatId>) -> ChatListView {
         let now = self.clock.now_ms();
         let row_view = |item: &ChatListItem| -> ChatRowView {
-            let state = row_state(item);
-            let summary = row_summary(item, state);
             ChatRowView {
-                state,
-                tone: summary.tone,
-                lead: summary.lead,
-                line: summary.line,
-                project: item.detail.place.as_ref().and_then(|p| p.project.clone()),
-                branch: item.detail.place.as_ref().and_then(|p| p.branch.clone()),
-                inline_action: summary.action.map(|action| ChatInlineActionView {
-                    action,
-                    label: match action {
-                        ChatInlineAction::Reply => "Reply",
-                        ChatInlineAction::Approve => "Approve",
-                        ChatInlineAction::Review => "Review",
-                    }
-                    .to_owned(),
-                    chat_id: item.chat.id.to_string(),
-                }),
-                last_activity: relative_time(now, item.chat.updated_at.0),
-                id: item.chat.id.to_string(),
-                title: if item.chat.title.trim().is_empty() {
-                    "New thread".to_owned()
-                } else {
-                    item.chat.title.clone()
-                },
-                pinned: item.chat.pinned,
-                running: item.running,
-                updated_at_ms: item.chat.updated_at.0,
-                unread: item.chat.unread,
-                scheduled: item.chat.schedule_id.is_some(),
-                schedule_id: item.chat.schedule_id.map(|id| id.to_string()),
-                schedule_name: None,
-                plan_id: item.chat.plan_id.map(|id| id.to_string()),
-                plan_title: None,
-                snippet: None,
-                settled: is_settled(&item.chat),
-                caption: settled_caption(&item.chat),
                 selected: selected == Some(item.chat.id),
                 actions: self.row_actions(item),
                 copy_actions: chat_ref::copy_actions(
@@ -3170,6 +3184,7 @@ impl ChatListScreen {
                 } else {
                     None
                 },
+                ..read_only_row(item, now)
             }
         };
         let mut sections: Vec<ChatSectionView> = Vec::new();

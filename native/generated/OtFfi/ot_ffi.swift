@@ -23795,6 +23795,9 @@ public struct ProjectDetailView: Equatable, Hashable {
     public var toolbarStepper: ToolbarStepperView?
     public var keyHints: [ProjectKeyHintView]
     public var setup: ProjectSetupView?
+    public var tabs: [UnderlineTabView]
+    public var tab: ProjectTab
+    public var threads: ScopedChatsView?
     public var toolbar: RouteToolbarView
     public var deleteConfirm: ProjectDeleteConfirmView?
     public var canNewPlan: Bool
@@ -23812,7 +23815,7 @@ public struct ProjectDetailView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(folders: ProjectFoldersView, projectId: String, name: String, badge: ProjectBadge, description: String?, repositories: [ProjectRepositoryRowView], repositoriesEmptyLabel: String?, linkableRepositories: [RepositoryChoiceView], canLink: Bool, linkDisabledReason: String?, plans: [PlanRowView], planGroups: [ProjectPlanGroupView], completedExpanded: Bool, properties: [PropertyRowView], stepper: StepperView?, toolbarStepper: ToolbarStepperView?, keyHints: [ProjectKeyHintView], setup: ProjectSetupView?, toolbar: RouteToolbarView, deleteConfirm: ProjectDeleteConfirmView?, canNewPlan: Bool, newPlanDisabledReason: String?, plansLabel: String, canEdit: Bool, editDisabledReason: String?, canDelete: Bool, deleteDisabledReason: String?, working: Bool, loading: Bool, stale: Bool, banner: String?, bannerTone: Tone) {
+    public init(folders: ProjectFoldersView, projectId: String, name: String, badge: ProjectBadge, description: String?, repositories: [ProjectRepositoryRowView], repositoriesEmptyLabel: String?, linkableRepositories: [RepositoryChoiceView], canLink: Bool, linkDisabledReason: String?, plans: [PlanRowView], planGroups: [ProjectPlanGroupView], completedExpanded: Bool, properties: [PropertyRowView], stepper: StepperView?, toolbarStepper: ToolbarStepperView?, keyHints: [ProjectKeyHintView], setup: ProjectSetupView?, tabs: [UnderlineTabView], tab: ProjectTab, threads: ScopedChatsView?, toolbar: RouteToolbarView, deleteConfirm: ProjectDeleteConfirmView?, canNewPlan: Bool, newPlanDisabledReason: String?, plansLabel: String, canEdit: Bool, editDisabledReason: String?, canDelete: Bool, deleteDisabledReason: String?, working: Bool, loading: Bool, stale: Bool, banner: String?, bannerTone: Tone) {
         self.folders = folders
         self.projectId = projectId
         self.name = name
@@ -23831,6 +23834,9 @@ public struct ProjectDetailView: Equatable, Hashable {
         self.toolbarStepper = toolbarStepper
         self.keyHints = keyHints
         self.setup = setup
+        self.tabs = tabs
+        self.tab = tab
+        self.threads = threads
         self.toolbar = toolbar
         self.deleteConfirm = deleteConfirm
         self.canNewPlan = canNewPlan
@@ -23881,6 +23887,9 @@ public struct FfiConverterTypeProjectDetailView: FfiConverterRustBuffer {
                 toolbarStepper: FfiConverterOptionTypeToolbarStepperView.read(from: &buf), 
                 keyHints: FfiConverterSequenceTypeProjectKeyHintView.read(from: &buf), 
                 setup: FfiConverterOptionTypeProjectSetupView.read(from: &buf), 
+                tabs: FfiConverterSequenceTypeUnderlineTabView.read(from: &buf), 
+                tab: FfiConverterTypeProjectTab.read(from: &buf), 
+                threads: FfiConverterOptionTypeScopedChatsView.read(from: &buf), 
                 toolbar: FfiConverterTypeRouteToolbarView.read(from: &buf), 
                 deleteConfirm: FfiConverterOptionTypeProjectDeleteConfirmView.read(from: &buf), 
                 canNewPlan: FfiConverterBool.read(from: &buf), 
@@ -23917,6 +23926,9 @@ public struct FfiConverterTypeProjectDetailView: FfiConverterRustBuffer {
         FfiConverterOptionTypeToolbarStepperView.write(value.toolbarStepper, into: &buf)
         FfiConverterSequenceTypeProjectKeyHintView.write(value.keyHints, into: &buf)
         FfiConverterOptionTypeProjectSetupView.write(value.setup, into: &buf)
+        FfiConverterSequenceTypeUnderlineTabView.write(value.tabs, into: &buf)
+        FfiConverterTypeProjectTab.write(value.tab, into: &buf)
+        FfiConverterOptionTypeScopedChatsView.write(value.threads, into: &buf)
         FfiConverterTypeRouteToolbarView.write(value.toolbar, into: &buf)
         FfiConverterOptionTypeProjectDeleteConfirmView.write(value.deleteConfirm, into: &buf)
         FfiConverterBool.write(value.canNewPlan, into: &buf)
@@ -32953,6 +32965,88 @@ public func FfiConverterTypeSchemeChoiceView_lift(_ buf: RustBuffer) throws -> S
 #endif
 @Sendable public func FfiConverterTypeSchemeChoiceView_lower(_ value: SchemeChoiceView) -> RustBuffer {
     return FfiConverterTypeSchemeChoiceView.lower(value)
+}
+
+
+public struct ScopedChatsView: Equatable, Hashable {
+    public var rows: [ChatRowView]
+    public var count: UInt32?
+    public var loading: Bool
+    public var emptyLabel: String?
+    public var showMoreLabel: String?
+    public var loadingMore: Bool
+    public var error: String?
+    public var stale: Bool
+    public var offlineLabel: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(rows: [ChatRowView], count: UInt32?, loading: Bool, emptyLabel: String?, showMoreLabel: String?, loadingMore: Bool, error: String?, stale: Bool, offlineLabel: String?) {
+        self.rows = rows
+        self.count = count
+        self.loading = loading
+        self.emptyLabel = emptyLabel
+        self.showMoreLabel = showMoreLabel
+        self.loadingMore = loadingMore
+        self.error = error
+        self.stale = stale
+        self.offlineLabel = offlineLabel
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ScopedChatsView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeScopedChatsView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ScopedChatsView {
+        return
+            try ScopedChatsView(
+                rows: FfiConverterSequenceTypeChatRowView.read(from: &buf), 
+                count: FfiConverterOptionUInt32.read(from: &buf), 
+                loading: FfiConverterBool.read(from: &buf), 
+                emptyLabel: FfiConverterOptionString.read(from: &buf), 
+                showMoreLabel: FfiConverterOptionString.read(from: &buf), 
+                loadingMore: FfiConverterBool.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf), 
+                stale: FfiConverterBool.read(from: &buf), 
+                offlineLabel: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ScopedChatsView, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeChatRowView.write(value.rows, into: &buf)
+        FfiConverterOptionUInt32.write(value.count, into: &buf)
+        FfiConverterBool.write(value.loading, into: &buf)
+        FfiConverterOptionString.write(value.emptyLabel, into: &buf)
+        FfiConverterOptionString.write(value.showMoreLabel, into: &buf)
+        FfiConverterBool.write(value.loadingMore, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+        FfiConverterBool.write(value.stale, into: &buf)
+        FfiConverterOptionString.write(value.offlineLabel, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeScopedChatsView_lift(_ buf: RustBuffer) throws -> ScopedChatsView {
+    return try FfiConverterTypeScopedChatsView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeScopedChatsView_lower(_ value: ScopedChatsView) -> RustBuffer {
+    return FfiConverterTypeScopedChatsView.lower(value)
 }
 
 
@@ -55302,6 +55396,9 @@ public enum ProjectDetailInput: Equatable, Hashable {
     )
     case askDelete
     case cancelDelete
+    case setTab(tab: ProjectTab
+    )
+    case showMoreThreads
 
 
 
@@ -55332,6 +55429,11 @@ public struct FfiConverterTypeProjectDetailInput: FfiConverterRustBuffer {
         
         case 4: return .cancelDelete
         
+        case 5: return .setTab(tab: try FfiConverterTypeProjectTab.read(from: &buf)
+        )
+        
+        case 6: return .showMoreThreads
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -55355,6 +55457,15 @@ public struct FfiConverterTypeProjectDetailInput: FfiConverterRustBuffer {
         
         case .cancelDelete:
             writeInt(&buf, Int32(4))
+        
+        
+        case let .setTab(tab):
+            writeInt(&buf, Int32(5))
+            FfiConverterTypeProjectTab.write(tab, into: &buf)
+            
+        
+        case .showMoreThreads:
+            writeInt(&buf, Int32(6))
         
         }
     }
@@ -55446,6 +55557,72 @@ public func FfiConverterTypeProjectSetupStepKind_lift(_ buf: RustBuffer) throws 
 #endif
 @Sendable public func FfiConverterTypeProjectSetupStepKind_lower(_ value: ProjectSetupStepKind) -> RustBuffer {
     return FfiConverterTypeProjectSetupStepKind.lower(value)
+}
+
+
+
+
+public enum ProjectTab: Equatable, Hashable {
+    
+    case plans
+    case threads
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension ProjectTab: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeProjectTab: FfiConverterRustBuffer {
+    typealias SwiftType = ProjectTab
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProjectTab {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .plans
+        
+        case 2: return .threads
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ProjectTab, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .plans:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .threads:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProjectTab_lift(_ buf: RustBuffer) throws -> ProjectTab {
+    return try FfiConverterTypeProjectTab.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeProjectTab_lower(_ value: ProjectTab) -> RustBuffer {
+    return FfiConverterTypeProjectTab.lower(value)
 }
 
 
@@ -65172,6 +65349,30 @@ fileprivate struct FfiConverterOptionTypeScheduledEmptyView: FfiConverterRustBuf
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeScheduledEmptyView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeScopedChatsView: FfiConverterRustBuffer {
+    typealias SwiftType = ScopedChatsView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeScopedChatsView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeScopedChatsView.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }

@@ -63,6 +63,7 @@
 //! - `OT_APP_OPEN_PROJECT=<id>` opens a project's screen (the demo's first is
 //!   `00000000-0000-7000-8000-000000001451`, with a root and an external folder and plans in every
 //!   state; `…001457` has no repository and a folder gone from disk: the needs-setup state);
+//!   `OT_APP_PROJECT_TAB=threads` opens that project's Threads tab (screenshots);
 //!   `OT_APP_WORKTREE_APPROVAL=<repository id>` opens Settings on that repository's worktree commands;
 //!   `OT_APP_NEW_CHAT_WORKTREE=<id>,<id>` ticks repositories in a new chat's worktree picker (with
 //!   `OT_APP_OPEN_CHAT=new`); `OT_APP_ADD_REPOSITORIES=1` opens a running thread's add-repositories
@@ -461,6 +462,13 @@ fn start_intents() -> Vec<Intent> {
     }
     if let Some(project_id) = var("OT_APP_OPEN_PROJECT") {
         intents.push(Intent::OpenProject { project_id });
+    }
+    if var("OT_APP_PROJECT_TAB").as_deref() == Some("threads") {
+        intents.push(Intent::ProjectDetail {
+            input: ot_ui::ProjectDetailInput::SetTab {
+                tab: ot_ui::ProjectTab::Threads,
+            },
+        });
     }
     if let Some(repository_id) = var("OT_APP_WORKTREE_APPROVAL") {
         intents.push(Intent::OpenWorktreeApproval { repository_id });
