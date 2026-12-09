@@ -144,7 +144,8 @@ The API key needs the App Manager role or higher for TestFlight uploads. Registe
 ## Running the steps locally
 
 ```bash
-cargo xtask package-dioxus --version 0.1.0   # ad hoc unless APPLE_SIGNING_IDENTITY is set
+cargo xtask local-signing                    # once per Mac: a signing identity for local builds
+cargo xtask package-dioxus --version 0.1.0   # APPLE_SIGNING_IDENTITY, else the local identity, else ad hoc
 cargo xtask package-dioxus-mobile            # the device app; signed into an IPA only with credentials
 cargo xtask package-dioxus-mobile --upload   # and to TestFlight (needs the API key variables)
 ```
@@ -157,6 +158,27 @@ and `target/package/dioxus-ios/`. `dx` must match the `dioxus` version in `Cargo
 `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` plus `APPLE_API_KEY_P8` (or `APPLE_API_KEY_PATH`, a `.p8` file);
 `IOS_SIGNING_IDENTITY` and `IOS_PROVISIONING_PROFILE` (a path). Notarization needs a real identity.
 A Developer ID build uses `native/apple/OpenThrottle.entitlements`: hardened runtime, no exceptions.
+
+### Keeping privacy grants across local builds
+
+macOS ties a privacy grant (Screen Recording, Accessibility, Microphone) to an app's signature. An
+ad-hoc build is known only by its hash, so each rebuild is a new app: System Settings still shows the
+switch on, and the app is asked again. `cargo xtask local-signing` fixes that, once per Mac. It makes a
+self-signed certificate, `OpenThrottle Local Signing`, in its own keychain under
+`~/.openthrottle/signing/` (beside the password that unlocks it, so signing never prompts; the login
+keychain is untouched). `package-dioxus` and `package-macos` sign with it whenever
+`APPLE_SIGNING_IDENTITY` is unset, and macOS then knows the app by bundle id and certificate.
+
+The first build signed this way is new to macOS too. Clear the old grant, open the app and approve
+once:
+
+```bash
+tccutil reset ScreenCapture ai.openthrottle.apex.dioxus
+```
+
+A locally signed build is no more distributable than an ad-hoc one: no hardened runtime, no
+notarization. `APPLE_SIGNING_IDENTITY=-` forces an ad-hoc build. Deleting `~/.openthrottle/signing/`
+and running the command again makes a new certificate, which resets every grant.
 
 The Rust targets must be installed: `rustup target add aarch64-apple-ios`.
 

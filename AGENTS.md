@@ -107,6 +107,7 @@ cargo xtask swift-smoke                  # macOS: compile and run Swift against 
 cargo xtask agent-config [--check]       # regenerate agent tool configs from .agents/agent-config.json
 cargo xtask sweep [--dry-run] [--min-age M] [--all-worktrees]  # delete dead build units from target/
 cargo xtask install-hooks                # once per clone: commit-msg lint + attribution guard
+cargo xtask local-signing                # once per Mac: sign local app builds so macOS keeps privacy grants
 bash skills/ot-skill-sync/scripts/sync.sh  # once per clone: link skills for agents
 ```
 

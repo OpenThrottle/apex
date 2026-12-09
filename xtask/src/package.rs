@@ -16,7 +16,7 @@ use anyhow::{Context, bail};
 
 use crate::apple::{self, BUNDLE_ID, DISPLAY_NAME, Packaged, Platform};
 use crate::codegen::target_dir;
-use crate::workspace;
+use crate::{local_signing, workspace};
 
 const AGENT_LABEL: &str = "ai.openthrottle.otd";
 /// Helper binaries copied next to the app executable. `otd` finds `ot` beside itself.
@@ -104,28 +104,44 @@ pub(crate) fn launch_agent_plist(label: &str, extra_args: &[&str]) -> String {
     )
 }
 
-/// How to sign: ad hoc, or with a Developer ID identity, the hardened runtime and a timestamp.
-pub(crate) struct Signer {
-    identity: String,
+/// How to sign a macOS bundle.
+pub(crate) enum Signer {
+    /// No certificate: macOS knows the build by its hash, so it forgets privacy grants on every
+    /// rebuild.
+    AdHoc,
+    /// This Mac's self-signed identity (`cargo xtask local-signing`), in the keychain at this path:
+    /// privacy grants survive a rebuild. No hardened runtime or timestamp, like an ad-hoc build.
+    Local(PathBuf),
+    /// A Developer ID identity, with the hardened runtime and a timestamp.
+    DeveloperId(String),
 }
 
 impl Signer {
-    pub(crate) fn from_env() -> Self {
-        Self {
-            identity: env("APPLE_SIGNING_IDENTITY").unwrap_or_else(|| "-".to_owned()),
-        }
+    /// `APPLE_SIGNING_IDENTITY` when set (`-` forces ad hoc), else the local identity when this
+    /// Mac has one, else ad hoc.
+    pub(crate) fn from_env() -> anyhow::Result<Self> {
+        Ok(match env("APPLE_SIGNING_IDENTITY") {
+            Some(identity) if identity.trim() == "-" => Self::AdHoc,
+            Some(identity) => Self::DeveloperId(identity),
+            None => match local_signing::keychain()? {
+                Some(keychain) => Self::Local(keychain),
+                None => Self::AdHoc,
+            },
+        })
     }
 
-    pub(crate) fn is_ad_hoc(&self) -> bool {
-        self.identity == "-"
+    fn is_developer_id(&self) -> bool {
+        matches!(self, Self::DeveloperId(_))
     }
 
     /// For the log: `ad hoc`, or the identity.
     pub(crate) fn describe(&self) -> &str {
-        if self.is_ad_hoc() {
-            "ad hoc"
-        } else {
-            &self.identity
+        match self {
+            Self::AdHoc => {
+                "ad hoc (macOS forgets privacy grants on each build; `cargo xtask local-signing` fixes that)"
+            }
+            Self::Local(_) => local_signing::IDENTITY,
+            Self::DeveloperId(identity) => identity,
         }
     }
 
@@ -136,9 +152,18 @@ impl Signer {
         entitlements: Option<&Path>,
     ) -> anyhow::Result<()> {
         let mut cmd = Command::new("codesign");
-        cmd.args(["--force", "--sign", &self.identity]);
-        if !self.is_ad_hoc() {
-            cmd.args(["--options", "runtime", "--timestamp"]);
+        cmd.arg("--force");
+        match self {
+            Self::AdHoc => {
+                cmd.args(["--sign", "-"]);
+            }
+            Self::Local(keychain) => {
+                cmd.args(["--sign", local_signing::IDENTITY, "--keychain"])
+                    .arg(keychain);
+            }
+            Self::DeveloperId(identity) => {
+                cmd.args(["--sign", identity, "--options", "runtime", "--timestamp"]);
+            }
         }
         if let Some(id) = identifier {
             cmd.args(["--identifier", id]);
@@ -155,7 +180,7 @@ impl Signer {
 /// the two never fight over it (plan 9be2c046, 2026-12-07).
 pub(crate) fn macos(root: &Path, version: Option<String>) -> anyhow::Result<()> {
     let release = packaged(version);
-    let signer = Signer::from_env();
+    let signer = Signer::from_env()?;
     println!(
         "packaging {DISPLAY_NAME} {} ({}), signing as {}",
         release.version,
@@ -239,16 +264,18 @@ pub(crate) fn seal_macos(
             .arg(app),
     )?;
     make_dmg(app, dmg, volume)?;
-    if !signer.is_ad_hoc() {
+    if let Signer::DeveloperId(identity) = signer {
         workspace::run(
             Command::new("codesign")
-                .args(["--force", "--timestamp", "--sign", &signer.identity])
+                .args(["--force", "--timestamp", "--sign", identity])
                 .arg(dmg),
         )?;
     }
     match Notary::from_env() {
-        Some(notary) if !signer.is_ad_hoc() => notary.notarize_and_staple(dmg)?,
-        Some(_) => println!("notary credentials set but signing is ad hoc: skipping notarization"),
+        Some(notary) if signer.is_developer_id() => notary.notarize_and_staple(dmg)?,
+        Some(_) => println!(
+            "notary credentials set but not signing with a Developer ID: skipping notarization"
+        ),
         None => println!(
             "no notary credentials (APPLE_API_KEY_ID, APPLE_API_ISSUER, APPLE_API_KEY_P8): not notarized"
         ),
