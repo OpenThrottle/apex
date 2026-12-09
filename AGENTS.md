@@ -104,22 +104,27 @@ cargo xtask codegen [--check]            # UniFFI Swift bindings into native/gen
 cargo xtask sqlx-prepare [--check]       # offline sqlx query data into .sqlx/ (no DATABASE_URL needed)
 cargo xtask swift-smoke                  # macOS: compile and run Swift against the bindings
 cargo xtask agent-config [--check]       # regenerate agent tool configs from .agents/agent-config.json
-cargo xtask sweep [--dry-run] [--days N] [--all-worktrees]  # delete stale build units from target/
+cargo xtask sweep [--dry-run] [--min-age M] [--all-worktrees]  # delete dead build units from target/
 cargo xtask install-hooks                # once per clone: commit-msg lint + attribution guard
 bash skills/ot-skill-sync/scripts/sync.sh  # once per clone: link skills for agents
 ```
 
 `cargo xtask ci` runs, in order: fmt, clippy, nextest, check-boundaries, agent-config `--check`, codegen
 `--check`, tokens `--check`, check-spacing, check-tests, sqlx-prepare `--check`, the skill layout check, cargo-deny,
-and on macOS swift-smoke. While CI is paused, run it before every push. Change anything in `crates/ffi`
+and on macOS swift-smoke. Once all of them pass, it sweeps this worktree's `target/` (see below); a
+failed sweep prints `sweep failed: …` and the gate still passes. While CI is paused, run it before every push. Change anything in `crates/ffi`
 and regenerate the bindings with `cargo xtask codegen`, committing the result. Add or change a
 `sqlx::query!` or a migration and run `cargo xtask sqlx-prepare`, committing `.sqlx/`.
 
 Cargo never deletes old build units, so `target/` only grows. `cargo xtask sweep` removes the
-`build/<pkg>/<hash>/` and `incremental/<crate>-<hash>/` folders (also in `test-bins/`, `sqlx-prepare/`
-and `swift-smoke/`) whose newest file is older than `--days` (default 2), and skips a target dir that a
-running cargo holds the lock on. Age is the last write, not the last use: an unchanged dependency that
-old is deleted too and compiles again on the next build.
+`build/<pkg>/<hash>/` units (also in `test-bins/`, `sqlx-prepare/` and `swift-smoke/`) that cargo
+could never reuse: a source in its depfile is newer than the build or gone, its registry version left
+`Cargo.lock`, or a dependency is dead or gone. Live units stay however old they are. An
+`incremental/<crate>-<id>/` dir goes with the unit it is hard-linked to; one with no link is kept only
+while its crate has a kept unit with no link of its own, newest first. It never touches
+anything written in the last `--min-age` minutes (default 30), keeps and reports one it cannot read, and
+skips a target dir that a running cargo holds the lock on. It runs at the end of a passing
+`cargo xtask ci` and from `.worktree/heal.sh`, on that worktree only.
 
 A worktree made with the `ot-worktree` skill needs neither once-per-clone command:
 `.worktree/provision.sh` runs the skill sync when it creates one, and `.worktree/heal.sh` reruns it on
