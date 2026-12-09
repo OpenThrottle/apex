@@ -2497,3 +2497,14 @@ button.lq-drop:disabled { cursor: default; opacity: 0.6; }
   .sched-row { grid-template-columns: var(--ot-layout-dot) minmax(0, 1fr) var(--toggle) var(--menu); }
   .sched-row-next { display: none; }
 }
+
+/* Loop validation on the repository page: one block per list, separated by a rule. */
+.loop-list + .loop-list { border-top: 1px solid var(--ot-color-border); }
+.loop-list-title { flex: none; margin: 0; font-size: var(--ot-font-size-body); }
+.loop-source { margin-top: 0; }
+.loop-rows { border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-sm); }
+.loop-edit-summary { cursor: pointer; color: var(--ot-color-tone-active); font-size: var(--ot-font-size-caption); }
+.loop-form { display: flex; flex-direction: column; gap: var(--ot-space-md); margin-top: var(--ot-space-sm); }
+.loop-add { flex: 1 1 calc(240px * var(--ot-text-scale)); min-width: 0; }
+.loop-timeout { width: calc(120px * var(--ot-text-scale)); }
+.loop-rows .row-sub.cmd { white-space: pre-wrap; overflow-wrap: anywhere; overflow: visible; }

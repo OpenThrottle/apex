@@ -109,6 +109,7 @@ pub mod issue_settings;
 pub mod issues;
 pub mod issues_prefs;
 pub mod local_models_settings;
+pub mod loop_validation;
 pub mod loops;
 pub mod mcp_import;
 pub mod mcp_settings;
@@ -282,6 +283,10 @@ pub use issues::{
 pub use issues_prefs::IssuesPrefs;
 pub use local_models_settings::{
     LocalChoiceView, LocalModelsInput, LocalModelsSettingsView, LocalModelsTestView,
+};
+pub use loop_validation::{
+    LoopActionOptionView, LoopFileView, LoopListView, LoopSettingRowView, LoopSettingView,
+    LoopValidationInput, LoopValidationLabelsView, LoopValidationView,
 };
 pub use loops::{
     ChainCardState, ChainCardView, ChainInput, ChainPanelView, ChainPhase, ChainRowView,

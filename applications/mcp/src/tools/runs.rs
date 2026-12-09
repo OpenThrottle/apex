@@ -4,7 +4,9 @@
 use std::sync::Arc;
 
 use ot_client::OtApiClient;
-use ot_client::domain::{PlanId, PlanRun, RunId, RunStatus};
+use ot_client::domain::{
+    LoopListSource, PlanId, PlanRun, ResolvedLoopCommands, ResolvedLoopList, RunId, RunStatus,
+};
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 use serde_json::json;
@@ -63,6 +65,19 @@ pub(crate) fn tools() -> Vec<ToolDef> {
              to the agent and model that ran it, and - during a loop - to poll cancelRequestedAt \
              at task boundaries, which is the ONLY way a Kill reaches an interactive run.",
             get_plan_runs,
+        ),
+        tool::<LoopCommandsArgs, _, _>(
+            "get_loop_commands",
+            "The loop's setup, validation and final command lists for a plan, resolved the way \
+             otd's own runner resolves them: each list's commands in order, where they came from \
+             (plan, setting, file or none), whether they are approved, and the timeout in whole \
+             minutes for each command. Read-only. worktreePath defaults to the worktree of the \
+             plan's latest unsettled run (see register_plan_run_worktree_checkout); with no such \
+             run, pass it. {taskStartSha} is left as written in the commands: replace it with \
+             the commit HEAD pointed at when the task started. Run only approved lists. A list \
+             from the repository's .openthrottle/ot-loop.json that the user has not approved \
+             comes back with approved false and the refusal names where to approve it.",
+            get_loop_commands,
         ),
     ]
 }
@@ -277,5 +292,64 @@ async fn get_plan_runs(shared: Arc<Shared>, args: ListRuns) -> ToolResult {
             pretty(&runs)
         ),
         json!({ "runs": to_json(&runs)? }),
+    ))
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LoopCommandsArgs {
+    plan_id: String,
+    #[serde(default)]
+    worktree_path: Option<String>,
+}
+
+fn describe_list(list: &ResolvedLoopList) -> String {
+    let source = match list.source {
+        LoopListSource::Plan => "plan",
+        LoopListSource::Setting => "setting",
+        LoopListSource::File => "file",
+        LoopListSource::None => return format!("{}: none configured", list.kind),
+    };
+    let state = if list.approved {
+        "approved"
+    } else {
+        "NOT APPROVED, do not run"
+    };
+    let mut lines = vec![format!(
+        "{}: source {source}, {state}, {} min per command",
+        list.kind, list.timeout_minutes
+    )];
+    lines.extend(list.commands.iter().map(|command| format!("  {command}")));
+    lines.join("\n")
+}
+
+fn describe_commands(resolved: &ResolvedLoopCommands) -> String {
+    let mut lines = vec![format!(
+        "Loop commands for plan {} in {}:",
+        resolved.plan_id, resolved.worktree_path
+    )];
+    for list in [
+        &resolved.setup,
+        &resolved.validation,
+        &resolved.final_validation,
+    ] {
+        lines.push(describe_list(list));
+    }
+    if let Some(refusal) = &resolved.refusal {
+        lines.push(format!("Refused: {refusal}"));
+    }
+    lines.join("\n")
+}
+
+async fn get_loop_commands(shared: Arc<Shared>, args: LoopCommandsArgs) -> ToolResult {
+    let plan_id: PlanId = id("planId", &args.plan_id)?;
+    let resolved = shared
+        .client()
+        .await?
+        .loop_commands_resolve(plan_id, non_blank(args.worktree_path))
+        .await?;
+    Ok(Outcome::new(
+        describe_commands(&resolved),
+        to_json(&resolved)?,
     ))
 }

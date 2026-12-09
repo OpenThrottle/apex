@@ -47,6 +47,7 @@ use crate::effect::Effect;
 use crate::issue_settings::IssueSettingsInput;
 use crate::issues::{self, IssuesInput, IssuesScreen, IssuesView};
 use crate::issues_prefs::IssuesPrefs;
+use crate::loop_validation::{self, LoopValidation, LoopValidationInput};
 use crate::loops::{self, LoopsInput, LoopsModel, LoopsView};
 use crate::mcp_settings::{self, McpInput};
 use crate::model_fetch::{self, ModelFetch};
@@ -93,6 +94,7 @@ use crate::worktree_settings::{self, WorktreeInput};
 mod actions_wiring;
 mod dock;
 mod issues_wiring;
+mod loop_wiring;
 mod schedules;
 pub(crate) mod toasts;
 mod watch;
@@ -547,6 +549,13 @@ pub enum Intent {
     /// the catalog, the connect form, a server's manage panel, a switch or a repository override.
     Mcp {
         input: McpInput,
+    },
+
+    /// Something in a repository page's Loop validation section: approve or withdraw a file's
+    /// list, or edit the setting.
+    LoopValidation {
+        repository_id: String,
+        input: LoopValidationInput,
     },
 
     // ----- project actions and their terminals (plan 69db36ec) -----
@@ -1376,6 +1385,8 @@ pub enum Event {
     },
     /// A repository's project actions, or the checkouts a run goes to (plan 69db36ec).
     Actions(actions::Event),
+    /// A repository's loop commands were read or written.
+    LoopValidation(loop_validation::Event),
     /// The terminals of project actions: the list, the focused one's output, a run's answer.
     Terminal(terminal::Event),
     /// A repository's checkouts loaded.
@@ -1878,6 +1889,8 @@ pub struct App {
     actions: Actions,
     /// The actions editor of the repository the user last changed something in.
     actions_settings: Option<ActionsSettings>,
+    /// The Loop validation section of the repository page on top.
+    loop_validation: Option<LoopValidation>,
     /// The terminals of project actions and their bottom panel.
     terminals: Terminals,
     /// The newest event id seen, status or entity (one log): where the streams resume.
@@ -2021,6 +2034,7 @@ impl App {
             composer_focus_epoch: 0,
             actions: Actions::default(),
             actions_settings: None,
+            loop_validation: None,
             terminals: Terminals::new(std::sync::Arc::clone(&config.terminal_buffers)),
             toasts: toasts::Toasts::new(&config.clock),
             watch: watch::Watch::default(),
@@ -2169,6 +2183,7 @@ impl App {
         self.resolve_toasts(&mut effects);
         self.dock_after_event();
         effects.extend(self.actions_sync());
+        effects.extend(self.loop_validation_sync());
         effects.extend(self.new_thread_sync());
         if !self.history.moved && self.stack != before {
             self.history.record(before.clone(), scroll_before);
@@ -2272,6 +2287,7 @@ impl App {
                 Vec::new()
             }
             Event::Actions(event) => self.actions_event(event),
+            Event::LoopValidation(event) => self.loop_validation_event(event),
             Event::Terminal(event) => {
                 let mut effects = self.terminals.update(event);
                 effects.extend(self.first_shell());
@@ -2755,6 +2771,7 @@ impl App {
             let id = repository.repository_id();
             let known = self.catalog.repository(id);
             effects.extend(repository.update(repositories::Event::Refresh, known));
+            effects.extend(self.loop_validation_refresh());
             // Its MCP block (and `.mcp.json` scan) too: opened offline, it asked for nothing.
             effects.extend(self.settings.mcp_opened_for_repository(id));
             let online = self.online();
@@ -2777,6 +2794,9 @@ impl App {
         }
         effects.extend(self.add.reconnected());
         effects.extend(self.actions.reconnect());
+        if let Some(model) = self.loop_validation.as_mut() {
+            model.reconnect();
+        }
         effects.extend(self.terminals.reconnect());
         // Followed while it is on screen, and whether or not it is, for notifications and for
         // the Scheduled tab's count.
@@ -3222,6 +3242,10 @@ impl App {
             let mut effects = self.settings.update(settings::Event::Worktrees(
                 worktree_settings::Event::Changed(scope),
             ));
+            // A repository's loop commands and their approvals change with it.
+            if let ot_client::domain::SettingsScope::Repository(id) = scope {
+                effects.extend(self.loop_validation_changed(id));
+            }
             effects.push(Effect::Persist);
             return effects;
         }
@@ -3958,6 +3982,7 @@ impl App {
                 Some(Route::Repository(_)) => {
                     let mut effects = self.load_catalog();
                     effects.extend(self.repository_intent(repositories::Event::Refresh));
+                    effects.extend(self.loop_validation_refresh());
                     effects
                 }
                 Some(Route::Issues | Route::Issue { .. }) => self
@@ -4826,6 +4851,12 @@ impl App {
                 self.width = width;
                 Vec::new()
             }
+            Intent::LoopValidation {
+                repository_id,
+                input,
+            } => repository_id
+                .parse()
+                .map_or_else(|_| Vec::new(), |id| self.loop_validation_input(id, input)),
             Intent::Actions { .. }
             | Intent::RunAction { .. }
             | Intent::RunActionShortcut { .. }
@@ -5748,6 +5779,7 @@ impl App {
         view.properties.issue_tracker = self.settings.issue_tracker_label(id);
         view.refresh_meta();
         view.actions = self.actions_settings_view(id);
+        view.loop_validation = self.loop_validation_view(id);
         self.fill_skills(&mut view, id);
         view
     }
@@ -9272,6 +9304,10 @@ mod tests {
                 // Its actions editor reads the repository's actions and where they run.
                 Effect::LoadActionCheckouts,
                 Effect::LoadProjectActions {
+                    repository_id: repository
+                },
+                // Its Loop validation section reads the setting and the file's lists.
+                Effect::LoadLoopCommands {
                     repository_id: repository
                 },
             ]

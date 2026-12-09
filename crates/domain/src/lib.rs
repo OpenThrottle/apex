@@ -19,6 +19,7 @@ mod ids;
 mod issue;
 mod jsonc;
 mod ledger;
+mod loop_commands;
 mod loops;
 mod mcp;
 mod mcp_import;
@@ -105,6 +106,10 @@ pub use issue::{
 pub use jsonc::strip_jsonc;
 pub use ledger::{
     ArtifactKind, CommitFooters, NewArtifact, WorkArtifact, is_commit_sha, parse_commit_footers,
+};
+pub use loop_commands::{
+    LoopCommandList, LoopCommands, LoopCommandsError, LoopCommandsSetting, LoopFileList,
+    LoopListKind, LoopListSource, ResolvedLoopCommands, ResolvedLoopList,
 };
 pub use loops::{
     DEFAULT_MAX_CONCURRENT_LOOPS, Loop, LoopOrigin, LoopOverrides, LoopRefusal, LoopSettings,

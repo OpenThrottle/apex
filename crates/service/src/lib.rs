@@ -25,6 +25,7 @@ mod host_fs;
 mod issues;
 mod local_discovery;
 mod local_models;
+mod loop_commands;
 mod loop_slots;
 mod loops;
 mod mcp;

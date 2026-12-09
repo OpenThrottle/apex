@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO repository_loop_commands\n                     (repository_id, list, commands, timeout_minutes)\n                 VALUES (?1, ?2, ?3, ?4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "501dc7a2242849d6f87fdfc4a67541a4fe9dc175c53d3521d4ecbe6da18baf43"
+}

@@ -673,18 +673,6 @@ impl Workspace {
             .map_err(|err| GitError::Failed(format!("git rev-list --count {range}: {err}")))
     }
 
-    /// Put the branch back at `sha` (a soft reset: the tree already matches), undoing a squash.
-    pub(crate) async fn restore(
-        &self,
-        git: &Git,
-        sha: &str,
-        cancel: &CancellationToken,
-    ) -> Result<(), GitError> {
-        git.run(&self.path, &["reset", "--soft", sha], cancel)
-            .await?;
-        Ok(())
-    }
-
     /// The commit the squash goes on: the run's recorded base ([`Self::base_sha`], moved by an
     /// alignment or a kept rebase), when HEAD descends from it. With no base recorded, or one HEAD
     /// does not descend from, it falls back to the merge-base, so the squash never rewrites the

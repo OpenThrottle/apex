@@ -18,6 +18,7 @@ mod sweep;
 mod terminal_timing;
 mod test_layout;
 mod tokens;
+mod validate_task;
 mod workspace;
 
 use std::path::PathBuf;
@@ -37,6 +38,13 @@ enum Command {
     /// Swift smoke build), stopping at the first failure. After a pass it sweeps this worktree's
     /// dead build units; a failed sweep only warns.
     Ci,
+    /// Run the per-task check scoped to what changed since `--base`: fmt, then clippy and nextest
+    /// over the affected crates, then each conditional check the changed files call for.
+    ValidateTask {
+        /// The commit the task started from; its commits, uncommitted and untracked files count.
+        #[arg(long, default_value = "HEAD")]
+        base: String,
+    },
     /// Fail when a crate depends on one it may not, or app-core pulls in a UI framework.
     CheckBoundaries,
     /// Fail on a padding, gap or line height in either view layer that is not a design token.
@@ -235,6 +243,7 @@ fn main() -> anyhow::Result<()> {
     let root = workspace::root()?;
     match Cli::parse().command {
         Command::Ci => ci::run(&root),
+        Command::ValidateTask { base } => validate_task::run(&root, &base),
         Command::CheckBoundaries => boundaries::run(&root),
         Command::CheckSpacing => spacing::run(&root),
         Command::CheckTests => test_layout::run(&root),

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM repository_loop_commands WHERE repository_id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "ac37ba343d07085ac80bc840838dada38d5456a8d3b8a6efda45f1863584733e"
+}

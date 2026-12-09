@@ -1,0 +1,17 @@
+{
+  "setup": {
+    "commands": [
+      "bash skills/ot-loop-apex/scripts/check-disk-space.sh",
+      "bash skills/ot-skill-sync/scripts/sync.sh"
+    ],
+    "timeoutMinutes": 5
+  },
+  "validation": {
+    "commands": ["cargo xtask validate-task --base {taskStartSha}"],
+    "timeoutMinutes": 15
+  },
+  "finalValidation": {
+    "commands": ["cargo xtask ci"],
+    "timeoutMinutes": 45
+  }
+}

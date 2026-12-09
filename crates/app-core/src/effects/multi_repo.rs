@@ -9,6 +9,7 @@ use crate::chat_changes::{self, GroupAction};
 use crate::client::{AppClient, ClientFailure, Fallible};
 use crate::conversation;
 use crate::effect::Effect;
+use crate::loop_validation::{self, Write};
 use crate::project_folders::{self, Added, Imported};
 use crate::projects;
 use crate::rewind;
@@ -39,6 +40,10 @@ fn thread(chat_id: ChatId, event: thread_repositories::Event) -> Event {
         chat_id: Some(chat_id),
         event,
     })
+}
+
+fn loop_validation(event: loop_validation::Event) -> Event {
+    Event::LoopValidation(event)
 }
 
 fn worktree(event: worktrees::Event) -> Event {
@@ -298,6 +303,61 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
         } => {
             let outcome = settle(out, client.chat_rewind(chat_id, turn_id, confirm).await);
             out.send(rewinding(chat_id, rewind::Event::Done { turn_id, outcome }));
+        }
+        Effect::LoadLoopCommands { repository_id } => {
+            let event = match client.loop_commands(repository_id).await {
+                Ok(commands) => loop_validation::Event::Loaded { commands },
+                Err(failure) => {
+                    out.failed(&failure);
+                    loop_validation::Event::LoadFailed {
+                        repository_id,
+                        failure,
+                    }
+                }
+            };
+            out.send(loop_validation(event));
+        }
+        Effect::SetLoopCommands {
+            repository_id,
+            setting,
+        } => {
+            let outcome = settle(out, client.loop_commands_set(repository_id, setting).await);
+            out.send(loop_validation(loop_validation::Event::Written {
+                repository_id,
+                write: Write::Setting,
+                outcome,
+            }));
+        }
+        Effect::ApproveLoopCommands {
+            repository_id,
+            list,
+            hash,
+        } => {
+            let outcome = settle(
+                out,
+                client
+                    .loop_commands_approve(repository_id, list, hash)
+                    .await,
+            );
+            out.send(loop_validation(loop_validation::Event::Written {
+                repository_id,
+                write: Write::Approve(list),
+                outcome,
+            }));
+        }
+        Effect::WithdrawLoopCommands {
+            repository_id,
+            list,
+        } => {
+            let outcome = settle(
+                out,
+                client.loop_commands_withdraw(repository_id, list).await,
+            );
+            out.send(loop_validation(loop_validation::Event::Written {
+                repository_id,
+                write: Write::Withdraw(list),
+                outcome,
+            }));
         }
         Effect::LoadWorktreeCommands { repository_id } => {
             let event = match client.worktree_commands(repository_id).await {

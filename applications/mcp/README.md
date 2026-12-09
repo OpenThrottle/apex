@@ -76,7 +76,7 @@ In scope, all implemented: `create_plan`, `create_plans`, `get_plan`, `list_plan
 `delete_plan`, `create_task`, `create_tasks`, `get_task`, `get_tasks_by_plan_id`,
 `get_remaining_tasks_for_plan`, `list_tasks_by_category`, `update_task`, `delete_task`,
 `reorder_plan_tasks`, `register_plan_run`, `settle_plan_run`, `register_plan_run_worktree_checkout`,
-`get_plan_runs`, `get_activity_by_date`, `get_last_activity`, `begin_task_session`,
+`get_plan_runs`, `get_loop_commands` (`planId`, optional `worktreePath`: the resolved setup, validation and final lists with source, approval and `timeoutMinutes`, read-only, defaulting to the worktree of the plan's latest unsettled run, with `{taskStartSha}` left for the caller), `get_activity_by_date`, `get_last_activity`, `begin_task_session`,
 `attach_session_subject`, `end_session`, `get_work_sessions`, `record_artifact`, `append_plan_output`, `get_plan_output`, `delete_plan_output`, `post_plan_message`,
 `claim_plan_messages`, `create_note`, `get_note`, `list_notes`, `update_note`, `delete_note`,
 `semantic_search`, `list_chats`, `get_chat`, `delegate_chat`, `delegate_task`, `delegate_plan`, `delegate_chain`, `send_chat_message`, `wait_for_chat`, `get_events`, `health`, `auth_status`, and the projects tools (ADR-25): `list_projects`, `get_project`,

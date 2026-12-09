@@ -13,21 +13,22 @@ use ot_api::domain::{
     DeviceId, DiscoveryReport, DriverCapabilities, ForgeKind, HideReason, IdQuery, Issue,
     IssueComment, IssueCounts, IssueFilter, IssueLabel, IssueMilestone, IssuePriority,
     IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser,
-    JiraProject, JobId, LastActivity, LinearTeam, LinkedWork, Loop, LoopId, LoopOverrides,
-    McpField, McpScope, McpTransport, MessageKind, MessageStatus, NewArtifact, NewChat,
-    NewChatTurn, NewCheckout, NewIssue, NewNote, NewPlan, NewProject, NewProjectAction,
-    NewProjectRemote, NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk,
-    PermissionAnswer, PermissionChoice, PermissionResolvedBy, Plan, PlanDraft, PlanId,
-    PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction,
-    ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectFolderKind,
-    ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository,
-    Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedSetting, RuleSpec, RunId,
-    RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId,
-    ScheduleRunTrigger, ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey,
-    SettingsScope, SkillName, SkillScope, SkillVisibility, Task, TaskDraft, TaskId, TaskPatch,
-    TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
-    WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch,
-    activity_window, derive_title, describe_in_zone,
+    JiraProject, JobId, LastActivity, LinearTeam, LinkedWork, Loop, LoopCommands,
+    LoopCommandsSetting, LoopId, LoopListKind, LoopOverrides, McpField, McpScope, McpTransport,
+    MessageKind, MessageStatus, NewArtifact, NewChat, NewChatTurn, NewCheckout, NewIssue, NewNote,
+    NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask,
+    Note, NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice, PermissionResolvedBy,
+    Plan, PlanDraft, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag,
+    ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId,
+    ProjectFolderKind, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
+    RemoteRepository, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout,
+    ResolvedLoopCommands, ResolvedSetting, RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus,
+    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger, ScheduleSpec,
+    SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, SkillName, SkillScope,
+    SkillVisibility, Task, TaskDraft, TaskId, TaskPatch, TurnEdit, TurnStatus, UnixMillis,
+    UsageRange, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind,
+    WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch, activity_window, derive_title,
+    describe_in_zone,
 };
 use ot_api::{
     AgentSessionChange, ApiError, Base64Bytes, BrowserEndpoint, BrowserOpened, BrowserStatus,
@@ -4191,6 +4192,45 @@ impl OtApiServer for Service {
         kind: WorktreeCommandKind,
     ) -> RpcResult<WorktreeCommands> {
         self.worktree_revoke_command_impl(repository_id, kind).await
+    }
+
+    async fn loop_commands_get(&self, repository_id: RepositoryId) -> RpcResult<LoopCommands> {
+        self.loop_commands_get_impl(repository_id).await
+    }
+
+    async fn loop_commands_resolve(
+        &self,
+        plan_id: PlanId,
+        worktree_path: Option<String>,
+    ) -> RpcResult<ResolvedLoopCommands> {
+        self.loop_commands_resolve_impl(plan_id, worktree_path)
+            .await
+    }
+
+    async fn loop_commands_set(
+        &self,
+        repository_id: RepositoryId,
+        setting: LoopCommandsSetting,
+    ) -> RpcResult<LoopCommands> {
+        self.loop_commands_set_impl(repository_id, setting).await
+    }
+
+    async fn loop_commands_approve(
+        &self,
+        repository_id: RepositoryId,
+        list: LoopListKind,
+        hash: String,
+    ) -> RpcResult<LoopCommands> {
+        self.loop_commands_approve_impl(repository_id, list, hash)
+            .await
+    }
+
+    async fn loop_commands_withdraw(
+        &self,
+        repository_id: RepositoryId,
+        list: LoopListKind,
+    ) -> RpcResult<LoopCommands> {
+        self.loop_commands_withdraw_impl(repository_id, list).await
     }
 
     async fn worktrees_cleanup_preview(

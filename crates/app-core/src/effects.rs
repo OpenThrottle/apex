@@ -2446,6 +2446,10 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::RemovePendingChatRepository { .. }
         | Effect::PreviewRewind { .. }
         | Effect::RewindChat { .. }
+        | Effect::LoadLoopCommands { .. }
+        | Effect::SetLoopCommands { .. }
+        | Effect::ApproveLoopCommands { .. }
+        | Effect::WithdrawLoopCommands { .. }
         | Effect::LoadWorktreeCommands { .. }
         | Effect::ApproveWorktreeCommand { .. }
         | Effect::RevokeWorktreeCommand { .. }) => multi_repo::perform(client, effect, out).await,

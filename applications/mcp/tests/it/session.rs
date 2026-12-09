@@ -64,6 +64,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "get_events",
     "get_issue",
     "get_last_activity",
+    "get_loop_commands",
     "get_note",
     "get_plan",
     "get_plan_output",
@@ -350,7 +351,8 @@ async fn every_tool_works_against_a_real_daemon() -> anyhow::Result<()> {
         assert!(!names.contains(banned), "{banned} must not be a tool");
     }
     // The one tool that names a worktree records a checkout for a plan run; it is not a command.
-    for name in &names {
+    // `get_loop_commands` only reads the resolved lists: approving and running them are not tools.
+    for name in names.iter().filter(|name| **name != "get_loop_commands") {
         assert!(
             !name.contains("approve") && !name.contains("revoke") && !name.contains("command"),
             "{name} must not be a tool"
@@ -670,6 +672,18 @@ async fn every_tool_works_against_a_real_daemon() -> anyhow::Result<()> {
         .await?;
     assert_eq!(array_at(&runs, "/runs")?.len(), 1);
     assert_eq!(str_at(&runs, "/runs/0/id")?, run_id);
+    // The run's registered worktree is the default; nothing is configured, so every list is none.
+    let commands = s
+        .ok("get_loop_commands", json!({ "planId": plan_id }))
+        .await?;
+    assert_eq!(
+        str_at(&commands, "/worktreePath")?,
+        worktree.to_string_lossy()
+    );
+    for list in ["setup", "validation", "final"] {
+        assert_eq!(str_at(&commands, &format!("/{list}/source"))?, "none");
+    }
+    assert!(commands["refusal"].is_null(), "{commands}");
 
     // --- work sessions and the ledger --------------------------------------------------------
     let begun = s

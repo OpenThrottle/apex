@@ -16,6 +16,7 @@ use crate::catalog::Catalog;
 use crate::client::ClientFailure;
 use crate::common::{OFFLINE_REASON, Tone, checkout_kind_label, checkout_kind_rank, count_of};
 use crate::effect::Effect;
+use crate::loop_validation::{LoopValidation, LoopValidationView};
 use crate::mcp_settings::McpRepositoryView;
 use crate::publish::{self, Publish, PublishInput, PublishView};
 use crate::remote::{github_url_of, host_of, owner_of};
@@ -363,6 +364,9 @@ pub struct RepositoryDetailView {
     /// The repository's project actions, to edit (plan 69db36ec). The app fills it in; send
     /// `Intent::Actions` to change them.
     pub actions: ActionsSettingsView,
+    /// The Loop validation section (decision 12 of the per-repository loop commands plan). The
+    /// app fills it in; send `Intent::LoopValidation` to change it.
+    pub loop_validation: LoopValidationView,
     /// Publishing to a forge: only for a repository with no remote (and not archived).
     pub publish: Option<PublishView>,
     pub tab: RepositoryTab,
@@ -870,6 +874,7 @@ impl RepositoryDetailScreen {
             },
             mcp: McpRepositoryView::default(),
             actions: actions::settings::view(None, self.repository_id, &[], None, false, false),
+            loop_validation: LoopValidation::new(self.repository_id).view(&[], false),
             publish: self.publish.view(repository),
         };
         view.refresh_meta();

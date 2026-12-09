@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT list AS \"list!\", commands AS \"commands!\", timeout_minutes\n               FROM repository_loop_commands WHERE repository_id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "list!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repository_loop_commands",
+            "name": "list"
+          }
+        }
+      },
+      {
+        "name": "commands!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repository_loop_commands",
+            "name": "commands"
+          }
+        }
+      },
+      {
+        "name": "timeout_minutes",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "repository_loop_commands",
+            "name": "timeout_minutes"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "dd18c051b6ed20fc609ef84e35595450693463b43f617120bda6a4ddf95a97e1"
+}
