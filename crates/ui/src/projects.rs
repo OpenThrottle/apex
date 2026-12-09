@@ -6,15 +6,16 @@ use ot_app_core::{
     AddAction, AddRepositoryInput, AvatarState, Intent, ProjectDetailInput, ProjectDetailView,
     ProjectEditorView, ProjectGroupView, ProjectOpenWorkView, ProjectPlanGroupView,
     ProjectPlanRowView, ProjectRowView, ProjectSetupStepKind, ProjectSetupStepView,
-    ProjectSetupView, ProjectsInput, ProjectsTab, ProjectsView, StepDirection, UnderlineTabView,
+    ProjectSetupView, ProjectTab, ProjectsInput, ProjectsTab, ProjectsView, ScopedChatsView,
+    StepDirection, Tone, UnderlineTabView,
 };
 
 use crate::avatar;
 use crate::badge::{Badge, BadgeSize};
-use crate::chat_list::ChoiceButton;
+use crate::chat_list::{ChoiceButton, ReadOnlyChatRow};
 use crate::common::{
-    ActionButton, Dot, Empty, Icon, KeyHints, Modal, Progress, now_ms, relative_time, seed, send,
-    tone,
+    ActionButton, Banner, Dot, Empty, Icon, KeyHints, Modal, Progress, now_ms, relative_time, seed,
+    send, tone,
 };
 use crate::issues::FilterBox;
 use crate::page::{ICON_BUILDING, ICON_CHEVRON, ListGroup, ListKeys, PageKey, PageKeys};
@@ -240,6 +241,8 @@ pub fn ProjectDetailScreen(view: ProjectDetailView) -> Element {
     .into_iter()
     .flatten()
     .collect();
+    let tabs: Vec<UnderlineTabView> = view.tabs.clone();
+    let tab_inputs: Vec<ProjectTab> = ProjectTab::ALL.to_vec();
     rsx! {
         div { class: "pg-page", "data-page-keys": "",
             PageKeys {
@@ -279,8 +282,25 @@ pub fn ProjectDetailScreen(view: ProjectDetailView) -> Element {
                             }
                         }
                     }
+                    if !tabs.is_empty() {
+                        div { class: "pg-tabs",
+                            UnderlineTabs {
+                                label: "Project",
+                                tabs,
+                                onpick: move |index: usize| {
+                                    if let Some(tab) = tab_inputs.get(index) {
+                                        page_input(ProjectDetailInput::SetTab { tab: *tab });
+                                    }
+                                },
+                            }
+                        }
+                    }
                     if let Some(setup) = &view.setup {
                         SetupState { view: view.clone(), setup: setup.clone() }
+                    } else if view.tab == ProjectTab::Threads {
+                        if let Some(threads) = &view.threads {
+                            ProjectThreads { view: threads.clone() }
+                        }
                     } else if view.plan_groups.is_empty() {
                         Empty { text: "No plans in this project yet" }
                     } else {
@@ -314,6 +334,47 @@ pub fn ProjectDetailScreen(view: ProjectDetailView) -> Element {
                         }
                     },
                     p { class: "para", "{confirm.message}" }
+                }
+            }
+        }
+    }
+}
+
+/// The Threads tab: the project's active threads, drawn like the Threads list's rows but
+/// read-only (a click opens the thread; managing them stays on the Threads route).
+#[component]
+fn ProjectThreads(view: ScopedChatsView) -> Element {
+    rsx! {
+        section { class: "proj-threads", aria_label: "Threads",
+            if let Some(label) = view.offline_label.as_ref().filter(|_| !view.rows.is_empty()) {
+                Banner { text: label.clone(), tone: Tone::Warning }
+            }
+            if let Some(error) = &view.error {
+                Banner { text: error.clone(), tone: Tone::Danger }
+            }
+            if view.loading {
+                span { class: "spinner", "Loading threads…" }
+            } else if let Some(label) = &view.empty_label {
+                Empty { text: label.clone() }
+            } else if view.rows.is_empty() {
+                if let Some(label) = &view.offline_label {
+                    Empty { text: label.clone() }
+                }
+            } else {
+                ul { class: "chat-rows",
+                    for row in view.rows.iter() {
+                        ReadOnlyChatRow { key: "{row.id}", row: row.clone() }
+                    }
+                }
+            }
+            if let Some(label) = &view.show_more_label {
+                button {
+                    r#type: "button",
+                    class: "proj-more",
+                    disabled: view.loading_more,
+                    aria_busy: "{view.loading_more}",
+                    onclick: |_| page_input(ProjectDetailInput::ShowMoreThreads),
+                    "{label}"
                 }
             }
         }

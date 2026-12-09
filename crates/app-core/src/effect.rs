@@ -178,6 +178,20 @@ pub enum Effect {
     LoadProjectPlans {
         project_id: ProjectId,
     },
+    /// One page of a scoped thread list (`chat.list` with the scope's filter): the first when
+    /// `after` is `None`, read with `chat.counts` beside it, or the page `after` a cursor.
+    /// Answered as the scope's `scoped_chats::Event::Loaded` / `LoadFailed` with `token`.
+    LoadScopedChats {
+        scope: crate::scoped_chats::ChatScope,
+        token: u64,
+        after: Option<Cursor>,
+    },
+    /// After `delay`, report the scope's `scoped_chats::Event::RefreshDue { token }`.
+    ScopedChatsDebounce {
+        scope: crate::scoped_chats::ChatScope,
+        token: u64,
+        delay: Duration,
+    },
     WriteProject {
         project_id: ProjectId,
         write: ProjectWrite,

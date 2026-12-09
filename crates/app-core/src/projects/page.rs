@@ -21,6 +21,33 @@ pub enum ProjectDetailInput {
     AskDelete,
     /// Close the confirmation without deleting (confirming is `Intent::DeleteProject`).
     CancelDelete,
+    /// Show the Plans or the Threads tab.
+    SetTab { tab: ProjectTab },
+    /// The Threads tab's "Show more": the next page of threads.
+    ShowMoreThreads,
+}
+
+/// The Project page's tabs (plan 01a24fee). A project with no linked repository shows none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ProjectTab {
+    /// The project's plans, grouped Running / Needs you / Up next / Completed.
+    #[default]
+    Plans,
+    /// The project's active threads (`ProjectDetailView::threads`).
+    Threads,
+}
+
+impl ProjectTab {
+    /// The tabs in the order they are drawn.
+    pub const ALL: [Self; 2] = [Self::Plans, Self::Threads];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Plans => "Plans",
+            Self::Threads => "Threads",
+        }
+    }
 }
 
 /// How far a plan is: tasks done of its total.

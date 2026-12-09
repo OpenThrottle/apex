@@ -47,6 +47,7 @@ use crate::schedule_detail;
 use crate::schedule_editor::{self, ScheduleSave};
 use crate::scheduled::{self, ScheduleWrite, ScheduleWritten};
 use crate::scheduled_worktrees;
+use crate::scoped_chats;
 use crate::search;
 use crate::session_commands::SessionCommand;
 use crate::settings;
@@ -2051,6 +2052,58 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(Event::ProjectDetail(event));
         }
+        Effect::LoadScopedChats {
+            scope,
+            token,
+            after,
+        } => {
+            let kind = ot_client::domain::ChatListView::Active;
+            let event = match after {
+                Some(after) => match client
+                    .chat_list(Some(after), None, kind, scope.filter())
+                    .await
+                {
+                    Ok(page) => scoped_chats::Event::Loaded {
+                        token,
+                        more: true,
+                        page,
+                        counts: None,
+                    },
+                    Err(failure) => {
+                        out.failed(&failure);
+                        scoped_chats::Event::LoadFailed {
+                            token,
+                            more: true,
+                            failure,
+                        }
+                    }
+                },
+                None => {
+                    let filter = scope.filter();
+                    let (page, counts) = tokio::join!(
+                        client.chat_list(None, None, kind, filter.clone()),
+                        client.chat_counts(None, filter.project_id),
+                    );
+                    match page {
+                        Ok(page) => scoped_chats::Event::Loaded {
+                            token,
+                            more: false,
+                            page,
+                            counts: counts.ok(),
+                        },
+                        Err(failure) => {
+                            out.failed(&failure);
+                            scoped_chats::Event::LoadFailed {
+                                token,
+                                more: false,
+                                failure,
+                            }
+                        }
+                    }
+                }
+            };
+            out.send(scope.route(event));
+        }
         Effect::WriteProject { project_id, write } => {
             let outcome: Fallible<Option<ProjectSummary>> = match write {
                 ProjectWrite::Link(repository_id) => client
@@ -2509,6 +2562,7 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::PrepareNotifications
         | Effect::CommanderDebounce { .. }
         | Effect::ChatFilterDebounce { .. }
+        | Effect::ScopedChatsDebounce { .. }
         | Effect::FileMentionDebounce { .. }
         | Effect::TerminalSearchDebounce { .. }
         | Effect::SaveCommanderPrefs { .. }

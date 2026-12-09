@@ -18,8 +18,9 @@ use crate::project_folders::{self, ProjectFolders, ProjectFoldersView, missing_r
 use crate::properties::PropertyRowView;
 use crate::route_toolbar::{
     BreadcrumbView, CrumbView, PrimaryActionView, RouteToolbarView, ToolbarActionView,
-    ToolbarStepperView,
+    ToolbarStepperView, UnderlineTabView,
 };
+use crate::scoped_chats::{self, ChatScope, ScopedChats, ScopedChatsView};
 use crate::stepper::StepperView;
 use crate::toasts::{RetryTarget, Toast};
 
@@ -34,7 +35,7 @@ pub use list::{
 pub(crate) use list::{list_view, needs_setup_note, ordered_ids};
 pub use page::{
     ProjectDetailInput, ProjectMissingFolderView, ProjectPlanGroupView, ProjectPlanProgressView,
-    ProjectPlanRowView, ProjectSetupStepKind, ProjectSetupStepView, ProjectSetupView,
+    ProjectPlanRowView, ProjectSetupStepKind, ProjectSetupStepView, ProjectSetupView, ProjectTab,
 };
 
 /// One write to a project's repositories, or to the project itself.
@@ -78,6 +79,14 @@ pub enum Event {
     Folders(project_folders::Event),
     /// Expand or collapse the completed plans.
     ToggleCompleted,
+    /// Show the Plans or the Threads tab.
+    SetTab(ProjectTab),
+    /// The project's threads (plan 01a24fee). `project_id` drops an answer meant for a project
+    /// page that has since closed.
+    Threads {
+        project_id: ProjectId,
+        event: scoped_chats::Event,
+    },
 }
 
 /// A repository linked to the project, ready to draw.
@@ -145,8 +154,16 @@ pub struct ProjectDetailView {
     pub toolbar_stepper: Option<ToolbarStepperView>,
     /// The footer's keys.
     pub key_hints: Vec<ProjectKeyHintView>,
-    /// A project with no linked repository shows this in place of its plans.
+    /// A project with no linked repository shows this in place of its plans (and no tabs).
     pub setup: Option<ProjectSetupView>,
+    /// The tab strip, Plans and Threads, each with its count (`ProjectDetailInput::SetTab`).
+    /// Empty in the setup state.
+    pub tabs: Vec<UnderlineTabView>,
+    /// The tab on show. `plan_groups` draw under Plans, `threads` under Threads.
+    pub tab: ProjectTab,
+    /// The project's threads, while the Threads tab is on show (never in the setup state).
+    /// Tapping a row sends `Intent::OpenChat`; back returns here, still on Threads.
+    pub threads: Option<ScopedChatsView>,
     /// The title bar: breadcrumb, previous / next, Copy id, Edit, the overflow menu (Delete
     /// project) and New plan.
     pub toolbar: RouteToolbarView,
@@ -188,11 +205,14 @@ pub struct ProjectDetailScreen {
     folders: ProjectFolders,
     completed_open: bool,
     confirming_delete: bool,
+    tab: ProjectTab,
+    /// The project's threads, for the Threads tab and its count.
+    threads: ScopedChats,
 }
 
 impl ProjectDetailScreen {
     #[must_use]
-    pub const fn new(project_id: ProjectId) -> Self {
+    pub fn new(project_id: ProjectId) -> Self {
         Self {
             project_id,
             plans: None,
@@ -203,6 +223,8 @@ impl ProjectDetailScreen {
             folders: ProjectFolders::new(project_id),
             completed_open: false,
             confirming_delete: false,
+            tab: ProjectTab::Plans,
+            threads: ScopedChats::new(ChatScope::Project(project_id)),
         }
     }
 
@@ -223,6 +245,33 @@ impl ProjectDetailScreen {
             self.writing = None;
         }
         self.folders.set_online(online);
+        self.threads.set_online(online);
+    }
+
+    /// The project's threads (plan 01a24fee).
+    #[must_use]
+    pub const fn threads(&self) -> &ScopedChats {
+        &self.threads
+    }
+
+    #[must_use]
+    pub const fn tab(&self) -> ProjectTab {
+        self.tab
+    }
+
+    /// The tab strip: Plans counts every plan in the project, Threads the project's threads that
+    /// are not archived (`chat.counts`), once it has answered.
+    fn tabs(&self, plan_count: u32, threads: Option<u32>) -> Vec<UnderlineTabView> {
+        ProjectTab::ALL
+            .into_iter()
+            .map(|tab| {
+                let count = match tab {
+                    ProjectTab::Plans => Some(plan_count),
+                    ProjectTab::Threads => threads,
+                };
+                UnderlineTabView::new(tab.label(), count, tab == self.tab)
+            })
+            .collect()
     }
 
     fn load(&mut self) -> Vec<Effect> {
@@ -234,6 +283,7 @@ impl ProjectDetailScreen {
             project_id: self.project_id,
         }];
         effects.extend(self.folders.update(project_folders::Event::Load));
+        effects.extend(self.threads.update(scoped_chats::Event::Refresh));
         effects
     }
 
@@ -362,13 +412,33 @@ impl ProjectDetailScreen {
                 self.completed_open = !self.completed_open;
                 Vec::new()
             }
-            Event::PlansLoaded { .. } | Event::LoadFailed { .. } => Vec::new(),
+            Event::SetTab(tab) => {
+                self.tab = tab;
+                // The page reads the first page with its count when it opens; read it again only
+                // when that read never landed (offline then, or it failed).
+                if tab == ProjectTab::Threads && self.threads.needs_load() {
+                    self.threads.update(scoped_chats::Event::Refresh)
+                } else {
+                    Vec::new()
+                }
+            }
+            Event::Threads { project_id, event } if project_id == self.project_id => {
+                self.threads.update(event)
+            }
+            Event::PlansLoaded { .. } | Event::LoadFailed { .. } | Event::Threads { .. } => {
+                Vec::new()
+            }
         }
     }
 
-    /// `list` and `now`: the list's choices (what previous and next step along) and the clock the
-    /// properties' labels read.
-    pub(crate) fn view(&self, catalog: &Catalog, list: &ProjectsList) -> ProjectDetailView {
+    /// `list` and `now_ms`: the list's choices (what previous and next step along) and the clock
+    /// the thread rows' "5 min ago" reads.
+    pub(crate) fn view(
+        &self,
+        catalog: &Catalog,
+        list: &ProjectsList,
+        now_ms: i64,
+    ) -> ProjectDetailView {
         let summary = catalog.project(self.project_id);
         let exists = summary.is_some();
         let block = self.write_block(exists);
@@ -518,6 +588,15 @@ impl ProjectDetailScreen {
             message: "Its plans stay, without a project.".to_owned(),
             confirm_label: "Delete project".to_owned(),
         });
+        let (tabs, threads) = if setup.is_some() || !linked_any {
+            (Vec::new(), None)
+        } else {
+            let threads = self.threads.view(now_ms);
+            (
+                self.tabs(plan_count, threads.count),
+                (self.tab == ProjectTab::Threads).then_some(threads),
+            )
+        };
         ProjectDetailView {
             project_id: self.project_id.to_string(),
             name: summary.map_or_else(
@@ -564,6 +643,13 @@ impl ProjectDetailScreen {
                 ProjectKeyHintView::new("Esc", "back"),
             ],
             setup,
+            tab: if tabs.is_empty() {
+                ProjectTab::Plans
+            } else {
+                self.tab
+            },
+            tabs,
+            threads,
             toolbar,
             delete_confirm,
             can_new_plan: new_plan_block.is_none(),
@@ -680,7 +766,12 @@ mod tests {
             screen.update(Event::Opened, true),
             [
                 Effect::LoadProjectPlans { project_id: id },
-                Effect::LoadProjectFolders { project_id: id }
+                Effect::LoadProjectFolders { project_id: id },
+                Effect::LoadScopedChats {
+                    scope: ChatScope::Project(id),
+                    token: 1,
+                    after: None
+                }
             ]
         );
         screen.update(
@@ -690,7 +781,7 @@ mod tests {
             },
             true,
         );
-        let view = screen.view(&catalog, &ProjectsList::default());
+        let view = screen.view(&catalog, &ProjectsList::default(), 0);
         assert_eq!(view.plans.len(), 2);
         assert_eq!(
             view.linkable_repositories
@@ -728,14 +819,17 @@ mod tests {
                 write: ProjectWrite::Link(other.id)
             }]
         );
-        assert!(screen.view(&catalog, &ProjectsList::default()).working);
+        assert!(screen.view(&catalog, &ProjectsList::default(), 0).working);
         let effects = screen.update(
             Event::WriteFailed {
                 failure: ClientFailure::new(crate::client::FailureKind::Conflict, "refused"),
             },
             true,
         );
-        assert_eq!(screen.view(&catalog, &ProjectsList::default()).banner, None);
+        assert_eq!(
+            screen.view(&catalog, &ProjectsList::default(), 0).banner,
+            None
+        );
         assert_eq!(
             effects,
             [Effect::Toast(
@@ -805,7 +899,7 @@ mod tests {
                 plan_with(id, Completed, 1, 1),
             ],
         );
-        let view = screen.view(&catalog, &ProjectsList::default());
+        let view = screen.view(&catalog, &ProjectsList::default(), 0);
         let labels: Vec<(&str, u32, bool)> = view
             .plan_groups
             .iter()
@@ -842,7 +936,7 @@ mod tests {
         assert!(!view.plan_groups[0].can_toggle);
 
         screen.update(Event::ToggleCompleted, true);
-        let view = screen.view(&catalog, &ProjectsList::default());
+        let view = screen.view(&catalog, &ProjectsList::default(), 0);
         let tail = &view.plan_groups[3];
         assert!(!tail.collapsed && view.completed_expanded);
         assert_eq!(tail.rows.len(), 2);
@@ -866,7 +960,7 @@ mod tests {
             }),
             true,
         );
-        let view = screen.view(&catalog, &ProjectsList::default());
+        let view = screen.view(&catalog, &ProjectsList::default(), 0);
         let setup = view.setup.as_ref().expect("setup state");
         assert!(view.plan_groups.is_empty());
         let steps: Vec<(&str, bool, bool)> = setup
@@ -924,7 +1018,7 @@ mod tests {
             }),
             true,
         );
-        let view = screen.view(&catalog, &ProjectsList::default());
+        let view = screen.view(&catalog, &ProjectsList::default(), 0);
         let setup = view.setup.expect("setup state");
         assert!(setup.steps[1].done && !setup.steps[1].available);
         assert!(setup.steps[0].available, "a repository can be linked");
@@ -965,7 +1059,7 @@ mod tests {
             }),
             true,
         );
-        let view = screen.view(&catalog, &ProjectsList::default());
+        let view = screen.view(&catalog, &ProjectsList::default(), 0);
         let setup = view.setup.expect("setup state");
         assert!(!setup.steps[1].done, "only a folder on disk counts");
         assert!(setup.missing_folder.is_some());
@@ -986,7 +1080,7 @@ mod tests {
         let p = summary("P", &[&apex], 1);
         let catalog = catalog(vec![p.clone()], vec![apex]);
         let screen = loaded_screen(&p, Vec::new());
-        let view = screen.view(&catalog, &ProjectsList::default());
+        let view = screen.view(&catalog, &ProjectsList::default(), 0);
         assert!(view.setup.is_none());
         assert!(view.can_new_plan);
     }
@@ -1004,7 +1098,7 @@ mod tests {
         let list = ProjectsList::default();
         // Grouped: "Needs setup" (Gamma) first, then the owner-less "Local" group (Alpha, Beta).
         let step = |id: ProjectId| {
-            let view = ProjectDetailScreen::new(id).view(&catalog, &list);
+            let view = ProjectDetailScreen::new(id).view(&catalog, &list, 0);
             let s = view.stepper.expect("in the list");
             (
                 s.position,
@@ -1028,11 +1122,11 @@ mod tests {
         });
         assert!(
             ProjectDetailScreen::new(ids[0])
-                .view(&catalog, &narrowed)
+                .view(&catalog, &narrowed, 0)
                 .stepper
                 .is_none()
         );
-        let only = ProjectDetailScreen::new(c.project.id).view(&catalog, &narrowed);
+        let only = ProjectDetailScreen::new(c.project.id).view(&catalog, &narrowed, 0);
         assert!(only.toolbar_stepper.is_none(), "nowhere to step to");
     }
 
@@ -1042,7 +1136,7 @@ mod tests {
         let p = summary("Apex", &[&apex], 3);
         let catalog = catalog(vec![p.clone()], vec![apex]);
         let screen = loaded_screen(&p, Vec::new());
-        let view = screen.view(&catalog, &ProjectsList::default());
+        let view = screen.view(&catalog, &ProjectsList::default(), 0);
         let labels: Vec<&str> = view.properties.iter().map(|r| r.label.as_str()).collect();
         assert_eq!(
             labels,
@@ -1065,15 +1159,130 @@ mod tests {
         let screen = ProjectDetailScreen::new(ProjectId::new_v7());
         assert_eq!(
             screen
-                .view(&catalog, &ProjectsList::default())
+                .view(&catalog, &ProjectsList::default(), 0)
                 .banner
                 .as_deref(),
             Some("That project no longer exists")
         );
         catalog.mark_stale();
         assert_eq!(
-            screen.view(&catalog, &ProjectsList::default()).name,
+            screen.view(&catalog, &ProjectsList::default(), 0).name,
             "Loading…"
         );
+    }
+
+    fn threads_loaded(screen: &mut ProjectDetailScreen, token: u64, titles: &[&str], active: u32) {
+        let project_id = screen.project_id();
+        let items = titles
+            .iter()
+            .map(|t| crate::chat_list::tests::item(t, 1, false, false))
+            .collect();
+        screen.update(
+            Event::Threads {
+                project_id,
+                event: scoped_chats::Event::Loaded {
+                    token,
+                    more: false,
+                    page: ot_client::Page { items, next: None },
+                    counts: Some(ot_client::domain::ChatCounts {
+                        active,
+                        ..Default::default()
+                    }),
+                },
+            },
+            true,
+        );
+    }
+
+    fn tab_strip(view: &ProjectDetailView) -> Vec<(&str, Option<u32>, bool)> {
+        view.tabs
+            .iter()
+            .map(|t| (t.label.as_str(), t.count, t.selected))
+            .collect()
+    }
+
+    #[test]
+    fn plans_is_the_default_tab_and_the_tabs_count_plans_and_threads() {
+        let apex = repo("apex", false);
+        let p = summary("P", &[&apex], 5);
+        let catalog = catalog(vec![p.clone()], vec![apex]);
+        let mut screen = loaded_screen(&p, vec![plan_in(p.project.id, None)]);
+        let view = screen.view(&catalog, &ProjectsList::default(), 0);
+        assert_eq!(view.tab, ProjectTab::Plans);
+        assert_eq!(
+            tab_strip(&view),
+            [("Plans", Some(5), true), ("Threads", None, false)],
+            "no thread count until chat.counts answers"
+        );
+        assert!(view.threads.is_none(), "the list draws only under Threads");
+        assert_eq!(view.plan_groups.len(), 1);
+
+        threads_loaded(&mut screen, 1, &["one", "two"], 3);
+        let view = screen.view(&catalog, &ProjectsList::default(), 0);
+        assert_eq!(
+            tab_strip(&view),
+            [("Plans", Some(5), true), ("Threads", Some(3), false)],
+            "settled threads count too"
+        );
+    }
+
+    #[test]
+    fn switching_to_threads_shows_the_list_without_reading_it_again() {
+        let apex = repo("apex", false);
+        let p = summary("P", &[&apex], 1);
+        let catalog = catalog(vec![p.clone()], vec![apex]);
+        let mut screen = loaded_screen(&p, Vec::new());
+        threads_loaded(&mut screen, 1, &["one"], 1);
+        assert_eq!(screen.update(Event::SetTab(ProjectTab::Threads), true), []);
+        let view = screen.view(&catalog, &ProjectsList::default(), 0);
+        assert_eq!(view.tab, ProjectTab::Threads);
+        assert_eq!(
+            tab_strip(&view),
+            [("Plans", Some(1), false), ("Threads", Some(1), true)]
+        );
+        let threads = view.threads.expect("the Threads tab's list");
+        let titles: Vec<&str> = threads.rows.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(titles, ["one"]);
+        assert!(threads.rows[0].actions.is_empty(), "rows are read-only");
+
+        screen.update(Event::SetTab(ProjectTab::Plans), true);
+        let view = screen.view(&catalog, &ProjectsList::default(), 0);
+        assert_eq!(view.tab, ProjectTab::Plans);
+        assert!(view.threads.is_none());
+    }
+
+    #[test]
+    fn the_threads_tab_reads_its_list_when_the_page_could_not() {
+        let apex = repo("apex", false);
+        let p = summary("P", &[&apex], 0);
+        let id = p.project.id;
+        let mut screen = ProjectDetailScreen::new(id);
+        // Opened offline: nothing is read.
+        assert_eq!(screen.update(Event::Opened, true), []);
+        screen.set_online(true);
+        assert_eq!(
+            screen.update(Event::SetTab(ProjectTab::Threads), true),
+            [Effect::LoadScopedChats {
+                scope: ChatScope::Project(id),
+                token: 1,
+                after: None
+            }]
+        );
+        // In flight already: switching away and back does not read it twice.
+        screen.update(Event::SetTab(ProjectTab::Plans), true);
+        assert_eq!(screen.update(Event::SetTab(ProjectTab::Threads), true), []);
+    }
+
+    #[test]
+    fn the_setup_state_shows_no_tabs() {
+        let p = summary("P", &[], 0);
+        let catalog = catalog(vec![p.clone()], Vec::new());
+        let mut screen = loaded_screen(&p, Vec::new());
+        screen.update(Event::SetTab(ProjectTab::Threads), true);
+        let view = screen.view(&catalog, &ProjectsList::default(), 0);
+        assert!(view.setup.is_some());
+        assert!(view.tabs.is_empty());
+        assert!(view.threads.is_none());
+        assert_eq!(view.tab, ProjectTab::Plans);
     }
 }

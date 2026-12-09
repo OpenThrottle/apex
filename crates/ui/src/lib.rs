@@ -93,9 +93,9 @@ pub use ot_app_core::{
     ActionsInput, AddAction, AddRepositoryInput, ConnectionStatus, Credentials, DaemonLifecycle,
     DictationEngine, DictationSink, Intent, IssueCredentialInput, IssuePickerKind,
     IssueSettingsInput, IssuesInput, McpImportInput, McpInput, ModelAvailability, ModelSink,
-    PublishInput, RepositoryDetailInput, RepositorySkillsInput, RepositoryTab, RewindInput,
-    SettingsPage, SourceError, Tab, ThreadRepositoriesInput, TokenStore, WidthClass,
-    demo_tracker_intents, source_from_env, source_from_env_with,
+    ProjectDetailInput, ProjectTab, PublishInput, RepositoryDetailInput, RepositorySkillsInput,
+    RepositoryTab, RewindInput, SettingsPage, SourceError, Tab, ThreadRepositoriesInput,
+    TokenStore, WidthClass, demo_tracker_intents, source_from_env, source_from_env_with,
 };
 pub use pair_phone::{PairingScreen, QrScanner};
 pub use repository_sheets::{FolderPanel, PanelFuture, WorkspacePanel};

@@ -148,6 +148,7 @@ pub mod schedule_detail;
 pub mod schedule_editor;
 pub mod scheduled;
 pub mod scheduled_worktrees;
+pub mod scoped_chats;
 pub mod search;
 pub mod session_commands;
 pub mod settings;
@@ -355,8 +356,9 @@ pub use projects::{
     ProjectDetailView, ProjectGroupView, ProjectKeyHintView, ProjectMissingFolderView,
     ProjectOpenWorkView, ProjectPlanGroupView, ProjectPlanProgressView, ProjectPlanRowView,
     ProjectRepositoryRowView, ProjectRowView, ProjectSetupStepKind, ProjectSetupStepView,
-    ProjectSetupView, ProjectsGroupBy, ProjectsGroupChoiceView, ProjectsInput, ProjectsSort,
-    ProjectsSortChoiceView, ProjectsTab, ProjectsTabView, ProjectsView, RepositoryChoiceView,
+    ProjectSetupView, ProjectTab, ProjectsGroupBy, ProjectsGroupChoiceView, ProjectsInput,
+    ProjectsSort, ProjectsSortChoiceView, ProjectsTab, ProjectsTabView, ProjectsView,
+    RepositoryChoiceView,
 };
 pub use properties::{PropertyPickerView, PropertyRowView};
 pub use publish::{PublishIncompleteView, PublishInput, PublishView};
@@ -413,6 +415,7 @@ pub use scheduled_worktrees::{
     ScheduledWorktreeGroupView, ScheduledWorktreeInput, ScheduledWorktreeRowView,
     ScheduledWorktreesView, format_bytes,
 };
+pub use scoped_chats::ScopedChatsView;
 pub use search::{SearchGroupView, SearchHitView, SearchView, SourceKind};
 pub use session_commands::{
     SessionActionView, SessionCommand, SessionDividerKind, SessionDividerView, SlashCommandView,
