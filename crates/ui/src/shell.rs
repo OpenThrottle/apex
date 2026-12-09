@@ -553,6 +553,7 @@ pub fn Shell(view: AppView) -> Element {
         div { class: "{app_class}",
             commander::CommanderHotkey {}
             crate::shortcuts::ShortcutKeys { chords: view.action_chords.clone() }
+            crate::page_scroll::PageScroll { request: view.page_scroll }
             Hotkeys {
                 can_history_back: view.can_go_history_back,
                 can_history_forward: view.can_go_forward,
@@ -1019,10 +1020,12 @@ fn PrimaryButton(primary: PrimaryActionView) -> Element {
 
 /// The tabs under the "Work" heading, in order.
 const WORK_TABS: [Tab; 3] = [Tab::Chats, Tab::Scheduled, Tab::Issues];
-/// The tabs under the "Library" heading, in order.
-const LIBRARY_TABS: [Tab; 4] = [Tab::Projects, Tab::Repositories, Tab::Search, Tab::Usage];
+/// The tabs under the "Library" heading, in order. Search is not one (plan 01a25804): the sidebar's
+/// search field opens the commander instead, and the Search screen stays reachable from there, by
+/// deep link, and from the bottom bar of a narrow window, which has no search field.
+const LIBRARY_TABS: [Tab; 3] = [Tab::Projects, Tab::Repositories, Tab::Usage];
 
-/// The key that opens the commander, as the sidebar's jump field shows it.
+/// The key that opens the commander, as the sidebar's search field shows it.
 const fn jump_hint() -> &'static str {
     if cfg!(target_os = "macos") {
         "⌘K"
@@ -1031,7 +1034,7 @@ const fn jump_hint() -> &'static str {
     }
 }
 
-/// The sidebar: a jump field that opens the commander, Plans first with the live plans nested
+/// The sidebar: a search field that opens the commander, Plans first with the live plans nested
 /// under it, then the Work and Library sections, and Settings with the connection state at the
 /// foot. Settings' pages are in its own sidebar (`settings_nav`), not here. On a narrow window the same buttons are the bottom bar, without the extras.
 #[component]
@@ -1060,10 +1063,14 @@ fn TabBar(
     };
     rsx! {
         nav { class: "tabs", aria_label: "Primary",
-            div { class: "brand", "OpenThrottle" }
+            div { class: "brand",
+                // Decorative: the wordmark beside it names the app.
+                img { class: "brand-logo", src: crate::logo_src(), alt: "" }
+                "OpenThrottle"
+            }
             button {
                 class: "tab-jump",
-                title: "Jump to a plan, a thread or a command",
+                title: "Search plans, threads and commands",
                 onclick: move |_| send(Intent::OpenCommander),
                 svg {
                     class: "tab-icon",
@@ -1074,10 +1081,10 @@ fn TabBar(
                     stroke_linecap: "round",
                     path { d: "{tab_icon(Tab::Search)}" }
                 }
-                span { class: "tab-jump-label", "Jump to…" }
+                span { class: "tab-jump-label", "Search" }
                 span { class: "tab-jump-key mono", "{jump_hint()}" }
             }
-            // The middle scrolls; the brand and jump field above and the foot below stay put.
+            // The middle scrolls; the brand and search field above and the foot below stay put.
             div { class: "tab-scroll",
                 div { class: "tab-section",
                     {button(Tab::Plans)}
@@ -1108,6 +1115,8 @@ fn TabBar(
                     for tab in LIBRARY_TABS {
                         {button(tab)}
                     }
+                    // Only the bottom bar draws it: a narrow window hides the search field.
+                    div { class: "tab-narrow-only", {button(Tab::Search)} }
                 }
             }
             div { class: "tab-foot",

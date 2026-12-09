@@ -228,6 +228,13 @@ pub enum Intent {
     /// Undo a [`Intent::HistoryBack`] (⌘→ / ⌘]). Any other navigation clears what it could
     /// return to; the view's `can_go_forward` says whether it would do anything.
     HistoryForward,
+    /// The page on show is scrolled `offset` pixels from its start, as the UI measures its main
+    /// scroll column. Kept with the screen in the history, so [`Intent::HistoryBack`] can put
+    /// the page back where it was (see [`PageScrollView`]). A UI sends it when scrolling settles,
+    /// not for every pixel.
+    SetPageScroll {
+        offset: i32,
+    },
     /// Reload what is on screen.
     Refresh,
     /// The connection banner's "Try again": try the daemon now, as a new start.
@@ -1731,6 +1738,8 @@ pub struct AppView {
     pub can_go_history_back: bool,
     /// `Intent::HistoryForward` does something.
     pub can_go_forward: bool,
+    /// Where the page on show starts: a UI scrolls there each time `seq` changes.
+    pub page_scroll: PageScrollView,
     pub connection: ConnectionView,
     /// The screen on show failed its last refresh; `None` while all is well, loading included.
     /// Both apps draw it as one banner (see [`crate::ScreenProblem`]).
@@ -1759,6 +1768,17 @@ pub struct AppView {
     pub toolbar: Option<RouteToolbarView>,
 }
 
+/// Where the page on show should be scrolled (plan 01a25804). `seq` counts navigations: when it
+/// changes, the UI scrolls the page's main scroll column to `offset` pixels from its start, once
+/// the page has drawn enough to reach it. `offset` is where the page was left when
+/// [`Intent::HistoryBack`] returned to it, and 0 (the top) after every other navigation,
+/// [`Intent::HistoryForward`] included.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PageScrollView {
+    pub seq: u64,
+    pub offset: i32,
+}
+
 /// The app model.
 #[derive(Debug)]
 pub struct App {
@@ -1769,6 +1789,10 @@ pub struct App {
     stack: Vec<Route>,
     /// Earlier stacks, newest last, for `Intent::HistoryBack`; see [`History`].
     history: History,
+    /// Where the page on show is scrolled, as the UI last said (`Intent::SetPageScroll`).
+    scroll_offset: i32,
+    /// Where the UI was last told to scroll the page.
+    page_scroll: PageScrollView,
     plans: PlansScreen,
     /// The plans under Plans in the sidebar: running, blocked or out of contact.
     live_plans: LivePlans,
@@ -2005,6 +2029,8 @@ impl App {
             link: Connection::new(config_starting_grace, restored),
             stack: vec![Route::Plans],
             history: History::default(),
+            scroll_offset: 0,
+            page_scroll: PageScrollView::default(),
             plans,
             live_plans: LivePlans::default(),
             live_threads: LiveThreads::new(live_threads_clock),
@@ -2134,8 +2160,10 @@ impl App {
         // Every stack change, wherever it comes from (an intent, a palette row, a started run, a
         // saved project, a delete), is one step in the history, except a history move itself.
         let before = self.stack.clone();
+        let scroll_before = self.scroll_offset;
         let deleted = deleted_route(&event);
         self.history.moved = false;
+        self.history.restored_scroll = None;
         let mut effects = self.apply(event);
         effects.extend(self.start_resumed());
         self.resolve_toasts(&mut effects);
@@ -2143,7 +2171,15 @@ impl App {
         effects.extend(self.actions_sync());
         effects.extend(self.new_thread_sync());
         if !self.history.moved && self.stack != before {
-            self.history.record(before.clone());
+            self.history.record(before.clone(), scroll_before);
+        }
+        if self.stack != before {
+            // Another page: where it was left when the history went back to it, else its top.
+            self.scroll_offset = self.history.restored_scroll.take().unwrap_or(0);
+            self.page_scroll = PageScrollView {
+                seq: self.page_scroll.seq + 1,
+                offset: self.scroll_offset,
+            };
         }
         let was_in_settings = matches!(before.last(), Some(Route::Settings(_)));
         if !was_in_settings && matches!(self.stack.last(), Some(Route::Settings(_))) {
@@ -2236,7 +2272,11 @@ impl App {
                 Vec::new()
             }
             Event::Actions(event) => self.actions_event(event),
-            Event::Terminal(event) => self.terminals.update(event),
+            Event::Terminal(event) => {
+                let mut effects = self.terminals.update(event);
+                effects.extend(self.first_shell());
+                effects
+            }
             Event::Search(event) => {
                 let effects = self.search.update(event);
                 self.settings.set_search_mode(self.search.last_mode());
@@ -3877,14 +3917,18 @@ impl App {
                     Vec::new()
                 }
             }
-            Intent::HistoryBack => match self.history.back(&self.stack) {
+            Intent::HistoryBack => match self.history.back(&self.stack, self.scroll_offset) {
                 Some(stack) => {
                     self.stack = stack;
                     self.enter()
                 }
                 None => Vec::new(),
             },
-            Intent::HistoryForward => match self.history.forward(&self.stack) {
+            Intent::SetPageScroll { offset } => {
+                self.scroll_offset = offset;
+                Vec::new()
+            }
+            Intent::HistoryForward => match self.history.forward(&self.stack, self.scroll_offset) {
                 Some(stack) => {
                     self.stack = stack;
                     self.enter()
@@ -5682,6 +5726,7 @@ impl App {
             can_go_back: self.stack.len() > 1,
             can_go_history_back: self.history.can_go_back(),
             can_go_forward: self.history.can_go_forward(),
+            page_scroll: self.page_scroll,
             connection,
             problem,
             commander,
@@ -6031,10 +6076,20 @@ const HISTORY_CAP: usize = 100;
 /// stack showing it with it.
 #[derive(Debug, Default)]
 struct History {
-    back: Vec<Vec<Route>>,
-    forward: Vec<Vec<Route>>,
+    back: Vec<HistoryEntry>,
+    forward: Vec<HistoryEntry>,
     /// The event being applied moved through the history, so its stack change is not recorded.
     moved: bool,
+    /// The event being applied went back to a page: where that page was scrolled when it was
+    /// left. Going forward restores none, so the page starts at its top.
+    restored_scroll: Option<i32>,
+}
+
+/// One step of the history: the screens, and how far the top one was scrolled when it was left.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HistoryEntry {
+    stack: Vec<Route>,
+    scroll: i32,
 }
 
 impl History {
@@ -6042,9 +6097,9 @@ impl History {
         !stack.is_empty() && stack.last() != Some(&Route::ProjectEditor)
     }
 
-    fn push(list: &mut Vec<Vec<Route>>, stack: Vec<Route>) {
-        if Self::revisitable(&stack) && list.last() != Some(&stack) {
-            list.push(stack);
+    fn push(list: &mut Vec<HistoryEntry>, stack: Vec<Route>, scroll: i32) {
+        if Self::revisitable(&stack) && list.last().is_none_or(|last| last.stack != stack) {
+            list.push(HistoryEntry { stack, scroll });
             if list.len() > HISTORY_CAP {
                 list.remove(0);
             }
@@ -6058,33 +6113,37 @@ impl History {
         self.moved = true;
     }
 
-    /// The stack was `previous` before a navigation: remember it and forget anything forward.
-    fn record(&mut self, previous: Vec<Route>) {
-        Self::push(&mut self.back, previous);
+    /// The stack was `previous`, scrolled to `scroll`, before a navigation: remember it and
+    /// forget anything forward.
+    fn record(&mut self, previous: Vec<Route>, scroll: i32) {
+        Self::push(&mut self.back, previous, scroll);
         self.forward.clear();
     }
 
-    /// The stack to go back to from `current`, which becomes the way forward.
-    fn back(&mut self, current: &[Route]) -> Option<Vec<Route>> {
-        let stack = Self::pop(&mut self.back, current)?;
-        Self::push(&mut self.forward, current.to_vec());
+    /// The stack to go back to from `current` (scrolled to `scroll`), which becomes the way
+    /// forward. Where that stack was scrolled is left in `restored_scroll`.
+    fn back(&mut self, current: &[Route], scroll: i32) -> Option<Vec<Route>> {
+        let entry = Self::pop(&mut self.back, current)?;
+        Self::push(&mut self.forward, current.to_vec(), scroll);
         self.moved = true;
-        Some(stack)
+        self.restored_scroll = Some(entry.scroll);
+        Some(entry.stack)
     }
 
-    /// The stack to go forward to from `current`, which becomes the way back.
-    fn forward(&mut self, current: &[Route]) -> Option<Vec<Route>> {
-        let stack = Self::pop(&mut self.forward, current)?;
-        Self::push(&mut self.back, current.to_vec());
+    /// The stack to go forward to from `current` (scrolled to `scroll`), which becomes the way
+    /// back. The page it lands on starts at its top.
+    fn forward(&mut self, current: &[Route], scroll: i32) -> Option<Vec<Route>> {
+        let entry = Self::pop(&mut self.forward, current)?;
+        Self::push(&mut self.back, current.to_vec(), scroll);
         self.moved = true;
-        Some(stack)
+        Some(entry.stack)
     }
 
-    /// The newest stack of `list` that differs from `current`.
-    fn pop(list: &mut Vec<Vec<Route>>, current: &[Route]) -> Option<Vec<Route>> {
-        while let Some(stack) = list.pop() {
-            if stack != current {
-                return Some(stack);
+    /// The newest entry of `list` whose stack differs from `current`.
+    fn pop(list: &mut Vec<HistoryEntry>, current: &[Route]) -> Option<HistoryEntry> {
+        while let Some(entry) = list.pop() {
+            if entry.stack != current {
+                return Some(entry);
             }
         }
         None
@@ -6101,8 +6160,8 @@ impl History {
     /// `route` is gone: drop every stack showing it.
     fn forget(&mut self, route: &Route) {
         for list in [&mut self.back, &mut self.forward] {
-            list.retain(|stack| !stack.contains(route));
-            list.dedup();
+            list.retain(|entry| !entry.stack.contains(route));
+            list.dedup_by(|a, b| a.stack == b.stack);
         }
     }
 }
@@ -9950,6 +10009,72 @@ mod tests {
     }
 
     #[test]
+    fn history_back_restores_the_scroll_and_every_other_navigation_starts_at_the_top() {
+        let scrolled = |app: &mut App, offset: i32| {
+            intent(app, Intent::SetPageScroll { offset });
+        };
+        let mut app = app();
+        let start = app.view().page_scroll;
+        assert_eq!(start.offset, 0);
+        scrolled(&mut app, 420);
+        assert_eq!(
+            app.view().page_scroll,
+            start,
+            "a report asks the UI for nothing"
+        );
+
+        // A new navigation starts at the top, and asks the UI to go there.
+        let plan_id = PlanId::new_v7();
+        open_plan(&mut app, plan_id);
+        let on_plan = app.view().page_scroll;
+        assert_eq!((on_plan.seq, on_plan.offset), (start.seq + 1, 0));
+        scrolled(&mut app, 900);
+        open_tab(&mut app, Tab::Repositories);
+        assert_eq!(app.view().page_scroll.offset, 0);
+        scrolled(&mut app, 55);
+
+        // Back puts each page where it was left.
+        intent(&mut app, Intent::HistoryBack);
+        assert_eq!(screen_name(&app), "detail");
+        let back = app.view().page_scroll;
+        assert_eq!((back.seq, back.offset), (on_plan.seq + 2, 900));
+        intent(&mut app, Intent::HistoryBack);
+        assert_eq!(screen_name(&app), "plans");
+        assert_eq!(app.view().page_scroll.offset, 420);
+
+        // Forward starts at the top, even on a page that was left scrolled.
+        intent(&mut app, Intent::HistoryForward);
+        assert_eq!(screen_name(&app), "detail");
+        assert_eq!(app.view().page_scroll.offset, 0);
+        intent(&mut app, Intent::HistoryForward);
+        assert_eq!(screen_name(&app), "repositories");
+        let forward = app.view().page_scroll;
+        assert_eq!(forward.offset, 0);
+
+        // What Forward passed stays where it was left for the next Back: the plan was left at
+        // its top this time, the list at 420 still.
+        intent(&mut app, Intent::HistoryBack);
+        assert_eq!(app.view().page_scroll.offset, 0);
+        scrolled(&mut app, 30);
+        intent(&mut app, Intent::HistoryBack);
+        assert_eq!(app.view().page_scroll.offset, 420);
+
+        // A history move that goes nowhere asks for nothing.
+        let seq = app.view().page_scroll.seq;
+        intent(&mut app, Intent::HistoryBack);
+        assert_eq!(app.view().page_scroll.seq, seq);
+        // The pop of the navigation bar's back button is a new navigation: the top.
+        intent(&mut app, Intent::HistoryForward);
+        scrolled(&mut app, 77);
+        intent(&mut app, Intent::Back);
+        assert_eq!(screen_name(&app), "plans");
+        assert_eq!(app.view().page_scroll.offset, 0);
+        intent(&mut app, Intent::HistoryBack);
+        assert_eq!(screen_name(&app), "detail");
+        assert_eq!(app.view().page_scroll.offset, 77);
+    }
+
+    #[test]
     fn history_counts_back_as_a_step_and_a_new_navigation_clears_forward() {
         let mut app = app();
         let plan_id = PlanId::new_v7();
@@ -10087,7 +10212,7 @@ mod tests {
             app.history
                 .back
                 .iter()
-                .all(|stack| !stack.contains(&Route::Repository(gone)))
+                .all(|entry| !entry.stack.contains(&Route::Repository(gone)))
         );
         // The list it fell back to is where it already is: back goes to the kept repository.
         intent(&mut app, Intent::HistoryBack);
@@ -10112,7 +10237,7 @@ mod tests {
             app.history
                 .back
                 .iter()
-                .all(|stack| !stack.contains(&Route::Project(project)))
+                .all(|entry| !entry.stack.contains(&Route::Project(project)))
         );
     }
 

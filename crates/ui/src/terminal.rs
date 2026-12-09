@@ -244,7 +244,7 @@ const mac = /Mac|iPhone|iPad/.test(navigator.platform);
 // The line-editing chords (app-core's `terminal_chords`, in the look) come first: ⌘← ⌘→ ⌘⌫ ⌥⌫ send
 // readline bytes, ⌥← ⌥→ move by word, ⌘↑ ⌘↓ scroll. Every other ⌘ chord belongs to the app (the menu,
 // the palette, action shortcuts): ⌘C and ⌘V reach xterm's own copy and paste handlers through the
-// Edit menu, with bracketed paste when the shell asked for it. Option stays Option otherwise. Ctrl
+// Edit menu, with bracketed paste when the shell asked for it, and ⌘K comes back as `clearScreen`. Option stays Option otherwise. Ctrl
 // chords go to the shell untouched.
 const chordOf = (event) => {
   if (event.ctrlKey || event.shiftKey || (event.metaKey && !mac)) return undefined;
@@ -301,9 +301,14 @@ const retheme = () => {
   measure();
 };
 scheme.addEventListener('change', retheme);
+// ⌘K while this terminal has the keyboard (the commander's key handler and the menu call it): drop
+// the scrollback and everything above the cursor's line, which becomes the first line.
+const clearScreen = () => { term.clearSelection(); term.clear(); };
+window.__otTerminalClear = clearScreen;
 const watch = setInterval(() => {
   if (host.isConnected) return;
   clearInterval(watch);
+  if (window.__otTerminalClear === clearScreen) delete window.__otTerminalClear;
   observer.disconnect();
   scheme.removeEventListener('change', retheme);
   term.dispose();
@@ -1081,6 +1086,15 @@ mod tests {
         // The widget maps from its own last row and selects with xterm's own API.
         assert!(PANE.contains("buffer.length - 1 - hit.up"));
         assert!(PANE.contains("term.select(") && PANE.contains("term.clearSelection()"));
+    }
+
+    #[test]
+    fn the_focused_widget_offers_its_clear_to_the_commander_key() {
+        // ⌘K reaches the widget through this hook: xterm's `clear` drops the scrollback too.
+        assert!(PANE.contains("window.__otTerminalClear = clearScreen"));
+        assert!(PANE.contains("term.clear()"));
+        // A widget that went away takes its hook with it, unless a newer widget owns it.
+        assert!(PANE.contains("if (window.__otTerminalClear === clearScreen) delete"));
     }
 
     #[test]

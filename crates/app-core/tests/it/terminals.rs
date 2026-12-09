@@ -1557,3 +1557,55 @@ async fn find_opens_a_hidden_panel_and_hiding_the_panel_closes_the_bar() -> anyh
         .await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn showing_an_empty_panel_starts_one_shell() -> anyhow::Result<()> {
+    let daemon = quick();
+    let (controller, frames) = start(&daemon);
+    frames
+        .until("connected", |v| v.terminal_panel.can_new_terminal)
+        .await?;
+    // No terminal anywhere: the toggle shows the panel and starts a shell, as + would.
+    controller.intent(Intent::ToggleTerminalPanel);
+    let view = frames
+        .until("the first shell", |v| {
+            v.terminal_panel.open
+                && v.terminal_panel.tabs.len() == 1
+                && terminal(v).is_some_and(|t| t.title.starts_with("zsh · ") && !t.loading)
+        })
+        .await?;
+    assert!(view.terminal_panel.tabs[0].focused);
+    assert_eq!(daemon.terminals_now().len(), 1);
+
+    // Hiding and showing a panel that has a tab starts nothing more.
+    controller.intent(Intent::ToggleTerminalPanel);
+    frames.until("hidden", |v| !v.terminal_panel.open).await?;
+    controller.intent(Intent::ToggleTerminalPanel);
+    let view = frames
+        .until("shown again", |v| {
+            v.terminal_panel.open && terminal(v).is_some_and(|t| !t.loading)
+        })
+        .await?;
+    assert_eq!(view.terminal_panel.tabs.len(), 1);
+    assert_eq!(daemon.terminals_now().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn showing_a_panel_that_has_a_terminal_starts_no_shell() -> anyhow::Result<()> {
+    let daemon = quick();
+    let (controller, frames) = start(&daemon);
+    run(&daemon, &controller, &frames, "Tests", "cargo nextest run").await?;
+    controller.intent(Intent::ToggleTerminalPanel);
+    frames.until("hidden", |v| !v.terminal_panel.open).await?;
+    controller.intent(Intent::ToggleTerminalPanel);
+    let view = frames
+        .until("shown again", |v| {
+            v.terminal_panel.open && terminal(v).is_some_and(|t| !t.loading && t.end_offset > 0)
+        })
+        .await?;
+    assert_eq!(view.terminal_panel.tabs.len(), 1);
+    assert_eq!(view.terminal_panel.tabs[0].title, "Tests");
+    assert_eq!(daemon.terminals_now().len(), 1);
+    Ok(())
+}

@@ -101,7 +101,8 @@ pub struct TerminalChord {
 /// The line-editing chords of both terminals (plan a80e5bd0), as Terminal.app and iTerm2's natural
 /// text editing map them: readline and zle control bytes, not new features. ⌘← is ^A, ⌘→ is ^E,
 /// ⌘⌫ is ^U and ⌥⌫ is ^W; ⌥← and ⌥→ move by word (ESC b, ESC f); ⌘↑ and ⌘↓ scroll to the top and
-/// the bottom. Every other ⌘ chord belongs to the app (⌘C, ⌘V, ⌘K, ⌘W, ⌘J, …). The Dioxus and
+/// the bottom. Every other ⌘ chord belongs to the app (⌘C, ⌘V, ⌘W, ⌘J, …), which gives ⌘K back to
+/// the Dioxus terminal to clear its screen and scrollback. The Dioxus and
 /// SwiftUI terminals both read this, so they cannot drift.
 #[must_use]
 pub fn terminal_chords() -> Vec<TerminalChord> {
@@ -340,6 +341,18 @@ struct Seen {
     dismissed: HashSet<TerminalId>,
 }
 
+/// The shell a panel starts by itself when its toggle opens it with no terminal to show (plan
+/// 01a25804), so nobody lands on the empty panel and has to press +.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum FirstShell {
+    #[default]
+    No,
+    /// Owed, once the list is known to be empty: the panel may have opened before the list came.
+    Wanted,
+    /// Asked of the daemon and not answered yet: closing and reopening the panel asks no second.
+    Asked,
+}
+
 /// The panel and its terminals.
 #[derive(Debug)]
 pub struct Terminals {
@@ -361,6 +374,7 @@ pub struct Terminals {
     search: TerminalSearch,
     /// The close confirm on screen (plan 01a2445b).
     pending_close: Option<PendingClose>,
+    first_shell: FirstShell,
 }
 
 impl Terminals {
@@ -372,6 +386,7 @@ impl Terminals {
             loaded: false,
             open: false,
             focused: None,
+            first_shell: FirstShell::No,
             online: false,
             list_generation: 0,
             attach_generation: 0,
@@ -385,6 +400,10 @@ impl Terminals {
 
     pub(crate) fn set_online(&mut self, online: bool) {
         self.online = online;
+        if !online {
+            // An answer that was owed may never come, and a shell is not started on reconnect.
+            self.first_shell = FirstShell::No;
+        }
         for model in &mut self.models {
             model.set_online(online);
         }
@@ -484,7 +503,10 @@ impl Terminals {
                 }
             }
             Event::Ran(outcome) => self.shown(outcome, "Could not run the action"),
-            Event::Opened(outcome) => self.shown(outcome, "Could not open a terminal"),
+            Event::Opened(outcome) => {
+                self.first_shell = FirstShell::No;
+                self.shown(outcome, "Could not open a terminal")
+            }
             Event::Restarted { old, outcome } => {
                 let replaced = outcome.is_ok();
                 let effects = self.shown(outcome, "Could not restart the terminal");
@@ -813,16 +835,44 @@ impl Terminals {
 
     // ----- what the user does -----
 
+    /// Show or hide the panel. Showing it with no terminal owes a shell: see
+    /// [`Self::take_first_shell`].
     pub(crate) fn toggle(&mut self) -> Vec<Effect> {
         self.open = !self.open;
         self.banner = None;
         if !self.open {
             self.search.close();
         }
+        if self.first_shell != FirstShell::Asked {
+            self.first_shell = if self.open && self.online && self.models.is_empty() {
+                FirstShell::Wanted
+            } else {
+                FirstShell::No
+            };
+        }
         if self.open && self.focused.is_none() {
             self.focused = self.models.last().map(|m| m.id().clone());
         }
         self.follow()
+    }
+
+    /// Whether to start the shell the toggle owes, now: the panel is still open, and the list is
+    /// current (read since the last connect) and empty. True once per shell; a terminal that
+    /// showed up meanwhile settles the debt instead. The caller opens the shell, since it knows
+    /// which folder "current" is.
+    pub(crate) fn take_first_shell(&mut self) -> bool {
+        if self.first_shell != FirstShell::Wanted {
+            return false;
+        }
+        if !self.open || !self.models.is_empty() {
+            self.first_shell = FirstShell::No;
+            return false;
+        }
+        if !(self.online && self.loaded && self.seen.is_none()) {
+            return false;
+        }
+        self.first_shell = FirstShell::Asked;
+        true
     }
 
     pub(crate) fn focus(&mut self, id: &TerminalId) -> Vec<Effect> {

@@ -47,7 +47,9 @@ button:disabled, [aria-disabled=true] { cursor: not-allowed; }
   background: var(--ot-color-surface-raised);
   border-right: 1px solid var(--ot-color-border);
 }
-.brand { font-weight: 700; padding: var(--ot-space-sm) var(--ot-space-md) var(--ot-space-lg); }
+.brand { display: flex; align-items: center; gap: var(--ot-space-sm); font-weight: 700; padding: var(--ot-space-sm) var(--ot-space-md) var(--ot-space-lg); }
+/* The mark beside the wordmark: its own blue and yellow, on either scheme. */
+.brand-logo { height: calc(20px * var(--ot-text-scale)); width: auto; flex: none; }
 .tab {
   display: flex;
   align-items: center;
@@ -65,7 +67,7 @@ button:disabled, [aria-disabled=true] { cursor: not-allowed; }
 /* Pushed to the trailing edge; smaller than the label so a row is as tall with a count as without. */
 .tab-count { margin-left: auto; font-size: var(--ot-font-size-caption); font-weight: 400; font-variant-numeric: tabular-nums; color: var(--ot-color-text-muted); }
 .tab-icon { width: calc(18px * var(--ot-text-scale)); height: calc(18px * var(--ot-text-scale)); flex: none; }
-/* The jump field: it opens the commander, like Cmd+K. */
+/* The search field: it opens the commander, like Cmd+K. */
 .tab-jump {
   display: flex;
   align-items: center;
@@ -81,10 +83,12 @@ button:disabled, [aria-disabled=true] { cursor: not-allowed; }
 .tab-jump:hover { color: var(--ot-color-text); }
 .tab-jump-label { flex: 1; }
 .tab-jump-key { font-size: var(--ot-font-size-caption); }
+/* A tab only the narrow bottom bar shows (Search, which the sidebar's search field replaces). */
+.tab-narrow-only { display: none; }
 /* A section of tabs under a quiet heading. */
 .tab-section { display: flex; flex-direction: column; gap: var(--ot-space-xxs); margin-bottom: var(--ot-space-md); }
 .tab-heading { padding: 0 var(--ot-space-md) var(--ot-space-xs); font-size: var(--ot-font-size-caption); color: var(--ot-color-text-muted); }
-/* The sections between the jump field and the foot: they take the room left and scroll, keeping
+/* The sections between the search field and the foot: they take the room left and scroll, keeping
    a few rows' worth even when the foot is tall. */
 .tab-scroll { flex: 1 1 0; min-height: calc(96px * var(--ot-text-scale)); overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: var(--ot-space-xxs); }
 /* Settings and the connection, pinned to the bottom. */
@@ -209,9 +213,9 @@ button:disabled, [aria-disabled=true] { cursor: not-allowed; }
   .tab { flex: 1; flex-direction: column; gap: var(--ot-space-xxs); text-align: center; background: none !important; font-size: var(--ot-font-size-caption); }
   .tab.selected { color: var(--ot-color-tone-active); }
   .tab-count { display: none; }
-  /* The bottom bar is the plain row of tabs: no jump field, headings, live plans or footer. */
+  /* The bottom bar is the plain row of tabs: no search field, headings, live plans or footer. */
   .tab-jump, .tab-heading, .live-plans, .tab-connection { display: none; }
-  .tab-scroll, .tab-section, .tab-foot { display: contents; }
+  .tab-scroll, .tab-section, .tab-foot, .tab-narrow-only { display: contents; }
   .segmented.settings-pages { display: flex; flex-wrap: wrap; }
 }
 

@@ -26,7 +26,8 @@
 //!   demos; the demo's seeded ids run `00000000-0000-7000-8000-0000000103e9` upward).
 //! - `OT_APP_OPEN_SCHEDULE=<id>` opens a schedule and `OT_APP_OPEN_SCHEDULE_EDITOR=<id>|new` its editor
 //!   (screenshots; the demo's schedules are `00000000-0000-7000-8000-000000001770` upward).
-//! - `OT_APP_WINDOW_SIZE=980x700` sets the window's size in points (screenshots).
+//! - `OT_APP_WINDOW_SIZE=980x700` sets the window's size in points (screenshots); without it the
+//!   window opens maximized.
 //! - The text size (View menu, Cmd/Ctrl +, −, 0) is kept in `~/.openthrottle/apex/app-prefs.json`.
 //! - On macOS 26 the chat composer dictates on device (Cmd+Shift+M), through the SwiftUI app's
 //!   SpeechAnalyzer engine linked in as a static library (`build.rs`, `src/dictation.rs`).
@@ -537,17 +538,40 @@ fn repository_flow(script: &str) -> Vec<Intent> {
         .collect()
 }
 
-/// 980x700, or `OT_APP_WINDOW_SIZE=<width>x<height>` (screenshots of what is below the fold).
+/// `OT_APP_WINDOW_SIZE=<width>x<height>` in points, when it is set and parses (screenshots of what
+/// is below the fold). `None` opens the window maximized.
 #[cfg(feature = "desktop")]
-fn window_size() -> dioxus::desktop::LogicalSize<f64> {
-    let (width, height) = std::env::var("OT_APP_WINDOW_SIZE")
-        .ok()
-        .and_then(|size| {
-            let (w, h) = size.split_once('x')?;
-            Some((w.parse().ok()?, h.parse().ok()?))
-        })
-        .unwrap_or((980.0, 700.0));
-    dioxus::desktop::LogicalSize::new(width, height)
+fn window_size() -> Option<dioxus::desktop::LogicalSize<f64>> {
+    parse_window_size(&std::env::var("OT_APP_WINDOW_SIZE").ok()?)
+}
+
+#[cfg(feature = "desktop")]
+fn parse_window_size(size: &str) -> Option<dioxus::desktop::LogicalSize<f64>> {
+    let (width, height) = size.split_once('x')?;
+    Some(dioxus::desktop::LogicalSize::new(
+        width.trim().parse().ok()?,
+        height.trim().parse().ok()?,
+    ))
+}
+
+/// The size a maximized window returns to when the user un-zooms it.
+#[cfg(feature = "desktop")]
+const RESTORED_WINDOW_SIZE: (f64, f64) = (980.0, 700.0);
+
+/// The main window: maximized, filling the screen's visible frame (not full screen), unless
+/// `OT_APP_WINDOW_SIZE` asks for a fixed size.
+#[cfg(feature = "desktop")]
+fn main_window() -> dioxus::desktop::WindowBuilder {
+    let window = dioxus::desktop::WindowBuilder::new().with_title("OpenThrottle");
+    match window_size() {
+        Some(size) => window.with_inner_size(size),
+        None => {
+            let (width, height) = RESTORED_WINDOW_SIZE;
+            window
+                .with_inner_size(dioxus::desktop::LogicalSize::new(width, height))
+                .with_maximized(true)
+        }
+    }
 }
 
 /// The app icon, the same hand-supplied PNG the SwiftUI app's asset catalog compiles.
@@ -591,11 +615,7 @@ fn main() {
     };
     let builder = dioxus::LaunchBuilder::new().with_context(Boot { launch, pair });
     #[cfg(feature = "desktop")]
-    let config = dioxus::desktop::Config::new().with_window(
-        dioxus::desktop::WindowBuilder::new()
-            .with_title("OpenThrottle")
-            .with_inner_size(window_size()),
-    );
+    let config = dioxus::desktop::Config::new().with_window(main_window());
     // xterm.js, as text the page evaluates when it is idle, so the first terminal waits for nothing.
     #[cfg(feature = "desktop")]
     let config = config.with_custom_head(ot_ui::terminal_head());
@@ -652,7 +672,12 @@ fn Root() -> Element {
                     ot_ui::history_forward();
                 }
             } else if menu::is_commander(event) {
-                ot_ui::toggle_commander();
+                // Cmd+K: clears the terminal that has the keyboard, else opens the commander.
+                spawn(async move {
+                    if !ot_ui::terminal_takes_commander_key().await {
+                        ot_ui::toggle_commander();
+                    }
+                });
             } else if menu::is_sidebar(event) {
                 ot_ui::toggle_sidebar();
             } else if menu::is_session_details(event) {

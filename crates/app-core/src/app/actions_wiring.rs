@@ -157,7 +157,11 @@ impl App {
                 .parse()
                 .map_or_else(|_| Vec::new(), |id| self.run_action(id)),
             Intent::RunActionShortcut { chord } => self.run_shortcut(&chord),
-            Intent::ToggleTerminalPanel => self.terminals.toggle(),
+            Intent::ToggleTerminalPanel => {
+                let mut effects = self.terminals.toggle();
+                effects.extend(self.first_shell());
+                effects
+            }
             Intent::NewTerminal => self.new_terminal(),
             Intent::StepTerminal { direction } => self.terminals.step(direction),
             Intent::CloseFocusedTerminal => self.terminals.close_focused(),
@@ -238,6 +242,16 @@ impl App {
             .actions_repository()
             .and_then(|repository_id| self.repository_checkout(repository_id));
         self.terminals.open_shell(checkout_id)
+    }
+
+    /// Start the shell the panel owes after its toggle opened it with no terminal (plan 01a25804):
+    /// at once, or when the list it was waiting for turns out empty.
+    pub(super) fn first_shell(&mut self) -> Vec<Effect> {
+        if self.terminals.take_first_shell() {
+            self.new_terminal()
+        } else {
+            Vec::new()
+        }
     }
 
     /// A chord from the UI: run the current repository's action that has it, if any.

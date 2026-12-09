@@ -189,7 +189,7 @@ pub use agent_clients_settings::{
     AgentSetupView, AgentTestView, IssuedTokenView,
 };
 pub use agents::{AgentInstallView, AgentPathNoteView, AgentRowView, DriverChoiceView};
-pub use app::{App, AppConfig, AppView, Event, Intent, ScreenView, Tab, TabEntry};
+pub use app::{App, AppConfig, AppView, Event, Intent, PageScrollView, ScreenView, Tab, TabEntry};
 pub use appearance::{
     AppearancePageView, AppearancePrefs, AppearanceScheme, AppearanceView, FontChoice,
     FontChoiceView, FontDesign, FontRowView, PaletteSwatchView, SchemeChoiceView,

@@ -34,6 +34,7 @@ mod model_download;
 mod needs_you;
 mod new_thread;
 mod page;
+mod page_scroll;
 mod pair_phone;
 mod pairing;
 mod phone;
@@ -99,7 +100,7 @@ pub use pair_phone::{PairingScreen, QrScanner};
 pub use repository_sheets::{FolderPanel, PanelFuture, WorkspacePanel};
 pub use shortcuts::{
     close_focused_terminal, new_terminal, terminal_close_confirm_open, terminal_has_focus,
-    toggle_session_details, toggle_sidebar, toggle_terminal,
+    terminal_takes_commander_key, toggle_session_details, toggle_sidebar, toggle_terminal,
 };
 pub use terminal::head as terminal_head;
 pub use text_scale::{TextScale, TextZoom, use_text_scale, zoom};
@@ -115,6 +116,22 @@ const APP_CSS: Asset = asset!("/assets/app.css");
 /// bundles the app, so a plain `cargo run -p ot-app` would otherwise open unstyled.
 const TOKENS_CSS_INLINE: &str = include_str!("../assets/tokens.css");
 const APP_CSS_INLINE: &str = include_str!("../assets/app.css");
+/// The OpenThrottle mark the sidebar's brand row shows: two colours on a transparent ground, cropped
+/// to the artwork. Linked and inlined as the stylesheets are.
+const LOGO_SVG: Asset = asset!("/assets/logo.svg");
+const LOGO_SVG_INLINE: &str = include_str!("../assets/logo.svg");
+
+/// The mark's `src`: the `dx` asset under `dx serve`, else a `data:` URL of the compiled-in file.
+pub(crate) fn logo_src() -> String {
+    if dioxus::cli_config::is_cli_enabled() {
+        LOGO_SVG.to_string()
+    } else {
+        use base64::Engine as _;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(LOGO_SVG_INLINE);
+        format!("data:image/svg+xml;base64,{encoded}")
+    }
+}
+
 /// xterm.js's stylesheet (vendored, MIT; see `assets/vendor/xterm/`), always inline: the terminal
 /// script is inlined too, so nothing is fetched at runtime.
 const XTERM_CSS_INLINE: &str = include_str!("../assets/vendor/xterm/xterm.css");
