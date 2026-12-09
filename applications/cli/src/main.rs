@@ -1,13 +1,14 @@
 //! `ot`: the command-line tool.
 //!
 //! Agent hooks are subcommands of this one binary (ADR-05), so no hook needs Node or a script.
-//! `ot thread` drives chats from a shell (plan 01a23a7f). `ot model` fetches the embedding model. `ot settings` reads and changes the daemon's settings (plan 01a239ed). `ot doctor` reports health (ADR-21); `ot pair`, `ot devices` and `ot phone-access` pair and manage phones (ADR-10); `ot daemon start|stop|status` runs `otd` headless (ADR-12). `ot import v1` copies v1's data in (ADR-18). `ot triage` drafts a bug report for review (plan 01a23a7f).
+//! `ot thread` drives chats from a shell (plan 01a23a7f); `ot loop start` starts a plan's loop (plan 01a25c4d). `ot model` fetches the embedding model. `ot settings` reads and changes the daemon's settings (plan 01a239ed). `ot doctor` reports health (ADR-21); `ot pair`, `ot devices` and `ot phone-access` pair and manage phones (ADR-10); `ot daemon start|stop|status` runs `otd` headless (ADR-12). `ot import v1` copies v1's data in (ADR-18). `ot triage` drafts a bug report for review (plan 01a23a7f).
 
 mod browser;
 mod chain;
 mod cli_tools;
 mod daemon;
 mod doctor;
+mod loop_cmd;
 mod mcp;
 mod mcp_register;
 mod model;
@@ -109,6 +110,14 @@ enum Command {
     Chain {
         #[command(subcommand)]
         action: chain::Action,
+    },
+    /// Start a plan's loop from a shell, as the app's Start does, and with `--wait` follow its run
+    /// until it settles; stop a loop; show the active loops or a plan's latest run (OT plan
+    /// 01a25c4d). A wait's exit code says how the run ended.
+    #[command(after_long_help = loop_cmd::EXIT_CODES)]
+    Loop {
+        #[command(subcommand)]
+        action: loop_cmd::Action,
     },
     /// Read the terminals the daemon holds: list them, or print what one shows as plain text
     /// (OT plan 01a2445b). Read-only.
@@ -261,6 +270,10 @@ fn main() -> anyhow::Result<()> {
         Command::Repo { action } => repo::run(action),
         Command::Project { action } => project::run(action),
         Command::Chain { action } => chain::run(action),
+        Command::Loop { action } => match loop_cmd::run(action)? {
+            0 => Ok(()),
+            code => std::process::exit(i32::from(code)),
+        },
         Command::Terminal { action } => terminal::run(action),
         Command::Thread { action } => match thread::run(action)? {
             0 => Ok(()),

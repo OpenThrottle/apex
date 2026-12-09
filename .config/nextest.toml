@@ -37,11 +37,12 @@ filter = """
     (package(otd) & kind(test)
         & (test(/^loop_runs::/) | test(/^lifecycle::/) | test(/^cli_mcp::/) | test(/^cli_repo::/)))
     | (package(ot-mcp) & kind(test))
+    | (package(ot) & kind(test) & test(/^loop_cmd::/))
     | (package(ot-chat) & kind(test) & test(/^apps::/))
     | (package(ot-loop) & test(/^forge::forgejo::/))
 """
 test-group = "heavy"
 
 [[profile.default.scripts]]
-filter = "(package(otd) | package(ot-mcp)) & kind(test)"
+filter = "(package(otd) | package(ot-mcp) | (package(ot) & test(/^loop_cmd::/))) & kind(test)"
 setup = "test-bins"
