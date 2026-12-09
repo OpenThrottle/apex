@@ -25,7 +25,10 @@ pub fn TaskScreen(view: TaskDetailView, online: bool) -> Element {
     let plan_id = view.plan_id.clone();
     let rail_plan = view.plan_id.clone();
     let wide: Wide = use_context();
-    let wide = wide.0();
+    // The rail is a column only with room left for the task beside it and the properties (an
+    // upright iPad Pro or a window under 1100px keeps the sheet), as on the issue and skill screens.
+    let roomy_context = try_use_context::<crate::common::Roomy>();
+    let inline = wide.0() && roomy_context.is_none_or(|roomy| roomy.0());
     let open_task = use_callback(move |task_id: String| {
         send(Intent::OpenTask {
             plan_id: plan_id.clone(),
@@ -50,7 +53,7 @@ pub fn TaskScreen(view: TaskDetailView, online: bool) -> Element {
             rail: rsx! {
                 // Keyed by plan: stepping within a plan keeps this element (and its scroll position).
                 TaskRail {
-                    inline: None,
+                    inline: Some(inline),
                     key: "{rail_plan}",
                     view: view.rail.clone(),
                     title: "Tasks",
@@ -70,7 +73,7 @@ pub fn TaskScreen(view: TaskDetailView, online: bool) -> Element {
                 "data-step-next": "{view.stepper.as_ref().is_some_and(|s| s.next_id.is_some())}",
                 ScreenBanner { banner: view.banner.clone(), tone: view.banner_tone }
                 header { class: "task-head",
-                    if !wide {
+                    if !inline {
                         button {
                             class: "btn run-bar-btn",
                             onclick: move |_| send(Intent::SetTaskRailOpen { open: true }),

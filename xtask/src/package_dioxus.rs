@@ -44,6 +44,8 @@ const DICTATION_USAGE: &[(&str, &str)] = &[
 ];
 const LOCAL_NETWORK_USAGE: &str =
     "OpenThrottle connects to the OpenThrottle daemon on your Mac over your local network.";
+/// The pairing screen's Scan QR code (`applications/app/src/qr_scan.rs`).
+const CAMERA_USAGE: &str = "OpenThrottle scans the QR code on your Mac to pair this phone.";
 
 pub(crate) fn run(
     root: &Path,
@@ -141,7 +143,10 @@ pub(crate) fn mobile(
     // and which `sign_ios` makes from the finished app anyway.
     let mut dx = dx(root, "build")?;
     dx.args(["--ios", "--target", triple])
-        .args(["--no-default-features", "--features", "mobile"]);
+        .args(["--no-default-features", "--features", "mobile"])
+        // `dx` does not pass an iOS floor to cargo, so rustc would link for iOS 10, below the Swift
+        // QR scanner `build.rs` links in. Use the floor `package-ios` builds for.
+        .env("IPHONEOS_DEPLOYMENT_TARGET", "17.0");
     if simulator {
         // The simulator shares this Mac's file system, so the app reads the local daemon's socket.
         let home = std::env::var("HOME").context("HOME is not set")?;
@@ -167,6 +172,7 @@ pub(crate) fn mobile(
         "NSLocalNetworkUsageDescription",
         LOCAL_NETWORK_USAGE,
     )?;
+    plist_set(&plist, "NSCameraUsageDescription", CAMERA_USAGE)?;
     // `dx` names a launch storyboard it does not ship, so iOS cannot draw a launch screen; an
     // empty UILaunchScreen gives the system's plain one.
     plist_delete(&plist, "UILaunchStoryboardName")?;

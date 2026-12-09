@@ -474,8 +474,8 @@ pub fn Icon(d: &'static str, class: Option<&'static str>, filled: Option<bool>) 
     }
 }
 
-/// Whether the window is wide enough for the sidebar layout (the `700px` breakpoint in
-/// `app.css`); the shell keeps it current and wide-only panels (the Needs-you column, the changes review) read it.
+/// Whether the window is wide enough for the sidebar layout (wider than 700px, and 1024px on a touch
+/// screen: the narrow query in `app.css`); the shell keeps it current and wide-only panels (the Needs-you column, the changes review) read it.
 #[derive(Clone, Copy)]
 pub(crate) struct Wide(pub Signal<bool>);
 

@@ -1,22 +1,50 @@
 //! Pairing this phone with a Mac's daemon (ADR-10): the first screen on iOS, before there is a
-//! daemon to talk to. The user pastes the code `ot pair --payload-only` (or the Mac's Settings ›
+//! daemon to talk to. The user scans or pastes the code `ot pair` (or the Mac's Settings ›
 //! Devices) shows, checks where it points, names the phone and pairs.
 //!
 //! The screen is app-core's [`PairScreen`]: this view keeps it in a signal, draws its `PairView`,
 //! forwards edits as events and runs its one effect (the exchange, on the app runtime). It decides
-//! nothing itself. The QR scanner comes later.
+//! nothing itself. On a phone with a camera the shell also hands it a [`QrScanner`], and the screen
+//! offers to scan the QR code instead of pasting.
+
+use std::sync::Arc;
 
 use dioxus::prelude::*;
 use ot_app_core::Tone;
 use ot_app_core::pairing::{self, Credentials, Effect, PairScreen};
 
+use crate::PanelFuture;
 use crate::common::{ActionButton, Banner};
+
+/// The platform's QR code scanner (the camera, on iOS): it resolves to the text of the first code
+/// it reads, or `None` when the user cancels. Shaped like [`crate::FolderPanel`].
+#[derive(Clone)]
+pub struct QrScanner(pub Arc<dyn Fn() -> PanelFuture + Send + Sync>);
+
+impl PartialEq for QrScanner {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for QrScanner {}
+
+impl std::fmt::Debug for QrScanner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("QrScanner")
+    }
+}
 
 /// The pairing screen. `device_name` is what the phone is called unless the user renames it;
 /// `on_paired` gets the credentials once, when the daemon has issued them. Storing them (Keychain,
-/// `source::save_credentials`) and connecting is the caller's job.
+/// `source::save_credentials`) and connecting is the caller's job. `scanner`, when the platform has
+/// one, adds a Scan QR code button whose result fills in the pairing code.
 #[component]
-pub fn PairingScreen(device_name: String, on_paired: EventHandler<Credentials>) -> Element {
+pub fn PairingScreen(
+    device_name: String,
+    on_paired: EventHandler<Credentials>,
+    #[props(default)] scanner: Option<QrScanner>,
+) -> Element {
     let mut screen = use_signal(|| PairScreen::new(device_name));
     let view = screen.read().view();
 
@@ -28,6 +56,20 @@ pub fn PairingScreen(device_name: String, on_paired: EventHandler<Credentials>) 
         }
     };
 
+    // Open the scanner and put what it read into the code field, as if pasted.
+    let scan = move |scanner: QrScanner| {
+        spawn(async move {
+            let Some(code) = (scanner.0)().await else {
+                return;
+            };
+            let effects =
+                screen.with_mut(|screen| screen.update(pairing::Event::PayloadChanged(code)));
+            for effect in effects {
+                run(screen, effect, on_paired);
+            }
+        });
+    };
+
     rsx! {
         crate::Stylesheets {}
         document::Title { "Pair with your Mac" }
@@ -37,11 +79,25 @@ pub fn PairingScreen(device_name: String, on_paired: EventHandler<Credentials>) 
                     h1 { class: "pair-title", "Pair with your Mac" }
                     p { class: "pair-sub",
                         "On your Mac, run "
-                        code { "ot pair --payload-only" }
+                        code { "ot pair" }
                         ", or open OpenThrottle's Settings › Devices and choose Pair a phone. Phone access must be on."
+                        if scanner.is_some() {
+                            " Then scan the QR code it shows, or paste the code."
+                        }
                     }
                 }
                 div { class: "card pair-card",
+                    if let Some(scanner) = scanner.clone() {
+                        div { class: "pair-scan",
+                            button {
+                                class: "btn",
+                                r#type: "button",
+                                disabled: view.busy,
+                                onclick: move |_| scan(scanner.clone()),
+                                "Scan QR code"
+                            }
+                        }
+                    }
                     label { class: "pair-field",
                         div { class: "field-label", "Pairing code" }
                         textarea {
@@ -126,6 +182,22 @@ mod tests {
     fn the_screen_builds() {
         fn page() -> Element {
             rsx! { PairingScreen { device_name: "iPhone".to_owned(), on_paired: |_| {} } }
+        }
+        let mut dom = VirtualDom::new(page);
+        dom.rebuild_in_place();
+    }
+
+    #[test]
+    fn the_screen_builds_with_a_scanner() {
+        fn page() -> Element {
+            let scanner = QrScanner(Arc::new(|| Box::pin(async { None })));
+            rsx! {
+                PairingScreen {
+                    device_name: "iPhone".to_owned(),
+                    on_paired: |_| {},
+                    scanner: Some(scanner),
+                }
+            }
         }
         let mut dom = VirtualDom::new(page);
         dom.rebuild_in_place();

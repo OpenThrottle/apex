@@ -84,16 +84,18 @@ use ot_app_core::AppView;
 pub use ot_app_core::driver;
 use ot_app_core::driver::{Controller, Options, Source, ViewSink};
 /// What a launcher does with [`PairingScreen`]'s credentials: keep them, then connect.
-pub use ot_app_core::source::{remote_source, save_credentials};
+pub use ot_app_core::source::{
+    load_credentials_with, remote_source, save_credentials, save_credentials_with,
+};
 pub use ot_app_core::{
     ActionsInput, AddAction, AddRepositoryInput, ConnectionStatus, Credentials, DaemonLifecycle,
     DictationEngine, DictationSink, Intent, IssueCredentialInput, IssuePickerKind,
     IssueSettingsInput, IssuesInput, McpImportInput, McpInput, ModelAvailability, ModelSink,
     PublishInput, RepositoryDetailInput, RepositorySkillsInput, RepositoryTab, RewindInput,
-    SettingsPage, SourceError, Tab, ThreadRepositoriesInput, WidthClass, demo_tracker_intents,
-    source_from_env,
+    SettingsPage, SourceError, Tab, ThreadRepositoriesInput, TokenStore, WidthClass,
+    demo_tracker_intents, source_from_env, source_from_env_with,
 };
-pub use pair_phone::PairingScreen;
+pub use pair_phone::{PairingScreen, QrScanner};
 pub use repository_sheets::{FolderPanel, PanelFuture, WorkspacePanel};
 pub use shortcuts::{
     close_focused_terminal, new_terminal, terminal_close_confirm_open, terminal_has_focus,

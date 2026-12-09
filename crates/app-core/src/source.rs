@@ -45,11 +45,21 @@ fn error<T>(message: impl Into<String>) -> Result<T, SourceError> {
     Err(SourceError(message.into()))
 }
 
+/// Where a launcher keeps the device token instead of the credentials file (the iOS Keychain).
+pub trait TokenStore {
+    /// Keep `token`, replacing any token already kept.
+    fn save(&self, token: &str) -> Result<(), SourceError>;
+    /// The kept token, or `None` when there is none.
+    fn load(&self) -> Result<Option<String>, SourceError>;
+}
+
 /// What is on disk. Its own type so the wire shape does not follow `Credentials` by accident.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Stored {
-    token: String,
+    /// Absent when a [`TokenStore`] keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    token: Option<String>,
     device_id: String,
     device_name: String,
     fingerprint: String,
@@ -58,15 +68,37 @@ struct Stored {
 
 /// Write `credentials` to `path`, mode 0600, atomically. Makes the folder (0700) if it is missing.
 pub fn save_credentials(path: &Path, credentials: &Credentials) -> Result<(), SourceError> {
-    use std::io::Write as _;
-    let stored = Stored {
-        token: credentials.token.clone(),
-        device_id: credentials.device_id.clone(),
-        device_name: credentials.device_name.clone(),
-        fingerprint: credentials.fingerprint.clone(),
-        addresses: credentials.addresses.clone(),
+    save_credentials_with(path, credentials, None)
+}
+
+/// [`save_credentials`], keeping the token in `tokens` (and out of the file) when there is one.
+pub fn save_credentials_with(
+    path: &Path,
+    credentials: &Credentials,
+    tokens: Option<&dyn TokenStore>,
+) -> Result<(), SourceError> {
+    let token = match tokens {
+        Some(store) => {
+            store.save(&credentials.token)?;
+            None
+        }
+        None => Some(credentials.token.clone()),
     };
-    let text = serde_json::to_vec_pretty(&stored)
+    write_stored(
+        path,
+        &Stored {
+            token,
+            device_id: credentials.device_id.clone(),
+            device_name: credentials.device_name.clone(),
+            fingerprint: credentials.fingerprint.clone(),
+            addresses: credentials.addresses.clone(),
+        },
+    )
+}
+
+fn write_stored(path: &Path, stored: &Stored) -> Result<(), SourceError> {
+    use std::io::Write as _;
+    let text = serde_json::to_vec_pretty(stored)
         .map_err(|err| SourceError(format!("encoding the credentials: {err}")))?;
     let io =
         |what: &str, err: std::io::Error| SourceError(format!("{what} {}: {err}", path.display()));
@@ -117,6 +149,15 @@ fn others_can_read(_path: &Path, _meta: &std::fs::Metadata) -> Option<u32> {
 
 /// Read the credentials at `path`; refuses a file other users can read.
 pub fn load_credentials(path: &Path) -> Result<Credentials, SourceError> {
+    load_credentials_with(path, None)
+}
+
+/// [`load_credentials`], taking the token from `tokens` when there is one. A token still in the
+/// file (written before the store was used) is moved into the store and dropped from the file.
+pub fn load_credentials_with(
+    path: &Path,
+    tokens: Option<&dyn TokenStore>,
+) -> Result<Credentials, SourceError> {
     let meta = std::fs::metadata(path).map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
             SourceError(format!(
@@ -136,7 +177,7 @@ pub fn load_credentials(path: &Path) -> Result<Credentials, SourceError> {
     }
     let bytes = std::fs::read(path)
         .map_err(|err| SourceError(format!("cannot read {}: {err}", path.display())))?;
-    let stored: Stored = serde_json::from_slice(&bytes).map_err(|err| {
+    let mut stored: Stored = serde_json::from_slice(&bytes).map_err(|err| {
         SourceError(format!(
             "{} is not a credentials file: {err}",
             path.display()
@@ -150,8 +191,29 @@ pub fn load_credentials(path: &Path) -> Result<Credentials, SourceError> {
             path.display()
         ));
     }
+    let token = match (stored.token.take(), tokens) {
+        (Some(token), Some(store)) => {
+            store.save(&token)?;
+            // Best effort: the store has the token now, and a failed rewrite is retried next time.
+            let _ = write_stored(path, &stored);
+            token
+        }
+        (Some(token), None) => token,
+        (None, Some(store)) => store.load()?.ok_or_else(|| {
+            SourceError(format!(
+                "the device token for {} is missing from the Keychain; pair again",
+                path.display()
+            ))
+        })?,
+        (None, None) => {
+            return error(format!(
+                "{} has no device token; pair again",
+                path.display()
+            ));
+        }
+    };
     Ok(Credentials {
-        token: stored.token,
+        token,
         device_id: stored.device_id,
         device_name: stored.device_name,
         fingerprint: stored.fingerprint,
@@ -198,6 +260,16 @@ pub fn source_from_env(
     env: &dyn Fn(&str) -> Option<String>,
     home: &Path,
 ) -> Result<Source, SourceError> {
+    source_from_env_with(env, home, None)
+}
+
+/// [`source_from_env`], keeping the device token in `tokens` when there is one (see
+/// [`save_credentials_with`] and [`load_credentials_with`]).
+pub fn source_from_env_with(
+    env: &dyn Fn(&str) -> Option<String>,
+    home: &Path,
+    tokens: Option<&dyn TokenStore>,
+) -> Result<Source, SourceError> {
     let var = |name: &str| env(name).filter(|value| !value.trim().is_empty());
     match var("OT_SOURCE").as_deref() {
         Some("daemon") => Ok(Source::Daemon {
@@ -209,10 +281,10 @@ pub fn source_from_env(
             if let Some(payload) = var("OT_PAIRING_PAYLOAD") {
                 let name = var("OT_DEVICE_NAME").unwrap_or_else(|| DEFAULT_DEVICE_NAME.to_owned());
                 let credentials = pair_blocking(&payload, &name)?;
-                save_credentials(&path, &credentials)?;
+                save_credentials_with(&path, &credentials, tokens)?;
                 return Ok(remote_source(&credentials));
             }
-            load_credentials(&path).map(|credentials| remote_source(&credentials))
+            load_credentials_with(&path, tokens).map(|credentials| remote_source(&credentials))
         }
         _ => Ok(Source::Demo(Demo {
             autostart: var("OT_DEMO_AUTOSTART").is_some(),
@@ -380,6 +452,79 @@ mod tests {
             load_credentials(&path).is_err(),
             "an incomplete file is refused"
         );
+        Ok(())
+    }
+
+    /// A [`TokenStore`] in memory, standing in for the Keychain.
+    #[derive(Default)]
+    struct MemoryTokens(std::sync::Mutex<Option<String>>);
+
+    impl TokenStore for MemoryTokens {
+        fn save(&self, token: &str) -> Result<(), SourceError> {
+            *self.0.lock().map_err(|_| SourceError("poisoned".into()))? = Some(token.to_owned());
+            Ok(())
+        }
+
+        fn load(&self) -> Result<Option<String>, SourceError> {
+            Ok(self
+                .0
+                .lock()
+                .map_err(|_| SourceError("poisoned".into()))?
+                .clone())
+        }
+    }
+
+    #[test]
+    fn a_token_store_keeps_the_token_out_of_the_file() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("remote.json");
+        let tokens = MemoryTokens::default();
+        save_credentials_with(&path, &credentials(), Some(&tokens))?;
+        let text = std::fs::read_to_string(&path)?;
+        assert!(!text.contains(&credentials().token), "{text}");
+        assert!(!text.contains("\"token\""), "{text}");
+        assert_eq!(tokens.load()?, Some(credentials().token));
+        assert_eq!(load_credentials_with(&path, Some(&tokens))?, credentials());
+
+        let source = source_from_env_with(
+            &env_of(&[
+                ("OT_SOURCE", "remote"),
+                ("OT_REMOTE_CREDENTIALS", &path.display().to_string()),
+            ]),
+            Path::new("/nonexistent"),
+            Some(&tokens),
+        )?;
+        assert!(matches!(&source, Source::Remote { token, .. } if *token == credentials().token));
+
+        // Without the token (the store was wiped, or no store is given), pair again.
+        let err = load_credentials(&path)
+            .err()
+            .map(|e| e.0)
+            .unwrap_or_default();
+        assert!(err.contains("pair again"), "{err}");
+        let empty = MemoryTokens::default();
+        let err = load_credentials_with(&path, Some(&empty))
+            .err()
+            .map(|e| e.0)
+            .unwrap_or_default();
+        assert!(
+            err.contains("Keychain") && err.contains("pair again"),
+            "{err}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_token_left_in_the_file_moves_into_the_store() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("remote.json");
+        save_credentials(&path, &credentials())?;
+        let tokens = MemoryTokens::default();
+        assert_eq!(load_credentials_with(&path, Some(&tokens))?, credentials());
+        assert_eq!(tokens.load()?, Some(credentials().token));
+        let text = std::fs::read_to_string(&path)?;
+        assert!(!text.contains(&credentials().token), "{text}");
+        assert_eq!(load_credentials_with(&path, Some(&tokens))?, credentials());
         Ok(())
     }
 

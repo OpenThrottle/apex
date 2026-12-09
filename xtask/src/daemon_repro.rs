@@ -1,13 +1,14 @@
-//! `cargo xtask daemon-repro`: install the packaged app as a first install and then as updates, and
-//! time how long each launch takes to reach its daemon (OT plan 1859ca43).
+//! `cargo xtask daemon-repro`: install the Dioxus app from `cargo xtask package-dioxus` as a first
+//! install and then as updates, and time how long each launch takes to reach its daemon (OT plan
+//! 1859ca43). The app's login-item agent is `applications/app/src/daemon_agent.rs`.
 //!
 //! The failure it exists for: an update replaces `otd`, the app re-registers its launchd agent
 //! while BackgroundTaskManagement still holds the old build's record, and the daemon stays down.
 //!
 //! It never touches the installed OpenThrottle. Each run installs a copy with its own identity:
-//! another bundle id (so its own login item and preferences), another agent label, a data folder
-//! and an app cache under `/tmp`, and no `ot` or `ot-mcp` (so the app's first-launch steps, which
-//! repair the MCP registration of the user's agent CLIs, do not run).
+//! another bundle id (so its own login item), another agent label (`OT_DAEMON_AGENT_PLIST`), a
+//! socket, database, daemon stamp and app cache under `/tmp`, and no `ot` or `ot-mcp` (so the app's
+//! first-launch `ot mcp repair`, which re-points the user's agent CLIs, does not run).
 
 use std::fs;
 use std::os::unix::net::UnixStream;
@@ -28,6 +29,8 @@ const SANDBOX: &str = "/tmp/ot-daemon-repro";
 const ENTITLEMENTS: &str = "native/apple/OpenThrottle.entitlements";
 /// Left out of the copy; see the module comment.
 const REMOVED_HELPERS: &[&str] = &["ot", "ot-mcp"];
+/// Where `cargo xtask package-dioxus` leaves the app on macOS.
+const PACKAGED: &str = "package/dioxus-macos/OpenThrottle.app";
 
 pub(crate) struct Options {
     /// Updates to install after the first install.
@@ -44,6 +47,8 @@ pub(crate) struct Options {
 
 struct Sandbox {
     root: PathBuf,
+    /// The app's executable in `Contents/MacOS` (`dx` names it, not us).
+    executable: String,
 }
 
 impl Sandbox {
@@ -53,6 +58,11 @@ impl Sandbox {
 
     fn stage(&self) -> PathBuf {
         self.root.join("stage/OpenThrottleRepro.app")
+    }
+
+    /// What the app wrote to stderr on launch number `launch`.
+    fn app_log(&self, launch: usize) -> PathBuf {
+        self.root.join(format!("app-{launch}.log"))
     }
 }
 
@@ -66,33 +76,38 @@ pub(crate) fn run(root: &Path, options: &Options) -> anyhow::Result<()> {
     if !cfg!(target_os = "macos") {
         bail!("daemon-repro drives launchd and SMAppService: macOS only");
     }
-    let packaged = target_dir(root)?.join("package/macos/OpenThrottle.app");
+    let packaged = target_dir(root)?.join(PACKAGED);
     if !packaged.is_dir() {
         bail!(
-            "{} is missing: run `cargo xtask package-macos` first",
+            "{} is missing: run `cargo xtask package-dioxus` first",
             packaged.display()
         );
     }
+    let executable = workspace::output(
+        Command::new("/usr/libexec/PlistBuddy")
+            .args(["-c", "Print :CFBundleExecutable"])
+            .arg(packaged.join("Contents/Info.plist")),
+    )?
+    .trim()
+    .to_owned();
     let sandbox = Sandbox {
         root: PathBuf::from(SANDBOX),
+        executable,
     };
-    remove_installed();
+    remove_installed(&sandbox);
+    // Its daemon stamp goes with it, so the first install starts with none.
     if sandbox.root.exists() {
         fs::remove_dir_all(&sandbox.root)?;
     }
     fs::create_dir_all(sandbox.root.join("data"))?;
-    // A first install has no recorded daemon stamp.
-    let _ = Command::new("defaults")
-        .args(["delete", BUNDLE_ID])
-        .output();
 
     let launched = launch_all(root, &packaged, &sandbox, options);
     let log = sandbox.root.join("lifecycle.log");
-    let saved = save_log(&log, options);
+    let saved = save_log(&log, &sandbox, options);
     if options.keep {
         println!("left installed: {INSTALLED} (data in {SANDBOX})");
     } else {
-        remove_installed();
+        remove_installed(&sandbox);
     }
     let launches = launched?;
     saved?;
@@ -136,7 +151,7 @@ fn launch_all(
             format!("update {build}")
         };
         stage(root, packaged, sandbox, build)?;
-        quit_app();
+        quit_app(sandbox);
         // The way a drag into /Applications replaces an app: every file is a new one.
         if Path::new(INSTALLED).exists() {
             fs::remove_dir_all(INSTALLED)?;
@@ -147,7 +162,7 @@ fn launch_all(
         let _ = fs::remove_file(sandbox.socket());
 
         let started = Instant::now();
-        let mut open = Command::new("open");
+        let mut open = open_app(sandbox, launches.len());
         if options.window_closed && build > 0 {
             // `-j` launches hidden, `-g` in the background: no window comes forward.
             open.args(["-g", "-j"]);
@@ -161,15 +176,27 @@ fn launch_all(
         launches.push(Launch { what, took });
     }
 
-    launches.push(launch_after_stop(sandbox, timeout)?);
+    let after_stop = launch_after_stop(sandbox, launches.len(), timeout)?;
+    launches.push(after_stop);
     Ok(launches)
+}
+
+/// `open`, sending the app's stderr (where `daemon_agent.rs` reports) to its log for `launch`.
+fn open_app(sandbox: &Sandbox, launch: usize) -> Command {
+    let mut open = Command::new("open");
+    open.arg("--stderr").arg(sandbox.app_log(launch));
+    open
 }
 
 /// Quit the app, stop the daemon the way `ot daemon stop` leaves it (a clean exit, which launchd
 /// does not restart), and time the next launch of the same build.
-fn launch_after_stop(sandbox: &Sandbox, timeout: Duration) -> anyhow::Result<Launch> {
+fn launch_after_stop(
+    sandbox: &Sandbox,
+    launch: usize,
+    timeout: Duration,
+) -> anyhow::Result<Launch> {
     let what = "launch after the daemon was stopped".to_owned();
-    quit_app();
+    quit_app(sandbox);
     // By label: launchd starts it as plain `otd`, so no path is there to match a process on.
     workspace::output(Command::new("launchctl").args(["kill", "TERM", &agent_target()?]))?;
     let asked = Instant::now();
@@ -180,7 +207,7 @@ fn launch_after_stop(sandbox: &Sandbox, timeout: Duration) -> anyhow::Result<Lau
         std::thread::sleep(Duration::from_millis(100));
     }
     let started = Instant::now();
-    workspace::run(Command::new("open").arg(INSTALLED))?;
+    workspace::run(open_app(sandbox, launch).arg(INSTALLED))?;
     let took = wait_for_socket(&sandbox.socket(), started, timeout);
     match took {
         Some(took) => println!("{what}: daemon reachable after {:.1} s", took.as_secs_f64()),
@@ -214,16 +241,16 @@ fn stage(root: &Path, packaged: &Path, sandbox: &Sandbox, build: u32) -> anyhow:
     let environment = serde_json::json!({
         "OT_SOURCE": "daemon",
         "OTD_SOCKET": sandbox.socket(),
+        "OT_DAEMON_AGENT_PLIST": format!("{AGENT_LABEL}.plist"),
         "OT_APP_CACHE_DIR": sandbox.root.join("cache"),
     })
     .to_string();
     let build_number = (build + 1).to_string();
-    let agent_plist_name = format!("{AGENT_LABEL}.plist");
     for (key, kind, value) in [
         ("CFBundleIdentifier", "-string", BUNDLE_ID),
         ("CFBundleName", "-string", "OpenThrottle Repro"),
+        ("CFBundleDisplayName", "-string", "OpenThrottle Repro"),
         ("CFBundleVersion", "-string", build_number.as_str()),
-        ("OTDaemonAgentPlist", "-string", agent_plist_name.as_str()),
         ("LSEnvironment", "-json", environment.as_str()),
     ] {
         workspace::run(
@@ -303,8 +330,8 @@ fn wait_for_socket(socket: &Path, started: Instant, timeout: Duration) -> Option
 
 /// Quit the copy the way a user does before replacing it, and wait for it to go: the daemon is a
 /// launchd agent and stays up.
-fn quit_app() {
-    let executable = format!("{INSTALLED}/Contents/MacOS/OpenThrottle");
+fn quit_app(sandbox: &Sandbox) {
+    let executable = format!("{INSTALLED}/Contents/MacOS/{}", sandbox.executable);
     let running = || {
         Command::new("pgrep")
             .args(["-f", &executable])
@@ -323,8 +350,8 @@ fn quit_app() {
 
 /// Stop the copy and its agent and delete it. The login item record goes when macOS next notices
 /// the app is gone.
-fn remove_installed() {
-    quit_app();
+fn remove_installed(sandbox: &Sandbox) {
+    quit_app(sandbox);
     if let Ok(target) = agent_target() {
         let _ = Command::new("launchctl")
             .args(["bootout", &target])
@@ -339,13 +366,13 @@ fn agent_target() -> anyhow::Result<String> {
     Ok(format!("gui/{}/{AGENT_LABEL}", uid.trim()))
 }
 
-/// What the app logged about its agent, and what launchd and the login item services said of it.
-fn save_log(file: &Path, options: &Options) -> anyhow::Result<()> {
+/// What the app reported about its agent on each launch, then what launchd and the login item
+/// services said of it.
+fn save_log(file: &Path, sandbox: &Sandbox, options: &Options) -> anyhow::Result<()> {
     // Generous: every launch at its timeout, plus staging and signing each build.
     let seconds = (u64::from(options.updates) + 2) * (options.timeout + 30);
     let predicate = format!(
-        "(subsystem == \"ai.openthrottle.apex\" AND category == \"daemon\") OR \
-         ((process == \"launchd\" OR process == \"smd\" OR process == \"backgroundtaskmanagementd\") \
+        "((process == \"launchd\" OR process == \"smd\" OR process == \"backgroundtaskmanagementd\") \
          AND eventMessage CONTAINS \"{AGENT_LABEL}\") OR \
          ((process == \"launchd\" OR process == \"xpcproxy\" OR process == \"amfid\" OR process == \"kernel\") \
          AND eventMessage CONTAINS \"{INSTALLED}/Contents/MacOS/otd\")"
@@ -359,7 +386,16 @@ fn save_log(file: &Path, options: &Options) -> anyhow::Result<()> {
         "--predicate",
         &predicate,
     ]))?;
-    fs::write(file, text).with_context(|| format!("writing {}", file.display()))
+    let mut saved = String::new();
+    for launch in 0.. {
+        let Ok(app) = fs::read_to_string(sandbox.app_log(launch)) else {
+            break;
+        };
+        saved.push_str(&format!("== app stderr, launch {launch}\n{app}\n"));
+    }
+    saved.push_str("== launchd and login items\n");
+    saved.push_str(&text);
+    fs::write(file, saved).with_context(|| format!("writing {}", file.display()))
 }
 
 #[cfg(test)]

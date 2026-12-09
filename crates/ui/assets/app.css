@@ -138,7 +138,7 @@ button:disabled, [aria-disabled=true] { cursor: not-allowed; }
 /* Settings' own sidebar (settings_nav.rs): on a wide window it stands in for the app sidebar;
    a narrow one keeps the bottom tab bar and the page picker instead. */
 .settings-nav { display: none; }
-@media (min-width: 701px) {
+@media (min-width: 1024px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
   .app.in-settings > .tabs:not(.settings-nav) { display: none; }
   .app.in-settings > .settings-nav { display: flex; }
 }
@@ -157,7 +157,7 @@ button:disabled, [aria-disabled=true] { cursor: not-allowed; }
 /* The narrow window's page picker; the Settings sidebar lists the pages on a wide one. */
 .segmented.settings-pages { display: none; }
 /* Cmd+B hides the sidebar; a narrow window keeps its bottom tab bar. */
-@media (min-width: 701px) { .app.sidebar-hidden .tabs { display: none; } }
+@media (min-width: 1024px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) { .app.sidebar-hidden .tabs { display: none; } }
 
 .header {
   display: flex;
@@ -189,8 +189,11 @@ button:disabled, [aria-disabled=true] { cursor: not-allowed; }
 .screen { flex: none; display: flex; flex-direction: column; gap: var(--ot-space-md); padding: var(--ot-space-lg); }
 .screen.run { flex: 1; min-height: 0; padding: 0; gap: 0; }
 
-@media (max-width: 700px) {
-  .sidebar-toggle { display: none; }
+/* Narrow is a window 700px wide or less, or a touch screen under 1024px: a phone either way up and an
+   iPad upright, where the sidebar and a details column leave the page too little room. The shell's
+   WIDE_LISTENER matches the opposite of this query. */
+@media (max-width: 700px), (max-width: 1023px) and (pointer: coarse) {
+  .icon-btn.sidebar-toggle { display: none; }
   .app { flex-direction: column; }
   .tabs {
     order: 2;
@@ -313,6 +316,7 @@ button.row:hover:not(:disabled) { background: var(--ot-color-border); }
 .pair-field .caption { margin-top: 0; }
 .pair-code { overflow-wrap: anywhere; }
 .pair-summary { overflow-wrap: anywhere; }
+.pair-scan .btn { width: 100%; }
 .pair-submit .action { max-width: none; }
 .pair-submit .btn { width: 100%; }
 .pair-failure { display: flex; flex-direction: column; gap: var(--ot-space-sm); }
@@ -2362,7 +2366,7 @@ button.loop-row-title:hover:not(:disabled) { color: var(--ot-color-tone-active);
 .loop-row-actions { flex: none; display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: var(--ot-space-xs); }
 .loop-chain-icon { flex: none; width: calc(16px * var(--ot-text-scale)); height: calc(16px * var(--ot-text-scale)); margin: var(--ot-space-xxs) 0 0; color: var(--ot-color-text-muted); }
 .loops-chain-fold { padding: var(--ot-space-md) var(--ot-space-lg); padding-left: calc(var(--ot-space-lg) + (var(--depth, 0) + 1) * var(--ot-space-xl)); border-bottom: 1px solid var(--ot-color-border); background: var(--ot-color-surface); }
-.loops-chains { display: grid; grid-template-columns: repeat(auto-fill, minmax(calc(320px * var(--ot-text-scale)), 1fr)); align-items: start; gap: var(--ot-space-md); }
+.loops-chains { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(calc(320px * var(--ot-text-scale)), 100%), 1fr)); align-items: start; gap: var(--ot-space-md); }
 .loops-recent-toggle { align-self: flex-start; display: flex; align-items: center; gap: var(--ot-space-xs); font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
 .lq-tools { display: flex; flex-wrap: wrap; gap: var(--ot-space-sm); }
 button.lq-drop { font: inherit; cursor: pointer; }
@@ -2407,4 +2411,85 @@ button.lq-drop:disabled { cursor: default; opacity: 0.6; }
   .swipe-edge { left: var(--ot-space-md); transition: opacity 120ms ease-out; }
   .swipe-edge.forward { left: auto; right: var(--ot-space-md); }
   .swipe-edge, .swipe-edge.shown, .swipe-edge.forward, .swipe-edge.forward.shown { transform: translateY(-50%); }
+}
+
+/* Phone and tablet (plan 01a25238). These rules come last so they win over each screen's wide layout. */
+@media (max-width: 700px), (max-width: 1023px) and (pointer: coarse) {
+  /* The bottom tab bar spans the width and scrolls sideways once the tabs outgrow it. */
+  .tabs { max-width: none; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; justify-content: flex-start; }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tab { flex: 1 0 auto; min-width: calc(64px * var(--ot-text-scale)); }
+}
+/* A phone on its side is short: the bottom tabs keep their icons and give up the visible labels (a
+   screen reader still hears them), so the page keeps more of the height. */
+@media (max-height: 500px) and (max-width: 1023px) and (pointer: coarse) {
+  .tabs { padding-block: var(--ot-space-xxs); padding-bottom: max(var(--ot-space-xxs), env(safe-area-inset-bottom)); }
+  .tab { position: relative; min-height: 0; }
+  .tab .tab-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
+/* A header too narrow for one row takes two: Back, the title and the icons, then the route toolbar
+   (status, stepper, menus, More and the primary action), with every secondary action in More. */
+.header { flex-wrap: wrap; row-gap: 0; }
+@container header (max-width: 560px) {
+  .header:has(> .pill, > .stepper, > .toolbar-btn, > .split-btn)::after { content: ""; order: 1; flex-basis: 100%; }
+  .header > .pill, .header > .stepper, .header > .toolbar-btn, .header > .split-btn { order: 2; margin-top: var(--ot-space-sm); }
+  .header .btn.toolbar-fold-first { display: none; }
+  .header .menu button.fold-entry-first { display: flex; }
+  .header .split-btn.more-fold-only { display: inline-flex; }
+}
+/* A list's head bar wraps its buttons under the filter when they do not fit beside it; with room it
+   is one row of the usual height. */
+.issues-head { height: auto; min-height: calc(52px * var(--ot-text-scale)); flex-wrap: wrap; row-gap: var(--ot-space-sm); padding-block: var(--ot-space-sm); }
+@media (max-width: 700px) {
+  /* Tab strips scroll sideways rather than widen the page. */
+  .utabs { min-width: 0; flex-shrink: 1; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+  .utabs::-webkit-scrollbar { display: none; }
+  /* List toolbars: the filter takes its own row and the buttons wrap under it from the left. */
+  .plans-filter { flex-basis: 100%; max-width: none; }
+  .plans-filter .plans-key { display: none; }
+  .plans-toolbar-actions { margin-left: 0; justify-content: flex-start; }
+  .issues-head .plans-filter { flex: 1 1 calc(150px * var(--ot-text-scale)); max-width: none; }
+  .issues-head .plans-toolbar-actions { flex: 0 1 auto; flex-wrap: wrap; }
+  .issues-tabs { flex-wrap: wrap; }
+  .issues-tabs .utabs { flex: 1 1 100%; }
+  .issues-filters { margin-left: 0; flex-wrap: wrap; padding-bottom: var(--ot-space-sm); }
+  /* A project or repository stacks its side column under the page, and the two scroll as one. */
+  .pg-body { flex-direction: column; overflow-y: auto; }
+  .pg-main, .pg-rail { flex: none; overflow-y: visible; }
+  .pg-main { padding: var(--ot-space-lg); }
+  .pg-rail { width: auto; border-left: 0; border-top: 1px solid var(--ot-color-border); }
+  /* A dialog's footer wraps: the reason takes its own row over the switches and buttons. */
+  .modal-foot { flex-wrap: wrap; justify-content: flex-end; }
+  .modal-foot .modal-reason { order: -1; flex-basis: 100%; }
+  /* Settings rows: the control drops under its label when both do not fit. */
+  .ws-row { flex-wrap: wrap; }
+  .ws-row-control { max-width: 100%; flex-wrap: wrap; }
+}
+/* A phone has no keyboard to drive the lists with: keep only the listing's note in the key strip. */
+@media (max-width: 700px), (hover: none) {
+  .issues-keys > :not(.issues-keys-end) { display: none; }
+  .issues-keys:not(:has(.issues-keys-end)) { display: none; }
+}
+/* Phone-width lists: each drops its secondary columns, so the title keeps its room. */
+@container chats (max-width: 480px) {
+  .chat-row { grid-template-columns: var(--ot-layout-dot) minmax(0, 1fr) auto; }
+  .chat-row-time { grid-column: 3; grid-row: 1; }
+  .chat-row-action { grid-column: 3; grid-row: 2; }
+}
+@container issues (max-width: 480px) {
+  .issue-row { grid-template-columns: calc(12px * var(--ot-text-scale)) auto minmax(0, 1fr) calc(20px * var(--ot-text-scale)); }
+  .issue-row-upd { display: none; }
+  .issue-row-main .issue-label { flex: 0 1 auto; min-width: 0; }
+}
+@container projlist (max-width: 560px) {
+  .proj-row, .proj-row.no-work, .proj-row.no-upd { --w: 0px; --r: 0px; }
+  .proj-row .pg-row-work, .proj-row-repo { visibility: hidden; }
+}
+@container replist (max-width: 560px) {
+  .repo-row, .repo-row.no-work, .repo-row.no-branch, .repo-row.no-co, .repo-row.no-proj, .repo-row.no-upd { --w: 0px; --p: 0px; }
+  .repo-row .pg-row-work, .repo-row-projects { visibility: hidden; }
+}
+@container schedlist (max-width: 460px) {
+  .sched-row { grid-template-columns: var(--ot-layout-dot) minmax(0, 1fr) var(--toggle) var(--menu); }
+  .sched-row-next { display: none; }
 }
