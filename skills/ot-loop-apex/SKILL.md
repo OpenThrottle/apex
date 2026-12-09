@@ -42,13 +42,25 @@ validation and teardown steps are apex's.
    end with the same numbers. The plan keeps its status. Never lower the threshold
    (`OPENTHROTTLE_LOOP_MIN_FREE_GB`, default 30) or build in the base checkout to get around it.
 4. **Create the worktree with the `ot-worktree` skill**, never a bare `git worktree add` (that skips
-   `.worktree/provision.sh`, which links the skills the gate checks). `git fetch` first: create
-   forks from `origin/main` as last fetched. Name the branch for the plan; use the path create
-   prints.
+   `.worktree/provision.sh`, which links the skills the final list checks). `git fetch` first:
+   create forks from `origin/main` as last fetched. Name the branch for the plan; use the path
+   create prints.
 5. **Set the plan `IN_PROGRESS`** with `update_plan` if it isn't already.
 6. **Open a run row:** `register_plan_run({ planId, model, branch })`, then
    `register_plan_run_worktree_checkout({ planRunId, filesystemPath })`. Carry the run id: every
    exit settles it. Read [references/run-row.md](./references/run-row.md) once before registering.
+7. **Fetch the loop commands:** `get_loop_commands({ planId, worktreePath })` with the worktree's
+   path, after the run row is registered ([§ Validation](#validation)). Keep the three lists.
+   - **A list is unapproved** (`approved: false`): stop before the first task. Post the tool's
+     `refusal` with `append_plan_output`, `settle_plan_run(planRunId, 'FAILED')`, and tell the user
+     which list needs approval and where: the repository's page in the app (Loop validation). The
+     plan keeps its status. Never run an unapproved list, and never approve one yourself.
+   - **Nothing is configured** (every `source` is `none`): say so as the first line of the plan
+     output and to the user, then run without validation.
+8. **Run the setup list once**, from the worktree root, in order, stopping at the first non-zero
+   exit. An empty list runs nothing. Red setup: post the failing command and its output with
+   `append_plan_output`, `settle_plan_run(planRunId, 'FAILED')`, and stop before any task. The plan
+   keeps its status.
 
 ## The loop (one task at a time)
 
@@ -65,11 +77,15 @@ take the lowest-`sortOrder` `PENDING` or `QUEUED` one.
 1. **Start:** `update_task(taskId, { status: 'IN_PROGRESS' })`, then
    `begin_task_session({ planId, taskId, model })` with the model that will do the work
    ([§ Model routing](#model-routing)). Omit `model` rather than guess: it cannot be corrected later.
+   Record `git rev-parse HEAD` as the task's start commit: it is `{taskStartSha}` in step 3.
 2. **Do the work**, following AGENTS.md and the tier files. Do it yourself or hand it to a subagent
    on the routed model. **This is the only step that may be delegated.** Claim the inbox before
    anything destructive and on both sides of a delegation ([§ Your run row](#your-run-row)).
-3. **Validate the task**, scoped to what it touched ([§ Validation](#validation)). Don't commit on
-   red.
+3. **Validate the task:** run the validation list ([§ Validation](#validation)) with
+   `{taskStartSha}` replaced by the start commit from step 1, in order, stopping at the first
+   non-zero exit. If the task changed `.openthrottle/ot-loop.json`, call `get_loop_commands` again
+   first and run what it now returns. A list that changed to unapproved text sets the task
+   `BLOCKED` with the tool's `refusal` and the new text in `summary`. Don't commit on red.
 4. **Commit** with `/github-commit`: a conventional commit with `Plan-Id:` and `Task-Id:` footers.
    Verify it landed: HEAD moved and `git log -1` carries this task's `Task-Id:`. Never judge a
    commit by output piped through `tail` or `grep`, which hides the hook's exit status.
@@ -93,45 +109,26 @@ take the lowest-`sortOrder` `PENDING` or `QUEUED` one.
 **Narrate as you go** with `append_plan_output(planId, …)`, passing the `taskId` the line is about
 (omit it only for plan-level notes).
 
-**Use the gate's wait.** While a long validation or the final gate runs in the background, you may
+**Use the wait.** While a long validation or the final list runs in the background, you may
 read ahead for the next task: files only, no status change, no edits.
 
 ## Validation
 
-The full gate, `cargo xtask ci`, takes 8–28 minutes. Run it **once**, at
-[§ Finishing](#finishing), never per task. Per task, run only what the task touched, in this order:
+The commands are not in this skill. They come from `get_loop_commands`, the same resolution otd's
+own runner uses: per list the plan's run config, else the repository's setting, else its committed
+`.openthrottle/ot-loop.json`, else nothing. Three lists:
 
-```bash
-cargo fmt --all
-# The crates this task's uncommitted and untracked changes affect, as a nextest filter.
-filter="$(cargo xtask affected --base HEAD | sed 's/.*/package(&)/' | paste -sd'|' -)"
-if [ -n "$filter" ]; then
-  cargo clippy --workspace --all-targets -- -D warnings
-  cargo nextest run --workspace -E "$filter"
-fi
-```
+- **setup**, once, at [§ Setup](#setup-once-before-the-loop) step 8;
+- **validation**, per task, at loop step 3;
+- **final**, once, at [§ Finishing](#finishing) step 2.
 
-Both commands keep `--workspace`, so they build the same units as the gate and reuse its cache. A
-`-p` selection compiles a different set of dependency features and leaves a new copy of each crate
-in `target/`. The nextest filter limits only which tests *run*. No affected crates (only docs or
-skills changed): skip both.
+Run each from the worktree root, in order, **sequentially**: never two build commands at once, they
+queue on the same lock. Start any command that may outrun about 2 minutes in the background and
+wait for it. A command gets the list's `timeoutMinutes`; one that exceeds it is red. Stop a list at
+the first non-zero exit. Run only approved lists.
 
-Add a check only when the task touched what it covers:
-
-| The task touched | Also run |
-| --- | --- |
-| `crates/ffi` | `cargo xtask codegen`, and commit `native/generated/` |
-| a `sqlx::query!` or a migration | `cargo xtask sqlx-prepare`, and commit `.sqlx/` |
-| CSS or rsx in `crates/ui` | `cargo xtask check-spacing` |
-| `crates/design-tokens` | `cargo xtask tokens --check` |
-| a new crate or dependency between crates | `cargo xtask check-boundaries` |
-| a crate's `tests/` folder | `cargo xtask check-tests` |
-| `skills/` | `bash skills/ot-skill-sync/scripts/sync.sh --check` |
-| `.agents/agent-config.json` | `cargo xtask agent-config --check` |
-| `Cargo.toml` dependencies | `cargo deny check` |
-
-Run validation **sequentially**, never two cargo commands at once: they queue on the same build
-lock. Start anything longer than about 2 minutes in the background, and wait for it to finish.
+**A list with no commands** (`source: none`) runs nothing: nothing is invented in its place. If the
+per-task list is empty, say once in the plan output that tasks are not validated.
 
 ## Model routing
 
@@ -183,16 +180,16 @@ the run `STALE` after 15 minutes without a heartbeat. Your duties
      draft PR listing what is blocked, and settle the run `COMPLETED`.
    - **Else:** `update_plan(planId, { status: 'COMPLETED' })`. The server refuses that while any task
      is unresolved; a refusal means take the `BLOCKED` branch, not retry.
-2. **Run the full gate once:** `cargo xtask ci`, in the background, and wait for it. It runs fmt,
-   clippy, the whole workspace's tests, every check and swift-smoke, then sweeps `target/` of dead
-   build units. Fix what it flags. A fix that needs real work becomes a task (loop step 6; reopen
-   the plan if step 1 closed it). The PR's Testing section says it passed on the head commit:
-   CI is paused, so nothing else checks the branch.
+2. **Run the final list once:** the `final` commands from `get_loop_commands` (re-call it first if
+   a task changed `.openthrottle/ot-loop.json`), in the background, and wait for it. Fix what it
+   flags. A fix that needs real work becomes a task (loop step 6; reopen the plan if step 1 closed
+   it). The PR's Testing section names what ran and says it passed on the head commit. With no
+   final list, say so there.
 3. **Squash** with `/github-squash`: one commit, with the plan's `Task-Id:` footers taken from OT,
    rebased onto `origin/main`.
 4. **Confirm one commit on top of `origin/main`:** `git rev-list --count origin/main..HEAD` is `1`
    and `git rev-list --count HEAD..origin/main` is `0`. If `main` moved,
-   `git fetch origin main && git rebase origin/main`, then rerun the gate if the rebase brought in
+   `git fetch origin main && git rebase origin/main`, then rerun the final list if the rebase brought in
    changes to crates this plan touched.
 5. **Open a draft PR** with `/github-pull-request`: the plan's one push. Capture the PR number and
    the head sha.

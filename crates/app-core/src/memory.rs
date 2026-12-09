@@ -12,16 +12,16 @@ use ot_client::domain::{
     Chat, ChatChild, ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatListFilter, ChatListItem,
     ChatListView as ChatListKind, ChatRuleId, ChatTurn, ChatTurnId, Checkout, CheckoutId,
     CheckoutKind, CloneStart, CloneStatus, CreatedRepository, Device, DeviceId, DiscoveryReport,
-    DriverCapabilities, ForgeKind, IdQuery, JobId, MAX_AVATAR_BYTES, McpField, McpScope, NewPlan,
-    NewProject, NewProjectRemote, NewSchedule, Note, NoteId, OutputChunk, Patch, PermissionChoice,
-    Plan, PlanId, PlanIssueLink, PlanLatestRun, PlanListItem, PlanMessage, PlanPatch, PlanRun,
-    PlanSort, Project, ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch,
-    PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId,
-    RepositoryPatch, RunId, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec,
-    SearchHit, SearchMode, SearchResults, SearchSource, SettingsScope, Task, TaskId, TurnEdit,
-    UnixMillis, UsageEntry, UsageRange, WorkStatus, WorkspaceImport, WorktreeCommandKind,
-    WorktreeCommands, WorktreeOverrides, WorktreeSettings, WorktreeSettingsPatch,
-    project_color_for, resolve_worktree_settings,
+    DriverCapabilities, ForgeKind, IdQuery, JobId, LoopCommands, LoopCommandsSetting, LoopListKind,
+    MAX_AVATAR_BYTES, McpField, McpScope, NewPlan, NewProject, NewProjectRemote, NewSchedule, Note,
+    NoteId, OutputChunk, Patch, PermissionChoice, Plan, PlanId, PlanIssueLink, PlanLatestRun,
+    PlanListItem, PlanMessage, PlanPatch, PlanRun, PlanSort, Project, ProjectFolder,
+    ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
+    RemoteRepository, Repository, RepositoryId, RepositoryPatch, RunId, RunStatus, ScheduleDraft,
+    ScheduleId, ScheduleRun, ScheduleSpec, SearchHit, SearchMode, SearchResults, SearchSource,
+    SettingsScope, Task, TaskId, TurnEdit, UnixMillis, UsageEntry, UsageRange, WorkStatus,
+    WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeOverrides, WorktreeSettings,
+    WorktreeSettingsPatch, project_color_for, resolve_worktree_settings,
 };
 use ot_client::{
     AgentSessionChange, Base64Bytes, Change, ChangesBase, ChatChanges, ChatSent, ChatSession,
@@ -48,6 +48,7 @@ mod actions;
 mod chat;
 mod issues;
 pub use issues::DEMO_ISSUE_LOGIN;
+mod loop_commands;
 mod loops;
 mod mcp;
 mod model;
@@ -154,6 +155,8 @@ struct State {
     chat: chat::ChatState,
     /// Project folders, per-repository changes, worktree commands and rewind (OT plan a2a61f62).
     multi: multi_repo::MultiRepoState,
+    /// Each repository's loop commands: the setting, the file and its approvals.
+    loop_commands: loop_commands::LoopCommandsState,
     schedule: scheduling::ScheduleState,
     /// Project actions and their terminals (plan 69db36ec).
     actions_state: actions::ActionState,
@@ -433,6 +436,7 @@ impl MemoryDaemon {
                     worktree_writes: 0,
                     chat: chat::ChatState::default(),
                     multi: multi_repo::MultiRepoState::default(),
+                    loop_commands: loop_commands::LoopCommandsState::default(),
                     schedule: scheduling::ScheduleState::default(),
                     actions_state: actions::ActionState::default(),
                     loops: loops::LoopsFake::default(),
@@ -469,6 +473,7 @@ impl MemoryDaemon {
         daemon.seed_chats();
         daemon.seed_multi_repo_chat();
         multi_repo::seed(&mut daemon.state());
+        loop_commands::seed(&mut daemon.state());
         skills::seed(&mut daemon.state());
         daemon.seed_schedules();
         daemon.seed_mcp();
@@ -4149,6 +4154,39 @@ impl AppClient for MemoryDaemon {
     ) -> Fallible<WorktreeCommands> {
         self.reach()?;
         self.worktree_revoke_now(repository_id, kind)
+    }
+
+    async fn loop_commands(&self, repository_id: RepositoryId) -> Fallible<LoopCommands> {
+        self.reach()?;
+        self.loop_commands_now(repository_id)
+    }
+
+    async fn loop_commands_set(
+        &self,
+        repository_id: RepositoryId,
+        setting: LoopCommandsSetting,
+    ) -> Fallible<LoopCommands> {
+        self.reach()?;
+        self.loop_commands_set_now(repository_id, setting)
+    }
+
+    async fn loop_commands_approve(
+        &self,
+        repository_id: RepositoryId,
+        list: LoopListKind,
+        hash: String,
+    ) -> Fallible<LoopCommands> {
+        self.reach()?;
+        self.loop_commands_approve_now(repository_id, list, &hash)
+    }
+
+    async fn loop_commands_withdraw(
+        &self,
+        repository_id: RepositoryId,
+        list: LoopListKind,
+    ) -> Fallible<LoopCommands> {
+        self.reach()?;
+        self.loop_commands_withdraw_now(repository_id, list)
     }
 }
 

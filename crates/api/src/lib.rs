@@ -54,19 +54,19 @@ use ot_domain::{
     CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities, ForgeKind,
     HideReason, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel, IssueMilestone,
     IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType,
-    IssueUser, JiraProject, JobId, LastActivity, LinearTeam, LinkedWork, Loop, LoopId, McpField,
-    McpScope, McpTransport, MessageKind, MessageStatus, NewCheckout, NewIssue, NewNote, NewPlan,
-    NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask, Note,
-    NoteId, NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft, PlanId, PlanIssueLink,
-    PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction, ProjectActionId,
-    ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch,
-    PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId,
-    RepositoryPatch, ResolvedCheckout, ResolvedSetting, RunId, RunMcpServer, RunSkill, RunStatus,
-    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec, SearchResults,
-    SearchSource, SessionId, SettingKey, SettingsScope, SkillName, SkillScope, SkillVisibility,
-    Task, TaskDraft, TaskId, TaskPatch, TurnEdit, UnixMillis, UsageRange, WorkArtifact,
-    WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
-    WorktreeSettingsPatch,
+    IssueUser, JiraProject, JobId, LastActivity, LinearTeam, LinkedWork, Loop, LoopCommands,
+    LoopCommandsSetting, LoopId, LoopListKind, McpField, McpScope, McpTransport, MessageKind,
+    MessageStatus, NewCheckout, NewIssue, NewNote, NewPlan, NewProject, NewProjectAction,
+    NewProjectRemote, NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk,
+    PermissionChoice, Plan, PlanDraft, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun,
+    PlanSort, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder,
+    ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
+    RemoteRepository, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout,
+    ResolvedLoopCommands, ResolvedSetting, RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft,
+    ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec, SearchResults, SearchSource, SessionId,
+    SettingKey, SettingsScope, SkillName, SkillScope, SkillVisibility, Task, TaskDraft, TaskId,
+    TaskPatch, TurnEdit, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
+    WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
 };
 
 pub use actions::{
@@ -1922,6 +1922,61 @@ pub trait OtApi {
         repository_id: RepositoryId,
         kind: WorktreeCommandKind,
     ) -> RpcResult<WorktreeCommands>;
+
+    /// A repository's loop commands (decisions 3, 4 and 8 of the per-repository loop commands
+    /// plan): the setting held in otd (`setup`, `validation`, `final`, each absent or a list of
+    /// `commands` with an optional `timeoutMinutes`), and the lists the committed
+    /// `.openthrottle/ot-loop.json` of the primary checkout offers now, each with its hash and
+    /// whether the user approved exactly that text. A file that cannot be used is described in
+    /// `fileError`. Open to agents (read only). `NOT_FOUND` for a repository that does not exist.
+    #[method(name = "loopCommands.get", param_kind = map)]
+    async fn loop_commands_get(&self, repository_id: RepositoryId) -> RpcResult<LoopCommands>;
+
+    /// The three loop lists (`setup`, `validation`, `final`) a run of `planId` uses in a worktree,
+    /// from the same resolution the runner uses: each list's `commands` (`{taskStartSha}` left as
+    /// written), `source` (`plan`, `setting`, `file` or `none`), `approved`, `hash` and
+    /// `timeoutMinutes`, and a `refusal` naming what needs approving. `worktreePath` defaults to
+    /// the `checkout` of the plan's latest unsettled run; with neither it is `INVALID`. `NOT_FOUND`
+    /// for an unknown plan. Open to agents (read only).
+    #[method(name = "loopCommands.resolve", param_kind = map)]
+    async fn loop_commands_resolve(
+        &self,
+        plan_id: PlanId,
+        worktree_path: Option<String>,
+    ) -> RpcResult<ResolvedLoopCommands>;
+
+    /// Replace the repository's loop commands setting: blank commands are dropped, a list with
+    /// nothing in it is not set, and a `timeoutMinutes` of 0 is `INVALID`. An empty setting clears
+    /// it. Commands typed here count as approved. Local clients only (never an agent). Returns what
+    /// `loopCommands.get` would and records a change event.
+    #[method(name = "loopCommands.set", param_kind = map)]
+    async fn loop_commands_set(
+        &self,
+        repository_id: RepositoryId,
+        setting: LoopCommandsSetting,
+    ) -> RpcResult<LoopCommands>;
+
+    /// Approve the committed file's `list` (`setup`, `validation` or `final`). The file is read
+    /// again and the approval is stored only when the list now in it hashes to `hash` (`INVALID`
+    /// otherwise: it changed, review it again); a new approval replaces the earlier one of that
+    /// list. Local clients only (never an agent). Returns what `loopCommands.get` would and records
+    /// a change event.
+    #[method(name = "loopCommands.approve", param_kind = map)]
+    async fn loop_commands_approve(
+        &self,
+        repository_id: RepositoryId,
+        list: LoopListKind,
+        hash: String,
+    ) -> RpcResult<LoopCommands>;
+
+    /// Withdraw the approval of the committed file's `list`. Local clients only (never an agent).
+    /// Returns what `loopCommands.get` would and records a change event.
+    #[method(name = "loopCommands.withdraw", param_kind = map)]
+    async fn loop_commands_withdraw(
+        &self,
+        repository_id: RepositoryId,
+        list: LoopListKind,
+    ) -> RpcResult<LoopCommands>;
 
     /// A scoped setting (typed keys with built-in defaults; see `SettingKey`): `isSet` says
     /// whether `scope` overrides it, and `value` is that override or the default. An unknown key

@@ -5,11 +5,11 @@ use std::time::Duration;
 
 use ot_client::domain::{
     ChatGroupId, ChatId, ChatRuleId, ChatTurnId, CheckoutId, DeviceId, ForgeKind, IssueFilter,
-    IssueTrackerKind, JobId, McpField, McpInstanceId, McpScope, McpTransport, NewIssue, NewPlan,
-    NewProjectRemote, PermissionChoice, PlanId, PlanSort, ProjectActionId, ProjectFolderId,
-    ProjectId, QuestionAnswers, RepositoryId, RunId, RunStatus, ScheduleId, ScheduleRunId,
-    ScheduleSpec, SettingKey, SettingsScope, SkillName, SkillScope, TaskId, UsageRange, WorkStatus,
-    WorktreeCommandKind, WorktreeSettingsPatch,
+    IssueTrackerKind, JobId, LoopCommandsSetting, LoopListKind, McpField, McpInstanceId, McpScope,
+    McpTransport, NewIssue, NewPlan, NewProjectRemote, PermissionChoice, PlanId, PlanSort,
+    ProjectActionId, ProjectFolderId, ProjectId, QuestionAnswers, RepositoryId, RunId, RunStatus,
+    ScheduleId, ScheduleRunId, ScheduleSpec, SettingKey, SettingsScope, SkillName, SkillScope,
+    TaskId, UsageRange, WorkStatus, WorktreeCommandKind, WorktreeSettingsPatch,
 };
 use ot_client::{
     ChangesBase, Cursor, ForgeCredentialUpdate, IssueCredentialUpdate, McpImportPick,
@@ -1298,6 +1298,26 @@ pub enum Effect {
         chat_id: ChatId,
         turn_id: ChatTurnId,
         confirm: RewindConfirm,
+    },
+    /// `loopCommands.get` for a repository.
+    LoadLoopCommands {
+        repository_id: RepositoryId,
+    },
+    /// `loopCommands.set`: replace the repository's setting.
+    SetLoopCommands {
+        repository_id: RepositoryId,
+        setting: LoopCommandsSetting,
+    },
+    /// `loopCommands.approve`: `hash` is the text the user saw.
+    ApproveLoopCommands {
+        repository_id: RepositoryId,
+        list: LoopListKind,
+        hash: String,
+    },
+    /// `loopCommands.withdraw`.
+    WithdrawLoopCommands {
+        repository_id: RepositoryId,
+        list: LoopListKind,
     },
     /// `worktree.commands` for a repository.
     LoadWorktreeCommands {

@@ -32,6 +32,7 @@ mod error;
 mod events;
 mod ids;
 mod ledger;
+mod loop_commands;
 mod loops;
 mod mcp;
 mod messages;

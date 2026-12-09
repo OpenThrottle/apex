@@ -18,6 +18,7 @@ mod feed;
 mod ids;
 mod items;
 mod ledger;
+mod loop_commands;
 mod loops_and_chains;
 mod mcp;
 mod migration_0019;

@@ -59,7 +59,7 @@ struct CommandRow {
 }
 
 /// A stable stand-in for the command's SHA-256.
-fn hash_of(text: &str) -> String {
+pub(super) fn hash_of(text: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in text.bytes() {
         hash ^= u64::from(byte);

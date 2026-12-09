@@ -54,6 +54,21 @@ pub(crate) struct Crate {
 }
 
 pub(crate) fn run(root: &Path, base: &str, format: Format) -> anyhow::Result<()> {
+    print(&scope(root, base)?.affected, format)
+}
+
+/// What changed since `base`, and the crates that change affects.
+pub(crate) struct Scope {
+    /// Changed files, relative to the workspace root: committed since the merge-base with `base`,
+    /// uncommitted and untracked.
+    pub(crate) files: Vec<String>,
+    /// The crates those files touch, plus every dependent.
+    pub(crate) affected: BTreeSet<String>,
+}
+
+/// The changed files since `base` and the crates they affect, from one listing so every consumer
+/// sees the same files.
+pub(crate) fn scope(root: &Path, base: &str) -> anyhow::Result<Scope> {
     let metadata = workspace::metadata(root)?;
     let root_dir = metadata.workspace_root.as_std_path();
     let crates: Vec<Crate> = metadata
@@ -85,7 +100,7 @@ pub(crate) fn run(root: &Path, base: &str, format: Format) -> anyhow::Result<()>
     }
     let files = changed_files(root, base)?;
     let affected = affected(&crates, &dependents, &files);
-    print(&affected, format)
+    Ok(Scope { files, affected })
 }
 
 /// Files changed since the merge-base with `base`, including uncommitted and untracked ones.

@@ -25,6 +25,7 @@ use ot_client::domain::{
     RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchResults, Task, TaskId,
     TaskPatch, TurnEdit, UsageRange, WorkStatus,
 };
+use ot_client::domain::{LoopCommands, LoopCommandsSetting, LoopListKind};
 use ot_client::{
     AgentSessionChange, Base64Bytes, ChainDetail, ChainSettingsPatch, ChangesBase, ChatAppCall,
     ChatAppResolution, ChatChanges, ChatSent, ChatSession, ChatStreamEvent, ChatTurnsPage,
@@ -1486,6 +1487,32 @@ pub trait AppClient: Send + Sync + 'static {
         repository_id: RepositoryId,
         kind: WorktreeCommandKind,
     ) -> impl Future<Output = Fallible<WorktreeCommands>> + Send;
+
+    // ----- a repository's loop commands -----
+    /// The setting and the committed file's lists with their approval (`loopCommands.get`).
+    fn loop_commands(
+        &self,
+        repository_id: RepositoryId,
+    ) -> impl Future<Output = Fallible<LoopCommands>> + Send;
+    /// Replace the setting (`loopCommands.set`).
+    fn loop_commands_set(
+        &self,
+        repository_id: RepositoryId,
+        setting: LoopCommandsSetting,
+    ) -> impl Future<Output = Fallible<LoopCommands>> + Send;
+    /// Approve the file's list whose commands hash to `hash` (`loopCommands.approve`).
+    fn loop_commands_approve(
+        &self,
+        repository_id: RepositoryId,
+        list: LoopListKind,
+        hash: String,
+    ) -> impl Future<Output = Fallible<LoopCommands>> + Send;
+    /// Withdraw an approval (`loopCommands.withdraw`).
+    fn loop_commands_withdraw(
+        &self,
+        repository_id: RepositoryId,
+        list: LoopListKind,
+    ) -> impl Future<Output = Fallible<LoopCommands>> + Send;
 }
 
 /// Makes (and re-makes) the connection to a daemon.
@@ -3630,6 +3657,43 @@ impl AppClient for ot_client::Client {
         kind: WorktreeCommandKind,
     ) -> Fallible<WorktreeCommands> {
         OtApiClient::worktree_revoke_command(self, repository_id, kind)
+            .await
+            .map_err(failure)
+    }
+
+    async fn loop_commands(&self, repository_id: RepositoryId) -> Fallible<LoopCommands> {
+        OtApiClient::loop_commands_get(self, repository_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn loop_commands_set(
+        &self,
+        repository_id: RepositoryId,
+        setting: LoopCommandsSetting,
+    ) -> Fallible<LoopCommands> {
+        OtApiClient::loop_commands_set(self, repository_id, setting)
+            .await
+            .map_err(failure)
+    }
+
+    async fn loop_commands_approve(
+        &self,
+        repository_id: RepositoryId,
+        list: LoopListKind,
+        hash: String,
+    ) -> Fallible<LoopCommands> {
+        OtApiClient::loop_commands_approve(self, repository_id, list, hash)
+            .await
+            .map_err(failure)
+    }
+
+    async fn loop_commands_withdraw(
+        &self,
+        repository_id: RepositoryId,
+        list: LoopListKind,
+    ) -> Fallible<LoopCommands> {
+        OtApiClient::loop_commands_withdraw(self, repository_id, list)
             .await
             .map_err(failure)
     }

@@ -8,6 +8,7 @@
 //! [`StubPlanRunner`] instead, which only moves task statuses.
 
 mod availability;
+mod commands;
 mod config;
 mod forge;
 mod harvest;
@@ -29,7 +30,11 @@ use ot_store::{NewRun, Store, StoreError};
 use serde::{Deserialize, Serialize};
 
 pub use availability::{DriverCheck, RegistryCheck};
-pub use config::{RunConfig, RunConfigError, configured_driver, configured_model};
+pub use commands::{
+    FILE_APPROVAL_PLACE, ListSource, ResolveError, ResolvedCommands, ResolvedList,
+    resolve_loop_commands,
+};
+pub use config::{CommandList, RunConfig, RunConfigError, configured_driver, configured_model};
 pub use forge::{
     Auth, AzureForge, AzureRepo, BITBUCKET_API_URL, BitbucketForge, BoxFuture, CACHE_TTL, CliInfo,
     FakeForge, FakeForgeCall, FakePullRequest, Forge, ForgeAvailability, ForgeCredential,

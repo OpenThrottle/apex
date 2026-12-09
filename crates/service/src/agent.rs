@@ -55,6 +55,10 @@ pub(crate) const AGENT_READ: &[&str] = &[
     // A chat's changes and its rewind preview (OT plan a2a61f62) only read.
     "chat.changes",
     "chat.rewindPreview",
+    // A repository's loop commands setting and what its committed file offers are read only;
+    // setting, approving and withdrawing stay the user's (`loopCommands.set` and the rest).
+    "loopCommands.get",
+    "loopCommands.resolve",
     "events.list",
     // A terminal's text is read like a chat transcript is: `terminals.list` finds the id,
     // `terminals.readScreen` reads it. Every other `terminals.*` method (input, open, restart,
@@ -384,6 +388,9 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "usage.summary",
     "wake.get",
     "wake.set",
+    "loopCommands.approve",
+    "loopCommands.set",
+    "loopCommands.withdraw",
     "worktree.approveCommand",
     "worktree.commands",
     "worktree.revokeCommand",
@@ -493,6 +500,9 @@ mod tests {
             "scheduling.pruneBranches",
             "chat.rewind",
             "project.removeFolder",
+            "loopCommands.approve",
+            "loopCommands.set",
+            "loopCommands.withdraw",
             "worktree.approveCommand",
             "worktree.revokeCommand",
             "worktree.commands",

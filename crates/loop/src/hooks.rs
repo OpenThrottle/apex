@@ -39,7 +39,7 @@ pub struct HookConfig {
 }
 
 /// Quote `text` for a POSIX shell: Claude runs a hook command through one.
-fn shell_quote(text: &str) -> String {
+pub(crate) fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 

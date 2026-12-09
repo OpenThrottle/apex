@@ -471,6 +471,7 @@ pub fn RepositoryDetailScreen(view: RepositoryDetailView) -> Element {
                         RepositoryTab::AgentSetup => rsx! {
                             crate::mcp::McpRepositoryBlock { view: view.mcp.clone() }
                             crate::actions_editor::ActionsBlock { view: view.actions.clone() }
+                            crate::loop_validation::LoopValidationBlock { view: view.loop_validation.clone() }
                             SkillsCard { view: view.skills_card.clone() }
                         },
                         RepositoryTab::Skills => rsx! {

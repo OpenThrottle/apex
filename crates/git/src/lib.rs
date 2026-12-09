@@ -8,6 +8,7 @@ pub mod custom_worktree;
 mod diff;
 mod git;
 mod inspect;
+pub mod loop_config;
 mod push;
 mod repository_lock;
 mod snapshot;

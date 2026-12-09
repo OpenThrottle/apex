@@ -1,0 +1,519 @@
+//! Which loop commands a run uses, and whether it may run them (decisions 3 to 8 and 10 of the
+//! per-repository loop commands plan).
+//!
+//! Each of the three lists (`setup`, per-task `validation`, `final`) is resolved on its own, from
+//! the first source that has commands for it: the plan's `run_config`, the repository's setting in
+//! otd, the repository's committed `.openthrottle/ot-loop.json` read from the run's worktree, then
+//! none. A source that sets a list wins it whole; lists never merge, and an empty list is not
+//! set. A list from the file may run only when its approval matches the hash of its current text;
+//! the plan's and the setting's commands count as approved. The timeout is resolved the same way
+//! but separately (the plan cannot set one): setting, file, then the list's default.
+//!
+//! [`resolve_loop_commands`] is the one place that decides this. The runner calls it at the start
+//! of a run and again before each task's validation and the final check; the service exposes it
+//! to the MCP. `{taskStartSha}` is left as written: only the runner knows it.
+
+use std::fmt;
+use std::path::Path;
+use std::time::Duration;
+
+use ot_git::loop_config::{self, CONFIG_PATH, FileList, LoopFile};
+use ot_store::domain::{LoopCommandList, LoopListKind, RepositoryId};
+use ot_store::{Store, StoreError};
+
+use crate::config::{CommandList, DEFAULT_COMMAND_TIMEOUT, DEFAULT_FINAL_TIMEOUT, RunConfig};
+
+/// Where a user approves a file's list, as the refusal names it.
+pub const FILE_APPROVAL_PLACE: &str = "the repository's page in the app (Loop validation)";
+
+/// Where a list's commands came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListSource {
+    /// The plan's `run_config`.
+    Plan,
+    /// The repository's setting in otd.
+    Setting,
+    /// The repository's committed `.openthrottle/ot-loop.json`.
+    File,
+    /// Nothing sets this list.
+    None,
+}
+
+impl ListSource {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Plan => "plan",
+            Self::Setting => "setting",
+            Self::File => "file",
+            Self::None => "none",
+        }
+    }
+
+    fn describe(self) -> &'static str {
+        match self {
+            Self::Plan => "the plan's run config",
+            Self::Setting => "the repository's otd setting",
+            Self::File => ".openthrottle/ot-loop.json",
+            Self::None => "nothing",
+        }
+    }
+}
+
+impl fmt::Display for ListSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// One list, resolved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedList {
+    pub kind: LoopListKind,
+    /// In order, `{taskStartSha}` unsubstituted. Empty when `source` is [`ListSource::None`].
+    pub commands: Vec<String>,
+    pub source: ListSource,
+    /// Whether the list may run: always true unless it comes from the file and the user has not
+    /// approved exactly this text.
+    pub approved: bool,
+    /// The hash an approval of a file's list is keyed on (`ot_git::loop_config::list_hash`); only
+    /// for a list from the file.
+    pub hash: Option<String>,
+    /// The limit for each command.
+    pub timeout: Duration,
+}
+
+impl ResolvedList {
+    /// What the runner runs.
+    #[must_use]
+    pub fn command_list(&self) -> CommandList {
+        CommandList {
+            commands: self.commands.clone(),
+            timeout: self.timeout,
+        }
+    }
+
+    /// A file's list that still needs the user's approval.
+    #[must_use]
+    pub fn needs_approval(&self) -> bool {
+        !self.approved
+    }
+}
+
+/// The three lists a run uses.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedCommands {
+    pub setup: ResolvedList,
+    pub validation: ResolvedList,
+    pub final_validation: ResolvedList,
+}
+
+impl ResolvedCommands {
+    #[must_use]
+    pub const fn list(&self, kind: LoopListKind) -> &ResolvedList {
+        match kind {
+            LoopListKind::Setup => &self.setup,
+            LoopListKind::Validation => &self.validation,
+            LoopListKind::Final => &self.final_validation,
+        }
+    }
+
+    /// The three lists in the order a run uses them.
+    pub fn lists(&self) -> impl Iterator<Item = &ResolvedList> {
+        [&self.setup, &self.validation, &self.final_validation].into_iter()
+    }
+
+    /// The file lists the user has not approved.
+    #[must_use]
+    pub fn unapproved(&self) -> Vec<&ResolvedList> {
+        self.lists().filter(|list| list.needs_approval()).collect()
+    }
+
+    /// Whether no source sets any list.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.lists().all(|list| list.source == ListSource::None)
+    }
+
+    /// Why a run may not start on these lists, `None` when every list may run.
+    #[must_use]
+    pub fn refusal(&self) -> Option<String> {
+        let unapproved = self.unapproved();
+        if unapproved.is_empty() {
+            return None;
+        }
+        let names: Vec<&str> = unapproved.iter().map(|list| list.kind.as_str()).collect();
+        let (noun, verb) = if names.len() == 1 {
+            ("list", "has")
+        } else {
+            ("lists", "have")
+        };
+        Some(format!(
+            "the {} {noun} in {CONFIG_PATH} {verb} not been approved: review and approve \
+             {} on {FILE_APPROVAL_PLACE}, then start the run again",
+            join_names(&names),
+            if names.len() == 1 { "it" } else { "them" },
+        ))
+    }
+
+    /// The first plan-output lines of a run: nothing configured says so; otherwise each list's
+    /// source, timeout and commands.
+    #[must_use]
+    pub fn describe(&self) -> Vec<String> {
+        if self.is_empty() {
+            return vec![
+                "[loop] no setup, validation or final commands are configured for this \
+                 repository, so this run is not validated"
+                    .to_owned(),
+            ];
+        }
+        let mut lines = Vec::new();
+        for list in self.lists() {
+            if list.source == ListSource::None {
+                lines.push(format!("[loop] {}: no commands", list.kind));
+                continue;
+            }
+            lines.push(format!(
+                "[loop] {} commands from {} (up to {} min each):",
+                list.kind,
+                list.source.describe(),
+                list.timeout.as_secs().div_ceil(60),
+            ));
+            lines.extend(
+                list.commands
+                    .iter()
+                    .map(|command| format!("[loop]   {command}")),
+            );
+        }
+        lines
+    }
+}
+
+fn join_names(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [init @ .., last] => format!("{} and {last}", init.join(", ")),
+    }
+}
+
+/// Why the lists cannot be resolved.
+#[derive(Debug, thiserror::Error)]
+pub enum ResolveError {
+    /// The repository's file cannot be read or parsed; the text says why.
+    #[error("{0}")]
+    File(String),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+fn file_list(file: &LoopFile, kind: LoopListKind) -> Option<&FileList> {
+    match kind {
+        LoopListKind::Setup => file.setup.as_ref(),
+        LoopListKind::Validation => file.validation.as_ref(),
+        LoopListKind::Final => file.final_validation.as_ref(),
+    }
+}
+
+fn plan_list(config: &RunConfig, kind: LoopListKind) -> &CommandList {
+    match kind {
+        LoopListKind::Setup => &config.setup,
+        LoopListKind::Validation => &config.validation,
+        LoopListKind::Final => &config.final_validation,
+    }
+}
+
+/// Resolve the three lists for a run of a plan with `plan` as its run config, in `repository`,
+/// reading `.openthrottle/ot-loop.json` from `worktree` now (with `worktree.json`'s limits).
+///
+/// # Errors
+/// [`ResolveError::File`] when the file is unreadable, too big, outside the checkout or
+/// malformed, even if every list is set elsewhere: a broken file is never ignored silently.
+pub async fn resolve_loop_commands(
+    store: &Store,
+    repository: RepositoryId,
+    plan: &RunConfig,
+    worktree: &Path,
+) -> Result<ResolvedCommands, ResolveError> {
+    let file = loop_config::read_file(worktree).map_err(ResolveError::File)?;
+    let setting = store.loop_commands_setting(repository).await?;
+    let mut resolved = Vec::with_capacity(3);
+    for kind in LoopListKind::ALL {
+        let from_plan = plan_list(plan, kind);
+        let from_setting = setting.list(kind).filter(|list| !list.commands.is_empty());
+        let from_file = file_list(&file, kind).filter(|list| !list.commands.is_empty());
+        let timeout_minutes = setting
+            .list(kind)
+            .and_then(|list: &LoopCommandList| list.timeout_minutes)
+            .or_else(|| file_list(&file, kind).and_then(|list| list.timeout_minutes));
+        let timeout = timeout_minutes.map_or_else(
+            || {
+                if kind == LoopListKind::Final {
+                    DEFAULT_FINAL_TIMEOUT
+                } else {
+                    DEFAULT_COMMAND_TIMEOUT
+                }
+            },
+            |minutes| Duration::from_secs(u64::from(minutes) * 60),
+        );
+        let (commands, source, approved, hash) = if !from_plan.commands.is_empty() {
+            (from_plan.commands.clone(), ListSource::Plan, true, None)
+        } else if let Some(list) = from_setting {
+            (list.commands.clone(), ListSource::Setting, true, None)
+        } else if let Some(list) = from_file {
+            let hash = loop_config::list_hash(&list.commands);
+            let approved = store
+                .loop_list_approved_hash(repository, kind)
+                .await?
+                .as_deref()
+                == Some(hash.as_str());
+            (
+                list.commands.clone(),
+                ListSource::File,
+                approved,
+                Some(hash),
+            )
+        } else {
+            (Vec::new(), ListSource::None, true, None)
+        };
+        resolved.push(ResolvedList {
+            kind,
+            commands,
+            source,
+            approved,
+            hash,
+            timeout,
+        });
+    }
+    let mut lists = resolved.into_iter();
+    let (Some(setup), Some(validation), Some(final_validation)) =
+        (lists.next(), lists.next(), lists.next())
+    else {
+        return Err(ResolveError::File("a loop list went missing".to_owned()));
+    };
+    Ok(ResolvedCommands {
+        setup,
+        validation,
+        final_validation,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use ot_store::domain::{LoopCommandsSetting, NewRepository};
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    struct World {
+        _dir: tempfile::TempDir,
+        store: Store,
+        repository: RepositoryId,
+        worktree: std::path::PathBuf,
+    }
+
+    async fn world(file: Option<&str>) -> anyhow::Result<World> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(&dir.path().join("otd.db")).await?;
+        let repository = store
+            .register_repository(NewRepository {
+                name: "app".to_owned(),
+                ..NewRepository::default()
+            })
+            .await?
+            .id;
+        let worktree = dir.path().join("wt");
+        std::fs::create_dir_all(worktree.join(".openthrottle"))?;
+        if let Some(file) = file {
+            std::fs::write(worktree.join(CONFIG_PATH), file)?;
+        }
+        Ok(World {
+            _dir: dir,
+            store,
+            repository,
+            worktree,
+        })
+    }
+
+    impl World {
+        async fn resolve(&self, run_config: Value) -> Result<ResolvedCommands, ResolveError> {
+            let plan = RunConfig::from_plan(Some(&run_config))
+                .map_err(|err| ResolveError::File(err.to_string()))?;
+            resolve_loop_commands(&self.store, self.repository, &plan, &self.worktree).await
+        }
+
+        async fn approve(&self, kind: LoopListKind, commands: &[&str]) -> anyhow::Result<()> {
+            let commands: Vec<String> = commands.iter().map(|c| (*c).to_owned()).collect();
+            self.store
+                .approve_loop_list(
+                    self.repository,
+                    kind,
+                    &loop_config::list_hash(&commands),
+                    &commands.join("\n"),
+                )
+                .await?;
+            Ok(())
+        }
+    }
+
+    fn setting(json: Value) -> anyhow::Result<LoopCommandsSetting> {
+        Ok(serde_json::from_value(json)?)
+    }
+
+    const FILE: &str = r#"{
+        "setup": { "commands": ["file setup"] },
+        "validation": { "commands": ["file check {taskStartSha}"], "timeoutMinutes": 7 },
+        "finalValidation": { "commands": ["file final"] },
+        "uiVerification": { "baseUrl": "http://localhost:{uiPort}" }
+    }"#;
+
+    #[tokio::test]
+    async fn a_repository_with_only_an_approved_file_uses_it() -> anyhow::Result<()> {
+        let w = world(Some(FILE)).await?;
+        w.approve(LoopListKind::Setup, &["file setup"]).await?;
+        w.approve(LoopListKind::Validation, &["file check {taskStartSha}"])
+            .await?;
+        w.approve(LoopListKind::Final, &["file final"]).await?;
+        let got = w.resolve(json!({})).await?;
+        assert!(got.refusal().is_none());
+        for list in got.lists() {
+            assert_eq!((list.source, list.approved), (ListSource::File, true));
+        }
+        assert_eq!(
+            got.validation.commands,
+            ["file check {taskStartSha}"],
+            "{{taskStartSha}} is left for the runner"
+        );
+        assert_eq!(got.validation.timeout, Duration::from_secs(7 * 60));
+        assert_eq!(got.setup.timeout, DEFAULT_COMMAND_TIMEOUT);
+        assert_eq!(got.final_validation.timeout, DEFAULT_FINAL_TIMEOUT);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_unapproved_or_changed_file_list_is_refused_by_name() -> anyhow::Result<()> {
+        let w = world(Some(FILE)).await?;
+        w.approve(LoopListKind::Validation, &["file check {taskStartSha}"])
+            .await?;
+        w.approve(LoopListKind::Setup, &["something else"]).await?;
+        let got = w.resolve(json!({})).await?;
+        let kinds: Vec<_> = got.unapproved().iter().map(|l| l.kind).collect();
+        assert_eq!(kinds, [LoopListKind::Setup, LoopListKind::Final]);
+        assert_eq!(
+            got.refusal().as_deref(),
+            Some(
+                "the setup and final lists in .openthrottle/ot-loop.json have not been approved: \
+                 review and approve them on the repository's page in the app (Loop validation), \
+                 then start the run again"
+            )
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn each_list_takes_the_first_source_that_sets_it() -> anyhow::Result<()> {
+        let w = world(Some(FILE)).await?;
+        w.store
+            .set_loop_commands_setting(
+                w.repository,
+                setting(json!({
+                    "validation": { "commands": ["setting check"], "timeoutMinutes": 3 },
+                    "final": { "commands": ["setting final"] }
+                }))?,
+            )
+            .await?;
+        let got = w
+            .resolve(json!({"run": {"finalValidationCommands": ["plan final"]}}))
+            .await?;
+        let seen: Vec<_> = got
+            .lists()
+            .map(|l| (l.source, l.commands.clone(), l.approved))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (ListSource::File, vec!["file setup".to_owned()], false),
+                (ListSource::Setting, vec!["setting check".to_owned()], true),
+                (ListSource::Plan, vec!["plan final".to_owned()], true),
+            ],
+            "plan beats setting beats file, per list; plan and setting count as approved"
+        );
+        assert_eq!(got.validation.timeout, Duration::from_secs(3 * 60));
+        assert_eq!(
+            got.unapproved().len(),
+            1,
+            "only the file's list still needs approval"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_empty_plan_list_has_not_set_it() -> anyhow::Result<()> {
+        let w = world(Some(FILE)).await?;
+        let got = w
+            .resolve(json!({"run": {"setupCommands": [], "validationCommands": ["  "]}}))
+            .await?;
+        assert_eq!(got.setup.source, ListSource::File);
+        assert_eq!(got.validation.source, ListSource::File);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_setting_timeout_alone_keeps_the_files_commands() -> anyhow::Result<()> {
+        let w = world(Some(FILE)).await?;
+        w.store
+            .set_loop_commands_setting(
+                w.repository,
+                setting(json!({ "setup": { "timeoutMinutes": 2 } }))?,
+            )
+            .await?;
+        let got = w.resolve(json!({})).await?;
+        assert_eq!(got.setup.source, ListSource::File);
+        assert_eq!(got.setup.timeout, Duration::from_secs(120));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn nothing_configured_says_so() -> anyhow::Result<()> {
+        let w = world(None).await?;
+        let got = w.resolve(json!({})).await?;
+        assert!(got.is_empty() && got.refusal().is_none());
+        assert!(got.lists().all(|l| l.source == ListSource::None));
+        let lines = got.describe();
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("not validated"), "{lines:?}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_plan_output_lists_each_lists_commands_and_source() -> anyhow::Result<()> {
+        let w = world(None).await?;
+        let got = w
+            .resolve(json!({"run": {"validationCommands": ["make check"]}}))
+            .await?;
+        let text = got.describe().join("\n");
+        assert!(
+            text.contains("validation commands from the plan's run config"),
+            "{text}"
+        );
+        assert!(text.contains("make check"), "{text}");
+        assert!(text.contains("setup: no commands"), "{text}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_malformed_file_is_an_error_even_when_the_plan_sets_every_list() -> anyhow::Result<()>
+    {
+        let w = world(Some(r#"{ "setup": { "commands": "make" } }"#)).await?;
+        let err = w
+            .resolve(json!({"run": {
+                "setupCommands": ["a"], "validationCommands": ["b"], "finalValidationCommands": ["c"]
+            }}))
+            .await
+            .err()
+            .map(|err| err.to_string())
+            .unwrap_or_default();
+        assert!(err.contains("setup.commands"), "{err}");
+        Ok(())
+    }
+}

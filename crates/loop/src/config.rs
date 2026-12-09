@@ -1,23 +1,58 @@
 //! A plan's run configuration: the `run` section of its `run_config` JSON.
 //!
 //! ```json
-//! { "run": { "validationCommands": ["cargo test"], "permissionMode": "bypass",
+//! { "run": { "setupCommands": ["npm ci"], "validationCommands": ["cargo test"],
+//!            "finalValidationCommands": ["cargo xtask ci"], "permissionMode": "bypass",
 //!            "remote": "origin", "effort": "high", "model": "opus" } }
 //! ```
 //!
 //! Every key is optional and unknown keys are ignored, so a v1 plan's config still reads.
+//! `setupCommands` run once before the first task, `validationCommands` after each task's agent
+//! turn (per task only) and `finalValidationCommands` on the squashed head. A plan cannot set a
+//! timeout: each list carries its own, which other sources may set.
+
+use std::time::Duration;
 
 use ot_agents::PermissionMode;
 use ot_store::domain::ChatAccess;
 use serde::Deserialize;
 use serde_json::Value;
 
+/// The longest one setup or per-task validation command may run.
+pub(crate) const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// The longest one final validation command may run.
+pub(crate) const DEFAULT_FINAL_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+
+/// Shell commands run in the worktree, in order, and how long each one may run. The first that
+/// exits non-zero (or outlives `timeout`, which is exit 124) fails the list. An empty list is
+/// skipped. A source other than the plan replaces `commands` or `timeout` on its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandList {
+    pub commands: Vec<String>,
+    /// The limit for each command of the list, not for the list.
+    pub timeout: Duration,
+}
+
+impl CommandList {
+    /// An empty list with `timeout` per command.
+    #[must_use]
+    pub const fn new(timeout: Duration) -> Self {
+        Self {
+            commands: Vec::new(),
+            timeout,
+        }
+    }
+}
+
 /// How a run of a plan is configured.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunConfig {
-    /// Shell commands run in the worktree, in order, after each task's agent turn. The first
-    /// that exits non-zero fails validation. None configured: validation is skipped.
-    pub validation_commands: Vec<String>,
+    /// Run once before the first task a run works; a red command fails the run.
+    pub setup: CommandList,
+    /// Run after each task's agent turn, never on the final head.
+    pub validation: CommandList,
+    /// Run once on the squashed head; a red command blocks the plan and opens a draft PR.
+    pub final_validation: CommandList,
     /// What the agent may do unasked. Defaults to bypass: a run works in its own worktree.
     pub permission: PermissionMode,
     /// The remote the forge pushes the branch to, when the plan names one. It beats the
@@ -32,7 +67,9 @@ pub struct RunConfig {
 impl Default for RunConfig {
     fn default() -> Self {
         Self {
-            validation_commands: Vec::new(),
+            setup: CommandList::new(DEFAULT_COMMAND_TIMEOUT),
+            validation: CommandList::new(DEFAULT_COMMAND_TIMEOUT),
+            final_validation: CommandList::new(DEFAULT_FINAL_TIMEOUT),
             permission: PermissionMode::Bypass,
             remote: None,
             effort: None,
@@ -56,7 +93,11 @@ struct File {
 #[serde(rename_all = "camelCase")]
 struct Section {
     #[serde(default)]
+    setup_commands: Vec<String>,
+    #[serde(default)]
     validation_commands: Vec<String>,
+    #[serde(default)]
+    final_validation_commands: Vec<String>,
     #[serde(default)]
     permission_mode: Option<String>,
     #[serde(default)]
@@ -91,6 +132,14 @@ fn run_text(run_config: Option<&Value>, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn clean(commands: Vec<String>) -> Vec<String> {
+    commands
+        .into_iter()
+        .map(|command| command.trim().to_owned())
+        .filter(|command| !command.is_empty())
+        .collect()
+}
+
 impl RunConfig {
     /// What its agents may do unasked, as a chat access mode: default is supervised, accept
     /// edits is auto-accept edits, bypass is full access.
@@ -122,12 +171,9 @@ impl RunConfig {
         let Some(section) = file.run else {
             return Ok(config);
         };
-        config.validation_commands = section
-            .validation_commands
-            .into_iter()
-            .map(|command| command.trim().to_owned())
-            .filter(|command| !command.is_empty())
-            .collect();
+        config.setup.commands = clean(section.setup_commands);
+        config.validation.commands = clean(section.validation_commands);
+        config.final_validation.commands = clean(section.final_validation_commands);
         if let Some(mode) = section.permission_mode {
             config.permission = match mode.as_str() {
                 "default" => PermissionMode::Default,
@@ -195,7 +241,9 @@ mod tests {
         let config = RunConfig::from_plan(Some(&json!({
             "version": 2,
             "run": {
+                "setupCommands": [" npm ci "],
                 "validationCommands": ["cargo test", "  "],
+                "finalValidationCommands": ["cargo xtask ci", ""],
                 "permissionMode": "acceptEdits",
                 "remote": "upstream",
                 "effort": "high",
@@ -203,11 +251,59 @@ mod tests {
                 "somethingNew": true
             }
         })))?;
-        assert_eq!(config.validation_commands, ["cargo test"]);
+        assert_eq!(config.setup.commands, ["npm ci"]);
+        assert_eq!(config.validation.commands, ["cargo test"]);
+        assert_eq!(config.final_validation.commands, ["cargo xtask ci"]);
         assert_eq!(config.permission, PermissionMode::AcceptEdits);
         assert_eq!(config.remote.as_deref(), Some("upstream"));
         assert_eq!(config.effort.as_deref(), Some("high"));
         assert_eq!(config.model.as_deref(), Some("opus"));
+        Ok(())
+    }
+
+    #[test]
+    fn the_three_lists_are_separate_and_plans_cannot_set_timeouts() -> Result<(), RunConfigError> {
+        let only_validation =
+            RunConfig::from_plan(Some(&json!({"run": {"validationCommands": ["a"]}})))?;
+        assert_eq!(only_validation.validation.commands, ["a"]);
+        assert!(only_validation.setup.commands.is_empty());
+        assert!(
+            only_validation.final_validation.commands.is_empty(),
+            "validationCommands no longer covers the final head"
+        );
+        let config = RunConfig::from_plan(Some(&json!({"run": {
+            "setupCommands": ["s"],
+            "finalValidationCommands": ["f"],
+            "timeout": 1,
+            "setupTimeout": 1,
+            "validationTimeout": 1,
+            "finalValidationTimeout": 1
+        }})))?;
+        assert_eq!(config.setup.timeout, Duration::from_secs(30 * 60));
+        assert_eq!(config.validation.timeout, Duration::from_secs(30 * 60));
+        assert_eq!(
+            config.final_validation.timeout,
+            Duration::from_secs(60 * 60)
+        );
+        assert_eq!(
+            (
+                config.setup.commands.len(),
+                config.final_validation.commands.len()
+            ),
+            (1, 1)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_list_is_replaced_on_its_own() -> Result<(), RunConfigError> {
+        let mut config = RunConfig::from_plan(Some(&json!({"run": {
+            "setupCommands": ["s"], "validationCommands": ["v"]
+        }})))?;
+        config.final_validation.commands = vec!["from a file".to_owned()];
+        config.final_validation.timeout = Duration::from_secs(5);
+        assert_eq!(config.setup.commands, ["s"]);
+        assert_eq!(config.validation.commands, ["v"]);
         Ok(())
     }
 
@@ -252,6 +348,8 @@ mod tests {
             json!({"run": {"permissionMode": "yolo"}}),
             json!({"run": {"remote": "--upload-pack=x"}}),
             json!({"run": {"validationCommands": "cargo test"}}),
+            json!({"run": {"setupCommands": "npm ci"}}),
+            json!({"run": {"finalValidationCommands": "cargo test"}}),
         ] {
             assert!(RunConfig::from_plan(Some(&bad)).is_err(), "{bad}");
         }

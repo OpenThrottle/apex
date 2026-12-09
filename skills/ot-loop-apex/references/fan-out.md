@@ -21,8 +21,8 @@ When a task doesn't clearly pass, the parent does step 2 itself.
 
 - Change OT in any way (`update_task`, `update_plan`, `begin_task_session`, any OT write).
 - Commit or push.
-- Run cargo. Every agent in the worktree shares one `target/` and its build lock, so parallel cargo
-  commands queue behind each other, and a build one agent starts rebuilds what another just changed.
+- Build or test. Every agent in the worktree shares one build directory and its lock, so parallel
+  build commands queue behind each other, and a build one agent starts rebuilds what another just changed.
   Fan-out agents write files; the parent validates once they all report back.
 
 ## Concurrency

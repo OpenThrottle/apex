@@ -9,7 +9,7 @@ primary checkout for manual verification, and gives back its `target/` (13–26 
    up to date with its remote and nothing uncommitted. If not, **don't tear down**: leave the
    worktree, settle the run `FAILED` (if you haven't settled it), and report, so no work is lost.
 2. **Stop anything you started in the worktree:** an `ot-app` or `otd` you ran from it, a
-   `cargo watch`, a background gate. Match processes by this worktree's path only, never by a bare
+   a build watcher, a background final list. Match processes by this worktree's path only, never by a bare
    name such as `otd`: that also kills the primary's daemon and every MCP session on it.
 3. **Remove it with the `ot-worktree` skill's destroy**, never a bare `git worktree remove`. Run it
    from inside the worktree or pass its path. It refuses the primary checkout and a dirty tree,

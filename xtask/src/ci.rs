@@ -19,11 +19,34 @@ use crate::{
 };
 
 /// One step of the gate.
-enum Step {
+pub(crate) enum Step {
     /// A command to run from the workspace root.
     Command(&'static [&'static str]),
     /// An xtask check, called in-process.
     Xtask(fn(&Path) -> anyhow::Result<()>),
+}
+
+/// Print a step's name, run it from `root` and name it in the error when it fails.
+pub(crate) fn run_step(root: &Path, name: &str, step: &Step) -> anyhow::Result<()> {
+    println!("── {name}");
+    match step {
+        Step::Command(argv) => {
+            let (program, args) = argv.split_first().context("empty command")?;
+            run_command(root, program, args)
+        }
+        Step::Xtask(check) => check(root),
+    }
+    .with_context(|| format!("local gate failed at `{name}`"))
+}
+
+/// Run `program` with `args` from `root`, through the toolchain's cargo when it is `cargo`.
+pub(crate) fn run_command(root: &Path, program: &str, args: &[&str]) -> anyhow::Result<()> {
+    let mut command = if program == "cargo" {
+        workspace::cargo()
+    } else {
+        Command::new(program)
+    };
+    workspace::run(command.current_dir(root).args(args))
 }
 
 fn steps() -> Vec<(&'static str, Step)> {
@@ -83,20 +106,7 @@ fn steps() -> Vec<(&'static str, Step)> {
 pub(crate) fn run(root: &Path) -> anyhow::Result<()> {
     let started = Instant::now();
     for (name, step) in steps() {
-        println!("── {name}");
-        match step {
-            Step::Command(argv) => {
-                let (program, args) = argv.split_first().context("empty command")?;
-                let mut command = if *program == "cargo" {
-                    workspace::cargo()
-                } else {
-                    Command::new(program)
-                };
-                workspace::run(command.current_dir(root).args(args))
-            }
-            Step::Xtask(check) => check(root),
-        }
-        .with_context(|| format!("local gate failed at `{name}`"))?;
+        run_step(root, name, &step)?;
     }
     println!("── local gate passed in {:.0?}", started.elapsed());
     // Only after a pass, and never fatal: the sweep is housekeeping, not part of the gate.

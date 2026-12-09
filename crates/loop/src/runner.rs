@@ -6,9 +6,11 @@
 //!   ┌──────────────────────── boundary: lease? cancel requested? ── yes ──▶ settle CANCELLED
 //!   │                                 │ no
 //!   │                     next task (IN_PROGRESS first, then PENDING/QUEUED, by sort order)
-//!   │                                 │ none left ──▶ squash ── final gate (validation on the
-//!   │                                 │      squashed head; red ──▶ unsquash, settle FAILED, no PR)
+//!   │                                 │ none left ──▶ squash ── final gate (finalValidationCommands on
+//!   │                                 │      the squashed head; red ──▶ BLOCKED "Final validation
+//!   │                                 │      failed" task, plan BLOCKED, the PR opens as a draft)
 //!   │                                 │      ── forge PR ──▶ settle COMPLETED
+//!   │                                 │ first task of an attempt ──▶ setupCommands (red: FAILED)
 //!   │                                 ▼
 //!   │   resumed? already committed ──▶ COMPLETED │ else stash the interrupted attempt
 //!   │   IN_PROGRESS ── session ── claim messages ── agent turn ── validate ── commit
@@ -38,9 +40,10 @@ use ot_agents::{
 };
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
-    BranchNaming, CheckoutKind, DriverCapabilities, NewCheckout, Patch, Plan, PlanPatch, PlanRun,
-    Repository, RepositoryId, RunId, RunStatus, SessionId, Task, TaskId, TaskPatch, WorkStatus,
-    WorktreeSettings, parse_commit_footers, unhideable_skills_warning,
+    BranchNaming, CheckoutKind, DriverCapabilities, LoopListKind, NewCheckout, NewTask, Patch,
+    Plan, PlanPatch, PlanRun, Repository, RepositoryId, RunId, RunStatus, SessionId, Task,
+    TaskDraft, TaskId, TaskPatch, WorkStatus, WorktreeSettings, parse_commit_footers,
+    unhideable_skills_warning,
 };
 use ot_store::{Refusal, Store, StoreError};
 use tokio::process::Command;
@@ -49,15 +52,17 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::availability::{DriverCheck, RegistryCheck};
-use crate::config::RunConfig;
+use crate::commands::{FILE_APPROVAL_PLACE, ResolveError, ResolvedCommands, resolve_loop_commands};
+use crate::config::{CommandList, RunConfig};
 use crate::forge::{ForgeError, ForgeRegistry, PullRequestRequest, PullRequestState};
-use crate::hooks::{self, HookConfig, LOOP_ID_ENV, RUN_ID_ENV, SOCKET_ENV};
+use crate::hooks::{self, HookConfig, LOOP_ID_ENV, RUN_ID_ENV, SOCKET_ENV, shell_quote};
 use crate::output::{Lines, PlanOutput};
 use crate::prompt::{PromptInput, build_prompt, commit_fix_prompt, tail, validation_fix_prompt};
 use crate::routing;
 use crate::summary;
 use crate::worktree::{self, Committed, Workspace};
 use crate::{PLAN_RUN, PlanRunPayload, RunOverrides, STUB_DRIVER, StubPlanRunner};
+use ot_git::loop_config::CONFIG_PATH;
 use ot_git::{Git, GitError, resolves, slug};
 use ot_textgen::{PullRequestText, TextContext, TextGen, TextKind};
 
@@ -67,6 +72,12 @@ const MAX_SUMMARY: usize = 4000;
 const MAX_HEADER: usize = 100;
 /// How much of a failed validation's output goes to the plan output.
 const VALIDATION_TAIL: usize = 40;
+/// The exit code a command that outlived its timeout is reported with (as `timeout(1)` does).
+const TIMEOUT_EXIT: i32 = 124;
+/// The title of the task a red final validation adds.
+const FINAL_FAILED_TITLE: &str = "Final validation failed";
+/// The placeholder per-task commands may use for the commit the task started from.
+const TASK_START_SHA: &str = "{taskStartSha}";
 
 /// How the runner is set up. The daemon fills it from its flags; tests point it at temp folders.
 #[derive(Clone, Debug)]
@@ -82,8 +93,6 @@ pub struct RunnerConfig {
     pub hooks: Option<HookConfig>,
     /// The stub runner's pause per task.
     pub stub_step: Duration,
-    /// How long one validation command may run.
-    pub validation_timeout: Duration,
     /// How often a running agent turn checks whether a cancel was requested (and beats the
     /// run's heartbeat).
     pub cancel_poll: Duration,
@@ -104,7 +113,6 @@ impl RunnerConfig {
             git: "git".into(),
             hooks: None,
             stub_step: Duration::from_secs(1),
-            validation_timeout: Duration::from_secs(30 * 60),
             cancel_poll: Duration::from_secs(1),
             mcp: McpContext::default(),
             textgen: TextGen::disabled(),
@@ -202,6 +210,8 @@ struct Ctx<'a> {
     run: PlanRun,
     plan: Plan,
     config: RunConfig,
+    /// The repository the plan works in, whose setting and approvals the loop commands use.
+    repository: RepositoryId,
     driver: Arc<dyn AgentDriver>,
     ws: Workspace,
     out: PlanOutput,
@@ -552,9 +562,23 @@ impl Inner {
                 cancel,
             )
             .await?;
+        // The run's own worktree decides which commands it uses (a branch may bring its own),
+        // so this waits for it; it comes before anything touches the plan's status, so a refusal
+        // leaves the plan as it was.
+        let repository = self.repository(&plan).await?.0.id;
+        let commands = Self::resolve_commands(&self.store, repository, &config, &ws.path).await?;
+        if let Some(reason) = commands.refusal() {
+            return Err(Stop::Fail(reason));
+        }
+        config.setup = commands.setup.command_list();
+        config.validation = commands.validation.command_list();
+        config.final_validation = commands.final_validation.command_list();
         self.store
             .update_plan(plan.id, plan_status(WorkStatus::InProgress))
             .await?;
+        for line in commands.describe() {
+            out.line(None, &line).await;
+        }
         out.line(
             None,
             &format!(
@@ -574,6 +598,7 @@ impl Inner {
             run,
             plan,
             config,
+            repository,
             driver,
             ws,
             out,
@@ -582,6 +607,10 @@ impl Inner {
             hidden_skills,
             overrides,
         };
+        // Once per attempt of the run, before the first task it works: a resumed attempt
+        // starts in a worktree whose setup may be gone or stale, and a command that is already
+        // satisfied is cheap to run again. An attempt with no task left skips it.
+        let mut setup_done = ctx.config.setup.commands.is_empty();
         loop {
             if self.at_boundary(&ctx).await? {
                 return Ok(());
@@ -598,6 +627,16 @@ impl Inner {
             let Some(task) = next.cloned() else {
                 break;
             };
+            if !setup_done {
+                setup_done = true;
+                ctx.out.line(None, "[loop] setup").await;
+                if let Some(failure) = self
+                    .run_list(&ctx, &ctx.config.setup, ("setup", "setup"), None, None)
+                    .await?
+                {
+                    return Err(Stop::Fail(format!("setup failed: {failure}")));
+                }
+            }
             match self.work_task(&mut ctx, &task).await? {
                 TaskEnd::Completed => {}
                 TaskEnd::Blocked(reason) => {
@@ -624,6 +663,60 @@ impl Inner {
             }
         }
         self.finish(&ctx).await
+    }
+
+    /// The lists the run uses now: the plan's own, the repository's setting and approvals, and the
+    /// file as `worktree` holds it.
+    async fn resolve_commands(
+        store: &Store,
+        repository: RepositoryId,
+        plan: &RunConfig,
+        worktree: &Path,
+    ) -> Result<ResolvedCommands, Stop> {
+        resolve_loop_commands(store, repository, plan, worktree)
+            .await
+            .map_err(|err| match err {
+                ResolveError::File(why) => Stop::Fail(why),
+                ResolveError::Store(err) => Stop::Store(err),
+            })
+    }
+
+    /// Re-read the lists after the agent has worked, since a task may have changed the file.
+    /// `Err(reason)` is a list that may not run (or a file that no longer parses); the caller
+    /// decides what that ends.
+    async fn current_commands(
+        &self,
+        ctx: &Ctx<'_>,
+    ) -> Result<Result<ResolvedCommands, String>, Stop> {
+        let plan = RunConfig::from_plan(ctx.plan.run_config.as_ref())
+            .map_err(|err| Stop::Fail(err.to_string()))?;
+        match resolve_loop_commands(&self.store, ctx.repository, &plan, &ctx.ws.path).await {
+            Ok(commands) => Ok(Ok(commands)),
+            Err(ResolveError::File(why)) => Ok(Err(why)),
+            Err(ResolveError::Store(err)) => Err(Stop::Store(err)),
+        }
+    }
+
+    /// The per-task validation list as it reads now, or why it may not run. The reason carries
+    /// the new text when the file's list changed to something the user has not approved.
+    async fn current_list(
+        &self,
+        ctx: &Ctx<'_>,
+        kind: LoopListKind,
+    ) -> Result<Result<CommandList, String>, Stop> {
+        let commands = match self.current_commands(ctx).await? {
+            Ok(commands) => commands,
+            Err(why) => return Ok(Err(why)),
+        };
+        let list = commands.list(kind);
+        if list.needs_approval() {
+            return Ok(Err(format!(
+                "the {kind} commands in {CONFIG_PATH} changed and are not approved, so they \
+                 did not run. Review and approve them on {FILE_APPROVAL_PLACE}. New text:\n{}",
+                list.commands.join("\n")
+            )));
+        }
+        Ok(Ok(list.command_list()))
     }
 
     /// A task boundary: stop for a lost lease, or settle `CANCELLED` for a cancel request (or a
@@ -1269,7 +1362,11 @@ impl Inner {
                     return self.pause(ctx, task, session.id, &reason).await;
                 }
             }
-            if let Some(reason) = self.validate(ctx, Some(task.id)).await? {
+            let validation = match self.current_list(ctx, LoopListKind::Validation).await? {
+                Ok(list) => list,
+                Err(reason) => return self.block(ctx, task, session.id, &reason).await,
+            };
+            if let Some(reason) = self.validate(ctx, &validation, task.id, &start).await? {
                 if validation_fix_used {
                     return self.block(ctx, task, session.id, &reason).await;
                 }
@@ -1727,53 +1824,54 @@ impl Inner {
         })
     }
 
-    /// Run the plan's validation commands in order, with the same allowlisted environment as the
-    /// agent (minus its login). `Some(reason)` when one fails. `task_id` tags the output; `None`
-    /// is the final gate.
+    /// Run the per-task validation list after a task's agent turn. `Some(reason)` when one
+    /// fails. `start` is the commit the task began from, for `{taskStartSha}`.
     async fn validate(
         &self,
         ctx: &Ctx<'_>,
-        task_id: Option<TaskId>,
+        list: &CommandList,
+        task_id: TaskId,
+        start: &str,
     ) -> Result<Option<String>, Stop> {
-        for command in &ctx.config.validation_commands {
-            ctx.out
-                .line(task_id, &format!("[validate] {command}"))
-                .await;
-            let env = child_env::current(HostEnv::NONE, &self.run_env(ctx, task_id));
-            let mut child = Command::new("/bin/sh");
-            child
-                .env_clear()
-                .envs(env.vars)
-                .arg("-c")
-                .arg(command)
-                .current_dir(&ctx.ws.path)
-                .stdin(Stdio::null())
-                .kill_on_drop(true);
-            let output = tokio::select! {
-                output = tokio::time::timeout(self.config.validation_timeout, child.output()) => output,
+        self.run_list(
+            ctx,
+            list,
+            ("validate", "validation"),
+            Some(task_id),
+            Some(start),
+        )
+        .await
+    }
+
+    /// Run a command list in order, with the same allowlisted environment as the agent (minus its
+    /// login). `Some(reason)` when one fails. `label` tags the output lines, `what` names the
+    /// list in the reason. `task_id` tags the output; `None` is a run-level
+    /// list (setup, the final gate). `{taskStartSha}` is replaced, shell-escaped, in the
+    /// commands when `start` is given, and left alone otherwise.
+    async fn run_list(
+        &self,
+        ctx: &Ctx<'_>,
+        list: &CommandList,
+        (label, what): (&str, &str),
+        task_id: Option<TaskId>,
+        start: Option<&str>,
+    ) -> Result<Option<String>, Stop> {
+        for command in &list.commands {
+            let command = substitute(command, start);
+            ctx.out.line(task_id, &format!("[{label}] {command}")).await;
+            let env = child_env::current(HostEnv::NONE, &self.run_env(ctx, task_id)).vars;
+            let failure = tokio::select! {
+                failure = run_command(&command, list.timeout, &ctx.ws.path, env) => failure,
                 () = ctx.cancel.cancelled() => return Err(Stop::LeaseLost),
             };
-            let (code, text) = match output {
-                Err(_) => (
-                    Some(124),
-                    format!("timed out after {:?}", self.config.validation_timeout),
-                ),
-                Ok(Err(err)) => (None, format!("could not run it: {err}")),
-                Ok(Ok(output)) if output.status.success() => continue,
-                Ok(Ok(output)) => (
-                    output.status.code(),
-                    format!(
-                        "{}{}",
-                        String::from_utf8_lossy(&output.stdout),
-                        String::from_utf8_lossy(&output.stderr)
-                    ),
-                ),
+            let Some((code, text)) = failure else {
+                continue;
             };
             let tail = tail(&text, VALIDATION_TAIL);
             ctx.out.line(task_id, &tail).await;
             let code = code.map_or_else(|| "on a signal".to_owned(), |c| c.to_string());
             return Ok(Some(format!(
-                "validation failed: `{command}` exited {code}\n{tail}"
+                "{what} failed: `{command}` exited {code}\n{tail}"
             )));
         }
         Ok(None)
@@ -1991,26 +2089,26 @@ impl Inner {
                 .await;
             head
         };
-        if !ctx.config.validation_commands.is_empty() {
-            ctx.out
-                .line(None, "[loop] final gate: validating the squashed head")
-                .await;
-            if let Some(failure) = self.validate(ctx, None).await? {
-                if !already {
-                    ws.restore(git, &before, ctx.cancel).await?;
-                    ctx.out
-                        .line(
-                            None,
-                            &format!("[loop] the branch is back at {}", short(&before)),
-                        )
-                        .await;
-                }
-                let reason = format!("final validation failed: {failure}");
-                self.settle(ctx, RunStatus::Failed, None, None, &reason)
+        // A red final check does not undo the squash: the work is on the branch, a BLOCKED task
+        // says what failed, and the pull request opens as a draft for a person to look at.
+        let mut final_failure = None;
+        // The tasks may have changed the file since the run started: read it again.
+        match self.current_list(ctx, LoopListKind::Final).await? {
+            Err(reason) => final_failure = Some(reason),
+            Ok(list) if !list.commands.is_empty() => {
+                ctx.out
+                    .line(None, "[loop] final gate: validating the squashed head")
+                    .await;
+                final_failure = self
+                    .run_list(ctx, &list, ("validate", "final validation"), None, None)
                     .await?;
-                return Ok(());
             }
+            Ok(_) => {}
         }
+        let blocked = match &final_failure {
+            Some(failure) => Some(self.block_on_final(ctx, failure).await?),
+            None => None,
+        };
         let (title, body) = match self.generated_pull_request(&ctx.plan, &message).await {
             Some(generated) => generated,
             None => (
@@ -2030,7 +2128,7 @@ impl Inner {
             remote: resolved.remote.clone(),
             branch: ws.branch.clone(),
             base: branch_name_of(&ws.base, &resolved.remote).to_owned(),
-            draft: resolved.draft || ctx.overrides.draft,
+            draft: resolved.draft || ctx.overrides.draft || blocked.is_some(),
             head_sha: head.clone(),
             title,
             body,
@@ -2071,13 +2169,15 @@ impl Inner {
                         ),
                     )
                     .await;
-                self.complete_plan(ctx).await?;
+                if blocked.is_none() {
+                    self.complete_plan(ctx).await?;
+                }
                 self.settle(
                     ctx,
                     RunStatus::Completed,
                     Some(&head),
                     Some((number, url.as_deref())),
-                    "",
+                    blocked.as_deref().unwrap_or(""),
                 )
                 .await?;
                 Ok(())
@@ -2090,6 +2190,42 @@ impl Inner {
                 Ok(())
             }
         }
+    }
+
+    /// A red final check: add a `BLOCKED` task "Final validation failed" at the end of the plan
+    /// with the output tail, and end the plan `BLOCKED`. Returns the reason the run settles
+    /// with. The task is created here, in the run, so it exists whether or not the pull request
+    /// then opens.
+    async fn block_on_final(&self, ctx: &Ctx<'_>, failure: &str) -> Result<String, Stop> {
+        let summary = summary::relativize(failure, &ctx.ws.path);
+        let mut task = NewTask::new(ctx.plan.id, FINAL_FAILED_TITLE);
+        task.description = Some(
+            "The final validation commands failed on the squashed head. The branch is kept as \
+             it is and its pull request is a draft: fix what the output reports."
+                .to_owned(),
+        );
+        let created = self
+            .store
+            .create_tasks(vec![TaskDraft {
+                task,
+                status: Some(WorkStatus::Blocked),
+                summary: Some(summary),
+            }])
+            .await?;
+        let id = created.first().map(|task| task.id);
+        ctx.out
+            .line(
+                id,
+                &format!("[loop] {FINAL_FAILED_TITLE}; the plan is blocked"),
+            )
+            .await;
+        self.store
+            .update_plan(ctx.plan.id, plan_status(WorkStatus::Blocked))
+            .await?;
+        Ok(format!(
+            "final validation failed: {}",
+            failure.lines().next().unwrap_or(failure)
+        ))
     }
 
     /// Mark the plan `COMPLETED` when nothing in it is left open; otherwise leave it.
@@ -2106,6 +2242,47 @@ impl Inner {
             }
             Err(err) => Err(err),
         }
+    }
+}
+
+/// `command` with `{taskStartSha}` replaced by `start`, shell-escaped; unchanged without one.
+fn substitute(command: &str, start: Option<&str>) -> String {
+    match start {
+        Some(sha) => command.replace(TASK_START_SHA, &shell_quote(sha)),
+        None => command.to_owned(),
+    }
+}
+
+/// Run one command through `sh -c` in `dir` with exactly `env`. `None` when it exits zero;
+/// otherwise its exit code (`None` on a signal or a spawn failure, 124 on a timeout) and the
+/// text to show.
+async fn run_command(
+    command: &str,
+    timeout: Duration,
+    dir: &Path,
+    env: Vec<(OsString, OsString)>,
+) -> Option<(Option<i32>, String)> {
+    let mut child = Command::new("/bin/sh");
+    child
+        .env_clear()
+        .envs(env)
+        .arg("-c")
+        .arg(command)
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    match tokio::time::timeout(timeout, child.output()).await {
+        Err(_) => Some((Some(TIMEOUT_EXIT), format!("timed out after {timeout:?}"))),
+        Ok(Err(err)) => Some((None, format!("could not run it: {err}"))),
+        Ok(Ok(output)) if output.status.success() => None,
+        Ok(Ok(output)) => Some((
+            output.status.code(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            ),
+        )),
     }
 }
 
@@ -2186,6 +2363,45 @@ impl Handler for PlanRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_task_start_sha_is_substituted_shell_escaped_in_per_task_commands_only() {
+        assert_eq!(
+            substitute(
+                "git diff {taskStartSha}..HEAD {taskStartSha}",
+                Some("abc123")
+            ),
+            "git diff 'abc123'..HEAD 'abc123'"
+        );
+        assert_eq!(
+            substitute("echo {taskStartSha}", Some("a'; rm -rf x; '")),
+            r"echo 'a'\''; rm -rf x; '\'''"
+        );
+        assert_eq!(
+            substitute("echo {taskStartSha}", None),
+            "echo {taskStartSha}",
+            "setup and final commands keep it as written"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_command_that_outlives_its_timeout_fails_with_exit_124() {
+        let dir = std::env::temp_dir();
+        let slow = run_command("sleep 5", Duration::from_millis(100), &dir, Vec::new()).await;
+        assert_eq!(slow.map(|(code, _)| code), Some(Some(124)));
+        let red = run_command(
+            "echo out; exit 3",
+            Duration::from_secs(30),
+            &dir,
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(red, Some((Some(3), "out\n".to_owned())));
+        assert_eq!(
+            run_command("true", Duration::from_secs(30), &dir, Vec::new()).await,
+            None
+        );
+    }
 
     #[test]
     fn only_a_bare_rebase_message_asks_the_runner_to_rebase() {

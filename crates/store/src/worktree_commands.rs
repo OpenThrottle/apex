@@ -30,7 +30,8 @@ impl Store {
             ApprovalRow,
             r#"SELECT kind AS "kind!", command_hash AS "command_hash!", command AS "command!",
                       approved_at AS "approved_at!"
-               FROM worktree_command_approvals WHERE repository_id = ?1 ORDER BY kind"#,
+               FROM worktree_command_approvals
+               WHERE repository_id = ?1 AND kind IN ('create', 'remove') ORDER BY kind"#,
             key,
         )
         .fetch_all(&self.pool)

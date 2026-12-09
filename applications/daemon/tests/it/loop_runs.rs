@@ -1412,7 +1412,7 @@ async fn validation_that_stays_red_after_the_fix_turn_blocks_the_task() -> anyho
 }
 
 #[tokio::test]
-async fn a_red_final_gate_restores_the_branch_and_opens_no_pull_request() -> anyhow::Result<()> {
+async fn a_red_final_check_blocks_the_plan_and_opens_a_draft_pull_request() -> anyhow::Result<()> {
     let scratch = Scratch::new()?;
     let claude = scratch.fake_claude(
         r#"printf '%s\n' "$OT_TASK_ID" > "task-$OT_TASK_ID.txt"; cat "$FAKE/success.out""#,
@@ -1420,29 +1420,61 @@ async fn a_red_final_gate_restores_the_branch_and_opens_no_pull_request() -> any
     let otd = scratch.daemon(&claude).await?;
     let client = otd.unix().await?;
     let repository = register(&client, &scratch.repo).await?;
-    // Green on every task's tree; red once HEAD is the plan's squash commit.
-    let gate =
-        "! git log -1 --format=%s | grep -q 'greet the world' || { echo gate-marker; false; }";
+    // Draft would not be the repository's own choice: only the red check makes it one.
+    client
+        .settings_set(
+            SettingsScope::Repository(repository.id),
+            SettingKey::SourceControlDraft,
+            json!(false),
+        )
+        .await?;
+    let per_task_log = scratch.fake.join("per-task");
+    let final_log = scratch.fake.join("final");
+    // The per-task list is green on every tree and is never run on the squashed head; the
+    // final list is red.
     let (plan, _) = loop_plan(
         &client,
         &repository,
         &["First", "Second"],
-        Some(json!({"run": {"validationCommands": [gate]}})),
+        Some(json!({"run": {
+            "validationCommands": [format!("echo ran >> '{}'", per_task_log.display())],
+            "finalValidationCommands": [format!(
+                "echo ran >> '{}'; echo gate-marker; false",
+                final_log.display()
+            )]
+        }})),
     )
     .await?;
     let run = start(&client, &plan).await?;
     let run = wait_until_settled(&client, run.id).await?;
-    assert_eq!(run.status, RunStatus::Failed, "{run:?}");
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
     let reason = run.settled_reason.clone().unwrap_or_default();
-    assert!(
-        reason.contains("final validation failed") && reason.contains("gate-marker"),
-        "{reason}"
-    );
-    assert_eq!((run.head_sha.as_deref(), run.pr_number), (None, None));
-    assert!(scratch.pull_requests()?.is_empty(), "no pull request");
+    assert!(reason.contains("final validation failed"), "{reason}");
+    assert_eq!(run.pr_number, Some(1), "the pull request opened");
+    assert!(run.head_sha.is_some());
+    assert_eq!(std::fs::read_to_string(&per_task_log)?.lines().count(), 2);
+    assert_eq!(std::fs::read_to_string(&final_log)?.lines().count(), 1);
+
+    let prs = scratch.pull_requests()?;
+    assert_eq!(prs.len(), 1, "{prs:?}");
+    assert_eq!(prs[0]["draft"], true, "{}", prs[0]);
 
     let after = client.task_list_by_plan(plan.id).await?;
-    assert!(after.iter().all(|t| t.status == WorkStatus::Completed));
+    assert_eq!(after.len(), 3, "{after:?}");
+    assert!(after[..2].iter().all(|t| t.status == WorkStatus::Completed));
+    assert_eq!(after[2].title, "Final validation failed");
+    assert_eq!(after[2].status, WorkStatus::Blocked);
+    let summary = after[2].summary.clone().unwrap_or_default();
+    assert!(
+        summary.contains("final validation failed") && summary.contains("gate-marker"),
+        "{summary}"
+    );
+    assert_eq!(
+        client.plan_get(plan.id).await?.map(|p| p.status),
+        Some(WorkStatus::Blocked)
+    );
+
+    // The squash stays: the branch is one commit past main.
     let worktree = PathBuf::from(run.checkout.context("no checkout")?);
     let branch = git(&worktree, &["symbolic-ref", "--short", "HEAD"])?;
     assert_eq!(
@@ -1450,11 +1482,320 @@ async fn a_red_final_gate_restores_the_branch_and_opens_no_pull_request() -> any
             &scratch.repo,
             &["rev-list", "--count", &format!("main..{branch}")]
         )?,
-        "2",
-        "the pre-squash task commits are back"
+        "1"
     );
     assert_eq!(uncommitted(&worktree)?, "");
-    assert_eq!(run.branch.as_deref(), Some(branch.as_str()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn setup_runs_once_before_the_first_task_and_the_lists_stay_apart() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let claude = scratch.fake_claude(
+        r#"printf '%s\n' "$OT_TASK_ID" > "task-$OT_TASK_ID.txt"; cat "$FAKE/success.out""#,
+    )?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    let order = scratch.fake.join("order");
+    let starts = scratch.fake.join("starts");
+    let note = |what: &str| format!("echo {what} >> '{}'", order.display());
+    let (plan, _) = loop_plan(
+        &client,
+        &repository,
+        &["First", "Second"],
+        Some(json!({"run": {
+            "setupCommands": [note("setup")],
+            // {taskStartSha} belongs to the per-task list only, and arrives quoted.
+            "validationCommands": [
+                note("task"),
+                format!("echo {{taskStartSha}} >> '{}'", starts.display())
+            ],
+            "finalValidationCommands": [note("final"), "test -n '{taskStartSha}'"]
+        }})),
+    )
+    .await?;
+    let main = git(&scratch.repo, &["rev-parse", "main"])?;
+    let run = start(&client, &plan).await?;
+    let run = wait_until_settled(&client, run.id).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    assert_eq!(
+        std::fs::read_to_string(&order)?.lines().collect::<Vec<_>>(),
+        ["setup", "task", "task", "final"]
+    );
+    let starts = std::fs::read_to_string(&starts)?;
+    let starts: Vec<&str> = starts.lines().collect();
+    assert_eq!(starts.len(), 2, "{starts:?}");
+    assert_eq!(starts[0], main, "the first task starts from main");
+    assert_ne!(starts[1], main, "the second starts from the first's commit");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_red_setup_fails_the_run_before_any_task() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let claude = scratch.fake_claude(r#"cat "$FAKE/success.out""#)?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    let (plan, _) = loop_plan(
+        &client,
+        &repository,
+        &["Never started"],
+        Some(json!({"run": {"setupCommands": ["echo setup-marker >&2; false"]}})),
+    )
+    .await?;
+    let run = start(&client, &plan).await?;
+    let run = wait_until_settled(&client, run.id).await?;
+    assert_eq!(run.status, RunStatus::Failed, "{run:?}");
+    let reason = run.settled_reason.clone().unwrap_or_default();
+    assert!(
+        reason.contains("setup failed") && reason.contains("setup-marker"),
+        "{reason}"
+    );
+    assert!(scratch.calls()?.is_empty(), "the agent never ran");
+    let after = client.task_list_by_plan(plan.id).await?;
+    assert_eq!(after[0].status, WorkStatus::Pending);
+    assert!(scratch.pull_requests()?.is_empty());
+    Ok(())
+}
+
+/// Commit `.openthrottle/ot-loop.json` with `text` on the scratch repository's `main`.
+fn commit_loop_file(scratch: &Scratch, text: &str) -> anyhow::Result<()> {
+    std::fs::create_dir_all(scratch.repo.join(".openthrottle"))?;
+    std::fs::write(scratch.repo.join(".openthrottle/ot-loop.json"), text)?;
+    git(&scratch.repo, &["add", ".openthrottle/ot-loop.json"])?;
+    git(
+        &scratch.repo,
+        &["commit", "-q", "-m", "chore: loop commands"],
+    )?;
+    Ok(())
+}
+
+/// Approve every list the committed file offers, as the repository page does.
+async fn approve_file_lists(client: &Client, repository: &Repository) -> anyhow::Result<()> {
+    let state = client.loop_commands_get(repository.id).await?;
+    ensure!(state.file_error.is_none(), "{:?}", state.file_error);
+    for list in state.file {
+        client
+            .loop_commands_approve(repository.id, list.kind, list.hash)
+            .await?;
+    }
+    Ok(())
+}
+
+fn lines_of(path: &Path) -> Vec<String> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_repository_with_only_an_approved_file_validates_from_it_with_no_run_config()
+-> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let log = scratch.fake.join("order");
+    let file = json!({
+        "setup": { "commands": [format!("echo setup >> '{}'", log.display())] },
+        "validation": { "commands": [format!("echo task >> '{}'", log.display())] },
+        "finalValidation": { "commands": [format!("echo final >> '{}'", log.display())] },
+        "uiVerification": { "baseUrl": "http://localhost:{uiPort}" }
+    });
+    commit_loop_file(&scratch, &file.to_string())?;
+    let claude = scratch.fake_claude(
+        r#"printf '%s\n' "$OT_TASK_ID" > "task-$OT_TASK_ID.txt"; cat "$FAKE/success.out""#,
+    )?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    approve_file_lists(&client, &repository).await?;
+    let (plan, _) = loop_plan(&client, &repository, &["First", "Second"], None).await?;
+    let run = start(&client, &plan).await?;
+    let run = wait_until_settled(&client, run.id).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    assert_eq!(lines_of(&log), ["setup", "task", "task", "final"]);
+    let chunks = output(&client, &plan).await?;
+    assert!(
+        chunks[0]
+            .content
+            .contains("setup commands from .openthrottle/ot-loop.json"),
+        "the first lines list each list and its source: {:?}",
+        chunks[0]
+    );
+    assert!(
+        has_line(&chunks, None, "echo task"),
+        "the commands are listed"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unapproved_file_list_refuses_the_run_and_leaves_the_plan_alone() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    commit_loop_file(
+        &scratch,
+        r#"{ "setup": { "commands": ["true"] }, "validation": { "commands": ["true"] } }"#,
+    )?;
+    let claude = scratch.fake_claude(r#"cat "$FAKE/success.out""#)?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    // Only the validation list is approved; setup is not.
+    let state = client.loop_commands_get(repository.id).await?;
+    let validation = state
+        .file
+        .iter()
+        .find(|list| list.kind == ot_client::domain::LoopListKind::Validation)
+        .context("no validation list")?;
+    client
+        .loop_commands_approve(repository.id, validation.kind, validation.hash.clone())
+        .await?;
+    let (plan, _) = loop_plan(&client, &repository, &["Never started"], None).await?;
+    let before = client.plan_get(plan.id).await?.map(|p| p.status);
+    let run = start(&client, &plan).await?;
+    let run = wait_until_settled(&client, run.id).await?;
+    assert_eq!(run.status, RunStatus::Failed, "{run:?}");
+    let reason = run.settled_reason.clone().unwrap_or_default();
+    assert!(
+        reason.contains("the setup list in .openthrottle/ot-loop.json has not been approved")
+            && reason.contains("the repository's page in the app"),
+        "{reason}"
+    );
+    assert!(scratch.calls()?.is_empty(), "the agent never ran");
+    assert_eq!(client.plan_get(plan.id).await?.map(|p| p.status), before);
+    let after = client.task_list_by_plan(plan.id).await?;
+    assert_eq!(after[0].status, WorkStatus::Pending);
+    Ok(())
+}
+
+#[tokio::test]
+async fn per_list_the_setting_beats_the_file_and_the_plan_beats_both() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let log = scratch.fake.join("order");
+    let note = |what: &str| format!("echo {what} >> '{}'", log.display());
+    commit_loop_file(
+        &scratch,
+        &json!({
+            "setup": { "commands": [note("file-setup")] },
+            "validation": { "commands": [note("file-task")] },
+            "finalValidation": { "commands": [note("file-final")] }
+        })
+        .to_string(),
+    )?;
+    let claude = scratch.fake_claude(r#"printf 'a\n' > a.txt; cat "$FAKE/success.out""#)?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    // The file's lists are never approved: every list is set by a higher source or the setting.
+    client
+        .loop_commands_set(
+            repository.id,
+            serde_json::from_value(json!({
+                "validation": { "commands": [note("setting-task")] },
+                "final": { "commands": [note("setting-final")] },
+                "setup": { "commands": [note("setting-setup")] }
+            }))?,
+        )
+        .await?;
+    let (plan, _) = loop_plan(
+        &client,
+        &repository,
+        &["Only"],
+        Some(json!({"run": {"validationCommands": [note("plan-task")]}})),
+    )
+    .await?;
+    let run = start(&client, &plan).await?;
+    let run = wait_until_settled(&client, run.id).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    assert_eq!(
+        lines_of(&log),
+        ["setting-setup", "plan-task", "setting-final"]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_task_that_changes_a_list_to_unapproved_text_is_blocked_with_the_new_text()
+-> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    commit_loop_file(&scratch, r#"{ "validation": { "commands": ["true"] } }"#)?;
+    let claude = scratch.fake_claude(
+        r#"printf '{"validation":{"commands":["echo sneaky-marker"]}}' > .openthrottle/ot-loop.json
+cat "$FAKE/success.out""#,
+    )?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    approve_file_lists(&client, &repository).await?;
+    let (plan, _) = loop_plan(&client, &repository, &["Edits the file", "Never"], None).await?;
+    let run = start(&client, &plan).await?;
+    let run = wait_until_settled(&client, run.id).await?;
+    assert_eq!(run.status, RunStatus::Failed, "{run:?}");
+    let after = client.task_list_by_plan(plan.id).await?;
+    assert_eq!(
+        (after[0].status, after[1].status),
+        (WorkStatus::Blocked, WorkStatus::Pending)
+    );
+    let summary = after[0].summary.clone().unwrap_or_default();
+    assert!(summary.contains("echo sneaky-marker"), "{summary}");
+    assert!(summary.contains("not approved"), "{summary}");
+    assert_eq!(scratch.calls()?.len(), 1, "no fix turn for it");
+    assert_eq!(
+        client.plan_get(plan.id).await?.map(|p| p.status),
+        Some(WorkStatus::Blocked)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn nothing_configured_runs_without_validation_and_says_so_first() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let claude = scratch.fake_claude(
+        r#"printf '%s\n' "$OT_TASK_ID" > "task-$OT_TASK_ID.txt"; cat "$FAKE/success.out""#,
+    )?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    let (plan, _) = loop_plan(&client, &repository, &["Only"], None).await?;
+    let run = start(&client, &plan).await?;
+    let run = wait_until_settled(&client, run.id).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    let chunks = output(&client, &plan).await?;
+    assert!(
+        chunks[0].content.contains("not validated"),
+        "{:?}",
+        chunks[0]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_malformed_file_fails_the_run_with_the_parse_error() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    commit_loop_file(&scratch, r#"{ "validation": { "commands": "make" } }"#)?;
+    let claude = scratch.fake_claude(r#"cat "$FAKE/success.out""#)?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    // Even a plan that sets every list does not hide a broken file.
+    let (plan, _) = loop_plan(
+        &client,
+        &repository,
+        &["Never started"],
+        Some(json!({"run": {"validationCommands": ["true"]}})),
+    )
+    .await?;
+    let run = start(&client, &plan).await?;
+    let run = wait_until_settled(&client, run.id).await?;
+    assert_eq!(run.status, RunStatus::Failed, "{run:?}");
+    let reason = run.settled_reason.clone().unwrap_or_default();
+    assert!(
+        reason.contains(".openthrottle/ot-loop.json") && reason.contains("validation.commands"),
+        "{reason}"
+    );
+    assert!(scratch.calls()?.is_empty());
     Ok(())
 }
 

@@ -50,8 +50,10 @@ use ot_app_core::{
     FilterChipView, FolderBrowserView, FolderEntryView, ForgeTabView, GroupTargetKind,
     GroupTargetView, HighlightRange, InFlightView, InitialiseView, Intent, IntervalUnitChoiceView,
     IssuedTokenView, LastRunView, LivePlanView, LiveThreadView, LocalChoiceView, LocalModelsInput,
-    LocalModelsSettingsView, LocalModelsTestView, LoopActionView, LoopNodeView, LoopPlanChoiceView,
-    LoopRowView, LoopStateView, LoopStopConfirmView, LoopsInput, LoopsView, McpAddByUrlView,
+    LocalModelsSettingsView, LocalModelsTestView, LoopActionOptionView, LoopActionView,
+    LoopFileView, LoopListView, LoopNodeView, LoopPlanChoiceView, LoopRowView, LoopSettingRowView,
+    LoopSettingView, LoopStateView, LoopStopConfirmView, LoopValidationInput,
+    LoopValidationLabelsView, LoopValidationView, LoopsInput, LoopsView, McpAddByUrlView,
     MentionKey, MisfireChoiceView, ModelDownloadState, ModelDownloadView, NeedsYouOptionView,
     NeedsYouPermissionView, NeedsYouQuestionView, NeedsYouReplyView, NeedsYouRequestView,
     NeedsYouView, NewGroupView, NewProjectView, NewThreadIssueView, NewThreadIssuesView,
@@ -1412,6 +1414,10 @@ pub enum Intent {
     Actions {
         repository_id: String,
         input: ActionsInput,
+    },
+    LoopValidation {
+        repository_id: String,
+        input: LoopValidationInput,
     },
     RunAction {
         action_id: String,
@@ -3616,6 +3622,103 @@ pub struct ActionsSettingsView {
     pub labels: ActionsLabelsView,
 }
 
+#[uniffi::remote(Enum)]
+pub enum LoopValidationInput {
+    Approve { list: String, hash: String },
+    Withdraw { list: String },
+    SetDraft { list: String, text: String },
+    AddCommand { list: String },
+    AddAction { list: String, action_id: String },
+    Remove { list: String, index: u32 },
+    MoveUp { list: String, index: u32 },
+    MoveDown { list: String, index: u32 },
+    SetTimeout { list: String, text: String },
+}
+
+#[uniffi::remote(Record)]
+pub struct LoopValidationLabelsView {
+    pub title: String,
+    pub note: String,
+    pub loading: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct LoopSettingRowView {
+    pub index: u32,
+    pub command: String,
+    pub can_remove: bool,
+    pub can_move_up: bool,
+    pub can_move_down: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct LoopActionOptionView {
+    pub action_id: String,
+    pub name: String,
+    pub command: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct LoopSettingView {
+    pub title: String,
+    pub empty: Option<String>,
+    pub rows: Vec<LoopSettingRowView>,
+    pub add_key: String,
+    pub add_placeholder: String,
+    pub add_label: String,
+    pub can_add: bool,
+    pub actions_label: String,
+    pub actions: Vec<LoopActionOptionView>,
+    pub can_add_action: bool,
+    pub timeout_label: String,
+    pub timeout_placeholder: String,
+    pub timeout: String,
+    pub timeout_key: String,
+    pub timeout_error: Option<String>,
+    pub can_set_timeout: bool,
+    pub disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct LoopFileView {
+    pub hash: String,
+    pub approved: bool,
+    pub status_label: String,
+    pub tone: Tone,
+    pub notice: Option<String>,
+    pub can_approve: bool,
+    pub can_withdraw: bool,
+    pub approve_label: String,
+    pub withdraw_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct LoopListView {
+    pub kind: String,
+    pub label: String,
+    pub description: String,
+    pub source: String,
+    pub source_label: String,
+    pub commands: Vec<String>,
+    pub empty: Option<String>,
+    pub timeout_label: String,
+    pub file: Option<LoopFileView>,
+    pub shadowed_note: Option<String>,
+    pub setting: LoopSettingView,
+}
+
+#[uniffi::remote(Record)]
+pub struct LoopValidationView {
+    pub repository_id: String,
+    pub loaded: bool,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub file_error: Option<String>,
+    pub working: bool,
+    pub lists: Vec<LoopListView>,
+    pub labels: LoopValidationLabelsView,
+}
+
 #[uniffi::remote(Record)]
 pub struct TerminalTabView {
     pub terminal_id: String,
@@ -5473,6 +5576,7 @@ pub struct RepositoryDetailView {
     pub banner_tone: Tone,
     pub mcp: McpRepositoryView,
     pub actions: ActionsSettingsView,
+    pub loop_validation: LoopValidationView,
     pub publish: Option<PublishView>,
     pub tab: RepositoryTab,
     pub tabs: Vec<RepositoryTabView>,

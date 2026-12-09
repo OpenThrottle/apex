@@ -154,7 +154,7 @@ pub fn read_config(primary: &Path) -> WorktreeConfig {
     config
 }
 
-fn read_bounded(path: &Path) -> Result<String, String> {
+pub(crate) fn read_bounded(path: &Path) -> Result<String, String> {
     let metadata = std::fs::metadata(path).map_err(|err| format!("cannot be read: {err}"))?;
     if !metadata.is_file() {
         return Err("is not a regular file".to_owned());

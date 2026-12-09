@@ -26,6 +26,7 @@ mod history;
 mod inspector;
 mod issue_settings;
 mod issues;
+mod loop_validation;
 mod loops;
 mod markdown;
 mod mcp;
