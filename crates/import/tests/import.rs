@@ -428,7 +428,13 @@ async fn each_backend_keeps_its_driver_and_only_registered_ones_resume() -> Resu
             "cursor",
             Some("cur-1"),
         ),
-        (2_005, "grok", r"{}", "grok", None),
+        (
+            2_005,
+            "grok",
+            r#"{"grokSessionId":"g-1"}"#,
+            "grok",
+            Some("g-1"),
+        ),
         (
             2_006,
             "opencode",

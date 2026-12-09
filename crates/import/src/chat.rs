@@ -26,11 +26,18 @@ use crate::v1::ConversationMessage;
 /// backend's session in the conversation metadata under `<backend>SessionId` (v1's
 /// `sessionMetadataKey`): Claude's session id, Codex's `thread_id` (`codexSessionId`) and the agy
 /// conversation id (`antigravitySessionId`), and the cursor-agent chat id v1 minted with
-/// `create-chat` (`cursorSessionId`), which `--resume` takes as it is, and the OpenCode session id
-/// (`opencodeSessionId`, from OpenCode's own local store). grok, the one other v1 backend, has no
-/// apex driver yet: its chats keep that driver id and no resume id, so they can be read but not
-/// continued.
-const RESUMABLE: [&str; 5] = ["claude", "codex", "antigravity", "cursor", "opencode"];
+/// `create-chat` (`cursorSessionId`), which `--resume` takes as it is, and the grok and OpenCode
+/// session ids (`grokSessionId`, `opencodeSessionId`, each from the CLI's own local store). A v1
+/// backend apex has no driver for keeps that driver id and no resume id, so its chats can be read
+/// but not continued.
+const RESUMABLE: [&str; 6] = [
+    "claude",
+    "codex",
+    "antigravity",
+    "cursor",
+    "grok",
+    "opencode",
+];
 
 /// The driver of a v1 conversation: the backend whose `<name>SessionId` its metadata holds
 /// (`claude` first), else the recorded provider, else `claude` (v1's default backend). The
@@ -58,7 +65,7 @@ pub(crate) fn driver(provider: Option<&str>, metadata: &Value) -> String {
 }
 
 /// The id to resume the conversation with: the `<driver>SessionId` of a driver apex has (claude,
-/// codex, antigravity, cursor, opencode). A driver apex does not have yet gets none.
+/// codex, antigravity, cursor, grok, opencode). A driver apex does not have gets none.
 pub(crate) fn resume_session(driver: &str, metadata: &Value) -> Option<String> {
     RESUMABLE
         .contains(&driver)
@@ -309,7 +316,7 @@ mod tests {
 
     #[test]
     fn deferred_drivers_keep_their_id_and_no_resume() {
-        for name in ["grok", "someday"] {
+        for name in ["someday", "gemini"] {
             let meta = json!({ format!("{name}SessionId"): "s-1" });
             assert_eq!(driver(Some("openai"), &meta), name);
             assert_eq!(driver(Some(name), &json!({})), name);

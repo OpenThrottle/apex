@@ -679,6 +679,13 @@ async fn a_real_copilot_chat_resumes_across_turns_and_a_restart() -> anyhow::Res
     real_chat_resumes("copilot", "auto", None).await
 }
 
+/// The same check on the installed `grok`.
+#[tokio::test]
+#[ignore = "runs the real grok CLI (costs usage); run it by hand"]
+async fn a_real_grok_chat_resumes_across_turns_and_a_restart() -> anyhow::Result<()> {
+    real_chat_resumes("grok", "grok-4.7", Some("low")).await
+}
+
 async fn real_chat_resumes(driver: &str, model: &str, effort: Option<&str>) -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let work = dir.path().join("work");

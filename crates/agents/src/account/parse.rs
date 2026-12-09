@@ -363,6 +363,64 @@ pub fn copilot_account(config_json: Option<&str>, has_api_key: bool) -> AgentAcc
     AgentAccount::Identified(subscription(provider, format!("{host}:{login}"), None))
 }
 
+/// One login in Grok's `auth.json`, which maps `<issuer>::<id>` to a login. Only these fields are
+/// read: the key, the refresh token and the rest beside them are skipped by the deserializer and
+/// never held.
+#[derive(Debug, Default, Deserialize)]
+struct GrokLogin {
+    #[serde(default, deserialize_with = "text")]
+    auth_mode: Option<String>,
+    #[serde(default, deserialize_with = "text")]
+    user_id: Option<String>,
+    #[serde(default, deserialize_with = "text")]
+    team_id: Option<String>,
+    #[serde(default, deserialize_with = "text")]
+    email: Option<String>,
+}
+
+/// Grok, from `$GROK_HOME/auth.json` (default `~/.grok`): the user and team ids and the email of
+/// its one login. The key is `<team_id>:<user_id>` (`<user_id>` with no team). More than one login
+/// in the file cannot be told apart, so it is unattributed (`probe_failed`) rather than a guess.
+/// `has_api_key` is `XAI_API_KEY` or `GROK_CODE_XAI_API_KEY` in the run's environment, which wins,
+/// as does a login whose `auth_mode` is an API key.
+#[must_use]
+pub fn grok_account(auth_json: Option<&str>, has_api_key: bool) -> AgentAccount {
+    let provider = "grok";
+    if has_api_key {
+        return api_key(provider);
+    }
+    let Some(logins) = auth_json.and_then(|raw| {
+        serde_json::from_str::<std::collections::BTreeMap<String, GrokLogin>>(raw).ok()
+    }) else {
+        return AgentAccount::unattributed(UnattributedReason::NotLoggedIn);
+    };
+    let mut logins = logins.into_values();
+    let (Some(login), None) = (logins.next(), logins.next()) else {
+        return AgentAccount::unattributed(if auth_json.is_some_and(|raw| raw.trim() == "{}") {
+            UnattributedReason::NotLoggedIn
+        } else {
+            UnattributedReason::ProbeFailed
+        });
+    };
+    if login
+        .auth_mode
+        .is_some_and(|mode| mode.to_lowercase().contains("key"))
+    {
+        return api_key(provider);
+    }
+    let Some(user) = login.user_id else {
+        return AgentAccount::unattributed(UnattributedReason::NotLoggedIn);
+    };
+    let key = login
+        .team_id
+        .as_ref()
+        .map_or_else(|| user.clone(), |team| format!("{team}:{user}"));
+    AgentAccount::Identified(AgentAccountIdentity {
+        org_id: login.team_id,
+        ..subscription(provider, key, login.email.map(|e| e.to_lowercase()))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -605,5 +663,33 @@ mod tests {
         assert_eq!(copilot_account(Some(config), true), api_key_for("copilot"));
         assert_eq!(copilot_account(Some("{}"), false), not_logged_in());
         assert_eq!(copilot_account(None, false), not_logged_in());
+    }
+
+    #[test]
+    fn grok_keys_the_account_on_team_and_user_and_never_reads_a_token() {
+        let json = r#"{"https://auth.x.ai::abc":{"key":"secret","refresh_token":"secret","auth_mode":"oidc","user_id":"u-1","team_id":"t-1","email":"Dev@Example.com"}}"#;
+        let account = grok_account(Some(json), false);
+        let identity = account.identity().cloned();
+        assert_eq!(
+            identity.as_ref().map(|i| i.external_account_id.as_str()),
+            Some("t-1:u-1")
+        );
+        assert_eq!(
+            identity.and_then(|i| i.email),
+            Some("dev@example.com".to_owned())
+        );
+        assert!(!format!("{account:?}").contains("secret"));
+    }
+
+    #[test]
+    fn grok_a_key_wins_and_two_logins_are_not_a_guess() {
+        assert_eq!(grok_account(None, true), api_key_for("grok"));
+        assert_eq!(grok_account(None, false), not_logged_in());
+        assert_eq!(grok_account(Some("{}"), false), not_logged_in());
+        let two = r#"{"a":{"user_id":"u-1"},"b":{"user_id":"u-2"}}"#;
+        assert_eq!(
+            grok_account(Some(two), false),
+            AgentAccount::unattributed(UnattributedReason::ProbeFailed)
+        );
     }
 }

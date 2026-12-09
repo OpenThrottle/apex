@@ -5,7 +5,7 @@
 //! PRESENCE alone decides the credential kind (a key beats a login). The account identity comes
 //! only from non-secret sources: `claude auth status --json`, Codex's `auth_mode` and
 //! `tokens.account_id`, Antigravity's `active` Google account, `cursor-agent status --format json`,
-//! Copilot's `lastLoggedInUser` ([`parse`]).
+//! the user and team ids beside Grok's tokens in `auth.json`, Copilot's `lastLoggedInUser` ([`parse`]).
 //!
 //! Probes run with the allowlisted environment a run would get ([`child_env`]), so they report the
 //! account a run would bill (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `HOME` as the child sees them). All
@@ -48,6 +48,8 @@ pub enum AccountSource {
     GoogleAccounts,
     /// `cursor-agent status --format json`.
     CursorStatus,
+    /// `$GROK_HOME/auth.json` (default `~/.grok`).
+    GrokAuthFile,
     /// `$COPILOT_HOME/config.json` (default `~/.copilot`): its `lastLoggedInUser`.
     CopilotConfig,
 }
@@ -61,6 +63,7 @@ impl AccountSource {
             Self::CodexAuthFile => &["OPENAI_API_KEY"],
             Self::GoogleAccounts => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
             Self::CursorStatus => &["CURSOR_API_KEY"],
+            Self::GrokAuthFile => &["XAI_API_KEY", "GROK_CODE_XAI_API_KEY"],
             // A Copilot-specific token beats the stored login; `GH_TOKEN` and `GITHUB_TOKEN` never
             // reach the CLI (its `host_env` leaves them out).
             Self::CopilotConfig => &["COPILOT_GITHUB_TOKEN"],
@@ -341,6 +344,13 @@ async fn account<H: Host>(
                 .and_then(|home| host.read_to_string(&home.join(".gemini/google_accounts.json")));
             parse::antigravity_account(accounts.as_deref(), has_api_key)
         }
+        AccountSource::GrokAuthFile => {
+            let dir = var(env, "GROK_HOME")
+                .map(PathBuf::from)
+                .or_else(|| home.map(|home| home.join(".grok")));
+            let auth = dir.and_then(|dir| host.read_to_string(&dir.join("auth.json")));
+            parse::grok_account(auth.as_deref(), has_api_key)
+        }
         AccountSource::CursorStatus => {
             if has_api_key {
                 return parse::cursor_account(None, true);
@@ -390,7 +400,13 @@ struct CacheKey {
 }
 
 /// Variables whose value moves which account a run bills.
-const IDENTITY_DIRS: &[&str] = &["HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME"];
+const IDENTITY_DIRS: &[&str] = &[
+    "HOME",
+    "CODEX_HOME",
+    "CLAUDE_CONFIG_DIR",
+    "GROK_HOME",
+    "COPILOT_HOME",
+];
 
 /// Statuses reused for [`TTL`] per (driver, CLI, identity-relevant environment).
 #[derive(Debug, Default)]

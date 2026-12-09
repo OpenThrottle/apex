@@ -1,0 +1,36 @@
+{"backend":"grok","cliVersion":"grok 1.0.92 (b06756fd6256) [stable]","model":null,"recordedAt":"2026-12-01T22:49:29.003Z","scenario":"system-prompt","schemaVersion":1,"surface":"conversation","type":"header"}
+{"argv":["--single=Say hello.","--output-format","streaming-json","--cwd","<CWD>","--permission-mode","plan","--tools","read_file,list_dir,grep","--session-id","00000000-0000-4000-8000-000000000001","--rules=You are terse. Always answer in uppercase."],"channel":"argv","type":"outbound"}
+{"channel":"stdout","data":"{\"commands\":\"<REDACTED>\",\"tools\":\"<REDACTED>\",\"type\":\"available_commands\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"commands\":\"<REDACTED>\",\"tools\":\"<REDACTED>\",\"type\":\"available_commands\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"The\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" user\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" wants\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" me\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" to\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" say\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" hello\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\".\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" There's\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" a\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" human\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" rule\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" that\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" says\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" \\\"\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"You\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" are\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" terse\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\".\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" Always\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" answer\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" in\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" uppercase\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\".\\\"\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"HELLO.\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"HELLO\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\".\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"commands\":\"<REDACTED>\",\"tools\":\"<REDACTED>\",\"type\":\"available_commands\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"signature\":\"qvyLFM2IFybjTvxjtJp6D5GCIPkpFW7LyfBS0mmFOcBgY1EcBEZS8qmFyeqs7TslDuNasLjM4H5Gbc0L9Efz0w3GOcKnxRin2I3UfQ/PoCwfQHX997us2yJXaY647Qb/wLngzu7ZEYdtSLDHHRSkmUiHrEaPn785MnNwnQcaLPi5ZiepLDUhsoKVQi65j458+evadaxXEeZiFEfZ+aOkoT9qWeJv6zZqDOFLH7Xfn1NDgey/T+QXNELCDLJm33hcDeR4MYVXZR81tXFpPy3TjzsBuv6s0qTe1s6wovVWaz0u4zE+uA5A06GKnkRUYHLRsghI46DKv1st+jgsKQbS9L1MlzxC/Wf8U0Swudm+wY912P5yFmz38y7WdvuSQQBFGLpcGZskKNbPqkCngPH0LkGlsysyXeyDL2J2+E/rhNMMBeVTTC4Rki8RmJ7WulDtgu8+D1cLaXG6Osex7m440/9vRz0vM01onvMXlrXjRW5hGzAxKVHfu/XAyCRakDAtXYiVlJGAebd5qzz3WBEThZ6kxZFnYPhOB1KvIfRY3P9NJIsBR5Khrm/Gct44uvDXYZiM/3LvPAj9atBm2YNSdnjNOvy8c3Qc9qTqkOW3eZhwuusjV2zseVSEedcVup0tn7UHX1DTMccK1LbHJAPtzjGXONQIp08y3xSuyUBFgY3u60F9xx6hAKODbITR9byotHxwgiDtc5OvLG2ZEoYT+TP1UH6Ad6BT3yWXscFEv/1+JKuPA/V02CZAm+zQsAZreGJw/+ZGyyWEPtynd6qk5kNQ40vvTMWsNUHaqA2cW8Lq69wrzM6vZKiK1gBt/+vN05pM6DB0RLb7VcVgegSiGTISzttKz9Za6i9sNwgDmyRHtw8Rf+gSrBohXX/rw/XFhWgC7g+hCoowWQC5/M+hI/QFa4LPuXizubPfis/P3w8OBp3Tm9CmIj7M3lGm5ucsVMk86xVNaMPSteaL7h84nKBPoOMAnxDFDRL0QZZNnqTQ+gKeB1ZhpvZEZTS7mGc\",\"type\":\"usage\",\"usage\":{\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":2048,\"input_tokens\":7005,\"output_tokens\":366,\"reasoning_tokens\":364}}","type":"inbound"}
+{"channel":"stdout","data":"{\"cwd\":\"<CWD>\",\"modelUsage\":{\"grok-4.7\":{\"cacheCreationInputTokens\":0,\"cacheReadInputTokens\":2048,\"costUSD\":0.01723,\"inputTokens\":7005,\"modelCalls\":1,\"outputTokens\":366}},\"num_turns\":1,\"requestId\":\"00000000-0000-4000-8000-000000000002\",\"sessionId\":\"00000000-0000-4000-8000-000000000001\",\"stopReason\":\"end_turn\",\"total_cost_usd\":0.01723,\"total_cost_usd_ticks\":172300000,\"type\":\"end\",\"usage\":{\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":2048,\"input_tokens\":7005,\"output_tokens\":366,\"reasoning_tokens\":364,\"total_tokens\":9419}}","type":"inbound"}
+{"code":0,"signal":null,"type":"exit"}

@@ -1145,8 +1145,9 @@ async fn chat_groups(
 /// - The driver is the backend whose `<name>SessionId` the metadata holds, else v1's provider,
 ///   else `claude`, never relabelled. `claudeSessionId`, `codexSessionId` (Codex's `thread_id`),
 ///   `antigravitySessionId` (the agy conversation id), `cursorSessionId` (the cursor-agent chat id)
-///   and `opencodeSessionId` become the chat's one agent session (`chat_sessions`) for their own driver; a chat from a driver
-///   apex lacks (grok) keeps its driver id with no resume id, and the app shows it read-only.
+///   `grokSessionId` and `opencodeSessionId` become the chat's one agent session (`chat_sessions`)
+///   for their own driver; a chat from a driver apex lacks keeps its driver id with no resume id,
+///   and the app shows it read-only.
 /// - Each `user` message and the `assistant` messages after it make one turn, whose id is the user
 ///   message's v1 id, `seq` its order, status `COMPLETED` (`FAILED` when a reply records an error,
 ///   `INTERRUPTED` when no reply was recorded). Its events are `turnAdded`, the reply's events

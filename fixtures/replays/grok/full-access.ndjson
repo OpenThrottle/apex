@@ -1,0 +1,89 @@
+{"backend":"grok","cliVersion":"grok 1.0.92 (b06756fd6256) [stable]","model":null,"recordedAt":"2026-12-08T23:08:31.685Z","scenario":"full-access","schemaVersion":1,"surface":"conversation","type":"header"}
+{"argv":["--single=Use a shell command to create out.txt containing exactly: hello. Then reply with: done.","--output-format","streaming-json","--cwd","<CWD>","--permission-mode","bypassPermissions","--session-id","00000000-0000-4000-8000-000000000001"],"channel":"argv","type":"outbound"}
+{"channel":"stdout","data":"{\"commands\":\"<REDACTED>\",\"tools\":\"<REDACTED>\",\"type\":\"available_commands\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"commands\":\"<REDACTED>\",\"tools\":\"<REDACTED>\",\"type\":\"available_commands\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"The\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" user\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" wants\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" me\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" to\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" create\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" a\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" file\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" called\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" out\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\".txt\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" containing\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" exactly\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" \\\"\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"hello\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\\"\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" using\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" a\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" shell\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" command\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\",\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" then\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" reply\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" with\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" \\\"\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"done\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\\".\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" This\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" is\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" a\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" straightforward\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" request\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\".\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" Let\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" me\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" do\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" it\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\".\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"I'll\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" create\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" `\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"out\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\".txt\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"`\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" with\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" exactly\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" `\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"hello\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"`,\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" then\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" confirm\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\".\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"commands\":\"<REDACTED>\",\"tools\":\"<REDACTED>\",\"type\":\"available_commands\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"signature\":\"eom4dxsqXpf9mHBsdFnKfsKMPMCZjIR2+QiDrLJjgewP6vCVgDwrB88Bl7kFyy2aB44oGfemP3B4HcTMc2tj0yUYk1zf80G4aL9oNkSWCZggwKRwXALiqrgdmB9Er1yyjgJMCDU3JZTBrncjFQzO3Y9xB0p2DUmRtT/y0QdQYptEZqluK4Jvzj7WFlNnR6QLobVChU/VamHKQtk7w+DN/Shi5JD3UeZZNottGlcyMbXXky1LvMzrNGvlvs27rkorUx417/SG+8vLfdQtLMGLJOdVTFunA73af3x1CX53Y+43frJJCQpw6W9hvlWLbkCjBGgzQS6c\",\"type\":\"usage\",\"usage\":{\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":8576,\"input_tokens\":8302,\"output_tokens\":84,\"reasoning_tokens\":38}}","type":"inbound"}
+{"channel":"stdout","data":"{\"content\":[],\"kind\":\"execute\",\"locations\":[],\"rawInput\":{\"command\":\"printf 'hello' > out.txt && cat out.txt\",\"description\":\"Create out.txt containing exactly hello\"},\"status\":\"pending\",\"title\":\"run_terminal_command\",\"toolCallId\":\"call-00000000-0000-4000-8000-000000000002-0\",\"toolName\":\"run_terminal_command\",\"type\":\"tool_call\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"content\":[{\"content\":{\"text\":\"Create out.txt containing exactly hello\",\"type\":\"text\"},\"type\":\"content\"}],\"locations\":[],\"rawOutput\":null,\"status\":null,\"toolCallId\":\"call-00000000-0000-4000-8000-000000000002-0\",\"type\":\"tool_call_update\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"content\":[{\"content\":{\"text\":\"\",\"type\":\"text\"},\"type\":\"content\"}],\"locations\":[],\"rawOutput\":{\"command\":\"printf 'hello' > out.txt && cat out.txt\",\"current_dir\":\"<CWD>\",\"description\":null,\"exit_code\":0,\"output\":[],\"output_file\":\"\",\"output_for_prompt\":\"\",\"signal\":null,\"timed_out\":false,\"total_bytes\":0,\"truncated\":false,\"type\":\"Bash\"},\"status\":\"in_progress\",\"toolCallId\":\"call-00000000-0000-4000-8000-000000000002-0\",\"type\":\"tool_call_update\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"content\":[{\"content\":{\"text\":\"hello\",\"type\":\"text\"},\"type\":\"content\"}],\"locations\":[],\"rawOutput\":{\"command\":\"printf 'hello' > out.txt && cat out.txt\",\"current_dir\":\"<CWD>\",\"description\":null,\"exit_code\":0,\"output\":[104,101,108,108,111],\"output_file\":\"\",\"output_for_prompt\":\"hello\",\"signal\":null,\"timed_out\":false,\"total_bytes\":5,\"truncated\":false,\"type\":\"Bash\"},\"status\":\"in_progress\",\"toolCallId\":\"call-00000000-0000-4000-8000-000000000002-0\",\"type\":\"tool_call_update\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"content\":[{\"content\":{\"text\":\"hello\",\"type\":\"text\"},\"type\":\"content\"}],\"locations\":[],\"rawOutput\":{\"command\":\"printf 'hello' > out.txt && cat out.txt\",\"current_dir\":\"<CWD>\",\"description\":\"Create out.txt containing exactly hello\",\"exit_code\":0,\"output\":[104,101,108,108,111],\"output_file\":\"<GROK_HOME>/sessions/%2Fprivate%2Fvar%2Ffolders%2Fdq%2Ft8fhq_8s0_7chwh18f8b29kh0000gn%2FT%2Fot-record-cwd-vFN1s8/00000000-0000-4000-8000-000000000001/terminal/call-00000000-0000-4000-8000-000000000002-0.log\",\"output_for_prompt\":\"exit: 0\\nhello\",\"signal\":null,\"timed_out\":false,\"total_bytes\":5,\"truncated\":false,\"type\":\"Bash\"},\"status\":\"completed\",\"toolCallId\":\"call-00000000-0000-4000-8000-000000000002-0\",\"type\":\"tool_call_update\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"The\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" file\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" was\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" created\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" successfully\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" with\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" exactly\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" \\\"\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"hello\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\\".\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" The\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" user\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" asked\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" me\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" to\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" reply\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" with\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" \\\"\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"done\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\".\\\"\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"done\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\".\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"commands\":\"<REDACTED>\",\"tools\":\"<REDACTED>\",\"type\":\"available_commands\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"signature\":\"oq/VpRxK+UbzUjKzqsFRDbxp1QgTlveXeav1AiC5KoiK2Qj2jJeok/FDlFKMt9xxdE73FcrjaH9G0vorp3lP2hU56PH/b/mrmytm3dYYzK5PTPIvXoRHbSvn5zsJAdWPBpQ1ZDYDlsWjsAiEenbAVUJe8tr5H+TPzQZnJlPkSbxQ6TwmulwzGfXGGX7a6/VBKkLZo8tLeC7nUYl/L7xAwvX4nIdsHB/7MA\",\"type\":\"usage\",\"usage\":{\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":16896,\"input_tokens\":83,\"output_tokens\":22,\"reasoning_tokens\":20}}","type":"inbound"}
+{"channel":"stdout","data":"{\"cwd\":\"<CWD>\",\"modelUsage\":{\"grok-4.7\":{\"cacheCreationInputTokens\":0,\"cacheReadInputTokens\":25472,\"costUSD\":0.030142,\"inputTokens\":8385,\"modelCalls\":2,\"outputTokens\":106}},\"num_turns\":2,\"requestId\":\"00000000-0000-4000-8000-000000000003\",\"sessionId\":\"00000000-0000-4000-8000-000000000001\",\"stopReason\":\"end_turn\",\"total_cost_usd\":0.030142,\"total_cost_usd_ticks\":301420000,\"type\":\"end\",\"usage\":{\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":25472,\"input_tokens\":8385,\"output_tokens\":106,\"reasoning_tokens\":58,\"total_tokens\":33963}}","type":"inbound"}
+{"code":0,"signal":null,"type":"exit"}

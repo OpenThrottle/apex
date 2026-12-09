@@ -1,0 +1,191 @@
+{"backend":"grok","cliVersion":"grok 1.0.92 (b06756fd6256) [stable]","model":null,"recordedAt":"2026-12-01T22:48:36.817Z","scenario":"interrupt","schemaVersion":1,"surface":"conversation","type":"header"}
+{"argv":["--single=Count from 1 to 300, one number per line, with no other text.","--output-format","streaming-json","--cwd","<CWD>","--permission-mode","plan","--tools","read_file,list_dir,grep","--session-id","00000000-0000-4000-8000-000000000001"],"channel":"argv","type":"outbound"}
+{"channel":"stdout","data":"{\"commands\":\"<REDACTED>\",\"tools\":\"<REDACTED>\",\"type\":\"available_commands\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"commands\":\"<REDACTED>\",\"tools\":\"<REDACTED>\",\"type\":\"available_commands\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"The\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" user\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" wants\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" me\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" to\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" count\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" from\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" \",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"1\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" to\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" \",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"300\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\",\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" one\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" number\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" per\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" line\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\",\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" with\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" no\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" other\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" text\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\".\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" This\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" is\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" a\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" straightforward\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" request\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\".\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" However\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\",\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" I'm\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" in\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" plan\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" mode\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" which\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" says\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" I\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" should\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" not\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" make\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" edits\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" and\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" should\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" write\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" a\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" plan\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\".\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" But\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" the\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" user\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" is\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" asking\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" me\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" to\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" count\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" numbers\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" -\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" this\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" isn't\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" a\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" coding\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" task\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" that\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" needs\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" a\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" plan\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\".\\n\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"1\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"2\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"3\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"4\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"5\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"6\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"7\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"8\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"9\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"10\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"11\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"12\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"13\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"14\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"15\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"16\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"17\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"18\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"19\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"20\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"21\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"22\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"23\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"24\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"25\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"26\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"27\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"28\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"29\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"30\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"31\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"32\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"33\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"34\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"35\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"36\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"37\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"38\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"39\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"40\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"41\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"42\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"43\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"44\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"45\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"46\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"47\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"48\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"49\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"50\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"51\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"52\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"53\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"54\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"55\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"56\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"57\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"58\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"59\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"cwd\":\"<CWD>\",\"requestId\":\"\",\"sessionId\":\"00000000-0000-4000-8000-000000000001\",\"stopReason\":\"cancelled\",\"type\":\"end\",\"usage_is_incomplete\":true}","type":"inbound"}
+{"code":143,"signal":null,"type":"exit"}

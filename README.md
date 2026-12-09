@@ -32,10 +32,10 @@ cargo run -p ot -- doctor             # daemon health, schema, model cache, logs
 ```
 
 `ot doctor` ends with an `agents:` section, one line per agent CLI the daemon can run (`claude`, `codex`,
-`antigravity`, `cursor`, `opencode`, `copilot`): the version and the login a run would bill, such as `codex  codex-cli 0.172.0  logged in
+`antigravity`, `cursor`, `grok`, `opencode`, `copilot`): the version and the login a run would bill, such as `codex  codex-cli 0.172.0  logged in
 (subscription)`, or, for a CLI that is not installed or logged out, the command that fixes it. A failed
 probe reads `login status unknown` and never fails the check; `--json` carries the same list as `agents`.
-The CLIs are found on `PATH`, or by `OT_CLAUDE_BIN`, `OT_CODEX_BIN`, `OT_AGY_BIN`, `OT_CURSOR_BIN`, `OT_OPENCODE_BIN` and `OT_COPILOT_BIN`.
+The CLIs are found on `PATH`, or by `OT_CLAUDE_BIN`, `OT_CODEX_BIN`, `OT_AGY_BIN`, `OT_CURSOR_BIN`, `OT_GROK_BIN`, `OT_OPENCODE_BIN` and `OT_COPILOT_BIN`.
 
 `ot` (the CLI) also handles agent hooks (`ot hook <event>`), phone pairing (`ot phone-access on`,
 `ot pair`) and the v1 import (`ot import v1`). `ot-mcp` is the MCP server over stdio: build it with

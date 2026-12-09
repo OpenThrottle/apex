@@ -1537,6 +1537,7 @@ mod tests {
             ("claude", "run `claude auth login`"),
             ("antigravity", "run `agy` and sign in"),
             ("cursor", "run `cursor-agent login`"),
+            ("grok", "run `grok login`"),
         ] {
             let line = agent_line(&agent(
                 id,

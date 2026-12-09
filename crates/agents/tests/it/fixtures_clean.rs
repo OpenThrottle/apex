@@ -14,6 +14,7 @@ fn every_recording_is_clean_and_loads() -> anyhow::Result<()> {
         "codex",
         "antigravity",
         "cursor",
+        "grok",
         "opencode",
         "copilot",
         "local",
@@ -33,8 +34,8 @@ fn every_recording_is_clean_and_loads() -> anyhow::Result<()> {
         }
     }
     anyhow::ensure!(
-        count >= 89,
-        "expected 17 + 13 + 13 + 13 + 15 + 13 + 5 recordings, found {count}"
+        count >= 103,
+        "expected 17 + 13 + 13 + 13 + 14 + 15 + 13 + 5 recordings, found {count}"
     );
     Ok(())
 }

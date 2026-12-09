@@ -1,0 +1,78 @@
+{"backend":"grok","cliVersion":"grok 1.0.92 (b06756fd6256) [stable]","model":null,"recordedAt":"2026-12-01T22:48:47.235Z","scenario":"thinking","schemaVersion":1,"surface":"conversation","type":"header"}
+{"argv":["--single=Find the smallest prime greater than 1000 whose digits sum to 20. Reason step by step, then reply with the number only.","--output-format","streaming-json","--cwd","<CWD>","--permission-mode","plan","--tools","read_file,list_dir,grep","--session-id","00000000-0000-4000-8000-000000000001","--reasoning-effort","xhigh"],"channel":"argv","type":"outbound"}
+{"channel":"stdout","data":"{\"commands\":\"<REDACTED>\",\"tools\":\"<REDACTED>\",\"type\":\"available_commands\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"commands\":\"<REDACTED>\",\"tools\":\"<REDACTED>\",\"type\":\"available_commands\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"The\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" user\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" wants\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" me\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" to\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" find\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" the\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" smallest\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" prime\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" greater\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" than\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" \",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"100\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"0\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" whose\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" digits\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" sum\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" to\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" \",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"20\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\".\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" They\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" want\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" me\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" to\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" reason\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" step\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" by\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" step\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\",\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" then\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" reply\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" with\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" the\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" number\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" only\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\".\\n\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"1009 (prime, digits sum to 20) 1009 is the smallest prime greater than 1000 whose digits sum to 20.\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" 1+0+0+9=10? Wait, mistake.\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" 1009: 1+0+0+9=10, not 20.\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" Wrong.\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\\nLet me recalculate properly.\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\\nI need digit sum 20.\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\\n1199 is not prime.\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\\nNext: 1289.\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" 1+2 8 9=20.\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" I checked up to sqrt(1289)≈35.\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"9, primes up to 31, none divide.\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" So 1289 is prime?\\n\\nIs 1289 prime? Let me double-check.\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\\n7*184=1288, yes remainder 1.\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\\n11: 1- 2+8-9=-2, not 0.\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\\n13*99=1287, remainder 2.\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\\n17*75=1275, remainder 14.\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\\n19*67=1273, remainder 16.\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\\n23*56=1288, remainder 1.\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\\n29*44=1276, remainder 13.\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\\n31*41=1271, remainder 18.\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\\nYes, no divisors.\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" So 1289 is prime.\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\\nIs there any smaller than 1289 with digit sum 20?\\n\\n1199 is the only one smaller, and 1199=11*109, not prime.\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\\nSo 1289 is 1289.\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\\nIs there 1379? No, larger.\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\\nWhat about 1469? Larger.\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\\nIs there 1289 is the smallest.\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\\nIs there 1397? Larger.\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\\nWhat about 1496? Larger.\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\\nIs there 1589? Larger.\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\\nIs there 1679? Larger.\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"128\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"9\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"commands\":\"<REDACTED>\",\"tools\":\"<REDACTED>\",\"type\":\"available_commands\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"signature\":\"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\",\"type\":\"usage\",\"usage\":{\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":3840,\"input_tokens\":5218,\"output_tokens\":3550,\"reasoning_tokens\":3548}}","type":"inbound"}
+{"channel":"stdout","data":"{\"cwd\":\"<CWD>\",\"modelUsage\":{\"grok-4.7\":{\"cacheCreationInputTokens\":0,\"cacheReadInputTokens\":3840,\"costUSD\":0.033656,\"inputTokens\":5218,\"modelCalls\":1,\"outputTokens\":3550}},\"num_turns\":1,\"requestId\":\"00000000-0000-4000-8000-000000000002\",\"sessionId\":\"00000000-0000-4000-8000-000000000001\",\"stopReason\":\"end_turn\",\"total_cost_usd\":0.033656,\"total_cost_usd_ticks\":336560000,\"type\":\"end\",\"usage\":{\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":3840,\"input_tokens\":5218,\"output_tokens\":3550,\"reasoning_tokens\":3548,\"total_tokens\":12608}}","type":"inbound"}
+{"code":0,"signal":null,"type":"exit"}
