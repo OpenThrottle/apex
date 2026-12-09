@@ -17,7 +17,9 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             "post_plan_message",
             "Post a message to a plan's inbox. STEER overrides the task description where they \
              conflict; QUEUE adds a requirement. Both stay PENDING until a run claims them at its \
-             next task boundary, or the plan's next run does. FEEDBACK (v1's post-run reflection) \
+             next task boundary, or the plan's next run does. A body of exactly `/rebase` (either \
+             kind) asks the runner itself to fetch and rebase the run's branch onto its base \
+             branch at that boundary, instead of telling the agent. FEEDBACK (v1's post-run reflection) \
              is not recorded by apex. author and taskId are accepted for v1 compatibility as \
              context only and are not stored.",
             post_plan_message,
