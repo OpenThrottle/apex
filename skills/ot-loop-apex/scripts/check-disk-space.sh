@@ -17,7 +17,10 @@
 #   2. ${TMPDIR:-/tmp}.
 # Paths on one filesystem (the normal case on macOS) are reported once.
 #
-# Threshold: OPENTHROTTLE_LOOP_MIN_FREE_GB, default 30. 0 disables the check.
+# Threshold: LOOP_MIN_FREE_GB, default 30. 0 disables the check. Not prefixed
+# OPENTHROTTLE_: otd strips that prefix from a loop command's environment. In a
+# headless run otd passes it through only when its own environment also lists it
+# in OPENTHROTTLE_AGENT_ENV_PASSTHROUGH.
 #
 # Fail-open: a volume `df` cannot measure warns on stderr and passes. A check
 # that cannot measure must never block a run.
@@ -32,8 +35,10 @@ Check that the volumes holding this repo's worktree root and $TMPDIR each have
 enough free space for a fresh worktree build. Prints one line per volume.
 
 Environment:
-  OPENTHROTTLE_LOOP_MIN_FREE_GB  Required free space in GB per volume
-                                 (default 30; 0 skips the check).
+  LOOP_MIN_FREE_GB               Required free space in GB per volume
+                                 (default 30; 0 skips the check). In a
+                                 headless otd run, also list it in otd's
+                                 OPENTHROTTLE_AGENT_ENV_PASSTHROUGH.
   OPENTHROTTLE_WORKTREE_ROOT     Where worktrees live (ot-worktree's ladder).
 
 Exit codes:
@@ -58,17 +63,17 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-min_gb="${OPENTHROTTLE_LOOP_MIN_FREE_GB:-30}"
+min_gb="${LOOP_MIN_FREE_GB:-30}"
 case "$min_gb" in
   '' | *[!0-9]*)
-    printf 'check-disk-space: OPENTHROTTLE_LOOP_MIN_FREE_GB must be a whole number of GB (got %s)\n' "$min_gb" >&2
+    printf 'check-disk-space: LOOP_MIN_FREE_GB must be a whole number of GB (got %s)\n' "$min_gb" >&2
     exit 2
     ;;
 esac
 min_gb=$((10#$min_gb))
 
 if [ "$min_gb" -eq 0 ]; then
-  echo "Disk space check skipped (OPENTHROTTLE_LOOP_MIN_FREE_GB=0)."
+  echo "Disk space check skipped (LOOP_MIN_FREE_GB=0)."
   exit 0
 fi
 
@@ -144,7 +149,7 @@ if [ "$low" -eq 1 ]; then
 Not enough free disk space for a fresh worktree build. Free some, then rerun:
   - run \`cargo clean\` in stale worktrees under $worktree_root
   - remove merged branches and their worktrees with /github-cleanup
-Or set OPENTHROTTLE_LOOP_MIN_FREE_GB lower (0 skips the check).
+Or set LOOP_MIN_FREE_GB lower (0 skips the check).
 EOF
   exit 1
 fi
