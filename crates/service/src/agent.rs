@@ -44,6 +44,7 @@ pub(crate) const AGENT_READ: &[&str] = &[
     "issues.priorities",
     "issues.counts",
     "issues.linkedWork",
+    "issues.transitions",
     "activity.byDate",
     "activity.last",
     // Skill usage (plan 01a25698): counts per skill, names only.
@@ -120,6 +121,9 @@ pub(crate) const AGENT_LAUNCH: &[&str] = &[
     "issues.setAssignees",
     "issues.setLabels",
     "issues.update",
+    // Closing, reopening and commenting (OT plan 01a25785), so a filed plan can close its issue.
+    "issues.comment",
+    "issues.transition",
     "chat.delegate",
     "chat.send",
     // A running loop's agent delegates child loops and chains (OT plan 01a25266, decisions
@@ -257,8 +261,8 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "forge.setCredential",
     "id.resolve",
     "issues.clearCredential",
-    "issues.comment",
-    // Issue edits beyond title, body, labels and assignees stay the user's (OT plan 389a511d).
+    // Issue edits beyond title, body, labels, assignees, comments and state stay the user's (OT
+    // plans 389a511d and 01a25785).
     "issues.delete",
     "issues.deleteComment",
     "issues.hideComment",
@@ -272,8 +276,6 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "issues.setPriority",
     "issues.setType",
     "issues.status",
-    "issues.transition",
-    "issues.transitions",
     "issues.types",
     "issues.unhideComment",
     "issues.unpin",

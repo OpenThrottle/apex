@@ -41,6 +41,8 @@ const EXPECTED_TOOLS: &[&str] = &[
     "begin_task_session",
     "claim_plan_messages",
     "clone_repository",
+    "close_issue",
+    "comment_on_issue",
     "create_repository",
     "create_issue",
     "create_note",
@@ -82,6 +84,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "list_chats",
     "list_issue_assignees",
     "list_issue_labels",
+    "list_issue_transitions",
     "list_host_directories",
     "list_notes",
     "list_plans_by_status",
@@ -96,6 +99,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "register_plan_run",
     "register_plan_run_worktree_checkout",
     "remove_plan_from_project",
+    "reopen_issue",
     "reorder_plan_tasks",
     "rescan_project_folders",
     "rewind_chat_preview",
@@ -105,6 +109,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "send_chat_message",
     "settle_plan_run",
     "show_visual",
+    "transition_issue",
     "update_issue",
     "update_note",
     "update_plan",
@@ -927,6 +932,180 @@ async fn every_tool_works_against_a_real_daemon() -> anyhow::Result<()> {
         )
         .await?;
     assert!(missing.contains("not found"), "{missing}");
+
+    // Transitions and comments: close, reopen, comment, close as a duplicate.
+    let moves = s
+        .ok(
+            "list_issue_transitions",
+            json!({ "key": key, "repositoryId": repo_id }),
+        )
+        .await?;
+    assert_eq!(array_at(&moves, "/transitions")?.len(), 1, "{moves}");
+    assert_eq!(str_at(&moves, "/transitions/0/id")?, "close");
+    assert_eq!(str_at(&moves, "/transitions/0/to/category")?, "done");
+    let closed = s
+        .ok(
+            "transition_issue",
+            json!({ "key": key, "transition": "close", "reason": "not_planned", "repositoryId": repo_id }),
+        )
+        .await?;
+    assert_eq!(str_at(&closed, "/issue/state/category")?, "done");
+    assert_eq!(str_at(&closed, "/issue/state/reason")?, "notPlanned");
+    let moves = s
+        .ok(
+            "list_issue_transitions",
+            json!({ "key": key, "repositoryId": repo_id }),
+        )
+        .await?;
+    assert_eq!(str_at(&moves, "/transitions/0/id")?, "reopen");
+    assert_eq!(str_at(&moves, "/transitions/0/to/category")?, "open");
+    let not_on_offer = s
+        .err(
+            "transition_issue",
+            json!({ "key": key, "transition": "close", "repositoryId": repo_id }),
+        )
+        .await?;
+    assert!(not_on_offer.contains("close"), "{not_on_offer}");
+    let reopened = s
+        .ok(
+            "transition_issue",
+            json!({ "key": key, "transition": "reopen", "repositoryId": repo_id }),
+        )
+        .await?;
+    assert_eq!(str_at(&reopened, "/issue/state/category")?, "open");
+    let commented = s
+        .ok(
+            "comment_on_issue",
+            json!({ "key": key, "body": "Tracked as a plan.", "repositoryId": repo_id }),
+        )
+        .await?;
+    assert_eq!(str_at(&commented, "/comment/body")?, "Tracked as a plan.");
+    let with_comment = s
+        .ok("get_issue", json!({ "key": key, "repositoryId": repo_id }))
+        .await?;
+    assert_eq!(
+        str_at(&with_comment, "/issue/comments/0/body")?,
+        "Tracked as a plan."
+    );
+    let blank = s
+        .err(
+            "comment_on_issue",
+            json!({ "key": key, "body": " ", "repositoryId": repo_id }),
+        )
+        .await?;
+    assert!(!blank.is_empty());
+    let copy = s
+        .ok(
+            "create_issue",
+            json!({ "title": "Crash on launch, again", "repositoryId": repo_id }),
+        )
+        .await?;
+    let copy_key = str_at(&copy, "/issue/key")?.to_owned();
+    let duplicate = s
+        .ok(
+            "transition_issue",
+            json!({ "key": copy_key, "transition": "close", "reason": "duplicate", "duplicateOf": key, "repositoryId": repo_id }),
+        )
+        .await?;
+    assert_eq!(str_at(&duplicate, "/issue/state/reason")?, "duplicate");
+
+    // close_issue and reopen_issue pick the move themselves.
+    let closed = s
+        .ok(
+            "close_issue",
+            json!({ "key": key, "repositoryId": repo_id }),
+        )
+        .await?;
+    assert_eq!(str_at(&closed, "/issue/state/category")?, "done");
+    let twice = s
+        .err(
+            "close_issue",
+            json!({ "key": key, "repositoryId": repo_id }),
+        )
+        .await?;
+    assert!(twice.contains("no move would close"), "{twice}");
+    assert!(twice.contains("reopen"), "lists what is on offer: {twice}");
+    assert!(twice.contains("transition_issue"), "{twice}");
+    let reopened = s
+        .ok(
+            "reopen_issue",
+            json!({ "key": key, "comment": "Not fixed after all.", "repositoryId": repo_id }),
+        )
+        .await?;
+    assert_eq!(str_at(&reopened, "/issue/state/category")?, "open");
+    let again = s
+        .err(
+            "reopen_issue",
+            json!({ "key": key, "repositoryId": repo_id }),
+        )
+        .await?;
+    assert!(again.contains("no move would reopen"), "{again}");
+    let with_note = s
+        .ok(
+            "close_issue",
+            json!({ "key": key, "reason": "completed", "comment": "Tracked as plan 01a25785.", "repositoryId": repo_id }),
+        )
+        .await?;
+    assert_eq!(str_at(&with_note, "/issue/state/reason")?, "completed");
+    let read = s
+        .ok("get_issue", json!({ "key": key, "repositoryId": repo_id }))
+        .await?;
+    let bodies: Vec<&str> = array_at(&read, "/issue/comments")?
+        .iter()
+        .filter_map(|comment| comment["body"].as_str())
+        .collect();
+    assert_eq!(
+        bodies,
+        [
+            "Tracked as a plan.",
+            "Not fixed after all.",
+            "Tracked as plan 01a25785."
+        ]
+    );
+    let refused = s
+        .err(
+            "close_issue",
+            json!({ "key": key, "comment": "Should not be posted.", "repositoryId": repo_id }),
+        )
+        .await?;
+    assert!(refused.contains("no move would close"), "{refused}");
+    let read = s
+        .ok("get_issue", json!({ "key": key, "repositoryId": repo_id }))
+        .await?;
+    assert_eq!(
+        array_at(&read, "/issue/comments")?.len(),
+        3,
+        "a refused close posts no comment"
+    );
+    let second_copy = s
+        .ok(
+            "create_issue",
+            json!({ "title": "Crash on launch, once more", "repositoryId": repo_id }),
+        )
+        .await?;
+    let second_key = str_at(&second_copy, "/issue/key")?.to_owned();
+    let as_duplicate = s
+        .ok(
+            "close_issue",
+            json!({ "key": second_key, "reason": "duplicate", "duplicateOf": key, "repositoryId": repo_id }),
+        )
+        .await?;
+    assert_eq!(str_at(&as_duplicate, "/issue/state/category")?, "done");
+    assert_eq!(str_at(&as_duplicate, "/issue/state/reason")?, "duplicate");
+    let unknown_close = s
+        .err(
+            "close_issue",
+            json!({ "key": "999", "repositoryId": repo_id }),
+        )
+        .await?;
+    assert!(unknown_close.contains("not found"), "{unknown_close}");
+    let unknown_move = s
+        .err(
+            "list_issue_transitions",
+            json!({ "key": "999", "repositoryId": repo_id }),
+        )
+        .await?;
+    assert!(unknown_move.contains("not found"), "{unknown_move}");
 
     // A plan linked to the issue: read from the plan's repository's tracker.
     let for_issue = direct
