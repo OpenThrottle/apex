@@ -122,8 +122,8 @@ Skip when `skills/` and `.agents/skills/` are absent.
       finish line is a finding.
 - [ ] `quality` — The report sits in the finish-line step, not a trailing section; it fires once
       per invocation (never per task or tool call) on every exit path, naming when to send `error`
-      and `abandoned`; and it passes no `--duration-ms`.
-- [ ] `quality` — Read the skill's `/skills` row. Reported outcomes far below invocations (1 in 19) means the report step is skipped or the finish line is unclear. Many `abandoned` means
+      and `abandoned`; and it runs the guarded `ot skill-usage outcome` line with no other flags.
+- [ ] `quality` — Read the skill's `get_skill_usage` row. Reported outcomes far below invocations (1 in 19) means the report step is skipped or the finish line is unclear. Many `abandoned` means
       the description loads the skill for requests it does not serve. Quote the row's numbers as
       the evidence.
 - [ ] `nit` — Listed in the `docs/Skills.md` catalog.

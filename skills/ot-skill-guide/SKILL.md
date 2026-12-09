@@ -203,23 +203,24 @@ Skip this section when the files it names do not exist.
   (Author mode step 3), with the one-liner below (swap the `--skill`): `success`; `error` when the
   work failed; `abandoned` when the skill turned out not to apply or was called off. This skill's
   own finish line is the [§ Validate](#validate) run passing on what you wrote, or the review
-  delivered ([why](https://github.com/openthrottle/monorepo/blob/main/docs/monorepo/skill-usage-telemetry-scope.md#reporting-an-outcome-from-a-skill)):
+  delivered (`ot` only checks the line, and otd's usage scan reads it from this transcript):
 
   ```bash
-  r="$(command -v skill-usage-outcome.cjs || echo "$(git rev-parse --show-toplevel 2>/dev/null)/plugins/openthrottle/bin/skill-usage-outcome.cjs")"; if [ -f "$r" ]; then node "$r" --skill ot-skill-guide --outcome success; fi
+  if command -v ot >/dev/null 2>&1; then ot skill-usage outcome --skill ot-skill-guide --outcome success; fi
   ```
 
   In a skill that ships to other repos, keep the command here and have the finish-line step point
-  to it. Report once per invocation, never per task or tool call, and on every exit path. Pass no
-  `--duration-ms`: the default, skill load to report, is the honest number and spans turns.
+  to it. Report once per invocation, never per task or tool call, and on every exit path. The
+  command sends nothing: the call and its outcome reach otd when its usage scan next reads the
+  transcript, so a missing `ot` costs only the outcome.
 
   A skill with no finish line opts out instead: `outcome-telemetry: 'none'` under `metadata`, with
   a `#` comment above it giving the reason (`ot-stack` is the example). Never opt out a skill that
   has a finish line just to skip the work. `pnpm nx run monorepo:check-skill-outcome-reporting` (in
   `check:local` and CI) fails a skill that does neither, or that reports under another name.
 
-- **`abandoned` measures the description.** A skill whose `/skills` row shows many `abandoned`
-  outcomes is loading for requests it does not serve: tighten its triggers and "Not for" clause.
+- **`abandoned` measures the description.** A skill whose `get_skill_usage` row (the `ot-mcp`
+  tool) shows many `abandoned` outcomes is loading for requests it does not serve: tighten its triggers and "Not for" clause.
   That is real-usage evidence for step 4 until the OT eval core (plan 8f3addd4) lands.
 
 - Vendored skills are the real directories in `.agents/skills/` tracked by `skills-lock.json`.

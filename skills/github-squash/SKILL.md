@@ -87,8 +87,8 @@ Read [references/footers.md](references/footers.md) when `PLAN_IDS` is not `none
 
 ## In OpenThrottle repos
 
-Report the outcome once per invocation, on every exit path, from procedure step 10 — `error` if the squash or push failed, `abandoned` if called off ([why](https://github.com/openthrottle/monorepo/blob/main/docs/monorepo/skill-usage-telemetry-scope.md#reporting-an-outcome-from-a-skill)):
+Report the outcome once per invocation, on every exit path, from procedure step 10 — `error` if the squash or push failed, `abandoned` if called off (`ot` only checks the line, and otd's usage scan reads it from this transcript):
 
 ```bash
-r="$(command -v skill-usage-outcome.cjs || echo "$(git rev-parse --show-toplevel 2>/dev/null)/plugins/openthrottle/bin/skill-usage-outcome.cjs")"; if [ -f "$r" ]; then node "$r" --skill github-squash --outcome success; fi
+if command -v ot >/dev/null 2>&1; then ot skill-usage outcome --skill github-squash --outcome success; fi
 ```

@@ -46,6 +46,8 @@ pub(crate) const AGENT_READ: &[&str] = &[
     "issues.linkedWork",
     "activity.byDate",
     "activity.last",
+    // Skill usage (plan 01a25698): counts per skill, names only.
+    "usage.skills",
     "chat.count",
     "chat.counts",
     "chat.get",

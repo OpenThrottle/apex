@@ -107,8 +107,8 @@ undo), and anything that pushes.
 
 ## In OpenThrottle repos
 
-Report the outcome once per invocation, on every exit path (§ 3 step 3, or a declined § 2) — `error` if a deletion the user approved failed, `abandoned` if called off ([why](https://github.com/openthrottle/monorepo/blob/main/docs/monorepo/skill-usage-telemetry-scope.md#reporting-an-outcome-from-a-skill)):
+Report the outcome once per invocation, on every exit path (§ 3 step 3, or a declined § 2) — `error` if a deletion the user approved failed, `abandoned` if called off (`ot` only checks the line, and otd's usage scan reads it from this transcript):
 
 ```bash
-r="$(command -v skill-usage-outcome.cjs || echo "$(git rev-parse --show-toplevel 2>/dev/null)/plugins/openthrottle/bin/skill-usage-outcome.cjs")"; if [ -f "$r" ]; then node "$r" --skill github-cleanup --outcome success; fi
+if command -v ot >/dev/null 2>&1; then ot skill-usage outcome --skill github-cleanup --outcome success; fi
 ```

@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use ot_store::domain::UnixMillis;
+use ot_store::domain::{SkillEvent, UnixMillis};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -19,6 +19,24 @@ pub struct FileContext {
     pub model: Option<String>,
     /// Whether the file has per-call usage records, so its running totals can be ignored.
     pub records: bool,
+    /// The session skill calls count for when it is not [`Self::session_id`]: a Codex subagent's
+    /// parent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skill_session: Option<String>,
+    /// Whether the file is a subagent's, so its skill calls go through the subagent path.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub subagent: bool,
+    /// The session's git remote (canonical https form) and branch, for a CLI that names them once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// A `/command` the user just typed, until the skill it expands to is seen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_command: Option<String>,
+    /// The skills already called in the current turn, so reading a skill file twice is one call.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub turn_skills: Vec<String>,
 }
 
 impl FileContext {
@@ -53,6 +71,10 @@ pub trait TranscriptReader: Send + Sync + std::fmt::Debug {
         context: &mut FileContext,
         line: &Value,
     ) -> Vec<ot_store::domain::UsageEntry>;
+
+    /// The skill calls and outcomes on one line, read after [`Self::read_line`] with the same
+    /// context. Only names, never a skill's arguments or the working folder.
+    fn read_skills(&self, context: &mut FileContext, line: &Value) -> Vec<SkillEvent>;
 }
 
 /// An RFC 3339 timestamp (`2026-12-01T12:00:12.142Z`) in Unix milliseconds.

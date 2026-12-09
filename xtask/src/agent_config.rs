@@ -2,6 +2,10 @@
 //! servers and permission policy every agent tool gets. This generates each tool's own files from
 //! it; `--check` fails on drift. Claude Code is the only tool required at cutover (ADR-20), so it
 //! is the only target today; add a target here when another agent is adopted.
+//!
+//! `claudePlugins` maps a Claude Code plugin (`name@marketplace`) to whether it runs in this repo;
+//! it becomes `enabledPlugins`. v1's `openthrottle` plugin is off here: its hooks post skill usage
+//! to v1, and apex reads skill usage from transcripts instead.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -22,6 +26,8 @@ struct AgentConfig {
     _readme: Vec<String>,
     #[serde(default)]
     mcp_servers: BTreeMap<String, McpServer>,
+    #[serde(default)]
+    claude_plugins: BTreeMap<String, bool>,
     permissions: Permissions,
 }
 
@@ -153,6 +159,7 @@ fn generate(config: &AgentConfig) -> anyhow::Result<Vec<Generated>> {
     let settings = json!({
         "attribution": { "commit": "", "pr": "" },
         "enabledMcpjsonServers": enabled,
+        "enabledPlugins": config.claude_plugins,
         "hooks": {
             "WorktreeCreate": [{
                 "hooks": [{
@@ -192,6 +199,7 @@ mod tests {
         "on": { "transport": "stdio", "command": "x", "args": ["y"], "defaultOn": true, "description": "" },
         "off": { "transport": "http", "url": "http://localhost:1/mcp", "defaultOn": false, "description": "" }
       },
+      "claudePlugins": { "v1@market": false },
       "permissions": {
         "allow": [{ "shell": "cargo xtask *" }, { "mcpServer": "openthrottle-mcp" }],
         "deny": [{ "shell": "git push*main*" }]
@@ -212,6 +220,7 @@ mod tests {
             json!(["Bash(git push*main*)"])
         );
         assert_eq!(settings["enabledMcpjsonServers"], json!(["on"]));
+        assert_eq!(settings["enabledPlugins"], json!({ "v1@market": false }));
         let mcp: Value = serde_json::from_str(&outputs[1].contents).unwrap();
         assert_eq!(mcp["mcpServers"]["off"]["type"], "http");
     }

@@ -90,12 +90,12 @@ anything, and nothing executes tasks in parallel from it today — see
 Infer `author` and `category` from context when absent, and confirm a provided `category` actually
 fits. Report created ids so the user can act on them.
 
-**Report the outcome in the same step** ([why](https://github.com/openthrottle/monorepo/blob/main/docs/monorepo/skill-usage-telemetry-scope.md#reporting-an-outcome-from-a-skill)): once the write lands or the question is answered,
+**Report the outcome in the same step** (`ot` only checks the line, and otd's usage scan reads it from this transcript): once the write lands or the question is answered,
 send `success`; `error` if the MCP refused or failed it; `abandoned` if the request turned out not
 to be OT work. Once per request, not per tool call.
 
 ```bash
-r="$(command -v skill-usage-outcome.cjs || echo "$(git rev-parse --show-toplevel 2>/dev/null)/plugins/openthrottle/bin/skill-usage-outcome.cjs")"; if [ -f "$r" ]; then node "$r" --skill ot-plans --outcome success; fi
+if command -v ot >/dev/null 2>&1; then ot skill-usage outcome --skill ot-plans --outcome success; fi
 ```
 
 **Never start executing a plan or task unless explicitly told to** — authoring and running are

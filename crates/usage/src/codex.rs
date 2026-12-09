@@ -10,11 +10,14 @@
 
 use std::path::{Path, PathBuf};
 
-use ot_store::domain::UsageEntry;
+use ot_store::domain::{SkillCallPath, SkillEvent, UsageEntry};
 use serde_json::Value;
 
 use crate::pricing::{CallTokens, Pricing};
 use crate::reader::{FileContext, TranscriptReader, count, file_stem, parse_timestamp};
+use crate::skills::{
+    Place, Remotes, branch, clean_remote, injected_skill, outcome_reports, skill_file_reads,
+};
 
 /// The provider id.
 pub const CODEX: &str = "codex";
@@ -26,12 +29,16 @@ const UUID_LEN: usize = 36;
 #[derive(Debug)]
 pub struct CodexReader {
     roots: Vec<PathBuf>,
+    remotes: Remotes,
 }
 
 impl CodexReader {
     #[must_use]
-    pub const fn new(roots: Vec<PathBuf>) -> Self {
-        Self { roots }
+    pub fn new(roots: Vec<PathBuf>) -> Self {
+        Self {
+            roots,
+            remotes: Remotes::default(),
+        }
     }
 
     /// `$CODEX_HOME/sessions`, else `~/.codex/sessions`.
@@ -89,6 +96,153 @@ fn entry(
         cost_usd,
         cost_estimated: cost_usd.is_some(),
     })
+}
+
+/// A JSON string field, or the last element of an array of strings (`["bash", "-lc", "…"]`).
+fn command_text(value: Option<&Value>) -> Option<String> {
+    match value? {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(parts) => parts.last()?.as_str().map(str::to_owned),
+        _ => None,
+    }
+}
+
+/// The JavaScript string literal at the start of `text` (after its opening quote), unescaped.
+fn js_string(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => break,
+            '\\' => match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some(other) => out.push(other),
+                None => break,
+            },
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// The `cmd` strings of the `tools.exec_command({cmd: "…"})` calls in a code-mode tool call.
+fn exec_commands(source: &str) -> Vec<String> {
+    let mut commands = Vec::new();
+    let mut rest = source;
+    while let Some(at) = rest.find("cmd") {
+        rest = &rest[at + 3..];
+        let after = rest.trim_start_matches('"').trim_start();
+        if let Some(literal) = after
+            .strip_prefix(':')
+            .map(str::trim_start)
+            .and_then(|value| value.strip_prefix('"'))
+        {
+            commands.push(js_string(literal));
+        }
+    }
+    commands
+}
+
+/// A subagent's parent thread, from `session_meta`'s `source`
+/// (`{"subagent": {"thread_spawn": {"parent_thread_id": …}}}`). `Some(None)` for a subagent
+/// whose parent is not named; `None` for a session of its own.
+fn subagent_parent(source: Option<&Value>) -> Option<Option<String>> {
+    fn find(value: &Value) -> Option<String> {
+        match value {
+            Value::Object(map) => map
+                .get("parent_thread_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| map.values().find_map(find)),
+            _ => None,
+        }
+    }
+    let subagent = source?.get("subagent")?;
+    Some(find(subagent))
+}
+
+impl CodexReader {
+    /// What `session_meta` says about where skill calls happen: the repository, and a subagent's
+    /// parent.
+    fn session_meta(&self, context: &mut FileContext, payload: &Value) {
+        let git = payload.get("git");
+        let remote = git
+            .and_then(|git| git.get("repository_url"))
+            .and_then(Value::as_str)
+            .and_then(clean_remote)
+            .or_else(|| {
+                payload
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .and_then(|cwd| self.remotes.of(cwd))
+            });
+        context.remote = remote;
+        context.branch = branch(
+            git.and_then(|git| git.get("branch"))
+                .and_then(Value::as_str),
+        );
+        if let Some(parent) = subagent_parent(payload.get("source")) {
+            context.subagent = true;
+            context.skill_session = parent;
+        }
+    }
+
+    /// Where this line's skill events happen.
+    fn place(context: &FileContext, line: &Value) -> Option<Place> {
+        Some(Place {
+            agent: CODEX,
+            session_id: context
+                .skill_session
+                .clone()
+                .or_else(|| context.session_id.clone())
+                .unwrap_or_default(),
+            path: if context.subagent {
+                SkillCallPath::Subagent
+            } else {
+                SkillCallPath::Tool
+            },
+            remote: context.remote.clone(),
+            branch: context.branch.clone(),
+            at: parse_timestamp(line.get("timestamp"))?,
+        })
+    }
+
+    /// Skill files read and outcomes reported by the shell commands of one tool call.
+    fn commands(
+        context: &mut FileContext,
+        line: &Value,
+        key: &str,
+        commands: &[String],
+    ) -> Vec<SkillEvent> {
+        let mut events = Vec::new();
+        let mut place = None;
+        for (index, command) in commands.iter().enumerate() {
+            let reads = skill_file_reads(command);
+            let reports = outcome_reports(command);
+            if reads.is_empty() && reports.is_empty() {
+                continue;
+            }
+            if place.is_none() {
+                place = Self::place(context, line);
+            }
+            let Some(place) = &place else {
+                return events;
+            };
+            for skill in reads {
+                // A skill file read twice in one turn (in pages, or after a `$skill`) is one call.
+                if context.turn_skills.contains(&skill) {
+                    continue;
+                }
+                events.push(place.call(&format!("{key}:{skill}"), &skill, SkillCallPath::Tool));
+                context.turn_skills.push(skill);
+            }
+            for (report, (skill, outcome)) in reports.into_iter().enumerate() {
+                events.push(place.outcome(format!("{key}:{index}:{report}"), skill, outcome));
+            }
+        }
+        events
+    }
 }
 
 impl TranscriptReader for CodexReader {
@@ -159,6 +313,87 @@ impl TranscriptReader for CodexReader {
                 )
                 .into_iter()
                 .collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn read_skills(&self, context: &mut FileContext, line: &Value) -> Vec<SkillEvent> {
+        let Some(payload) = line.get("payload") else {
+            return Vec::new();
+        };
+        let text = |name: &str| payload.get(name).and_then(Value::as_str);
+        match (line.get("type").and_then(Value::as_str), text("type")) {
+            (Some("session_meta"), _) => {
+                self.session_meta(context, payload);
+                Vec::new()
+            }
+            (Some("event_msg"), Some("task_started")) => {
+                context.turn_skills.clear();
+                Vec::new()
+            }
+            (Some("response_item"), Some("message")) if text("role") == Some("user") => {
+                let Some(Value::Array(blocks)) = payload.get("content") else {
+                    return Vec::new();
+                };
+                let skills: Vec<String> = blocks
+                    .iter()
+                    .filter_map(|block| block.get("text").and_then(Value::as_str))
+                    .filter_map(injected_skill)
+                    .collect();
+                if skills.is_empty() {
+                    return Vec::new();
+                }
+                let Some(place) = Self::place(context, line) else {
+                    return Vec::new();
+                };
+                let at = place.at.0;
+                skills
+                    .into_iter()
+                    .map(|skill| {
+                        let key = format!("{}:{at}:{skill}", place.session_id);
+                        let event = place.call(&key, &skill, SkillCallPath::Command);
+                        context.turn_skills.push(skill);
+                        event
+                    })
+                    .collect()
+            }
+            (Some("response_item"), Some("function_call")) => {
+                let Some(key) = text("call_id") else {
+                    return Vec::new();
+                };
+                let arguments: Value = text("arguments")
+                    .and_then(|arguments| serde_json::from_str(arguments).ok())
+                    .unwrap_or(Value::Null);
+                let command = command_text(arguments.get("cmd"))
+                    .or_else(|| command_text(arguments.get("command")));
+                Self::commands(context, line, key, &command.into_iter().collect::<Vec<_>>())
+            }
+            (Some("response_item"), Some("custom_tool_call")) => {
+                let (Some(key), Some(input)) = (text("call_id"), text("input")) else {
+                    return Vec::new();
+                };
+                Self::commands(context, line, key, &exec_commands(input))
+            }
+            (Some("response_item"), Some("local_shell_call")) => {
+                let Some(key) = text("call_id").or_else(|| text("id")) else {
+                    return Vec::new();
+                };
+                let command = command_text(payload.get("action").and_then(|a| a.get("command")));
+                Self::commands(context, line, key, &command.into_iter().collect::<Vec<_>>())
+            }
+            (Some("event_msg"), Some("item_completed")) => {
+                let Some(item) = payload.get("item") else {
+                    return Vec::new();
+                };
+                if item.get("type").and_then(Value::as_str) != Some("CommandExecution") {
+                    return Vec::new();
+                }
+                let Some(key) = item.get("id").and_then(Value::as_str) else {
+                    return Vec::new();
+                };
+                let command = command_text(item.get("command"));
+                Self::commands(context, line, key, &command.into_iter().collect::<Vec<_>>())
             }
             _ => Vec::new(),
         }

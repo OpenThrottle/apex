@@ -1,6 +1,9 @@
-//! Agent usage on the wire (plan ed3dae8b): what `usage.summary` returns.
+//! Agent usage on the wire (plan ed3dae8b): what `usage.summary` returns, and the skill usage
+//! `usage.skills` returns (plan 01a25698).
 
-use ot_domain::{UnixMillis, UsageBucket, UsageBucketUnit, UsageGroup, UsageRange, UsageTotals};
+use ot_domain::{
+    SkillUsageStats, UnixMillis, UsageBucket, UsageBucketUnit, UsageGroup, UsageRange, UsageTotals,
+};
 use serde::{Deserialize, Serialize};
 
 /// Usage over a range, aggregated in the daemon. Read from the agent CLIs' local transcripts.
@@ -43,4 +46,28 @@ pub struct UsageCostByType {
     pub cache_read: f64,
     pub cache_write: f64,
     pub output: f64,
+}
+
+/// The window `usage.skills` reads when none is given: the last 30 days, about as far back as
+/// Claude Code keeps transcripts.
+pub const SKILL_USAGE_DEFAULT_DAYS: u32 = 30;
+
+/// Skill calls over a window, per skill. Read from the Claude Code and Codex transcripts on the
+/// daemon's machine; names only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillUsageSummary {
+    /// The window, `[start, end)`.
+    pub start: UnixMillis,
+    pub end: UnixMillis,
+    /// The agent filter (`claude` or `codex`), when one was asked for.
+    pub agent: Option<String>,
+    /// Calls in the window, over every skill.
+    pub calls: u64,
+    /// Per skill, most called first, then by name. A call that reported no outcome counts as
+    /// `outcomes.none`.
+    pub skills: Vec<SkillUsageStats>,
+    /// When transcripts were last scanned; `None` before the first scan. A skill's outcome shows
+    /// after the scan following it.
+    pub last_scanned_at: Option<UnixMillis>,
 }

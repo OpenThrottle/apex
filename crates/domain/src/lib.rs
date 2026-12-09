@@ -41,6 +41,7 @@ mod search;
 mod session;
 mod settings;
 mod skill;
+mod skill_usage;
 mod status;
 mod task;
 mod time;
@@ -180,6 +181,11 @@ pub use settings::{
 pub use skill::{
     HiddenSkill, SKILL_NAME_MAX, SkillName, SkillNameError, SkillRepositoryOverride, SkillScope,
     SkillVisibility, hidden_skills, unhideable_skills_warning,
+};
+pub use skill_usage::{
+    OUTCOME_COMMAND, OUTCOME_OUTCOME_FLAG, OUTCOME_SKILL_FLAG, SkillCall, SkillCallPath,
+    SkillEvent, SkillOutcome, SkillOutcomeCounts, SkillOutcomeReport, SkillPathCounts,
+    SkillUsageParseError, SkillUsageStats, SkillUsageWindow, outcome_command,
 };
 pub use status::{StatusParseError, WorkStatus};
 pub use task::{NewTask, Requirement, Task, TaskDraft, TaskPatch, requirement_text};

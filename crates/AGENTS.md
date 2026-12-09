@@ -51,8 +51,12 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   that never depends on it. Streams deltas live, stores complete events as `ChatAgentEvent`s.
 - `usage`: agent usage (plan ed3dae8b): a `TranscriptReader` per agent CLI (Claude Code, Codex) over its
   local transcripts, the list-price table (`pricing.toml`), and the incremental `usage_scan` job (a
-  cursor per file, deduped on provider and message id). Only usage fields are stored. A sibling of
-  `loop` and `chat`; never depends on either.
+  cursor per file, deduped on provider and message id). Only usage fields are stored. The same scan
+  reads skill usage (plan 01a25698): each reader pulls out skill calls (Claude Code's `Skill` tool, a
+  typed `/command`, Codex reading a `SKILL.md` or a `$skill` it injects, and either inside a subagent,
+  counted for the parent session) and the outcomes skills report with `ot skill-usage outcome` or v1's
+  `skill-usage-outcome.cjs`; the store ties each outcome to the latest call of the skill in the session.
+  Names only, never arguments or folders. A sibling of `loop` and `chat`; never depends on either.
 - `service`: implements the `api` traits for `otd`.
 
 **Clients** (`api ← client ← app-core ← ui`):

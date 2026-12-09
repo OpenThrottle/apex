@@ -1,0 +1,96 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT skill AS \"skill!: String\", COUNT(*) AS \"calls!: i64\",\n                      COALESCE(SUM(outcome = 'success'), 0) AS \"success!: i64\",\n                      COALESCE(SUM(outcome = 'error'), 0) AS \"error!: i64\",\n                      COALESCE(SUM(outcome = 'abandoned'), 0) AS \"abandoned!: i64\",\n                      COALESCE(SUM(outcome IS NULL), 0) AS \"none!: i64\",\n                      COALESCE(SUM(call_path = 'tool'), 0) AS \"tool!: i64\",\n                      COALESCE(SUM(call_path = 'command'), 0) AS \"command!: i64\",\n                      COALESCE(SUM(call_path = 'subagent'), 0) AS \"subagent!: i64\",\n                      COUNT(DISTINCT agent || ' ' || session_id) AS \"sessions!: i64\",\n                      MAX(called_at) AS \"last!: i64\"\n               FROM skill_calls\n               WHERE called_at >= ?1 AND called_at < ?2 AND (?3 IS NULL OR agent = ?3)\n               GROUP BY skill\n               ORDER BY COUNT(*) DESC, skill",
+  "describe": {
+    "columns": [
+      {
+        "name": "skill!: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "skill_calls",
+            "name": "skill"
+          }
+        }
+      },
+      {
+        "name": "calls!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "success!: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "error!: i64",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "abandoned!: i64",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "none!: i64",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "tool!: i64",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "command!: i64",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "subagent!: i64",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "sessions!: i64",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "last!: i64",
+        "ordinal": 10,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "446653c7c926abcd5ee6109edb78619c68e16e5d4b8eb0bd35286e7a5fd85d6a"
+}

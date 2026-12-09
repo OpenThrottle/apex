@@ -72,6 +72,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "get_project",
     "get_project_plans",
     "get_remaining_tasks_for_plan",
+    "get_skill_usage",
     "get_task",
     "get_tasks_by_plan_id",
     "get_work_sessions",
@@ -1271,6 +1272,19 @@ async fn every_tool_works_against_a_real_daemon() -> anyhow::Result<()> {
         .err("semantic_search", json!({ "query": "x", "limit": 99 }))
         .await?;
     assert!(bad.contains("limit"), "{bad}");
+
+    // --- skill usage (plan 01a25698) --------------------------------------------------------
+    let skills = s.ok("get_skill_usage", json!({ "daysBack": 7 })).await?;
+    assert!(skills["skillUsage"]["skills"].is_array(), "{skills}");
+    assert!(skills["skillUsage"]["calls"].is_u64(), "{skills}");
+    let codex = s.ok("get_skill_usage", json!({ "agent": "Codex" })).await?;
+    assert_eq!(str_at(&codex, "/skillUsage/agent")?, "codex");
+    let bad = s.err("get_skill_usage", json!({ "daysBack": 0 })).await?;
+    assert!(bad.contains("daysBack"), "{bad}");
+    let bad = s
+        .err("get_skill_usage", json!({ "agent": "cursor" }))
+        .await?;
+    assert!(bad.contains("agent"), "{bad}");
 
     // --- settle ------------------------------------------------------------------------------
     let settled = s

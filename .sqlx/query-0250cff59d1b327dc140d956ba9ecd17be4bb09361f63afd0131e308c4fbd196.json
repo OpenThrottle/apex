@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO skill_outcomes (agent, outcome_key, session_id, skill,\n                             outcome, at)\n                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)\n                         ON CONFLICT (agent, outcome_key) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "0250cff59d1b327dc140d956ba9ecd17be4bb09361f63afd0131e308c4fbd196"
+}
