@@ -2426,6 +2426,15 @@ impl App {
                         exists,
                     ));
                 }
+                // And an open repository page's.
+                if let chat_list::Event::Changed { item, .. } = &event
+                    && let Some(repository_id) = self.repository.as_ref().map(|r| r.repository_id())
+                {
+                    effects.extend(self.repository_on_stack(repositories::Event::Threads {
+                        repository_id,
+                        event: crate::scoped_chats::Event::Changed(Box::new(item.clone())),
+                    }));
+                }
                 effects.extend(self.chat_list.update(event));
                 if let Some(chat) = fresh {
                     effects.extend(
@@ -2718,9 +2727,32 @@ impl App {
     fn resolve_reload_plans(&mut self, effects: &mut Vec<Effect>) {
         if let Some(at) = effects.iter().position(|e| *e == Effect::ReloadPlans) {
             effects.retain(|e| *e != Effect::ReloadPlans);
-            let reload = self.plans.update(plans::Event::Refresh);
+            let mut reload = self.plans.update(plans::Event::Refresh);
+            // The repository page's Plans tab lists plans too.
+            if let Some(screen) = self.repository.as_mut().filter(|r| {
+                in_stack(
+                    &self.stack,
+                    |route| matches!(route, Route::Repository(id) if *id == r.repository_id()),
+                )
+            }) {
+                reload.extend(screen.plans_changed());
+            }
             effects.splice(at..at, reload);
         }
+    }
+
+    /// Hand `event` to the repository page while it is in the stack.
+    fn repository_on_stack(&mut self, event: repositories::Event) -> Vec<Effect> {
+        let Some(screen) = self.repository.as_mut().filter(|r| {
+            in_stack(
+                &self.stack,
+                |route| matches!(route, Route::Repository(id) if *id == r.repository_id()),
+            )
+        }) else {
+            return Vec::new();
+        };
+        let known = self.catalog.repository(screen.repository_id());
+        screen.update(event, known)
     }
 
     /// Run `detail` and `run` on the screens showing `plan_id`.
@@ -3144,6 +3176,10 @@ impl App {
             status: change.status,
         });
         effects.extend(queue_effects);
+        // The repository page's Plans tab shows each plan's progress.
+        effects.extend(self.repository_on_stack(repositories::Event::PlanChanged {
+            plan_id: change.plan_id,
+        }));
         if let Some(detail) = &mut self.detail {
             detail.update(detail::Event::TaskStatus {
                 plan_id: change.plan_id,
@@ -3619,9 +3655,9 @@ impl App {
                     repositories::RepositoryTab::AgentSetup
                 };
                 self.stack.pop();
-                let effects = self.enter();
+                let mut effects = self.enter();
                 if let Some(screen) = self.repository.as_mut().filter(|r| r.repository_id() == id) {
-                    screen.set_tab(tab);
+                    effects.extend(screen.set_tab(tab));
                 }
                 effects
             }
@@ -3688,7 +3724,13 @@ impl App {
         if let Some(top) = self.stack.last_mut() {
             *top = Route::Repository(next);
         }
-        self.enter()
+        // The next repository opens on the same tab, its own list read afresh.
+        let tab = self.repository.as_ref().map(RepositoryDetailScreen::tab);
+        let mut effects = self.enter();
+        if let (Some(tab), Some(screen)) = (tab, self.repository.as_mut()) {
+            effects.extend(screen.set_tab(tab));
+        }
+        effects
     }
 
     /// Replace the project page on top with the previous or next project in the list's order.
@@ -4107,11 +4149,10 @@ impl App {
                         (Some(Route::Repository(id)), Some(screen))
                             if screen.repository_id() == *id =>
                         {
-                            screen.set_tab(tab);
+                            screen.set_tab(tab)
                         }
-                        _ => {}
+                        _ => Vec::new(),
                     }
-                    Vec::new()
                 }
                 RepositoryDetailInput::Step { direction } => self.step_repository(direction),
                 RepositoryDetailInput::AskDelete => {
@@ -4120,6 +4161,16 @@ impl App {
                 RepositoryDetailInput::CancelDelete => {
                     self.repository_intent(repositories::Event::CancelDelete)
                 }
+                RepositoryDetailInput::ShowMoreThreads => match self.repository.as_ref() {
+                    Some(r) => {
+                        let repository_id = r.repository_id();
+                        self.repository_intent(repositories::Event::Threads {
+                            repository_id,
+                            event: crate::scoped_chats::Event::LoadMore,
+                        })
+                    }
+                    None => Vec::new(),
+                },
             },
             Intent::RepositorySkills { input } => self.skills_intent(input),
             Intent::RenameRepository { name } => {
@@ -5804,9 +5855,12 @@ impl App {
 
     /// A repository's page, with what the settings and actions models add.
     fn repository_view(&self, id: RepositoryId) -> RepositoryDetailView {
+        let now = self.config.clock.now_ms();
         let mut view = match self.repository.as_ref().filter(|r| r.repository_id() == id) {
-            Some(screen) => screen.view(&self.catalog, self.repositories.list()),
-            None => RepositoryDetailScreen::new(id).view(&self.catalog, self.repositories.list()),
+            Some(screen) => screen.view(&self.catalog, self.repositories.list(), now),
+            None => {
+                RepositoryDetailScreen::new(id).view(&self.catalog, self.repositories.list(), now)
+            }
         };
         view.mcp = self.settings.mcp_repository_view(id);
         view.properties.issue_tracker = self.settings.issue_tracker_label(id);
@@ -9392,6 +9446,11 @@ mod tests {
                 Effect::LoadCheckouts {
                     repository_id: repository
                 },
+                Effect::LoadScopedChats {
+                    scope: crate::scoped_chats::ChatScope::Repository(repository),
+                    token: 1,
+                    after: None
+                },
                 Effect::LoadMcpServers,
                 Effect::LoadSkills,
                 Effect::ScanMcpImport { repository },
@@ -9975,6 +10034,133 @@ mod tests {
                 ..
             } if *id == ids[1]
         )));
+    }
+
+    #[test]
+    fn the_repository_pages_plans_and_threads_tabs_load_and_reload_when_switching_repositories() {
+        let mut app = app();
+        let repo = |name: &str| Repository {
+            id: RepositoryId::new_v7(),
+            name: name.to_owned(),
+            remote_url: None,
+            default_branch: None,
+            created_at: ot_client::domain::UnixMillis(1),
+            updated_at: ot_client::domain::UnixMillis(1),
+            archived_at: None,
+        };
+        let (a, b) = (repo("alpha"), repo("beta"));
+        let (a_id, b_id) = (a.id, b.id);
+        app.update(Event::Catalog(catalog::Event::Loaded {
+            projects: Vec::new(),
+            repositories: vec![a, b],
+        }));
+        intent(
+            &mut app,
+            Intent::OpenTab {
+                tab: Tab::Repositories,
+            },
+        );
+        intent(
+            &mut app,
+            Intent::OpenRepository {
+                repository_id: a_id.to_string(),
+            },
+        );
+        let set_tab = |app: &mut App, tab| {
+            intent(
+                app,
+                Intent::RepositoryDetail {
+                    input: RepositoryDetailInput::SetTab { tab },
+                },
+            )
+        };
+        assert_eq!(
+            set_tab(&mut app, repositories::RepositoryTab::Plans),
+            [Effect::LoadRepositoryPlans {
+                repository_id: a_id
+            }]
+        );
+        let effects = intent(
+            &mut app,
+            Intent::RepositoryDetail {
+                input: RepositoryDetailInput::Step {
+                    direction: StepDirection::Next,
+                },
+            },
+        );
+        assert!(
+            effects.contains(&Effect::LoadRepositoryPlans {
+                repository_id: b_id
+            }),
+            "the next repository opens on Plans, read afresh: {effects:?}"
+        );
+        let detail = |app: &App| match app.view().screen {
+            ScreenView::RepositoryDetail { view } => view,
+            _ => panic!("expected a repository page"),
+        };
+        assert_eq!(detail(&app).tab, repositories::RepositoryTab::Plans);
+
+        // The page read b's threads as it opened (for the tab's count): the tab reads nothing.
+        let scope = crate::scoped_chats::ChatScope::Repository(b_id);
+        assert!(
+            effects.contains(&Effect::LoadScopedChats {
+                scope,
+                token: 1,
+                after: None
+            }),
+            "{effects:?}"
+        );
+        assert_eq!(set_tab(&mut app, repositories::RepositoryTab::Threads), []);
+        let first = crate::chat_list::tests::item("Fix the tabs", 1, false, false);
+        let cursor = ot_client::Cursor::for_chat(false, first.chat.updated_at, first.chat.id);
+        app.update(scope.route(crate::scoped_chats::Event::Loaded {
+            token: 1,
+            more: false,
+            page: ot_client::Page {
+                items: vec![first.clone()],
+                next: Some(cursor.clone()),
+            },
+            counts: None,
+        }));
+        let view = detail(&app);
+        assert_eq!(view.threads.rows.len(), 1);
+        assert_eq!(view.threads.rows[0].title, "Fix the tabs");
+        // The chat list feed reaches the page: a thread it shows is updated in place.
+        let mut renamed = first;
+        renamed.chat.title = "Fix the tabs, renamed".to_owned();
+        app.update(Event::ChatList(chat_list::Event::Changed {
+            generation: 0,
+            item: renamed,
+        }));
+        assert_eq!(detail(&app).threads.rows[0].title, "Fix the tabs, renamed");
+        assert_eq!(view.threads.show_more_label.as_deref(), Some("Show more"));
+        // Another repository's answer does not land here.
+        app.update(crate::scoped_chats::ChatScope::Repository(a_id).route(
+            crate::scoped_chats::Event::Loaded {
+                token: 1,
+                more: false,
+                page: ot_client::Page {
+                    items: Vec::new(),
+                    next: None,
+                },
+                counts: None,
+            },
+        ));
+        assert_eq!(detail(&app).threads.rows.len(), 1);
+        // "Show more" pages on with the cursor.
+        assert_eq!(
+            intent(
+                &mut app,
+                Intent::RepositoryDetail {
+                    input: RepositoryDetailInput::ShowMoreThreads,
+                },
+            ),
+            [Effect::LoadScopedChats {
+                scope,
+                token: 1,
+                after: Some(cursor)
+            }]
+        );
     }
 
     // ----- navigation history -----

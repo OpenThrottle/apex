@@ -211,6 +211,7 @@ pub trait AppClient: Send + Sync + 'static {
         title: Option<String>,
         sort: Option<PlanSort>,
         no_project: bool,
+        repository_id: Option<RepositoryId>,
     ) -> impl Future<Output = Fallible<PlanPage>> + Send;
     fn plan_get(&self, id: PlanId) -> impl Future<Output = Fallible<Option<Plan>>> + Send;
     /// Which of `ids` name a plan or a task (`item.resolve`), in request order; the rest are
@@ -1058,11 +1059,13 @@ pub trait AppClient: Send + Sync + 'static {
     ) -> impl Future<Output = Fallible<Page<ChatListItem>>> + Send;
     /// How many chats the unfiltered Active tab holds, settled included (`chat.count`).
     fn chat_count(&self) -> impl Future<Output = Fallible<u32>> + Send;
-    /// How many chats each thread-list tab holds under a title and project filter (`chat.counts`).
+    /// How many chats each thread-list tab holds under a title, project and repository filter
+    /// (`chat.counts`).
     fn chat_counts(
         &self,
         title: Option<String>,
         project_id: Option<ProjectId>,
+        repository_id: Option<RepositoryId>,
     ) -> impl Future<Output = Fallible<ChatCounts>> + Send;
     fn chat_get(&self, id: ChatId) -> impl Future<Output = Fallible<Option<ChatListItem>>> + Send;
     /// A plan's chat: its newest chat that is not deleted, or none (`chat.forPlan`).
@@ -1583,6 +1586,7 @@ impl AppClient for ot_client::Client {
         title: Option<String>,
         sort: Option<PlanSort>,
         no_project: bool,
+        repository_id: Option<RepositoryId>,
     ) -> Fallible<PlanPage> {
         OtApiClient::plan_page(
             self,
@@ -1593,6 +1597,7 @@ impl AppClient for ot_client::Client {
             title,
             sort,
             no_project.then_some(true),
+            repository_id,
         )
         .await
         .map_err(failure)
@@ -2934,6 +2939,7 @@ impl AppClient for ot_client::Client {
             filter.title,
             filter.project_id,
             Some(filter.sort),
+            filter.repository_id,
         )
         .await
         .map_err(failure)
@@ -2943,8 +2949,9 @@ impl AppClient for ot_client::Client {
         &self,
         title: Option<String>,
         project_id: Option<ProjectId>,
+        repository_id: Option<RepositoryId>,
     ) -> Fallible<ChatCounts> {
-        OtApiClient::chat_counts(self, title, project_id)
+        OtApiClient::chat_counts(self, title, project_id, repository_id)
             .await
             .map_err(failure)
     }

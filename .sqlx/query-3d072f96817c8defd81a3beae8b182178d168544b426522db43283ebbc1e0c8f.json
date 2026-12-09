@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id!\", title AS \"title!\", description, status AS \"status!\",\n                              author AS \"author!\", category AS \"category!\", summary,\n                              created_at AS \"created_at!\", updated_at AS \"updated_at!\",\n                              completed_at, assignee, run_config_json, job_run_hooks_json,\n                              repository_id, project_id\n                       FROM plans\n                       WHERE (?1 IS NULL OR (lower(title), id) > (lower(?1), ?2))\n                         AND (?3 IS NULL OR status IN (SELECT value FROM json_each(?3)))\n                         AND (?5 IS NULL OR project_id = ?5)\n                         AND (NOT ?7 OR project_id IS NULL)\n                         AND (?6 IS NULL OR title LIKE ?6 ESCAPE '\\')\n                       ORDER BY lower(title) ASC, id ASC\n                       LIMIT ?4",
+  "query": "SELECT id AS \"id!\", title AS \"title!\", description, status AS \"status!\",\n                              author AS \"author!\", category AS \"category!\", summary,\n                              created_at AS \"created_at!\", updated_at AS \"updated_at!\",\n                              completed_at, assignee, run_config_json, job_run_hooks_json,\n                              repository_id, project_id\n                       FROM plans\n                       WHERE (?1 IS NULL OR (lower(title), id) > (lower(?1), ?2))\n                         AND (?3 IS NULL OR status IN (SELECT value FROM json_each(?3)))\n                         AND (?5 IS NULL OR project_id = ?5)\n                         AND (NOT ?7 OR project_id IS NULL)\n                         AND (?6 IS NULL OR title LIKE ?6 ESCAPE '\\')\n                         AND (?8 IS NULL OR repository_id = ?8)\n                       ORDER BY lower(title) ASC, id ASC\n                       LIMIT ?4",
   "describe": {
     "columns": [
       {
@@ -170,7 +170,7 @@
       }
     ],
     "parameters": {
-      "Right": 7
+      "Right": 8
     },
     "nullable": [
       false,
@@ -190,5 +190,5 @@
       true
     ]
   },
-  "hash": "3dc1ae1f8ebff089af0b6e6afd98f7577b19de40f7db693cf428fd9979ec5284"
+  "hash": "3d072f96817c8defd81a3beae8b182178d168544b426522db43283ebbc1e0c8f"
 }

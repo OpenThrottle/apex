@@ -372,6 +372,7 @@ async fn get_project_plans(shared: Arc<Shared>, args: ProjectPlansArgs) -> ToolR
                 None,
                 None,
                 None,
+                None,
             )
             .await?;
         items.extend(page.page.items);

@@ -759,6 +759,98 @@ async fn counts_follow_the_project_and_the_title_but_not_the_status_filter() -> 
 }
 
 #[tokio::test]
+async fn the_repository_filter_keeps_the_plans_that_run_there_alone_and_with_a_project()
+-> anyhow::Result<()> {
+    use ot_api::domain::{NewProject, NewRepository};
+    let (_dir, store) = store().await?;
+    let apex = store
+        .register_repository(NewRepository {
+            name: "apex".to_owned(),
+            ..NewRepository::default()
+        })
+        .await?;
+    let web = store
+        .register_repository(NewRepository {
+            name: "web".to_owned(),
+            ..NewRepository::default()
+        })
+        .await?;
+    let platform = store
+        .create_project(NewProject {
+            name: "platform".to_owned(),
+            ..NewProject::default()
+        })
+        .await?
+        .project;
+    store.link_repository(platform.id, apex.id).await?;
+    let plan =
+        |title: &str, project, repository: Option<&ot_api::domain::Repository>, status| PlanDraft {
+            plan: NewPlan {
+                project_id: project,
+                repository_id: repository.map(|r| r.id.to_string()),
+                ..new_plan(title)
+            },
+            status: Some(status),
+            summary: None,
+        };
+    store
+        .create_plans(vec![
+            plan(
+                "apex in platform",
+                Some(platform.id),
+                Some(&apex),
+                WorkStatus::Blocked,
+            ),
+            plan("apex alone", None, Some(&apex), WorkStatus::Pending),
+            plan("web alone", None, Some(&web), WorkStatus::Pending),
+            plan(
+                "platform, no repository",
+                Some(platform.id),
+                None,
+                WorkStatus::Pending,
+            ),
+            plan("nowhere", None, None, WorkStatus::Pending),
+        ])
+        .await?;
+    let query = |project, repository| PlanPageQuery {
+        limit: 10,
+        project_id: project,
+        repository_id: repository,
+        sort: PlanSort::Title,
+        ..PlanPageQuery::default()
+    };
+    let titles = |page: &ot_store::PlanPageRows| {
+        page.items
+            .iter()
+            .map(|i| i.plan.title.clone())
+            .collect::<Vec<_>>()
+    };
+
+    let in_apex = store.query_plans(query(None, Some(apex.id))).await?;
+    assert_eq!(titles(&in_apex), ["apex alone", "apex in platform"]);
+    assert_eq!(
+        in_apex.counts,
+        [(WorkStatus::Blocked, 1), (WorkStatus::Pending, 1)],
+        "the counts follow the repository filter"
+    );
+    let in_web = store.query_plans(query(None, Some(web.id))).await?;
+    assert_eq!(titles(&in_web), ["web alone"]);
+    assert_eq!(in_web.counts, [(WorkStatus::Pending, 1)]);
+
+    let both = store
+        .query_plans(query(Some(platform.id), Some(apex.id)))
+        .await?;
+    assert_eq!(titles(&both), ["apex in platform"], "both filters apply");
+    assert_eq!(both.counts, [(WorkStatus::Blocked, 1)]);
+    let neither = store
+        .query_plans(query(Some(platform.id), Some(web.id)))
+        .await?;
+    assert!(neither.items.is_empty());
+    assert!(neither.counts.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_row_carries_its_task_titles_and_newest_run() -> anyhow::Result<()> {
     use ot_api::domain::RunStatus;
     let (_dir, store) = store().await?;

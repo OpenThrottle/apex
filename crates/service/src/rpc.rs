@@ -1267,6 +1267,7 @@ impl OtApiServer for Service {
         title: Option<String>,
         sort: Option<PlanSort>,
         no_project: Option<bool>,
+        repository_id: Option<RepositoryId>,
     ) -> RpcResult<PlanPage> {
         let sort = sort.unwrap_or_default();
         let after = after
@@ -1286,6 +1287,7 @@ impl OtApiServer for Service {
                 limit: plan_page_limit(limit),
                 statuses,
                 project_id,
+                repository_id,
                 no_project: no_project.unwrap_or(false),
                 title,
                 sort,
@@ -2542,6 +2544,7 @@ impl OtApiServer for Service {
         title: Option<String>,
         project_id: Option<ProjectId>,
         sort: Option<ChatSort>,
+        repository_id: Option<RepositoryId>,
     ) -> RpcResult<Page<ChatListItem>> {
         let sort = sort.unwrap_or_default();
         let after = after
@@ -2563,6 +2566,7 @@ impl OtApiServer for Service {
                 state,
                 title,
                 project_id,
+                repository_id,
                 sort,
             })
             .await
@@ -2585,9 +2589,10 @@ impl OtApiServer for Service {
         &self,
         title: Option<String>,
         project_id: Option<ProjectId>,
+        repository_id: Option<RepositoryId>,
     ) -> RpcResult<ChatCounts> {
         self.store
-            .count_chat_states(title.as_deref(), project_id)
+            .count_chat_states(title.as_deref(), project_id, repository_id)
             .await
             .map_err(store_error)
     }

@@ -123,6 +123,7 @@ pub(crate) async fn perform<C: AppClient>(
                     None,
                     Some(ot_client::domain::PlanSort::Updated),
                     false,
+                    None,
                 )
                 .await
             {
@@ -205,6 +206,7 @@ pub(crate) async fn perform<C: AppClient>(
                     (!title.trim().is_empty()).then_some(title),
                     Some(sort),
                     no_project,
+                    None,
                 )
                 .await
             {
@@ -1445,7 +1447,7 @@ pub(crate) async fn perform<C: AppClient>(
             title,
             project_id,
         } => {
-            if let Ok(counts) = client.chat_counts(title, project_id).await {
+            if let Ok(counts) = client.chat_counts(title, project_id, None).await {
                 out.send(Event::ChatList(chat_list::Event::StateCountsLoaded {
                     token,
                     counts,
@@ -2035,7 +2037,7 @@ pub(crate) async fn perform<C: AppClient>(
         }
         Effect::LoadProjectPlans { project_id } => {
             let event = match client
-                .plan_page(None, None, None, Some(project_id), None, None, false)
+                .plan_page(None, None, None, Some(project_id), None, None, false, None)
                 .await
             {
                 Ok(page) => projects::Event::PlansLoaded {
@@ -2051,6 +2053,35 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::ProjectDetail(event));
+        }
+        Effect::LoadRepositoryPlans { repository_id } => {
+            let event = match client
+                .plan_page(
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    false,
+                    Some(repository_id),
+                )
+                .await
+            {
+                Ok(page) => repositories::Event::PlansLoaded {
+                    repository_id,
+                    total: page.counts.iter().map(|(_, n)| n).sum(),
+                    items: page.page.items,
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    repositories::Event::PlansLoadFailed {
+                        repository_id,
+                        failure,
+                    }
+                }
+            };
+            out.send(Event::Repository(event));
         }
         Effect::LoadScopedChats {
             scope,
@@ -2082,7 +2113,7 @@ pub(crate) async fn perform<C: AppClient>(
                     let filter = scope.filter();
                     let (page, counts) = tokio::join!(
                         client.chat_list(None, None, kind, filter.clone()),
-                        client.chat_counts(None, filter.project_id),
+                        client.chat_counts(None, filter.project_id, filter.repository_id),
                     );
                     match page {
                         Ok(page) => scoped_chats::Event::Loaded {

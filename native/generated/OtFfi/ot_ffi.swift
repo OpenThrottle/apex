@@ -27330,6 +27330,7 @@ public struct RepositoryDetailLabelsView: Equatable, Hashable {
     public var checkoutsTitle: String
     public var checkoutsEmpty: String
     public var inUse: String
+    public var plansEmpty: String?
     public var rail: String
     public var propertiesTitle: String
     public var name: String
@@ -27349,13 +27350,14 @@ public struct RepositoryDetailLabelsView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(archived: String, working: String, tabs: String, checkoutsTitle: String, checkoutsEmpty: String, inUse: String, rail: String, propertiesTitle: String, name: String, rename: String, renameField: String, save: String, host: String, defaultBranch: String, issueTracker: String, projectsTitle: String, projectsEmpty: String, railCheckoutsEmpty: String, archive: String, unarchive: String, delete: String, actionNotes: [String]) {
+    public init(archived: String, working: String, tabs: String, checkoutsTitle: String, checkoutsEmpty: String, inUse: String, plansEmpty: String?, rail: String, propertiesTitle: String, name: String, rename: String, renameField: String, save: String, host: String, defaultBranch: String, issueTracker: String, projectsTitle: String, projectsEmpty: String, railCheckoutsEmpty: String, archive: String, unarchive: String, delete: String, actionNotes: [String]) {
         self.archived = archived
         self.working = working
         self.tabs = tabs
         self.checkoutsTitle = checkoutsTitle
         self.checkoutsEmpty = checkoutsEmpty
         self.inUse = inUse
+        self.plansEmpty = plansEmpty
         self.rail = rail
         self.propertiesTitle = propertiesTitle
         self.name = name
@@ -27396,6 +27398,7 @@ public struct FfiConverterTypeRepositoryDetailLabelsView: FfiConverterRustBuffer
                 checkoutsTitle: FfiConverterString.read(from: &buf), 
                 checkoutsEmpty: FfiConverterString.read(from: &buf), 
                 inUse: FfiConverterString.read(from: &buf), 
+                plansEmpty: FfiConverterOptionString.read(from: &buf), 
                 rail: FfiConverterString.read(from: &buf), 
                 propertiesTitle: FfiConverterString.read(from: &buf), 
                 name: FfiConverterString.read(from: &buf), 
@@ -27422,6 +27425,7 @@ public struct FfiConverterTypeRepositoryDetailLabelsView: FfiConverterRustBuffer
         FfiConverterString.write(value.checkoutsTitle, into: &buf)
         FfiConverterString.write(value.checkoutsEmpty, into: &buf)
         FfiConverterString.write(value.inUse, into: &buf)
+        FfiConverterOptionString.write(value.plansEmpty, into: &buf)
         FfiConverterString.write(value.rail, into: &buf)
         FfiConverterString.write(value.propertiesTitle, into: &buf)
         FfiConverterString.write(value.name, into: &buf)
@@ -27487,6 +27491,8 @@ public struct RepositoryDetailView: Equatable, Hashable {
     public var publish: PublishView?
     public var tab: RepositoryTab
     public var tabs: [RepositoryTabView]
+    public var plans: [PlanRowView]
+    public var threads: ScopedChatsView
     public var properties: RepositoryPropertiesView
     public var stepper: StepperView?
     public var toolbarStepper: ToolbarStepperView?
@@ -27501,7 +27507,7 @@ public struct RepositoryDetailView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(repositoryId: String, name: String, owner: String?, remoteUrl: String?, defaultBranch: String?, archived: Bool, checkouts: [CheckoutRowView], busy: Bool, busyLabel: String?, projects: [ProjectRefView], canRename: Bool, renameDisabledReason: String?, canArchive: Bool, archiveDisabledReason: String?, canUnarchive: Bool, unarchiveDisabledReason: String?, canDelete: Bool, deleteDisabledReason: String?, working: Bool, loading: Bool, stale: Bool, banner: String?, bannerTone: Tone, mcp: McpRepositoryView, actions: ActionsSettingsView, loopValidation: LoopValidationView, publish: PublishView?, tab: RepositoryTab, tabs: [RepositoryTabView], properties: RepositoryPropertiesView, stepper: StepperView?, toolbarStepper: ToolbarStepperView?, keyHints: [RepositoryKeyHintView], toolbar: RouteToolbarView, deleteConfirm: RepositoryDeleteConfirmView?, skills: RepositorySkillsView, skillsCard: SkillsCardView, skill: RepositorySkillDetailView?, meta: [RepositoryMetaItemView], labels: RepositoryDetailLabelsView) {
+    public init(repositoryId: String, name: String, owner: String?, remoteUrl: String?, defaultBranch: String?, archived: Bool, checkouts: [CheckoutRowView], busy: Bool, busyLabel: String?, projects: [ProjectRefView], canRename: Bool, renameDisabledReason: String?, canArchive: Bool, archiveDisabledReason: String?, canUnarchive: Bool, unarchiveDisabledReason: String?, canDelete: Bool, deleteDisabledReason: String?, working: Bool, loading: Bool, stale: Bool, banner: String?, bannerTone: Tone, mcp: McpRepositoryView, actions: ActionsSettingsView, loopValidation: LoopValidationView, publish: PublishView?, tab: RepositoryTab, tabs: [RepositoryTabView], plans: [PlanRowView], threads: ScopedChatsView, properties: RepositoryPropertiesView, stepper: StepperView?, toolbarStepper: ToolbarStepperView?, keyHints: [RepositoryKeyHintView], toolbar: RouteToolbarView, deleteConfirm: RepositoryDeleteConfirmView?, skills: RepositorySkillsView, skillsCard: SkillsCardView, skill: RepositorySkillDetailView?, meta: [RepositoryMetaItemView], labels: RepositoryDetailLabelsView) {
         self.repositoryId = repositoryId
         self.name = name
         self.owner = owner
@@ -27531,6 +27537,8 @@ public struct RepositoryDetailView: Equatable, Hashable {
         self.publish = publish
         self.tab = tab
         self.tabs = tabs
+        self.plans = plans
+        self.threads = threads
         self.properties = properties
         self.stepper = stepper
         self.toolbarStepper = toolbarStepper
@@ -27589,6 +27597,8 @@ public struct FfiConverterTypeRepositoryDetailView: FfiConverterRustBuffer {
                 publish: FfiConverterOptionTypePublishView.read(from: &buf), 
                 tab: FfiConverterTypeRepositoryTab.read(from: &buf), 
                 tabs: FfiConverterSequenceTypeRepositoryTabView.read(from: &buf), 
+                plans: FfiConverterSequenceTypePlanRowView.read(from: &buf), 
+                threads: FfiConverterTypeScopedChatsView.read(from: &buf), 
                 properties: FfiConverterTypeRepositoryPropertiesView.read(from: &buf), 
                 stepper: FfiConverterOptionTypeStepperView.read(from: &buf), 
                 toolbarStepper: FfiConverterOptionTypeToolbarStepperView.read(from: &buf), 
@@ -27633,6 +27643,8 @@ public struct FfiConverterTypeRepositoryDetailView: FfiConverterRustBuffer {
         FfiConverterOptionTypePublishView.write(value.publish, into: &buf)
         FfiConverterTypeRepositoryTab.write(value.tab, into: &buf)
         FfiConverterSequenceTypeRepositoryTabView.write(value.tabs, into: &buf)
+        FfiConverterSequenceTypePlanRowView.write(value.plans, into: &buf)
+        FfiConverterTypeScopedChatsView.write(value.threads, into: &buf)
         FfiConverterTypeRepositoryPropertiesView.write(value.properties, into: &buf)
         FfiConverterOptionTypeStepperView.write(value.stepper, into: &buf)
         FfiConverterOptionTypeToolbarStepperView.write(value.toolbarStepper, into: &buf)
@@ -56581,6 +56593,7 @@ public enum RepositoryDetailInput: Equatable, Hashable {
     )
     case askDelete
     case cancelDelete
+    case showMoreThreads
 
 
 
@@ -56612,6 +56625,8 @@ public struct FfiConverterTypeRepositoryDetailInput: FfiConverterRustBuffer {
         
         case 4: return .cancelDelete
         
+        case 5: return .showMoreThreads
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -56636,6 +56651,10 @@ public struct FfiConverterTypeRepositoryDetailInput: FfiConverterRustBuffer {
         
         case .cancelDelete:
             writeInt(&buf, Int32(4))
+        
+        
+        case .showMoreThreads:
+            writeInt(&buf, Int32(5))
         
         }
     }
@@ -56817,6 +56836,8 @@ public enum RepositoryTab: Equatable, Hashable {
     
     case agentSetup
     case skills
+    case plans
+    case threads
     case checkouts
 
 
@@ -56843,7 +56864,11 @@ public struct FfiConverterTypeRepositoryTab: FfiConverterRustBuffer {
         
         case 2: return .skills
         
-        case 3: return .checkouts
+        case 3: return .plans
+        
+        case 4: return .threads
+        
+        case 5: return .checkouts
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -56861,8 +56886,16 @@ public struct FfiConverterTypeRepositoryTab: FfiConverterRustBuffer {
             writeInt(&buf, Int32(2))
         
         
-        case .checkouts:
+        case .plans:
             writeInt(&buf, Int32(3))
+        
+        
+        case .threads:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .checkouts:
+            writeInt(&buf, Int32(5))
         
         }
     }

@@ -10,7 +10,8 @@ use ot_api::domain::{
     AgentAccountIdentity, Chat, ChatAccess, ChatActivity, ChatAttention, ChatChild, ChatCounts,
     ChatEvent, ChatId, ChatListItem, ChatListView, ChatPlace, ChatRowDetail, ChatSettledBy,
     ChatSort, ChatState, ChatSubject, ChatTurn, ChatTurnId, CheckoutId, ChildState, JobId, NewChat,
-    NewChatTurn, PlanId, ProjectId, TurnEdit, TurnStatus, UnixMillis, WorktreeRequest,
+    NewChatTurn, PlanId, ProjectId, RepositoryId, TurnEdit, TurnStatus, UnixMillis,
+    WorktreeRequest,
 };
 use sqlx::SqliteConnection;
 
@@ -46,6 +47,8 @@ pub struct ChatPageQuery {
     pub title: Option<String>,
     /// Only chats working in a repository of this project.
     pub project_id: Option<ProjectId>,
+    /// Only chats with a target that is a checkout of this repository.
+    pub repository_id: Option<RepositoryId>,
     pub sort: ChatSort,
 }
 
@@ -911,6 +914,7 @@ impl Store {
             state,
             title,
             project_id,
+            repository_id,
             sort,
         } = query;
         let view_name = match view {
@@ -921,6 +925,7 @@ impl Store {
         let state = state.map(ChatState::as_str);
         let title = crate::plans::title_pattern(title.as_deref());
         let project_id = project_id.map(|id| id.to_string());
+        let repository_id = repository_id.map(|id| id.to_string());
         // No key starts before every row: the pin rank is 0 or 1 and no id sorts above "~".
         let (mut after_pin, mut after_at, mut after_title, mut after_id) =
             (2_i64, i64::MAX, None::<String>, "~".to_owned());
@@ -969,6 +974,10 @@ impl Store {
                                JOIN repository_checkouts k ON k.id = j.value
                                JOIN project_repositories pr ON pr.repository_id = k.repository_id
                                WHERE pr.project_id = ?8))
+                         AND (?9 IS NULL OR EXISTS (
+                               SELECT 1 FROM json_each(chats.targets) j
+                               JOIN repository_checkouts k ON k.id = j.value
+                               WHERE k.repository_id = ?9))
                          AND ((CASE WHEN ?5 = 'active' THEN pinned ELSE 0 END), (CASE WHEN ?5 = 'settled' THEN settled_at ELSE updated_at END), id) < (?1, ?2, ?3)
                        ORDER BY (CASE WHEN ?5 = 'active' THEN pinned ELSE 0 END) DESC, (CASE WHEN ?5 = 'settled' THEN settled_at ELSE updated_at END) DESC, id DESC
                        LIMIT ?4"#,
@@ -980,6 +989,7 @@ impl Store {
                     state,
                     title,
                     project_id,
+                    repository_id,
                 )
                 .fetch_all(&mut *tx)
                 .await?
@@ -1009,6 +1019,10 @@ impl Store {
                                JOIN repository_checkouts k ON k.id = j.value
                                JOIN project_repositories pr ON pr.repository_id = k.repository_id
                                WHERE pr.project_id = ?8))
+                         AND (?9 IS NULL OR EXISTS (
+                               SELECT 1 FROM json_each(chats.targets) j
+                               JOIN repository_checkouts k ON k.id = j.value
+                               WHERE k.repository_id = ?9))
                          AND ((CASE WHEN ?5 = 'active' THEN pinned ELSE 0 END), created_at, id) < (?1, ?2, ?3)
                        ORDER BY (CASE WHEN ?5 = 'active' THEN pinned ELSE 0 END) DESC, created_at DESC, id DESC
                        LIMIT ?4"#,
@@ -1020,6 +1034,7 @@ impl Store {
                     state,
                     title,
                     project_id,
+                    repository_id,
                 )
                 .fetch_all(&mut *tx)
                 .await?
@@ -1049,6 +1064,10 @@ impl Store {
                                JOIN repository_checkouts k ON k.id = j.value
                                JOIN project_repositories pr ON pr.repository_id = k.repository_id
                                WHERE pr.project_id = ?8))
+                         AND (?9 IS NULL OR EXISTS (
+                               SELECT 1 FROM json_each(chats.targets) j
+                               JOIN repository_checkouts k ON k.id = j.value
+                               WHERE k.repository_id = ?9))
                          AND (?1 > (CASE WHEN ?5 = 'active' THEN pinned ELSE 0 END) OR ((CASE WHEN ?5 = 'active' THEN pinned ELSE 0 END) = ?1 AND (lower(title), id) > (lower(?2), ?3)))
                        ORDER BY (CASE WHEN ?5 = 'active' THEN pinned ELSE 0 END) DESC, lower(title) ASC, id ASC
                        LIMIT ?4"#,
@@ -1060,6 +1079,7 @@ impl Store {
                     state,
                     title,
                     project_id,
+                    repository_id,
                 )
                 .fetch_all(&mut *tx)
                 .await?
@@ -1094,16 +1114,19 @@ impl Store {
         Ok(ChatPageRows { items, next })
     }
 
-    /// How many chats each tab of the thread list holds, under the title and project filter:
+    /// How many chats each tab of the thread list holds, under the title, project and repository
+    /// filters (as [`Store::query_chats`]):
     /// everything not archived, the derived states among those, and the archived ones. Deleted
     /// chats are never counted.
     pub async fn count_chat_states(
         &self,
         title: Option<&str>,
         project_id: Option<ProjectId>,
+        repository_id: Option<RepositoryId>,
     ) -> Result<ChatCounts, StoreError> {
         let title = crate::plans::title_pattern(title);
         let project_id = project_id.map(|id| id.to_string());
+        let repository_id = repository_id.map(|id| id.to_string());
         let row = sqlx::query!(
             r#"SELECT
                    COALESCE(SUM(c.archived_at IS NULL), 0) AS "active!: i64",
@@ -1120,9 +1143,14 @@ impl Store {
                        SELECT 1 FROM json_each(c.targets) j
                        JOIN repository_checkouts k ON k.id = j.value
                        JOIN project_repositories pr ON pr.repository_id = k.repository_id
-                       WHERE pr.project_id = ?2))"#,
+                       WHERE pr.project_id = ?2))
+                 AND (?3 IS NULL OR EXISTS (
+                       SELECT 1 FROM json_each(c.targets) j
+                       JOIN repository_checkouts k ON k.id = j.value
+                       WHERE k.repository_id = ?3))"#,
             title,
             project_id,
+            repository_id,
         )
         .fetch_one(&self.pool)
         .await?;

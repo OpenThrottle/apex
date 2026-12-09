@@ -394,10 +394,11 @@ pub trait OtApi {
     /// created meanwhile sorts before the first page of a created sort, so that walk neither
     /// repeats nor skips a row. `limit` defaults to [`PLAN_PAGE_DEFAULT`] and is clamped to
     /// `1..=`[`PLAN_PAGE_MAX`]; `statuses`, when given, keeps only plans in one of them,
-    /// `project_id` only the plans of that project and `title` only those whose title contains it,
-    /// ignoring case (blank means no filter). `no_project: true` keeps only the plans with no
+    /// `project_id` only the plans of that project, `repository_id` only those that run in that
+    /// repository (`plans.repository_id`, as `repository.activity` counts them) and `title` only
+    /// those whose title contains it, ignoring case (blank means no filter). `no_project: true` keeps only the plans with no
     /// project (alongside a `project_id` nothing matches); absent or false it filters nothing. The
-    /// counts follow `project_id`, `no_project` and `title` but not `statuses`. A cursor no page of this sort produced is invalid.
+    /// counts follow `project_id`, `repository_id`, `no_project` and `title` but not `statuses`. A cursor no page of this sort produced is invalid.
     #[method(name = "plan.page", param_kind = map)]
     async fn plan_page(
         &self,
@@ -408,6 +409,7 @@ pub trait OtApi {
         title: Option<String>,
         sort: Option<PlanSort>,
         no_project: Option<bool>,
+        repository_id: Option<RepositoryId>,
     ) -> RpcResult<PlanPage>;
 
     /// The repository a run of the plan would use (ADR-25): the plan's own repository, else its
@@ -1359,7 +1361,8 @@ pub trait OtApi {
     /// Filters and sort run here, not over loaded rows, because the list pages (as `plan.page`):
     /// `state` keeps the chats in one derived state, `title` those whose title contains it
     /// (case-insensitive for ASCII; `%`, `_` and `\` are literal), `projectId` those working in a
-    /// repository of that project, and `sort` orders the page (`updated`, the default, `created` or
+    /// repository of that project, `repositoryId` those with a target that is a checkout of that
+    /// repository, and `sort` orders the page (`updated`, the default, `created` or
     /// `title`; pinned chats still lead the active list). A `after` cursor of one sort is refused
     /// under another. Each item carries its derived row detail (`ChatListItem::detail`).
     #[method(name = "chat.list", param_kind = map)]
@@ -1372,16 +1375,18 @@ pub trait OtApi {
         title: Option<String>,
         project_id: Option<ProjectId>,
         sort: Option<ChatSort>,
+        repository_id: Option<RepositoryId>,
     ) -> RpcResult<Page<ChatListItem>>;
 
     /// How many chats each tab of the thread list holds: everything not archived (settled
-    /// included), the derived states among those, and the archived ones. Follows the same `title`
-    /// and `projectId` filters as `chat.list`, whatever its `state`.
+    /// included), the derived states among those, and the archived ones. Follows the same
+    /// `title`, `projectId` and `repositoryId` filters as `chat.list`, whatever its `state`.
     #[method(name = "chat.counts", param_kind = map)]
     async fn chat_counts(
         &self,
         title: Option<String>,
         project_id: Option<ProjectId>,
+        repository_id: Option<RepositoryId>,
     ) -> RpcResult<ChatCounts>;
 
     /// How many chats the Active tab holds with no filter (not archived, not deleted, settled

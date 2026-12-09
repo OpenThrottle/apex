@@ -178,6 +178,10 @@ pub enum Effect {
     LoadProjectPlans {
         project_id: ProjectId,
     },
+    /// The first page of one repository's plans (`plan.page` with `repositoryId`).
+    LoadRepositoryPlans {
+        repository_id: RepositoryId,
+    },
     /// One page of a scoped thread list (`chat.list` with the scope's filter): the first when
     /// `after` is `None`, read with `chat.counts` beside it, or the page `after` a cursor.
     /// Answered as the scope's `scoped_chats::Event::Loaded` / `LoadFailed` with `token`.

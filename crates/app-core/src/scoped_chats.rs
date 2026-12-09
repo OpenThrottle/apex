@@ -1,5 +1,5 @@
-//! The threads of one scope, for a list embedded in another page: the Project page's Threads tab
-//! today (plan 01a24fee), a repository's later. It is deliberately small next to
+//! The threads of one scope, for a list embedded in another page: the Project page's and the
+//! Repository page's Threads tabs (plan 01a24fee). It is deliberately small next to
 //! [`crate::chat_list::ChatListScreen`]: one plain list of active threads, newest activity first,
 //! paged with "Show more", and the scope's thread count. Rows read like the Threads list
 //! ([`chat_list::read_only_row`]) but carry no menu, rename, pin or delete: the Threads route
@@ -15,7 +15,9 @@ use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::time::Duration;
 
-use ot_client::domain::{ChatCounts, ChatId, ChatListFilter, ChatListItem, ChatSort, ProjectId};
+use ot_client::domain::{
+    ChatCounts, ChatId, ChatListFilter, ChatListItem, ChatSort, ProjectId, RepositoryId,
+};
 use ot_client::{Cursor, Page};
 
 use crate::chat_list::{ChatRowView, read_only_row};
@@ -30,19 +32,25 @@ pub const REFRESH_DEBOUNCE: Duration = Duration::from_millis(750);
 pub enum ChatScope {
     /// Threads working in any repository linked to the project (`chat.list`'s `projectId`).
     Project(ProjectId),
+    /// Threads with a target that is a checkout of the repository (`chat.list`'s
+    /// `repositoryId`).
+    Repository(RepositoryId),
 }
 
 impl ChatScope {
     /// The `chat.list` filter for the scope: the active list, newest activity first.
     #[must_use]
     pub fn filter(self) -> ChatListFilter {
-        match self {
-            Self::Project(project_id) => ChatListFilter {
-                state: None,
-                title: None,
-                project_id: Some(project_id),
-                sort: ChatSort::Updated,
-            },
+        let (project_id, repository_id) = match self {
+            Self::Project(id) => (Some(id), None),
+            Self::Repository(id) => (None, Some(id)),
+        };
+        ChatListFilter {
+            state: None,
+            title: None,
+            project_id,
+            repository_id,
+            sort: ChatSort::Updated,
         }
     }
 
@@ -55,6 +63,12 @@ impl ChatScope {
                     event,
                 })
             }
+            Self::Repository(repository_id) => {
+                crate::app::Event::Repository(crate::repositories::Event::Threads {
+                    repository_id,
+                    event,
+                })
+            }
         }
     }
 
@@ -62,6 +76,7 @@ impl ChatScope {
     const fn noun(self) -> &'static str {
         match self {
             Self::Project(_) => "project",
+            Self::Repository(_) => "repository",
         }
     }
 }
@@ -413,8 +428,8 @@ mod tests {
 
     #[test]
     fn it_loads_the_first_page_filtered_to_the_project() {
-        let scope = project();
-        let ChatScope::Project(project_id) = scope;
+        let project_id = ProjectId::new_v7();
+        let scope = ChatScope::Project(project_id);
         let mut list = online(scope);
         assert_eq!(
             list.update(Event::Refresh),
@@ -431,6 +446,28 @@ mod tests {
         let view = list.view(NOW);
         assert!(view.loading);
         assert_eq!(view.empty_label, None);
+    }
+
+    #[test]
+    fn each_scope_narrows_chat_list_by_its_own_id() {
+        let (project, repository) = (ProjectId::new_v7(), RepositoryId::new_v7());
+        let filter = ChatScope::Project(project).filter();
+        assert_eq!(
+            (filter.project_id, filter.repository_id),
+            (Some(project), None)
+        );
+        let filter = ChatScope::Repository(repository).filter();
+        assert_eq!(
+            (filter.project_id, filter.repository_id),
+            (None, Some(repository))
+        );
+        assert_eq!(filter.sort, ChatSort::Updated);
+        let mut list = online(ChatScope::Repository(repository));
+        loaded(&mut list, Vec::new(), None);
+        assert_eq!(
+            list.view(NOW).empty_label.as_deref(),
+            Some("No threads in this repository yet")
+        );
     }
 
     #[test]
