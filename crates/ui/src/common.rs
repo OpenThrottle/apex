@@ -333,13 +333,14 @@ if (overlay && !overlay.dataset.trapped) {
 "#;
 
 /// A dialog over the screen: a title, a scrolling body and a footer of buttons. Escape and a click
-/// on the backdrop call `onclose`. `small` sizes it for a question; otherwise it is a form, and a
-/// narrow window gives it the whole screen. Tab stays inside it, and `focus` (a CSS selector inside
+/// on the backdrop call `onclose`. `small` sizes it for a question, `wide` for a two-column form;
+/// otherwise it is a form, and a narrow window gives either form the whole screen. Tab stays inside it, and `focus` (a CSS selector inside
 /// the dialog) says what takes the keyboard when it opens, else the dialog itself does.
 #[component]
 pub fn Modal(
     title: String,
     small: Option<bool>,
+    wide: Option<bool>,
     focus: Option<String>,
     onclose: EventHandler<()>,
     footer: Element,
@@ -347,6 +348,8 @@ pub fn Modal(
 ) -> Element {
     let class = if small.unwrap_or(false) {
         "modal small"
+    } else if wide.unwrap_or(false) {
+        "modal wide"
     } else {
         "modal"
     };

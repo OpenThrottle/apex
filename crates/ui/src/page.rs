@@ -11,8 +11,9 @@ pub(crate) const ICON_BUILDING: &str = "M6 3h12v18H6zM9 7h6M9 11h6";
 pub(crate) const ICON_CHEVRON: &str = "M9 5l7 7-7 7";
 
 /// The list's keys: J and K move the focus along the rows (Enter on a focused row is its click),
-/// N is the screen's add action. Never while a field, a menu or a dialog has the keyboard. The
-/// model's `key_hints` name them; `/` is `shortcuts.rs`.
+/// N is the screen's add action, and a letter the focused row lists in `data-row-keys` (the
+/// Scheduled list's E, R and D) is sent with the row's `data-id`. Never while a field, a menu or a
+/// dialog has the keyboard. The model's `key_hints` name them; `/` is `shortcuts.rs`.
 const LIST_KEYS: &str = r"
 if (window.otListKeys) document.removeEventListener('keydown', window.otListKeys, true);
 const handler = (event) => {
@@ -25,6 +26,13 @@ const handler = (event) => {
   if (key === 'n' && !event.repeat) {
     event.preventDefault();
     dioxus.send('new');
+    return;
+  }
+  const focused = document.activeElement;
+  if (key.length === 1 && !event.repeat && focused && focused.matches && focused.matches('.pg-row[data-row-keys]')
+      && focused.dataset.rowKeys.includes(key) && key !== 'j' && key !== 'k' && key !== 'n') {
+    event.preventDefault();
+    dioxus.send('row:' + key + ':' + focused.dataset.id);
     return;
   }
   if (key !== 'j' && key !== 'k') return;
@@ -61,14 +69,24 @@ window.otPageKeys = handler;
 await new Promise(() => {});
 ";
 
-/// Listens for the list's keys; `onnew` is N. The screen's root carries `data-list-keys`.
+/// Listens for the list's keys; `onnew` is N, `onrow` a focused row's own key as `(key, id)`.
+/// The screen's root carries `data-list-keys`.
 #[component]
-pub(crate) fn ListKeys(onnew: EventHandler<()>) -> Element {
+pub(crate) fn ListKeys(
+    onnew: EventHandler<()>,
+    #[props(default)] onrow: Option<EventHandler<(char, String)>>,
+) -> Element {
     use_future(move || async move {
         let mut listener = document::eval(LIST_KEYS);
-        while let Ok(key) = listener.recv::<String>().await {
-            if key == "new" {
+        while let Ok(message) = listener.recv::<String>().await {
+            if message == "new" {
                 onnew.call(());
+            } else if let Some((key, id)) = message
+                .strip_prefix("row:")
+                .and_then(|rest| rest.split_once(':'))
+                && let (Some(key), Some(onrow)) = (key.chars().next(), onrow)
+            {
+                onrow.call((key, id.to_owned()));
             }
         }
     });

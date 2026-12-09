@@ -501,10 +501,12 @@ pub fn Shell(view: AppView) -> Element {
         ScreenView::TaskDetail { view } => view.dock.expanded,
         _ => false,
     };
-    // A plan or task detail has an inspector: its own scroll column, so the content does not scroll.
+    // A plan, task or schedule detail has an inspector: its own scroll column, so the content
+    // does not scroll.
     let inspector = match &view.screen {
         ScreenView::PlanDetail { view } => Some(view.inspector_open),
         ScreenView::TaskDetail { view } => Some(view.inspector_open),
+        ScreenView::ScheduleDetail { view, .. } => Some(view.inspector_open),
         _ => None,
     };
     let on_issues = matches!(view.screen, ScreenView::Issues { .. });

@@ -383,13 +383,25 @@ pub use run_output::{
     BlockNoticeView, LineSegmentView, OutputBlockView, OutputLine, OutputLineView,
 };
 pub use run_screen::{CloseOutView, LOG_WINDOW, RecoverView, RunView, TaskRowView, TaskSnapshot};
-pub use schedule_detail::{ScheduleDetailScreen, ScheduleDetailView, ScheduleRunRowView};
+pub use schedule_detail::{
+    ScheduleDetailInput, ScheduleDetailScreen, ScheduleDetailTab, ScheduleDetailView,
+    ScheduleInspectorSectionView, ScheduleMentionedFileView, SchedulePromptView,
+    ScheduleRunRowView, ScheduleRunsEmptyView, ScheduleRunsWarningView,
+    ScheduleWorktreeConfirmView, ScheduleWorktreeRowView, ScheduleWorktreesTabView,
+};
 pub use schedule_editor::{
     IntervalUnitChoiceView, MisfireChoiceView, PreviewFireView, ScheduleAccessChoiceView,
-    ScheduleDestinationChoiceView, ScheduleEditorScreen, ScheduleEditorView, ScheduleKind,
-    ScheduleKindChoiceView, ScheduleWorkspaceChoiceView, WeekdayChipView, device_timezone,
+    ScheduleDestinationChoiceView, ScheduleEditorScreen, ScheduleEditorView, ScheduleExample,
+    ScheduleKind, ScheduleKindChoiceView, ScheduleWorkspaceChoiceView, WeekdayChipView,
+    device_timezone,
 };
-pub use scheduled::{LastRunView, ScheduleRowView, ScheduledScreen, ScheduledView};
+pub use scheduled::{
+    HISTORY_CELLS, LastRunView, ScheduleDeleteConfirmView, ScheduleExampleView, ScheduleGroupView,
+    ScheduleHistoryCellView, ScheduleNoteView, ScheduleRowView, ScheduledEmptyKind,
+    ScheduledEmptyView, ScheduledFilterChoiceView, ScheduledFilterKind, ScheduledFilterView,
+    ScheduledGroup, ScheduledGroupBy, ScheduledGroupChoiceView, ScheduledInput, ScheduledScreen,
+    ScheduledSort, ScheduledSortChoiceView, ScheduledTab, ScheduledView,
+};
 pub use scheduled_worktrees::{
     ScheduledWorktreeGroupView, ScheduledWorktreeInput, ScheduledWorktreeRowView,
     ScheduledWorktreesView, format_bytes,

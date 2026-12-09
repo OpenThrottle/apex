@@ -141,8 +141,8 @@ pub use scheduled_worktrees::{
     summarize_scheduled_worktrees,
 };
 pub use scheduling::{
-    SCHEDULE_RUNS_DEFAULT, SCHEDULE_RUNS_MAX, ScheduleListChanged, ScheduleListItem,
-    SchedulePreview, ScheduleRunStarted, schedule_runs_limit,
+    SCHEDULE_RECENT_RUNS, SCHEDULE_RUNS_DEFAULT, SCHEDULE_RUNS_MAX, ScheduleListChanged,
+    ScheduleListItem, SchedulePreview, ScheduleRunStarted, schedule_runs_limit,
 };
 pub use settings::{
     ForgeCredentialStatus, ForgeCredentialUpdate, RepositoriesLocationState, RepositoryOverrides,

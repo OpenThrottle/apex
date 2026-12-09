@@ -1467,6 +1467,11 @@ impl SettingsScreen {
         })
     }
 
+    /// What the daemon last said about the wake setting; `None` until it has.
+    pub(crate) fn wake(&self) -> Option<&WakeSetting> {
+        self.wake.as_ref()
+    }
+
     fn wake_view(&self) -> Option<WakeView> {
         // A paired phone may not change it (the daemon refuses), so it is not shown there.
         if self.pairing_unavailable.is_some() {
@@ -1808,7 +1813,10 @@ mod tests {
             open(&mut screen, SettingsPage::ScheduledRuns),
             [
                 Effect::LoadWake,
-                Effect::LoadScheduledWorktrees { token: 1 }
+                Effect::LoadScheduledWorktrees {
+                    token: 1,
+                    scope: None
+                }
             ]
         );
         assert_eq!(

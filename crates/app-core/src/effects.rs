@@ -56,6 +56,20 @@ use crate::textgen_settings;
 use crate::usage;
 use crate::worktree_settings::{self as worktrees, WorktreeField};
 
+/// An answer about scheduled-run worktrees, to the list that asked: Settings › Worktrees, or one
+/// schedule's Worktrees tab.
+fn scheduled_worktrees_event(
+    scope: Option<ot_client::domain::ScheduleId>,
+    event: scheduled_worktrees::Event,
+) -> Event {
+    match scope {
+        None => Event::Settings(settings::Event::ScheduledWorktrees(event)),
+        Some(schedule_id) => {
+            Event::ScheduleDetail(schedule_detail::Event::Worktrees { schedule_id, event })
+        }
+    }
+}
+
 /// An answer about forges, to the flow that asked.
 fn forge_event(flow: ForgeFlow, event: ForgeEvent) -> Event {
     match flow {
@@ -1099,7 +1113,7 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(Event::Settings(settings::Event::SourceControl(event)));
         }
-        Effect::LoadScheduledWorktrees { token } => {
+        Effect::LoadScheduledWorktrees { token, scope } => {
             let event = match client.scheduled_worktrees().await {
                 Ok(rows) => scheduled_worktrees::Event::Loaded { token, rows },
                 Err(failure) => {
@@ -1107,17 +1121,23 @@ pub(crate) async fn perform<C: AppClient>(
                     scheduled_worktrees::Event::LoadFailed { token, failure }
                 }
             };
-            out.send(Event::Settings(settings::Event::ScheduledWorktrees(event)));
+            out.send(scheduled_worktrees_event(scope, event));
         }
-        Effect::LoadScheduledWorktreeSizes { token, ids } => {
+        Effect::LoadScheduledWorktreeSizes { token, ids, scope } => {
             // A size that cannot be had is just left as "Calculating".
             if let Ok(sizes) = client.scheduled_worktree_sizes(ids).await {
-                out.send(Event::Settings(settings::Event::ScheduledWorktrees(
+                out.send(scheduled_worktrees_event(
+                    scope,
                     scheduled_worktrees::Event::SizesLoaded { token, sizes },
-                )));
+                ));
             }
         }
-        Effect::RemoveScheduledWorktrees { token, ids, force } => {
+        Effect::RemoveScheduledWorktrees {
+            token,
+            ids,
+            force,
+            scope,
+        } => {
             let event = match client.remove_scheduled_worktrees(ids, force).await {
                 Ok(report) => scheduled_worktrees::Event::Removed { token, report },
                 Err(failure) => {
@@ -1125,17 +1145,17 @@ pub(crate) async fn perform<C: AppClient>(
                     scheduled_worktrees::Event::ActionFailed { token, failure }
                 }
             };
-            out.send(Event::Settings(settings::Event::ScheduledWorktrees(event)));
+            out.send(scheduled_worktrees_event(scope, event));
         }
-        Effect::RemoveCleanScheduledWorktrees { token } => {
-            let event = match client.remove_clean_scheduled_worktrees(None).await {
+        Effect::RemoveCleanScheduledWorktrees { token, scope } => {
+            let event = match client.remove_clean_scheduled_worktrees(scope).await {
                 Ok(report) => scheduled_worktrees::Event::Removed { token, report },
                 Err(failure) => {
                     out.failed(&failure);
                     scheduled_worktrees::Event::ActionFailed { token, failure }
                 }
             };
-            out.send(Event::Settings(settings::Event::ScheduledWorktrees(event)));
+            out.send(scheduled_worktrees_event(scope, event));
         }
         Effect::PruneScheduleBranches { token } => {
             let event = match client.prune_schedule_branches().await {
@@ -2227,6 +2247,27 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::ScheduleEditor(event));
+        }
+        Effect::PreviewScheduleRuns {
+            schedule_id: _,
+            spec,
+            timezone,
+        } => {
+            let event = match client
+                .scheduling_preview(spec.clone(), timezone.clone())
+                .await
+            {
+                Ok(preview) => schedule_detail::Event::NextRunsLoaded {
+                    spec,
+                    timezone,
+                    fires: preview.next_fires.into_iter().map(|t| t.0).collect(),
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    schedule_detail::Event::NextRunsFailed { spec, timezone }
+                }
+            };
+            out.send(Event::ScheduleDetail(event));
         }
         Effect::SaveSchedule { save } => {
             let saved = match save {

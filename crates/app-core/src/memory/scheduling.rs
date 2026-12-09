@@ -17,9 +17,9 @@ use ot_client::domain::{
 };
 use ot_client::{
     Change, Cursor, FieldError, KeptWorktree, Page, PrunedBranch, RemovedScheduledWorktree,
-    ScheduleField, ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
-    ScheduledWorktree, ScheduledWorktreeSize, ScheduledWorktreeState, WorktreeRemoval,
-    schedule_runs_limit,
+    SCHEDULE_RECENT_RUNS, ScheduleField, ScheduleListChanged, ScheduleListItem, SchedulePreview,
+    ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, ScheduledWorktreeState,
+    WorktreeRemoval, schedule_runs_limit,
 };
 use tokio::sync::mpsc;
 
@@ -50,10 +50,19 @@ impl ScheduleState {
             .filter(|r| r.schedule_id == id)
             .max_by_key(|r| (r.created_at, r.id))
             .cloned();
+        let mut runs: Vec<_> = self.runs.iter().filter(|r| r.schedule_id == id).collect();
+        runs.sort_by_key(|r| (r.created_at, r.id));
+        let keep = usize::try_from(SCHEDULE_RECENT_RUNS).unwrap_or(usize::MAX);
+        let recent_runs = runs
+            .iter()
+            .skip(runs.len().saturating_sub(keep))
+            .map(|r| r.status)
+            .collect();
         Some(ScheduleListItem {
             description: describe_in_zone(&schedule.draft.spec, &schedule.draft.timezone),
             schedule: schedule.clone(),
             last_run,
+            recent_runs,
         })
     }
 }
@@ -616,13 +625,21 @@ impl MemoryDaemon {
         report
     }
 
-    pub(super) fn remove_clean_scheduled_worktrees_now(&self) -> WorktreeRemoval {
+    /// Every clean one, or only `schedule`'s.
+    pub(super) fn remove_clean_scheduled_worktrees_now(
+        &self,
+        schedule: Option<ScheduleId>,
+    ) -> WorktreeRemoval {
         let clean: Vec<CheckoutId> = self
             .state()
             .schedule
             .worktrees
             .iter()
-            .filter(|(row, _)| !row.in_use && !row.state.needs_confirm())
+            .filter(|(row, _)| {
+                !row.in_use
+                    && !row.state.needs_confirm()
+                    && schedule.is_none_or(|id| row.schedule_id == id)
+            })
             .map(|(row, _)| row.checkout_id)
             .collect();
         self.remove_scheduled_worktrees_now(&clean, false)

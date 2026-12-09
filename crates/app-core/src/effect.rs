@@ -601,24 +601,31 @@ pub enum Effect {
         scope: SettingsScope,
     },
     /// Read the per-run worktrees scheduled runs left (`scheduling.worktrees`). `token` is
-    /// echoed back, so an older answer is dropped.
+    /// echoed back, so an older answer is dropped. `scope` names whose list asked: `None` is
+    /// Settings › Worktrees, a schedule is that schedule's Worktrees tab (the answer goes back to
+    /// it, and the same holds for the other worktree effects).
     LoadScheduledWorktrees {
         token: u64,
+        scope: Option<ScheduleId>,
     },
     /// Measure some of them (`scheduling.worktreeSizes`).
     LoadScheduledWorktreeSizes {
         token: u64,
         ids: Vec<CheckoutId>,
+        scope: Option<ScheduleId>,
     },
     /// Remove worktrees. `force` is set only for a worktree the user confirmed by name.
     RemoveScheduledWorktrees {
         token: u64,
         ids: Vec<CheckoutId>,
         force: bool,
+        scope: Option<ScheduleId>,
     },
-    /// Remove every clean worktree, never one with uncommitted or unpushed work.
+    /// Remove every clean worktree (of `scope`'s schedule, or of every schedule), never one with
+    /// uncommitted or unpushed work.
     RemoveCleanScheduledWorktrees {
         token: u64,
+        scope: Option<ScheduleId>,
     },
     /// Delete merged or empty `schedule/...` branches nothing uses.
     PruneScheduleBranches {
@@ -1102,6 +1109,13 @@ pub enum Effect {
         spec: ScheduleSpec,
         timezone: String,
         generation: u64,
+    },
+    /// `scheduling.preview` for a saved schedule's detail: its next runs. The answer echoes
+    /// `spec` and `timezone`, so one for a timing the schedule no longer has is ignored.
+    PreviewScheduleRuns {
+        schedule_id: ScheduleId,
+        spec: ScheduleSpec,
+        timezone: String,
     },
     /// Create or update a schedule (and, for an update, switch it on or off).
     SaveSchedule {

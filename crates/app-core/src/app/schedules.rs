@@ -12,9 +12,18 @@ use crate::client::ClientFailure;
 use crate::effect::Effect;
 use crate::schedule_detail::{self, ScheduleDetailScreen, ScheduleDetailView};
 use crate::schedule_editor::{self, ScheduleEditorScreen};
-use crate::scheduled::{self, ScheduleWritten};
+use crate::scheduled::{self, ScheduleWritten, ScheduledView};
 
 impl App {
+    /// The schedules list as drawn, with repository and agent names.
+    pub(super) fn scheduled_view(&self) -> ScheduledView {
+        self.scheduled.view(&scheduled::ListContext {
+            catalog: &self.catalog,
+            setup: self.schedule_setup.as_ref(),
+            wake: self.settings.wake(),
+        })
+    }
+
     /// The chat sidebar with each scheduled chat's schedule named, when the schedules list has
     /// loaded (a chat a schedule made carries a "Scheduled" marker either way), and each plan
     /// chat's plan titled, when the app knows the plan.
@@ -43,10 +52,12 @@ impl App {
             setup: self.schedule_setup.as_ref(),
             clock: &self.config.clock,
         };
-        match self.schedule.as_ref().filter(|s| s.schedule_id() == id) {
+        let mut view = match self.schedule.as_ref().filter(|s| s.schedule_id() == id) {
             Some(screen) => screen.view(&cx),
             None => ScheduleDetailScreen::new(id, None).view(&cx),
-        }
+        };
+        view.inspector_open = self.composer.inspector_open(self.width);
+        view
     }
 
     /// The editor's events; a clean save leaves it: a new schedule opens on its own detail (with
@@ -144,6 +155,10 @@ impl App {
                 }
             }
             Ok(ScheduleWritten::RunStarted) => {
+                effects.extend(
+                    self.scheduled
+                        .update(scheduled::Event::Settled { schedule_id: id }),
+                );
                 if let Some(detail) = self.schedule.as_mut().filter(|d| d.schedule_id() == id) {
                     effects.extend(detail.update(schedule_detail::Event::Written { item: None }));
                 }
@@ -151,6 +166,10 @@ impl App {
             Ok(ScheduleWritten::Duplicated(copy)) => {
                 let copy_id = copy.schedule.id;
                 self.scheduled.upsert(copy);
+                effects.extend(
+                    self.scheduled
+                        .update(scheduled::Event::Settled { schedule_id: id }),
+                );
                 if let Some(detail) = self.schedule.as_mut().filter(|d| d.schedule_id() == id) {
                     effects.extend(detail.update(schedule_detail::Event::Written { item: None }));
                 }
@@ -194,7 +213,7 @@ impl App {
             None => None,
         };
         let clock = self.config.clock.clone();
-        let mut editor = match id {
+        let editor = match id {
             Some(id) => {
                 let known = self
                     .schedule
@@ -206,6 +225,11 @@ impl App {
             }
             None => ScheduleEditorScreen::create(clock, self.timezone.clone()),
         };
+        self.push_schedule_editor(editor)
+    }
+
+    /// Push `editor` over the current route, told the connection, catalog and agent setup.
+    fn push_schedule_editor(&mut self, mut editor: ScheduleEditorScreen) -> Vec<Effect> {
         editor.set_online(self.online());
         editor.set_catalog(&self.catalog);
         if let Some(setup) = &self.schedule_setup {
@@ -246,6 +270,21 @@ impl App {
                 Err(_) => Vec::new(),
             },
             Intent::OpenScheduleEditor { schedule_id } => self.open_schedule_editor(schedule_id),
+            Intent::OpenScheduleExample { example } => {
+                let editor = ScheduleEditorScreen::from_example(
+                    self.config.clock.clone(),
+                    self.timezone.clone(),
+                    example,
+                );
+                self.push_schedule_editor(editor)
+            }
+            // The list is on top, or beside an open detail.
+            Intent::Scheduled { input } => match self.stack.last() {
+                Some(Route::Scheduled | Route::Schedule(_)) => {
+                    self.scheduled.update(scheduled::Event::Input(input))
+                }
+                _ => Vec::new(),
+            },
             Intent::SetScheduleEnabled {
                 schedule_id,
                 enabled,
@@ -286,6 +325,20 @@ impl App {
             }
             Intent::LoadMoreScheduleRuns => {
                 self.schedule_detail_intent(schedule_detail::Event::LoadMoreTapped)
+            }
+            Intent::ScheduleDetail {
+                input: schedule_detail::ScheduleDetailInput::OpenWorktreeTerminal { checkout_id },
+            } => {
+                let checkout = match (self.stack.last(), self.schedule.as_ref()) {
+                    (Some(Route::Schedule(id)), Some(screen)) if screen.schedule_id() == *id => {
+                        screen.worktree(&checkout_id).map(|(id, _)| id)
+                    }
+                    _ => None,
+                };
+                checkout.map_or_else(Vec::new, |id| self.terminals.open_shell(Some(id)))
+            }
+            Intent::ScheduleDetail { input } => {
+                self.schedule_detail_intent(schedule_detail::Event::Input(input))
             }
             Intent::SetDeviceTimezone { timezone } => {
                 let timezone = timezone.trim();

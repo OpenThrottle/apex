@@ -2,28 +2,99 @@
 //! Delete (with a confirmation) and its run history, where each run opens its chat and a skipped
 //! run says why. Editing is [`crate::schedule_editor`].
 //!
+//! The screen follows the redesigned routes (Scheduled UX round, artboard 2): a route toolbar
+//! (Scheduled / name, Edit, Duplicate, ⋯ holding Delete, and Run now), a title with a next-run
+//! pill and a meta line, Runs / Prompt / Worktrees tabs, a warning when the last run was refused
+//! tool calls, and an inspector of [`PropertyRowView`] sections beside it.
+//!
 //! The schedule and its first page of runs load here; later pages load on demand. A change to the
 //! schedule or to one of its runs (the app's entity stream) reloads both. A run carries its turn's
-//! cost once the agent reported it; a row without one simply shows none.
+//! cost once the agent reported it; a row without one simply shows none. The inspector's next
+//! runs come from `scheduling.preview`, asked again whenever the timing or its zone changes.
 
 use ot_client::domain::{
     ApprovalState, Destination, MisfirePolicy, ScheduleCreatedVia, ScheduleId, ScheduleRun,
-    Workspace,
+    ScheduleRunTrigger, ScheduleSpec, Workspace, describe,
 };
 use ot_client::{Cursor, Page, ScheduleListItem};
 
-use crate::app::Intent;
+use crate::app::{Intent, Tab};
 use crate::catalog::Catalog;
 use crate::client::{ClientFailure, FailureKind};
 use crate::common::{Clock, OFFLINE_REASON, Tone};
 use crate::composer::access_text;
+use crate::composer_editor::{PromptSegment, mentions, prompt_segments};
 use crate::drawer::elapsed;
 use crate::effect::Effect;
-use crate::scheduled::{
-    APPROVE_FIRST, AWAITING_APPROVAL, ScheduleSetup, ScheduleWrite, last_run_view, next_run_label,
-    relative_time, run_reason, run_status_label, run_tone, trigger_label,
+use crate::file_icon::{FileIconKind, file_icon};
+use crate::properties::PropertyRowView;
+use crate::route_toolbar::{
+    BreadcrumbView, CrumbView, PrimaryActionView, RouteToolbarView, ToolbarActionView,
+    UnderlineTabView,
 };
+use crate::scheduled::{
+    APPROVE_FIRST, AWAITING_APPROVAL, ScheduleNoteView, ScheduleSetup, ScheduleWrite,
+    last_run_view, next_run_label, relative_time, run_reason, run_status_label, run_tone,
+    trigger_label,
+};
+use crate::scheduled_worktrees::{self, ScheduledWorktreeInput, ScheduledWorktrees};
 use crate::toasts::{RetryTarget, Toast};
+
+mod worktrees;
+
+pub use worktrees::{
+    ScheduleWorktreeConfirmView, ScheduleWorktreeRowView, ScheduleWorktreesTabView,
+};
+
+/// How many upcoming runs the inspector lists.
+pub const NEXT_RUNS_SHOWN: usize = 3;
+
+/// The detail's tabs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ScheduleDetailTab {
+    /// The run history.
+    #[default]
+    Runs,
+    /// The prompt, read-only, and the files it mentions.
+    Prompt,
+    /// The worktrees its runs left behind.
+    Worktrees,
+}
+
+impl ScheduleDetailTab {
+    pub const ALL: [Self; 3] = [Self::Runs, Self::Prompt, Self::Worktrees];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Runs => "Runs",
+            Self::Prompt => "Prompt",
+            Self::Worktrees => "Worktrees",
+        }
+    }
+}
+
+/// What the user can do on the detail beyond the actions with intents of their own. A UI sends
+/// these through `Intent::ScheduleDetail`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScheduleDetailInput {
+    SetTab {
+        tab: ScheduleDetailTab,
+    },
+    /// The Worktrees tab's list: Remove (asks first for one with work in it), Confirm, Cancel,
+    /// Remove all (`RemoveClean`: only the clean ones), Refresh, DismissNotice.
+    Worktrees {
+        input: ScheduledWorktreeInput,
+    },
+    /// A worktree's ⋯ › Open in terminal: a shell in its folder.
+    OpenWorktreeTerminal {
+        checkout_id: String,
+    },
+    /// A worktree's ⋯ › Show in Finder.
+    RevealWorktree {
+        checkout_id: String,
+    },
+}
 
 /// What can happen to a schedule's detail.
 #[derive(Clone, Debug, PartialEq)]
@@ -67,6 +138,83 @@ pub enum Event {
     WriteFailed {
         failure: ClientFailure,
     },
+    Input(ScheduleDetailInput),
+    /// `scheduling.preview` answered for `spec` in `timezone`: the next fires, soonest first. An
+    /// answer for a timing the schedule no longer has is ignored.
+    NextRunsLoaded {
+        spec: ScheduleSpec,
+        timezone: String,
+        fires: Vec<i64>,
+    },
+    NextRunsFailed {
+        spec: ScheduleSpec,
+        timezone: String,
+    },
+    /// An answer for a schedule's Worktrees tab (`Effect`s scoped to `schedule_id`); one for
+    /// another schedule's is dropped.
+    Worktrees {
+        schedule_id: ScheduleId,
+        event: scheduled_worktrees::Event,
+    },
+}
+
+/// A banner with buttons. Over the runs when the newest run was refused tool calls (the agent
+/// reports success either way, so this is the only sign the work did not happen), and under the
+/// title while an agent-made schedule waits for approval.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduleRunsWarningView {
+    /// "The last run had 2 tool calls blocked", "An agent made this schedule".
+    pub title: String,
+    pub message: String,
+    pub tone: Tone,
+    /// Blocked calls: Open thread (when the run has one), then Edit allowed commands. Approval:
+    /// Read the prompt, Approve (primary) and Delete.
+    pub actions: Vec<ToolbarActionView>,
+}
+
+/// The Runs tab before the first run: when the first run is, and Run now to try it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduleRunsEmptyView {
+    /// "No runs yet".
+    pub title: String,
+    /// "The first run is in 14 h (Weekdays at 09:00). Run it now to see what it does."
+    pub message: String,
+    /// Run now (`Intent::RunScheduleNow`); `None` while it waits for approval, when the
+    /// approval banner has the way forward.
+    pub action: Option<ToolbarActionView>,
+}
+
+/// The Prompt tab: the prompt read-only, with its `@path` mentions drawn as in a thread, Copy and
+/// Edit prompt, and the files it mentions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SchedulePromptView {
+    /// The prompt cut into text and mentions; the pieces concatenate back to the prompt.
+    pub segments: Vec<PromptSegment>,
+    /// Shown instead of the prompt while there is none ("Loading…").
+    pub empty_message: Option<String>,
+    /// Copies the exact prompt (`Intent::CopyText`).
+    pub copy: ToolbarActionView,
+    /// Opens the editor (`Intent::OpenScheduleEditor`).
+    pub edit: ToolbarActionView,
+    /// "Files it mentions" (with the count); the section shows only when `files` is not empty.
+    pub files_title: String,
+    /// Each mentioned path once, in the order the prompt first mentions it.
+    pub files: Vec<ScheduleMentionedFileView>,
+}
+
+/// A file or folder the prompt mentions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduleMentionedFileView {
+    /// As written, relative to the run's checkout.
+    pub path: String,
+    pub icon: FileIconKind,
+}
+
+/// One titled group of the inspector's rows ("Where it runs", "Agent", "Options").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduleInspectorSectionView {
+    pub title: String,
+    pub rows: Vec<PropertyRowView>,
 }
 
 /// One run of the history, ready to draw.
@@ -80,6 +228,7 @@ pub struct ScheduleRunRowView {
     pub open: bool,
     /// "Scheduled", "Catch-up", "Run now" or "Resumed after usage limit".
     pub trigger_label: String,
+    pub trigger_tone: Tone,
     /// "2 h ago": when it started (or, for a run that never did, when it was created).
     pub when_label: String,
     pub when_ms: i64,
@@ -100,7 +249,31 @@ pub struct ScheduleRunRowView {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScheduleDetailView {
     pub schedule_id: String,
+    /// Scheduled / name; Edit and Duplicate; the ⋯ menu holding Delete; and the primary action:
+    /// Run now, or Approve while an agent's schedule waits for approval.
+    pub toolbar: RouteToolbarView,
+    /// The title, also the breadcrumb's last part.
     pub name: String,
+    /// Beside the title: "Next run in 3 h", "Running now", "Disabled", "Waiting for your approval".
+    pub next_run_pill: ScheduleNoteView,
+    /// Under the title, drawn with dots between: the timing, its zone (not for an interval), the
+    /// repository, "agent · model · effort", and "Last ran 2 h ago" or "Never run".
+    pub meta: Vec<String>,
+    /// Runs (with the loaded count, `50+` while more pages wait), Prompt and Worktrees.
+    pub tabs: Vec<UnderlineTabView>,
+    pub tab: ScheduleDetailTab,
+    /// Over the runs: the newest run was refused tool calls.
+    pub runs_warning: Option<ScheduleRunsWarningView>,
+    /// The Prompt tab.
+    pub prompt_tab: SchedulePromptView,
+    /// The Worktrees tab.
+    pub worktrees_tab: ScheduleWorktreesTabView,
+    /// The inspector under its Enabled switch (`enabled`, `can_toggle`): Next runs, Where it
+    /// runs, Agent and Options.
+    pub inspector: Vec<ScheduleInspectorSectionView>,
+    /// The inspector shows: the app's one inspector toggle, shared with the plan and task
+    /// details (`Intent::ToggleInspector`).
+    pub inspector_open: bool,
     pub enabled: bool,
     /// The timing in words, with its zone: "Weekdays at 09:00 (Europe/London)".
     pub description: String,
@@ -140,6 +313,8 @@ pub struct ScheduleDetailView {
     /// an Approve button (`Intent::ApproveSchedule`).
     pub approval_pending: bool,
     pub approval_note: Option<String>,
+    /// The warning banner while it waits for approval: Read the prompt, Approve and Delete.
+    pub approval_banner: Option<ScheduleRunsWarningView>,
     pub can_approve: bool,
     pub approve_disabled_reason: Option<String>,
     pub runs: Vec<ScheduleRunRowView>,
@@ -147,6 +322,8 @@ pub struct ScheduleDetailView {
     pub has_more_runs: bool,
     pub can_load_more_runs: bool,
     pub runs_empty_message: Option<String>,
+    /// The Runs tab's empty state once the runs have loaded and there are none.
+    pub runs_empty: Option<ScheduleRunsEmptyView>,
     pub can_run_now: bool,
     pub run_now_disabled_reason: Option<String>,
     pub can_edit: bool,
@@ -192,6 +369,20 @@ pub struct ScheduleDetailScreen {
     confirming_delete: bool,
     online: bool,
     error: Option<String>,
+    tab: ScheduleDetailTab,
+    /// The timing the next runs were asked for, and their answer (`None` until it comes).
+    preview_for: Option<(ScheduleSpec, String)>,
+    next_runs: NextRuns,
+    /// The Worktrees tab's list: Settings' model, scoped to this schedule.
+    worktrees: ScheduledWorktrees,
+}
+
+/// The inspector's upcoming runs.
+#[derive(Debug, Clone, PartialEq)]
+enum NextRuns {
+    Waiting,
+    Loaded(Vec<i64>),
+    Failed,
 }
 
 impl ScheduleDetailScreen {
@@ -212,6 +403,10 @@ impl ScheduleDetailScreen {
             confirming_delete: false,
             online: false,
             error: None,
+            tab: ScheduleDetailTab::default(),
+            preview_for: None,
+            next_runs: NextRuns::Waiting,
+            worktrees: ScheduledWorktrees::for_schedule(schedule_id),
         }
     }
 
@@ -226,6 +421,7 @@ impl ScheduleDetailScreen {
 
     pub(crate) fn set_online(&mut self, online: bool) {
         self.online = online;
+        self.worktrees.set_online(online);
         if !online {
             self.loading = false;
             self.runs_loading = false;
@@ -240,7 +436,7 @@ impl ScheduleDetailScreen {
         self.generation += 1;
         self.loading = true;
         self.runs_loading = true;
-        vec![
+        let mut effects = vec![
             Effect::LoadSchedule {
                 schedule_id: self.schedule_id,
             },
@@ -249,7 +445,47 @@ impl ScheduleDetailScreen {
                 after: None,
                 generation: self.generation,
             },
-        ]
+        ];
+        effects.extend(self.preview());
+        // Read with the rest, so the tab's count is there before the tab is opened.
+        effects.extend(self.worktrees.update(scheduled_worktrees::Event::Opened));
+        effects
+    }
+
+    /// The checkout of one of the Worktrees tab's rows, with its folder.
+    pub(crate) fn worktree(
+        &self,
+        checkout_id: &str,
+    ) -> Option<(ot_client::domain::CheckoutId, String)> {
+        self.worktrees
+            .rows()
+            .iter()
+            .find(|row| row.checkout_id.to_string() == checkout_id)
+            .map(|row| (row.checkout_id, row.path.clone()))
+    }
+
+    /// Ask for the next runs when the schedule's timing is not the one they were asked for.
+    fn preview(&mut self) -> Vec<Effect> {
+        let Some(draft) = self.item.as_ref().map(|i| &i.schedule.draft) else {
+            return Vec::new();
+        };
+        let key = (draft.spec.clone(), draft.timezone.clone());
+        if !self.online || self.preview_for.as_ref() == Some(&key) {
+            return Vec::new();
+        }
+        self.next_runs = NextRuns::Waiting;
+        self.preview_for = Some(key.clone());
+        vec![Effect::PreviewScheduleRuns {
+            schedule_id: self.schedule_id,
+            spec: key.0,
+            timezone: key.1,
+        }]
+    }
+
+    fn is_current_preview(&self, spec: &ScheduleSpec, timezone: &str) -> bool {
+        self.preview_for
+            .as_ref()
+            .is_some_and(|(s, tz)| s == spec && tz == timezone)
     }
 
     fn write_block(&self) -> Option<String> {
@@ -297,7 +533,7 @@ impl ScheduleDetailScreen {
                 if let Some(item) = item.filter(|i| i.schedule.deleted_at.is_none()) {
                     self.item = Some(item);
                 }
-                Vec::new()
+                self.preview()
             }
             Event::LoadFailed { failure } => {
                 self.loading = false;
@@ -387,6 +623,43 @@ impl ScheduleDetailScreen {
                 if wrote == Some(ScheduleWrite::RunNow) {
                     return self.load();
                 }
+                self.preview()
+            }
+            Event::Input(ScheduleDetailInput::SetTab { tab }) => {
+                self.tab = tab;
+                Vec::new()
+            }
+            Event::Input(ScheduleDetailInput::Worktrees { input }) => self
+                .worktrees
+                .update(scheduled_worktrees::Event::Input(input)),
+            Event::Input(ScheduleDetailInput::RevealWorktree { checkout_id }) => self
+                .worktree(&checkout_id)
+                .map_or_else(Vec::new, |(_, path)| vec![Effect::RevealPath { path }]),
+            // The app opens the shell: the terminals are its.
+            Event::Input(ScheduleDetailInput::OpenWorktreeTerminal { .. }) => Vec::new(),
+            Event::Worktrees { schedule_id, event } => {
+                if schedule_id == self.schedule_id {
+                    self.worktrees.update(event)
+                } else {
+                    Vec::new()
+                }
+            }
+            Event::NextRunsLoaded {
+                spec,
+                timezone,
+                fires,
+            } => {
+                if self.is_current_preview(&spec, &timezone) {
+                    self.next_runs = NextRuns::Loaded(fires);
+                }
+                Vec::new()
+            }
+            Event::NextRunsFailed { spec, timezone } => {
+                // No toast: the inspector says it could not, and the next load asks again.
+                if self.is_current_preview(&spec, &timezone) {
+                    self.preview_for = None;
+                    self.next_runs = NextRuns::Failed;
+                }
                 Vec::new()
             }
             Event::WriteFailed { failure } => {
@@ -464,6 +737,16 @@ impl ScheduleDetailScreen {
         );
         ScheduleDetailView {
             schedule_id: self.schedule_id.to_string(),
+            toolbar: self.toolbar(&name, block.as_deref(), pending),
+            next_run_pill: self.next_run_pill(now),
+            meta: self.meta(cx, now),
+            tabs: self.tabs(),
+            tab: self.tab,
+            runs_warning: self.runs_warning(block.as_deref()),
+            prompt_tab: self.prompt_tab(block.as_deref()),
+            worktrees_tab: worktrees::tab_view(&self.worktrees, draft, self.online, now),
+            inspector: self.inspector(cx, now),
+            inspector_open: true,
             confirming_delete: self.confirming_delete,
             delete_confirm_message: format!(
                 "Delete “{name}”? It stops firing. Its runs and threads stay."
@@ -486,6 +769,9 @@ impl ScheduleDetailScreen {
                  until you approve it. Read the prompt and the access first."
                     .to_owned()
             }),
+            approval_banner: pending.then(|| self.approval_banner(block.as_deref())),
+            runs_empty: (runs.is_empty() && !self.runs_loading && self.loaded_once)
+                .then(|| self.runs_empty(block.as_deref(), now)),
             can_approve: pending && block.is_none(),
             approve_disabled_reason: if pending { block.clone() } else { None },
             next_run_ms: schedule
@@ -573,6 +859,384 @@ impl ScheduleDetailScreen {
         }
     }
 
+    fn toolbar(&self, name: &str, block: Option<&str>, pending: bool) -> RouteToolbarView {
+        let id = self.schedule_id.to_string();
+        let gate = |action: ToolbarActionView, reason: Option<&str>| match reason {
+            Some(reason) => action.disabled(reason),
+            None => action,
+        };
+        let primary = if pending {
+            gate(
+                ToolbarActionView::new("Approve", Intent::ApproveSchedule),
+                block,
+            )
+        } else {
+            gate(
+                ToolbarActionView::new("Run now", Intent::RunScheduleNow),
+                block,
+            )
+        };
+        RouteToolbarView {
+            breadcrumb: Some(BreadcrumbView::new(
+                vec![CrumbView::new(
+                    "Scheduled",
+                    Intent::OpenTab {
+                        tab: Tab::Scheduled,
+                    },
+                )],
+                name,
+            )),
+            secondary: vec![
+                gate(
+                    ToolbarActionView::new(
+                        "Edit",
+                        Intent::OpenScheduleEditor {
+                            schedule_id: Some(id),
+                        },
+                    ),
+                    block,
+                ),
+                gate(
+                    ToolbarActionView::new("Duplicate", Intent::DuplicateSchedule),
+                    block,
+                ),
+            ],
+            more: vec![gate(
+                ToolbarActionView::new("Delete", Intent::DeleteSchedule),
+                block,
+            )],
+            primary: Some(PrimaryActionView::new(primary)),
+            ..RouteToolbarView::default()
+        }
+    }
+
+    fn next_run_pill(&self, now: i64) -> ScheduleNoteView {
+        let Some(schedule) = self.item.as_ref().map(|i| &i.schedule) else {
+            return ScheduleNoteView {
+                text: String::new(),
+                tone: Tone::Neutral,
+            };
+        };
+        let running = self.runs.first().is_some_and(|r| r.status.is_open())
+            || self
+                .item
+                .as_ref()
+                .and_then(|i| i.last_run.as_ref())
+                .is_some_and(|r| r.status.is_open());
+        let (text, tone) = if self.is_pending() {
+            (AWAITING_APPROVAL.to_owned(), Tone::Warning)
+        } else if running {
+            ("Running now".to_owned(), Tone::Active)
+        } else {
+            let tone = if schedule.enabled && schedule.next_fire_at.is_some() {
+                Tone::Active
+            } else {
+                Tone::Neutral
+            };
+            (
+                next_run_label(schedule.enabled, schedule.next_fire_at.map(|t| t.0), now),
+                tone,
+            )
+        };
+        ScheduleNoteView { text, tone }
+    }
+
+    fn meta(&self, cx: &Context<'_>, now: i64) -> Vec<String> {
+        let Some(item) = self.item.as_ref() else {
+            return Vec::new();
+        };
+        let draft = &item.schedule.draft;
+        let mut meta = vec![describe(&draft.spec)];
+        // An interval is a length of time: a zone says nothing about it.
+        if !matches!(draft.spec, ScheduleSpec::Interval { .. }) {
+            meta.push(draft.timezone.clone());
+        }
+        meta.push(repository_name(cx, &draft.workspace));
+        let agent = agent_text(cx, draft.driver.as_str(), draft.model.as_deref());
+        meta.push(
+            [Some(agent.0), agent.1, draft.effort.clone()]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" \u{b7} "),
+        );
+        meta.push(item.last_run.as_ref().map_or_else(
+            || "Never run".to_owned(),
+            |run| format!("Last ran {}", last_run_view(run, now).when_label),
+        ));
+        meta
+    }
+
+    fn tabs(&self) -> Vec<UnderlineTabView> {
+        ScheduleDetailTab::ALL
+            .into_iter()
+            .map(|tab| {
+                let selected = tab == self.tab;
+                match tab {
+                    ScheduleDetailTab::Runs => {
+                        let count = u32::try_from(self.runs.len()).unwrap_or(u32::MAX);
+                        let view = UnderlineTabView::new(tab.label(), Some(count), selected);
+                        if self.next.is_some() {
+                            view.with_count_label(format!("{count}+"))
+                        } else {
+                            view
+                        }
+                    }
+                    // Counted once the list has loaded: the same rows the tab shows.
+                    ScheduleDetailTab::Worktrees => UnderlineTabView::new(
+                        tab.label(),
+                        self.worktrees.is_loaded().then(|| {
+                            u32::try_from(self.worktrees.rows().len()).unwrap_or(u32::MAX)
+                        }),
+                        selected,
+                    ),
+                    ScheduleDetailTab::Prompt => UnderlineTabView::new(tab.label(), None, selected),
+                }
+            })
+            .collect()
+    }
+
+    /// The Prompt tab. Whether a mentioned file exists is not shown: the file index covers a
+    /// checkout's working tree, not the base branch a new worktree starts from.
+    fn prompt_tab(&self, block: Option<&str>) -> SchedulePromptView {
+        let prompt = self
+            .item
+            .as_ref()
+            .map_or("", |i| i.schedule.draft.prompt.as_str());
+        let mut files: Vec<ScheduleMentionedFileView> = Vec::new();
+        for mention in mentions(prompt, false) {
+            if !files.iter().any(|f| f.path == mention.path) {
+                files.push(ScheduleMentionedFileView {
+                    icon: file_icon(&mention.path),
+                    path: mention.path,
+                });
+            }
+        }
+        let empty_message = prompt.trim().is_empty().then(|| {
+            if self.item.is_some() {
+                "This schedule has no prompt.".to_owned()
+            } else {
+                "Loading…".to_owned()
+            }
+        });
+        let copy = ToolbarActionView::new(
+            "Copy",
+            Intent::CopyText {
+                text: prompt.to_owned(),
+                label: "prompt".to_owned(),
+            },
+        );
+        let edit = ToolbarActionView::new(
+            "Edit prompt",
+            Intent::OpenScheduleEditor {
+                schedule_id: Some(self.schedule_id.to_string()),
+            },
+        );
+        SchedulePromptView {
+            segments: prompt_segments(prompt),
+            copy: if empty_message.is_some() {
+                copy.disabled("There is no prompt to copy.")
+            } else {
+                copy
+            },
+            edit: match (block, self.item.is_some()) {
+                (Some(reason), _) => edit.disabled(reason),
+                (None, false) => edit.disabled("The schedule is still loading."),
+                (None, true) => edit,
+            },
+            empty_message,
+            files_title: format!("Files it mentions · {}", files.len()),
+            files,
+        }
+    }
+
+    /// The warning when the schedule's newest run settled with tool calls refused.
+    /// The banner while an agent-made schedule waits for approval.
+    fn approval_banner(&self, block: Option<&str>) -> ScheduleRunsWarningView {
+        let gate = |action: ToolbarActionView| match block {
+            Some(reason) => action.disabled(reason),
+            None => action,
+        };
+        ScheduleRunsWarningView {
+            title: "An agent made this schedule".to_owned(),
+            message: "It stays off and cannot run, not even with Run now, until you approve it. \
+                      Read the prompt and check where it runs and what it may do first."
+                .to_owned(),
+            tone: Tone::Warning,
+            actions: vec![
+                ToolbarActionView::new(
+                    "Read the prompt",
+                    Intent::ScheduleDetail {
+                        input: ScheduleDetailInput::SetTab {
+                            tab: ScheduleDetailTab::Prompt,
+                        },
+                    },
+                ),
+                gate(ToolbarActionView::new("Approve", Intent::ApproveSchedule)),
+                gate(ToolbarActionView::new("Delete", Intent::DeleteSchedule)),
+            ],
+        }
+    }
+
+    /// The Runs tab before the first run.
+    fn runs_empty(&self, block: Option<&str>, now: i64) -> ScheduleRunsEmptyView {
+        let schedule = self.item.as_ref().map(|i| &i.schedule);
+        let try_it = "Run it now to see what it does.";
+        let message = match schedule {
+            _ if self.is_pending() => "Nothing runs until you approve it.".to_owned(),
+            Some(s) if !s.enabled => {
+                format!("It is paused, so nothing runs on its own. {try_it}")
+            }
+            Some(s) => match s.next_fire_at {
+                Some(at) => format!(
+                    "The first run is {} ({}). {try_it}",
+                    relative_time(now, at.0),
+                    describe(&s.draft.spec)
+                ),
+                None => format!("No run is coming on its own. {try_it}"),
+            },
+            None => String::new(),
+        };
+        let action = (!self.is_pending()).then(|| {
+            let run = ToolbarActionView::new("Run now", Intent::RunScheduleNow);
+            match block {
+                Some(reason) => run.disabled(reason),
+                None => run,
+            }
+        });
+        ScheduleRunsEmptyView {
+            title: "No runs yet".to_owned(),
+            message,
+            action,
+        }
+    }
+
+    fn runs_warning(&self, block: Option<&str>) -> Option<ScheduleRunsWarningView> {
+        let last = self.item.as_ref()?.last_run.as_ref()?;
+        if last.permission_denials == 0 || last.status.is_open() {
+            return None;
+        }
+        let calls = match last.permission_denials {
+            1 => "1 tool call".to_owned(),
+            n => format!("{n} tool calls"),
+        };
+        let mut actions = Vec::new();
+        if let Some(chat_id) = last.chat_id {
+            actions.push(ToolbarActionView::new(
+                "Open thread",
+                Intent::OpenChat {
+                    chat_id: Some(chat_id.to_string()),
+                },
+            ));
+        }
+        let edit = ToolbarActionView::new(
+            "Edit allowed commands",
+            Intent::OpenScheduleEditor {
+                schedule_id: Some(self.schedule_id.to_string()),
+            },
+        );
+        actions.push(match block {
+            Some(reason) => edit.disabled(reason),
+            None => edit,
+        });
+        Some(ScheduleRunsWarningView {
+            title: format!("The last run had {calls} blocked"),
+            message: "The agent was refused permission, so part of the work did not happen, \
+                      whatever the run reported. Open the thread to see which command, then add \
+                      it to the schedule's allowed commands or give it more access."
+                .to_owned(),
+            tone: Tone::Warning,
+            actions,
+        })
+    }
+
+    fn inspector(&self, cx: &Context<'_>, now: i64) -> Vec<ScheduleInspectorSectionView> {
+        let Some(schedule) = self.item.as_ref().map(|i| &i.schedule) else {
+            return Vec::new();
+        };
+        let draft = &schedule.draft;
+        let section = |title: &str, rows: Vec<PropertyRowView>| ScheduleInspectorSectionView {
+            title: title.to_owned(),
+            rows,
+        };
+
+        let next_runs = if self.is_pending() {
+            vec![PropertyRowView::new("", AWAITING_APPROVAL).muted()]
+        } else if !schedule.enabled {
+            vec![PropertyRowView::new("", "None while it is off").muted()]
+        } else {
+            match &self.next_runs {
+                NextRuns::Waiting => vec![PropertyRowView::new("", "Loading…").muted()],
+                NextRuns::Failed => {
+                    vec![PropertyRowView::new("", "Could not work them out").muted()]
+                }
+                NextRuns::Loaded(fires) if fires.is_empty() => {
+                    vec![PropertyRowView::new("", "No more runs").muted()]
+                }
+                NextRuns::Loaded(fires) => fires
+                    .iter()
+                    .take(NEXT_RUNS_SHOWN)
+                    .map(|&at| PropertyRowView::at(relative_time(now, at), at))
+                    .collect(),
+            }
+        };
+
+        let mut place = vec![PropertyRowView::new(
+            "Repository",
+            repository_name(cx, &draft.workspace),
+        )];
+        place.extend(workspace_rows(cx, &draft.workspace));
+        let mut thread = PropertyRowView::new("Thread", destination_label(draft.destination));
+        if draft.destination == Destination::Chat
+            && let Some(chat_id) = schedule.chat_id
+        {
+            thread = thread.with_link(Intent::OpenChat {
+                chat_id: Some(chat_id.to_string()),
+            });
+        }
+        place.push(thread);
+
+        let (driver, model) = agent_text(cx, &draft.driver, draft.model.as_deref());
+        let agent = vec![
+            PropertyRowView::new("Agent", driver),
+            PropertyRowView::new("Model", model.unwrap_or_else(|| "Default".to_owned())),
+            PropertyRowView::new(
+                "Effort",
+                draft.effort.clone().unwrap_or_else(|| "Default".to_owned()),
+            ),
+            PropertyRowView::new("Access", access_text(draft.access).0),
+            PropertyRowView::or_none("Allowed commands", Some(&draft.allowed_commands.join("\n"))),
+        ];
+
+        let mut options = vec![
+            PropertyRowView::new("Missed run", misfire_label(draft.misfire)),
+            PropertyRowView::new("Timeout", timeout_label(draft.timeout_minutes)),
+            PropertyRowView::new(
+                "Notify",
+                if draft.notify_on_success {
+                    "Every run"
+                } else {
+                    "Failures and usage limits"
+                },
+            ),
+        ];
+        // Only a schedule that makes a worktree per run keeps any.
+        if matches!(draft.workspace, Workspace::NewWorktree { .. }) {
+            options.push(PropertyRowView::new(
+                "Keep worktrees",
+                keep_label(draft.keep_worktrees, draft.keep_days),
+            ));
+        }
+        options.push(PropertyRowView::new("Runs on", "This Mac"));
+
+        vec![
+            section("Next runs", next_runs),
+            section("Where it runs", place),
+            section("Agent", agent),
+            section("Options", options),
+        ]
+    }
+
     fn run_row(&self, run: &ScheduleRun, now: i64) -> ScheduleRunRowView {
         let when = run.started_at.unwrap_or(run.created_at).0;
         let duration_label = match (run.started_at, run.finished_at) {
@@ -586,6 +1250,7 @@ impl ScheduleDetailScreen {
             tone: run_tone(run),
             open: run.status.is_open(),
             trigger_label: trigger_label(run.trigger).to_owned(),
+            trigger_tone: trigger_tone(run.trigger),
             when_label: relative_time(now, when),
             when_ms: when,
             duration_label,
@@ -620,6 +1285,66 @@ pub(crate) fn timeout_label(minutes: u32) -> String {
         (h, 0) => format!("{h} h"),
         (h, m) => format!("{h} h {m} min"),
     }
+}
+
+/// The trigger's tone: a run the clock started is neutral, one a person or a catch-up started
+/// stands out.
+pub(crate) const fn trigger_tone(trigger: ScheduleRunTrigger) -> Tone {
+    match trigger {
+        ScheduleRunTrigger::Schedule => Tone::Neutral,
+        ScheduleRunTrigger::RunNow => Tone::Active,
+        ScheduleRunTrigger::CatchUp | ScheduleRunTrigger::Resume => Tone::Warning,
+    }
+}
+
+const fn destination_label(destination: Destination) -> &'static str {
+    match destination {
+        Destination::NewChat => "A new thread each run",
+        Destination::Chat => "Continues one thread",
+    }
+}
+
+/// "Last 5", "Last 5, up to 30 days".
+fn keep_label(keep: u32, days: Option<u32>) -> String {
+    match days {
+        Some(1) => format!("Last {keep}, up to 1 day"),
+        Some(days) => format!("Last {keep}, up to {days} days"),
+        None => format!("Last {keep}"),
+    }
+}
+
+fn repository_name(cx: &Context<'_>, workspace: &Workspace) -> String {
+    cx.catalog
+        .repository(workspace.repository_id())
+        .map_or_else(|| "Unknown repository".to_owned(), |r| r.name.clone())
+}
+
+/// The agent's name and, when the schedule names one, its model's.
+fn agent_text(cx: &Context<'_>, driver: &str, model: Option<&str>) -> (String, Option<String>) {
+    let caps = cx
+        .setup
+        .and_then(|setup| setup.capabilities.iter().find(|c| c.id == driver));
+    let name = caps.map_or_else(|| driver.to_owned(), |c| c.name.clone());
+    let model = model.map(|model| {
+        caps.and_then(|c| c.models.iter().find(|m| m.id == model))
+            .map_or_else(|| model.to_owned(), |m| m.name.clone())
+    });
+    (name, model)
+}
+
+/// The inspector's rows for the workspace: a new worktree and what it branches from, or the
+/// checkout and its path.
+fn workspace_rows(cx: &Context<'_>, workspace: &Workspace) -> Vec<PropertyRowView> {
+    let (_, label, detail) = workspace_text(cx, workspace);
+    let detail = detail.map(|d| d.strip_prefix("from ").map_or(d.clone(), str::to_owned));
+    let detail_label = match workspace {
+        Workspace::NewWorktree { .. } => "Based on",
+        Workspace::Checkout { .. } => "Path",
+    };
+    vec![
+        PropertyRowView::new("Workspace", label),
+        PropertyRowView::or_none(detail_label, detail.as_deref()),
+    ]
 }
 
 /// The repository's name, the workspace in words, and its detail line.
@@ -658,7 +1383,8 @@ fn workspace_text(cx: &Context<'_>, workspace: &Workspace) -> (String, String, O
 #[cfg(test)]
 mod tests {
     use ot_client::domain::{
-        ChatId, ChatTurnId, ScheduleRunStatus, ScheduleRunTrigger, UnixMillis,
+        ChatId, ChatTurnId, Checkout, CheckoutId, CheckoutKind, Repository, RepositoryId,
+        ScheduleRunStatus, UnixMillis,
     };
 
     use super::*;
@@ -697,7 +1423,16 @@ mod tests {
                     schedule_id: id,
                     after: None,
                     generation: 1
-                }
+                },
+                Effect::PreviewScheduleRuns {
+                    schedule_id: id,
+                    spec: one.schedule.draft.spec.clone(),
+                    timezone: one.schedule.draft.timezone.clone(),
+                },
+                Effect::LoadScheduledWorktrees {
+                    token: 1,
+                    scope: Some(id)
+                },
             ]
         );
         let (chat, turn) = (ChatId::new_v7(), ChatTurnId::new_v7());
@@ -791,6 +1526,108 @@ mod tests {
     }
 
     #[test]
+    fn waiting_for_approval_is_a_banner_with_read_the_prompt_approve_and_delete() {
+        let mut waiting = item("Agent's", NOW - HOUR, false);
+        waiting.schedule.created_via = ScheduleCreatedVia::Mcp;
+        waiting.schedule.approval_state = ApprovalState::Pending;
+        let mut screen = screen(Some(waiting));
+        let banner = view(&screen).approval_banner.expect("the approval banner");
+        assert_eq!(banner.tone, Tone::Warning);
+        assert_eq!(
+            banner
+                .actions
+                .iter()
+                .map(|a| (a.label.as_str(), &a.intent))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "Read the prompt",
+                    &Intent::ScheduleDetail {
+                        input: ScheduleDetailInput::SetTab {
+                            tab: ScheduleDetailTab::Prompt,
+                        },
+                    }
+                ),
+                ("Approve", &Intent::ApproveSchedule),
+                ("Delete", &Intent::DeleteSchedule),
+            ]
+        );
+        assert!(banner.actions.iter().all(ToolbarActionView::enabled));
+
+        // Read the prompt switches to the Prompt tab.
+        screen.update(Event::Input(ScheduleDetailInput::SetTab {
+            tab: ScheduleDetailTab::Prompt,
+        }));
+        assert_eq!(view(&screen).tab, ScheduleDetailTab::Prompt);
+
+        // Offline, Approve and Delete say why they cannot be used; reading still works.
+        screen.set_online(false);
+        let banner = view(&screen).approval_banner.expect("the approval banner");
+        let enabled: Vec<bool> = banner
+            .actions
+            .iter()
+            .map(ToolbarActionView::enabled)
+            .collect();
+        assert_eq!(enabled, [true, false, false]);
+
+        // An approved schedule has no banner.
+        let approved = screen_with_runs(item("Mine", NOW - HOUR, true), Vec::new());
+        assert_eq!(view(&approved).approval_banner, None);
+    }
+
+    fn screen_with_runs(known: ScheduleListItem, runs: Vec<ScheduleRun>) -> ScheduleDetailScreen {
+        let mut screen = screen(Some(known));
+        screen.update(Event::Opened);
+        screen.update(Event::RunsLoaded {
+            generation: 1,
+            more: false,
+            page: Page {
+                items: runs,
+                next: None,
+            },
+        });
+        screen
+    }
+
+    #[test]
+    fn before_the_first_run_the_runs_tab_says_when_it_is_and_offers_run_now() {
+        let mine = item("Mine", NOW - HOUR, true);
+        let id = mine.schedule.id;
+        let first = screen_with_runs(mine, Vec::new());
+        let empty = view(&first).runs_empty.expect("the empty state");
+        assert_eq!(empty.title, "No runs yet");
+        assert_eq!(
+            empty.message,
+            "The first run is in 3 h (Weekdays at 09:00). Run it now to see what it does."
+        );
+        let action = empty.action.expect("Run now");
+        assert_eq!(action.intent, Intent::RunScheduleNow);
+        assert!(action.enabled());
+
+        // Paused: no run comes on its own, but Run now still tries it.
+        let paused = screen_with_runs(item("Paused", NOW - HOUR, false), Vec::new());
+        let empty = view(&paused).runs_empty.expect("the empty state");
+        assert!(empty.message.starts_with("It is paused"));
+        assert!(empty.action.is_some());
+
+        // Waiting for approval: nothing to run until it is approved.
+        let mut waiting = item("Agent's", NOW - HOUR, false);
+        waiting.schedule.approval_state = ApprovalState::Pending;
+        let waiting = screen_with_runs(waiting, Vec::new());
+        let empty = view(&waiting).runs_empty.expect("the empty state");
+        assert_eq!(empty.message, "Nothing runs until you approve it.");
+        assert_eq!(empty.action, None);
+
+        // Before the runs have loaded there is no empty state, and once one exists neither.
+        assert_eq!(view(&screen(Some(item("New", NOW, true)))).runs_empty, None);
+        let ran = screen_with_runs(
+            item("Ran", NOW - HOUR, true),
+            vec![run(id, ScheduleRunStatus::Completed, None)],
+        );
+        assert_eq!(view(&ran).runs_empty, None);
+    }
+
+    #[test]
     fn delete_asks_first_and_writes_only_once_confirmed() {
         let one = item("One", NOW - HOUR, true);
         let id = one.schedule.id;
@@ -858,7 +1695,11 @@ mod tests {
         assert!(
             matches!(
                 reload.as_slice(),
-                [Effect::LoadSchedule { .. }, Effect::LoadScheduleRuns { .. }]
+                [
+                    Effect::LoadSchedule { .. },
+                    Effect::LoadScheduleRuns { .. },
+                    ..
+                ]
             ),
             "{reload:?}"
         );
@@ -917,10 +1758,821 @@ mod tests {
         );
     }
 
+    fn section<'a>(v: &'a ScheduleDetailView, title: &str) -> &'a ScheduleInspectorSectionView {
+        v.inspector
+            .iter()
+            .find(|s| s.title == title)
+            .unwrap_or_else(|| panic!("no {title} section"))
+    }
+
+    fn value<'a>(section: &'a ScheduleInspectorSectionView, label: &str) -> &'a PropertyRowView {
+        section
+            .rows
+            .iter()
+            .find(|r| r.label == label)
+            .unwrap_or_else(|| panic!("no {label} row"))
+    }
+
+    fn labels(section: &ScheduleInspectorSectionView) -> Vec<&str> {
+        section.rows.iter().map(|r| r.label.as_str()).collect()
+    }
+
+    fn repo(id: RepositoryId, name: &str, default_branch: Option<&str>) -> Repository {
+        Repository {
+            id,
+            name: name.to_owned(),
+            remote_url: None,
+            default_branch: default_branch.map(str::to_owned),
+            created_at: UnixMillis(1),
+            updated_at: UnixMillis(1),
+            archived_at: None,
+        }
+    }
+
+    fn view_with(
+        screen: &ScheduleDetailScreen,
+        catalog: &Catalog,
+        setup: Option<&ScheduleSetup>,
+    ) -> ScheduleDetailView {
+        screen.view(&Context {
+            catalog,
+            setup,
+            clock: &Clock::fixed(NOW),
+        })
+    }
+
+    #[test]
+    fn every_run_status_and_trigger_has_a_label_and_a_tone() {
+        for &status in ScheduleRunStatus::ALL {
+            assert!(!run_status_label(status).is_empty(), "{status:?}");
+            let _ = crate::scheduled::run_status_tone(status);
+        }
+        for &trigger in ScheduleRunTrigger::ALL {
+            assert!(!trigger_label(trigger).is_empty(), "{trigger:?}");
+        }
+        assert_eq!(trigger_tone(ScheduleRunTrigger::Schedule), Tone::Neutral);
+        assert_eq!(trigger_tone(ScheduleRunTrigger::RunNow), Tone::Active);
+        assert_eq!(trigger_tone(ScheduleRunTrigger::CatchUp), Tone::Warning);
+        assert_eq!(trigger_tone(ScheduleRunTrigger::Resume), Tone::Warning);
+    }
+
+    #[test]
+    fn the_toolbar_has_the_breadcrumb_edit_duplicate_delete_and_run_now() {
+        let one = item("Daily digest", NOW - HOUR, true);
+        let id = one.schedule.id.to_string();
+        let v = view(&screen(Some(one)));
+        let bar = &v.toolbar;
+        assert_eq!(
+            bar.breadcrumb.as_ref().map(BreadcrumbView::text).as_deref(),
+            Some("Scheduled / Daily digest")
+        );
+        let secondary: Vec<&str> = bar.secondary.iter().map(|a| a.label.as_str()).collect();
+        assert_eq!(secondary, ["Edit", "Duplicate"]);
+        assert_eq!(
+            bar.secondary[0].intent,
+            Intent::OpenScheduleEditor {
+                schedule_id: Some(id)
+            }
+        );
+        assert_eq!(bar.more.len(), 1);
+        assert_eq!(bar.more[0].intent, Intent::DeleteSchedule);
+        let primary = bar.primary.as_ref().map(|p| &p.action);
+        assert_eq!(primary.map(|a| a.label.as_str()), Some("Run now"));
+        assert_eq!(primary.map(|a| &a.intent), Some(&Intent::RunScheduleNow));
+
+        // Waiting for approval, the primary action is Approve.
+        let mut waiting = item("Agent's", NOW - HOUR, false);
+        waiting.schedule.approval_state = ApprovalState::Pending;
+        let v = view(&screen(Some(waiting)));
+        let primary = v.toolbar.primary.map(|p| p.action);
+        assert_eq!(primary.map(|a| a.intent), Some(Intent::ApproveSchedule));
+        assert_eq!(v.next_run_pill.text, AWAITING_APPROVAL);
+        assert_eq!(v.next_run_pill.tone, Tone::Warning);
+
+        // Offline, every action says why it cannot.
+        let mut offline = screen(Some(item("One", NOW, true)));
+        offline.set_online(false);
+        let bar = view(&offline).toolbar;
+        assert!(bar.secondary.iter().chain(&bar.more).all(|a| !a.enabled()));
+        assert!(bar.primary.is_some_and(|p| !p.action.enabled()));
+    }
+
+    #[test]
+    fn the_title_has_a_next_run_pill_and_a_meta_line() {
+        let mut one = item("Daily digest", NOW - HOUR, true);
+        one.last_run = Some(run(one.schedule.id, ScheduleRunStatus::Completed, None));
+        let mut catalog = Catalog::default();
+        catalog.update(crate::catalog::Event::Loaded {
+            projects: Vec::new(),
+            repositories: vec![repo(
+                one.schedule.draft.workspace.repository_id(),
+                "apex",
+                None,
+            )],
+        });
+        let screen = screen(Some(one));
+        let v = view_with(&screen, &catalog, None);
+        assert_eq!(v.next_run_pill.text, "Next run in 3 h");
+        assert_eq!(v.next_run_pill.tone, Tone::Active);
+        assert_eq!(
+            v.meta,
+            [
+                "Weekdays at 09:00",
+                "Europe/London",
+                "apex",
+                "claude \u{b7} opus \u{b7} medium",
+                "Last ran 2 h ago"
+            ]
+        );
+
+        // An interval has no zone, and a schedule that never ran says so.
+        let mut every = item("Every", NOW, false);
+        every.schedule.draft.spec = ScheduleSpec::Interval {
+            every: 30,
+            unit: ot_client::domain::IntervalUnit::Minutes,
+        };
+        every.schedule.draft.model = None;
+        every.schedule.draft.effort = None;
+        let v = view(&screen_of(every));
+        assert_eq!(
+            v.meta,
+            [
+                "Every 30 minutes",
+                "Unknown repository",
+                "claude",
+                "Never run"
+            ]
+        );
+        assert_eq!(v.next_run_pill.text, "Disabled");
+        assert_eq!(v.next_run_pill.tone, Tone::Neutral);
+    }
+
+    fn screen_of(item: ScheduleListItem) -> ScheduleDetailScreen {
+        screen(Some(item))
+    }
+
+    #[test]
+    fn tabs_count_the_loaded_runs_and_say_when_more_wait() {
+        let one = item("One", NOW - HOUR, true);
+        let id = one.schedule.id;
+        let mut screen = screen(Some(one));
+        let v = view(&screen);
+        let labels: Vec<&str> = v.tabs.iter().map(|t| t.label.as_str()).collect();
+        assert_eq!(labels, ["Runs", "Prompt", "Worktrees"]);
+        assert!(v.tabs[0].selected);
+        assert_eq!(v.tab, ScheduleDetailTab::Runs);
+        screen.update(Event::Opened);
+        screen.update(Event::RunsLoaded {
+            generation: 1,
+            more: false,
+            page: Page {
+                items: vec![
+                    run(id, ScheduleRunStatus::Completed, None),
+                    run(id, ScheduleRunStatus::Failed, Some("boom")),
+                ],
+                next: Some(Cursor::new(UnixMillis(NOW), "r")),
+            },
+        });
+        let v = view(&screen);
+        assert_eq!(v.tabs[0].count, Some(2));
+        assert_eq!(v.tabs[0].count_label.as_deref(), Some("2+"));
+        assert_eq!(v.tabs[1].count, None);
+        assert_eq!(
+            screen.update(Event::Input(ScheduleDetailInput::SetTab {
+                tab: ScheduleDetailTab::Prompt
+            })),
+            []
+        );
+        let v = view(&screen);
+        assert_eq!(v.tab, ScheduleDetailTab::Prompt);
+        assert!(v.tabs[1].selected && !v.tabs[0].selected);
+    }
+
+    #[test]
+    fn the_warning_shows_only_when_the_last_run_had_tool_calls_blocked() {
+        let chat = ChatId::new_v7();
+        let with_last = |status, denials: u32, chat_id: Option<ChatId>| {
+            let mut one = item("One", NOW - HOUR, true);
+            let mut last = run(one.schedule.id, status, None);
+            last.permission_denials = denials;
+            last.chat_id = chat_id;
+            one.last_run = Some(last);
+            view(&screen(Some(one)))
+        };
+
+        let v = with_last(ScheduleRunStatus::Completed, 2, Some(chat));
+        let warning = v.runs_warning.expect("a warning");
+        assert_eq!(warning.title, "The last run had 2 tool calls blocked");
+        assert_eq!(warning.tone, Tone::Warning);
+        let labels: Vec<&str> = warning.actions.iter().map(|a| a.label.as_str()).collect();
+        assert_eq!(labels, ["Open thread", "Edit allowed commands"]);
+        assert_eq!(
+            warning.actions[0].intent,
+            Intent::OpenChat {
+                chat_id: Some(chat.to_string())
+            }
+        );
+
+        let one = with_last(ScheduleRunStatus::Failed, 1, None)
+            .runs_warning
+            .expect("a failed run with a denial warns too");
+        assert_eq!(one.title, "The last run had 1 tool call blocked");
+        assert_eq!(one.actions.len(), 1, "no thread to open");
+
+        assert_eq!(
+            with_last(ScheduleRunStatus::Completed, 0, Some(chat)).runs_warning,
+            None,
+            "no denials"
+        );
+        assert_eq!(
+            with_last(ScheduleRunStatus::Running, 1, Some(chat)).runs_warning,
+            None,
+            "still running"
+        );
+        assert_eq!(
+            view(&screen(Some(item("Never", NOW, true)))).runs_warning,
+            None
+        );
+
+        // Denials on an older run do not warn once a newer run went through.
+        let mut one = item("One", NOW - HOUR, true);
+        let id = one.schedule.id;
+        one.last_run = Some(run(id, ScheduleRunStatus::Completed, None));
+        let mut screen = screen(Some(one));
+        let mut older = run(id, ScheduleRunStatus::Completed, None);
+        older.permission_denials = 3;
+        screen.update(Event::Opened);
+        screen.update(Event::RunsLoaded {
+            generation: 1,
+            more: false,
+            page: Page {
+                items: vec![run(id, ScheduleRunStatus::Completed, None), older],
+                next: None,
+            },
+        });
+        assert_eq!(view(&screen).runs_warning, None);
+    }
+
+    #[test]
+    fn next_runs_come_from_the_preview_and_follow_the_timing() {
+        let one = item("One", NOW - HOUR, true);
+        let id = one.schedule.id;
+        let spec = one.schedule.draft.spec.clone();
+        let tz = one.schedule.draft.timezone.clone();
+        let mut screen = screen(Some(one.clone()));
+        let effects = screen.update(Event::Opened);
+        let preview = Effect::PreviewScheduleRuns {
+            schedule_id: id,
+            spec: spec.clone(),
+            timezone: tz.clone(),
+        };
+        assert!(effects.contains(&preview), "{effects:?}");
+        let rows = |screen: &ScheduleDetailScreen| {
+            section(&view(screen), "Next runs")
+                .rows
+                .iter()
+                .map(|r| (r.label.clone(), r.at_ms, r.muted))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rows(&screen), [(String::new(), None, true)], "loading");
+        // The same timing loading again asks nothing more.
+        assert_eq!(
+            screen.update(Event::Loaded {
+                item: Some(one.clone())
+            }),
+            []
+        );
+
+        // An answer for another timing is ignored.
+        let other = ScheduleSpec::Cron {
+            expression: "0 3 * * *".to_owned(),
+        };
+        screen.update(Event::NextRunsLoaded {
+            spec: other,
+            timezone: tz.clone(),
+            fires: vec![NOW + HOUR],
+        });
+        assert_eq!(rows(&screen)[0].1, None);
+
+        screen.update(Event::NextRunsLoaded {
+            spec: spec.clone(),
+            timezone: tz.clone(),
+            fires: vec![NOW + HOUR, NOW + 2 * HOUR, NOW + 3 * HOUR, NOW + 4 * HOUR],
+        });
+        assert_eq!(
+            rows(&screen),
+            [
+                ("in 1 h".to_owned(), Some(NOW + HOUR), false),
+                ("in 2 h".to_owned(), Some(NOW + 2 * HOUR), false),
+                ("in 3 h".to_owned(), Some(NOW + 3 * HOUR), false),
+            ]
+        );
+
+        // A new timing asks again.
+        let mut edited = one;
+        edited.schedule.draft.timezone = "America/New_York".to_owned();
+        assert_eq!(
+            screen.update(Event::Written { item: Some(edited) }),
+            [Effect::PreviewScheduleRuns {
+                schedule_id: id,
+                spec: spec.clone(),
+                timezone: "America/New_York".to_owned(),
+            }]
+        );
+        screen.update(Event::NextRunsFailed {
+            spec,
+            timezone: "America/New_York".to_owned(),
+        });
+        let failed = section(&view(&screen), "Next runs").rows[0].clone();
+        assert_eq!(failed.value, "Could not work them out");
+        assert!(failed.muted);
+    }
+
+    #[test]
+    fn a_disabled_schedule_lists_no_next_runs() {
+        let v = view(&screen(Some(item("Off", NOW, false))));
+        let rows = &section(&v, "Next runs").rows;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].value, "None while it is off");
+    }
+
+    #[test]
+    fn where_it_runs_follows_the_workspace_kind() {
+        // A new worktree from the default branch, then from a named branch.
+        let mut one = item("Worktree", NOW, true);
+        let repository_id = RepositoryId::new_v7();
+        one.schedule.draft.workspace = Workspace::NewWorktree {
+            repository_id,
+            base_branch: None,
+        };
+        one.schedule.draft.keep_worktrees = 5;
+        one.schedule.draft.keep_days = Some(30);
+        let mut catalog = Catalog::default();
+        catalog.update(crate::catalog::Event::Loaded {
+            projects: Vec::new(),
+            repositories: vec![repo(repository_id, "apex", Some("main"))],
+        });
+        let v = view_with(&screen(Some(one.clone())), &catalog, None);
+        let place = section(&v, "Where it runs");
+        assert_eq!(
+            labels(place),
+            ["Repository", "Workspace", "Based on", "Thread"]
+        );
+        assert_eq!(value(place, "Repository").value, "apex");
+        assert_eq!(value(place, "Workspace").value, "New worktree each run");
+        assert_eq!(value(place, "Based on").value, "origin/main (latest)");
+        assert_eq!(
+            value(section(&v, "Options"), "Keep worktrees").value,
+            "Last 5, up to 30 days"
+        );
+        one.schedule.draft.workspace = Workspace::NewWorktree {
+            repository_id,
+            base_branch: Some("release".to_owned()),
+        };
+        let v = view_with(&screen(Some(one)), &catalog, None);
+        assert_eq!(
+            value(section(&v, "Where it runs"), "Based on").value,
+            "release"
+        );
+
+        // A known checkout shows its name and path; an unknown one says only "Checkout".
+        let mut two = item("Checkout", NOW, true);
+        let Workspace::Checkout { checkout_id, .. } = two.schedule.draft.workspace.clone() else {
+            panic!("the fixture uses a checkout");
+        };
+        two.schedule.draft.workspace = Workspace::Checkout {
+            repository_id,
+            checkout_id,
+        };
+        let setup = ScheduleSetup {
+            capabilities: Vec::new(),
+            checkouts: vec![checkout(checkout_id, repository_id)],
+        };
+        let v = view_with(&screen(Some(two.clone())), &catalog, Some(&setup));
+        let place = section(&v, "Where it runs");
+        assert_eq!(labels(place), ["Repository", "Workspace", "Path", "Thread"]);
+        assert_eq!(value(place, "Workspace").value, "Checkout: apex main");
+        assert_eq!(value(place, "Path").value, "/src/apex");
+        assert!(
+            !labels(section(&v, "Options")).contains(&"Keep worktrees"),
+            "a checkout keeps no worktrees"
+        );
+        let v = view_with(&screen(Some(two)), &catalog, None);
+        let place = section(&v, "Where it runs");
+        assert_eq!(value(place, "Workspace").value, "Checkout");
+        assert!(value(place, "Path").muted);
+    }
+
+    #[test]
+    fn the_thread_row_follows_the_destination_kind() {
+        let mut one = item("New each run", NOW, true);
+        let v = view(&screen(Some(one.clone())));
+        let thread = value(section(&v, "Where it runs"), "Thread");
+        assert_eq!(thread.value, "A new thread each run");
+        assert_eq!(thread.link, None);
+
+        one.schedule.draft.destination = Destination::Chat;
+        let v = view(&screen(Some(one.clone())));
+        let thread = value(section(&v, "Where it runs"), "Thread");
+        assert_eq!(thread.value, "Continues one thread");
+        assert_eq!(thread.link, None, "no thread until the first run");
+
+        let chat = ChatId::new_v7();
+        one.schedule.chat_id = Some(chat);
+        let v = view(&screen(Some(one)));
+        assert_eq!(
+            value(section(&v, "Where it runs"), "Thread").link,
+            Some(Intent::OpenChat {
+                chat_id: Some(chat.to_string())
+            })
+        );
+    }
+
+    #[test]
+    fn the_agent_and_options_sections_spell_out_the_settings() {
+        let mut one = item("One", NOW, true);
+        one.schedule.draft.allowed_commands =
+            vec!["pnpm test".to_owned(), "cargo check *".to_owned()];
+        one.schedule.draft.notify_on_success = true;
+        let v = view(&screen(Some(one.clone())));
+        let agent = section(&v, "Agent");
+        assert_eq!(
+            labels(agent),
+            ["Agent", "Model", "Effort", "Access", "Allowed commands"]
+        );
+        assert_eq!(value(agent, "Agent").value, "claude");
+        assert_eq!(value(agent, "Model").value, "opus");
+        assert_eq!(
+            value(agent, "Allowed commands").value,
+            "pnpm test\ncargo check *"
+        );
+        let options = section(&v, "Options");
+        assert_eq!(
+            labels(options),
+            ["Missed run", "Timeout", "Notify", "Runs on"]
+        );
+        assert_eq!(value(options, "Timeout").value, "15 min");
+        assert_eq!(value(options, "Notify").value, "Every run");
+        assert_eq!(value(options, "Runs on").value, "This Mac");
+
+        one.schedule.draft.allowed_commands.clear();
+        one.schedule.draft.model = None;
+        let v = view(&screen(Some(one)));
+        let agent = section(&v, "Agent");
+        assert!(value(agent, "Allowed commands").muted);
+        assert_eq!(value(agent, "Model").value, "Default");
+    }
+
+    fn checkout(id: CheckoutId, repository_id: RepositoryId) -> Checkout {
+        Checkout {
+            id,
+            repository_id,
+            kind: CheckoutKind::Primary,
+            path: "/src/apex".to_owned(),
+            branch: Some("main".to_owned()),
+            display_name: "apex main".to_owned(),
+            foreign_skill_injection_enabled: false,
+            managed: false,
+            busy: false,
+            missing_since: None,
+            created_at: UnixMillis(1),
+            updated_at: UnixMillis(1),
+        }
+    }
+
     #[test]
     fn timeouts_read_in_hours_and_minutes() {
         assert_eq!(timeout_label(15), "15 min");
         assert_eq!(timeout_label(60), "1 h");
         assert_eq!(timeout_label(90), "1 h 30 min");
+    }
+
+    #[test]
+    fn the_prompt_tab_copies_the_exact_prompt_and_lists_each_mentioned_file_once() {
+        let mut one = item("One", NOW - HOUR, true);
+        let prompt = "Review @crates/api/src/lib.rs and @\"docs/a b.md\".\nThen @crates/api/src/lib.rs again, not `@code` or a@b.com.";
+        one.schedule.draft.prompt = prompt.to_owned();
+        let id = one.schedule.id.to_string();
+        let tab = view(&screen_of(one)).prompt_tab;
+        assert_eq!(
+            tab.copy.intent,
+            Intent::CopyText {
+                text: prompt.to_owned(),
+                label: "prompt".to_owned()
+            }
+        );
+        assert!(tab.copy.enabled());
+        assert_eq!(
+            tab.edit.intent,
+            Intent::OpenScheduleEditor {
+                schedule_id: Some(id)
+            }
+        );
+        assert!(tab.edit.enabled());
+        let paths: Vec<&str> = tab.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["crates/api/src/lib.rs", "docs/a b.md"]);
+        assert_eq!(tab.files_title, "Files it mentions · 2");
+        assert_eq!(tab.empty_message, None);
+        let mentioned = tab
+            .segments
+            .iter()
+            .filter(|s| matches!(s, PromptSegment::FileMention { .. }))
+            .count();
+        assert_eq!(mentioned, 3);
+    }
+
+    #[test]
+    fn a_prompt_without_mentions_has_no_files() {
+        let mut one = item("One", NOW - HOUR, true);
+        one.schedule.draft.prompt = "Summarise yesterday's commits.".to_owned();
+        let tab = view(&screen_of(one)).prompt_tab;
+        assert!(tab.files.is_empty());
+        assert_eq!(
+            tab.segments,
+            [PromptSegment::Text {
+                text: "Summarise yesterday's commits.".to_owned()
+            }]
+        );
+
+        let loading = view(&screen(None)).prompt_tab;
+        assert_eq!(loading.empty_message.as_deref(), Some("Loading…"));
+        assert!(!loading.copy.enabled());
+        assert!(!loading.edit.enabled());
+    }
+
+    #[test]
+    fn edit_prompt_is_blocked_offline() {
+        let mut screen = screen(Some(item("One", NOW - HOUR, true)));
+        screen.set_online(false);
+        let tab = view(&screen).prompt_tab;
+        assert!(!tab.edit.enabled());
+        assert!(tab.copy.enabled());
+    }
+
+    // ----- the Worktrees tab -----
+
+    use ot_client::ScheduledWorktreeState as S;
+
+    fn worktree(
+        schedule_id: ScheduleId,
+        n: u128,
+        state: S,
+        run_at: i64,
+    ) -> ot_client::ScheduledWorktree {
+        ot_client::ScheduledWorktree {
+            checkout_id: CheckoutId::from(uuid::Uuid::from_u128(n)),
+            path: format!("/w/nightly-{n}"),
+            branch: Some(format!("schedule/nightly/{n}")),
+            repository_id: RepositoryId::from(uuid::Uuid::from_u128(900)),
+            repository_name: "apex".to_owned(),
+            schedule_id,
+            schedule_name: Some("Nightly".to_owned()),
+            run_id: ot_client::domain::ScheduleRunId::from(uuid::Uuid::from_u128(700 + n)),
+            run_status: ScheduleRunStatus::Completed,
+            run_at: UnixMillis(run_at),
+            chat_id: Some(ChatId::from(uuid::Uuid::from_u128(600 + n))),
+            state,
+            dirty: state == S::Dirty,
+            unpushed: state == S::Unpushed,
+            in_use: false,
+            thread_checkout_ids: Vec::new(),
+        }
+    }
+
+    /// A schedule that makes a worktree per run, keeping 3 and none older than 10 days.
+    fn nightly() -> ScheduleListItem {
+        let mut one = item("Nightly", NOW - HOUR, true);
+        one.schedule.draft.workspace = Workspace::NewWorktree {
+            repository_id: RepositoryId::new_v7(),
+            base_branch: None,
+        };
+        one.schedule.draft.keep_worktrees = 3;
+        one.schedule.draft.keep_days = Some(10);
+        one
+    }
+
+    /// `known` opened, with `rows` loaded beside another schedule's worktree, which the tab drops.
+    fn worktree_screen(
+        known: ScheduleListItem,
+        rows: impl FnOnce(ScheduleId) -> Vec<ot_client::ScheduledWorktree>,
+    ) -> ScheduleDetailScreen {
+        let id = known.schedule.id;
+        let mut screen = screen(Some(known));
+        screen.update(Event::Opened);
+        let mut all = rows(id);
+        all.push(worktree(ScheduleId::new_v7(), 99, S::Clean, NOW));
+        screen.update(Event::Worktrees {
+            schedule_id: id,
+            event: scheduled_worktrees::Event::Loaded {
+                token: 1,
+                rows: all,
+            },
+        });
+        screen
+    }
+
+    fn worktrees_input(input: ScheduledWorktreeInput) -> Event {
+        Event::Input(ScheduleDetailInput::Worktrees { input })
+    }
+
+    fn checkout_of(n: u128) -> String {
+        CheckoutId::from(uuid::Uuid::from_u128(n)).to_string()
+    }
+
+    #[test]
+    fn the_worktrees_tab_lists_this_schedules_worktrees_and_counts_them() {
+        let mut screen = worktree_screen(nightly(), |id| {
+            vec![
+                worktree(id, 1, S::Clean, NOW - HOUR),
+                worktree(id, 2, S::Dirty, NOW - 2 * HOUR),
+                worktree(id, 3, S::Unpushed, NOW - 3 * HOUR),
+                worktree(id, 4, S::Moved, NOW - 4 * HOUR),
+                worktree(id, 5, S::Unknown, NOW - 5 * HOUR),
+                worktree(id, 6, S::Missing, NOW - 6 * HOUR),
+            ]
+        });
+        let schedule_id = screen.schedule_id();
+        screen.update(Event::Worktrees {
+            schedule_id,
+            event: scheduled_worktrees::Event::SizesLoaded {
+                token: 1,
+                sizes: (1..=6)
+                    .map(|n| ot_client::ScheduledWorktreeSize {
+                        checkout_id: CheckoutId::from(uuid::Uuid::from_u128(n)),
+                        bytes: Some(1024 * 1024),
+                        capped: false,
+                    })
+                    .collect(),
+            },
+        });
+        let v = view(&screen);
+        let tab = &v.worktrees_tab;
+        assert_eq!(tab.rows.len(), 6, "another schedule's worktree is not here");
+        assert_eq!(v.tabs[2].count, Some(6), "the tab counts the rows");
+        assert_eq!(tab.summary.as_deref(), Some("6 worktrees · 6.0 MB"));
+        assert!(
+            tab.keep_rule
+                .starts_with("Keeps the newest 3 clean worktrees, none older than 10 days.")
+        );
+        assert_eq!(tab.empty_message, None);
+        assert!(tab.remove_all.enabled());
+
+        let first = &tab.rows[0];
+        assert_eq!(first.worktree.title, "schedule/nightly/1");
+        assert_eq!(first.run_when_label, "1 h ago");
+        assert_eq!(first.worktree.state_label, "Clean");
+        assert!(!first.flagged);
+        assert_eq!(first.removal_label, "After 3 more runs or 10 days");
+        let menu: Vec<&str> = first.menu.iter().map(|a| a.label.as_str()).collect();
+        assert_eq!(menu, ["Open in terminal", "Show in Finder", "Remove"]);
+
+        // Dirty, unpushed, moved and unknown are flagged, stay until removed, and ask first.
+        for row in &tab.rows[1..5] {
+            assert!(row.flagged, "{}", row.worktree.state_label);
+            assert_eq!(row.removal_label, "Kept until you remove it");
+            assert_eq!(row.removal_tone, Tone::Warning);
+            assert_eq!(row.menu[2].label, "Remove…");
+        }
+        // A missing folder past the keep count goes with the next run's cleanup.
+        let missing = &tab.rows[5];
+        assert!(!missing.flagged);
+        assert_eq!(missing.removal_label, "After the next run");
+        assert!(!missing.menu[0].enabled() && !missing.menu[1].enabled());
+        assert!(missing.menu[2].enabled());
+    }
+
+    #[test]
+    fn removing_a_worktree_with_work_in_it_asks_first_and_only_the_confirm_forces() {
+        for state in [S::Dirty, S::Unpushed, S::Moved, S::Unknown] {
+            let mut screen = worktree_screen(nightly(), |id| vec![worktree(id, 1, state, NOW)]);
+            let schedule_id = screen.schedule_id();
+            assert_eq!(
+                screen.update(worktrees_input(ScheduledWorktreeInput::Remove {
+                    checkout_id: checkout_of(1),
+                })),
+                [],
+                "{state:?} asks before anything is removed"
+            );
+            let confirm = view(&screen).worktrees_tab.confirm.expect("asks");
+            assert_eq!(confirm.title, "Remove schedule/nightly/1?");
+            assert!(!confirm.message.is_empty());
+            assert_eq!(confirm.confirm.label, "Remove anyway");
+            let effects = screen.update(worktrees_input(ScheduledWorktreeInput::Confirm {
+                checkout_id: checkout_of(1),
+            }));
+            assert!(
+                matches!(
+                    effects.as_slice(),
+                    [Effect::RemoveScheduledWorktrees { force: true, scope: Some(s), .. }]
+                        if *s == schedule_id
+                ),
+                "{state:?}: {effects:?}"
+            );
+        }
+        // A clean one goes at once, unforced.
+        let mut screen = worktree_screen(nightly(), |id| vec![worktree(id, 1, S::Clean, NOW)]);
+        assert!(matches!(
+            screen
+                .update(worktrees_input(ScheduledWorktreeInput::Remove {
+                    checkout_id: checkout_of(1),
+                }))
+                .as_slice(),
+            [Effect::RemoveScheduledWorktrees { force: false, .. }]
+        ));
+    }
+
+    #[test]
+    fn remove_all_removes_only_this_schedules_clean_worktrees() {
+        let mut screen = worktree_screen(nightly(), |id| {
+            vec![
+                worktree(id, 1, S::Clean, NOW),
+                worktree(id, 2, S::Dirty, NOW - HOUR),
+            ]
+        });
+        let schedule_id = screen.schedule_id();
+        let tab = view(&screen).worktrees_tab;
+        assert_eq!(tab.remove_all.label, "Remove all");
+        assert!(matches!(
+            screen.update(Event::Input(ScheduleDetailInput::Worktrees {
+                input: ScheduledWorktreeInput::RemoveClean,
+            })).as_slice(),
+            [Effect::RemoveCleanScheduledWorktrees { scope: Some(s), .. }] if *s == schedule_id
+        ));
+
+        // With only work in progress left there is nothing Remove all may take.
+        let screen = worktree_screen(nightly(), |id| vec![worktree(id, 2, S::Dirty, NOW)]);
+        assert!(!view(&screen).worktrees_tab.remove_all.enabled());
+    }
+
+    #[test]
+    fn a_schedule_that_runs_in_its_checkout_says_it_leaves_no_worktrees() {
+        let screen = worktree_screen(item("In place", NOW - HOUR, true), |_| Vec::new());
+        let v = view(&screen);
+        assert_eq!(v.tabs[2].count, Some(0));
+        let tab = v.worktrees_tab;
+        assert!(tab.rows.is_empty() && tab.summary.is_none());
+        assert_eq!(tab.keep_rule, "");
+        assert_eq!(
+            tab.empty_message.as_deref(),
+            Some("This schedule runs in an existing checkout, so its runs leave no worktrees.")
+        );
+        // One that makes worktrees, before its first run.
+        let screen = worktree_screen(nightly(), |_| Vec::new());
+        assert_eq!(
+            view(&screen).worktrees_tab.empty_message.as_deref(),
+            Some("No run has left a worktree yet.")
+        );
+    }
+
+    #[test]
+    fn an_answer_for_another_schedules_worktrees_is_dropped_and_finder_reveals_the_folder() {
+        let mut screen = worktree_screen(nightly(), |id| vec![worktree(id, 1, S::Clean, NOW)]);
+        screen.update(Event::Worktrees {
+            schedule_id: ScheduleId::new_v7(),
+            event: scheduled_worktrees::Event::Loaded {
+                token: 1,
+                rows: Vec::new(),
+            },
+        });
+        assert_eq!(view(&screen).worktrees_tab.rows.len(), 1);
+        assert_eq!(
+            screen.update(Event::Input(ScheduleDetailInput::RevealWorktree {
+                checkout_id: checkout_of(1),
+            })),
+            [Effect::RevealPath {
+                path: "/w/nightly-1".to_owned()
+            }]
+        );
+    }
+
+    #[test]
+    fn the_removal_time_follows_the_keep_count_and_age() {
+        let mut keep_count_only = nightly();
+        keep_count_only.schedule.draft.keep_days = None;
+        let screen = worktree_screen(keep_count_only, |id| {
+            vec![
+                worktree(id, 1, S::Clean, NOW),
+                worktree(id, 2, S::Clean, NOW - HOUR),
+                worktree(id, 3, S::Clean, NOW - 2 * HOUR),
+            ]
+        });
+        let labels: Vec<String> = view(&screen)
+            .worktrees_tab
+            .rows
+            .into_iter()
+            .map(|r| r.removal_label)
+            .collect();
+        assert_eq!(
+            labels,
+            ["After 3 more runs", "After 2 more runs", "After 1 more run"]
+        );
+        // Ten days old: the next run's cleanup takes it.
+        let screen = worktree_screen(nightly(), |id| {
+            vec![worktree(id, 1, S::Clean, NOW - 10 * 24 * HOUR - 1)]
+        });
+        assert_eq!(
+            view(&screen).worktrees_tab.rows[0].removal_label,
+            "After the next run"
+        );
     }
 }

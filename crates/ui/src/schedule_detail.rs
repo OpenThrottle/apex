@@ -1,0 +1,426 @@
+//! One schedule's detail (artboard 2): the breadcrumb header rides in the shell's route toolbar;
+//! here are the title block, the Runs / Prompt / Worktrees tabs, and the inspector with the
+//! Enabled switch and the Next runs, Where it runs, Agent and Options sections. Every label, flag
+//! and reason comes from the model; nothing here decides anything.
+
+use dioxus::prelude::*;
+use ot_app_core::{
+    Intent, ScheduleDetailInput, ScheduleDetailTab, ScheduleDetailView, SchedulePromptView,
+    ScheduleRunRowView, ScheduleRunsWarningView, ScheduleWorktreeRowView, ScheduleWorktreesTabView,
+    Tone, ToolbarActionView,
+};
+
+use crate::chat::PromptText;
+use crate::chat_list::open_chat;
+use crate::common::{Dot, Empty, Modal, Pill, Switch, send, tone};
+use crate::file_icon::FileIcon;
+use crate::inspector::DetailLayout;
+use crate::popover_list::UnderlineTabs;
+use crate::properties::Properties;
+use crate::scheduled::{EmptyState, ICON_CLOCK, RowMenu};
+use crate::shell::ScreenBanner;
+
+#[component]
+pub fn ScheduleDetailScreen(view: ScheduleDetailView) -> Element {
+    if view.not_found {
+        return rsx! { Empty { text: "This schedule no longer exists." } };
+    }
+    rsx! {
+        DetailLayout {
+            open: view.inspector_open,
+            dock: rsx! {},
+            inspector: rsx! {
+                Inspector { view: view.clone() }
+            },
+            div { class: "screen sched-detail",
+                ScreenBanner { banner: view.banner.clone(), tone: view.banner_tone }
+                Header { view: view.clone() }
+                UnderlineTabs {
+                    label: "Schedule sections",
+                    tabs: view.tabs.clone(),
+                    onpick: move |index: usize| {
+                        if let Some(tab) = ScheduleDetailTab::ALL.get(index) {
+                            send(Intent::ScheduleDetail {
+                                input: ScheduleDetailInput::SetTab { tab: *tab },
+                            });
+                        }
+                    },
+                }
+                match view.tab {
+                    ScheduleDetailTab::Runs => rsx! {
+                        RunsTab { view: view.clone() }
+                    },
+                    ScheduleDetailTab::Prompt => rsx! {
+                        PromptTab { tab: view.prompt_tab.clone() }
+                    },
+                    ScheduleDetailTab::Worktrees => rsx! {
+                        WorktreesTab { tab: view.worktrees_tab.clone() }
+                    },
+                }
+            }
+        }
+        if view.confirming_delete {
+            Modal {
+                title: "Delete schedule",
+                small: true,
+                onclose: move |()| send(Intent::CancelDeleteSchedule),
+                footer: rsx! {
+                    button { class: "btn", onclick: move |_| send(Intent::CancelDeleteSchedule), "Cancel" }
+                    button { class: "btn danger", onclick: move |_| send(Intent::ConfirmDeleteSchedule), "Delete" }
+                },
+                p { class: "para", "{view.delete_confirm_message}" }
+            }
+        }
+    }
+}
+
+/// The title with its next-run pill, the meta line, the approval banner (Read the prompt, Approve,
+/// Delete) while an agent-made schedule waits, and the notes a v1 import leaves.
+#[component]
+fn Header(view: ScheduleDetailView) -> Element {
+    let pill = view.next_run_pill.clone();
+    rsx! {
+        section { class: "plan-head sched-detail-head",
+            div { class: "title-row",
+                h2 { class: "h2 plan-title", title: "{view.name}", "{view.name}" }
+                if !pill.text.is_empty() {
+                    Pill { label: pill.text.clone(), tone: pill.tone }
+                }
+                if view.working || view.loading {
+                    span { class: "spinner", "Working…" }
+                }
+            }
+            if !view.meta.is_empty() {
+                div { class: "plan-meta", "{view.meta.join(\" · \")}" }
+            }
+            if let Some(banner) = view.approval_banner.clone() {
+                RunsWarning { warning: banner }
+            }
+            if let Some(note) = &view.imported_note {
+                ScreenBanner { banner: Some(note.clone()), tone: ot_app_core::Tone::Warning }
+            }
+            if let Some(cron) = &view.imported_cron {
+                div { class: "muted mono", "Original cron: {cron}" }
+            }
+        }
+    }
+}
+
+/// The Runs tab: the blocked-tool-calls warning, then the runs as a table. A row with a thread
+/// opens it.
+#[component]
+fn RunsTab(view: ScheduleDetailView) -> Element {
+    rsx! {
+        if let Some(warning) = view.runs_warning.clone() {
+            RunsWarning { warning }
+        }
+        if view.runs.is_empty() {
+            if let Some(empty) = view.runs_empty.clone() {
+                EmptyState {
+                    icon: Some(ICON_CLOCK),
+                    title: empty.title.clone(),
+                    message: empty.message.clone(),
+                    actions: empty.action.into_iter().collect::<Vec<_>>(),
+                    heading_level: 3_u8,
+                }
+            } else if let Some(message) = &view.runs_empty_message {
+                Empty { text: message.clone() }
+            }
+        } else {
+            div { class: "sched-runs", role: "table", aria_label: "Runs",
+                div { class: "sched-run sched-run-head", role: "row",
+                    span { role: "columnheader" }
+                    span { role: "columnheader", "When" }
+                    span { role: "columnheader", "Outcome" }
+                    span { role: "columnheader", "Trigger" }
+                    span { class: "num", role: "columnheader", "Duration" }
+                    span { class: "num", role: "columnheader", "Cost" }
+                }
+                for run in view.runs.iter() {
+                    RunRow { key: "{run.id}", run: run.clone() }
+                }
+            }
+        }
+        if view.runs_loading {
+            div { class: "spinner", "Loading runs…" }
+        }
+        if view.has_more_runs {
+            div { class: "list-footer",
+                button {
+                    class: "btn",
+                    disabled: !view.can_load_more_runs,
+                    onclick: move |_| send(Intent::LoadMoreScheduleRuns),
+                    "Load more"
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn RunsWarning(warning: ScheduleRunsWarningView) -> Element {
+    rsx! {
+        div { class: "sched-warning {tone(warning.tone)}", role: "status",
+            div { class: "sched-warning-text",
+                div { class: "sched-warning-title", "{warning.title}" }
+                div { class: "caption", "{warning.message}" }
+            }
+            div { class: "sched-warning-actions",
+                for (at , action) in warning.actions.iter().enumerate() {
+                    button {
+                        key: "{at}",
+                        // Approve is the way forward on the approval banner.
+                        class: if action.intent == Intent::ApproveSchedule { "btn primary" } else { "btn" },
+                        disabled: !action.enabled(),
+                        title: action.disabled_reason.clone().unwrap_or_default(),
+                        onclick: {
+                            let intent = action.intent.clone();
+                            move |_| send(intent.clone())
+                        },
+                        "{action.label}"
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The Prompt tab: the prompt as a run sends it, read-only, with Copy and Edit prompt over it, then
+/// the files it mentions (none: no section).
+#[component]
+fn PromptTab(tab: SchedulePromptView) -> Element {
+    rsx! {
+        section { class: "sched-prompt", aria_label: "Prompt",
+            div { class: "sched-prompt-head",
+                span { class: "sched-prompt-title", "Prompt" }
+                div { class: "sched-prompt-actions",
+                    TabAction { action: tab.copy.clone() }
+                    TabAction { action: tab.edit.clone() }
+                }
+            }
+            if let Some(message) = &tab.empty_message {
+                div { class: "sched-prompt-body muted", "{message}" }
+            } else {
+                div { class: "sched-prompt-body selectable",
+                    PromptText { segments: tab.segments.clone() }
+                }
+            }
+        }
+        if !tab.files.is_empty() {
+            section { class: "sched-prompt-files", aria_label: "Files it mentions",
+                div { class: "sched-prompt-files-title", "{tab.files_title}" }
+                ul { class: "sched-prompt-file-list",
+                    for file in tab.files.iter() {
+                        li { key: "{file.path}", class: "sched-prompt-file", title: "{file.path}",
+                            FileIcon { kind: file.icon }
+                            span { class: "sched-prompt-file-path mono", "{file.path}" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The Worktrees tab: the keep rule, count, size and Remove all over a table of the worktrees
+/// this schedule's runs left. Removing one with work in it asks first, in a dialog.
+#[component]
+fn WorktreesTab(tab: ScheduleWorktreesTabView) -> Element {
+    rsx! {
+        section { class: "sched-wt-head", aria_label: "Worktrees",
+            div { class: "sched-wt-head-text",
+                if let Some(summary) = &tab.summary {
+                    div { class: "sched-wt-summary", "{summary}" }
+                }
+                if !tab.keep_rule.is_empty() {
+                    div { class: "caption muted", "{tab.keep_rule}" }
+                }
+            }
+            if !tab.rows.is_empty() {
+                TabAction { action: tab.remove_all.clone() }
+            }
+        }
+        if let Some(error) = &tab.error {
+            ScreenBanner { banner: Some(error.clone()), tone: Tone::Danger }
+        }
+        if let Some(notice) = &tab.notice {
+            ScreenBanner { banner: Some(notice.clone()), tone: Tone::Success }
+        }
+        if tab.rows.is_empty() {
+            if let Some(message) = &tab.empty_message {
+                Empty { text: message.clone() }
+            }
+        } else {
+            div { class: "sched-runs sched-wts", role: "table", aria_label: "Worktrees",
+                div { class: "sched-wt sched-run-head", role: "row",
+                    span { role: "columnheader", "Branch" }
+                    span { role: "columnheader", "Run" }
+                    span { role: "columnheader", "Changes" }
+                    span { class: "num", role: "columnheader", "Size" }
+                    span { role: "columnheader", "Removed" }
+                    span { role: "columnheader" }
+                }
+                for row in tab.rows.iter() {
+                    WorktreeRow { key: "{row.worktree.checkout_id}", row: row.clone() }
+                }
+            }
+        }
+        if tab.loading {
+            div { class: "spinner", "Reading the worktrees…" }
+        }
+        if let Some(confirm) = tab.confirm.clone() {
+            Modal {
+                title: confirm.title.clone(),
+                small: true,
+                onclose: {
+                    let cancel = confirm.cancel.intent.clone();
+                    move |()| send(cancel.clone())
+                },
+                footer: rsx! {
+                    button {
+                        class: "btn",
+                        onclick: {
+                            let cancel = confirm.cancel.intent.clone();
+                            move |_| send(cancel.clone())
+                        },
+                        "{confirm.cancel.label}"
+                    }
+                    button {
+                        class: "btn danger",
+                        disabled: !confirm.confirm.enabled(),
+                        onclick: {
+                            let remove = confirm.confirm.intent.clone();
+                            move |_| send(remove.clone())
+                        },
+                        "{confirm.confirm.label}"
+                    }
+                },
+                p { class: "para", "{confirm.message}" }
+            }
+        }
+    }
+}
+
+/// One worktree: its branch and folder, the run it came from (opens the thread), its changes,
+/// size, when it goes, and the ⋯ menu.
+#[component]
+fn WorktreeRow(row: ScheduleWorktreeRowView) -> Element {
+    let wt = row.worktree.clone();
+    rsx! {
+        div { class: "sched-wt", role: "row",
+            span { class: "sched-wt-branch", role: "cell", title: "{wt.path}",
+                span { class: "sched-wt-title mono", "{wt.title}" }
+                span { class: "sched-wt-path caption muted", "{wt.repository}" }
+            }
+            span { class: "sched-wt-run", role: "cell",
+                match wt.chat_id.clone() {
+                    Some(chat_id) => rsx! {
+                        button {
+                            r#type: "button",
+                            class: "link-btn",
+                            title: "Open the run's thread",
+                            onclick: move |_| open_chat(Some(chat_id.clone())),
+                            span { class: "row-status {tone(wt.run_tone)}", "{wt.run_status_label}" }
+                            " · {row.run_when_label}"
+                        }
+                    },
+                    None => rsx! {
+                        span { class: "row-status {tone(wt.run_tone)}", "{wt.run_status_label}" }
+                        " · {row.run_when_label}"
+                    },
+                }
+            }
+            span { class: "sched-wt-changes {tone(wt.state_tone)}", role: "cell",
+                if row.flagged {
+                    Dot { tone: wt.state_tone, active: false }
+                }
+                "{wt.state_label}"
+            }
+            span { class: "num", role: "cell", "{wt.size_label}" }
+            span { class: "sched-wt-removal {tone(row.removal_tone)}", role: "cell", title: "{row.removal_label}",
+                "{row.removal_label}"
+            }
+            span { role: "cell",
+                RowMenu { name: wt.title.clone(), entries: row.menu.clone() }
+            }
+        }
+    }
+}
+
+/// A plain button for a model action, disabled with its reason as the tooltip.
+#[component]
+fn TabAction(action: ToolbarActionView) -> Element {
+    let intent = action.intent.clone();
+    rsx! {
+        button {
+            class: "btn toolbar-btn",
+            disabled: !action.enabled(),
+            title: action.disabled_reason.clone().unwrap_or_default(),
+            onclick: move |_| send(intent.clone()),
+            "{action.label}"
+        }
+    }
+}
+
+/// One run: when, the outcome and its reason, the trigger, how long and what it cost.
+#[component]
+fn RunRow(run: ScheduleRunRowView) -> Element {
+    let cells = rsx! {
+        span { role: "cell", Dot { tone: run.tone, active: run.open } }
+        span { class: "sched-run-when", role: "cell", "{run.when_label}" }
+        span { class: "sched-run-outcome", role: "cell",
+            span { class: "row-status {tone(run.tone)}", "{run.status_label}" }
+            if let Some(reason) = &run.reason {
+                span { class: "sched-run-reason", title: "{reason}", "{reason}" }
+            }
+        }
+        span { class: "sched-run-trigger {tone(run.trigger_tone)}", role: "cell", "{run.trigger_label}" }
+        span { class: "num", role: "cell", {run.duration_label.clone().unwrap_or_else(|| "—".to_owned())} }
+        span { class: "num", role: "cell", {run.cost_label.clone().unwrap_or_else(|| "—".to_owned())} }
+    };
+    match (run.can_open_chat, run.chat_id.clone()) {
+        (true, Some(chat_id)) => rsx! {
+            button {
+                class: "sched-run open",
+                role: "row",
+                title: "Open the run's thread",
+                onclick: move |_| open_chat(Some(chat_id.clone())),
+                {cells}
+            }
+        },
+        _ => rsx! {
+            div { class: "sched-run", role: "row", {cells} }
+        },
+    }
+}
+
+/// The right-hand column: the Enabled switch, then the model's sections.
+#[component]
+fn Inspector(view: ScheduleDetailView) -> Element {
+    let schedule_id = view.schedule_id.clone();
+    rsx! {
+        div { class: "sched-inspector",
+            section { class: "props", aria_label: "Enabled",
+                div { class: "props-row",
+                    span { class: "props-label", "Enabled" }
+                    Switch {
+                        label: "Enabled",
+                        on: view.enabled,
+                        enabled: view.can_toggle,
+                        reason: view.toggle_disabled_reason.clone(),
+                        onchange: move |enabled| send(Intent::SetScheduleEnabled {
+                            schedule_id: schedule_id.clone(),
+                            enabled,
+                        }),
+                    }
+                }
+                if !view.can_toggle && let Some(reason) = &view.toggle_disabled_reason {
+                    div { class: "caption muted", "{reason}" }
+                }
+            }
+            for section in view.inspector.iter() {
+                Properties { key: "{section.title}", title: section.title.clone(), rows: section.rows.clone() }
+            }
+        }
+    }
+}

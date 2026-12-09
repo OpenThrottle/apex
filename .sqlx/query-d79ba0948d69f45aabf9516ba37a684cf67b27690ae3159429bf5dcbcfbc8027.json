@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT status AS \"status!\" FROM (\n                   SELECT status, created_at, id FROM schedule_runs\n                   WHERE schedule_id = ?1\n                   ORDER BY created_at DESC, id DESC\n                   LIMIT ?2)\n               ORDER BY created_at ASC, id ASC",
+  "describe": {
+    "columns": [
+      {
+        "name": "status!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "status"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "d79ba0948d69f45aabf9516ba37a684cf67b27690ae3159429bf5dcbcfbc8027"
+}
