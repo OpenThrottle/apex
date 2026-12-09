@@ -46,7 +46,8 @@
 //!   `local-models` the Agents page scrolled to Local models.
 //! - `OT_APP_OPEN_REPOSITORY=<id>` opens a repository's screen, and `OT_APP_MCP_IMPORT=1` also
 //!   opens its "Import from .mcp.json" list (screenshots; the demo's apex repository is
-//!   `00000000-0000-7000-8000-000000001389`).
+//!   `00000000-0000-7000-8000-000000001389`), and `OT_APP_START_THREAD=1` then presses its "Start a
+//!   thread", opening a new thread with that repository preselected (screenshots).
 //! - `OT_APP_REPOSITORY_TAB=skills|checkouts` opens that tab of the repository `OT_APP_OPEN_REPOSITORY` opened,
 //!   `OT_APP_OPEN_SKILL=<skill folder>` opens a skill's screen (the demo's first is
 //!   `/Users/demo/code/apex/.claude/skills/github-pull-request`) and `OT_APP_SKILL_FILE=<path>` shows one of its
@@ -404,6 +405,12 @@ fn start_intents() -> Vec<Intent> {
         intents.push(Intent::OpenRepository {
             repository_id: repository_id.clone(),
         });
+        if var("OT_APP_START_THREAD").is_some() {
+            intents.push(Intent::NewThreadIn {
+                repository_id: Some(repository_id.clone()),
+                project_id: None,
+            });
+        }
         if var("OT_APP_MCP_IMPORT").is_some() {
             intents.push(Intent::Mcp {
                 input: ot_ui::McpInput::Import(ot_ui::McpImportInput::Open { repository_id }),

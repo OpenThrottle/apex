@@ -479,8 +479,13 @@ impl ProjectDetailScreen {
             if let Some(reason) = &block {
                 edit = edit.disabled(reason.clone());
             }
-            let mut new_plan =
-                ToolbarActionView::new("New plan", Intent::OpenChat { chat_id: None });
+            let mut new_plan = ToolbarActionView::new(
+                "New plan",
+                Intent::NewThreadIn {
+                    repository_id: None,
+                    project_id: Some(self.project_id.to_string()),
+                },
+            );
             if let Some(reason) = &new_plan_block {
                 new_plan = new_plan.disabled(reason.clone());
             }
@@ -967,8 +972,11 @@ mod tests {
         let new_plan = view.toolbar.primary.expect("new plan").action;
         assert_eq!(
             new_plan.intent,
-            Intent::OpenChat { chat_id: None },
-            "plans are drafted in a new thread"
+            Intent::NewThreadIn {
+                repository_id: None,
+                project_id: Some(id.to_string()),
+            },
+            "plans are drafted in a new thread in the project"
         );
     }
 

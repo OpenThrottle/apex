@@ -628,6 +628,13 @@ pub enum Intent {
     OpenChat {
         chat_id: Option<String>,
     },
+    /// Open a new thread, focused, with a workspace preselected: the repository's primary
+    /// checkout, else the project's only active repository's (ADR-25). A default, not a choice:
+    /// it is never remembered, and a plain `OpenChat { chat_id: None }` starts unseeded again.
+    NewThreadIn {
+        repository_id: Option<String>,
+        project_id: Option<String>,
+    },
     /// Open a conversation with its changes review open (a To review row's Review).
     ReviewChat {
         chat_id: String,
@@ -2934,6 +2941,8 @@ impl App {
         if chat_id.is_none() {
             self.new_thread.reset();
         }
+        // A seed lasts for the thread it was opened with: any other new thread starts unseeded.
+        self.composer.seed_repository(None);
         let mut conversation = ConversationScreen::new(chat_id, known.as_ref())
             .with_epoch(self.conversation_epoch)
             .with_drawer_context(self.config.clock.clone(), self.config.home.clone())
@@ -4226,6 +4235,10 @@ impl App {
                 Err(_) => Vec::new(),
             },
             Intent::OpenChat { chat_id } => self.open_chat_focused(chat_id, true),
+            Intent::NewThreadIn {
+                repository_id,
+                project_id,
+            } => self.new_thread_in(repository_id.as_deref(), project_id.as_deref()),
             Intent::ReviewChat { chat_id } => {
                 let mut effects = self.open_chat_focused(Some(chat_id), true);
                 effects.extend(self.conversation_intent(conversation::Event::Changes {
@@ -5550,8 +5563,38 @@ impl App {
         effects
     }
 
+    /// `Intent::NewThreadIn`: open a new thread as `OpenChat { chat_id: None }` does, then seed
+    /// its workspace. A project seeds its only active repository; several or none seed nothing.
+    fn new_thread_in(
+        &mut self,
+        repository_id: Option<&str>,
+        project_id: Option<&str>,
+    ) -> Vec<Effect> {
+        let repository = repository_id
+            .and_then(|id| id.parse::<RepositoryId>().ok())
+            .or_else(|| {
+                let project = project_id?.parse::<ProjectId>().ok()?;
+                let mut active = self
+                    .catalog
+                    .project_repositories(project)
+                    .into_iter()
+                    .filter(|r| r.archived_at.is_none());
+                match (active.next(), active.next()) {
+                    (Some(only), None) => Some(only.id),
+                    _ => None,
+                }
+            });
+        let effects = self.open_chat_focused(None, true);
+        self.composer.seed_repository(repository);
+        effects
+    }
+
     fn open_chat_focused(&mut self, chat_id: Option<String>, push: bool) -> Vec<Effect> {
         let new = chat_id.is_none();
+        if new {
+            // ⌘N and the Threads tab keep the unseeded default, even over a seeded new thread.
+            self.composer.seed_repository(None);
+        }
         let effects = self.open_chat(chat_id, push);
         if new {
             self.composer_focus += 1;
@@ -8997,6 +9040,103 @@ mod tests {
             plan_count: 0,
             activity: ot_client::PlanActivity::default(),
         }
+    }
+
+    #[test]
+    fn a_new_thread_in_a_repository_or_project_preselects_its_workspace_until_a_plain_new_one() {
+        use ot_client::domain::{Checkout, CheckoutId, CheckoutKind, UnixMillis};
+        let mut app = app();
+        let (apex, docs) = (repository("apex", false), repository("docs", false));
+        let primary = |repo: &Repository| Checkout {
+            id: CheckoutId::new_v7(),
+            repository_id: repo.id,
+            kind: CheckoutKind::Primary,
+            path: format!("/Users/demo/Development/{}", repo.name),
+            branch: Some("main".to_owned()),
+            display_name: repo.name.clone(),
+            foreign_skill_injection_enabled: false,
+            managed: false,
+            busy: false,
+            missing_since: None,
+            created_at: UnixMillis(0),
+            updated_at: UnixMillis(0),
+        };
+        let (apex_main, docs_main) = (primary(&apex), primary(&docs));
+        let project = |repositories: &[&Repository]| {
+            let mut p = summary_with_avatar(None);
+            p.repository_ids = repositories.iter().map(|r| r.id).collect();
+            p
+        };
+        let (one, several, none) = (project(&[&apex]), project(&[&apex, &docs]), project(&[]));
+        app.update(Event::Catalog(catalog::Event::Loaded {
+            projects: vec![one.clone(), several.clone(), none.clone()],
+            repositories: vec![apex.clone(), docs.clone()],
+        }));
+        app.update(Event::Composer(composer::Event::SetupLoaded {
+            capabilities: vec![ot_client::domain::DriverCapabilities {
+                id: "claude".to_owned(),
+                name: "Claude Code".to_owned(),
+                models: Vec::new(),
+                efforts: Vec::new(),
+                default_effort: String::new(),
+                access_modes: ot_client::domain::ChatAccess::ALL.to_vec(),
+                max_targets: 3,
+                target_required: true,
+                fork: false,
+                permission_prompts: false,
+                native_compact: true,
+                allowed_commands: false,
+                hide_skills: false,
+            }],
+            checkouts: vec![apex_main.clone(), docs_main.clone()],
+            repositories: vec![apex.clone(), docs.clone()],
+        }));
+        let new_thread_in =
+            |app: &mut App, repository: Option<RepositoryId>, project: Option<ProjectId>| {
+                intent(
+                    app,
+                    Intent::NewThreadIn {
+                        repository_id: repository.map(|id| id.to_string()),
+                        project_id: project.map(|id| id.to_string()),
+                    },
+                );
+                app.composer.targets().to_vec()
+            };
+
+        intent(&mut app, Intent::OpenChat { chat_id: None });
+        assert!(
+            app.composer.targets().is_empty(),
+            "two repositories: no default"
+        );
+        assert_eq!(
+            new_thread_in(&mut app, Some(docs.id), None),
+            [docs_main.id],
+            "the repository's primary checkout"
+        );
+        assert_eq!(
+            app.stack.last(),
+            Some(&Route::Chat),
+            "the new thread is open"
+        );
+        let focus = app.composer_focus;
+        assert_eq!(
+            new_thread_in(&mut app, None, Some(one.project.id)),
+            [apex_main.id],
+            "a project's only active repository"
+        );
+        assert!(app.composer_focus > focus, "the composer takes focus");
+        assert!(
+            new_thread_in(&mut app, None, Some(several.project.id)).is_empty(),
+            "several repositories: the user picks"
+        );
+        assert!(new_thread_in(&mut app, None, Some(none.project.id)).is_empty());
+
+        assert_eq!(new_thread_in(&mut app, Some(apex.id), None), [apex_main.id]);
+        intent(&mut app, Intent::OpenChat { chat_id: None });
+        assert!(
+            app.composer.targets().is_empty(),
+            "⌘N after a seeded open starts unseeded"
+        );
     }
 
     #[test]
