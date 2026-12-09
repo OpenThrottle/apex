@@ -741,7 +741,10 @@ impl RepositoryDetailScreen {
                 more,
                 primary: Some(PrimaryActionView::new(ToolbarActionView::new(
                     "Start a thread",
-                    Intent::OpenChat { chat_id: None },
+                    Intent::NewThreadIn {
+                        repository_id: Some(self.repository_id.to_string()),
+                        project_id: None,
+                    },
                 ))),
                 ..RouteToolbarView::default()
             }
@@ -1070,7 +1073,11 @@ mod tests {
         assert_eq!(more, ["Archive", "Delete repository"]);
         assert_eq!(
             toolbar.primary.as_ref().map(|p| &p.action.intent),
-            Some(&Intent::OpenChat { chat_id: None })
+            Some(&Intent::NewThreadIn {
+                repository_id: Some(r.id.to_string()),
+                project_id: None,
+            }),
+            "a thread starts in this repository"
         );
         // Checkouts have not loaded, so Delete says why; asking does nothing yet.
         assert!(!toolbar.more[1].enabled());

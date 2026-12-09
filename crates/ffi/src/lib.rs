@@ -1462,6 +1462,10 @@ pub enum Intent {
     OpenChat {
         chat_id: Option<String>,
     },
+    NewThreadIn {
+        repository_id: Option<String>,
+        project_id: Option<String>,
+    },
     ReviewChat {
         chat_id: String,
     },

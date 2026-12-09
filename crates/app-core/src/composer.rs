@@ -494,6 +494,8 @@ struct PendingInsert {
 enum TargetDefault {
     /// The plan's own checkout, for a plan or task chat.
     Plan,
+    /// The primary checkout of the repository the new thread was started from.
+    Repository,
     /// The driver's last-used targets.
     Remembered,
     /// The primary checkout of the only active repository.
@@ -553,6 +555,9 @@ pub struct ComposerScreen {
     /// The plan's own checkout (its `run_config` `workspace.checkoutId`): the dock's new chat
     /// works in it when no target is chosen. Set by the app after every event.
     plan_checkout: Option<CheckoutId>,
+    /// The repository a new thread was started from (a Repository or Project page): its primary
+    /// checkout is a default, never a choice. Set by the app.
+    seeded_repository: Option<RepositoryId>,
     sending: Option<u64>,
     token: u64,
     error: Option<String>,
@@ -671,6 +676,7 @@ impl ComposerScreen {
             plan_id: None,
             subject: None,
             plan_checkout: None,
+            seeded_repository: None,
             sending: None,
             token: 0,
             error: None,
@@ -854,13 +860,19 @@ impl ComposerScreen {
     }
 
     /// A new chat's targets until the user picks some, first match wins (OT plan 01a239ed): a plan
-    /// chat's own checkout, then the driver's remembered targets that still exist, then the
-    /// primary checkout of the only active repository, then none.
+    /// chat's own checkout, then the seeded repository's primary checkout, then the driver's
+    /// remembered targets that still exist, then the primary checkout of the only active
+    /// repository, then none.
     fn default_targets(&self) -> (TargetDefault, Vec<CheckoutId>) {
         if self.plan_id.is_some()
             && let Some(id) = self.plan_checkout.filter(|id| self.usable(*id))
         {
             return (TargetDefault::Plan, vec![id]);
+        }
+        if let Some(repository) = self.seeded_repository
+            && let Some(primary) = self.usable_primary(repository)
+        {
+            return (TargetDefault::Repository, vec![primary]);
         }
         let mut remembered: Vec<CheckoutId> = self
             .prefs
@@ -875,15 +887,23 @@ impl ComposerScreen {
         }
         let mut active = self.repositories.iter().filter(|r| r.archived_at.is_none());
         if let (Some(only), None) = (active.next(), active.next())
-            && let Some(primary) = self.checkouts.iter().find(|c| {
-                c.repository_id == only.id
+            && let Some(primary) = self.usable_primary(only.id)
+        {
+            return (TargetDefault::OnlyRepository, vec![primary]);
+        }
+        (TargetDefault::None, Vec::new())
+    }
+
+    /// A repository's primary checkout, if it is registered and its folder is there.
+    fn usable_primary(&self, repository: RepositoryId) -> Option<CheckoutId> {
+        self.checkouts
+            .iter()
+            .find(|c| {
+                c.repository_id == repository
                     && c.kind == CheckoutKind::Primary
                     && c.missing_since.is_none()
             })
-        {
-            return (TargetDefault::OnlyRepository, vec![primary.id]);
-        }
-        (TargetDefault::None, Vec::new())
+            .map(|c| c.id)
     }
 
     /// Put the default targets in place while a new chat's are still the default.
@@ -1006,6 +1026,15 @@ impl ComposerScreen {
     pub(crate) fn set_plan_checkout(&mut self, checkout: Option<CheckoutId>) {
         if self.plan_checkout != checkout {
             self.plan_checkout = checkout;
+            self.resolve_default_targets();
+        }
+    }
+
+    /// Seed the repository a new thread starts in (its primary checkout) until the user picks
+    /// targets. A default, not a choice: it is never remembered. `None` clears it.
+    pub(crate) fn seed_repository(&mut self, repository: Option<RepositoryId>) {
+        if self.seeded_repository != repository {
+            self.seeded_repository = repository;
             self.resolve_default_targets();
         }
     }
@@ -3458,6 +3487,123 @@ mod tests {
         });
         assert_eq!(screen.targets(), [wt]);
         assert_ne!(screen.targets(), [main]);
+    }
+
+    /// A screen over [`one_repository`]'s checkouts, remembering `wt` when asked, and the archived
+    /// repository's id (the one to seed).
+    fn seeded(remember: bool) -> (ComposerScreen, Vec<Checkout>, RepositoryId) {
+        let (seed, checkouts) = one_repository(ChatPrefs::default());
+        let old = seed
+            .repositories
+            .iter()
+            .find(|r| r.archived_at.is_some())
+            .map(|r| r.id)
+            .expect("the archived repository");
+        let prefs = if remember {
+            remembering(vec![id_of(&checkouts, "wt")])
+        } else {
+            ChatPrefs::default()
+        };
+        let mut screen = ComposerScreen::new(prefs);
+        screen.set_online(true);
+        screen.update(Event::SetupLoaded {
+            capabilities: vec![caps()],
+            checkouts: checkouts.clone(),
+            repositories: seed.repositories.clone(),
+        });
+        (screen, checkouts, old)
+    }
+
+    #[test]
+    fn a_seeded_repository_beats_the_remembered_targets_and_clearing_it_restores_them() {
+        let (mut screen, checkouts, repo) = seeded(true);
+        let (wt, old) = (id_of(&checkouts, "wt"), id_of(&checkouts, "old"));
+        assert_eq!(screen.targets(), [wt]);
+        screen.seed_repository(Some(repo));
+        assert_eq!(screen.targets(), [old], "the seed wins");
+        assert_eq!(screen.view(false).target_summary, "old · b-old");
+        screen.seed_repository(None);
+        assert_eq!(screen.targets(), [wt], "the old default is back");
+    }
+
+    #[test]
+    fn the_plan_checkout_beats_a_seeded_repository() {
+        let (mut screen, checkouts, repo) = seeded(false);
+        let (main, old) = (id_of(&checkouts, "main"), id_of(&checkouts, "old"));
+        screen.update(Event::Opened {
+            chat_id: None,
+            chat: None,
+            plan_id: Some(PlanId::new_v7()),
+        });
+        screen.seed_repository(Some(repo));
+        assert_eq!(screen.targets(), [old]);
+        screen.set_plan_checkout(Some(main));
+        assert_eq!(screen.targets(), [main], "the plan's checkout wins");
+    }
+
+    #[test]
+    fn a_seeded_repository_without_a_usable_primary_falls_through() {
+        let (mut screen, mut checkouts, repo) = seeded(true);
+        let wt = id_of(&checkouts, "wt");
+        // A repository with no checkout at all.
+        screen.seed_repository(Some(RepositoryId::new_v7()));
+        assert_eq!(screen.targets(), [wt]);
+
+        // A primary checkout whose folder is gone.
+        if let Some(c) = checkouts
+            .iter_mut()
+            .find(|c| c.kind == CheckoutKind::Primary && c.repository_id == repo)
+        {
+            c.missing_since = Some(UnixMillis(1));
+        }
+        screen.update(Event::SetupLoaded {
+            capabilities: vec![caps()],
+            checkouts,
+            repositories: screen.repositories.clone(),
+        });
+        screen.seed_repository(Some(repo));
+        assert_eq!(screen.targets(), [wt]);
+    }
+
+    #[test]
+    fn a_seeded_repository_is_never_remembered_and_a_pick_replaces_it() {
+        let (mut screen, checkouts, repo) = seeded(true);
+        let (wt, old) = (id_of(&checkouts, "wt"), id_of(&checkouts, "old"));
+        screen.seed_repository(Some(repo));
+        screen.update(Event::DraftChanged("hello".to_owned()));
+        let effects = screen.update(Event::SendTapped);
+        assert_eq!(sent_targets(&effects), Some(vec![old]));
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, Effect::SaveChatPrefs { .. })),
+            "{effects:?}"
+        );
+        // A later save keeps the remembered targets, not the seed.
+        let model = screen.view(false).models.last().map(|m| m.id.clone());
+        let effects = screen.update(Event::ModelSelected(model.expect("a model")));
+        let Some(Effect::SaveChatPrefs { prefs }) = effects.first() else {
+            panic!("saved: {effects:?}");
+        };
+        assert_eq!(
+            prefs.driver(DEFAULT_DRIVER).map(|p| p.targets.clone()),
+            Some(vec![wt])
+        );
+
+        // The user's pick replaces the seed and is what gets remembered.
+        let (mut screen, checkouts, repo) = seeded(true);
+        let (main, old) = (id_of(&checkouts, "main"), id_of(&checkouts, "old"));
+        screen.seed_repository(Some(repo));
+        screen.update(Event::TargetToggled(old));
+        let effects = screen.update(Event::TargetToggled(main));
+        assert_eq!(screen.targets(), [main]);
+        let Some(Effect::SaveChatPrefs { prefs }) = effects.first() else {
+            panic!("saved: {effects:?}");
+        };
+        assert_eq!(
+            prefs.driver(DEFAULT_DRIVER).map(|p| p.targets.clone()),
+            Some(vec![main])
+        );
     }
 
     #[test]
