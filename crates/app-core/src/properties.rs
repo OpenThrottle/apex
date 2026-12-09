@@ -103,6 +103,13 @@ impl PropertyRowView {
         self
     }
 
+    /// Draw the value muted: a stand-in rather than a value ("Loading…", "None while it is off").
+    #[must_use]
+    pub const fn muted(mut self) -> Self {
+        self.muted = true;
+        self
+    }
+
     #[must_use]
     pub fn with_key(mut self, key: impl Into<String>) -> Self {
         self.key = Some(key.into());

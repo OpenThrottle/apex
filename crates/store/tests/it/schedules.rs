@@ -976,6 +976,65 @@ async fn run_history_is_keyset_paged_newest_first() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A schedule whose oldest run completed, followed by `skips` skipped runs a minute apart.
+async fn completed_then_skipped(
+    store: &Store,
+    world: &World,
+    skips: i64,
+) -> anyhow::Result<Schedule> {
+    let schedule = make(store, every_30_minutes(world)).await?;
+    let fired = store
+        .fire_schedule(schedule.id, ScheduleRunTrigger::RunNow, NOW, NOW)
+        .await?;
+    store.start_chat_turn(fired.turn.id).await?;
+    store
+        .finish_chat_turn(fired.turn.id, TurnStatus::Completed, None, None)
+        .await?;
+    for n in 1..=skips {
+        let at = UnixMillis(NOW.0 + n * MINUTE);
+        store.record_skipped(schedule.id, at, "skipped", at).await?;
+    }
+    Ok(schedule)
+}
+
+#[tokio::test]
+async fn recent_run_statuses_are_the_newest_seven_oldest_first() -> anyhow::Result<()> {
+    use ScheduleRunStatus::{Completed, Skipped};
+
+    // None yet.
+    let (_dir, store) = store().await?;
+    let world = world(&store).await?;
+    let empty = make(&store, every_30_minutes(&world)).await?;
+    assert!(
+        store
+            .recent_schedule_run_statuses(empty.id, 7)
+            .await?
+            .is_empty()
+    );
+
+    // Fewer than seven: all of them, the newest last.
+    let schedule = completed_then_skipped(&store, &world, 2).await?;
+    assert_eq!(
+        store.recent_schedule_run_statuses(schedule.id, 7).await?,
+        vec![Completed, Skipped, Skipped]
+    );
+
+    // Exactly seven.
+    let schedule = completed_then_skipped(&store, &world, 6).await?;
+    assert_eq!(
+        store.recent_schedule_run_statuses(schedule.id, 7).await?,
+        [vec![Completed], vec![Skipped; 6]].concat()
+    );
+
+    // More than seven: the oldest falls off.
+    let schedule = completed_then_skipped(&store, &world, 7).await?;
+    assert_eq!(
+        store.recent_schedule_run_statuses(schedule.id, 7).await?,
+        vec![Skipped; 7]
+    );
+    Ok(())
+}
+
 // ----- agent-made schedules: the guardrails (OT plan 9be2c046) -----
 
 fn agent_new(draft: ScheduleDraft, key: &str) -> NewSchedule {

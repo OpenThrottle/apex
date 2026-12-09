@@ -47,6 +47,7 @@ mod repository_sheets;
 mod rewind;
 mod run;
 mod sandbox;
+mod schedule_detail;
 mod schedule_editor;
 mod scheduled;
 mod search;

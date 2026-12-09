@@ -78,23 +78,30 @@ use ot_app_core::{
     RepositoryOpenWorkView, RepositoryProjectChoiceView, RepositoryPropertiesView,
     RepositoryRowView, RepositorySkillDetailView, RepositorySkillsInput, RepositorySkillsView,
     RepositoryTab, RepositoryTabView, RouteToolbarView, RowAction, RowActionView, RunBannerView,
-    RunConfigView, RunRowView, RunView, ScheduleAccessChoiceView, ScheduleDestinationChoiceView,
-    ScheduleDetailView, ScheduleEditorView, ScheduleKind, ScheduleKindChoiceView, ScheduleRowView,
-    ScheduleRunRowView, ScheduleWorkspaceChoiceView, ScheduledView, ScheduledWorktreeGroupView,
-    ScheduledWorktreeInput, ScheduledWorktreeRowView, ScheduledWorktreesView, ScreenProblem,
-    ScreenView, SearchGroupView, SearchHitView, SearchView, SegmentView, SessionActionView,
-    SessionCommand, SessionDividerKind, SessionDividerView, SessionView, SettingsGroup,
-    SettingsGroupEntry, SettingsPage, SettingsPageEntry, SettingsReveal, SettingsView, SetupCell,
-    SetupCellView, SkillChoiceBlockView, SkillContentKind, SkillContentView, SkillFieldView,
-    SkillFileRowView, SkillGroupKind, SkillGroupView, SkillModeChoiceView, SkillRowView,
-    SkillSourceLineView, SkillSourceView, SkillsCardView, SkillsSummaryView, SlashCommandView,
-    SortOptionView, SourceKind, StagedIssueView, StepperView, SwatchView, Tab, TabEntry,
-    TargetChoiceView, TargetGroupView, TaskDetailRowView, TaskDetailView, TaskGroupView,
-    TaskMessageView, TaskPanelView, TaskRefView, TaskRowView, TaskTab, TerminalBytes,
-    TerminalCloseConfirmView, TerminalPanelView, TerminalSearchHit, TerminalSearchView,
-    TerminalTabView, TerminalView, TextGenChoiceView, TextGenInput, TextGenRowView,
-    TextGenSettingsView, TextGenTestView, TextScale, ToastActionView, ToastTone, ToastView,
-    TokenRow, Tone, ToolCallView, ToolCategory, ToolbarActionView, ToolbarMenuView,
+    RunConfigView, RunRowView, RunView, ScheduleAccessChoiceView, ScheduleDeleteConfirmView,
+    ScheduleDestinationChoiceView, ScheduleDetailInput, ScheduleDetailTab, ScheduleDetailView,
+    ScheduleEditorView, ScheduleExample, ScheduleExampleView, ScheduleGroupView,
+    ScheduleHistoryCellView, ScheduleInspectorSectionView, ScheduleKind, ScheduleKindChoiceView,
+    ScheduleMentionedFileView, ScheduleNoteView, SchedulePromptView, ScheduleRowView,
+    ScheduleRunRowView, ScheduleRunsEmptyView, ScheduleRunsWarningView,
+    ScheduleWorkspaceChoiceView, ScheduleWorktreeConfirmView, ScheduleWorktreeRowView,
+    ScheduleWorktreesTabView, ScheduledEmptyKind, ScheduledEmptyView, ScheduledFilterChoiceView,
+    ScheduledFilterKind, ScheduledFilterView, ScheduledGroup, ScheduledGroupBy,
+    ScheduledGroupChoiceView, ScheduledInput, ScheduledSort, ScheduledSortChoiceView, ScheduledTab,
+    ScheduledView, ScheduledWorktreeGroupView, ScheduledWorktreeInput, ScheduledWorktreeRowView,
+    ScheduledWorktreesView, ScreenProblem, ScreenView, SearchGroupView, SearchHitView, SearchView,
+    SegmentView, SessionActionView, SessionCommand, SessionDividerKind, SessionDividerView,
+    SessionView, SettingsGroup, SettingsGroupEntry, SettingsPage, SettingsPageEntry,
+    SettingsReveal, SettingsView, SetupCell, SetupCellView, SkillChoiceBlockView, SkillContentKind,
+    SkillContentView, SkillFieldView, SkillFileRowView, SkillGroupKind, SkillGroupView,
+    SkillModeChoiceView, SkillRowView, SkillSourceLineView, SkillSourceView, SkillsCardView,
+    SkillsSummaryView, SlashCommandView, SortOptionView, SourceKind, StagedIssueView, StepperView,
+    SwatchView, Tab, TabEntry, TargetChoiceView, TargetGroupView, TaskDetailRowView,
+    TaskDetailView, TaskGroupView, TaskMessageView, TaskPanelView, TaskRefView, TaskRowView,
+    TaskTab, TerminalBytes, TerminalCloseConfirmView, TerminalPanelView, TerminalSearchHit,
+    TerminalSearchView, TerminalTabView, TerminalView, TextGenChoiceView, TextGenInput,
+    TextGenRowView, TextGenSettingsView, TextGenTestView, TextScale, ToastActionView, ToastTone,
+    ToastView, TokenRow, Tone, ToolCallView, ToolCategory, ToolbarActionView, ToolbarMenuView,
     ToolbarStepperView, TurnItemView, TurnView, UnderlineTabView, UndoView, UsageBreakdown,
     UsageBreakdownChoiceView, UsageBreakdownRowView, UsageChartTooltipView, UsageCostLegendView,
     UsageCostTooltipView, UsageHoverStep, UsageMetric, UsageMetricChoiceView, UsageProviderRowView,
@@ -1104,6 +1111,9 @@ pub struct WorktreeCommandRowView {
 
 #[uniffi::remote(Enum)]
 pub enum Intent {
+    Scheduled {
+        input: ScheduledInput,
+    },
     Projects {
         input: ProjectsInput,
     },
@@ -1755,6 +1765,9 @@ pub enum Intent {
     OpenScheduleEditor {
         schedule_id: Option<String>,
     },
+    OpenScheduleExample {
+        example: ScheduleExample,
+    },
     SetScheduleEnabled {
         schedule_id: String,
         enabled: bool,
@@ -1766,6 +1779,9 @@ pub enum Intent {
     ConfirmDeleteSchedule,
     CancelDeleteSchedule,
     LoadMoreScheduleRuns,
+    ScheduleDetail {
+        input: ScheduleDetailInput,
+    },
     SetDeviceTimezone {
         timezone: String,
     },
@@ -1886,6 +1902,13 @@ pub enum MisfirePolicy {
 }
 
 #[uniffi::remote(Enum)]
+pub enum ScheduleExample {
+    MorningBriefing,
+    DependencyCheck,
+    NightlyTests,
+}
+
+#[uniffi::remote(Enum)]
 pub enum ScheduleKind {
     AtTime,
     Once,
@@ -1915,19 +1938,274 @@ pub struct ScheduleRowView {
     pub toggling: bool,
     pub imported_cron: Option<String>,
     pub approval_pending: bool,
+    pub toggle_locked: bool,
+    pub made_by_agent: bool,
+    pub group: ScheduledGroup,
+    pub dot_tone: Tone,
+    pub meta_label: String,
+    pub repository_label: String,
+    pub agent_label: String,
+    pub last_run_note: ScheduleNoteView,
+    pub history: Vec<ScheduleHistoryCellView>,
+    pub menu: Vec<ToolbarActionView>,
+    pub toggle_key: Option<Intent>,
+    pub run_now_key: Option<Intent>,
+    pub duplicate_key: Option<Intent>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ScheduledTab {
+    All,
+    NeedsYou,
+    Enabled,
+    Paused,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ScheduledGroup {
+    NeedsYou,
+    Running,
+    UpNext,
+    Paused,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ScheduledGroupBy {
+    Status,
+    None,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ScheduledSort {
+    NextRun,
+    Name,
+    LastRun,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ScheduledInput {
+    SetTab { tab: ScheduledTab },
+    SetFilter { text: String },
+    SetGroupBy { group_by: ScheduledGroupBy },
+    SetSort { sort: ScheduledSort },
+    SetRepository { repository_id: Option<String> },
+    SetAgent { driver: Option<String> },
+    SetMadeByAgent { on: bool },
+    ClearFilters,
+    RunNow { schedule_id: String },
+    Duplicate { schedule_id: String },
+    Delete { schedule_id: String },
+    ConfirmDelete,
+    CancelDelete,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduleNoteView {
+    pub text: String,
+    pub tone: Tone,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduleHistoryCellView {
+    pub label: String,
+    pub tone: Option<Tone>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduleGroupView {
+    pub group: Option<ScheduledGroup>,
+    pub label: String,
+    pub show_header: bool,
+    pub tone: Tone,
+    pub count: u32,
+    pub rows: Vec<ScheduleRowView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduledGroupChoiceView {
+    pub group_by: ScheduledGroupBy,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduledSortChoiceView {
+    pub sort: ScheduledSort,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ScheduledFilterKind {
+    Repository,
+    Agent,
+    MadeByAgent,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduledFilterChoiceView {
+    pub label: String,
+    pub selected: bool,
+    pub input: ScheduledInput,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduledFilterView {
+    pub kind: ScheduledFilterKind,
+    pub label: String,
+    pub value: Option<String>,
+    pub active: bool,
+    pub toggle: Option<ScheduledInput>,
+    pub choices: Vec<ScheduledFilterChoiceView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduleDeleteConfirmView {
+    pub schedule_id: String,
+    pub title: String,
+    pub message: String,
+    pub confirm_label: String,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ScheduledEmptyKind {
+    FirstRun,
+    NoMatch,
+    EmptyTab,
+    Loading,
+    Offline,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduleExampleView {
+    pub title: String,
+    pub timing_label: String,
+    pub summary: String,
+    pub action: ToolbarActionView,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduledEmptyView {
+    pub kind: ScheduledEmptyKind,
+    pub title: String,
+    pub message: String,
+    pub actions: Vec<ToolbarActionView>,
+    pub examples_title: String,
+    pub examples: Vec<ScheduleExampleView>,
 }
 
 #[uniffi::remote(Record)]
 pub struct ScheduledView {
     pub rows: Vec<ScheduleRowView>,
+    pub groups: Vec<ScheduleGroupView>,
+    pub toolbar: RouteToolbarView,
+    pub tabs: Vec<UnderlineTabView>,
+    pub tab: ScheduledTab,
+    pub filter: String,
+    pub filter_placeholder: String,
+    pub group_by: ScheduledGroupBy,
+    pub sort: ScheduledSort,
+    pub group_choices: Vec<ScheduledGroupChoiceView>,
+    pub sort_choices: Vec<ScheduledSortChoiceView>,
+    pub filters: Vec<ScheduledFilterView>,
+    pub can_clear_filters: bool,
+    pub delete_confirm: Option<ScheduleDeleteConfirmView>,
+    pub key_hints: Vec<ProjectKeyHintView>,
+    pub footer_note: String,
+    pub footer_link: ToolbarActionView,
     pub enabled_count: u32,
     pub loading: bool,
     pub can_create: bool,
     pub create_disabled_reason: Option<String>,
     pub empty_message: Option<String>,
+    pub empty: Option<ScheduledEmptyView>,
     pub stale: bool,
     pub banner: Option<String>,
     pub banner_tone: Tone,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ScheduleDetailTab {
+    Runs,
+    Prompt,
+    Worktrees,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ScheduleDetailInput {
+    SetTab { tab: ScheduleDetailTab },
+    Worktrees { input: ScheduledWorktreeInput },
+    OpenWorktreeTerminal { checkout_id: String },
+    RevealWorktree { checkout_id: String },
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduleWorktreesTabView {
+    pub keep_rule: String,
+    pub summary: Option<String>,
+    pub remove_all: ToolbarActionView,
+    pub empty_message: Option<String>,
+    pub loading: bool,
+    pub notice: Option<String>,
+    pub error: Option<String>,
+    pub rows: Vec<ScheduleWorktreeRowView>,
+    pub confirm: Option<ScheduleWorktreeConfirmView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduleWorktreeRowView {
+    pub worktree: ScheduledWorktreeRowView,
+    pub run_when_label: String,
+    pub flagged: bool,
+    pub removal_label: String,
+    pub removal_tone: Tone,
+    pub menu: Vec<ToolbarActionView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduleWorktreeConfirmView {
+    pub checkout_id: String,
+    pub title: String,
+    pub message: String,
+    pub confirm: ToolbarActionView,
+    pub cancel: ToolbarActionView,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduleRunsWarningView {
+    pub title: String,
+    pub message: String,
+    pub tone: Tone,
+    pub actions: Vec<ToolbarActionView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduleRunsEmptyView {
+    pub title: String,
+    pub message: String,
+    pub action: Option<ToolbarActionView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct SchedulePromptView {
+    pub segments: Vec<PromptSegment>,
+    pub empty_message: Option<String>,
+    pub copy: ToolbarActionView,
+    pub edit: ToolbarActionView,
+    pub files_title: String,
+    pub files: Vec<ScheduleMentionedFileView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduleMentionedFileView {
+    pub path: String,
+    pub icon: FileIconKind,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduleInspectorSectionView {
+    pub title: String,
+    pub rows: Vec<PropertyRowView>,
 }
 
 #[uniffi::remote(Record)]
@@ -1937,6 +2215,7 @@ pub struct ScheduleRunRowView {
     pub tone: Tone,
     pub open: bool,
     pub trigger_label: String,
+    pub trigger_tone: Tone,
     pub when_label: String,
     pub when_ms: i64,
     pub duration_label: Option<String>,
@@ -1950,7 +2229,17 @@ pub struct ScheduleRunRowView {
 #[uniffi::remote(Record)]
 pub struct ScheduleDetailView {
     pub schedule_id: String,
+    pub toolbar: RouteToolbarView,
     pub name: String,
+    pub next_run_pill: ScheduleNoteView,
+    pub meta: Vec<String>,
+    pub tabs: Vec<UnderlineTabView>,
+    pub tab: ScheduleDetailTab,
+    pub runs_warning: Option<ScheduleRunsWarningView>,
+    pub prompt_tab: SchedulePromptView,
+    pub worktrees_tab: ScheduleWorktreesTabView,
+    pub inspector: Vec<ScheduleInspectorSectionView>,
+    pub inspector_open: bool,
     pub enabled: bool,
     pub description: String,
     pub timezone: String,
@@ -1976,6 +2265,7 @@ pub struct ScheduleDetailView {
     pub created_by_label: Option<String>,
     pub approval_pending: bool,
     pub approval_note: Option<String>,
+    pub approval_banner: Option<ScheduleRunsWarningView>,
     pub can_approve: bool,
     pub approve_disabled_reason: Option<String>,
     pub runs: Vec<ScheduleRunRowView>,
@@ -1983,6 +2273,7 @@ pub struct ScheduleDetailView {
     pub has_more_runs: bool,
     pub can_load_more_runs: bool,
     pub runs_empty_message: Option<String>,
+    pub runs_empty: Option<ScheduleRunsEmptyView>,
     pub can_run_now: bool,
     pub run_now_disabled_reason: Option<String>,
     pub can_edit: bool,

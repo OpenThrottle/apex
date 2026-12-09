@@ -12,6 +12,10 @@
 //! each size fills in when it arrives.
 //!
 //! **Offline** the list is empty and every control is disabled with [`OFFLINE_REASON`].
+//!
+//! **Scoped to one schedule** ([`ScheduledWorktrees::for_schedule`]) the same model backs that
+//! schedule's Worktrees tab: it keeps only that schedule's rows, "Remove clean" removes only its
+//! clean ones, and its effects carry the schedule so the answers come back to the tab.
 
 use std::collections::HashMap;
 
@@ -160,6 +164,8 @@ pub struct ScheduledWorktreesView {
 /// The model.
 #[derive(Debug, Default)]
 pub struct ScheduledWorktrees {
+    /// `Some`: one schedule's Worktrees tab; `None`: Settings, every schedule.
+    scope: Option<ScheduleId>,
     online: bool,
     loaded: bool,
     loading: bool,
@@ -178,6 +184,24 @@ impl ScheduledWorktrees {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The list of one schedule's worktrees, for its Worktrees tab.
+    #[must_use]
+    pub fn for_schedule(schedule_id: ScheduleId) -> Self {
+        Self {
+            scope: Some(schedule_id),
+            ..Self::default()
+        }
+    }
+
+    /// The worktrees as the daemon reported them (only the scope's), newest first.
+    pub(crate) fn rows(&self) -> &[ScheduledWorktree] {
+        &self.rows
+    }
+
+    pub(crate) const fn is_loaded(&self) -> bool {
+        self.loaded
     }
 
     pub(crate) fn set_online(&mut self, online: bool) {
@@ -201,6 +225,13 @@ impl ScheduledWorktrees {
                 self.loading = false;
                 self.loaded = true;
                 self.error = None;
+                let rows: Vec<ScheduledWorktree> = match self.scope {
+                    Some(scope) => rows
+                        .into_iter()
+                        .filter(|r| r.schedule_id == scope)
+                        .collect(),
+                    None => rows,
+                };
                 let known: Vec<CheckoutId> = rows.iter().map(|r| r.checkout_id).collect();
                 self.sizes.retain(|id, _| known.contains(id));
                 if self.confirming.is_some_and(|id| !known.contains(&id)) {
@@ -218,6 +249,7 @@ impl ScheduledWorktrees {
                 vec![Effect::LoadScheduledWorktreeSizes {
                     token,
                     ids: missing,
+                    scope: self.scope,
                 }]
             }
             Event::LoadFailed { token, failure } => {
@@ -272,7 +304,10 @@ impl ScheduledWorktrees {
         self.token += 1;
         self.loading = true;
         self.sizing = false;
-        vec![Effect::LoadScheduledWorktrees { token: self.token }]
+        vec![Effect::LoadScheduledWorktrees {
+            token: self.token,
+            scope: self.scope,
+        }]
     }
 
     fn row(&self, id: &str) -> Option<&ScheduledWorktree> {
@@ -302,7 +337,10 @@ impl ScheduledWorktrees {
                 self.notice = None;
                 self.error = None;
                 self.confirming = None;
-                vec![Effect::RemoveCleanScheduledWorktrees { token: self.token }]
+                vec![Effect::RemoveCleanScheduledWorktrees {
+                    token: self.token,
+                    scope: self.scope,
+                }]
             }
             ScheduledWorktreeInput::PruneBranches => {
                 self.token += 1;
@@ -350,6 +388,7 @@ impl ScheduledWorktrees {
             token: self.token,
             ids: vec![id],
             force,
+            scope: self.scope,
         }]
     }
 
@@ -430,7 +469,7 @@ impl ScheduledWorktrees {
     }
 
     /// The sizes added up, once every one is known.
-    fn total_size(&self, ids: impl Iterator<Item = CheckoutId>) -> Option<String> {
+    pub(crate) fn total_size(&self, ids: impl Iterator<Item = CheckoutId>) -> Option<String> {
         let mut bytes = 0_u64;
         let mut capped = false;
         for id in ids {
@@ -483,7 +522,11 @@ impl ScheduledWorktrees {
             .collect()
     }
 
-    fn row_view(&self, row: &ScheduledWorktree, can_act: bool) -> ScheduledWorktreeRowView {
+    pub(crate) fn row_view(
+        &self,
+        row: &ScheduledWorktree,
+        can_act: bool,
+    ) -> ScheduledWorktreeRowView {
         let needs_confirm = row.state.needs_confirm();
         let (state_label, state_tone) = state_label(row);
         let confirming = self.confirming == Some(row.checkout_id);
@@ -684,7 +727,13 @@ mod tests {
         let mut model = ScheduledWorktrees::new();
         model.set_online(true);
         let effects = model.update(Event::Opened);
-        assert_eq!(effects, [Effect::LoadScheduledWorktrees { token: 1 }]);
+        assert_eq!(
+            effects,
+            [Effect::LoadScheduledWorktrees {
+                token: 1,
+                scope: None
+            }]
+        );
         model.update(Event::Loaded { token: 1, rows });
         model
     }
@@ -721,7 +770,8 @@ mod tests {
             effects,
             [Effect::LoadScheduledWorktreeSizes {
                 token: 1,
-                ids: ids.clone()
+                ids: ids.clone(),
+                scope: None,
             }]
         );
         let view = model.view();
@@ -817,7 +867,7 @@ mod tests {
             let token = model.token;
             assert!(matches!(
                 effects.as_slice(),
-                [Effect::RemoveScheduledWorktrees { ids, force: true, token: t }]
+                [Effect::RemoveScheduledWorktrees { ids, force: true, token: t, .. }]
                     if ids.len() == 1 && *t == token
             ));
             model.update(Event::Removed {
@@ -967,5 +1017,39 @@ mod tests {
         assert_eq!(format_bytes(1500), "2 KB");
         assert_eq!(format_bytes(5 * 1024 * 1024), "5.0 MB");
         assert_eq!(format_bytes(3 * 1024 * 1024 * 1024), "3.0 GB");
+    }
+
+    #[test]
+    fn a_list_scoped_to_one_schedule_keeps_only_its_rows_and_says_so_in_every_effect() {
+        let nightly = ScheduleId::from(uuid::Uuid::from_u128(800));
+        let mut model = ScheduledWorktrees::for_schedule(nightly);
+        model.set_online(true);
+        assert_eq!(
+            model.update(Event::Opened),
+            [Effect::LoadScheduledWorktrees {
+                token: 1,
+                scope: Some(nightly)
+            }]
+        );
+        let mut other = worktree(2, ScheduledWorktreeState::Clean, false, false);
+        other.schedule_id = ScheduleId::from(uuid::Uuid::from_u128(801));
+        let mine = worktree(1, ScheduledWorktreeState::Clean, false, false);
+        let effects = model.update(Event::Loaded {
+            token: 1,
+            rows: vec![mine.clone(), other],
+        });
+        assert_eq!(
+            effects,
+            [Effect::LoadScheduledWorktreeSizes {
+                token: 1,
+                ids: vec![mine.checkout_id],
+                scope: Some(nightly),
+            }]
+        );
+        assert_eq!(model.rows(), [mine]);
+        assert!(matches!(
+            model.update(Event::Input(ScheduledWorktreeInput::RemoveClean)).as_slice(),
+            [Effect::RemoveCleanScheduledWorktrees { scope: Some(s), .. }] if *s == nightly
+        ));
     }
 }

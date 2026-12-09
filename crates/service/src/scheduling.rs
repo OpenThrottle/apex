@@ -8,7 +8,9 @@ use ot_api::domain::{
     CheckoutKind, DriverCapabilities, Schedule, ScheduleDraft, UnixMillis, Workspace,
     describe_in_zone,
 };
-use ot_api::{ApiError, FieldError, RpcResult, ScheduleField, ScheduleListItem};
+use ot_api::{
+    ApiError, FieldError, RpcResult, SCHEDULE_RECENT_RUNS, ScheduleField, ScheduleListItem,
+};
 use ot_git::{Git, base_ref};
 use ot_schedule::ScheduleError;
 use tokio_util::sync::CancellationToken;
@@ -208,10 +210,16 @@ impl Service {
             .items
             .into_iter()
             .next();
+        let recent_runs = self
+            .store
+            .recent_schedule_run_statuses(schedule.id, SCHEDULE_RECENT_RUNS)
+            .await
+            .map_err(store_error)?;
         Ok(ScheduleListItem {
             description: describe_in_zone(&schedule.draft.spec, &schedule.draft.timezone),
             schedule,
             last_run,
+            recent_runs,
         })
     }
 }

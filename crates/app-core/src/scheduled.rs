@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use ot_client::domain::{
     ApprovalState, Checkout, DriverCapabilities, ScheduleId, ScheduleRun, ScheduleRunId,
-    ScheduleRunStatus, ScheduleRunTrigger, describe,
+    ScheduleRunStatus, ScheduleRunTrigger,
 };
 use ot_client::{ScheduleListChanged, ScheduleListItem};
 
@@ -20,7 +20,21 @@ use crate::client::ClientFailure;
 use crate::common::{Clock, OFFLINE_REASON, Tone};
 use crate::effect::Effect;
 use crate::notifications::{self, NoticeTone, NotifyPrefs};
+use crate::projects::ProjectKeyHintView;
+use crate::route_toolbar::{RouteToolbarView, ToolbarActionView, UnderlineTabView};
 use crate::toasts::{RetryTarget, Toast, ToastLink};
+
+mod list;
+
+pub(crate) use list::ListContext;
+use list::{Entry, RowState, ScheduledList};
+pub use list::{
+    HISTORY_CELLS, ScheduleDeleteConfirmView, ScheduleExampleView, ScheduleGroupView,
+    ScheduleHistoryCellView, ScheduleNoteView, ScheduledEmptyKind, ScheduledEmptyView,
+    ScheduledFilterChoiceView, ScheduledFilterKind, ScheduledFilterView, ScheduledGroup,
+    ScheduledGroupBy, ScheduledGroupChoiceView, ScheduledInput, ScheduledSort,
+    ScheduledSortChoiceView, ScheduledTab,
+};
 
 /// What the schedule screens need beyond the schedule itself: the drivers' capabilities (models,
 /// efforts, access) and every registered checkout, loaded once by the app (`chat.capabilities` and
@@ -103,6 +117,13 @@ pub enum Event {
         schedule_id: ScheduleId,
         failure: ClientFailure,
     },
+    /// A write that answers with no item for this schedule went through: a run started, a copy
+    /// was made.
+    Settled {
+        schedule_id: ScheduleId,
+    },
+    /// Something on the list: a choice, or a row's menu (see [`ScheduledInput`]).
+    Input(ScheduledInput),
 }
 
 /// How a schedule's last run went.
@@ -141,18 +162,77 @@ pub struct ScheduleRowView {
     /// An agent made this schedule and it waits for the user's approval (it is off and cannot
     /// run). Show a marker; the detail has the Approve button.
     pub approval_pending: bool,
+    /// The toggle is locked until the schedule is approved (drawn with a lock, not just greyed).
+    pub toggle_locked: bool,
+    /// An agent made it (approved or not).
+    pub made_by_agent: bool,
+    /// The section it sits in when grouped by status.
+    pub group: ScheduledGroup,
+    /// The status dot.
+    pub dot_tone: Tone,
+    /// "Weekdays at 09:00 · apex · Claude Code": the timing in words, repository and agent.
+    pub meta_label: String,
+    pub repository_label: String,
+    pub agent_label: String,
+    /// "Failed 2 h ago: exit code 2", "2 tool calls blocked 1 d ago", "Never run".
+    pub last_run_note: ScheduleNoteView,
+    /// Always [`HISTORY_CELLS`] cells, oldest first; cells with no run pad the left.
+    pub history: Vec<ScheduleHistoryCellView>,
+    /// The ⋯ menu: the action for the row's state first (Review and approve, Open run, Open
+    /// thread or Open), then Run now, Edit, Duplicate and Delete, on every row.
+    pub menu: Vec<ToolbarActionView>,
+    /// The list's row keys while the row has the keyboard: E enables or pauses it, R runs it now,
+    /// D duplicates it. `None` when that action is blocked now (offline, saving, or awaiting
+    /// approval), so the key does nothing.
+    pub toggle_key: Option<Intent>,
+    pub run_now_key: Option<Intent>,
+    pub duplicate_key: Option<Intent>,
 }
 
 /// The list, ready to draw. Open one with `Intent::OpenSchedule`; start a new one with
 /// `Intent::OpenScheduleEditor` and no id.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScheduledView {
+    /// The shown rows, flat, in the order the groups draw them.
     pub rows: Vec<ScheduleRowView>,
+    /// The shown rows under their headers (one headerless group when not grouped).
+    pub groups: Vec<ScheduleGroupView>,
+    /// The title bar: "Scheduled", Group and Sort, and New schedule.
+    pub toolbar: RouteToolbarView,
+    /// All, Needs you, Enabled and Paused: `tabs[i]` is `ScheduledTab::ALL[i]`, each counting the
+    /// rows it shows under the current filters.
+    pub tabs: Vec<UnderlineTabView>,
+    pub tab: ScheduledTab,
+    /// The filter box's text.
+    pub filter: String,
+    pub filter_placeholder: String,
+    pub group_by: ScheduledGroupBy,
+    pub sort: ScheduledSort,
+    pub group_choices: Vec<ScheduledGroupChoiceView>,
+    pub sort_choices: Vec<ScheduledSortChoiceView>,
+    /// Repository, Agent and Made by an agent.
+    pub filters: Vec<ScheduledFilterView>,
+    /// A filter beyond the tab is set: "Clear filters" sends `ScheduledInput::ClearFilters`.
+    pub can_clear_filters: bool,
+    /// The question a row's Delete asks, while it is open.
+    pub delete_confirm: Option<ScheduleDeleteConfirmView>,
+    /// The key strip at the left of the footer.
+    pub key_hints: Vec<ProjectKeyHintView>,
+    /// The footer's right side: "Runs happen on this Mac. It wakes for the next one in 3 h."
+    pub footer_note: String,
+    /// Beside the note: opens the wake setting in Settings.
+    pub footer_link: ToolbarActionView,
+    /// Every loaded schedule that is switched on, whatever the filters.
     pub enabled_count: u32,
     pub loading: bool,
     pub can_create: bool,
     pub create_disabled_reason: Option<String>,
+    /// The empty state as one line ("title message"); `None` while rows show or a load is on
+    /// its way. `empty` is the structured form the screen draws.
     pub empty_message: Option<String>,
+    /// What shows in place of rows: the first-run screen, no match, an empty tab, loading or
+    /// offline; `None` while rows show (or a reload keeps old rows up).
+    pub empty: Option<ScheduledEmptyView>,
     pub stale: bool,
     pub banner: Option<String>,
     pub banner_tone: Tone,
@@ -173,7 +253,12 @@ pub struct ScheduledScreen {
     counting: bool,
     online: bool,
     error: Option<String>,
-    toggling: HashMap<ScheduleId, bool>,
+    /// The write in flight per schedule, from the toggle or a row's menu.
+    writing: HashMap<ScheduleId, ScheduleWrite>,
+    /// What the user picked: tab, filters, grouping and sort.
+    list: ScheduledList,
+    /// The schedule a row's Delete is asking about.
+    confirming_delete: Option<ScheduleId>,
     clock: Clock,
     /// Whether the app tells the user when a run settles, and which runs (see
     /// [`crate::notifications`]); `None` when this app has no notifications.
@@ -206,7 +291,9 @@ impl ScheduledScreen {
             counting: false,
             online: false,
             error: None,
-            toggling: HashMap::new(),
+            writing: HashMap::new(),
+            list: ScheduledList::default(),
+            confirming_delete: None,
             clock,
             notify: None,
             seen: HashSet::new(),
@@ -294,7 +381,8 @@ impl ScheduledScreen {
         if !online {
             self.loading = false;
             self.live = false;
-            self.toggling.clear();
+            self.writing.clear();
+            self.confirming_delete = None;
         }
     }
 
@@ -311,7 +399,10 @@ impl ScheduledScreen {
     /// Take a schedule out of the list (it was deleted).
     pub(crate) fn remove(&mut self, id: ScheduleId) {
         self.rows.retain(|row| row.schedule.id != id);
-        self.toggling.remove(&id);
+        self.writing.remove(&id);
+        if self.confirming_delete == Some(id) {
+            self.confirming_delete = None;
+        }
     }
 
     /// The loaded schedule's name, for the chat list's "Scheduled" marker.
@@ -444,74 +535,184 @@ impl ScheduledScreen {
                 let pending = self
                     .item(schedule_id)
                     .is_some_and(|item| item.schedule.approval_state == ApprovalState::Pending);
-                if !self.online
-                    || self.item(schedule_id).is_none()
-                    || self.toggling.contains_key(&schedule_id)
-                    || (pending && enabled)
-                {
+                if pending && enabled {
                     return Vec::new();
                 }
-                self.toggling.insert(schedule_id, enabled);
-                vec![Effect::WriteSchedule {
-                    schedule_id,
-                    write: ScheduleWrite::SetEnabled(enabled),
-                }]
+                self.write(schedule_id, ScheduleWrite::SetEnabled(enabled))
             }
             Event::Written { item } => {
-                self.toggling.remove(&item.schedule.id);
+                self.writing.remove(&item.schedule.id);
                 self.upsert(item);
+                Vec::new()
+            }
+            Event::Settled { schedule_id } => {
+                self.writing.remove(&schedule_id);
                 Vec::new()
             }
             Event::WriteFailed {
                 schedule_id,
                 failure,
-            } => match self.toggling.remove(&schedule_id) {
-                Some(enabled) => Toast::action_failed_retry(
-                    "Could not update the schedule",
-                    &failure,
-                    Intent::SetScheduleEnabled {
-                        schedule_id: schedule_id.to_string(),
-                        enabled,
-                    },
-                    RetryTarget::ScheduledList,
-                ),
-                None => Vec::new(),
-            },
+            } => {
+                let Some(write) = self.writing.remove(&schedule_id) else {
+                    return Vec::new();
+                };
+                let id = schedule_id.to_string();
+                let send = |input| Intent::Scheduled { input };
+                let (title, retry) = match write {
+                    ScheduleWrite::SetEnabled(enabled) => (
+                        "Could not update the schedule",
+                        Some(Intent::SetScheduleEnabled {
+                            schedule_id: id,
+                            enabled,
+                        }),
+                    ),
+                    ScheduleWrite::RunNow => (
+                        "Could not start the run",
+                        Some(send(ScheduledInput::RunNow { schedule_id: id })),
+                    ),
+                    ScheduleWrite::Duplicate => (
+                        "Could not duplicate the schedule",
+                        Some(send(ScheduledInput::Duplicate { schedule_id: id })),
+                    ),
+                    ScheduleWrite::Delete => ("Could not delete the schedule", None),
+                    ScheduleWrite::Approve => ("Could not approve the schedule", None),
+                };
+                match retry {
+                    Some(intent) => Toast::action_failed_retry(
+                        title,
+                        &failure,
+                        intent,
+                        RetryTarget::ScheduledList,
+                    ),
+                    None => Toast::action_failed(title, &failure),
+                }
+            }
+            Event::Input(input) => self.input(input),
         }
     }
 
-    /// The list as a UI draws it.
-    #[must_use]
-    pub fn view(&self) -> ScheduledView {
-        let now = self.clock.now_ms();
-        let rows: Vec<ScheduleRowView> = self
-            .rows
-            .iter()
-            .map(|item| {
-                let toggling = self.toggling.contains_key(&item.schedule.id);
-                let reason = if !self.online {
-                    Some(OFFLINE_REASON.to_owned())
-                } else if toggling {
-                    Some("Saving…".to_owned())
-                } else {
-                    None
+    /// Send `write` for a loaded schedule, one at a time per schedule, and only online.
+    fn write(&mut self, schedule_id: ScheduleId, write: ScheduleWrite) -> Vec<Effect> {
+        if !self.online
+            || self.item(schedule_id).is_none()
+            || self.writing.contains_key(&schedule_id)
+        {
+            return Vec::new();
+        }
+        self.writing.insert(schedule_id, write);
+        vec![Effect::WriteSchedule { schedule_id, write }]
+    }
+
+    fn input(&mut self, input: ScheduledInput) -> Vec<Effect> {
+        if self.list.pick(&input) {
+            return Vec::new();
+        }
+        let parse = |id: &str| id.parse::<ScheduleId>().ok();
+        match input {
+            ScheduledInput::RunNow { schedule_id } => {
+                let Some(id) = parse(&schedule_id) else {
+                    return Vec::new();
                 };
-                row_view(item, now, toggling, reason)
-            })
-            .collect();
-        ScheduledView {
-            enabled_count: u32::try_from(rows.iter().filter(|r| r.enabled).count())
-                .unwrap_or(u32::MAX),
-            empty_message: (rows.is_empty() && !self.loading).then(|| {
-                if self.loaded {
-                    "No schedules yet. Create one to run a prompt on a clock.".to_owned()
-                } else if self.online {
-                    "Loading schedules…".to_owned()
-                } else {
-                    "Connect to the daemon to see your schedules.".to_owned()
+                // A schedule an agent made does not run until it is approved.
+                if self
+                    .item(id)
+                    .is_some_and(|i| i.schedule.approval_state == ApprovalState::Pending)
+                {
+                    return Vec::new();
                 }
-            }),
+                self.write(id, ScheduleWrite::RunNow)
+            }
+            ScheduledInput::Duplicate { schedule_id } => parse(&schedule_id)
+                .map_or_else(Vec::new, |id| self.write(id, ScheduleWrite::Duplicate)),
+            ScheduledInput::Delete { schedule_id } => {
+                if let Some(id) = parse(&schedule_id)
+                    && self.online
+                    && self.item(id).is_some()
+                    && !self.writing.contains_key(&id)
+                {
+                    self.confirming_delete = Some(id);
+                }
+                Vec::new()
+            }
+            ScheduledInput::ConfirmDelete => match self.confirming_delete.take() {
+                Some(id) => self.write(id, ScheduleWrite::Delete),
+                None => Vec::new(),
+            },
+            ScheduledInput::CancelDelete => {
+                self.confirming_delete = None;
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The list as a UI draws it. `cx` names the repositories and agents.
+    #[must_use]
+    pub(crate) fn view(&self, cx: &ListContext<'_>) -> ScheduledView {
+        let now = self.clock.now_ms();
+        let entries: Vec<Entry<'_>> = self.rows.iter().map(|item| Entry::new(item, cx)).collect();
+        let shown = list::filtered(&entries, &self.list);
+        let groups = list::groups(&self.list, &shown, |entry| {
+            let write = self.writing.get(&entry.item.schedule.id);
+            entry.row(
+                now,
+                &RowState {
+                    online: self.online,
+                    writing: write.is_some(),
+                    toggling: matches!(write, Some(ScheduleWrite::SetEnabled(_))),
+                },
+            )
+        });
+        let rows: Vec<ScheduleRowView> = groups.iter().flat_map(|g| g.rows.clone()).collect();
+        let empty = (rows.is_empty() && !self.loading).then(|| {
+            if !self.rows.is_empty() {
+                list::filtered_empty(&self.list, cx)
+            } else if self.loaded {
+                list::first_run(self.online)
+            } else {
+                list::waiting(self.online)
+            }
+        });
+        let empty_message = empty.as_ref().map(|e| {
+            if e.message.is_empty() {
+                e.title.clone()
+            } else {
+                format!("{} {}", e.title, e.message)
+            }
+        });
+        let delete_confirm = self
+            .confirming_delete
+            .and_then(|id| self.item(id))
+            .map(|item| ScheduleDeleteConfirmView {
+                schedule_id: item.schedule.id.to_string(),
+                title: format!("Delete \u{201c}{}\u{201d}?", item.schedule.draft.name),
+                message: "It stops running, and its run history goes with it. Threads it \
+                          started stay."
+                    .to_owned(),
+                confirm_label: "Delete schedule".to_owned(),
+            });
+        ScheduledView {
+            enabled_count: u32::try_from(self.rows.iter().filter(|r| r.schedule.enabled).count())
+                .unwrap_or(u32::MAX),
+            empty_message,
+            empty,
+            tabs: list::tab_views(&self.list, &shown),
+            filters: list::filter_views(&self.list, &entries),
+            toolbar: list::toolbar(&self.list, self.online),
+            group_choices: list::group_choices(&self.list),
+            sort_choices: list::sort_choices(&self.list),
+            tab: self.list.tab,
+            filter: self.list.filter.clone(),
+            filter_placeholder: "Filter schedules".to_owned(),
+            group_by: self.list.group_by,
+            sort: self.list.sort,
+            can_clear_filters: self.list.filtered(),
+            delete_confirm,
+            key_hints: list::key_hints(),
+            footer_note: list::footer_note(cx.wake, now),
+            footer_link: list::footer_link(),
             rows,
+            groups,
             loading: self.loading,
             can_create: self.online,
             create_disabled_reason: (!self.online).then(|| OFFLINE_REASON.to_owned()),
@@ -519,38 +720,6 @@ impl ScheduledScreen {
             banner: self.error.clone(),
             banner_tone: Tone::Danger,
         }
-    }
-}
-
-fn row_view(
-    item: &ScheduleListItem,
-    now: i64,
-    toggling: bool,
-    disabled_reason: Option<String>,
-) -> ScheduleRowView {
-    let schedule = &item.schedule;
-    let pending = schedule.approval_state == ApprovalState::Pending;
-    let disabled_reason = disabled_reason.or_else(|| pending.then(|| APPROVE_FIRST.to_owned()));
-    ScheduleRowView {
-        id: schedule.id.to_string(),
-        name: schedule.draft.name.clone(),
-        schedule_label: describe(&schedule.draft.spec),
-        next_run_label: if pending {
-            AWAITING_APPROVAL.to_owned()
-        } else {
-            next_run_label(schedule.enabled, schedule.next_fire_at.map(|t| t.0), now)
-        },
-        next_run_ms: schedule
-            .next_fire_at
-            .filter(|_| schedule.enabled)
-            .map(|t| t.0),
-        last_run: item.last_run.as_ref().map(|run| last_run_view(run, now)),
-        enabled: schedule.enabled,
-        can_toggle: disabled_reason.is_none(),
-        toggle_disabled_reason: disabled_reason,
-        toggling,
-        imported_cron: schedule.imported_cron.clone(),
-        approval_pending: pending,
     }
 }
 
@@ -686,12 +855,15 @@ pub(crate) mod tests {
     use ot_client::domain::{
         ApprovalState, ChatAccess, Destination, MisfirePolicy, NewSchedule, Schedule,
         ScheduleCreatedVia, ScheduleDraft, ScheduleRunId, ScheduleSpec, UnixMillis, Weekday,
-        Workspace,
+        Workspace, describe,
     };
     use ot_client::domain::{CheckoutId, RepositoryId};
 
     use super::*;
+    use crate::catalog::Catalog;
     use crate::client::FailureKind;
+    use crate::route_toolbar::BreadcrumbView;
+    use crate::schedule_editor::ScheduleExample;
 
     pub(crate) const NOW: i64 = 1_800_000_000_000;
     const HOUR: i64 = 3_600_000;
@@ -750,6 +922,7 @@ pub(crate) mod tests {
                 updated_at: UnixMillis(created),
             },
             last_run: None,
+            recent_runs: Vec::new(),
         }
     }
 
@@ -779,6 +952,15 @@ pub(crate) mod tests {
             permission_denials: 0,
             cost_usd: None,
         }
+    }
+
+    /// The list's view with no repository or agent names known.
+    pub(crate) fn view(screen: &ScheduledScreen) -> ScheduledView {
+        screen.view(&ListContext {
+            catalog: &Catalog::default(),
+            setup: None,
+            wake: None,
+        })
     }
 
     fn screen() -> ScheduledScreen {
@@ -853,7 +1035,7 @@ pub(crate) mod tests {
             ]
         );
         assert_eq!(
-            screen.view().empty_message.as_deref(),
+            view(&screen).empty_message.as_deref(),
             None,
             "loading is not empty"
         );
@@ -870,7 +1052,7 @@ pub(crate) mod tests {
             generation: 1,
             items: vec![paused.clone(), daily.clone()],
         });
-        let view = screen.view();
+        let view = view(&screen);
         assert_eq!(view.enabled_count, 1);
         let [first, second] = view.rows.as_slice() else {
             panic!("two rows");
@@ -914,7 +1096,7 @@ pub(crate) mod tests {
                 item: renamed,
             },
         });
-        assert_eq!(screen.view().rows[0].name, "Renamed");
+        assert_eq!(view(&screen).rows[0].name, "Renamed");
         // A change from an older stream is ignored.
         let mut stale = one.clone();
         stale.schedule.draft.name = "Old".to_owned();
@@ -925,7 +1107,7 @@ pub(crate) mod tests {
                 item: stale,
             },
         });
-        assert_eq!(screen.view().rows[0].name, "Renamed");
+        assert_eq!(view(&screen).rows[0].name, "Renamed");
         let mut gone = one;
         gone.schedule.deleted_at = Some(UnixMillis(NOW));
         screen.update(Event::Changed {
@@ -935,7 +1117,7 @@ pub(crate) mod tests {
                 item: gone,
             },
         });
-        assert!(screen.view().rows.is_empty());
+        assert!(view(&screen).rows.is_empty());
     }
 
     #[test]
@@ -959,19 +1141,19 @@ pub(crate) mod tests {
                 write: ScheduleWrite::SetEnabled(false)
             }]
         );
-        assert!(screen.view().rows[0].toggling);
-        assert!(!screen.view().rows[0].can_toggle);
+        assert!(view(&screen).rows[0].toggling);
+        assert!(!view(&screen).rows[0].can_toggle);
         assert_eq!(screen.update(tap), [], "one write at a time");
         let mut off = one;
         off.schedule.enabled = false;
         off.schedule.next_fire_at = None;
         screen.update(Event::Written { item: off });
-        let row = &screen.view().rows[0];
+        let row = &view(&screen).rows[0];
         assert!(!row.enabled && !row.toggling);
         assert_eq!(row.next_run_label, "Disabled");
 
         screen.set_online(false);
-        let view = screen.view();
+        let view = view(&screen);
         assert!(view.stale && !view.can_create);
         assert_eq!(
             view.rows[0].toggle_disabled_reason.as_deref(),
@@ -997,7 +1179,7 @@ pub(crate) mod tests {
             schedule_id: id,
             failure: ClientFailure::new(FailureKind::Other, "checkout is gone"),
         });
-        let view = screen.view();
+        let view = view(&screen);
         assert_eq!(view.banner, None);
         assert_eq!(
             effects,
@@ -1043,7 +1225,7 @@ pub(crate) mod tests {
             generation: 1,
             items: vec![waiting, item("Mine", NOW - 2 * HOUR, true)],
         });
-        let view = screen.view();
+        let view = view(&screen);
         let row = view
             .rows
             .iter()
@@ -1079,7 +1261,7 @@ pub(crate) mod tests {
             items: vec![imported],
         });
         assert_eq!(
-            screen.view().rows[0].imported_cron.as_deref(),
+            view(&screen).rows[0].imported_cron.as_deref(),
             Some("0 3 1 * *")
         );
     }
@@ -1297,5 +1479,817 @@ pub(crate) mod tests {
         failed.permission_denials = 3;
         assert_eq!(run_warning(&failed), None);
         assert_eq!(run_tone(&failed), Tone::Danger);
+    }
+
+    // ----- the list's tabs, filters, groups, sort and row menu -----
+
+    fn loaded(items: Vec<ScheduleListItem>) -> ScheduledScreen {
+        let mut screen = screen();
+        screen.update(Event::Opened);
+        screen.update(Event::Loaded {
+            generation: 1,
+            items,
+        });
+        screen
+    }
+
+    fn send(screen: &mut ScheduledScreen, input: ScheduledInput) -> Vec<Effect> {
+        screen.update(Event::Input(input))
+    }
+
+    fn names(view: &ScheduledView) -> Vec<&str> {
+        view.rows.iter().map(|r| r.name.as_str()).collect()
+    }
+
+    fn row<'a>(view: &'a ScheduledView, name: &str) -> &'a ScheduleRowView {
+        view.rows
+            .iter()
+            .find(|r| r.name == name)
+            .unwrap_or_else(|| panic!("no row {name}"))
+    }
+
+    fn next_in(mut item: ScheduleListItem, hours: i64) -> ScheduleListItem {
+        item.schedule.next_fire_at = Some(UnixMillis(NOW + hours * HOUR));
+        item
+    }
+
+    fn last(mut item: ScheduleListItem, status: ScheduleRunStatus) -> ScheduleListItem {
+        let mut last = run(item.schedule.id, status, Some("exit code 2"));
+        last.chat_id = Some(ot_client::domain::ChatId::new_v7());
+        item.recent_runs = vec![status];
+        item.last_run = Some(last);
+        item
+    }
+
+    fn pending(name: &str) -> ScheduleListItem {
+        let mut item = item(name, NOW - HOUR, false);
+        item.schedule.created_via = ScheduleCreatedVia::Mcp;
+        item.schedule.approval_state = ApprovalState::Pending;
+        item
+    }
+
+    fn blocked(name: &str) -> ScheduleListItem {
+        let mut item = last(item(name, NOW - HOUR, true), ScheduleRunStatus::Completed);
+        if let Some(run) = item.last_run.as_mut() {
+            run.permission_denials = 2;
+        }
+        item
+    }
+
+    /// One schedule in each state: two need you, one runs, two are up next, one is paused.
+    fn every_state() -> Vec<ScheduleListItem> {
+        vec![
+            next_in(item("Later", NOW - HOUR, true), 5),
+            pending("Agent's"),
+            last(item("Broken", NOW - HOUR, true), ScheduleRunStatus::Failed),
+            last(item("Busy", NOW - HOUR, true), ScheduleRunStatus::Running),
+            next_in(item("Soon", NOW - HOUR, true), 1),
+            item("Off", NOW - HOUR, false),
+            blocked("Blocked"),
+        ]
+    }
+
+    #[test]
+    fn rows_group_into_needs_you_running_up_next_and_paused() {
+        let screen = loaded(every_state());
+        let view = view(&screen);
+        let groups: Vec<(Option<ScheduledGroup>, Vec<&str>)> = view
+            .groups
+            .iter()
+            .map(|g| (g.group, g.rows.iter().map(|r| r.name.as_str()).collect()))
+            .collect();
+        assert_eq!(
+            groups,
+            [
+                (
+                    Some(ScheduledGroup::NeedsYou),
+                    vec!["Blocked", "Broken", "Agent's"]
+                ),
+                (Some(ScheduledGroup::Running), vec!["Busy"]),
+                (Some(ScheduledGroup::UpNext), vec!["Soon", "Later"],),
+                (Some(ScheduledGroup::Paused), vec!["Off"]),
+            ],
+            "Up next is soonest first; a schedule with no next run sorts after, by name"
+        );
+        let labels: Vec<&str> = view.groups.iter().map(|g| g.label.as_str()).collect();
+        assert_eq!(labels, ["Needs you", "Running", "Up next", "Paused"]);
+        assert!(view.groups.iter().all(|g| g.show_header));
+        assert_eq!(view.groups[0].count, 3);
+        assert_eq!(view.groups[0].tone, Tone::Warning);
+        assert_eq!(
+            names(&view),
+            [
+                "Blocked", "Broken", "Agent's", "Busy", "Soon", "Later", "Off"
+            ],
+            "the flat rows follow the groups"
+        );
+        assert_eq!(row(&view, "Broken").dot_tone, Tone::Danger);
+        assert_eq!(row(&view, "Agent's").dot_tone, Tone::Warning);
+        assert_eq!(row(&view, "Busy").dot_tone, Tone::Active);
+        assert_eq!(row(&view, "Soon").dot_tone, Tone::Success);
+        assert_eq!(row(&view, "Off").dot_tone, Tone::Neutral);
+    }
+
+    #[test]
+    fn an_unapproved_agent_schedule_needs_you_with_a_locked_toggle() {
+        let screen = loaded(vec![pending("Agent's"), item("Mine", NOW, true)]);
+        let view = view(&screen);
+        let agents = row(&view, "Agent's");
+        assert_eq!(agents.group, ScheduledGroup::NeedsYou);
+        assert!(agents.toggle_locked && agents.made_by_agent && !agents.can_toggle);
+        assert_eq!(
+            agents.toggle_disabled_reason.as_deref(),
+            Some(APPROVE_FIRST)
+        );
+        assert_eq!(
+            agents.last_run_note.text,
+            "Made by an agent: approve it to start"
+        );
+        let mine = row(&view, "Mine");
+        assert!(!mine.toggle_locked && mine.can_toggle);
+    }
+
+    #[test]
+    fn the_row_keys_carry_what_e_r_and_d_send_only_while_each_can_run() {
+        let mut screen = loaded(vec![
+            pending("Agent's"),
+            item("On", NOW, true),
+            item("Off", NOW, false),
+        ]);
+        let view = view(&screen);
+        let on = row(&view, "On");
+        let send = |input| Intent::Scheduled { input };
+        assert_eq!(
+            on.toggle_key,
+            Some(Intent::SetScheduleEnabled {
+                schedule_id: on.id.clone(),
+                enabled: false,
+            })
+        );
+        assert_eq!(
+            on.run_now_key,
+            Some(send(ScheduledInput::RunNow {
+                schedule_id: on.id.clone()
+            }))
+        );
+        assert_eq!(
+            on.duplicate_key,
+            Some(send(ScheduledInput::Duplicate {
+                schedule_id: on.id.clone()
+            }))
+        );
+        let off = row(&view, "Off");
+        assert!(matches!(
+            off.toggle_key,
+            Some(Intent::SetScheduleEnabled { enabled: true, .. })
+        ));
+        let agents = row(&view, "Agent's");
+        assert!(
+            agents.toggle_key.is_none() && agents.run_now_key.is_none(),
+            "E and R wait for the approval"
+        );
+        assert!(agents.duplicate_key.is_some());
+        let hints: Vec<&str> = view.key_hints.iter().map(|h| h.keys.as_str()).collect();
+        assert_eq!(hints, ["J K", "\u{21b5}", "E", "R", "D", "N", "/"]);
+
+        screen.set_online(false);
+        let offline = super::tests::view(&screen);
+        assert!(offline.rows.iter().all(|r| r.toggle_key.is_none()
+            && r.run_now_key.is_none()
+            && r.duplicate_key.is_none()));
+    }
+
+    #[test]
+    fn each_tab_shows_its_rows_and_counts_exactly_them() {
+        let mut screen = loaded(every_state());
+        let expected: [(ScheduledTab, &[&str]); 4] = [
+            (
+                ScheduledTab::All,
+                &[
+                    "Blocked", "Broken", "Agent's", "Busy", "Soon", "Later", "Off",
+                ],
+            ),
+            (ScheduledTab::NeedsYou, &["Blocked", "Broken", "Agent's"]),
+            (
+                ScheduledTab::Enabled,
+                &["Blocked", "Broken", "Busy", "Soon", "Later"],
+            ),
+            (ScheduledTab::Paused, &["Off"]),
+        ];
+        for (tab, rows) in expected {
+            send(&mut screen, ScheduledInput::SetTab { tab });
+            let view = view(&screen);
+            assert_eq!(view.tab, tab);
+            assert_eq!(names(&view), rows, "{tab:?}");
+            let i = ScheduledTab::ALL
+                .iter()
+                .position(|t| *t == tab)
+                .unwrap_or(0);
+            assert!(view.tabs[i].selected);
+            assert_eq!(view.tabs[i].count, Some(rows.len() as u32), "{tab:?}");
+        }
+        let tabs = view(&screen).tabs;
+        let labels: Vec<&str> = tabs.iter().map(|t| t.label.as_str()).collect();
+        assert_eq!(labels, ["All", "Needs you", "Enabled", "Paused"]);
+    }
+
+    #[test]
+    fn tab_counts_follow_the_filters() {
+        let mut screen = loaded(every_state());
+        send(
+            &mut screen,
+            ScheduledInput::SetFilter {
+                text: "  b ".to_owned(),
+            },
+        );
+        for tab in ScheduledTab::ALL {
+            send(&mut screen, ScheduledInput::SetTab { tab });
+            let view = view(&screen);
+            let i = ScheduledTab::ALL
+                .iter()
+                .position(|t| *t == tab)
+                .unwrap_or(0);
+            assert_eq!(view.tabs[i].count, Some(view.rows.len() as u32), "{tab:?}");
+        }
+        send(
+            &mut screen,
+            ScheduledInput::SetTab {
+                tab: ScheduledTab::All,
+            },
+        );
+        assert_eq!(names(&view(&screen)), ["Blocked", "Broken", "Busy"]);
+    }
+
+    #[test]
+    fn the_repository_filter_keeps_that_repositorys_schedules() {
+        let mut a = item("In apex", NOW, true);
+        let mut b = item("In web", NOW, true);
+        let apex = a.schedule.draft.workspace.repository_id();
+        let web = b.schedule.draft.workspace.repository_id();
+        a.schedule.draft.name = "In apex".to_owned();
+        b.schedule.draft.name = "In web".to_owned();
+        let mut catalog = Catalog::default();
+        let repo = |id, name: &str| ot_client::domain::Repository {
+            id,
+            name: name.to_owned(),
+            remote_url: None,
+            default_branch: None,
+            created_at: UnixMillis(1),
+            updated_at: UnixMillis(1),
+            archived_at: None,
+        };
+        catalog.update(crate::catalog::Event::Loaded {
+            projects: Vec::new(),
+            repositories: vec![repo(apex, "apex"), repo(web, "web")],
+        });
+        let mut screen = loaded(vec![a, b]);
+        let cx = ListContext {
+            catalog: &catalog,
+            setup: None,
+            wake: None,
+        };
+        let view = screen.view(&cx);
+        assert_eq!(row(&view, "In apex").repository_label, "apex");
+        assert_eq!(
+            row(&view, "In apex").meta_label,
+            "Weekdays at 09:00 \u{b7} apex \u{b7} claude"
+        );
+        let filter = &view.filters[0];
+        assert_eq!(filter.kind, ScheduledFilterKind::Repository);
+        let choices: Vec<&str> = filter.choices.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(choices, ["Any repository", "apex", "web"]);
+        assert!(!filter.active && filter.choices[0].selected);
+
+        send(&mut screen, filter.choices[2].input.clone());
+        let view = screen.view(&cx);
+        assert_eq!(names(&view), ["In web"]);
+        assert_eq!(view.filters[0].value.as_deref(), Some("web"));
+        assert!(view.filters[0].active && view.can_clear_filters);
+        assert_eq!(view.tabs[0].count, Some(1));
+        // Filtering by name finds a repository too.
+        send(
+            &mut screen,
+            ScheduledInput::SetRepository {
+                repository_id: None,
+            },
+        );
+        send(
+            &mut screen,
+            ScheduledInput::SetFilter {
+                text: "APEX".to_owned(),
+            },
+        );
+        assert_eq!(names(&screen.view(&cx)), ["In apex"]);
+    }
+
+    #[test]
+    fn the_agent_filter_keeps_that_agents_schedules() {
+        let claude = item("Claude's", NOW, true);
+        let mut codex = item("Codex's", NOW, true);
+        codex.schedule.draft.driver = "codex".to_owned();
+        let mut screen = loaded(vec![claude, codex]);
+        let all = view(&screen);
+        assert_eq!(row(&all, "Codex's").agent_label, "codex");
+        let choices: Vec<&str> = all.filters[1]
+            .choices
+            .iter()
+            .map(|c| c.label.as_str())
+            .collect();
+        assert_eq!(choices, ["Any agent", "claude", "codex"]);
+        send(
+            &mut screen,
+            ScheduledInput::SetAgent {
+                driver: Some("codex".to_owned()),
+            },
+        );
+        let filtered = view(&screen);
+        assert_eq!(names(&filtered), ["Codex's"]);
+        assert_eq!(filtered.filters[1].value.as_deref(), Some("codex"));
+        send(&mut screen, ScheduledInput::SetAgent { driver: None });
+        assert_eq!(view(&screen).rows.len(), 2);
+    }
+
+    #[test]
+    fn made_by_an_agent_is_a_toggle_and_clear_filters_resets_every_filter() {
+        let mut approved = item("Agent approved", NOW, true);
+        approved.schedule.created_via = ScheduleCreatedVia::Mcp;
+        let mut screen = loaded(vec![approved, pending("Agent's"), item("Mine", NOW, true)]);
+        let toggle = view(&screen).filters[2].clone();
+        assert_eq!(toggle.kind, ScheduledFilterKind::MadeByAgent);
+        assert!(!toggle.active && toggle.choices.is_empty());
+        send(
+            &mut screen,
+            toggle
+                .toggle
+                .clone()
+                .unwrap_or(ScheduledInput::ClearFilters),
+        );
+        let view_on = view(&screen);
+        assert_eq!(names(&view_on), ["Agent's", "Agent approved"]);
+        assert!(view_on.filters[2].active);
+        assert_eq!(
+            view_on.filters[2].toggle,
+            Some(ScheduledInput::SetMadeByAgent { on: false })
+        );
+
+        send(
+            &mut screen,
+            ScheduledInput::SetTab {
+                tab: ScheduledTab::Enabled,
+            },
+        );
+        send(
+            &mut screen,
+            ScheduledInput::SetFilter {
+                text: "zzz".to_owned(),
+            },
+        );
+        let empty = view(&screen);
+        assert!(empty.rows.is_empty());
+        let state = empty.empty.clone().expect("an empty state");
+        assert_eq!(state.kind, ScheduledEmptyKind::NoMatch);
+        assert_eq!(
+            state.message,
+            "No enabled schedule matches the text \u{201c}zzz\u{201d} and made by an agent."
+        );
+        assert_eq!(
+            state.actions.iter().map(|a| &a.intent).collect::<Vec<_>>(),
+            [&Intent::Scheduled {
+                input: ScheduledInput::ClearFilters
+            }]
+        );
+        send(&mut screen, ScheduledInput::ClearFilters);
+        let cleared = view(&screen);
+        assert!(!cleared.can_clear_filters && cleared.filter.is_empty());
+        assert_eq!(cleared.tab, ScheduledTab::Enabled, "the tab stays");
+        assert_eq!(names(&cleared), ["Agent approved", "Mine"]);
+    }
+
+    #[test]
+    fn with_no_schedule_the_list_is_the_first_run_screen_with_examples() {
+        let screen = loaded(Vec::new());
+        let v = view(&screen);
+        let state = v.empty.expect("an empty state");
+        assert_eq!(state.kind, ScheduledEmptyKind::FirstRun);
+        assert_eq!(state.title, "Nothing is scheduled yet");
+        assert!(!state.message.is_empty());
+        assert_eq!(
+            state.actions.iter().map(|a| &a.intent).collect::<Vec<_>>(),
+            [&Intent::OpenScheduleEditor { schedule_id: None }]
+        );
+        assert_eq!(state.examples_title, "Start from an example");
+        assert_eq!(state.examples.len(), ScheduleExample::ALL.len());
+        let first = &state.examples[0];
+        assert_eq!(first.title, "Morning briefing");
+        assert_eq!(first.timing_label, "Weekdays at 09:00");
+        assert_eq!(
+            first.action.intent,
+            Intent::OpenScheduleExample {
+                example: ScheduleExample::MorningBriefing
+            }
+        );
+        assert!(state.examples.iter().all(|e| e.action.enabled()));
+
+        // Offline, the buttons say why they cannot be used.
+        let mut offline = loaded(Vec::new());
+        offline.set_online(false);
+        let state = view(&offline).empty.expect("an empty state");
+        assert!(state.actions.iter().all(|a| !a.enabled()));
+        assert!(state.examples.iter().all(|e| !e.action.enabled()));
+    }
+
+    #[test]
+    fn no_match_names_every_filter_in_the_way() {
+        let mine = item("Mine", NOW, true);
+        let repository = mine.schedule.draft.workspace.repository_id();
+        let mut screen = loaded(vec![mine]);
+        send(
+            &mut screen,
+            ScheduledInput::SetRepository {
+                repository_id: Some(repository.to_string()),
+            },
+        );
+        send(
+            &mut screen,
+            ScheduledInput::SetAgent {
+                driver: Some("codex".to_owned()),
+            },
+        );
+        send(
+            &mut screen,
+            ScheduledInput::SetTab {
+                tab: ScheduledTab::Paused,
+            },
+        );
+        let state = view(&screen).empty.expect("an empty state");
+        assert_eq!(state.kind, ScheduledEmptyKind::NoMatch);
+        assert_eq!(state.title, "Nothing matches these filters");
+        assert_eq!(
+            state.message,
+            "No paused schedule matches the repository Unknown repository and the agent codex."
+        );
+    }
+
+    #[test]
+    fn an_empty_tab_says_so_without_filters() {
+        let mut screen = loaded(vec![item("Mine", NOW, true)]);
+        send(
+            &mut screen,
+            ScheduledInput::SetTab {
+                tab: ScheduledTab::Paused,
+            },
+        );
+        let view = view(&screen);
+        assert_eq!(
+            view.empty_message.as_deref(),
+            Some("No schedule is paused.")
+        );
+        let state = view.empty.expect("an empty state");
+        assert_eq!(state.kind, ScheduledEmptyKind::EmptyTab);
+        assert!(state.actions.is_empty() && state.examples.is_empty());
+        assert!(view.groups.is_empty());
+    }
+
+    #[test]
+    fn sort_orders_rows_within_groups_and_ungrouped_is_one_headerless_group() {
+        let mut ran_early = last(item("Bravo", NOW, true), ScheduleRunStatus::Completed);
+        if let Some(run) = ran_early.last_run.as_mut() {
+            run.finished_at = Some(UnixMillis(NOW - 5 * HOUR));
+        }
+        let ran_late = last(item("alpha", NOW, true), ScheduleRunStatus::Completed);
+        let never = next_in(item("Charlie", NOW, true), 1);
+        let mut screen = loaded(vec![next_in(ran_early, 2), next_in(ran_late, 9), never]);
+
+        assert_eq!(
+            names(&view(&screen)),
+            ["Charlie", "Bravo", "alpha"],
+            "next run"
+        );
+        send(
+            &mut screen,
+            ScheduledInput::SetSort {
+                sort: ScheduledSort::Name,
+            },
+        );
+        assert_eq!(
+            names(&view(&screen)),
+            ["alpha", "Bravo", "Charlie"],
+            "name, any case"
+        );
+        send(
+            &mut screen,
+            ScheduledInput::SetSort {
+                sort: ScheduledSort::LastRun,
+            },
+        );
+        assert_eq!(
+            names(&view(&screen)),
+            ["alpha", "Bravo", "Charlie"],
+            "most recent run first, never run last"
+        );
+
+        send(
+            &mut screen,
+            ScheduledInput::SetGroupBy {
+                group_by: ScheduledGroupBy::None,
+            },
+        );
+        let view = view(&screen);
+        let [group] = view.groups.as_slice() else {
+            panic!("one group");
+        };
+        assert!(!group.show_header && group.group.is_none());
+        assert_eq!(group.count, 3);
+        assert_eq!(view.toolbar.menus[0].label, "Group: No grouping");
+        assert_eq!(view.toolbar.menus[1].label, "Sort: Last run");
+        assert!(view.sort_choices[2].selected && view.group_choices[1].selected);
+    }
+
+    #[test]
+    fn the_footer_says_runs_happen_here_and_when_the_mac_next_wakes() {
+        use ot_client::WakeSetting;
+        let screen = screen();
+        let at = |wake: Option<&WakeSetting>| {
+            screen
+                .view(&ListContext {
+                    catalog: &Catalog::default(),
+                    setup: None,
+                    wake,
+                })
+                .footer_note
+        };
+        assert_eq!(at(None), "Runs happen on this Mac, only while it is awake.");
+        let on = WakeSetting {
+            enabled: true,
+            supported: true,
+            next_wake_at: Some(UnixMillis(NOW + 3 * HOUR)),
+            error: None,
+        };
+        assert_eq!(
+            at(Some(&on)),
+            "Runs happen on this Mac. It wakes for the next one in 3 h."
+        );
+        let idle = WakeSetting {
+            next_wake_at: None,
+            ..on.clone()
+        };
+        assert_eq!(
+            at(Some(&idle)),
+            "Runs happen on this Mac. It wakes for each one; none is coming up."
+        );
+        let refused = WakeSetting {
+            error: Some("needs an administrator".to_owned()),
+            ..on.clone()
+        };
+        assert_eq!(
+            at(Some(&refused)),
+            "Runs happen on this Mac, only while it is awake: it could not set a wake."
+        );
+        let off = WakeSetting {
+            enabled: false,
+            ..on
+        };
+        assert_eq!(
+            at(Some(&off)),
+            "Runs happen on this Mac, only while it is awake."
+        );
+        let view = view(&screen);
+        assert_eq!(view.footer_link.label, "Wake settings");
+        assert_eq!(
+            view.footer_link.intent,
+            Intent::OpenSettingsPage {
+                page: crate::settings::SettingsPage::General
+            }
+        );
+        assert_eq!(view.key_hints[5].label, "new schedule");
+    }
+
+    #[test]
+    fn the_toolbar_has_the_title_group_sort_and_new_schedule() {
+        let mut screen = loaded(Vec::new());
+        let toolbar = view(&screen).toolbar;
+        assert_eq!(
+            toolbar
+                .breadcrumb
+                .as_ref()
+                .map(BreadcrumbView::text)
+                .as_deref(),
+            Some("Scheduled")
+        );
+        let entries: Vec<&str> = toolbar.menus[1]
+            .entries
+            .iter()
+            .map(|e| e.label.as_str())
+            .collect();
+        assert_eq!(entries, ["Next run", "Name", "Last run"]);
+        let primary = toolbar.primary.expect("primary");
+        assert_eq!(primary.action.label, "New schedule");
+        assert_eq!(
+            primary.action.intent,
+            Intent::OpenScheduleEditor { schedule_id: None }
+        );
+        assert!(primary.action.enabled());
+        screen.set_online(false);
+        assert_eq!(
+            view(&screen)
+                .toolbar
+                .primary
+                .map(|p| p.action.disabled_reason),
+            Some(Some(OFFLINE_REASON.to_owned()))
+        );
+    }
+
+    #[test]
+    fn every_row_menu_has_its_state_action_then_the_same_four() {
+        let screen = loaded(every_state());
+        let view = view(&screen);
+        for row in &view.rows {
+            let labels: Vec<&str> = row.menu.iter().map(|a| a.label.as_str()).collect();
+            assert_eq!(
+                labels[1..],
+                ["Run now", "Edit", "Duplicate", "Delete"],
+                "{}",
+                row.name
+            );
+        }
+        let first = |name: &str| row(&view, name).menu[0].clone();
+        assert_eq!(first("Agent's").label, "Review and approve");
+        assert!(matches!(
+            first("Agent's").intent,
+            Intent::OpenSchedule { .. }
+        ));
+        assert_eq!(first("Busy").label, "Open run");
+        assert!(matches!(
+            first("Busy").intent,
+            Intent::OpenChat { chat_id: Some(_) }
+        ));
+        assert_eq!(first("Broken").label, "Open thread");
+        assert_eq!(first("Blocked").label, "Open thread");
+        assert_eq!(first("Soon").label, "Open");
+        assert_eq!(first("Off").label, "Open");
+        assert_eq!(
+            row(&view, "Agent's").menu[1].disabled_reason.as_deref(),
+            Some(APPROVE_FIRST),
+            "an unapproved schedule cannot run"
+        );
+        assert!(
+            row(&view, "Soon")
+                .menu
+                .iter()
+                .all(ToolbarActionView::enabled)
+        );
+    }
+
+    #[test]
+    fn the_last_run_note_and_history_strip_say_how_it_went() {
+        let mut broken = last(item("Broken", NOW, true), ScheduleRunStatus::Failed);
+        broken.recent_runs = vec![
+            ScheduleRunStatus::Completed,
+            ScheduleRunStatus::Skipped,
+            ScheduleRunStatus::Failed,
+        ];
+        let mut full = blocked("Blocked");
+        full.recent_runs = vec![ScheduleRunStatus::Failed; 8];
+        full.recent_runs.push(ScheduleRunStatus::Completed);
+        let screen = loaded(vec![broken, full, item("Fresh", NOW, true)]);
+        let view = view(&screen);
+
+        let broken = row(&view, "Broken");
+        assert_eq!(broken.last_run_note.text, "Failed 2 h ago: exit code 2");
+        assert_eq!(broken.last_run_note.tone, Tone::Danger);
+        assert_eq!(broken.history.len(), HISTORY_CELLS);
+        let tones: Vec<Option<Tone>> = broken.history.iter().map(|c| c.tone).collect();
+        assert_eq!(
+            tones,
+            [
+                None,
+                None,
+                None,
+                None,
+                Some(Tone::Success),
+                Some(Tone::Neutral),
+                Some(Tone::Danger)
+            ],
+            "padded on the left, newest last"
+        );
+        assert_eq!(broken.history[0].label, "No run");
+
+        let blocked = row(&view, "Blocked");
+        assert_eq!(blocked.last_run_note.text, "2 tool calls blocked 2 h ago");
+        assert_eq!(blocked.last_run_note.tone, Tone::Warning);
+        assert_eq!(blocked.history.len(), HISTORY_CELLS, "at most seven cells");
+        assert_eq!(
+            blocked.history.last().and_then(|c| c.tone),
+            Some(Tone::Warning),
+            "the newest run, blocked, is a warning"
+        );
+
+        let fresh = row(&view, "Fresh");
+        assert_eq!(fresh.last_run_note.text, "Never run");
+        assert!(fresh.history.iter().all(|c| c.tone.is_none()));
+    }
+
+    #[test]
+    fn a_rows_run_now_and_duplicate_write_once_and_settle() {
+        let one = item("One", NOW, true);
+        let id = one.schedule.id;
+        let mut screen = loaded(vec![one, pending("Agent's")]);
+        let run_now = ScheduledInput::RunNow {
+            schedule_id: id.to_string(),
+        };
+        assert_eq!(
+            send(&mut screen, run_now.clone()),
+            [Effect::WriteSchedule {
+                schedule_id: id,
+                write: ScheduleWrite::RunNow
+            }]
+        );
+        assert_eq!(
+            send(&mut screen, run_now.clone()),
+            [],
+            "one write at a time"
+        );
+        let row_now = view(&screen).rows.iter().find(|r| r.name == "One").cloned();
+        assert!(row_now.is_some_and(|r| !r.can_toggle
+            && !r.toggling
+            && r.menu[1].disabled_reason.as_deref() == Some("Saving…")));
+        screen.update(Event::Settled { schedule_id: id });
+        assert_eq!(
+            send(
+                &mut screen,
+                ScheduledInput::Duplicate {
+                    schedule_id: id.to_string()
+                }
+            ),
+            [Effect::WriteSchedule {
+                schedule_id: id,
+                write: ScheduleWrite::Duplicate
+            }]
+        );
+        let effects = screen.update(Event::WriteFailed {
+            schedule_id: id,
+            failure: ClientFailure::new(FailureKind::Other, "disk full"),
+        });
+        assert_eq!(
+            effects,
+            [Effect::Toast(
+                Toast::error("Could not duplicate the schedule", "disk full").with_retry(
+                    "Retry",
+                    Intent::Scheduled {
+                        input: ScheduledInput::Duplicate {
+                            schedule_id: id.to_string()
+                        }
+                    },
+                    RetryTarget::ScheduledList
+                )
+            )]
+        );
+        let agents = view(&screen)
+            .rows
+            .iter()
+            .find(|r| r.name == "Agent's")
+            .map(|r| r.id.clone());
+        assert_eq!(
+            send(
+                &mut screen,
+                ScheduledInput::RunNow {
+                    schedule_id: agents.unwrap_or_default()
+                }
+            ),
+            [],
+            "not before it is approved"
+        );
+    }
+
+    #[test]
+    fn a_rows_delete_asks_first() {
+        let one = item("One", NOW, true);
+        let id = one.schedule.id;
+        let mut screen = loaded(vec![one]);
+        let delete = ScheduledInput::Delete {
+            schedule_id: id.to_string(),
+        };
+        assert_eq!(send(&mut screen, delete.clone()), []);
+        let confirm = view(&screen).delete_confirm.expect("asks");
+        assert_eq!(confirm.title, "Delete \u{201c}One\u{201d}?");
+        assert_eq!(confirm.schedule_id, id.to_string());
+        send(&mut screen, ScheduledInput::CancelDelete);
+        assert_eq!(view(&screen).delete_confirm, None);
+        assert_eq!(
+            send(&mut screen, ScheduledInput::ConfirmDelete),
+            [],
+            "nothing asked"
+        );
+        send(&mut screen, delete);
+        assert_eq!(
+            send(&mut screen, ScheduledInput::ConfirmDelete),
+            [Effect::WriteSchedule {
+                schedule_id: id,
+                write: ScheduleWrite::Delete
+            }]
+        );
+        assert_eq!(view(&screen).delete_confirm, None);
+        screen.remove(id);
+        assert!(view(&screen).rows.is_empty());
     }
 }

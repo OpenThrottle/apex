@@ -948,6 +948,32 @@ impl Store {
         Ok(ScheduleRunsPage { items, next })
     }
 
+    /// The statuses of a schedule's newest `limit` runs, oldest first so the newest is last: the
+    /// list row's history strip. Ordered as the run history is, by `(created_at, id)`.
+    pub async fn recent_schedule_run_statuses(
+        &self,
+        schedule_id: ScheduleId,
+        limit: u32,
+    ) -> Result<Vec<ScheduleRunStatus>, StoreError> {
+        let schedule = schedule_id.to_string();
+        let limit = i64::from(limit);
+        let rows = sqlx::query_scalar!(
+            r#"SELECT status AS "status!" FROM (
+                   SELECT status, created_at, id FROM schedule_runs
+                   WHERE schedule_id = ?1
+                   ORDER BY created_at DESC, id DESC
+                   LIMIT ?2)
+               ORDER BY created_at ASC, id ASC"#,
+            schedule,
+            limit,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|status| status.parse().map_err(StoreError::corrupt))
+            .collect()
+    }
+
     /// The schedule's run that is still going (`QUEUED` or `RUNNING`), newest first if somehow
     /// several (a run-now overlaps on purpose). The overlap check of D9.
     pub async fn open_schedule_run(

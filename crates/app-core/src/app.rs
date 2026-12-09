@@ -261,6 +261,11 @@ pub enum Intent {
     ResumePlan {
         plan_id: String,
     },
+    /// Something on the Scheduled list: a choice, or a row's menu (see
+    /// [`scheduled::ScheduledInput`]).
+    Scheduled {
+        input: scheduled::ScheduledInput,
+    },
     /// Something on the Projects list (see [`ProjectsInput`]).
     Projects {
         input: ProjectsInput,
@@ -1141,6 +1146,11 @@ pub enum Intent {
     OpenScheduleEditor {
         schedule_id: Option<String>,
     },
+    /// Push the editor for a new schedule prefilled from an example (the first-run screen's
+    /// "Start from an example"). Nothing is saved until the user saves.
+    OpenScheduleExample {
+        example: crate::schedule_editor::ScheduleExample,
+    },
     /// On the list or a detail: switch a schedule on or off.
     SetScheduleEnabled {
         schedule_id: String,
@@ -1159,6 +1169,11 @@ pub enum Intent {
     CancelDeleteSchedule,
     /// On a schedule's detail: load the next page of its runs.
     LoadMoreScheduleRuns,
+    /// Something on a schedule's detail without an intent of its own: a tab (see
+    /// [`schedule_detail::ScheduleDetailInput`]).
+    ScheduleDetail {
+        input: schedule_detail::ScheduleDetailInput,
+    },
     /// The device's IANA time zone (`Europe/London`), for new schedules' default. The app reads
     /// `TZ` and `/etc/localtime` itself; a shell that knows better sends this at launch.
     SetDeviceTimezone {
@@ -5264,7 +5279,14 @@ impl App {
                 }
                 effects
             }
-            Some(Route::Scheduled) => self.scheduled.update(scheduled::Event::Opened),
+            Some(Route::Scheduled) => {
+                // The footer says when the Mac next wakes for a run.
+                let mut effects = self.scheduled.update(scheduled::Event::Opened);
+                if self.online() {
+                    effects.push(Effect::LoadWake);
+                }
+                effects
+            }
             Some(Route::Schedule(id)) => {
                 // The list is drawn beside the detail on a wide layout, so it is followed too.
                 let mut effects = self.scheduled.update(scheduled::Event::Opened);
@@ -5699,6 +5721,7 @@ impl App {
                 .as_ref()
                 .filter(|d| d.plan_id() == *plan_id)
                 .map(|d| task::toolbar(d, *task_id)),
+            Some(Route::Schedule(id)) => Some(self.schedule_detail_view(*id).toolbar),
             _ => None,
         }
     }
@@ -5873,14 +5896,14 @@ impl App {
             ),
             Route::Scheduled => (
                 ScreenView::Scheduled {
-                    view: self.scheduled.view(),
+                    view: self.scheduled_view(),
                 },
                 "Scheduled".to_owned(),
             ),
             Route::Schedule(id) => {
                 let view = self.schedule_detail_view(*id);
                 let title = view.name.clone();
-                let list = self.scheduled.view();
+                let list = self.scheduled_view();
                 (ScreenView::ScheduleDetail { view, list }, title)
             }
             Route::ScheduleEditor => {
@@ -5904,7 +5927,7 @@ impl App {
                     Some(Route::Schedule(id)) => Some(self.schedule_detail_view(*id)),
                     _ => None,
                 };
-                let list = self.scheduled.view();
+                let list = self.scheduled_view();
                 (ScreenView::ScheduleEditor { view, list, detail }, title)
             }
             Route::Chat => {
@@ -10233,5 +10256,58 @@ mod tests {
         open(&mut app, &two);
         assert_eq!(untimed(press_retry(&mut app)), []);
         assert!(app.view().toasts.iter().any(|t| t.id == toast_id));
+    }
+
+    #[test]
+    fn a_schedule_worktrees_open_in_terminal_opens_a_shell_in_its_folder() {
+        let mut app = app();
+        let one = scheduled::tests::item("one", 1, true);
+        let id = one.schedule.id;
+        intent(
+            &mut app,
+            Intent::OpenSchedule {
+                schedule_id: id.to_string(),
+            },
+        );
+        let checkout_id = ot_client::domain::CheckoutId::new_v7();
+        app.update(Event::ScheduleDetail(schedule_detail::Event::Worktrees {
+            schedule_id: id,
+            event: crate::scheduled_worktrees::Event::Loaded {
+                token: 1,
+                rows: vec![ot_client::ScheduledWorktree {
+                    checkout_id,
+                    path: "/w/one-1".to_owned(),
+                    branch: Some("schedule/one/1".to_owned()),
+                    repository_id: ot_client::domain::RepositoryId::new_v7(),
+                    repository_name: "apex".to_owned(),
+                    schedule_id: id,
+                    schedule_name: Some("one".to_owned()),
+                    run_id: ot_client::domain::ScheduleRunId::new_v7(),
+                    run_status: ot_client::domain::ScheduleRunStatus::Completed,
+                    run_at: ot_client::domain::UnixMillis(1),
+                    chat_id: None,
+                    state: ot_client::ScheduledWorktreeState::Clean,
+                    dirty: false,
+                    unpushed: false,
+                    in_use: false,
+                    thread_checkout_ids: Vec::new(),
+                }],
+            },
+        }));
+        let effects = intent(
+            &mut app,
+            Intent::ScheduleDetail {
+                input: schedule_detail::ScheduleDetailInput::OpenWorktreeTerminal {
+                    checkout_id: checkout_id.to_string(),
+                },
+            },
+        );
+        assert!(
+            effects.iter().any(|e| matches!(
+                e,
+                Effect::OpenTerminal { checkout_id: Some(c) } if *c == checkout_id
+            )),
+            "{effects:?}"
+        );
     }
 }

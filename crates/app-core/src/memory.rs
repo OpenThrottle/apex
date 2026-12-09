@@ -2251,10 +2251,10 @@ impl AppClient for MemoryDaemon {
 
     async fn remove_clean_scheduled_worktrees(
         &self,
-        _schedule: Option<ot_client::domain::ScheduleId>,
+        schedule: Option<ot_client::domain::ScheduleId>,
     ) -> Fallible<ot_client::WorktreeRemoval> {
         self.reach()?;
-        Ok(self.remove_clean_scheduled_worktrees_now())
+        Ok(self.remove_clean_scheduled_worktrees_now(schedule))
     }
 
     async fn prune_schedule_branches(&self) -> Fallible<Vec<ot_client::PrunedBranch>> {

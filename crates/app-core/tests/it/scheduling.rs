@@ -9,8 +9,8 @@ use crate::common::Frames;
 use ot_app_core::driver::{self, Controller, Demo, Options, ViewSink};
 use ot_app_core::memory::MemoryDaemon;
 use ot_app_core::{
-    AppConfig, AppView, Intent, ScheduleDetailView, ScheduleEditorView, ScheduleKind,
-    ScheduledView, ScreenView, Tab,
+    AppConfig, AppView, Intent, ScheduleDetailView, ScheduleEditorView, ScheduleExample,
+    ScheduleKind, ScheduledInput, ScheduledTab, ScheduledView, ScreenView, Tab,
 };
 
 fn start(daemon: &MemoryDaemon) -> (Controller, Arc<Frames>) {
@@ -141,6 +141,57 @@ async fn the_list_says_when_each_schedule_runs_and_how_its_last_run_went() -> an
 }
 
 #[tokio::test]
+async fn the_list_filters_by_tab_and_a_rows_menu_runs_it_now() -> anyhow::Result<()> {
+    let daemon = quick();
+    let (controller, frames) = start(&daemon);
+    let view = open_list(&controller, &frames).await?;
+    let id = row_id(&view, "Dependency check")?;
+    controller.intent(Intent::Scheduled {
+        input: ScheduledInput::SetTab {
+            tab: ScheduledTab::Paused,
+        },
+    });
+    let paused = frames
+        .until("the Paused tab", |v| {
+            list(v).is_some_and(|l| l.tab == ScheduledTab::Paused)
+        })
+        .await?;
+    let paused = list(&paused).ok_or_else(|| anyhow::anyhow!("list"))?;
+    assert!(paused.rows.iter().all(|r| !r.enabled));
+    assert_eq!(paused.tabs[3].count, Some(paused.rows.len() as u32));
+
+    controller.intent(Intent::Scheduled {
+        input: ScheduledInput::SetTab {
+            tab: ScheduledTab::All,
+        },
+    });
+    let all = frames
+        .until("the All tab", |v| {
+            list(v).is_some_and(|l| l.tab == ScheduledTab::All)
+        })
+        .await?;
+    let never_ran = list(&all)
+        .and_then(|l| l.rows.iter().find(|r| r.id == id))
+        .is_some_and(|r| r.last_run.is_none() && r.menu[1].label == "Run now");
+    assert!(never_ran, "the demo's dependency check has not run yet");
+    controller.intent(Intent::Scheduled {
+        input: ScheduledInput::RunNow {
+            schedule_id: id.clone(),
+        },
+    });
+    frames
+        .until("a run started from the row", |v| {
+            list(v).is_some_and(|l| {
+                l.rows
+                    .iter()
+                    .any(|r| r.id == id && r.last_run.is_some() && r.menu[1].enabled())
+            })
+        })
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn the_detail_shows_runs_that_open_their_chats_and_run_now_adds_one() -> anyhow::Result<()> {
     let daemon = quick();
     let (controller, frames) = start(&daemon);
@@ -166,6 +217,16 @@ async fn the_detail_shows_runs_that_open_their_chats_and_run_now_adds_one() -> a
     assert_eq!(d.repository_name, "apex");
     assert_eq!(d.runs_on, "Runs on this Mac");
     assert!(d.can_run_now && d.can_edit && d.can_duplicate && d.can_delete);
+    // The shell's route toolbar is the detail's: Scheduled / name, with Run now as the primary.
+    let toolbar = view
+        .toolbar
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("toolbar"))?;
+    assert_eq!(toolbar, &d.toolbar);
+    assert_eq!(
+        toolbar.breadcrumb.as_ref().map(|b| b.current.as_str()),
+        Some("Daily digest")
+    );
     let skipped = d
         .runs
         .iter()
@@ -344,6 +405,38 @@ async fn open_editor(
                 .is_some_and(|e| e.ready && !e.repositories.is_empty() && !e.preview.is_empty())
         })
         .await
+}
+
+#[tokio::test]
+async fn an_example_opens_the_editor_prefilled_and_saves_nothing_until_saved() -> anyhow::Result<()>
+{
+    let daemon = quick();
+    let (controller, frames) = start(&daemon);
+    open_list(&controller, &frames).await?;
+    let example = ScheduleExample::DependencyCheck;
+    controller.intent(Intent::OpenScheduleExample { example });
+    let view = frames
+        .until("the prefilled editor", |v| {
+            editor(v).is_some_and(|e| e.ready && !e.preview.is_empty())
+        })
+        .await?;
+    let e = editor(&view).ok_or_else(|| anyhow::anyhow!("editor"))?;
+    assert!(e.is_new && e.schedule_id.is_none());
+    assert_eq!(e.name, example.name());
+    assert_eq!(e.prompt, example.prompt());
+    assert_eq!(e.kind, ScheduleKind::AtTime);
+    assert_eq!(
+        e.preview_description.as_deref(),
+        Some("Mondays at 10:00 (Europe/London)")
+    );
+
+    // Leaving without saving creates nothing.
+    controller.intent(Intent::Back);
+    let view = frames
+        .until("back on the list", |v| list(v).is_some())
+        .await?;
+    assert_eq!(list(&view).map(|l| l.rows.len()), Some(5));
+    Ok(())
 }
 
 #[tokio::test]

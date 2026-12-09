@@ -47,6 +47,87 @@ const KEEP_DAYS_DESCRIPTION: &str = "Also remove such worktrees older than this 
 const DEFAULT_CRON: &str = "0 9 * * 1-5";
 const CRON_HINT: &str = "Five fields: minute hour day-of-month month day-of-week, such as 0 9 1,15 * *. Never every minute.";
 
+/// A ready-made schedule the first-run screen offers ("Start from an example"). Picking one opens
+/// the editor for a new schedule with its name, prompt and timing filled in; nothing is saved until
+/// the user saves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ScheduleExample {
+    /// Weekdays at 09:00: what changed since yesterday.
+    MorningBriefing,
+    /// Mondays at 10:00: outdated or vulnerable dependencies.
+    DependencyCheck,
+    /// Every day at 02:00: run the tests and explain a failure.
+    NightlyTests,
+}
+
+impl ScheduleExample {
+    /// The examples in the order the first-run screen lists them.
+    pub const ALL: [Self; 3] = [
+        Self::MorningBriefing,
+        Self::DependencyCheck,
+        Self::NightlyTests,
+    ];
+
+    /// The schedule's name, prefilled in the editor.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::MorningBriefing => "Morning briefing",
+            Self::DependencyCheck => "Weekly dependency check",
+            Self::NightlyTests => "Nightly test run",
+        }
+    }
+
+    /// What it does, in a few words, under its name on the first-run screen.
+    #[must_use]
+    pub const fn summary(self) -> &'static str {
+        match self {
+            Self::MorningBriefing => "What changed since yesterday, and what needs you today",
+            Self::DependencyCheck => "Update outdated or vulnerable dependencies in a pull request",
+            Self::NightlyTests => "Run the tests and explain anything that fails",
+        }
+    }
+
+    /// The prompt, prefilled in the editor.
+    #[must_use]
+    pub const fn prompt(self) -> &'static str {
+        match self {
+            Self::MorningBriefing => {
+                "Summarize what changed in this repository since yesterday morning: merged pull \
+                 requests, new issues and failing checks. Lead with anything that needs me today."
+            }
+            Self::DependencyCheck => {
+                "Check this repository's dependencies for outdated or vulnerable versions. Update \
+                 the ones that are safe to update, run the tests, and open a pull request with \
+                 what changed and why."
+            }
+            Self::NightlyTests => {
+                "Run the full test suite on the default branch. If anything fails, find the cause \
+                 and write up what broke, since which commit, and the likely fix."
+            }
+        }
+    }
+
+    /// The timing, prefilled in the editor.
+    #[must_use]
+    pub fn spec(self) -> ScheduleSpec {
+        match self {
+            Self::MorningBriefing => ScheduleSpec::AtTime {
+                time: "09:00".to_owned(),
+                weekdays: Weekday::WEEKDAYS.to_vec(),
+            },
+            Self::DependencyCheck => ScheduleSpec::AtTime {
+                time: "10:00".to_owned(),
+                weekdays: vec![Weekday::Mon],
+            },
+            Self::NightlyTests => ScheduleSpec::AtTime {
+                time: "02:00".to_owned(),
+                weekdays: Weekday::ALL.to_vec(),
+            },
+        }
+    }
+}
+
 /// The device's IANA time zone: the `TZ` variable, else the target of `/etc/localtime`, else
 /// `UTC`. Kept simple on purpose (no tz database here): a shell that knows better sends
 /// `Intent::SetDeviceTimezone`.
@@ -75,8 +156,7 @@ pub enum ScheduleKind {
     Once,
     /// Every N minutes, hours or days.
     Interval,
-    /// A 5-field cron expression, for patterns the others cannot say (the editor's Advanced
-    /// section; the segmented control shows the other three).
+    /// A 5-field cron expression, for patterns the others cannot say.
     Cron,
 }
 
@@ -281,7 +361,7 @@ pub struct ScheduleEditorView {
     /// Interval: the number as typed, and the unit.
     pub every: String,
     pub unit_choices: Vec<IntervalUnitChoiceView>,
-    /// Advanced, Cron: the expression as typed.
+    /// Cron: the expression as typed.
     pub cron: String,
     /// Under the cron field: what the five fields are.
     pub cron_hint: String,
@@ -513,6 +593,18 @@ impl ScheduleEditorScreen {
         }
     }
 
+    /// An editor for a new schedule prefilled from `example`: its name, prompt and timing. The
+    /// rest (where it runs, the agent, the options) is a new schedule's default. Nothing is saved
+    /// until the user saves.
+    #[must_use]
+    pub fn from_example(clock: Clock, timezone: String, example: ScheduleExample) -> Self {
+        let mut screen = Self::create(clock, timezone);
+        example.name().clone_into(&mut screen.name);
+        example.prompt().clone_into(&mut screen.prompt);
+        screen.set_spec(&example.spec());
+        screen
+    }
+
     pub(crate) const fn token(&self) -> u64 {
         self.token
     }
@@ -559,7 +651,22 @@ impl ScheduleEditorScreen {
                 self.base_branch.clear();
             }
         }
-        match &draft.spec {
+        self.set_spec(&draft.spec);
+        self.timezone.clone_from(&draft.timezone);
+        self.misfire = draft.misfire;
+        self.timeout = draft.timeout_minutes.to_string();
+        self.notify_on_success = draft.notify_on_success;
+        self.allowed_commands = draft.allowed_commands.join("\n");
+        self.keep_worktrees = draft.keep_worktrees.to_string();
+        self.keep_days = draft.keep_days.map_or_else(String::new, |d| d.to_string());
+        self.enabled = item.schedule.enabled;
+        self.original = Some(item.clone());
+        self.normalize();
+    }
+
+    /// The When fields for `spec`.
+    fn set_spec(&mut self, spec: &ScheduleSpec) {
+        match spec {
             ScheduleSpec::AtTime { time, weekdays } => {
                 self.kind = ScheduleKind::AtTime;
                 self.time.clone_from(time);
@@ -581,16 +688,6 @@ impl ScheduleEditorScreen {
                 self.cron.clone_from(expression);
             }
         }
-        self.timezone.clone_from(&draft.timezone);
-        self.misfire = draft.misfire;
-        self.timeout = draft.timeout_minutes.to_string();
-        self.notify_on_success = draft.notify_on_success;
-        self.allowed_commands = draft.allowed_commands.join("\n");
-        self.keep_worktrees = draft.keep_worktrees.to_string();
-        self.keep_days = draft.keep_days.map_or_else(String::new, |d| d.to_string());
-        self.enabled = item.schedule.enabled;
-        self.original = Some(item.clone());
-        self.normalize();
     }
 
     #[must_use]
@@ -1356,8 +1453,9 @@ impl ScheduleEditorScreen {
                 .then(|| SUPERVISED_WARNING.to_owned()),
             kinds: [
                 (ScheduleKind::AtTime, "At a time"),
+                (ScheduleKind::Interval, "Every"),
                 (ScheduleKind::Once, "Once"),
-                (ScheduleKind::Interval, "Every…"),
+                (ScheduleKind::Cron, "Cron"),
             ]
             .into_iter()
             .map(|(kind, label)| ScheduleKindChoiceView {
@@ -1795,14 +1893,27 @@ mod tests {
     }
 
     #[test]
-    fn cron_is_an_advanced_kind_that_previews_a_valid_expression() {
+    fn cron_is_a_kind_that_previews_a_valid_expression() {
         let mut rig = rig();
-        // The segmented control offers the three simple kinds; Cron is chosen in Advanced.
-        assert_eq!(rig.screen.view().kinds.len(), 3);
+        // The When control offers every kind, in the editor's order.
+        let labels: Vec<String> = rig
+            .screen
+            .view()
+            .kinds
+            .iter()
+            .map(|k| k.label.clone())
+            .collect();
+        assert_eq!(labels, ["At a time", "Every", "Once", "Cron"]);
         let effects = rig.screen.update(Event::KindSelected(ScheduleKind::Cron));
         let view = rig.screen.view();
         assert_eq!(view.kind, ScheduleKind::Cron);
-        assert!(view.kinds.iter().all(|k| !k.selected));
+        let selected: Vec<ScheduleKind> = view
+            .kinds
+            .iter()
+            .filter(|k| k.selected)
+            .map(|k| k.kind)
+            .collect();
+        assert_eq!(selected, [ScheduleKind::Cron]);
         assert!(matches!(
             effects.as_slice(),
             [Effect::PreviewSchedule {

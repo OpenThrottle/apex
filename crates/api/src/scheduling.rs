@@ -1,12 +1,15 @@
 //! Wire types of the `scheduling.*` methods (plan 9be2c046).
 
-use ot_domain::{Chat, ChatTurn, Schedule, ScheduleRun, UnixMillis};
+use ot_domain::{Chat, ChatTurn, Schedule, ScheduleRun, ScheduleRunStatus, UnixMillis};
 use serde::{Deserialize, Serialize};
 
 /// How many runs `scheduling.runs` returns when the caller names no limit.
 pub const SCHEDULE_RUNS_DEFAULT: u32 = 50;
 /// The most runs one `scheduling.runs` call returns.
 pub const SCHEDULE_RUNS_MAX: u32 = 200;
+
+/// How many recent run statuses a [`ScheduleListItem`] carries.
+pub const SCHEDULE_RECENT_RUNS: u32 = 7;
 
 /// The page size `scheduling.runs` uses for a requested `limit`.
 #[must_use]
@@ -25,6 +28,10 @@ pub struct ScheduleListItem {
     pub description: String,
     /// The newest run, if it has ever fired or been skipped.
     pub last_run: Option<ScheduleRun>,
+    /// The statuses of the newest runs, at most [`SCHEDULE_RECENT_RUNS`], oldest first so the
+    /// newest is last: the list row's history strip.
+    #[serde(default)]
+    pub recent_runs: Vec<ScheduleRunStatus>,
 }
 
 /// What `scheduling.preview` returns before a schedule is saved.

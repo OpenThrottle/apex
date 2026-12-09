@@ -1,23 +1,33 @@
-//! Scheduled runs: the schedule list and one schedule's detail. A wide window shows both side by
-//! side (and the editor over them as a modal); a narrow one shows the list, then the detail.
-//! Every label, flag and reason comes from the model; nothing here decides anything.
+//! Scheduled runs: the schedule list, or one schedule's detail (`schedule_detail.rs`) in its
+//! place, and the editor as a modal over either. Every label, flag and reason comes from the model; nothing here decides
+//! anything.
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    Intent, ScheduleDetailView, ScheduleEditorView, ScheduleRowView, ScheduleRunRowView,
-    ScheduledView, Tone,
+    Intent, ScheduleDetailView, ScheduleEditorView, ScheduleGroupView, ScheduleRowView,
+    ScheduledEmptyKind, ScheduledEmptyView, ScheduledFilterView, ScheduledGroup, ScheduledInput,
+    ScheduledTab, ScheduledView, ToolbarActionView,
 };
 
-use crate::chat_list::open_chat;
-use crate::common::{ActionButton, Dot, Empty, Icon, Modal, Pill, Switch, Wide, send, tone};
+use crate::chat_list::ChoiceButton;
+use crate::common::{Dot, Icon, Modal, Switch, send, tone};
+use crate::issues::{FilterBox, ICON_SEARCH};
+use crate::page::{ListGroup, ListKeys};
+use crate::popover_list::{SearchPopover, UnderlineTabs};
+use crate::schedule_detail::ScheduleDetailScreen;
 use crate::schedule_editor::ScheduleEditorModal;
 use crate::shell::ScreenBanner;
 
 pub(crate) const ICON_CLOCK: &str = "M12 7v5l3 2M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18z";
-const ICON_CHEVRON: &str = "M9 6l6 6l-6 6";
+const ICON_MORE: &str = "M5 12h.01M12 12h.01M19 12h.01";
+const ICON_LOCK: &str = "M8 11V8a4 4 0 0 1 8 0v3M6 11h12v9H6z";
 
-/// The Scheduled tab: the list and the open schedule, and the editor as a modal over them. The
-/// list is carried with the detail and the editor, so it stays live beside them.
+fn list_input(input: ScheduledInput) {
+    send(Intent::Scheduled { input });
+}
+
+/// The Scheduled tab: the list, or the open schedule in its place, and the editor as a modal over
+/// either.
 #[component]
 pub fn ScheduledLayout(
     list: ScheduledView,
@@ -25,34 +35,10 @@ pub fn ScheduledLayout(
     editor: Option<ScheduleEditorView>,
     online: bool,
 ) -> Element {
-    let wide: Wide = use_context();
-    let selected = detail.as_ref().map(|d| d.schedule_id.clone());
     rsx! {
-        if wide.0() {
-            div { class: "sched wide",
-                div { class: "sched-list",
-                    ScheduleListScreen { view: list.clone(), selected: selected.clone(), wide: true }
-                }
-                div { class: "sched-pane",
-                    match detail {
-                        Some(view) => rsx! { ScheduleDetailScreen { view, wide: true } },
-                        None => rsx! { Empty { text: "Select a schedule, or create one." } },
-                    }
-                }
-            }
-        } else {
-            div { class: "sched",
-                match (detail, list) {
-                    (Some(view), _) => rsx! {
-                        div { class: "sched-pane", ScheduleDetailScreen { view, wide: false } }
-                    },
-                    (None, view) => rsx! {
-                        div { class: "sched-pane",
-                            ScheduleListScreen { view, selected: None, wide: false }
-                        }
-                    },
-                }
-            }
+        match detail {
+            Some(view) => rsx! { ScheduleDetailScreen { view } },
+            None => rsx! { ScheduleListScreen { view: list } },
         }
         if let Some(view) = editor {
             ScheduleEditorModal { view, online }
@@ -60,33 +46,224 @@ pub fn ScheduledLayout(
     }
 }
 
+/// The list (artboard 1): the filter box, Group, Sort and New schedule in the header, the tabs and
+/// filters, the grouped rows, and the footer with the keys and where runs happen.
 #[component]
-pub fn ScheduleListScreen(view: ScheduledView, selected: Option<String>, wide: bool) -> Element {
+pub fn ScheduleListScreen(view: ScheduledView) -> Element {
+    let groups = view.group_choices.clone();
+    let sorts = view.sort_choices.clone();
+    let can_create = view.can_create;
+    let create_tip = if can_create {
+        String::new()
+    } else {
+        view.create_disabled_reason.clone().unwrap_or_default()
+    };
+    let tab_inputs: Vec<ScheduledTab> = ScheduledTab::ALL.to_vec();
+    let footer_link = view.footer_link.clone();
+    // Nothing to tab between or filter yet: the first-run screen stands alone under the header.
+    let rows = view.rows.clone();
+    let first_run = view
+        .empty
+        .as_ref()
+        .is_some_and(|e| e.kind == ScheduledEmptyKind::FirstRun);
     rsx! {
-        div { class: "screen",
-            ScreenBanner { banner: view.banner.clone(), tone: view.banner_tone }
-            div { class: "actions",
-                ActionButton {
-                    label: "New schedule",
-                    primary: true,
-                    enabled: view.can_create,
-                    reason: view.create_disabled_reason.clone(),
-                    onclick: move |()| send(Intent::OpenScheduleEditor { schedule_id: None }),
+        div { class: "issues sched-list", "data-list-keys": "",
+            ListKeys {
+                onnew: move |()| {
+                    if can_create {
+                        send(Intent::OpenScheduleEditor { schedule_id: None });
+                    }
+                },
+                onrow: move |(key, id): (char, String)| {
+                    let Some(row) = rows.iter().find(|r| r.id == id) else {
+                        return;
+                    };
+                    let intent = match key {
+                        'e' => row.toggle_key.clone(),
+                        'r' => row.run_now_key.clone(),
+                        'd' => row.duplicate_key.clone(),
+                        _ => None,
+                    };
+                    if let Some(intent) = intent {
+                        send(intent);
+                    }
+                },
+            }
+            div { class: "issues-head",
+                FilterBox {
+                    id: "scheduled-filter",
+                    label: "Filter schedules",
+                    value: view.filter.clone(),
+                    placeholder: view.filter_placeholder.clone(),
+                    focus: 0_u64,
+                    oncommit: |text: String| list_input(ScheduledInput::SetFilter { text }),
+                }
+                div { class: "plans-toolbar-actions",
+                    ChoiceButton {
+                        label: "Group",
+                        options: groups.iter().map(|c| (c.label.clone(), c.selected)).collect::<Vec<_>>(),
+                        onpick: move |index: usize| {
+                            if let Some(choice) = groups.get(index) {
+                                list_input(ScheduledInput::SetGroupBy {
+                                    group_by: choice.group_by,
+                                });
+                            }
+                        },
+                    }
+                    ChoiceButton {
+                        label: "Sort",
+                        options: sorts.iter().map(|c| (c.label.clone(), c.selected)).collect::<Vec<_>>(),
+                        onpick: move |index: usize| {
+                            if let Some(choice) = sorts.get(index) {
+                                list_input(ScheduledInput::SetSort {
+                                    sort: choice.sort,
+                                });
+                            }
+                        },
+                    }
+                    button {
+                        r#type: "button",
+                        class: "btn primary toolbar-btn",
+                        aria_keyshortcuts: "N",
+                        disabled: !can_create,
+                        title: "{create_tip}",
+                        onclick: |_| send(Intent::OpenScheduleEditor { schedule_id: None }),
+                        "New schedule"
+                        kbd { class: "issues-kbd", aria_hidden: "true", "N" }
+                    }
                 }
             }
-            if let Some(message) = &view.empty_message {
-                Empty { text: message.clone() }
-            } else if view.loading && view.rows.is_empty() {
-                Empty { text: "Loading…" }
-            } else {
-                ul { class: "card list",
-                    for row in view.rows.iter() {
-                        li { key: "{row.id}",
-                            ScheduleRow {
-                                row: row.clone(),
-                                selected: selected.as_deref() == Some(row.id.as_str()),
-                                wide,
-                                open_id: selected.clone(),
+            ScreenBanner { banner: view.banner.clone(), tone: view.banner_tone }
+            if !first_run {
+                div { class: "plans-tabs issues-tabs",
+                    UnderlineTabs {
+                        label: "Schedules",
+                        tabs: view.tabs.clone(),
+                        onpick: move |index: usize| {
+                            if let Some(tab) = tab_inputs.get(index) {
+                                list_input(ScheduledInput::SetTab { tab: *tab });
+                            }
+                        },
+                    }
+                    div { class: "issues-filters",
+                        for filter in view.filters.iter() {
+                            FilterButton { key: "{filter.label}", filter: filter.clone() }
+                        }
+                        if view.can_clear_filters {
+                            button {
+                                r#type: "button",
+                                class: "issues-filter-btn clear",
+                                onclick: |_| list_input(ScheduledInput::ClearFilters),
+                                "Clear filters"
+                            }
+                        }
+                    }
+                }
+            }
+            div { class: "issues-list",
+                if let Some(state) = view.empty.clone() {
+                    ListEmpty { state }
+                } else if view.loading && view.rows.is_empty() {
+                    div { class: "empty", span { class: "spinner", "Loading…" } }
+                } else {
+                    for group in view.groups.iter() {
+                        ScheduleGroup { key: "{group.label}", group: group.clone() }
+                    }
+                }
+            }
+            div { class: "issues-keys sched-foot",
+                for hint in view.key_hints.iter() {
+                    span { key: "{hint.keys}",
+                        kbd { class: "issues-kbd", "{hint.keys}" }
+                        " {hint.label}"
+                    }
+                }
+                span { class: "issues-keys-end sched-foot-note",
+                    span { "{view.footer_note}" }
+                    button {
+                        r#type: "button",
+                        class: "link",
+                        disabled: !footer_link.enabled(),
+                        title: footer_link.disabled_reason.clone().unwrap_or_default(),
+                        onclick: {
+                            let intent = footer_link.intent.clone();
+                            move |_| send(intent.clone())
+                        },
+                        "{footer_link.label}"
+                    }
+                }
+            }
+            if let Some(confirm) = &view.delete_confirm {
+                Modal {
+                    title: confirm.title.clone(),
+                    small: true,
+                    onclose: move |()| list_input(ScheduledInput::CancelDelete),
+                    footer: rsx! {
+                        span { class: "spacer" }
+                        button {
+                            class: "btn",
+                            onclick: move |_| list_input(ScheduledInput::CancelDelete),
+                            "Cancel"
+                        }
+                        button {
+                            class: "btn danger",
+                            onclick: move |_| list_input(ScheduledInput::ConfirmDelete),
+                            "{confirm.confirm_label}"
+                        }
+                    },
+                    p { class: "para", "{confirm.message}" }
+                }
+            }
+        }
+    }
+}
+
+/// A filter under the tabs: a dashed button (solid once set). Repository and Agent open a
+/// searchable list of their choices; Made by an agent toggles.
+/// What shows in place of rows. The first-run screen (artboard 4) has the clock on the heading's
+/// line, New schedule and the examples; no match names the filters in the way and offers Clear
+/// filters (artboard 5). Loading is a spinner; an empty tab or offline is a plain line.
+#[component]
+fn ListEmpty(state: ScheduledEmptyView) -> Element {
+    let icon = match state.kind {
+        ScheduledEmptyKind::FirstRun => Some(ICON_CLOCK),
+        ScheduledEmptyKind::NoMatch => Some(ICON_SEARCH),
+        _ => None,
+    };
+    if state.kind == ScheduledEmptyKind::Loading {
+        return rsx! {
+            div { class: "empty", span { class: "spinner", "{state.title}" } }
+        };
+    }
+    rsx! {
+        EmptyState {
+            icon,
+            title: state.title.clone(),
+            message: state.message.clone(),
+            actions: state.actions.clone(),
+            heading_level: 2_u8,
+        }
+        if !state.examples.is_empty() {
+            section { class: "sched-examples", aria_label: "{state.examples_title}",
+                div { class: "sched-examples-title", "{state.examples_title}" }
+                ul { class: "sched-example-list",
+                    for example in state.examples.iter() {
+                        li { key: "{example.title}",
+                            button {
+                                r#type: "button",
+                                class: "sched-example",
+                                aria_label: "{example.action.label}",
+                                disabled: !example.action.enabled(),
+                                title: example.action.disabled_reason.clone().unwrap_or_default(),
+                                onclick: {
+                                    let intent = example.action.intent.clone();
+                                    move |_| send(intent.clone())
+                                },
+                                span { class: "sched-example-head",
+                                    span { class: "sched-example-title", "{example.title}" }
+                                    span { class: "sched-example-timing", "{example.timing_label}" }
+                                }
+                                span { class: "sched-example-summary", "{example.summary}" }
                             }
                         }
                     }
@@ -96,55 +273,198 @@ pub fn ScheduleListScreen(view: ScheduledView, selected: Option<String>, wide: b
     }
 }
 
+/// An empty state's block: the icon on the heading's line (decided on the canvas: inline, not
+/// above), the message, and its buttons with the first one primary. The list and the detail's
+/// Runs tab both draw it.
 #[component]
-fn ScheduleRow(
-    row: ScheduleRowView,
-    selected: bool,
-    wide: bool,
-    open_id: Option<String>,
+pub(crate) fn EmptyState(
+    icon: Option<&'static str>,
+    title: String,
+    message: String,
+    actions: Vec<ToolbarActionView>,
+    heading_level: u8,
 ) -> Element {
-    let id = row.id.clone();
-    let class = if selected {
-        "row sched-row selected"
-    } else {
-        "row sched-row"
+    let heading = rsx! {
+        if let Some(d) = icon {
+            Icon { d, class: "sched-empty-icon" }
+        }
+        span { "{title}" }
     };
     rsx! {
-        div { class: "{class}",
-            button {
-                class: "row-open",
-                onclick: {
-                    let id = id.clone();
-                    move |_| {
-                        // Beside the list, opening another schedule replaces the one open.
-                        if wide && open_id.as_deref().is_some_and(|open| open != id) {
-                            send(Intent::Back);
+        section { class: "sched-empty", aria_label: "{title}",
+            if heading_level <= 2 {
+                h2 { class: "sched-empty-title", {heading} }
+            } else {
+                h3 { class: "sched-empty-title small", {heading} }
+            }
+            if !message.is_empty() {
+                p { class: "sched-empty-text", "{message}" }
+            }
+            if !actions.is_empty() {
+                div { class: "sched-empty-actions",
+                    for (at , action) in actions.iter().enumerate() {
+                        button {
+                            key: "{at}",
+                            r#type: "button",
+                            class: if at == 0 { "btn primary" } else { "btn" },
+                            disabled: !action.enabled(),
+                            title: action.disabled_reason.clone().unwrap_or_default(),
+                            onclick: {
+                                let intent = action.intent.clone();
+                                move |_| send(intent.clone())
+                            },
+                            "{action.label}"
                         }
-                        send(Intent::OpenSchedule { schedule_id: id.clone() });
                     }
-                },
-                div { class: "row-title", "{row.name}" }
-                if row.approval_pending {
-                    div { class: "sched-last",
-                        Pill { label: "Needs approval", tone: Tone::Warning }
-                    }
-                }
-                div { class: "row-sub clamp", "{row.schedule_label}" }
-                div { class: "row-sub", "{row.next_run_label}" }
-                if let Some(last) = &row.last_run {
-                    div { class: "sched-last",
-                        Pill { label: last.status_label.clone(), tone: last.tone }
-                        span { class: "row-sub", "{last.when_label}" }
-                    }
-                    if let Some(reason) = &last.reason {
-                        div { class: "row-sub clamp", "{reason}" }
-                    }
-                }
-                if let Some(cron) = &row.imported_cron {
-                    div { class: "row-sub warn mono", "Imported cron: {cron}" }
                 }
             }
-            div { class: "sched-toggle",
+        }
+    }
+}
+
+#[component]
+fn FilterButton(filter: ScheduledFilterView) -> Element {
+    let mut open = use_signal(|| false);
+    let menu = filter.toggle.is_none();
+    let toggle = filter.toggle.clone();
+    let choices = filter.choices.clone();
+    let items: Vec<ot_app_core::PopoverItem> = choices
+        .iter()
+        .enumerate()
+        .map(|(at, c)| ot_app_core::PopoverItem::new(at.to_string(), c.label.clone()))
+        .collect();
+    let selected = choices
+        .iter()
+        .position(|c| c.selected)
+        .map(|at| at.to_string());
+    rsx! {
+        div { class: "issue-menu end",
+            button {
+                r#type: "button",
+                class: if filter.active { "issues-filter-btn active" } else { "issues-filter-btn" },
+                aria_haspopup: if menu { "dialog" } else { "false" },
+                aria_expanded: if menu { "{open()}" } else { "" },
+                aria_pressed: if menu { "" } else { "{filter.active}" },
+                onclick: move |_| match &toggle {
+                    Some(input) => list_input(input.clone()),
+                    None => open.toggle(),
+                },
+                "{filter.label}"
+                if let Some(value) = &filter.value {
+                    span { class: "issues-filter-value", "{value}" }
+                }
+            }
+            if open() {
+                SearchPopover {
+                    label: "Filter by {filter.label.to_lowercase()}",
+                    heading: filter.label.clone(),
+                    placeholder: "Search",
+                    items,
+                    selected,
+                    on_select: move |id: String| {
+                        open.set(false);
+                        if let Some(choice) = id.parse::<usize>().ok().and_then(|at| choices.get(at)) {
+                            list_input(choice.input.clone());
+                        }
+                    },
+                    on_close: move |()| open.set(false),
+                    footer: None,
+                }
+            }
+        }
+    }
+}
+
+/// A group's header (label and count) over its rows.
+#[component]
+fn ScheduleGroup(group: ScheduleGroupView) -> Element {
+    rsx! {
+        ListGroup {
+            label: group.label.clone(),
+            count: group.count,
+            note: None,
+            group_tone: group.tone,
+            show_header: group.show_header,
+            for row in group.rows.iter() {
+                ScheduleRow { key: "{row.id}", row: row.clone() }
+            }
+        }
+    }
+}
+
+/// One schedule: status dot, name over timing · repository · agent, the last-run note, the
+/// history strip, the next run, the Enabled switch and the ⋯ menu. The row opens the schedule.
+#[component]
+fn ScheduleRow(row: ScheduleRowView) -> Element {
+    let id = row.id.clone();
+    let open = move |id: &str| {
+        send(Intent::OpenSchedule {
+            schedule_id: id.to_owned(),
+        })
+    };
+    let meta_tip = row
+        .imported_cron
+        .as_ref()
+        .map(|cron| format!("Imported cron, not translated: {cron}"))
+        .unwrap_or_default();
+    let next_class = if row.enabled && !row.approval_pending {
+        "sched-row-next"
+    } else {
+        "sched-row-next muted"
+    };
+    rsx! {
+        li {
+            class: "pg-row sched-row",
+            tabindex: "0",
+            "data-id": "{row.id}",
+            "data-row-keys": "erd",
+            aria_keyshortcuts: "Enter E R D",
+            aria_label: "{row.name}",
+            onclick: {
+                let id = id.clone();
+                move |_| open(&id)
+            },
+            onkeydown: {
+                let id = id.clone();
+                move |event: KeyboardEvent| {
+                    if event.key() == Key::Enter {
+                        event.prevent_default();
+                        open(&id);
+                    }
+                }
+            },
+            Dot { tone: row.dot_tone, active: row.group == ScheduledGroup::Running }
+            span { class: "sched-row-main",
+                span { class: "pg-row-name", "{row.name}" }
+                span { class: if row.imported_cron.is_some() { "sched-row-meta t-warning" } else { "sched-row-meta" }, title: "{meta_tip}",
+                    "{row.meta_label}"
+                }
+            }
+            span { class: "sched-row-note {tone(row.last_run_note.tone)}", "{row.last_run_note.text}" }
+            span { class: "sched-strip", aria_label: "Last {row.history.len()} runs",
+                for (at , cell) in row.history.iter().enumerate() {
+                    span {
+                        key: "{at}",
+                        class: match cell.tone {
+                            Some(t) => format!("sched-cell {}", tone(t)),
+                            None => "sched-cell none".to_owned(),
+                        },
+                        title: "{cell.label}",
+                    }
+                }
+            }
+            span { class: "{next_class}", "{row.next_run_label}" }
+            span {
+                class: "sched-row-toggle",
+                onclick: |event: MouseEvent| event.stop_propagation(),
+                onkeydown: |event: KeyboardEvent| event.stop_propagation(),
+                if row.toggle_locked {
+                    span {
+                        class: "sched-lock",
+                        title: row.toggle_disabled_reason.clone().unwrap_or_default(),
+                        Icon { d: ICON_LOCK }
+                    }
+                }
                 Switch {
                     label: "Enabled",
                     on: row.enabled,
@@ -155,250 +475,60 @@ fn ScheduleRow(
                         move |enabled| send(Intent::SetScheduleEnabled { schedule_id: id.clone(), enabled })
                     },
                 }
-                if !row.can_toggle && let Some(reason) = &row.toggle_disabled_reason {
-                    div { class: "caption", "{reason}" }
-                }
             }
+            RowMenu { name: row.name.clone(), entries: row.menu.clone() }
         }
     }
 }
 
+/// The ⋯ button in its fixed column and its menu. It closes on Escape, on a click outside and
+/// after a pick; none of its clicks reach the row.
 #[component]
-pub fn ScheduleDetailScreen(view: ScheduleDetailView, wide: bool) -> Element {
-    if view.not_found {
-        return rsx! { Empty { text: "This schedule no longer exists." } };
-    }
-    let schedule_id = view.schedule_id.clone();
-    let next_tone = if view.enabled {
-        Tone::Active
-    } else {
-        Tone::Neutral
-    };
+pub(crate) fn RowMenu(name: String, entries: Vec<ToolbarActionView>) -> Element {
+    let mut open = use_signal(|| false);
     rsx! {
-        div { class: "screen",
-            ScreenBanner { banner: view.banner.clone(), tone: view.banner_tone }
-            section { class: "sched-head",
-                div { class: "sched-title",
-                    h2 { class: "h2", "{view.name}" }
-                    if view.working || view.loading {
-                        span { class: "spinner", "Working…" }
-                    }
-                    span { class: "spacer" }
-                    div { class: "sched-toggle",
-                        Switch {
-                            label: "Enabled",
-                            on: view.enabled,
-                            enabled: view.can_toggle,
-                            reason: view.toggle_disabled_reason.clone(),
-                            onchange: {
-                                let id = schedule_id.clone();
-                                move |enabled| send(Intent::SetScheduleEnabled { schedule_id: id.clone(), enabled })
-                            },
-                        }
-                        if !view.can_toggle && let Some(reason) = &view.toggle_disabled_reason {
-                            div { class: "caption", "{reason}" }
-                        }
-                    }
+        div {
+            class: "plan-row-menu sched-row-menu",
+            onclick: |event: MouseEvent| event.stop_propagation(),
+            onkeydown: move |event: KeyboardEvent| {
+                event.stop_propagation();
+                if *open.peek() && event.key() == Key::Escape {
+                    event.prevent_default();
+                    open.set(false);
                 }
-                div { class: "pre", "{view.description}" }
-                div { class: "title-row",
-                    Pill { label: view.next_run_label.clone(), tone: next_tone }
-                    if let Some(last) = &view.last_run_label {
-                        span { class: "muted caption", "{last}" }
-                    }
-                }
-                if let Some(created_by) = &view.created_by_label {
-                    div { class: "muted caption", "{created_by}" }
-                }
-                if let Some(note) = &view.approval_note {
-                    ScreenBanner { banner: Some(note.clone()), tone: Tone::Warning }
-                }
-                if let Some(note) = &view.imported_note {
-                    ScreenBanner { banner: Some(note.clone()), tone: Tone::Warning }
-                }
-                if let Some(cron) = &view.imported_cron {
-                    div { class: "muted mono", "Original cron: {cron}" }
-                }
-                div { class: "actions",
-                    if view.approval_pending {
-                        ActionButton {
-                            label: "Approve",
-                            primary: true,
-                            enabled: view.can_approve,
-                            reason: view.approve_disabled_reason.clone(),
-                            onclick: move |()| send(Intent::ApproveSchedule),
-                        }
-                    }
-                    ActionButton {
-                        label: "Run now",
-                        primary: true,
-                        enabled: view.can_run_now,
-                        reason: view.run_now_disabled_reason.clone(),
-                        onclick: move |()| send(Intent::RunScheduleNow),
-                    }
-                    ActionButton {
-                        label: "Edit",
-                        enabled: view.can_edit,
-                        reason: view.edit_disabled_reason.clone(),
-                        onclick: {
-                            let id = schedule_id.clone();
-                            move |()| send(Intent::OpenScheduleEditor { schedule_id: Some(id.clone()) })
-                        },
-                    }
-                    ActionButton {
-                        label: "Duplicate",
-                        enabled: view.can_duplicate,
-                        reason: view.duplicate_disabled_reason.clone(),
-                        onclick: move |()| send(Intent::DuplicateSchedule),
-                    }
-                    div { class: "action",
-                        button {
-                            class: "btn danger",
-                            disabled: !view.can_delete,
-                            title: if view.can_delete { String::new() } else { view.delete_disabled_reason.clone().unwrap_or_default() },
-                            onclick: move |_| send(Intent::DeleteSchedule),
-                            "Delete"
-                        }
-                        if !view.can_delete && let Some(reason) = &view.delete_disabled_reason {
-                            div { class: "caption", "{reason}" }
-                        }
-                    }
-                }
-            }
-            h3 { class: "section", "Configuration" }
-            section { class: "card pad kv",
-                Setting { label: "Where it runs", value: view.repository_name.clone() }
-                Setting {
-                    label: "Workspace",
-                    value: view.workspace_label.clone(),
-                    detail: view.workspace_detail.clone(),
-                }
-                Setting { label: "Destination", value: view.destination_label.clone() }
-                Setting {
-                    label: "Agent",
-                    value: view.driver_name.clone(),
-                    detail: Some(format!("{} · {}", view.model_label, view.effort_label)),
-                }
-                Setting { label: "Access", value: view.access_label.clone() }
-                if !view.allowed_commands.is_empty() {
-                    div { class: "kv-row",
-                        div { class: "field-label", "Allowed commands" }
-                        div {
-                            for command in view.allowed_commands.iter() {
-                                div { key: "{command}", class: "field-value code", "{command}" }
-                            }
-                        }
-                    }
-                }
-                Setting { label: "If a run is missed", value: view.misfire_label.clone() }
-                Setting { label: "Timeout", value: view.timeout_label.clone() }
-                Setting { label: "Time zone", value: view.timezone.clone() }
-                Setting { label: "Runs on", value: view.runs_on.clone() }
-            }
-            h3 { class: "section", "Prompt" }
-            section { class: "card pad",
-                div { class: "pre selectable", "{view.prompt}" }
-            }
-            h3 { class: "section",
-                "Runs"
-                if !view.runs.is_empty() {
-                    span { class: "chip-count", "{view.runs.len()}" }
-                }
-            }
-            if view.runs.is_empty() {
-                if let Some(message) = &view.runs_empty_message {
-                    div { class: "muted", "{message}" }
-                }
-            } else {
-                ul { class: "card list",
-                    for run in view.runs.iter() {
-                        li { key: "{run.id}", RunRow { run: run.clone(), wide } }
-                    }
-                }
-            }
-            if view.runs_loading {
-                div { class: "spinner", "Loading runs…" }
-            }
-            if view.has_more_runs {
-                div { class: "list-footer",
-                    button {
-                        class: "btn",
-                        disabled: !view.can_load_more_runs,
-                        onclick: move |_| send(Intent::LoadMoreScheduleRuns),
-                        "Load more"
-                    }
-                }
-            }
-        }
-        if view.confirming_delete {
-            Modal {
-                title: "Delete schedule",
-                small: true,
-                onclose: move |()| send(Intent::CancelDeleteSchedule),
-                footer: rsx! {
-                    button { class: "btn", onclick: move |_| send(Intent::CancelDeleteSchedule), "Cancel" }
-                    button { class: "btn danger", onclick: move |_| send(Intent::ConfirmDeleteSchedule), "Delete" }
-                },
-                p { class: "para", "{view.delete_confirm_message}" }
-            }
-        }
-    }
-}
-
-/// One line of the configuration card: a label, its value and an optional second line.
-#[component]
-fn Setting(label: String, value: String, detail: Option<String>) -> Element {
-    rsx! {
-        div { class: "kv-row",
-            div { class: "field-label", "{label}" }
-            div {
-                div { class: "field-value", "{value}" }
-                if let Some(detail) = detail {
-                    div { class: "caption", "{detail}" }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn RunRow(run: ScheduleRunRowView, wide: bool) -> Element {
-    let meta = [
-        Some(run.when_label.clone()),
-        run.duration_label.clone(),
-        run.cost_label.clone(),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>()
-    .join(" · ");
-    let body = rsx! {
-        Dot { tone: run.tone, active: run.open }
-        div { class: "row-main",
-            div { class: "run-head",
-                span { class: "row-status {tone(run.tone)}", "{run.status_label}" }
-                span { class: "row-sub", "{run.trigger_label}" }
-            }
-            div { class: "row-sub", "{meta}" }
-            if let Some(reason) = &run.reason {
-                div { class: "row-sub", "{reason}" }
-            }
-            if let Some(path) = &run.checkout_path {
-                div { class: "row-sub mono path", "{path}" }
-            }
-        }
-        if run.can_open_chat {
-            Icon { d: ICON_CHEVRON, class: "muted" }
-        }
-    };
-    match (run.can_open_chat, run.chat_id.clone()) {
-        (true, Some(chat_id)) => rsx! {
+            },
             button {
-                class: "row",
-                onclick: move |_| open_chat(Some(chat_id.clone())),
-                {body}
+                r#type: "button",
+                class: "icon-btn",
+                aria_haspopup: "menu",
+                aria_expanded: "{open()}",
+                aria_label: "Actions for {name}",
+                title: "Actions",
+                onclick: move |_| open.toggle(),
+                Icon { d: ICON_MORE }
             }
-        },
-        _ => rsx! { div { class: "row static", {body} } },
+            if open() {
+                div { class: "menu-backdrop", onclick: move |_| open.set(false) }
+                div { class: "menu plan-row-menu-list", role: "menu",
+                    for (at , entry) in entries.iter().enumerate() {
+                        button {
+                            key: "{at}",
+                            r#type: "button",
+                            role: "menuitem",
+                            disabled: !entry.enabled(),
+                            title: entry.disabled_reason.clone().unwrap_or_default(),
+                            onclick: {
+                                let intent = entry.intent.clone();
+                                move |_| {
+                                    open.set(false);
+                                    send(intent.clone());
+                                }
+                            },
+                            "{entry.label}"
+                        }
+                    }
+                }
+            }
+        }
     }
 }

@@ -269,32 +269,41 @@ fn SessionDivider(divider: SessionDividerView) -> Element {
     }
 }
 
-/// The sent prompt: its text, with each `@path` mention drawn as a pill showing the type icon
-/// and the filename, the full path as its tooltip. Copying a selection yields the prompt as sent:
-/// the pill's label is not selectable and a visually hidden `@path` stands in for it.
+/// The sent prompt in its bubble ([`PromptText`]).
 #[component]
 fn PromptBubble(segments: Vec<PromptSegment>) -> Element {
     rsx! {
         div { class: "bubble",
-            for (n , segment) in segments.into_iter().enumerate() {
-                match segment {
-                    PromptSegment::Text { text } => rsx! {
-                        span { key: "{n}", "{text}" }
-                    },
-                    PromptSegment::FileMention { path, label, icon } => {
-                        let written = mention_text(&path);
-                        let written = written.trim_end().to_owned();
-                        rsx! {
-                            span {
-                                key: "{n}",
-                                class: "file-pill",
-                                role: "img",
-                                title: "{path}",
-                                aria_label: "File {path}",
-                                FileIcon { kind: icon }
-                                span { class: "file-pill-label", aria_hidden: "true", "{label}" }
-                                span { class: "file-pill-copy", aria_hidden: "true", "{written}" }
-                            }
+            PromptText { segments }
+        }
+    }
+}
+
+/// A prompt's text, with each `@path` mention drawn as a pill showing the type icon and the
+/// filename, the full path as its tooltip. Copying a selection yields the prompt as written: the
+/// pill's label is not selectable and a visually hidden `@path` stands in for it. Shared by the
+/// thread's bubbles and a schedule's Prompt tab.
+#[component]
+pub(crate) fn PromptText(segments: Vec<PromptSegment>) -> Element {
+    rsx! {
+        for (n , segment) in segments.into_iter().enumerate() {
+            match segment {
+                PromptSegment::Text { text } => rsx! {
+                    span { key: "{n}", "{text}" }
+                },
+                PromptSegment::FileMention { path, label, icon } => {
+                    let written = mention_text(&path);
+                    let written = written.trim_end().to_owned();
+                    rsx! {
+                        span {
+                            key: "{n}",
+                            class: "file-pill",
+                            role: "img",
+                            title: "{path}",
+                            aria_label: "File {path}",
+                            FileIcon { kind: icon }
+                            span { class: "file-pill-label", aria_hidden: "true", "{label}" }
+                            span { class: "file-pill-copy", aria_hidden: "true", "{written}" }
                         }
                     }
                 }

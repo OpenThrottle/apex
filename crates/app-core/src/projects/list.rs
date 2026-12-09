@@ -182,7 +182,7 @@ pub struct ProjectKeyHintView {
 }
 
 impl ProjectKeyHintView {
-    pub(super) fn new(keys: &str, label: &str) -> Self {
+    pub(crate) fn new(keys: &str, label: &str) -> Self {
         Self {
             keys: keys.to_owned(),
             label: label.to_owned(),
