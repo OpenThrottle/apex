@@ -257,6 +257,21 @@ pub async fn terminal_has_focus() -> bool {
     ask.recv::<bool>().await.unwrap_or(false)
 }
 
+/// Whether a terminal widget has the keyboard and so keeps Cmd/Ctrl+K from the commander. On
+/// macOS this also clears that terminal's screen and scrollback, like Terminal.app's ⌘K (clearing
+/// twice for one press is harmless); elsewhere Ctrl+K is the shell's kill-line and nothing is
+/// cleared. The desktop menu's accelerator asks this, as the page's key handler decides the same.
+pub async fn terminal_takes_commander_key() -> bool {
+    let mut ask = document::eval(
+        "const a = document.activeElement; \
+         const terminal = !!(a && a.closest && a.closest('.term-host')); \
+         if (terminal && /Mac|iPhone|iPad/.test(navigator.platform) && window.__otTerminalClear) \
+           window.__otTerminalClear(); \
+         dioxus.send(terminal);",
+    );
+    ask.recv::<bool>().await.unwrap_or(false)
+}
+
 /// Whether the confirm before closing a busy shell is open (plan 01a2445b). Cmd+W then does
 /// nothing: the dialog has the keyboard, so it would otherwise close the window under it.
 pub async fn terminal_close_confirm_open() -> bool {

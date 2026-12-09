@@ -119,9 +119,10 @@ use ot_app_core::{
 use ot_app_core::{
     AppearancePageView, AppearancePrefs, AppearancePreviewView, AppearanceScheme, AppearanceView,
     ChordAction, ChordKey, DockView, FontChoice, FontChoiceView, FontDesign, FontRowView,
-    PaletteSwatchView, PreviewLanguage, PreviewLanguageChoiceView, SchemeChoiceView, StepDirection,
-    TerminalAppearancePageView, TerminalAppearanceView, TerminalFont, TerminalSettingsInput,
-    TerminalSettingsView, TerminalShellRowView, TerminalThemeSwatchView,
+    PageScrollView, PaletteSwatchView, PreviewLanguage, PreviewLanguageChoiceView,
+    SchemeChoiceView, StepDirection, TerminalAppearancePageView, TerminalAppearanceView,
+    TerminalFont, TerminalSettingsInput, TerminalSettingsView, TerminalShellRowView,
+    TerminalThemeSwatchView,
 };
 use ot_app_core::{
     AssignYourselfView, ChipColorView, DuplicatePromptView, HideReasonChoiceView, IssueAction,
@@ -1202,6 +1203,9 @@ pub enum Intent {
     Back,
     HistoryBack,
     HistoryForward,
+    SetPageScroll {
+        offset: i32,
+    },
     Refresh,
     RetryConnection,
     SetPlanFilter {
@@ -8250,6 +8254,12 @@ pub struct CommanderView {
 }
 
 #[uniffi::remote(Record)]
+pub struct PageScrollView {
+    pub seq: u64,
+    pub offset: i32,
+}
+
+#[uniffi::remote(Record)]
 pub struct AppView {
     pub screen: ScreenView,
     pub title: String,
@@ -8262,6 +8272,7 @@ pub struct AppView {
     pub can_go_back: bool,
     pub can_go_history_back: bool,
     pub can_go_forward: bool,
+    pub page_scroll: PageScrollView,
     pub connection: ConnectionView,
     pub problem: Option<ScreenProblem>,
     pub commander: Option<CommanderView>,

@@ -5,7 +5,8 @@
 //! capture phase so a focused text field cannot swallow it, and the desktop menu's `Go` item
 //! calls [`toggle_commander`]. Both can fire for one press (a menu accelerator may or may not
 //! consume the key before the page sees it), so the toggle ignores a second call in quick
-//! succession.
+//! succession. A focused terminal keeps the key: ⌘K clears it, as in Terminal.app, and the menu
+//! handler asks [`crate::terminal_takes_commander_key`] before it toggles.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -20,15 +21,24 @@ use ot_app_core::{
 use crate::common::{Pill, send};
 use crate::model_download::ModelDownloadNotice;
 
-/// Cmd+K on macOS, Ctrl+K elsewhere, in the capture phase on the window.
+/// Cmd+K on macOS, Ctrl+K elsewhere, in the capture phase on the window. While a terminal has the
+/// keyboard the key is the terminal's: ⌘K clears it (`window.__otTerminalClear`, set by its
+/// widget), and Ctrl+K off macOS is left for the shell, where it is readline's kill-line.
 const HOTKEY_LISTENER: &str = r"
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
 window.addEventListener('keydown', (event) => {
   const modifier = mac ? (event.metaKey && !event.ctrlKey) : (event.ctrlKey && !event.metaKey);
   if (modifier && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') {
+    const focused = document.activeElement;
+    const terminal = !!(focused && focused.closest && focused.closest('.term-host'));
+    if (terminal && !mac) return;
     event.preventDefault();
     event.stopPropagation();
-    dioxus.send(true);
+    if (terminal) {
+      if (window.__otTerminalClear) window.__otTerminalClear();
+    } else {
+      dioxus.send(true);
+    }
   }
 }, true);
 await new Promise(() => {});
