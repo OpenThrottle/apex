@@ -12,6 +12,8 @@
 //!   │                                 ▼
 //!   │   resumed? already committed ──▶ COMPLETED │ else stash the interrupted attempt
 //!   │   IN_PROGRESS ── session ── claim messages ── agent turn ── validate ── commit
+//!   │        │ a `/rebase` message ──▶ fetch, rebase onto the base branch's tip, new run base
+//!   │        │                         (a conflict aborts it; the task goes on from the old base)
 //!   │        │ validation red ──▶ one fix turn (same agent session) ──▶ re-validate
 //!   │        │ agent error / validation red twice / commit refused twice ──▶ stash, BLOCKED,
 //!   │        │                                                         settle FAILED
@@ -421,6 +423,16 @@ async fn commit_of(
         .to_owned())
 }
 
+/// A plan message whose whole body is this (any case, either kind) asks the runner to rebase the
+/// branch onto its base branch at the next task boundary ([`Inner::rebase_onto_base`]), rather
+/// than leave the agent to do it with raw git. It is a request to the runner, not text for the
+/// agent, so it is left out of the prompt.
+pub(crate) const REBASE_REQUEST: &str = "/rebase";
+
+fn is_rebase_request(body: &str) -> bool {
+    body.trim().eq_ignore_ascii_case(REBASE_REQUEST)
+}
+
 /// `base` without its `<remote>/` prefix: the branch name a pull request targets.
 fn branch_name_of<'a>(base: &'a str, remote: &str) -> &'a str {
     base.strip_prefix(remote)
@@ -558,7 +570,7 @@ impl Inner {
         let hidden_skills = self
             .hidden_skills(&run, &plan, &driver.capabilities(), &out)
             .await?;
-        let ctx = Ctx {
+        let mut ctx = Ctx {
             run,
             plan,
             config,
@@ -586,7 +598,7 @@ impl Inner {
             let Some(task) = next.cloned() else {
                 break;
             };
-            match self.work_task(&ctx, &task).await? {
+            match self.work_task(&mut ctx, &task).await? {
                 TaskEnd::Completed => {}
                 TaskEnd::Blocked(reason) => {
                     self.store
@@ -836,7 +848,7 @@ impl Inner {
             tracing::warn!(run_id = %run.id, %err, "could not register the agent hooks");
         }
         let managed_ignored = worktree::managed_ignored(&self.git, &path, cancel).await?;
-        Ok(Workspace {
+        let ws = Workspace {
             path,
             branch,
             base,
@@ -846,7 +858,65 @@ impl Inner {
             default_branch,
             forge,
             managed_ignored,
-        })
+        };
+        self.align_to_base(run, ws, cancel).await
+    }
+
+    /// Put a reused worktree's branch on the run's recorded base (see [`Workspace::align`]) and
+    /// say what happened in one `[loop]` line. When a rebase onto it conflicts, the run's base
+    /// becomes the one the branch really has, so the recorded base and the tree agree.
+    async fn align_to_base(
+        &self,
+        run: &PlanRun,
+        ws: Workspace,
+        cancel: &CancellationToken,
+    ) -> Result<Workspace, Stop> {
+        let (line, ws) = match ws.align(&self.git, cancel).await? {
+            worktree::Aligned::OnBase => return Ok(ws),
+            worktree::Aligned::Reset { from } => (
+                format!(
+                    "[loop] the reused worktree's branch was at {} with no commits of its own; \
+                     reset it to the run's base {} ({})",
+                    short(&from),
+                    ws.base,
+                    short(&ws.base_sha)
+                ),
+                ws,
+            ),
+            worktree::Aligned::Rebased { from, head } => (
+                format!(
+                    "[loop] the reused worktree's branch left the base at {}; rebased its commits \
+                     onto the run's base {} ({}), now at {}",
+                    short(&from),
+                    ws.base,
+                    short(&ws.base_sha),
+                    short(&head)
+                ),
+                ws,
+            ),
+            worktree::Aligned::Conflict { kept, output } => {
+                self.store.set_run_base(run.id, &ws.base, &kept).await?;
+                (
+                    format!(
+                        "[loop] rebasing the reused worktree's commits onto the run's base {} ({}) \
+                         conflicted, so the rebase was aborted; the run's base is now {}, where \
+                         the branch really left it\n{}",
+                        ws.base,
+                        short(&ws.base_sha),
+                        short(&kept),
+                        tail(&output, VALIDATION_TAIL)
+                    ),
+                    Workspace {
+                        base_sha: kept,
+                        ..ws
+                    },
+                )
+            }
+        };
+        PlanOutput::new(self.store.clone(), run.plan_id)
+            .line(None, &line)
+            .await;
+        Ok(ws)
     }
 
     /// Fix a new run's base and record it on the run: the ref its branch starts from (the
@@ -1057,7 +1127,7 @@ impl Inner {
         });
     }
 
-    async fn work_task(&self, ctx: &Ctx<'_>, task: &Task) -> Result<TaskEnd, Stop> {
+    async fn work_task(&self, ctx: &mut Ctx<'_>, task: &Task) -> Result<TaskEnd, Stop> {
         let git = &self.git;
         let cancel = ctx.cancel;
         if task.status == WorkStatus::InProgress {
@@ -1116,10 +1186,12 @@ impl Inner {
             .begin_task_session(ctx.plan.id, task.id, recorded.as_deref())
             .await?;
         self.attach_account(session.id, ctx.run.driver.clone());
-        let messages = self
+        let (rebase_requests, messages): (Vec<_>, Vec<_>) = self
             .store
             .claim_messages(ctx.plan.id, Some(ctx.run.id), Some(task.id))
-            .await?;
+            .await?
+            .into_iter()
+            .partition(|m| is_rebase_request(&m.body));
         let done: Vec<Task> = self
             .store
             .list_tasks(ctx.plan.id)
@@ -1139,7 +1211,7 @@ impl Inner {
                 &format!("[loop] task started: {}", task.title.trim()),
             )
             .await;
-        for message in &messages {
+        for message in rebase_requests.iter().chain(&messages) {
             ctx.out
                 .line(
                     Some(task.id),
@@ -1147,16 +1219,20 @@ impl Inner {
                 )
                 .await;
         }
+        if !rebase_requests.is_empty() {
+            self.rebase_onto_base(ctx, task.id).await?;
+        }
 
         let start = ctx.ws.head(git, cancel).await?;
+        let effort = ctx
+            .config
+            .effort
+            .clone()
+            .or_else(|| ctx.overrides.effort.clone())
+            .or(effort);
         let ask = Ask {
             model: model.as_deref(),
-            effort: ctx
-                .config
-                .effort
-                .as_deref()
-                .or(ctx.overrides.effort.as_deref())
-                .or(effort.as_deref()),
+            effort: effort.as_deref(),
         };
         let mut turn = self
             .turn(ctx, task.id, Session::New(Uuid::now_v7()), prompt, ask)
@@ -1178,14 +1254,7 @@ impl Inner {
             if turn.cancelled {
                 return self.cancel_task(ctx, task, session.id).await;
             }
-            if ctx.ws.uncommit_since(git, &start, cancel).await? {
-                ctx.out
-                    .line(
-                        Some(task.id),
-                        "[loop] the agent committed on its own; its commits were undone (changes kept)",
-                    )
-                    .await;
-            }
+            self.uncommit(ctx, task.id, &start).await?;
             match &turn.outcome {
                 Outcome::Success => {}
                 Outcome::Error { message } => {
@@ -1284,6 +1353,125 @@ impl Inner {
     /// A pinned model brings no routed effort. Effort likewise: a plan-pinned one beats the one
     /// the start named (the loop queue's), which beats a routed one (applied in
     /// [`Self::work_task`]).
+    /// Undo what the agent committed on its own during a task (see [`Workspace::uncommit_since`])
+    /// and say so. When the agent rebased onto a newer commit of the base branch, that becomes
+    /// the run's base, on the row and in the workspace, so later commits, the squash and the pull
+    /// request all work from it.
+    async fn uncommit(&self, ctx: &mut Ctx<'_>, task_id: TaskId, start: &str) -> Result<(), Stop> {
+        let line = match ctx.ws.uncommit_since(&self.git, start, ctx.cancel).await? {
+            worktree::Uncommitted::Nothing => return Ok(()),
+            worktree::Uncommitted::Undone => {
+                "[loop] the agent committed on its own; its commits were undone (changes kept)"
+                    .to_owned()
+            }
+            worktree::Uncommitted::Rebased { onto, undone } => {
+                self.store
+                    .set_run_base(ctx.run.id, &ctx.ws.base, &onto)
+                    .await?;
+                let mut line = format!(
+                    "[loop] the agent rebased the branch onto {} ({}), past the run's base {}; \
+                     kept the rebase and made {} the run's base",
+                    ctx.ws.base,
+                    short(&onto),
+                    short(&ctx.ws.base_sha),
+                    short(&onto)
+                );
+                if undone > 0 {
+                    line.push_str(&format!(
+                        "; its {undone} commit(s) of its own were undone (changes kept)"
+                    ));
+                }
+                ctx.ws.base_sha = onto;
+                line
+            }
+        };
+        ctx.out.line(Some(task_id), &line).await;
+        Ok(())
+    }
+
+    /// The runner's own rebase, asked for by a [`REBASE_REQUEST`] message and run at the start of
+    /// the next task (a boundary, on a clean tree): fetch the base branch, rebase the branch's own
+    /// commits onto its tip (see [`Workspace::refresh`]) and make that tip the run's base, on the
+    /// row and in the workspace. A conflict aborts the rebase and the task goes on from the base
+    /// the run already had; it neither pauses nor fails the run. One `[loop]` line says which.
+    async fn rebase_onto_base(&self, ctx: &mut Ctx<'_>, task_id: TaskId) -> Result<(), Stop> {
+        let git = &self.git;
+        let line = match ctx.ws.refresh(git, ctx.cancel).await {
+            Err(GitError::Cancelled) => return Err(Stop::LeaseLost),
+            Err(err) => format!(
+                "[loop] could not rebase onto the base branch {}, so the task starts from the \
+                 run's base {}: {err}",
+                ctx.ws.base,
+                short(&ctx.ws.base_sha)
+            ),
+            Ok(worktree::Refreshed::UpToDate { base, base_sha }) => {
+                // Already in the branch's history, by an earlier rebase say: a newer tip still
+                // becomes the run's base, so the squash and the pull request work from it.
+                let newer = base_sha != ctx.ws.base_sha
+                    && ot_git::is_ancestor(
+                        git,
+                        &ctx.ws.path,
+                        &ctx.ws.base_sha,
+                        &base_sha,
+                        ctx.cancel,
+                    )
+                    .await?;
+                if newer {
+                    self.set_base(ctx, base, base_sha).await?;
+                }
+                format!(
+                    "[loop] rebase requested: the branch already has {} ({}); nothing to do",
+                    ctx.ws.base,
+                    short(&ctx.ws.base_sha)
+                )
+            }
+            Ok(worktree::Refreshed::Rebased {
+                base,
+                base_sha,
+                from,
+                head,
+            }) => {
+                self.set_base(ctx, base, base_sha).await?;
+                format!(
+                    "[loop] rebase requested: rebased the branch's commits after {} onto {} \
+                     ({}), now the run's base; the branch is at {}",
+                    short(&from),
+                    ctx.ws.base,
+                    short(&ctx.ws.base_sha),
+                    short(&head)
+                )
+            }
+            Ok(worktree::Refreshed::Conflict {
+                base,
+                base_sha,
+                output,
+            }) => format!(
+                "[loop] rebase requested: rebasing onto {base} ({}) conflicted, so the rebase was \
+                 aborted and the task starts from the run's base {} as before\n{}",
+                short(&base_sha),
+                short(&ctx.ws.base_sha),
+                tail(&output, VALIDATION_TAIL)
+            ),
+        };
+        ctx.out.line(Some(task_id), &line).await;
+        Ok(())
+    }
+
+    /// Make `base` at `base_sha` the run's base, on the row and in the workspace.
+    async fn set_base(
+        &self,
+        ctx: &mut Ctx<'_>,
+        base: String,
+        base_sha: String,
+    ) -> Result<(), Stop> {
+        self.store
+            .set_run_base(ctx.run.id, &base, &base_sha)
+            .await?;
+        ctx.ws.base = base;
+        ctx.ws.base_sha = base_sha;
+        Ok(())
+    }
+
     fn model_for(ctx: &Ctx<'_>, task: &Task) -> Choice {
         if let Some(model) = ctx.config.model.as_ref().or(ctx.run.model.as_ref()) {
             return Choice {
@@ -1998,6 +2186,14 @@ impl Handler for PlanRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_bare_rebase_message_asks_the_runner_to_rebase() {
+        assert!(is_rebase_request("/rebase"));
+        assert!(is_rebase_request("  /REBASE\n"));
+        assert!(!is_rebase_request("please /rebase onto main"));
+        assert!(!is_rebase_request("rebase"));
+    }
 
     #[test]
     fn headers_are_conventional_and_short() {

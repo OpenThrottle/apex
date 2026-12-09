@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::forge::ResolvedForge;
 use crate::hooks::{MANAGED_EXCLUDE, SETTINGS_FILE};
-use ot_git::{Git, GitError, branch_of, lock_repository, resolves, slug};
+use ot_git::{Git, GitError, branch_of, is_ancestor, lock_repository, resolves, slug};
 
 /// Separates a commit's fields in `git log` output, and its records.
 const FIELD: char = '\u{1f}';
@@ -58,6 +58,58 @@ pub(crate) enum Rebased {
     /// Git stopped on a conflict (or refused); the rebase was aborted and the branch is as it
     /// was. What git printed.
     Conflict(String),
+}
+
+/// What [`Workspace::align`] did to put a worktree's branch on the run's recorded base.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Aligned {
+    /// The branch already descends from the base: nothing moved.
+    OnBase,
+    /// The branch had no commits of its own and was behind (or beside) the base: it was reset to
+    /// the base. The commit it was at.
+    Reset { from: String },
+    /// The branch's own commits (those after `from`, where it left the base's history) were
+    /// rebased onto the base; HEAD is now `head`.
+    Rebased { from: String, head: String },
+    /// Rebasing the branch's commits onto the base conflicted, so the rebase was aborted and the
+    /// branch is as it was. `kept` is the base the branch really has (its merge-base with the
+    /// recorded base); what git printed is `output`.
+    Conflict { kept: String, output: String },
+}
+
+/// What [`Workspace::uncommit_since`] did after an agent turn.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Uncommitted {
+    /// HEAD had not moved.
+    Nothing,
+    /// The agent's own commits since the task started were undone, their changes kept.
+    Undone,
+    /// The agent rebased the branch onto `onto`, a newer commit of the base branch: HEAD was
+    /// kept, except `undone` commits beyond the branch's own, undone with their changes kept.
+    Rebased { onto: String, undone: usize },
+}
+
+/// What [`Workspace::refresh`] did when asked to bring the branch up to date with its base branch.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Refreshed {
+    /// The base branch's tip (`base` at `base_sha`) is already in the branch's history: nothing
+    /// moved.
+    UpToDate { base: String, base_sha: String },
+    /// The branch's own commits (those after `from`) were rebased onto the base branch's tip
+    /// (`base` at `base_sha`); HEAD is now `head`.
+    Rebased {
+        base: String,
+        base_sha: String,
+        from: String,
+        head: String,
+    },
+    /// Rebasing onto the base branch's tip (`base` at `base_sha`) conflicted, so the rebase was
+    /// aborted and the branch is as it was. What git printed.
+    Conflict {
+        base: String,
+        base_sha: String,
+        output: String,
+    },
 }
 
 /// The pathspecs every status, add and stash is limited to: the whole tree but the runner's own
@@ -237,6 +289,11 @@ pub(crate) async fn prepare(
     Ok((path.to_path_buf(), true))
 }
 
+/// A commit's short form, for messages.
+fn short_sha(sha: &str) -> &str {
+    sha.get(..12).unwrap_or(sha)
+}
+
 /// Initialise the submodules of a new worktree as the setting says. A failure is a warning: the
 /// run can still work without them.
 async fn init_submodules(
@@ -385,6 +442,107 @@ impl Workspace {
         Ok(Rebased::Conflict(out.combined))
     }
 
+    /// Bring the branch up to date with its base branch: fetch it (from the forge's remote, unless
+    /// the base is a stacked-on loop's local branch, which is this daemon's own work), resolve its
+    /// tip, and rebase the branch's own commits (those after where it left the recorded base)
+    /// onto it. A conflict aborts the rebase and leaves the branch as it was. The caller records
+    /// the new base; this only moves the branch.
+    pub(crate) async fn refresh(
+        &self,
+        git: &Git,
+        cancel: &CancellationToken,
+    ) -> Result<Refreshed, GitError> {
+        let remote = self.forge.remote.as_str();
+        let (name, from_remote) = match &self.stacked {
+            Some(stacked) => (stacked.branch.as_str(), false),
+            None => (
+                self.base
+                    .strip_prefix(remote)
+                    .and_then(|rest| rest.strip_prefix('/'))
+                    .unwrap_or(&self.base),
+                true,
+            ),
+        };
+        // Fetching writes the primary checkout's refs and `FETCH_HEAD`: one loop at a time.
+        let locked = lock_repository(&self.primary, cancel).await?;
+        let base =
+            ot_git::base_ref(git, &self.primary, Some(name), remote, from_remote, cancel).await?;
+        let object = format!("{base}^{{commit}}");
+        let base_sha = git
+            .run(
+                &self.primary,
+                &["rev-parse", "--verify", "--end-of-options", &object],
+                cancel,
+            )
+            .await?
+            .trim()
+            .to_owned();
+        drop(locked);
+        let head = self.head(git, cancel).await?;
+        if is_ancestor(git, &self.path, &base_sha, &head, cancel).await? {
+            return Ok(Refreshed::UpToDate { base, base_sha });
+        }
+        let from = self.merge_base(git, cancel).await?;
+        Ok(
+            match self.rebase_onto(git, &base_sha, &from, cancel).await? {
+                Rebased::Sha(head) => Refreshed::Rebased {
+                    base,
+                    base_sha,
+                    from,
+                    head,
+                },
+                Rebased::Conflict(output) => Refreshed::Conflict {
+                    base,
+                    base_sha,
+                    output,
+                },
+            },
+        )
+    }
+
+    /// Put a reused branch on the recorded base ([`Self::base_sha`]). A branch that already
+    /// descends from it is left alone. Otherwise, with a clean tree: a branch with no commits
+    /// beyond the base's history is reset to it, and one with commits has them rebased onto it
+    /// (a conflict aborts the rebase and reports the base the branch really has). A dirty tree
+    /// that would have to move is refused, so nothing uncommitted is lost.
+    pub(crate) async fn align(
+        &self,
+        git: &Git,
+        cancel: &CancellationToken,
+    ) -> Result<Aligned, GitError> {
+        let head = self.head(git, cancel).await?;
+        if is_ancestor(git, &self.path, &self.base_sha, &head, cancel).await? {
+            return Ok(Aligned::OnBase);
+        }
+        if self.dirty(git, cancel).await? {
+            return Err(GitError::Failed(format!(
+                "the reused worktree {} has uncommitted changes and its branch {} is at {}, not \
+                 on the run's base {}: commit, stash or discard them, then retry",
+                self.path.display(),
+                self.branch,
+                short_sha(&head),
+                short_sha(&self.base_sha)
+            )));
+        }
+        let fork = self.merge_base(git, cancel).await?;
+        if fork == head {
+            git.run(
+                &self.path,
+                &["reset", "-q", "--hard", &self.base_sha],
+                cancel,
+            )
+            .await?;
+            return Ok(Aligned::Reset { from: head });
+        }
+        match self.rebase_onto(git, &self.base_sha, &fork, cancel).await? {
+            Rebased::Sha(moved) => Ok(Aligned::Rebased {
+                from: fork,
+                head: moved,
+            }),
+            Rebased::Conflict(output) => Ok(Aligned::Conflict { kept: fork, output }),
+        }
+    }
+
     /// The branch's own commits, oldest first.
     pub(crate) async fn commits(
         &self,
@@ -439,20 +597,80 @@ impl Workspace {
         }))
     }
 
-    /// Undo commits made since `start` (an agent that committed on its own), keeping their
-    /// changes in the tree. Returns whether there were any.
+    /// Undo commits the agent made on its own since `start` (the task's starting HEAD), keeping
+    /// their changes in the tree. Only commits that descend from `start` are undone. When `start`
+    /// is no longer in HEAD's history but HEAD sits on a newer commit of the base branch
+    /// ([`Self::base`]) that descends from the recorded base, the agent rebased: HEAD is kept,
+    /// bar any commits beyond the branch's own (rebased) ones, and the new base is reported for
+    /// the caller to record.
     pub(crate) async fn uncommit_since(
         &self,
         git: &Git,
         start: &str,
         cancel: &CancellationToken,
-    ) -> Result<bool, GitError> {
-        if self.head(git, cancel).await? == start {
-            return Ok(false);
+    ) -> Result<Uncommitted, GitError> {
+        let head = self.head(git, cancel).await?;
+        if head == start {
+            return Ok(Uncommitted::Nothing);
+        }
+        if !is_ancestor(git, &self.path, start, &head, cancel).await?
+            && let Some(onto) = self.rebased_onto(git, &head, cancel).await?
+        {
+            let own = self.count(git, &self.base_sha, start, cancel).await?;
+            let now = self.count(git, &onto, &head, cancel).await?;
+            let undone = now.saturating_sub(own);
+            if undone > 0 {
+                let back = format!("HEAD~{undone}");
+                git.run(&self.path, &["reset", "--soft", &back], cancel)
+                    .await?;
+            }
+            return Ok(Uncommitted::Rebased { onto, undone });
         }
         git.run(&self.path, &["reset", "--soft", start], cancel)
             .await?;
-        Ok(true)
+        Ok(Uncommitted::Undone)
+    }
+
+    /// The newer base commit `head` was rebased onto: its merge-base with the base branch, when
+    /// that descends from (and is not) the recorded base. `None` when the base branch does not
+    /// resolve here or HEAD is not on a newer commit of it.
+    async fn rebased_onto(
+        &self,
+        git: &Git,
+        head: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, GitError> {
+        let out = git
+            .output(&self.path, &["merge-base", head, &self.base], cancel)
+            .await?;
+        if !out.success {
+            return Ok(None);
+        }
+        let onto = out.stdout.trim().to_owned();
+        if onto.is_empty()
+            || onto == self.base_sha
+            || !is_ancestor(git, &self.path, &self.base_sha, &onto, cancel).await?
+        {
+            return Ok(None);
+        }
+        Ok(Some(onto))
+    }
+
+    /// How many commits are in `to` but not in `from`.
+    async fn count(
+        &self,
+        git: &Git,
+        from: &str,
+        to: &str,
+        cancel: &CancellationToken,
+    ) -> Result<usize, GitError> {
+        let range = format!("{from}..{to}");
+        let out = git
+            .run(&self.path, &["rev-list", "--count", &range], cancel)
+            .await?;
+        out.trim()
+            .parse()
+            .map_err(|err| GitError::Failed(format!("git rev-list --count {range}: {err}")))
     }
 
     /// Put the branch back at `sha` (a soft reset: the tree already matches), undoing a squash.
@@ -467,15 +685,51 @@ impl Workspace {
         Ok(())
     }
 
-    /// Squash the branch's commits into one with `message`: a soft reset to the merge-base, then
-    /// one commit. If the commit is refused, the branch is put back as it was.
+    /// The commit the squash goes on: the run's recorded base ([`Self::base_sha`], moved by an
+    /// alignment or a kept rebase), when HEAD descends from it. With no base recorded, or one HEAD
+    /// does not descend from, it falls back to the merge-base, so the squash never rewrites the
+    /// tree back to a commit outside the branch's history.
+    pub(crate) async fn squash_base(
+        &self,
+        git: &Git,
+        cancel: &CancellationToken,
+    ) -> Result<String, GitError> {
+        let recorded = self.base_sha.trim();
+        if !recorded.is_empty() {
+            let head = self.head(git, cancel).await?;
+            if is_ancestor(git, &self.path, recorded, &head, cancel).await? {
+                return Ok(recorded.to_owned());
+            }
+            tracing::warn!(
+                path = %self.path.display(),
+                base = recorded,
+                "HEAD does not descend from the recorded base; squashing onto the merge-base"
+            );
+            return self.merge_base(git, cancel).await;
+        }
+        let out = git
+            .output(&self.path, &["merge-base", "HEAD", &self.base], cancel)
+            .await?;
+        if !out.success {
+            return Err(GitError::Failed(format!(
+                "no base is recorded and HEAD has no merge-base with {:?}: {}",
+                self.base,
+                out.combined.trim()
+            )));
+        }
+        Ok(out.stdout.trim().to_owned())
+    }
+
+    /// Squash the branch's commits into one with `message`: a soft reset to the run's recorded
+    /// base ([`Self::squash_base`]), then one commit. If the commit is refused, the branch is put
+    /// back as it was.
     pub(crate) async fn squash(
         &self,
         git: &Git,
         message: &str,
         cancel: &CancellationToken,
     ) -> Result<String, GitError> {
-        let base = self.merge_base(git, cancel).await?;
+        let base = self.squash_base(git, cancel).await?;
         let before = self.head(git, cancel).await?;
         git.run(&self.path, &["reset", "--soft", &base], cancel)
             .await?;
@@ -906,6 +1160,375 @@ mod tests {
         assert_eq!(first.0, second.0);
         // Exactly one created it; the other found it there and reused it.
         assert!(first.1 ^ second.1, "created: {} and {}", first.1, second.1);
+        Ok(())
+    }
+
+    /// A run's worktree on `ot/x`, branched from main's first commit, with the run's base
+    /// recorded as `base_sha`.
+    fn workspace(f: &Fixture, path: &Path, base_sha: &str) -> Workspace {
+        Workspace {
+            path: path.to_path_buf(),
+            branch: "ot/x".to_owned(),
+            base: "main".to_owned(),
+            base_sha: base_sha.to_owned(),
+            stacked: None,
+            primary: f.repo.clone(),
+            default_branch: Some("main".to_owned()),
+            forge: ResolvedForge {
+                kind: ot_store::domain::ForgeKind::GitHub,
+                remote: "origin".to_owned(),
+                draft: true,
+                base: None,
+                forge: Arc::new(crate::forge::FakeForge::new(None)),
+            },
+            managed_ignored: false,
+        }
+    }
+
+    /// A worktree on `ot/x` left at main's first commit (by a cancelled run, say), then main
+    /// moved on by one commit that changes `a.txt`. Returns the worktree, the old base and the
+    /// new one.
+    async fn stale_worktree(f: &Fixture) -> anyhow::Result<(PathBuf, String, String)> {
+        let old = sh(&f.repo, &["rev-parse", "HEAD"])?;
+        let (path, _) = prepare_branch(f, "ot/x").await?;
+        let new = commit(&f.repo, "a.txt", "main moved on")?;
+        Ok((path, old, new))
+    }
+
+    #[tokio::test]
+    async fn a_reused_worktree_without_commits_is_reset_to_the_base() -> anyhow::Result<()> {
+        let f = fixture()?;
+        let (path, old, new) = stale_worktree(&f).await?;
+        let ws = workspace(&f, &path, &new);
+        let aligned = ws
+            .align(&Git::new("git"), &CancellationToken::new())
+            .await?;
+        assert_eq!(aligned, Aligned::Reset { from: old });
+        assert_eq!(sh(&path, &["rev-parse", "HEAD"])?, new);
+        assert_eq!(
+            std::fs::read_to_string(path.join("a.txt"))?,
+            "main moved on"
+        );
+        assert_eq!(sh(&path, &["symbolic-ref", "--short", "HEAD"])?, "ot/x");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_reused_worktree_with_commits_is_rebased_onto_the_base() -> anyhow::Result<()> {
+        let f = fixture()?;
+        let (path, old, new) = stale_worktree(&f).await?;
+        commit(&path, "task.txt", "task work")?;
+        let ws = workspace(&f, &path, &new);
+        let aligned = ws
+            .align(&Git::new("git"), &CancellationToken::new())
+            .await?;
+        let head = sh(&path, &["rev-parse", "HEAD"])?;
+        assert_eq!(
+            aligned,
+            Aligned::Rebased {
+                from: old,
+                head: head.clone()
+            }
+        );
+        assert_eq!(sh(&path, &["rev-parse", "HEAD~1"])?, new);
+        assert_eq!(std::fs::read_to_string(path.join("task.txt"))?, "task work");
+        assert_eq!(
+            std::fs::read_to_string(path.join("a.txt"))?,
+            "main moved on"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_conflicting_rebase_is_aborted_and_keeps_the_real_base() -> anyhow::Result<()> {
+        let f = fixture()?;
+        let (path, old, new) = stale_worktree(&f).await?;
+        let before = commit(&path, "a.txt", "the task's own a")?;
+        let ws = workspace(&f, &path, &new);
+        let aligned = ws
+            .align(&Git::new("git"), &CancellationToken::new())
+            .await?;
+        let Aligned::Conflict { kept, .. } = aligned else {
+            anyhow::bail!("expected a conflict, got {aligned:?}");
+        };
+        assert_eq!(kept, old);
+        assert_eq!(sh(&path, &["rev-parse", "HEAD"])?, before);
+        assert_eq!(sh(&path, &["status", "--porcelain"])?, "");
+        assert_eq!(sh(&path, &["symbolic-ref", "--short", "HEAD"])?, "ot/x");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_dirty_reused_worktree_off_the_base_is_refused() -> anyhow::Result<()> {
+        let f = fixture()?;
+        let (path, old, new) = stale_worktree(&f).await?;
+        std::fs::write(path.join("wip.txt"), "uncommitted")?;
+        let ws = workspace(&f, &path, &new);
+        let err = ws
+            .align(&Git::new("git"), &CancellationToken::new())
+            .await
+            .err()
+            .context("a dirty tree off the base must be refused")?;
+        assert!(err.to_string().contains("uncommitted changes"), "{err}");
+        assert_eq!(sh(&path, &["rev-parse", "HEAD"])?, old);
+        assert!(path.join("wip.txt").exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_worktree_already_on_the_base_is_left_alone() -> anyhow::Result<()> {
+        let f = fixture()?;
+        let base = sh(&f.repo, &["rev-parse", "HEAD"])?;
+        let (path, _) = prepare_branch(&f, "ot/x").await?;
+        let head = commit(&path, "task.txt", "task work")?;
+        // Uncommitted work is fine while nothing has to move: a resumed attempt stashes it later.
+        std::fs::write(path.join("wip.txt"), "uncommitted")?;
+        let ws = workspace(&f, &path, &base);
+        let aligned = ws
+            .align(&Git::new("git"), &CancellationToken::new())
+            .await?;
+        assert_eq!(aligned, Aligned::OnBase);
+        assert_eq!(sh(&path, &["rev-parse", "HEAD"])?, head);
+        Ok(())
+    }
+    /// Give the fixture's repository an identity, so the workspace's own `git commit` works.
+    fn identity(f: &Fixture) -> anyhow::Result<()> {
+        sh(&f.repo, &["config", "user.name", "T"])?;
+        sh(&f.repo, &["config", "user.email", "t@example.com"])?;
+        sh(&f.repo, &["config", "commit.gpgsign", "false"])?;
+        Ok(())
+    }
+
+    /// A worktree on `ot/x` with one task commit on the run's base (main's first commit), then
+    /// main moved on and the agent rebased the branch onto it. Returns the worktree, the task's
+    /// starting HEAD (before the rebase), the old base and main's new commit.
+    async fn rebased_worktree(f: &Fixture) -> anyhow::Result<(PathBuf, String, String, String)> {
+        identity(f)?;
+        let old = sh(&f.repo, &["rev-parse", "HEAD"])?;
+        let (path, _) = prepare_branch(f, "ot/x").await?;
+        let start = commit(&path, "task.txt", "first task")?;
+        let new = commit(&f.repo, "a.txt", "main moved on")?;
+        sh(&path, &["rebase", "main"])?;
+        Ok((path, start, old, new))
+    }
+
+    #[tokio::test]
+    async fn an_agent_rebase_onto_a_newer_base_survives_the_next_task_commit() -> anyhow::Result<()>
+    {
+        let f = fixture()?;
+        let (path, start, old, new) = rebased_worktree(&f).await?;
+        let git = Git::new("git");
+        let cancel = CancellationToken::new();
+        let rebased = sh(&path, &["rev-parse", "HEAD"])?;
+        let mut ws = workspace(&f, &path, &old);
+        let undone = ws.uncommit_since(&git, &start, &cancel).await?;
+        assert_eq!(
+            undone,
+            Uncommitted::Rebased {
+                onto: new.clone(),
+                undone: 0
+            }
+        );
+        assert_eq!(sh(&path, &["rev-parse", "HEAD"])?, rebased);
+        // The runner records the new base on the workspace, as it does on the run.
+        ws.base_sha = new.clone();
+        std::fs::write(path.join("next.txt"), "next task")?;
+        let Committed::Sha(head) = ws.commit(&git, "feat: next task", &cancel).await? else {
+            anyhow::bail!("the next task's commit did not land");
+        };
+        assert_eq!(sh(&path, &["rev-parse", "HEAD~1"])?, rebased);
+        assert_eq!(sh(&path, &["rev-parse", "HEAD~2"])?, new);
+        // Only the branch's own commits are in it, and nothing of main's leaks into the squash.
+        assert_eq!(ws.commits(&git, &cancel).await?.len(), 2);
+        let squashed = ws.squash(&git, "feat: the plan", &cancel).await?;
+        assert_ne!(squashed, head);
+        assert_eq!(sh(&path, &["rev-parse", "HEAD~1"])?, new);
+        assert_eq!(
+            sh(&path, &["diff", "--name-only", &new, "HEAD"])?,
+            "next.txt\ntask.txt"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_squash_goes_on_the_recorded_base_after_a_mid_run_rebase() -> anyhow::Result<()> {
+        let f = fixture()?;
+        let (path, _, old, new) = rebased_worktree(&f).await?;
+        commit(&path, "next.txt", "next task")?;
+        let git = Git::new("git");
+        let cancel = CancellationToken::new();
+        // The kept rebase moved the run's recorded base to main's new commit.
+        let ws = workspace(&f, &path, &new);
+        assert_eq!(ws.squash_base(&git, &cancel).await?, new);
+        ws.squash(&git, "feat: the plan", &cancel).await?;
+        assert_eq!(sh(&path, &["rev-parse", "HEAD~1"])?, new);
+        assert_ne!(new, old);
+        assert_eq!(
+            sh(&path, &["diff", "--name-only", "HEAD~1", "HEAD"])?,
+            "next.txt\ntask.txt"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_squash_falls_back_to_the_merge_base_off_the_recorded_base() -> anyhow::Result<()> {
+        let f = fixture()?;
+        identity(&f)?;
+        let old = sh(&f.repo, &["rev-parse", "HEAD"])?;
+        let (path, _) = prepare_branch(&f, "ot/x").await?;
+        commit(&path, "task.txt", "first task")?;
+        // Main moved on, but the branch was never rebased onto it.
+        let new = commit(&f.repo, "b.txt", "main moved on")?;
+        let git = Git::new("git");
+        let cancel = CancellationToken::new();
+        let stale = workspace(&f, &path, &new);
+        assert_eq!(stale.squash_base(&git, &cancel).await?, old);
+        // No base recorded: the merge-base with the base ref.
+        let unrecorded = workspace(&f, &path, "");
+        assert_eq!(unrecorded.squash_base(&git, &cancel).await?, old);
+        stale.squash(&git, "feat: the plan", &cancel).await?;
+        assert_eq!(sh(&path, &["rev-parse", "HEAD~1"])?, old);
+        assert_eq!(
+            sh(&path, &["diff", "--name-only", "HEAD~1", "HEAD"])?,
+            "task.txt"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_commit_on_top_of_an_agent_rebase_is_undone_and_the_rebase_kept() -> anyhow::Result<()>
+    {
+        let f = fixture()?;
+        let (path, start, old, new) = rebased_worktree(&f).await?;
+        let rebased = sh(&path, &["rev-parse", "HEAD"])?;
+        commit(&path, "stray.txt", "the agent's own commit")?;
+        let ws = workspace(&f, &path, &old);
+        let undone = ws
+            .uncommit_since(&Git::new("git"), &start, &CancellationToken::new())
+            .await?;
+        assert_eq!(
+            undone,
+            Uncommitted::Rebased {
+                onto: new,
+                undone: 1
+            }
+        );
+        assert_eq!(sh(&path, &["rev-parse", "HEAD"])?, rebased);
+        assert_eq!(sh(&path, &["status", "--porcelain"])?, "A  stray.txt");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_stray_agent_commit_is_undone_with_its_changes_kept() -> anyhow::Result<()> {
+        let f = fixture()?;
+        let base = sh(&f.repo, &["rev-parse", "HEAD"])?;
+        let (path, _) = prepare_branch(&f, "ot/x").await?;
+        let start = commit(&path, "task.txt", "first task")?;
+        // main moving on is not a rebase: the agent's commit still descends from `start`.
+        commit(&f.repo, "a.txt", "main moved on")?;
+        commit(&path, "stray.txt", "the agent's own commit")?;
+        let ws = workspace(&f, &path, &base);
+        let git = Git::new("git");
+        let cancel = CancellationToken::new();
+        let undone = ws.uncommit_since(&git, &start, &cancel).await?;
+        assert_eq!(undone, Uncommitted::Undone);
+        assert_eq!(sh(&path, &["rev-parse", "HEAD"])?, start);
+        assert_eq!(sh(&path, &["status", "--porcelain"])?, "A  stray.txt");
+        assert_eq!(
+            ws.uncommit_since(&git, &start, &cancel).await?,
+            Uncommitted::Nothing
+        );
+        Ok(())
+    }
+
+    /// Push a commit writing `file` to the remote's main from a second clone named `clone`, as
+    /// another pull request landing would. Returns the new tip.
+    fn land_on_remote(f: &Fixture, clone: &str, file: &str, text: &str) -> anyhow::Result<String> {
+        let other = f.root.join(clone);
+        sh(
+            &f.root,
+            &[
+                "clone",
+                "-q",
+                &f.remote.to_string_lossy(),
+                &other.to_string_lossy(),
+            ],
+        )?;
+        let tip = commit(&other, file, text)?;
+        sh(&other, &["push", "-q", "origin", "main"])?;
+        Ok(tip)
+    }
+
+    /// A worktree on `ot/x` from `origin/main` with one task commit writing `file`, the run's
+    /// base recorded as `origin/main` at its first commit. Returns the worktree, its workspace and
+    /// the task commit.
+    async fn run_on_origin(
+        f: &Fixture,
+        file: &str,
+    ) -> anyhow::Result<(PathBuf, Workspace, String)> {
+        identity(f)?;
+        let base_sha = sh(&f.repo, &["rev-parse", "origin/main"])?;
+        let (path, _) = prepare_branch(f, "ot/x").await?;
+        let task = commit(&path, file, "first task")?;
+        let mut ws = workspace(f, &path, &base_sha);
+        ws.base = "origin/main".to_owned();
+        Ok((path, ws, task))
+    }
+
+    #[tokio::test]
+    async fn a_refresh_fetches_and_rebases_onto_the_base_branch_tip() -> anyhow::Result<()> {
+        let f = fixture()?;
+        let (path, ws, _) = run_on_origin(&f, "task.txt").await?;
+        let old = ws.base_sha.clone();
+        let tip = land_on_remote(&f, "other", "b.txt", "landed on main")?;
+        let git = Git::new("git");
+        let cancel = CancellationToken::new();
+        let refreshed = ws.refresh(&git, &cancel).await?;
+        let head = sh(&path, &["rev-parse", "HEAD"])?;
+        assert_eq!(
+            refreshed,
+            Refreshed::Rebased {
+                base: "origin/main".to_owned(),
+                base_sha: tip.clone(),
+                from: old,
+                head,
+            }
+        );
+        assert_eq!(sh(&path, &["rev-parse", "HEAD~1"])?, tip);
+        assert_eq!(sh(&path, &["symbolic-ref", "--short", "HEAD"])?, "ot/x");
+        assert_eq!(
+            sh(&path, &["diff", "--name-only", &tip, "HEAD"])?,
+            "task.txt"
+        );
+        assert!(path.join("b.txt").exists());
+        // Asked again with nothing new on main: nothing moves.
+        assert_eq!(
+            ws.refresh(&git, &cancel).await?,
+            Refreshed::UpToDate {
+                base: "origin/main".to_owned(),
+                base_sha: tip,
+            }
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_conflicting_refresh_is_aborted_and_leaves_the_branch_as_it_was() -> anyhow::Result<()>
+    {
+        let f = fixture()?;
+        let (path, ws, task) = run_on_origin(&f, "a.txt").await?;
+        let tip = land_on_remote(&f, "other", "a.txt", "main's own a")?;
+        let refreshed = ws
+            .refresh(&Git::new("git"), &CancellationToken::new())
+            .await?;
+        let Refreshed::Conflict { base, base_sha, .. } = refreshed else {
+            anyhow::bail!("expected a conflict, got {refreshed:?}");
+        };
+        assert_eq!((base.as_str(), base_sha), ("origin/main", tip));
+        assert_eq!(sh(&path, &["rev-parse", "HEAD"])?, task);
+        assert_eq!(sh(&path, &["status", "--porcelain"])?, "");
+        assert_eq!(sh(&path, &["symbolic-ref", "--short", "HEAD"])?, "ot/x");
+        assert_eq!(std::fs::read_to_string(path.join("a.txt"))?, "first task");
         Ok(())
     }
 }
