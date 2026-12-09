@@ -8,6 +8,7 @@ mod ci;
 mod codegen;
 mod commit_lint;
 mod daemon_repro;
+mod local_signing;
 mod package;
 mod package_dioxus;
 mod port_palettes;
@@ -104,8 +105,12 @@ enum Command {
         #[arg(long, value_enum)]
         profile: Option<apple::BuildProfile>,
     },
-    /// Build `OpenThrottle.app` and a DMG for macOS (ADR-19): ad-hoc signed unless
-    /// APPLE_SIGNING_IDENTITY is set, notarized only with App Store Connect API key variables.
+    /// Create this Mac's self-signed code-signing identity, in its own keychain under
+    /// ~/.openthrottle/signing/. The package commands then sign local builds with it, so macOS
+    /// keeps privacy grants (Screen Recording, …) from one build to the next.
+    LocalSigning,
+    /// Build `OpenThrottle.app` and a DMG for macOS (ADR-19): signed with APPLE_SIGNING_IDENTITY,
+    /// else the `local-signing` identity, else ad hoc; notarized only with App Store Connect API key variables.
     PackageMacos {
         /// The release version; default: OT_VERSION, the tag in GITHUB_REF_NAME, else 0.0.0.
         #[arg(long)]
@@ -119,7 +124,8 @@ enum Command {
     },
     /// Bundle the Dioxus app (`ot-app`) for this platform with `dx bundle`, into
     /// target/package/dioxus-<os>/. On macOS: `OpenThrottle.app` with `otd`, `ot` and `ot-mcp` and
-    /// the login item, signed (ad hoc unless APPLE_SIGNING_IDENTITY is set), plus a DMG.
+    /// the login item, signed (with APPLE_SIGNING_IDENTITY, else the `local-signing` identity, else
+    /// ad hoc), plus a DMG.
     PackageDioxus {
         /// A Rust target triple, e.g. x86_64-pc-windows-msvc; default: this machine's.
         #[arg(long)]
@@ -274,6 +280,7 @@ fn main() -> anyhow::Result<()> {
             apple::BuildProfile::resolve(release, profile),
         )
         .map(drop),
+        Command::LocalSigning => local_signing::run(),
         Command::PackageMacos { version } => package::macos(&root, version),
         Command::PackageIos { version } => package::ios(&root, version),
         Command::PackageDioxus { target, version } => package_dioxus::run(&root, target, version),
