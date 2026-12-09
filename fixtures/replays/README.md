@@ -12,7 +12,7 @@ and the Claude recorder pins `permissions.defaultMode` to `default` there, so a 
 sorted, which v1's recordings did not do.
 
 Record with `cargo run -p ot-agents --example record_agent -- <driver> <scenario>|all`, where
-`<driver>` is `claude`, `codex`, `antigravity`, `cursor`, `opencode`, `copilot` or `local`. Each scenario takes its argv from that driver's
+`<driver>` is `claude`, `codex`, `antigravity`, `cursor`, `grok`, `opencode`, `copilot` or `local`. Each scenario takes its argv from that driver's
 `command()`, and the recorder pins each CLI's permission default and scrubs each CLI's own host
 values (below). Re-apply the sanitizer to a folder without a CLI run with `--resanitize <driver>`.
 
@@ -24,6 +24,7 @@ values (below). Re-apply the sanitizer to a folder without a CLI run with `--res
 | `codex/` | `codex exec --json`, codex-cli 0.172.0 | by apex, 2026-12-01 (`multi-tool` too, once the sanitizer scrubbed the login name its `ls -la` prints) | spec for the Codex driver |
 | `antigravity/` | `agy -p … --output-format stream-json`, agy 1.5.21 | by apex, 2026-12-01 | spec for the Antigravity driver (a `"model": null` header means the CLI's own default model) |
 | `cursor/` | `cursor-agent --print --output-format stream-json`, 2026.11.22 | by apex, 2026-12-01 | spec for the Cursor driver; no `fork` (cursor-agent cannot fork a chat) |
+| `grok/` | `grok --single=… --output-format streaming-json`, grok 1.0.92 | by apex, 2026-12-01 and 2026-12-08 | spec for the Grok driver; no `multi-dir` (a headless session works only in its cwd) |
 | `opencode/` | `opencode run --standalone --format json`, opencode 2.4.1, `opencode/big-pickle` | by apex, 2026-12-06 | spec for the OpenCode driver (the 1.19.6 recordings of 2026-12-01 are superseded: OpenCode 1 is not supported, plan 7f3bd392) |
 | `copilot/` | `copilot -p --output-format json`, copilot 1.0.118, `auto` (free plan) | by apex, 2026-12-01 | spec for the Copilot driver; no `fork` (Copilot forks only interactively) |
 | `local/` | `opencode run --standalone --format json`, opencode 2.4.1, Ollama's `qwen3.5:latest` | by apex, 2026-12-04 | spec for the local models driver (plan 22da6d99); five recordings, below |
@@ -73,6 +74,18 @@ tool call and at the end; `result.result` glues every segment together. An unkno
 on stderr and exit 1, with no event. The `interrupt` scenario sends SIGTERM 500 ms into the answer;
 cursor-agent exits 143 with no `result`. Scrubbed: `~/.cursor` as `<CURSOR_HOME>`, the chat, request and
 call ids as sequential UUIDs.
+
+**Grok.** `grok --single=<prompt> --output-format streaming-json --cwd <cwd> --permission-mode …`
+then `--session-id <uuid>` (a new turn: grok takes the caller's id), `--resume <id>` or `--resume
+<from> --fork-session --session-id <new>`, and `--model`, `--reasoning-effort`, `--rules=<system
+prompt>`. Supervised is `plan` with `--tools read_file,list_dir,grep`, accept-edits `acceptEdits` with
+those plus `write,search_replace`, full access `bypassPermissions`: grok's own headless `default`,
+`acceptEdits` and `dontAsk` all wrote and ran shell unasked, and `plan` alone ran `python3 -c`. The
+stream is `available_commands` (the host's tools and commands, redacted), `thought` and `text`
+deltas, `tool_call` / `tool_call_update`, a `usage` per model call, and `end` with the session id,
+the run's usage and cost; a failure is an `error` event. The free tier's limit is an `error` event
+too ("You’ve reached your free Grok Build usage limit for now"); recordings are refused if they
+caught one instead of their scenario. Scrubbed: `~/.grok` as `<GROK_HOME>`.
 
 **OpenCode.** `opencode run --standalone --format json [--auto] [-s <id> [--fork]] -m <model> --
 <prompt>`, OpenCode 2's argv, on OpenCode Zen's free `opencode/big-pickle` (no provider key). There
@@ -138,7 +151,7 @@ full access; a cancel now sends SIGTERM to the CLI's process group first (`proce
 and `live_codex.rs`'s `a_full_access_resume_after_a_cancel_can_write` checks the resume writes. Every
 CLI here exits within a second of SIGTERM (measured 2026-12-01).
 
-**Live runs.** `crates/agents/tests/it/live_codex.rs`, `live_antigravity.rs`, `live_cursor.rs`, `live_opencode.rs` and `live_copilot.rs` (ignored; real login, a little
+**Live runs.** `crates/agents/tests/it/live_codex.rs`, `live_antigravity.rs`, `live_cursor.rs`, `live_grok.rs`, `live_opencode.rs` and `live_copilot.rs` (ignored; real login, a little
 usage) run a turn and a resumed one through the real process path; the daemon's
 `a_real_claude_runs_a_two_task_plan_end_to_end` does the same for the loop. A recording is the spec; these
 tests are the check that the CLI has not drifted from it.

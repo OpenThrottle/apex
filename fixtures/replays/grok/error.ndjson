@@ -1,0 +1,5 @@
+{"backend":"grok","cliVersion":"grok 1.0.92 (b06756fd6256) [stable]","model":"not-a-real-model","recordedAt":"2026-12-01T22:38:17.072Z","scenario":"error","schemaVersion":1,"surface":"conversation","type":"header"}
+{"argv":["--single=Reply with exactly: pong","--output-format","streaming-json","--cwd","<CWD>","--permission-mode","plan","--tools","read_file,list_dir,grep","--session-id","00000000-0000-4000-8000-000000000001","--model","not-a-real-model"],"channel":"argv","type":"outbound"}
+{"channel":"stdout","data":"{\"cwd\":\"<CWD>\",\"message\":\"Couldn't set model 'not-a-real-model': Invalid params: \\\"unknown model id\\\". Run 'grok models' to see available models.\",\"type\":\"error\"}","type":"inbound"}
+{"channel":"stderr","data":"Error: Couldn't set model 'not-a-real-model': Invalid params: \"unknown model id\". Run 'grok models' to see available models.\n","type":"inbound"}
+{"code":1,"signal":null,"type":"exit"}

@@ -40,7 +40,9 @@
     "effort the same way. Use the base model id: an id that names its effort (-high) conflicts with",
     "--effort. cursor has no effort setting (a model id names it), so its tiers pick the model: the",
     "same families as Claude's (Sonnet, Opus, Fable) at high effort, as `cursor-agent models` lists",
-    "them. Ids and efforts are checked against each driver's capabilities in ot-loop's tests."
+    "them. grok lists one model (grok-4.7) whose own default effort is already high, so `default`",
+    "leaves effort to the CLI and `escalate` and `review` ask for xhigh.",
+    "Ids and efforts are checked against each driver's capabilities in ot-loop's tests."
   ],
   "tiers": {
     "default": {
@@ -59,6 +61,10 @@
         "cursor": {
           "agentModel": "claude-sonnet-5-5-high",
           "recordAs": "claude-sonnet-5-5-high"
+        },
+        "grok": {
+          "agentModel": "grok-4.7",
+          "recordAs": "grok-4.7"
         }
       }
     },
@@ -80,6 +86,11 @@
         "cursor": {
           "agentModel": "claude-opus-5-5-high",
           "recordAs": "claude-opus-5-5-high"
+        },
+        "grok": {
+          "agentModel": "grok-4.7",
+          "recordAs": "grok-4.7",
+          "effort": "xhigh"
         }
       }
     },
@@ -102,6 +113,11 @@
         "cursor": {
           "agentModel": "claude-fable-5-2-high",
           "recordAs": "claude-fable-5-2-high"
+        },
+        "grok": {
+          "agentModel": "grok-4.7",
+          "recordAs": "grok-4.7",
+          "effort": "xhigh"
         }
       }
     }

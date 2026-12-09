@@ -14,6 +14,7 @@ use crate::claude::ClaudeDriver;
 use crate::codex::CodexDriver;
 use crate::copilot::CopilotDriver;
 use crate::cursor::CursorDriver;
+use crate::grok::GrokDriver;
 use crate::local::{self, LocalDriver, LocalModels};
 use crate::opencode::OpencodeDriver;
 
@@ -46,9 +47,10 @@ impl fmt::Debug for Drivers {
 }
 
 impl Drivers {
-    /// The real drivers: `claude`, `codex`, `antigravity`, `cursor`, `opencode`, `copilot` and
-    /// `local` (each CLI on PATH, or `OT_CLAUDE_BIN` / `OT_CODEX_BIN` / `OT_AGY_BIN` /
-    /// `OT_CURSOR_BIN` / `OT_OPENCODE_BIN` / `OT_COPILOT_BIN`; `local` runs OpenCode's).
+    /// The real drivers: `claude`, `codex`, `antigravity`, `cursor`, `grok`, `opencode`, `copilot`
+    /// and `local` (each CLI on PATH, or `OT_CLAUDE_BIN` / `OT_CODEX_BIN` / `OT_AGY_BIN` /
+    /// `OT_CURSOR_BIN` / `OT_GROK_BIN` / `OT_OPENCODE_BIN` / `OT_COPILOT_BIN`; `local` runs
+    /// OpenCode's).
     #[must_use]
     pub fn standard() -> Self {
         let drivers = Self::default();
@@ -59,6 +61,7 @@ impl Drivers {
             .with("codex", Arc::new(CodexDriver::default()))
             .with("antigravity", Arc::new(AntigravityDriver::default()))
             .with("cursor", Arc::new(CursorDriver::default()))
+            .with("grok", Arc::new(GrokDriver::default()))
             .with("opencode", Arc::new(OpencodeDriver::default()))
             .with("copilot", Arc::new(CopilotDriver::default()))
     }

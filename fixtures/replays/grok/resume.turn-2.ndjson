@@ -1,0 +1,53 @@
+{"backend":"grok","cliVersion":"grok 1.0.92 (b06756fd6256) [stable]","model":null,"recordedAt":"2026-12-08T23:08:12.293Z","scenario":"resume.turn-2","schemaVersion":1,"surface":"conversation","type":"header"}
+{"argv":["--single=What was the code word? Reply with the word only.","--output-format","streaming-json","--cwd","<CWD>","--permission-mode","plan","--tools","read_file,list_dir,grep","--resume","00000000-0000-4000-8000-000000000001"],"channel":"argv","type":"outbound"}
+{"channel":"stdout","data":"{\"commands\":\"<REDACTED>\",\"tools\":\"<REDACTED>\",\"type\":\"available_commands\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"commands\":\"<REDACTED>\",\"tools\":\"<REDACTED>\",\"type\":\"available_commands\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"The\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" user\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" is\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" asking\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" me\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" to\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" recall\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" the\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" code\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" word\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" from\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" the\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" previous\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" message\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\".\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" They\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" said\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" \\\"\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"Remember\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" the\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" code\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" word\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\":\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" her\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"on\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\".\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" Reply\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" with\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\":\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" OK\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\".\\\"\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" and\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" now\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" they\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" want\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" me\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" to\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" reply\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" with\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" the\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" word\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" only\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\".\\n\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"her\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"on\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"commands\":\"<REDACTED>\",\"tools\":\"<REDACTED>\",\"type\":\"available_commands\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"signature\":\"KKfWHsXCq9HQpB9s0wq8cmh0LTIvPKgIcQ4v46wReNBGUoAcwHKwy0ULkHblf8bsTqGsBdrNFpuVzlF4F8NvYevAZhaNNsdXNz/dtMz9q01x+JR/MmGrlE4uuVff59ASA0SSdfsGbFsf9oI/ys4+qPmkP0HbXVPPC+37MXFn1ADPyxnltE8I8efqGkGoIm1PWsnhpYYSaGN4Ara7xo77jsItVZ6x9rMq822ltwu1jqCVHvnxlAC6UKZvYkCpeatHzSoAtvFzGyaZeZ+FREEklCIWyZc8z6Cyy3fDZ6erF/N8u37aZYNrHSpRo0DHRLoecRs0aj8By5ZasEmmNBdbLcG9l9labvHuJv7Kn2iU28zIrGijjjp7qmu/wGrGJ2ZpgtosZ7Qe9G7YldpX7xQx3hCPwtNLw/pRkNUGmKYGaXRQJRxkLCJnOQzx7l/1a6pPJ/1tPEq58AEddLntz8sZ8BaAWdVStTKJbnLPhITf5lcYf1BJQPVe76Gaz5sHA+XD+FpgbSxc5YGgDnq8ZA+rFRn978KGZS6MluCiUncuQpvIua9E7Fni4+EykSGlkSYa0ZVkHdbFw2pM\",\"type\":\"usage\",\"usage\":{\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":9344,\"input_tokens\":102,\"output_tokens\":150,\"reasoning_tokens\":148}}","type":"inbound"}
+{"channel":"stdout","data":"{\"cwd\":\"<CWD>\",\"modelUsage\":{\"grok-4.7\":{\"cacheCreationInputTokens\":0,\"cacheReadInputTokens\":9344,\"costUSD\":0.005776,\"inputTokens\":102,\"modelCalls\":1,\"outputTokens\":150}},\"num_turns\":1,\"requestId\":\"00000000-0000-4000-8000-000000000003\",\"sessionId\":\"00000000-0000-4000-8000-000000000001\",\"stopReason\":\"end_turn\",\"total_cost_usd\":0.005776,\"total_cost_usd_ticks\":57760000,\"type\":\"end\",\"usage\":{\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":9344,\"input_tokens\":102,\"output_tokens\":150,\"reasoning_tokens\":148,\"total_tokens\":9596}}","type":"inbound"}
+{"code":0,"signal":null,"type":"exit"}

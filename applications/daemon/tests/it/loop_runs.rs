@@ -1743,6 +1743,13 @@ async fn a_real_copilot_runs_a_two_task_plan_end_to_end() -> anyhow::Result<()> 
     real_two_task_plan("copilot", "auto").await
 }
 
+/// The same plan on the installed `grok`.
+#[tokio::test]
+#[ignore = "runs the real grok CLI (costs usage); run it by hand"]
+async fn a_real_grok_runs_a_two_task_plan_end_to_end() -> anyhow::Result<()> {
+    real_two_task_plan("grok", "grok-4.7").await
+}
+
 async fn real_two_task_plan(driver: &str, model: &str) -> anyhow::Result<()> {
     let scratch = Scratch::new()?;
     let otd = scratch.daemon_with(None).await?;

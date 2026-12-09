@@ -155,6 +155,12 @@ mod tests {
         ),
     ];
 
+    const GROK: Expected = [
+        ("default", "grok-4.7", "grok-4.7", None),
+        ("escalate", "grok-4.7", "grok-4.7", Some("xhigh")),
+        ("review", "grok-4.7", "grok-4.7", Some("xhigh")),
+    ];
+
     fn policy_or_panic() -> &'static Policy {
         let Some(policy) = policy() else {
             panic!("the policy must parse");
@@ -183,6 +189,7 @@ mod tests {
                 ("codex", &CODEX),
                 ("antigravity", &ANTIGRAVITY),
                 ("cursor", &CURSOR),
+                ("grok", &GROK),
             ] {
                 assert_eq!(
                     route(driver, Some(category)),
@@ -215,6 +222,7 @@ mod tests {
             ("codex", &CODEX),
             ("antigravity", &ANTIGRAVITY),
             ("cursor", &CURSOR),
+            ("grok", &GROK),
         ] {
             let want = Some(expect(table, "default"));
             assert_eq!(route(driver, Some("zzz")), want, "{driver}");

@@ -1,0 +1,54 @@
+{"backend":"grok","cliVersion":"grok 1.0.92 (b06756fd6256) [stable]","model":null,"recordedAt":"2026-12-01T22:26:57.152Z","scenario":"permission-denied","schemaVersion":1,"surface":"conversation","type":"header"}
+{"argv":["--single=Use your file-writing tool to create out.txt containing exactly: hello. If you cannot, reply with: denied.","--output-format","streaming-json","--cwd","<CWD>","--permission-mode","plan","--tools","read_file,list_dir,grep","--session-id","00000000-0000-4000-8000-000000000001"],"channel":"argv","type":"outbound"}
+{"channel":"stdout","data":"{\"commands\":\"<REDACTED>\",\"tools\":\"<REDACTED>\",\"type\":\"available_commands\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"commands\":\"<REDACTED>\",\"tools\":\"<REDACTED>\",\"type\":\"available_commands\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"The\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" user\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" wants\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" me\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" to\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" create\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" a\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" file\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" called\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" out\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\".txt\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" containing\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" exactly\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" \\\"\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"hello\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\\".\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" However\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\",\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" I'm\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" in\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" plan\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" mode\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\",\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" which\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" says\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" I\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" should\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" not\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" make\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" any\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" edits\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" or\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" writes\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" to\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" the\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" system\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\",\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" except\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" for\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" writing\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" to\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" the\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" plan\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" file\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\".\\n\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"denied\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"commands\":\"<REDACTED>\",\"tools\":\"<REDACTED>\",\"type\":\"available_commands\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"signature\":\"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\",\"type\":\"usage\",\"usage\":{\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":1408,\"input_tokens\":7647,\"output_tokens\":1022,\"reasoning_tokens\":1021}}","type":"inbound"}
+{"channel":"stdout","data":"{\"cwd\":\"<CWD>\",\"modelUsage\":{\"grok-4.7\":{\"cacheCreationInputTokens\":0,\"cacheReadInputTokens\":1408,\"costUSD\":0.02213,\"inputTokens\":7647,\"modelCalls\":1,\"outputTokens\":1022}},\"num_turns\":1,\"requestId\":\"00000000-0000-4000-8000-000000000002\",\"sessionId\":\"00000000-0000-4000-8000-000000000001\",\"stopReason\":\"end_turn\",\"total_cost_usd\":0.02213,\"total_cost_usd_ticks\":221300000,\"type\":\"end\",\"usage\":{\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":1408,\"input_tokens\":7647,\"output_tokens\":1022,\"reasoning_tokens\":1021,\"total_tokens\":10077}}","type":"inbound"}
+{"code":0,"signal":null,"type":"exit"}

@@ -18,6 +18,7 @@ pub mod copilot;
 pub mod cursor;
 mod driver;
 mod drivers;
+pub mod grok;
 pub mod local;
 pub mod mcp;
 mod open;

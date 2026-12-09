@@ -37,7 +37,7 @@ pub const API_KEY_ACCOUNT_ID: &str = "api_key";
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentAccountIdentity {
-    /// The driver id (`claude`, `codex`, `antigravity`, `cursor`, `opencode`, `copilot`).
+    /// The driver id (`claude`, `codex`, `antigravity`, `cursor`, `grok`, `opencode`, `copilot`).
     pub provider: String,
     /// Stable per account: `<orgId>:<email>` for Claude, the account id for Codex, the active
     /// email for Antigravity, [`API_KEY_ACCOUNT_ID`] for an API key.
@@ -107,6 +107,7 @@ fn provider_name(provider: &str) -> String {
         "codex" => "Codex".to_owned(),
         "antigravity" => "Antigravity".to_owned(),
         "cursor" => "Cursor".to_owned(),
+        "grok" => "Grok".to_owned(),
         "opencode" => "OpenCode".to_owned(),
         "copilot" => "GitHub Copilot".to_owned(),
         other => capitalized(other),
@@ -243,6 +244,7 @@ impl AgentStatus {
             "codex" => "not logged in: run `codex login`",
             "antigravity" => "not logged in: run `agy` and sign in",
             "cursor" => "not logged in: run `cursor-agent login`",
+            "grok" => "not logged in: run `grok login`",
             "opencode" => {
                 "no provider: run `opencode auth login`, or use an `opencode/…` free model"
             }

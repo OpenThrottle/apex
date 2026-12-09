@@ -4,11 +4,11 @@
 //! cargo run -p ot-agents --example record_agent -- [--out DIR] <driver> <scenario>...   # or `all`
 //! ```
 //!
-//! `<driver>` is `claude`, `codex`, `antigravity`, `cursor`, `opencode`, `copilot` or `local`; recordings go to `fixtures/replays/<driver>/`
+//! `<driver>` is `claude`, `codex`, `antigravity`, `cursor`, `grok`, `opencode`, `copilot` or `local`; recordings go to `fixtures/replays/<driver>/`
 //! unless `--out` says otherwise. `--resanitize` instead re-applies the sanitizer to the
 //! recordings already in the output directory, in place, with no CLI run.
 //!
-//! Runs the driver's installed CLI (`claude`, `codex`, `agy`, `cursor-agent`, `opencode` or `copilot`, or the `OT_*_BIN` override) and
+//! Runs the driver's installed CLI (`claude`, `codex`, `agy`, `cursor-agent`, `grok`, `opencode` or `copilot`, or the `OT_*_BIN` override) and
 //! spends usage: one run per turn, no retries. Scenarios: see `ot_agents::record::scenarios`.
 //! Each runs in a fresh temp directory.
 //!
@@ -24,6 +24,7 @@ use ot_agents::claude::ClaudeDriver;
 use ot_agents::codex::CodexDriver;
 use ot_agents::copilot::CopilotDriver;
 use ot_agents::cursor::CursorDriver;
+use ot_agents::grok::GrokDriver;
 use ot_agents::local::{LocalDriver, LocalEndpoint, LocalModels};
 use ot_agents::opencode::OpencodeDriver;
 use ot_agents::record::{record_scenario, resanitize_dir, scenarios};
@@ -49,7 +50,7 @@ async fn main() -> anyhow::Result<()> {
     }
     anyhow::ensure!(
         !wanted.is_empty(),
-        "usage: record_agent [--out DIR] [--resanitize] <claude|codex|antigravity|cursor|opencode|copilot|local> <scenario>...|all"
+        "usage: record_agent [--out DIR] [--resanitize] <claude|codex|antigravity|cursor|grok|opencode|copilot|local> <scenario>...|all"
     );
     let driver_id = wanted.remove(0);
     let driver: Box<dyn AgentDriver> = match driver_id.as_str() {
@@ -57,6 +58,7 @@ async fn main() -> anyhow::Result<()> {
         "codex" => Box::new(CodexDriver::default()),
         "antigravity" => Box::new(AntigravityDriver::default()),
         "cursor" => Box::new(CursorDriver::default()),
+        "grok" => Box::new(GrokDriver::default()),
         "opencode" => Box::new(OpencodeDriver::default()),
         "copilot" => Box::new(CopilotDriver::default()),
         "local" => {
@@ -71,7 +73,7 @@ async fn main() -> anyhow::Result<()> {
         }
         other => {
             anyhow::bail!(
-                "no driver {other:?}; use claude, codex, antigravity, cursor, opencode, copilot or local"
+                "no driver {other:?}; use claude, codex, antigravity, cursor, grok, opencode, copilot or local"
             )
         }
     };

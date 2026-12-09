@@ -41,6 +41,7 @@ pub fn profile(driver_id: &str) -> Option<Profile> {
         "codex" => Some(CODEX),
         "antigravity" => Some(ANTIGRAVITY),
         "cursor" => Some(CURSOR),
+        "grok" => Some(GROK),
         "opencode" => Some(OPENCODE),
         "copilot" => Some(COPILOT),
         "local" => Some(LOCAL),
@@ -294,6 +295,41 @@ const LOCAL: Profile = Profile {
     ..OPENCODE
 };
 
+/// grok pins its posture in the argv (`--permission-mode`, and a `--tools` allowlist for
+/// accept-edits), so the directory needs nothing. Its `available_commands` events list the host's
+/// own tools, skills and slash commands (`tools`, `commands`), replaced wholesale.
+const GROK: Profile = Profile {
+    default_model: None,
+    setup: |_| Ok(()),
+    redact_keys: &[
+        "account",
+        "account_id",
+        "apiKeySource",
+        "commands",
+        "email",
+        "organization",
+        "organizationName",
+        "plugins",
+        "tools",
+        "user_id",
+    ],
+    config_home: || {
+        let path = std::env::var_os("GROK_HOME")
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| home().map(|h| h.join(".grok")))?;
+        Some(PathToken {
+            path: path.to_string_lossy().into_owned(),
+            token: "<GROK_HOME>",
+        })
+    },
+    host_only: no_host_only,
+    streaming_marker: "\"type\":\"text\"",
+    interrupt_after: Duration::from_millis(500),
+    top_effort: "xhigh",
+    run_limit: super::RUN_LIMIT,
+};
+
 #[cfg(test)]
 mod tests {
     use super::super::sanitize::DEFAULT_REDACT_KEYS;
@@ -306,6 +342,7 @@ mod tests {
             "codex",
             "antigravity",
             "cursor",
+            "grok",
             "opencode",
             "copilot",
             "local",
@@ -314,9 +351,16 @@ mod tests {
         }
         assert!(profile("nobody").is_none());
         assert!(DEFAULT_REDACT_KEYS.iter().all(|k| {
-            ["codex", "antigravity", "cursor", "opencode", "copilot"]
-                .iter()
-                .all(|id| profile(id).is_some_and(|p| p.redact_keys.contains(k)))
+            [
+                "codex",
+                "antigravity",
+                "cursor",
+                "grok",
+                "opencode",
+                "copilot",
+            ]
+            .iter()
+            .all(|id| profile(id).is_some_and(|p| p.redact_keys.contains(k)))
         }));
     }
 

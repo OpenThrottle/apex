@@ -56,7 +56,7 @@ enum Command {
         event: String,
     },
     /// Report daemon health, schema version, model cache, paired devices, log location and the agent
-    /// CLIs (claude, codex, antigravity, cursor, opencode, copilot) with the login each would bill.
+    /// CLIs (claude, codex, antigravity, cursor, grok, opencode, copilot) with the login each would bill.
     /// Exits non-zero when something is unhealthy.
     Doctor(doctor::Args),
     /// Gather `ot doctor` and the end of otd's log (home paths and secrets masked), and have the
