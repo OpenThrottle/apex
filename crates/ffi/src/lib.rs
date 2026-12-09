@@ -4857,6 +4857,8 @@ pub enum RepositoriesInput {
 pub enum RepositoryTab {
     AgentSetup,
     Skills,
+    Plans,
+    Threads,
     Checkouts,
 }
 
@@ -4866,6 +4868,7 @@ pub enum RepositoryDetailInput {
     Step { direction: StepDirection },
     AskDelete,
     CancelDelete,
+    ShowMoreThreads,
 }
 
 #[uniffi::remote(Record)]
@@ -5038,6 +5041,7 @@ pub struct RepositoryDetailLabelsView {
     pub checkouts_title: String,
     pub checkouts_empty: String,
     pub in_use: String,
+    pub plans_empty: Option<String>,
     pub rail: String,
     pub properties_title: String,
     pub name: String,
@@ -5787,6 +5791,8 @@ pub struct RepositoryDetailView {
     pub publish: Option<PublishView>,
     pub tab: RepositoryTab,
     pub tabs: Vec<RepositoryTabView>,
+    pub plans: Vec<PlanRowView>,
+    pub threads: ScopedChatsView,
     pub properties: RepositoryPropertiesView,
     pub stepper: Option<StepperView>,
     pub toolbar_stepper: Option<ToolbarStepperView>,

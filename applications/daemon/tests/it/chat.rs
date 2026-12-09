@@ -219,7 +219,7 @@ async fn a_subject_is_kept_on_the_turn_and_a_missing_plan_is_refused() -> anyhow
     assert!(is_code(&missing, codes::NOT_FOUND));
     assert!(
         client
-            .chat_list(None, None, None, None, None, None, None)
+            .chat_list(None, None, None, None, None, None, None, None)
             .await?
             .items
             .is_empty()
@@ -261,7 +261,7 @@ async fn a_send_with_no_chat_and_a_plan_creates_the_plans_chat() -> anyhow::Resu
     assert!(is_code(&missing, codes::NOT_FOUND));
     assert!(
         client
-            .chat_list(None, None, None, None, None, None, None)
+            .chat_list(None, None, None, None, None, None, None, None)
             .await?
             .items
             .is_empty()
@@ -350,7 +350,7 @@ async fn send_validates_against_the_driver_and_the_registry() -> anyhow::Result<
     // None of those left a chat behind.
     assert!(
         client
-            .chat_list(None, None, None, None, None, None, None)
+            .chat_list(None, None, None, None, None, None, None, None)
             .await?
             .items
             .is_empty()
@@ -394,7 +394,7 @@ async fn the_first_send_creates_and_titles_the_chat_and_later_sends_queue() -> a
         "the title is the first prompt's"
     );
     let listed = client
-        .chat_list(None, None, None, None, None, None, None)
+        .chat_list(None, None, None, None, None, None, None, None)
         .await?;
     assert_eq!(listed.items.len(), 1);
     assert!(listed.items[0].running);
@@ -530,7 +530,7 @@ async fn rename_pin_delete_restore_and_the_sidebar_stream() -> anyhow::Result<()
         assert_eq!(next_list(&mut list).await?.0, expect);
     }
     let page = client
-        .chat_list(None, None, None, None, None, None, None)
+        .chat_list(None, None, None, None, None, None, None, None)
         .await?;
     assert_eq!(
         page.items
@@ -548,7 +548,7 @@ async fn rename_pin_delete_restore_and_the_sidebar_stream() -> anyhow::Result<()
     );
     client.chat_restore(b.id).await?;
     let ids: Vec<_> = client
-        .chat_list(None, None, None, None, None, None, None)
+        .chat_list(None, None, None, None, None, None, None, None)
         .await?
         .items
         .iter()
@@ -558,11 +558,11 @@ async fn rename_pin_delete_restore_and_the_sidebar_stream() -> anyhow::Result<()
 
     // Keyset paging.
     let first = client
-        .chat_list(None, Some(1), None, None, None, None, None)
+        .chat_list(None, Some(1), None, None, None, None, None, None)
         .await?;
     assert_eq!(first.items.len(), 1);
     let second = client
-        .chat_list(first.next, Some(1), None, None, None, None, None)
+        .chat_list(first.next, Some(1), None, None, None, None, None, None)
         .await?;
     assert_eq!(second.items[0].chat.id, b.id);
     assert!(second.next.is_none());
@@ -827,7 +827,7 @@ async fn list_ids(
         ot_client::domain::ChatListView::Active
     };
     Ok(client
-        .chat_list(None, None, Some(view), None, None, None, None)
+        .chat_list(None, None, Some(view), None, None, None, None, None)
         .await?
         .items
         .iter()
@@ -898,6 +898,7 @@ async fn archived_chats_have_their_own_list_and_leave_the_default_one() -> anyho
             None,
             None,
             None,
+            None,
         )
         .await?;
     assert_eq!(first.items.len(), 1);
@@ -907,6 +908,7 @@ async fn archived_chats_have_their_own_list_and_leave_the_default_one() -> anyho
             first.next,
             Some(1),
             Some(ot_client::domain::ChatListView::Archived),
+            None,
             None,
             None,
             None,

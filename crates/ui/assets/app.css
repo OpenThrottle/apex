@@ -2118,8 +2118,8 @@ button.issue-act:hover .issue-act-text, .issue-pr:hover .issue-act-text { text-d
 .proj-plan > svg { color: var(--ot-color-text-muted); width: calc(10px * var(--ot-text-scale)); height: calc(10px * var(--ot-text-scale)); }
 /* The Project page's Threads tab: the Threads list's rows (`.chat-row`), read-only. It is its own
    `chats` container so a narrow page folds the rows as the Threads list does. */
-.proj-threads { flex: none; display: flex; flex-direction: column; gap: var(--ot-space-sm); container: chats / inline-size; }
-.proj-more { align-self: flex-start; margin: var(--ot-space-sm) var(--ot-space-sm) 0; padding: 0; border: 0; background: none; color: var(--ot-color-tone-active); font: inherit; font-size: var(--ot-font-size-caption); cursor: pointer; }
+.scoped-chats { flex: none; display: flex; flex-direction: column; gap: var(--ot-space-sm); container: chats / inline-size; }
+.proj-more, .scoped-chats-more { align-self: flex-start; margin: var(--ot-space-sm) var(--ot-space-sm) 0; padding: 0; border: 0; background: none; color: var(--ot-color-tone-active); font: inherit; font-size: var(--ot-font-size-caption); cursor: pointer; }
 .pg-notice { flex-wrap: wrap; display: flex; align-items: center; gap: var(--ot-space-md); max-width: calc(760px * var(--ot-text-scale)); padding: var(--ot-space-sm) var(--ot-space-md); border: 1px solid color-mix(in srgb, var(--ot-color-tone-warning) 45%, transparent); border-radius: var(--ot-radius-md); background: color-mix(in srgb, var(--ot-color-tone-warning) 8%, transparent); }
 .pg-notice-text { flex: 1 1 calc(240px * var(--ot-text-scale)); min-width: 0; overflow-wrap: anywhere; display: flex; flex-direction: column; gap: var(--ot-space-xxs); }
 .pg-card { display: flex; flex-direction: column; max-width: calc(760px * var(--ot-text-scale)); border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-md); background: var(--ot-color-surface); overflow: hidden; }

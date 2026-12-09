@@ -624,6 +624,9 @@ pub struct ChatListFilter {
     /// Only chats working in a repository of this project.
     #[serde(default)]
     pub project_id: Option<crate::ProjectId>,
+    /// Only chats with a target that is a checkout of this repository.
+    #[serde(default)]
+    pub repository_id: Option<crate::RepositoryId>,
     #[serde(default)]
     pub sort: ChatSort,
 }

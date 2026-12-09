@@ -1336,6 +1336,7 @@ impl AppClient for MemoryDaemon {
         title: Option<String>,
         sort: Option<PlanSort>,
         no_project: bool,
+        repository_id: Option<RepositoryId>,
     ) -> Fallible<PlanPage> {
         self.reach()?;
         self.inner.plan_pages.fetch_add(1, Ordering::SeqCst);
@@ -1355,6 +1356,10 @@ impl AppClient for MemoryDaemon {
             .iter()
             .filter(|p| project_id.is_none_or(|id| p.project_id == Some(id)))
             .filter(|p| !no_project || p.project_id.is_none())
+            .filter(|p| {
+                repository_id
+                    .is_none_or(|id| p.repository_id.as_deref() == Some(id.to_string().as_str()))
+            })
             .filter(|p| {
                 needle
                     .as_ref()
@@ -3506,9 +3511,10 @@ impl AppClient for MemoryDaemon {
         &self,
         title: Option<String>,
         project_id: Option<ProjectId>,
+        repository_id: Option<RepositoryId>,
     ) -> Fallible<ChatCounts> {
         self.reach()?;
-        Ok(self.chat_counts_now(title.as_deref(), project_id))
+        Ok(self.chat_counts_now(title.as_deref(), project_id, repository_id))
     }
 
     async fn chat_count(&self) -> Fallible<u32> {

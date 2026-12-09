@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use ot_api::domain::{
     NewPlan, NewPlanTag, Plan, PlanDraft, PlanId, PlanLatestRun, PlanListItem, PlanPatch, PlanSort,
-    PlanTag, ProjectId, RunStatus, TaskId, UnixMillis, WorkStatus, check_tag,
+    PlanTag, ProjectId, RepositoryId, RunStatus, TaskId, UnixMillis, WorkStatus, check_tag,
 };
 use serde_json::Value;
 use sqlx::SqliteConnection;
@@ -83,6 +83,9 @@ pub struct PlanPageQuery {
     /// Only plans in one of these statuses; `None` keeps every status.
     pub statuses: Option<Vec<WorkStatus>>,
     pub project_id: Option<ProjectId>,
+    /// Only plans that run in this repository (`plans.repository_id`, as
+    /// [`Store::repository_activity`] counts them).
+    pub repository_id: Option<RepositoryId>,
     /// Only plans with no project (alongside a `project_id` nothing matches).
     pub no_project: bool,
     /// Only plans whose title contains this, ignoring case; blank keeps every plan.
@@ -98,7 +101,7 @@ pub struct PlanPageRows {
     pub items: Vec<PlanListItem>,
     /// The key to pass as `after` for the next page: the last row's. `None` on the last page.
     pub next: Option<PlanKey>,
-    /// Plans per status across the whole table (or the project and title filter), whatever the
+    /// Plans per status across the whole table (or the project, repository and title filters), whatever the
     /// status filter; statuses with none are left out. Ordered by status name.
     pub counts: Vec<(WorkStatus, u32)>,
 }
@@ -372,6 +375,7 @@ impl Store {
             limit,
             statuses: statuses.map(<[WorkStatus]>::to_vec),
             project_id,
+            repository_id: None,
             no_project: false,
             title: None,
             sort: PlanSort::Created,
@@ -394,6 +398,7 @@ impl Store {
             limit,
             statuses,
             project_id,
+            repository_id,
             no_project,
             title,
             sort,
@@ -408,6 +413,7 @@ impl Store {
             .to_string()
         });
         let project_id = project_id.map(|id| id.to_string());
+        let repository_id = repository_id.map(|id| id.to_string());
         let title = title_pattern(title.as_deref());
         // One row more than asked for says whether there is a next page.
         let fetch = i64::from(limit) + 1;
@@ -447,6 +453,7 @@ impl Store {
                          AND (?5 IS NULL OR project_id = ?5)
                          AND (NOT ?7 OR project_id IS NULL)
                          AND (?6 IS NULL OR title LIKE ?6 ESCAPE '\')
+                         AND (?8 IS NULL OR repository_id = ?8)
                        ORDER BY created_at DESC, id DESC
                        LIMIT ?4"#,
                     after_at,
@@ -456,6 +463,7 @@ impl Store {
                     project_id,
                     title,
                     no_project,
+                    repository_id,
                 )
                 .fetch_all(&mut *tx)
                 .await?
@@ -474,6 +482,7 @@ impl Store {
                          AND (?5 IS NULL OR project_id = ?5)
                          AND (NOT ?7 OR project_id IS NULL)
                          AND (?6 IS NULL OR title LIKE ?6 ESCAPE '\')
+                         AND (?8 IS NULL OR repository_id = ?8)
                        ORDER BY updated_at DESC, id DESC
                        LIMIT ?4"#,
                     after_at,
@@ -483,6 +492,7 @@ impl Store {
                     project_id,
                     title,
                     no_project,
+                    repository_id,
                 )
                 .fetch_all(&mut *tx)
                 .await?
@@ -501,6 +511,7 @@ impl Store {
                          AND (?5 IS NULL OR project_id = ?5)
                          AND (NOT ?7 OR project_id IS NULL)
                          AND (?6 IS NULL OR title LIKE ?6 ESCAPE '\')
+                         AND (?8 IS NULL OR repository_id = ?8)
                        ORDER BY lower(title) ASC, id ASC
                        LIMIT ?4"#,
                     after_title,
@@ -510,6 +521,7 @@ impl Store {
                     project_id,
                     title,
                     no_project,
+                    repository_id,
                 )
                 .fetch_all(&mut *tx)
                 .await?
@@ -583,10 +595,12 @@ impl Store {
                WHERE (?1 IS NULL OR project_id = ?1)
                  AND (NOT ?3 OR project_id IS NULL)
                  AND (?2 IS NULL OR title LIKE ?2 ESCAPE '\')
+                 AND (?4 IS NULL OR repository_id = ?4)
                GROUP BY status ORDER BY status"#,
             project_id,
             title,
             no_project,
+            repository_id,
         )
         .fetch_all(&mut *tx)
         .await?

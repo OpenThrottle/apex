@@ -54,7 +54,7 @@ async fn the_demo_has_a_thread_in_every_state_and_counts_that_match_the_pages() 
     ] {
         assert!(states.contains(&wanted), "{wanted:?} missing from the demo");
     }
-    let counts = daemon.chat_counts(None, None).await.expect("counts");
+    let counts = daemon.chat_counts(None, None, None).await.expect("counts");
     let of =
         |wanted| u32::try_from(states.iter().filter(|s| **s == wanted).count()).expect("small");
     assert_eq!(counts.needs_you, of(ChatRowState::NeedsYou));
@@ -90,7 +90,7 @@ async fn the_demo_has_a_thread_in_every_state_and_counts_that_match_the_pages() 
     let found = titles(&daemon, filter).await;
     assert!(!found.is_empty());
     let narrowed = daemon
-        .chat_counts(Some("SQLX".to_owned()), None)
+        .chat_counts(Some("SQLX".to_owned()), None, None)
         .await
         .expect("counts");
     assert_eq!(u32::try_from(found.len()).expect("small"), narrowed.active);
@@ -152,7 +152,7 @@ async fn marking_every_file_of_the_demos_to_review_thread_takes_it_out_of_to_rev
         .expect("unmark");
     assert_eq!(
         daemon
-            .chat_counts(None, None)
+            .chat_counts(None, None, None)
             .await
             .expect("counts")
             .to_review,

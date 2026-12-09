@@ -16,14 +16,14 @@
 use dioxus::prelude::*;
 use ot_app_core::{
     ChatDropTarget, ChatGrouping, ChatListView, ChatRowView, ChatSectionKind, ChatSectionView,
-    GroupTargetKind, GroupTargetView, Intent, UndoView,
+    GroupTargetKind, GroupTargetView, Intent, Tone, UndoView,
 };
 use ot_app_core::{CopyActionView, RowAction, RowActionView};
 
 use crate::common::{Banner, Disclosure, Dot, Empty, Icon, Wide, control_tooltip, send, tone};
 use crate::needs_you::NeedsYouPanel;
 use crate::popover_list::UnderlineTabs;
-use ot_app_core::{ChatInlineAction, ChatTab, Control};
+use ot_app_core::{ChatInlineAction, ChatTab, Control, ScopedChatsView};
 
 pub(crate) const ICON_PIN: &str = "M12 17v5M9 3h6l-1 6 3 3v2H7v-2l3-3z";
 const ICON_NEW: &str = "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z";
@@ -1013,6 +1013,48 @@ pub(crate) fn InlineAction(row: ChatRowView) -> Element {
                 }
             },
             "{action.label}"
+        }
+    }
+}
+
+/// A thread list embedded in another page (a project's or a repository's Threads tab): the
+/// scope's active threads, drawn like the Threads list's rows but read-only (a click opens the
+/// thread; managing them stays on the Threads route). `show_more` is the page's "Show more".
+#[component]
+pub(crate) fn ScopedChatList(view: ScopedChatsView, show_more: Intent) -> Element {
+    rsx! {
+        section { class: "scoped-chats", aria_label: "Threads",
+            if let Some(label) = view.offline_label.as_ref().filter(|_| !view.rows.is_empty()) {
+                Banner { text: label.clone(), tone: Tone::Warning }
+            }
+            if let Some(error) = &view.error {
+                Banner { text: error.clone(), tone: Tone::Danger }
+            }
+            if view.loading {
+                span { class: "spinner", "Loading threads…" }
+            } else if let Some(label) = &view.empty_label {
+                Empty { text: label.clone() }
+            } else if view.rows.is_empty() {
+                if let Some(label) = &view.offline_label {
+                    Empty { text: label.clone() }
+                }
+            } else {
+                ul { class: "chat-rows",
+                    for row in view.rows.iter() {
+                        ReadOnlyChatRow { key: "{row.id}", row: row.clone() }
+                    }
+                }
+            }
+            if let Some(label) = &view.show_more_label {
+                button {
+                    r#type: "button",
+                    class: "scoped-chats-more",
+                    disabled: view.loading_more,
+                    aria_busy: "{view.loading_more}",
+                    onclick: move |_| send(show_more.clone()),
+                    "{label}"
+                }
+            }
         }
     }
 }

@@ -124,7 +124,7 @@ async fn every_state_is_derived_and_counted_without_a_stored_status() -> anyhow:
     store.delete_chat(deleted.id).await?;
 
     assert_eq!(
-        store.count_chat_states(None, None).await?,
+        store.count_chat_states(None, None, None).await?,
         // active: everything but archived and deleted; the settled one is idle.
         counts(8, 3, 1, 4, 1),
     );
@@ -187,12 +187,12 @@ async fn looking_at_a_failed_thread_clears_needs_you_and_a_waiting_child_lifts_i
     let (_dir, store) = store().await?;
     let failed = ended(&store, "failed", TurnStatus::Failed, "boom").await?;
     assert_eq!(
-        store.count_chat_states(None, None).await?,
+        store.count_chat_states(None, None, None).await?,
         counts(1, 1, 0, 0, 0)
     );
     store.set_chat_unread(failed.id, false).await?;
     assert_eq!(
-        store.count_chat_states(None, None).await?,
+        store.count_chat_states(None, None, None).await?,
         counts(1, 0, 0, 1, 0)
     );
 
@@ -227,7 +227,7 @@ async fn looking_at_a_failed_thread_clears_needs_you_and_a_waiting_child_lifts_i
         .await?;
     // Both the child and its parent need the user.
     assert_eq!(
-        store.count_chat_states(None, None).await?,
+        store.count_chat_states(None, None, None).await?,
         counts(3, 2, 0, 1, 0)
     );
     let item = store
@@ -266,7 +266,7 @@ async fn the_title_filter_narrows_pages_and_counts_alike_and_escapes_wildcards()
     );
     // The counts follow the title filter, whatever the page's state filter.
     assert_eq!(
-        store.count_chat_states(Some("fix"), None).await?,
+        store.count_chat_states(Some("fix"), None, None).await?,
         counts(2, 0, 1, 1, 1)
     );
     assert_eq!(
@@ -277,11 +277,17 @@ async fn the_title_filter_narrows_pages_and_counts_alike_and_escapes_wildcards()
     assert_eq!(titles(&store, query("%", None)).await?, ["100% done"]);
     assert_eq!(titles(&store, query("n_b", None)).await?, ["plan_b"]);
     assert_eq!(
-        store.count_chat_states(Some("%"), None).await?,
+        store.count_chat_states(Some("%"), None, None).await?,
         counts(1, 0, 0, 1, 0)
     );
     // Blank is no filter.
-    assert_eq!(store.count_chat_states(Some("  "), None).await?.active, 4);
+    assert_eq!(
+        store
+            .count_chat_states(Some("  "), None, None)
+            .await?
+            .active,
+        4
+    );
     Ok(())
 }
 
@@ -328,14 +334,16 @@ async fn the_project_filter_follows_the_chats_checkouts_into_a_projects_reposito
     let archived = chat(&store, "apex archived", vec![checkouts[0].1.id]).await?;
     store.archive_chat(archived.id).await?;
 
-    assert_eq!(store.count_chat_states(None, None).await?.active, 3);
+    assert_eq!(store.count_chat_states(None, None, None).await?.active, 3);
     assert_eq!(
-        store.count_chat_states(None, Some(project)).await?,
+        store.count_chat_states(None, Some(project), None).await?,
         counts(1, 0, 0, 1, 1),
         "only the chats working in the project's repositories, archived ones counted apart"
     );
     assert_eq!(
-        store.count_chat_states(Some("web"), Some(project)).await?,
+        store
+            .count_chat_states(Some("web"), Some(project), None)
+            .await?,
         counts(0, 0, 0, 0, 0),
         "the title and the project filters both apply"
     );
@@ -369,6 +377,101 @@ async fn the_project_filter_follows_the_chats_checkouts_into_a_projects_reposito
     assert_eq!(
         other.detail.place.and_then(|p| p.project).as_deref(),
         Some("web")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_repository_filter_keeps_the_chats_with_a_checkout_of_it_alone_and_with_a_project()
+-> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let mut repos = Vec::new();
+    for (n, name) in ["apex", "web"].into_iter().enumerate() {
+        let repository = store
+            .register_repository(NewRepository {
+                name: name.to_owned(),
+                ..NewRepository::default()
+            })
+            .await?;
+        let mut checkouts = Vec::new();
+        for (k, kind) in [CheckoutKind::Primary, CheckoutKind::Worktree]
+            .into_iter()
+            .enumerate()
+        {
+            checkouts.push(
+                store
+                    .register_checkout(NewCheckout {
+                        repository_id: repository.id,
+                        kind,
+                        path: format!("/w/{n}/{k}"),
+                        branch: Some(format!("branch-{n}-{k}")),
+                        display_name: None,
+                        foreign_skill_injection_enabled: false,
+                        managed: false,
+                    })
+                    .await?
+                    .id,
+            );
+        }
+        repos.push((repository.id, checkouts));
+    }
+    let (apex, web) = (repos[0].0, repos[1].0);
+    let project: ProjectId = store
+        .create_project(NewProject {
+            name: "Platform".to_owned(),
+            ..NewProject::default()
+        })
+        .await?
+        .project
+        .id;
+    store.link_repository(project, web).await?;
+
+    chat(&store, "apex primary", vec![repos[0].1[0]]).await?;
+    chat(&store, "apex worktree", vec![repos[0].1[1]]).await?;
+    chat(&store, "both", vec![repos[1].1[0], repos[0].1[0]]).await?;
+    chat(&store, "web only", vec![repos[1].1[1]]).await?;
+    chat(&store, "nowhere", Vec::new()).await?;
+    let archived = chat(&store, "apex archived", vec![repos[0].1[1]]).await?;
+    store.archive_chat(archived.id).await?;
+
+    let in_repo = |repository, project| ChatPageQuery {
+        repository_id: Some(repository),
+        project_id: project,
+        sort: ChatSort::Title,
+        ..ChatPageQuery::default()
+    };
+    assert_eq!(
+        titles(&store, in_repo(apex, None)).await?,
+        ["apex primary", "apex worktree", "both"],
+        "any target that is a checkout of the repository, primary or worktree"
+    );
+    assert_eq!(
+        store.count_chat_states(None, None, Some(apex)).await?,
+        counts(3, 0, 0, 3, 1),
+        "the counts follow the filter, archived ones counted apart"
+    );
+    assert_eq!(
+        store
+            .count_chat_states(Some("worktree"), None, Some(apex))
+            .await?,
+        counts(1, 0, 0, 1, 0),
+        "the title and the repository filters both apply"
+    );
+
+    // Combined with a project (which links only web): the chats in both.
+    assert_eq!(
+        titles(&store, in_repo(apex, Some(project))).await?,
+        ["both"]
+    );
+    assert_eq!(
+        store
+            .count_chat_states(None, Some(project), Some(apex))
+            .await?,
+        counts(1, 0, 0, 1, 0)
+    );
+    assert_eq!(
+        titles(&store, in_repo(web, Some(project))).await?,
+        ["both", "web only"]
     );
     Ok(())
 }

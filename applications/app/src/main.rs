@@ -49,7 +49,7 @@
 //!   opens its "Import from .mcp.json" list (screenshots; the demo's apex repository is
 //!   `00000000-0000-7000-8000-000000001389`), and `OT_APP_START_THREAD=1` then presses its "Start a
 //!   thread", opening a new thread with that repository preselected (screenshots).
-//! - `OT_APP_REPOSITORY_TAB=skills|checkouts` opens that tab of the repository `OT_APP_OPEN_REPOSITORY` opened,
+//! - `OT_APP_REPOSITORY_TAB=skills|plans|threads|checkouts` opens that tab of the repository `OT_APP_OPEN_REPOSITORY` opened,
 //!   `OT_APP_OPEN_SKILL=<skill folder>` opens a skill's screen (the demo's first is
 //!   `/Users/demo/code/apex/.claude/skills/github-pull-request`) and `OT_APP_SKILL_FILE=<path>` shows one of its
 //!   files, such as `scripts/check.sh` (screenshots; use with `OT_APP_STEP_DELAY_MS`).
@@ -422,6 +422,8 @@ fn start_intents() -> Vec<Intent> {
     if let Some(tab) = var("OT_APP_REPOSITORY_TAB") {
         let tab = match tab.as_str() {
             "skills" => Some(ot_ui::RepositoryTab::Skills),
+            "plans" => Some(ot_ui::RepositoryTab::Plans),
+            "threads" => Some(ot_ui::RepositoryTab::Threads),
             "checkouts" => Some(ot_ui::RepositoryTab::Checkouts),
             _ => None,
         };

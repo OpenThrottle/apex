@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id!\", title AS \"title!\", description, status AS \"status!\",\n                              author AS \"author!\", category AS \"category!\", summary,\n                              created_at AS \"created_at!\", updated_at AS \"updated_at!\",\n                              completed_at, assignee, run_config_json, job_run_hooks_json,\n                              repository_id, project_id\n                       FROM plans\n                       WHERE (updated_at, id) < (?1, ?2)\n                         AND (?3 IS NULL OR status IN (SELECT value FROM json_each(?3)))\n                         AND (?5 IS NULL OR project_id = ?5)\n                         AND (NOT ?7 OR project_id IS NULL)\n                         AND (?6 IS NULL OR title LIKE ?6 ESCAPE '\\')\n                       ORDER BY updated_at DESC, id DESC\n                       LIMIT ?4",
+  "query": "SELECT id AS \"id!\", title AS \"title!\", description, status AS \"status!\",\n                              author AS \"author!\", category AS \"category!\", summary,\n                              created_at AS \"created_at!\", updated_at AS \"updated_at!\",\n                              completed_at, assignee, run_config_json, job_run_hooks_json,\n                              repository_id, project_id\n                       FROM plans\n                       WHERE (updated_at, id) < (?1, ?2)\n                         AND (?3 IS NULL OR status IN (SELECT value FROM json_each(?3)))\n                         AND (?5 IS NULL OR project_id = ?5)\n                         AND (NOT ?7 OR project_id IS NULL)\n                         AND (?6 IS NULL OR title LIKE ?6 ESCAPE '\\')\n                         AND (?8 IS NULL OR repository_id = ?8)\n                       ORDER BY updated_at DESC, id DESC\n                       LIMIT ?4",
   "describe": {
     "columns": [
       {
@@ -170,7 +170,7 @@
       }
     ],
     "parameters": {
-      "Right": 7
+      "Right": 8
     },
     "nullable": [
       false,
@@ -190,5 +190,5 @@
       true
     ]
   },
-  "hash": "f70f99fffcec5c12c5ffaee26a4d08bfb06f007f03d45153c3cd4a69a3d81767"
+  "hash": "2c2a03def421ea8b4a57cd239c1e82f6ef3e203c08629d6388ba0999f62f39c7"
 }

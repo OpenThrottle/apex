@@ -303,7 +303,16 @@ async fn list(args: &ListArgs) -> anyhow::Result<u8> {
         ChatListView::Active
     };
     let page = client
-        .chat_list(None, Some(args.limit), Some(view), None, None, None, None)
+        .chat_list(
+            None,
+            Some(args.limit),
+            Some(view),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
         .await?;
     if args.json {
         print_json(&json!({

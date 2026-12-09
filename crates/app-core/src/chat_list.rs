@@ -1668,6 +1668,7 @@ impl ChatListScreen {
             state: self.tab.state(),
             title: Some(self.title_filter.trim().to_owned()).filter(|t| !t.is_empty()),
             project_id: self.project,
+            repository_id: None,
             sort: self.sort,
         }
     }

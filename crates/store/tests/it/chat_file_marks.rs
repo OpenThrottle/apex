@@ -174,7 +174,7 @@ async fn to_review_needs_a_finished_turn_an_unsettled_chat_and_changed_files() -
 
     // Only the finished, unsettled chat with files qualifies; the counts and the tab agree.
     assert_eq!(to_review(&store).await?, 1);
-    let counts = store.count_chat_states(None, None).await?;
+    let counts = store.count_chat_states(None, None, None).await?;
     assert_eq!(counts.to_review, 1);
     assert_eq!(counts.idle, 3);
     assert_eq!(counts.active, 4);

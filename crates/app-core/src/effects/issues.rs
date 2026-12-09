@@ -562,6 +562,7 @@ mod tests {
                 Some(title.to_owned()),
                 None,
                 false,
+                None,
             )
             .await
             .map_or(0, |page| page.page.items.len())

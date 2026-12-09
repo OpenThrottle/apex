@@ -477,6 +477,12 @@ pub fn RepositoryDetailScreen(view: RepositoryDetailView) -> Element {
                         RepositoryTab::Skills => rsx! {
                             SkillsTab { view: view.skills.clone() }
                         },
+                        RepositoryTab::Plans => rsx! {
+                            PlansCard { view: view.clone() }
+                        },
+                        RepositoryTab::Threads => rsx! {
+                            ThreadsCard { view: view.clone() }
+                        },
                         RepositoryTab::Checkouts => rsx! {
                             CheckoutsCard { view: view.clone() }
                         },
@@ -516,6 +522,63 @@ pub fn RepositoryDetailScreen(view: RepositoryDetailView) -> Element {
                     },
                     p { class: "para", "{confirm.message}" }
                 }
+            }
+        }
+    }
+}
+
+/// A tab's own label and count, for its card's head: the card is titled as its tab is.
+fn tab_head(view: &RepositoryDetailView, tab: RepositoryTab) -> (String, Option<u32>) {
+    view.tabs
+        .iter()
+        .find(|t| t.tab == tab)
+        .map_or_else(|| (String::new(), None), |t| (t.label.clone(), t.count))
+}
+
+/// The Plans tab: the repository's plans, newest first, as the Plans list draws them. A row
+/// opens its plan.
+#[component]
+fn PlansCard(view: RepositoryDetailView) -> Element {
+    let (title, count) = tab_head(&view, RepositoryTab::Plans);
+    rsx! {
+        section { class: "pg-card", aria_label: "{title}",
+            div { class: "pg-card-head",
+                h2 { class: "pg-card-title", "{title}" }
+                if let Some(count) = count {
+                    span { class: "pg-card-count", "{count}" }
+                }
+            }
+            if let Some(label) = &view.labels.plans_empty {
+                div { class: "pg-card-body pg-card-text", "{label}" }
+            } else {
+                div { class: "list",
+                    for row in view.plans.iter() {
+                        crate::plans::PlanRow { key: "{row.id}", row: row.clone() }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The Threads tab: the threads working in one of its checkouts, the Threads list's rows,
+/// read-only, paged with "Show more". A row opens its thread.
+#[component]
+fn ThreadsCard(view: RepositoryDetailView) -> Element {
+    let (title, count) = tab_head(&view, RepositoryTab::Threads);
+    rsx! {
+        section { class: "pg-card", aria_label: "{title}",
+            div { class: "pg-card-head",
+                h2 { class: "pg-card-title", "{title}" }
+                if let Some(count) = count {
+                    span { class: "pg-card-count", "{count}" }
+                }
+            }
+            crate::chat_list::ScopedChatList {
+                view: view.threads.clone(),
+                show_more: Intent::RepositoryDetail {
+                    input: RepositoryDetailInput::ShowMoreThreads,
+                },
             }
         }
     }

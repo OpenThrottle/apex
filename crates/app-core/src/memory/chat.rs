@@ -1752,15 +1752,28 @@ impl MemoryDaemon {
         })
     }
 
-    /// Whether `chat` passes the title and project filters (not the state one).
+    /// Whether a chat has a target that is a checkout of `repository`.
+    fn in_repository(state: &super::State, chat: &Chat, repository: RepositoryId) -> bool {
+        chat.targets.iter().any(|target| {
+            state
+                .chat
+                .checkouts
+                .iter()
+                .any(|c| c.id == *target && c.repository_id == repository)
+        })
+    }
+
+    /// Whether `chat` passes the title, project and repository filters (not the state one).
     fn passes(
         state: &super::State,
         chat: &Chat,
         title: Option<&str>,
         project: Option<ProjectId>,
+        repository: Option<RepositoryId>,
     ) -> bool {
         title.is_none_or(|needle| chat.title.to_lowercase().contains(needle))
             && project.is_none_or(|project| Self::in_project(state, chat, project))
+            && repository.is_none_or(|repository| Self::in_repository(state, chat, repository))
     }
 
     pub(super) fn chat_page(
@@ -1810,7 +1823,15 @@ impl MemoryDaemon {
             .chats
             .iter()
             .filter(|c| in_view(c, view))
-            .filter(|c| Self::passes(&state, c, title.as_deref(), filter.project_id))
+            .filter(|c| {
+                Self::passes(
+                    &state,
+                    c,
+                    title.as_deref(),
+                    filter.project_id,
+                    filter.repository_id,
+                )
+            })
             .filter(|c| {
                 filter.state.is_none_or(|wanted| {
                     // Settled chats are idle.
@@ -1852,11 +1873,12 @@ impl MemoryDaemon {
         Ok(Page { items, next })
     }
 
-    /// The per-tab counts under a title and project filter.
+    /// The per-tab counts under a title, project and repository filter.
     pub(super) fn chat_counts_now(
         &self,
         title: Option<&str>,
         project: Option<ProjectId>,
+        repository: Option<RepositoryId>,
     ) -> ChatCounts {
         let title = title
             .map(str::trim)
@@ -1869,7 +1891,7 @@ impl MemoryDaemon {
             .chats
             .iter()
             .filter(|c| c.deleted_at.is_none())
-            .filter(|c| Self::passes(&state, c, title.as_deref(), project))
+            .filter(|c| Self::passes(&state, c, title.as_deref(), project, repository))
         {
             if chat.archived_at.is_some() {
                 counts.archived += 1;

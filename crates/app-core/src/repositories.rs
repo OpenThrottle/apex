@@ -1,11 +1,14 @@
 //! Repositories (ADR-25): the list, grouped by owner with tabs (All, In a project, No project,
-//! Archived), and a repository's detail with its tabs (Agent setup, Skills, Checkouts), its
-//! properties, the projects it is in, rename, archive, unarchive and delete.
+//! Archived), and a repository's detail with its tabs (Agent setup, Skills, Plans, Threads,
+//! Checkouts), its properties, the projects it is in, rename, archive, unarchive and delete.
 //!
 //! Both read the repositories from the app's [`Catalog`]; the detail adds the checkouts it loads
-//! itself (`checkout.list`), with their busy state. The list's model is in `list`.
+//! itself (`checkout.list`), with their busy state, and the Plans and Threads tabs' lists: the
+//! plans read when their tab opens (`plan.page` with `repositoryId`), the threads with the page,
+//! for their count (`crate::scoped_chats`, `chat.list` with `repositoryId`). The list's model is
+//! in `list`.
 
-use ot_client::domain::{Checkout, Repository, RepositoryId, RepositoryPatch};
+use ot_client::domain::{Checkout, PlanListItem, Repository, RepositoryId, RepositoryPatch};
 
 use crate::Tab;
 use crate::actions::{self, ActionsSettingsView};
@@ -18,6 +21,7 @@ use crate::common::{OFFLINE_REASON, Tone, checkout_kind_label, checkout_kind_ran
 use crate::effect::Effect;
 use crate::loop_validation::{LoopValidation, LoopValidationView};
 use crate::mcp_settings::McpRepositoryView;
+use crate::plans::{PlanRowView, plan_row};
 use crate::publish::{self, Publish, PublishInput, PublishView};
 use crate::remote::{github_url_of, host_of, owner_of};
 use crate::repository_skills::{
@@ -27,6 +31,7 @@ use crate::route_toolbar::{
     BreadcrumbView, CrumbView, PrimaryActionView, RouteToolbarView, ToolbarActionView,
     ToolbarStepperView,
 };
+use crate::scoped_chats::{self, ChatScope, ScopedChats, ScopedChatsView};
 use crate::stepper::{StepDirection, StepperView};
 use crate::toasts::{RetryTarget, Toast};
 
@@ -171,6 +176,26 @@ pub enum Event {
     },
     /// A write went through (the app has already put the answer in the catalog).
     Written,
+    /// The first page of the repository's plans, and how many it has in all.
+    PlansLoaded {
+        repository_id: RepositoryId,
+        items: Vec<PlanListItem>,
+        total: u32,
+    },
+    PlansLoadFailed {
+        repository_id: RepositoryId,
+        failure: ClientFailure,
+    },
+    /// The Threads tab's list (plan 01a24fee). `repository_id` drops an answer meant for a
+    /// repository page that has since closed.
+    Threads {
+        repository_id: RepositoryId,
+        event: scoped_chats::Event,
+    },
+    /// A plan's task changed status: the Plans tab reads its plans again when it lists that plan.
+    PlanChanged {
+        plan_id: ot_client::domain::PlanId,
+    },
 }
 
 /// One checkout, ready to draw.
@@ -198,18 +223,30 @@ pub enum RepositoryTab {
     AgentSetup,
     /// The skills a run here can load, with each one's override (`RepositoryDetailView::skills`).
     Skills,
+    /// The plans whose run repository it is (`RepositoryDetailView::plans`).
+    Plans,
+    /// The threads working in one of its checkouts (`RepositoryDetailView::threads`).
+    Threads,
     Checkouts,
 }
 
 impl RepositoryTab {
     /// The tabs in the order they are drawn.
-    pub const ALL: [Self; 3] = [Self::AgentSetup, Self::Skills, Self::Checkouts];
+    pub const ALL: [Self; 5] = [
+        Self::AgentSetup,
+        Self::Skills,
+        Self::Plans,
+        Self::Threads,
+        Self::Checkouts,
+    ];
 
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::AgentSetup => "Agent setup",
             Self::Skills => "Skills",
+            Self::Plans => "Plans",
+            Self::Threads => "Threads",
             Self::Checkouts => "Checkouts",
         }
     }
@@ -230,6 +267,8 @@ pub enum RepositoryDetailInput {
     /// confirms it.
     AskDelete,
     CancelDelete,
+    /// The Threads tab's "Show more": the page after the last one.
+    ShowMoreThreads,
 }
 
 /// The question Delete repository asks before it deletes.
@@ -302,6 +341,9 @@ pub struct RepositoryDetailLabelsView {
     pub checkouts_empty: String,
     /// The tag on a checkout a run works in: "In use".
     pub in_use: String,
+    /// The Plans tab's text without plans: "Loading plans…", "No plans in this repository yet",
+    /// offline, or why they did not load. `None` while there are plans.
+    pub plans_empty: Option<String>,
     /// The right rail's accessible name: "Repository properties".
     pub rail: String,
     pub properties_title: String,
@@ -370,8 +412,15 @@ pub struct RepositoryDetailView {
     /// Publishing to a forge: only for a repository with no remote (and not archived).
     pub publish: Option<PublishView>,
     pub tab: RepositoryTab,
-    /// Agent setup, Skills and Checkouts, in order.
+    /// Agent setup, Skills, Plans, Threads and Checkouts, in order.
     pub tabs: Vec<RepositoryTabView>,
+    /// The Plans tab: the first page of the repository's plans, newest first. A row opens with
+    /// `Intent::OpenPlan`. Empty until the tab has opened; `labels.plans_empty` says why.
+    pub plans: Vec<PlanRowView>,
+    /// The Threads tab: the active threads working in one of its checkouts, newest activity
+    /// first, read-only rows that open with `Intent::OpenChat`, paged with "Show more"
+    /// (`RepositoryDetailInput::ShowMoreThreads`).
+    pub threads: ScopedChatsView,
     pub properties: RepositoryPropertiesView,
     /// Where it sits in the list's order; `None` when the list does not show it.
     pub stepper: Option<StepperView>,
@@ -406,6 +455,14 @@ pub struct RepositoryDetailScreen {
     error: Option<String>,
     tab: RepositoryTab,
     confirming_delete: bool,
+    /// The Plans tab's first page; `None` until it has loaded.
+    plans: Option<Vec<PlanListItem>>,
+    /// How many plans the repository has in all (the tab's count).
+    plans_total: u32,
+    plans_loading: bool,
+    plans_error: Option<String>,
+    /// The repository's threads, for the Threads tab and its count.
+    threads: ScopedChats,
 }
 
 impl RepositoryDetailScreen {
@@ -421,12 +478,52 @@ impl RepositoryDetailScreen {
             error: None,
             tab: RepositoryTab::default(),
             confirming_delete: false,
+            plans: None,
+            plans_total: 0,
+            plans_loading: false,
+            plans_error: None,
+            threads: ScopedChats::new(ChatScope::Repository(repository_id)),
         }
     }
 
-    /// The user picked a tab.
-    pub(crate) fn set_tab(&mut self, tab: RepositoryTab) {
+    /// The user picked a tab. Plans reads its list as it opens. Threads was read with the page,
+    /// for its count, so it reads again only when that read never landed (offline then, or it
+    /// failed).
+    pub(crate) fn set_tab(&mut self, tab: RepositoryTab) -> Vec<Effect> {
+        let changed = self.tab != tab;
         self.tab = tab;
+        match tab {
+            RepositoryTab::Plans if changed => self.load_plans(),
+            RepositoryTab::Threads if self.threads.needs_load() => {
+                self.threads.update(scoped_chats::Event::Refresh)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub const fn tab(&self) -> RepositoryTab {
+        self.tab
+    }
+
+    fn load_plans(&mut self) -> Vec<Effect> {
+        if !self.online {
+            return Vec::new();
+        }
+        self.plans_loading = true;
+        vec![Effect::LoadRepositoryPlans {
+            repository_id: self.repository_id,
+        }]
+    }
+
+    /// Plans changed somewhere (a project's plans moved, or the app reconnected): the Plans tab
+    /// reads them again while it is open, and otherwise when it next opens.
+    pub(crate) fn plans_changed(&mut self) -> Vec<Effect> {
+        if self.tab == RepositoryTab::Plans {
+            self.load_plans()
+        } else {
+            Vec::new()
+        }
     }
 
     #[must_use]
@@ -437,7 +534,9 @@ impl RepositoryDetailScreen {
     pub(crate) fn set_online(&mut self, online: bool) {
         self.online = online;
         self.publish.set_online(online);
+        self.threads.set_online(online);
         if !online {
+            self.plans_loading = false;
             self.loading = false;
             self.writing = None;
         }
@@ -467,9 +566,14 @@ impl RepositoryDetailScreen {
             return Vec::new();
         }
         self.loading = true;
-        vec![Effect::LoadCheckouts {
+        let mut effects = vec![Effect::LoadCheckouts {
             repository_id: self.repository_id,
-        }]
+        }];
+        if self.tab == RepositoryTab::Plans {
+            effects.extend(self.load_plans());
+        }
+        effects.extend(self.threads.update(scoped_chats::Event::Refresh));
+        effects
     }
 
     fn write(&mut self, repository: Option<&Repository>, write: RepositoryWrite) -> Vec<Effect> {
@@ -563,7 +667,55 @@ impl RepositoryDetailScreen {
                 // Archiving or renaming changes what the checkouts' list says too.
                 self.load()
             }
-            Event::CheckoutsLoaded { .. } | Event::LoadFailed { .. } => Vec::new(),
+            Event::PlansLoaded {
+                repository_id,
+                items,
+                total,
+            } if repository_id == self.repository_id => {
+                self.plans_loading = false;
+                self.plans_error = None;
+                self.plans = Some(items);
+                self.plans_total = total;
+                Vec::new()
+            }
+            Event::PlansLoadFailed {
+                repository_id,
+                failure,
+            } if repository_id == self.repository_id => {
+                self.plans_loading = false;
+                self.plans_error = failure.display();
+                Vec::new()
+            }
+            Event::Threads {
+                repository_id,
+                event,
+            } if repository_id == self.repository_id => self.threads.update(event),
+            Event::PlanChanged { plan_id } => {
+                let listed = self.plans.iter().flatten().any(|p| p.plan.id == plan_id);
+                if listed && !self.plans_loading {
+                    self.plans_changed()
+                } else {
+                    Vec::new()
+                }
+            }
+            Event::CheckoutsLoaded { .. }
+            | Event::LoadFailed { .. }
+            | Event::PlansLoaded { .. }
+            | Event::PlansLoadFailed { .. }
+            | Event::Threads { .. } => Vec::new(),
+        }
+    }
+
+    /// What the Plans tab says instead of rows; `None` while there are plans.
+    fn plans_empty(&self) -> Option<String> {
+        match (&self.plans, &self.plans_error) {
+            (Some(plans), _) if !plans.is_empty() => None,
+            (_, Some(error)) => Some(error.clone()),
+            (Some(_), None) => Some("No plans in this repository yet".to_owned()),
+            (None, None) if self.online => Some("Loading plans\u{2026}".to_owned()),
+            (None, None) => {
+                Some("Connect to the daemon to see this repository\u{2019}s plans".to_owned())
+            }
         }
     }
 
@@ -621,7 +773,13 @@ impl RepositoryDetailScreen {
             })
     }
 
-    pub(crate) fn view(&self, catalog: &Catalog, list: &RepositoriesList) -> RepositoryDetailView {
+    /// `now`: the clock, in ms, for the Threads tab's last-activity labels.
+    pub(crate) fn view(
+        &self,
+        catalog: &Catalog,
+        list: &RepositoriesList,
+        now: i64,
+    ) -> RepositoryDetailView {
         let repository = catalog.repository(self.repository_id);
         let mut ordered: Vec<&Checkout> = self.checkouts.iter().flatten().collect();
         ordered.sort_by_key(|c| (checkout_kind_rank(c.kind), c.path.as_str()));
@@ -659,13 +817,20 @@ impl RepositoryDetailScreen {
                 input: RepositoryDetailInput::Step { direction },
             })
         });
+        let threads = self.threads.view(now);
         let tabs = RepositoryTab::ALL
             .into_iter()
             .map(|tab| RepositoryTabView {
                 tab,
                 label: tab.label().to_owned(),
-                count: (tab == RepositoryTab::Checkouts && self.checkouts.is_some())
-                    .then_some(checkouts.len() as u32),
+                count: match tab {
+                    RepositoryTab::Checkouts => {
+                        self.checkouts.is_some().then_some(checkouts.len() as u32)
+                    }
+                    RepositoryTab::Plans => self.plans.is_some().then_some(self.plans_total),
+                    RepositoryTab::Threads => threads.count,
+                    RepositoryTab::AgentSetup | RepositoryTab::Skills => None,
+                },
                 selected: tab == self.tab,
                 placeholder: false,
                 placeholder_message: None,
@@ -773,6 +938,7 @@ impl RepositoryDetailScreen {
             }
             .to_owned(),
             in_use: "In use".to_owned(),
+            plans_empty: self.plans_empty(),
             rail: "Repository properties".to_owned(),
             properties_title: "Properties".to_owned(),
             name: "Name".to_owned(),
@@ -815,6 +981,13 @@ impl RepositoryDetailScreen {
             delete_confirm,
             tab: self.tab,
             tabs,
+            plans: self
+                .plans
+                .iter()
+                .flatten()
+                .map(|item| plan_row(item, catalog))
+                .collect(),
+            threads,
             properties,
             stepper,
             toolbar_stepper,
@@ -963,6 +1136,298 @@ mod tests {
         }
     }
 
+    fn plan_here(repository_id: RepositoryId, title: &str) -> PlanListItem {
+        let mut plan = crate::testing::plan(title, ot_client::domain::WorkStatus::Pending, 1);
+        plan.repository_id = Some(repository_id.to_string());
+        PlanListItem {
+            plan,
+            tasks: Vec::new(),
+            task_titles: Vec::new(),
+            latest_run: None,
+        }
+    }
+
+    fn tab_count(view: &RepositoryDetailView, tab: RepositoryTab) -> Option<u32> {
+        view.tabs
+            .iter()
+            .find(|t| t.tab == tab)
+            .and_then(|t| t.count)
+    }
+
+    #[test]
+    fn the_plans_tab_loads_the_repositorys_plans_when_it_opens() {
+        let r = repo("apex");
+        let catalog = catalog(vec![r.clone()]);
+        let list = RepositoriesList::default();
+        let mut screen = RepositoryDetailScreen::new(r.id);
+        screen.set_online(true);
+        assert!(
+            tab_count(&screen.view(&catalog, &list, 0), RepositoryTab::Plans).is_none(),
+            "no count before the tab has loaded"
+        );
+        assert_eq!(
+            screen.set_tab(RepositoryTab::Plans),
+            [Effect::LoadRepositoryPlans {
+                repository_id: r.id
+            }]
+        );
+        assert!(
+            screen.set_tab(RepositoryTab::Plans).is_empty(),
+            "already open"
+        );
+        assert_eq!(
+            screen
+                .view(&catalog, &list, 0)
+                .labels
+                .plans_empty
+                .as_deref(),
+            Some("Loading plans\u{2026}")
+        );
+
+        // Empty: the tab says so.
+        screen.update(
+            Event::PlansLoaded {
+                repository_id: r.id,
+                items: Vec::new(),
+                total: 0,
+            },
+            Some(&r),
+        );
+        let view = screen.view(&catalog, &list, 0);
+        assert!(view.plans.is_empty());
+        assert_eq!(
+            view.labels.plans_empty.as_deref(),
+            Some("No plans in this repository yet")
+        );
+        assert_eq!(tab_count(&view, RepositoryTab::Plans), Some(0));
+
+        // Another repository's answer is not this one's.
+        let plan = plan_here(r.id, "Ship tabs");
+        screen.update(
+            Event::PlansLoaded {
+                repository_id: RepositoryId::new_v7(),
+                items: vec![plan.clone()],
+                total: 1,
+            },
+            Some(&r),
+        );
+        assert!(screen.view(&catalog, &list, 0).plans.is_empty());
+
+        // Opening the tab again reads them again; the rows are the Plans list's rows.
+        screen.set_tab(RepositoryTab::AgentSetup);
+        assert_eq!(screen.set_tab(RepositoryTab::Plans).len(), 1);
+        screen.update(
+            Event::PlansLoaded {
+                repository_id: r.id,
+                items: vec![plan.clone()],
+                total: 7,
+            },
+            Some(&r),
+        );
+        let view = screen.view(&catalog, &list, 0);
+        assert_eq!(view.plans.len(), 1);
+        assert_eq!(view.plans[0].id, plan.plan.id.to_string());
+        assert_eq!(view.plans[0].title, "Ship tabs");
+        assert_eq!(view.labels.plans_empty, None);
+        assert_eq!(
+            tab_count(&view, RepositoryTab::Plans),
+            Some(7),
+            "the page's total"
+        );
+
+        // A listed plan's task moving reads the page again; another plan's does not.
+        assert_eq!(
+            screen.update(
+                Event::PlanChanged {
+                    plan_id: plan.plan.id
+                },
+                Some(&r)
+            ),
+            [Effect::LoadRepositoryPlans {
+                repository_id: r.id
+            }]
+        );
+        screen.update(
+            Event::PlansLoaded {
+                repository_id: r.id,
+                items: vec![plan],
+                total: 1,
+            },
+            Some(&r),
+        );
+        assert!(
+            screen
+                .update(
+                    Event::PlanChanged {
+                        plan_id: ot_client::domain::PlanId::new_v7()
+                    },
+                    Some(&r)
+                )
+                .is_empty()
+        );
+
+        // A refresh reads the open tab's list with the checkouts, and the threads for their count.
+        assert_eq!(
+            screen.update(Event::Refresh, Some(&r)),
+            [
+                Effect::LoadCheckouts {
+                    repository_id: r.id
+                },
+                Effect::LoadRepositoryPlans {
+                    repository_id: r.id
+                },
+                Effect::LoadScopedChats {
+                    scope: ChatScope::Repository(r.id),
+                    token: 1,
+                    after: None
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn the_plans_tab_says_why_it_has_nothing() {
+        let r = repo("apex");
+        let catalog = catalog(vec![r.clone()]);
+        let list = RepositoriesList::default();
+        let mut screen = RepositoryDetailScreen::new(r.id);
+        assert!(screen.set_tab(RepositoryTab::Plans).is_empty(), "offline");
+        assert_eq!(
+            screen
+                .view(&catalog, &list, 0)
+                .labels
+                .plans_empty
+                .as_deref(),
+            Some("Connect to the daemon to see this repository\u{2019}s plans")
+        );
+        screen.set_online(true);
+        screen.set_tab(RepositoryTab::AgentSetup);
+        screen.set_tab(RepositoryTab::Plans);
+        screen.update(
+            Event::PlansLoadFailed {
+                repository_id: r.id,
+                failure: ClientFailure::new(crate::client::FailureKind::Invalid, "no such column"),
+            },
+            Some(&r),
+        );
+        let view = screen.view(&catalog, &list, 0);
+        assert!(
+            view.labels
+                .plans_empty
+                .is_some_and(|l| l.contains("no such column"))
+        );
+    }
+
+    #[test]
+    fn the_threads_tab_lists_the_repositorys_threads_with_the_page() {
+        use crate::chat_list::tests::item;
+        use ot_client::Page;
+        let r = repo("apex");
+        let catalog = catalog(vec![r.clone()]);
+        let list = RepositoriesList::default();
+        let mut screen = RepositoryDetailScreen::new(r.id);
+        let scope = ChatScope::Repository(r.id);
+        assert_eq!(scope.filter().repository_id, Some(r.id));
+
+        // Offline the page reads nothing; opening the tab still reads nothing.
+        assert!(screen.set_tab(RepositoryTab::Threads).is_empty());
+        screen.set_tab(RepositoryTab::AgentSetup);
+
+        // The page reads the threads with the checkouts, so the tab has its count before it opens.
+        screen.set_online(true);
+        let effects = screen.update(Event::Refresh, Some(&r));
+        let load = Effect::LoadScopedChats {
+            scope,
+            token: 1,
+            after: None,
+        };
+        assert!(effects.contains(&load), "{effects:?}");
+        screen.update(
+            Event::Threads {
+                repository_id: r.id,
+                event: scoped_chats::Event::Loaded {
+                    token: 1,
+                    more: false,
+                    page: Page {
+                        items: vec![item("mine", 5, false, false)],
+                        next: None,
+                    },
+                    counts: Some(ot_client::domain::ChatCounts {
+                        active: 3,
+                        ..ot_client::domain::ChatCounts::default()
+                    }),
+                },
+            },
+            Some(&r),
+        );
+        let view = screen.view(&catalog, &list, 0);
+        assert_eq!(tab_count(&view, RepositoryTab::Threads), Some(3));
+
+        // Opening the tab shows what loaded without reading it again.
+        assert!(screen.set_tab(RepositoryTab::Threads).is_empty());
+        let view = screen.view(&catalog, &list, 0);
+        assert_eq!(view.threads.rows.len(), 1);
+        assert_eq!(view.threads.rows[0].title, "mine");
+        assert!(
+            view.threads.rows[0].actions.is_empty(),
+            "rows are read-only"
+        );
+        assert_eq!(view.threads.empty_label, None);
+
+        // Another repository's answer does not land here.
+        screen.update(
+            Event::Threads {
+                repository_id: RepositoryId::new_v7(),
+                event: scoped_chats::Event::Loaded {
+                    token: 1,
+                    more: false,
+                    page: Page {
+                        items: Vec::new(),
+                        next: None,
+                    },
+                    counts: None,
+                },
+            },
+            Some(&r),
+        );
+        assert_eq!(screen.view(&catalog, &list, 0).threads.rows.len(), 1);
+    }
+
+    #[test]
+    fn an_empty_repository_says_so_on_its_threads_tab() {
+        use ot_client::Page;
+        let r = repo("apex");
+        let catalog = catalog(vec![r.clone()]);
+        let list = RepositoriesList::default();
+        let mut screen = RepositoryDetailScreen::new(r.id);
+        screen.set_online(true);
+        screen.update(Event::Refresh, Some(&r));
+        screen.set_tab(RepositoryTab::Threads);
+        screen.update(
+            Event::Threads {
+                repository_id: r.id,
+                event: scoped_chats::Event::Loaded {
+                    token: 1,
+                    more: false,
+                    page: Page {
+                        items: Vec::new(),
+                        next: None,
+                    },
+                    counts: None,
+                },
+            },
+            Some(&r),
+        );
+        assert_eq!(
+            screen
+                .view(&catalog, &list, 0)
+                .threads
+                .empty_label
+                .as_deref(),
+            Some("No threads in this repository yet")
+        );
+    }
+
     fn catalog(repositories: Vec<Repository>) -> Catalog {
         let mut catalog = Catalog::default();
         catalog.update(crate::catalog::Event::Loaded {
@@ -1056,7 +1521,7 @@ mod tests {
         let catalog = catalog(vec![r.clone()]);
         let mut screen = RepositoryDetailScreen::new(r.id);
         screen.set_online(true);
-        let view = screen.view(&catalog, &list);
+        let view = screen.view(&catalog, &list, 0);
         let toolbar = &view.toolbar;
         assert_eq!(
             toolbar
@@ -1087,7 +1552,7 @@ mod tests {
         // Checkouts have not loaded, so Delete says why; asking does nothing yet.
         assert!(!toolbar.more[1].enabled());
         screen.update(Event::AskDelete, catalog.repository(r.id));
-        assert!(screen.view(&catalog, &list).delete_confirm.is_none());
+        assert!(screen.view(&catalog, &list, 0).delete_confirm.is_none());
         screen.update(
             Event::CheckoutsLoaded {
                 repository_id: r.id,
@@ -1096,13 +1561,13 @@ mod tests {
             catalog.repository(r.id),
         );
         screen.update(Event::AskDelete, catalog.repository(r.id));
-        assert!(screen.view(&catalog, &list).delete_confirm.is_some());
+        assert!(screen.view(&catalog, &list, 0).delete_confirm.is_some());
         screen.update(Event::CancelDelete, catalog.repository(r.id));
-        assert!(screen.view(&catalog, &list).delete_confirm.is_none());
+        assert!(screen.view(&catalog, &list, 0).delete_confirm.is_none());
         // A remote that is not GitHub has no "Open on GitHub".
         let mut other = r.clone();
         other.remote_url = Some("https://gitlab.com/o/apex".to_owned());
-        let view = screen.view(&self::catalog(vec![other]), &list);
+        let view = screen.view(&self::catalog(vec![other]), &list, 0);
         assert_eq!(view.toolbar.secondary.len(), 1);
     }
 
@@ -1128,7 +1593,7 @@ mod tests {
             },
             Some(&r),
         );
-        let view = screen.view(&catalog(vec![r.clone()]), &RepositoriesList::default());
+        let view = screen.view(&catalog(vec![r.clone()]), &RepositoriesList::default(), 0);
         let rows: Vec<_> = view
             .checkouts
             .iter()
@@ -1150,13 +1615,14 @@ mod tests {
         let mut screen = RepositoryDetailScreen::new(r.id);
         screen.set_online(true);
         let catalog = catalog(vec![r.clone()]);
-        assert_eq!(
-            screen.update(Event::Opened, Some(&r)),
-            [Effect::LoadCheckouts {
-                repository_id: r.id
-            }]
+        assert!(
+            screen
+                .update(Event::Opened, Some(&r))
+                .contains(&Effect::LoadCheckouts {
+                    repository_id: r.id
+                })
         );
-        let view = screen.view(&catalog, &RepositoriesList::default());
+        let view = screen.view(&catalog, &RepositoriesList::default(), 0);
         assert!(!view.can_delete);
         assert_eq!(
             view.delete_disabled_reason.as_deref(),
@@ -1170,7 +1636,7 @@ mod tests {
             },
             Some(&r),
         );
-        let view = screen.view(&catalog, &RepositoriesList::default());
+        let view = screen.view(&catalog, &RepositoriesList::default(), 0);
         assert!(!view.can_delete && view.can_archive && view.can_rename);
         assert_eq!(
             view.delete_disabled_reason.as_deref(),
@@ -1191,7 +1657,7 @@ mod tests {
         );
         assert!(
             screen
-                .view(&catalog, &RepositoriesList::default())
+                .view(&catalog, &RepositoriesList::default(), 0)
                 .can_delete
         );
         assert_eq!(
@@ -1201,7 +1667,11 @@ mod tests {
                 write: RepositoryWrite::Delete
             }]
         );
-        assert!(screen.view(&catalog, &RepositoriesList::default()).working);
+        assert!(
+            screen
+                .view(&catalog, &RepositoriesList::default(), 0)
+                .working
+        );
     }
 
     #[test]
@@ -1242,7 +1712,7 @@ mod tests {
         );
         assert_eq!(
             screen
-                .view(&catalog(vec![r.clone()]), &RepositoriesList::default())
+                .view(&catalog(vec![r.clone()]), &RepositoriesList::default(), 0)
                 .banner,
             None
         );
@@ -1277,7 +1747,7 @@ mod tests {
         screen.set_online(true);
         // While the checkouts load, the page says nothing about them.
         screen.loading = true;
-        let view = screen.view(&catalog(vec![r.clone()]), &RepositoriesList::default());
+        let view = screen.view(&catalog(vec![r.clone()]), &RepositoriesList::default(), 0);
         assert_eq!(texts(&view), ["github.com", "main", "In no project"]);
         assert!(view.meta[1].mono && !view.meta[0].mono);
         screen.loading = false;
@@ -1295,6 +1765,7 @@ mod tests {
             let mut view = screen.view(
                 &catalog_with_projects(r.clone(), n),
                 &RepositoriesList::default(),
+                0,
             );
             assert_eq!(
                 texts(&view),
@@ -1317,11 +1788,11 @@ mod tests {
         screen.set_online(true);
         let list = RepositoriesList::default();
         screen.loading = true;
-        let view = screen.view(&catalog(vec![r.clone()]), &list);
+        let view = screen.view(&catalog(vec![r.clone()]), &list, 0);
         assert_eq!(view.labels.checkouts_empty, "Loading checkouts\u{2026}");
         assert_eq!(view.labels.rail_checkouts_empty, "Loading\u{2026}");
         screen.loading = false;
-        let view = screen.view(&catalog(vec![r.clone()]), &list);
+        let view = screen.view(&catalog(vec![r.clone()]), &list, 0);
         assert_eq!(view.labels.checkouts_empty, "No checkouts");
         assert_eq!(view.labels.rail_checkouts_empty, "None");
         screen.update(
@@ -1331,7 +1802,7 @@ mod tests {
             },
             Some(&r),
         );
-        let view = screen.view(&catalog(vec![r.clone()]), &list);
+        let view = screen.view(&catalog(vec![r.clone()]), &list, 0);
         assert_eq!(view.checkouts[0].branch_label.as_deref(), Some("On main"));
         assert_eq!(
             view.checkouts[0].rail_detail,
@@ -1365,7 +1836,7 @@ mod tests {
     fn writes_are_disabled_offline() {
         let r = repo("apex");
         let screen = RepositoryDetailScreen::new(r.id);
-        let view = screen.view(&catalog(vec![r]), &RepositoriesList::default());
+        let view = screen.view(&catalog(vec![r]), &RepositoriesList::default(), 0);
         assert!(!view.can_rename && !view.can_archive);
         assert_eq!(
             view.archive_disabled_reason.as_deref(),
@@ -1740,7 +2211,7 @@ mod tests {
     // ----- the page: tabs, properties, stepping -----
 
     #[test]
-    fn the_page_has_three_tabs_properties_and_steps_along_the_lists_order() {
+    fn the_page_has_five_tabs_properties_and_steps_along_the_lists_order() {
         let f = fixture();
         let mut list = RepositoriesList::default();
         list.update(RepositoriesInput::SetGroupBy {
@@ -1748,7 +2219,7 @@ mod tests {
         });
         let mut screen = RepositoryDetailScreen::new(f.scratch.id);
         screen.set_online(true);
-        let view = screen.view(&f.catalog, &list);
+        let view = screen.view(&f.catalog, &list, 0);
         assert_eq!(
             view.tabs
                 .iter()
@@ -1757,11 +2228,20 @@ mod tests {
             [
                 ("Agent setup", true, false),
                 ("Skills", false, false),
+                ("Plans", false, false),
+                ("Threads", false, false),
                 ("Checkouts", false, false),
             ]
         );
-        screen.set_tab(RepositoryTab::Checkouts);
-        assert_eq!(screen.view(&f.catalog, &list).tab, RepositoryTab::Checkouts);
+        assert_eq!(
+            RepositoryTab::ALL.map(RepositoryTab::label),
+            ["Agent setup", "Skills", "Plans", "Threads", "Checkouts"]
+        );
+        assert!(screen.set_tab(RepositoryTab::Checkouts).is_empty());
+        assert_eq!(
+            screen.view(&f.catalog, &list, 0).tab,
+            RepositoryTab::Checkouts
+        );
         assert_eq!(view.properties.host, "Local");
         assert_eq!(view.properties.remote_url, None);
         assert!(!view.properties.can_copy_remote);
@@ -1773,7 +2253,7 @@ mod tests {
         assert!(view.toolbar_stepper.is_some());
         assert_eq!(view.key_hints[0].keys, "K");
 
-        let web = RepositoryDetailScreen::new(f.web.id).view(&f.catalog, &list);
+        let web = RepositoryDetailScreen::new(f.web.id).view(&f.catalog, &list, 0);
         let stepper = web.stepper.expect("in the list");
         assert_eq!(stepper.next_id, Some(f.apex.id.to_string()), "wraps");
         assert_eq!(web.properties.host, "github.com");
@@ -1784,7 +2264,7 @@ mod tests {
         );
         assert!(web.properties.can_copy_remote);
         // The archived one is not on the All tab: no stepper.
-        let old = RepositoryDetailScreen::new(f.old.id).view(&f.catalog, &list);
+        let old = RepositoryDetailScreen::new(f.old.id).view(&f.catalog, &list, 0);
         assert!(old.stepper.is_none() && old.toolbar_stepper.is_none());
     }
 
