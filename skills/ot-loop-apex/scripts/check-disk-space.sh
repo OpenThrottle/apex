@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
-# ot-loop: CHECK-DISK-SPACE — is there room for a fresh worktree build?
+# ot-loop-apex: CHECK-DISK-SPACE — is there room for a fresh worktree build?
 #
-# Called once from ot-loop § Setup step 3, before the worktree is created. A
+# Called once from ot-loop-apex § Setup step 3, before the worktree is created. A
 # cargo build of a workspace takes many GB per worktree, and an unattended run
 # that fills the disk dies mid-task with its work uncommitted (and, the disk
 # being full, not even stashable). This check stops the run before any task

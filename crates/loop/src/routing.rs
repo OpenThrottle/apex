@@ -1,6 +1,6 @@
 //! Per-task model routing: a task's category picks a tier, a tier picks a model.
 //!
-//! The policy is `skills/ot-loop/references/model-routing.json`, the single source of truth shared
+//! The policy is `skills/ot-loop-apex/references/model-routing.json`, the single source of truth shared
 //! with the interactive loop; it is compiled in. A category the policy does not list (or none at
 //! all) gets its `default` tier, deliberately the cheap one.
 //!
@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 
 use serde::Deserialize;
 
-const POLICY: &str = include_str!("../../../skills/ot-loop/references/model-routing.json");
+const POLICY: &str = include_str!("../../../skills/ot-loop-apex/references/model-routing.json");
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

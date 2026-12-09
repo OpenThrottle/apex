@@ -1,9 +1,9 @@
 {
   "_readme": [
-    "Machine-readable model routing policy for skills/ot-loop. This file is the SINGLE source of",
+    "Machine-readable model routing policy for skills/ot-loop-apex. This file is the SINGLE source of",
     "truth for category -> model. CLAUDE.md stays the source of truth for what each model IS",
     "(its cost/intelligence/taste ranking); this file only decides which one a task gets.",
-    "Rationale, measurements and the reasons behind each choice: docs/openthrottle/per-task-model-routing.md",
+    "It is compiled into the headless OT Loop job too (crates/loop/src/routing.rs).",
     "",
     "Shape: look up lower(tasks.category) in `categories`. A hit gives a tier name; a miss, or a",
     "null/blank category, gives `default`. Resolve the tier in `tiers` to get the `agentModel`",
@@ -42,7 +42,7 @@
     "same families as Claude's (Sonnet, Opus, Fable) at high effort, as `cursor-agent models` lists",
     "them. grok lists one model (grok-4.7) whose own default effort is already high, so `default`",
     "leaves effort to the CLI and `escalate` and `review` ask for xhigh.",
-    "Ids and efforts are checked against each driver's capabilities in ot-loop's tests."
+    "Ids and efforts are checked against each driver's capabilities in the ot-loop crate's tests (crates/loop/src/routing.rs)."
   ],
   "tiers": {
     "default": {
@@ -130,7 +130,7 @@
     ],
     "maxConcurrentNonDefaultTierAgents": 1,
     "maxConcurrentNonDefaultTierAgents_note": [
-      "STRUCTURALLY ENFORCED today, not an honour-system number: skills/ot-loop runs exactly one",
+      "STRUCTURALLY ENFORCED today, not an honour-system number: skills/ot-loop-apex runs exactly one",
       "task at a time (its stated invariant) and delegates at most one subagent per task, so 1 is",
       "the shape of the loop rather than a limit bolted onto it.",
       "Any change that introduces intra-task fan-out or parallel task lanes (OT c22e5ba1,",
@@ -144,8 +144,8 @@
     "maxConcurrentFanOutDefaultTierAgents_note": [
       "NEW cap introduced by intra-task fan-out (OT c22e5ba1) — nothing bounded this before,",
       "because step 2 previously delegated to at most one subagent, full stop. Fan-out lets step 2",
-      "split into several default-tier units running at once (see skills/ot-loop/SKILL.md",
-      "'Intra-task fan-out'), so an explicit cap is needed even though the tier is the cheap one:",
+      "split into several default-tier units running at once (see skills/ot-loop-apex/references/fan-out.md), so an",
+      "explicit cap is needed even though the tier is the cheap one:",
       "unmetered fan-out is still N agents' worth of spend and review surface.",
       "This bounds ONLY default-tier fan-out agents. maxConcurrentNonDefaultTierAgents above",
       "still separately caps non-default-tier agents at 1, fan-out or not.",

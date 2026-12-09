@@ -5,7 +5,7 @@ description: >-
   creating, reading or updating plans/tasks, asking what was worked on or what
   is pending, putting Plan-Id/Task-Id in a commit, recording a merged squash on
   the work ledger, or the user mentions OT, a plan or task UUID, or git–OT
-  traceability. Not for executing a plan (ot-loop).
+  traceability. Not for executing a plan (ot-loop-apex).
 metadata:
   author: openthrottle
   last-reviewed: '2026-12-07'
@@ -100,11 +100,11 @@ r="$(command -v skill-usage-outcome.cjs || echo "$(git rev-parse --show-toplevel
 
 **Never start executing a plan or task unless explicitly told to** — authoring and running are
 separate requests. The per-task discipline, when you are told to run one, is canonical in
-the `ot-loop` skill § The loop; do not restate it here.
+the `ot-loop-apex` skill § The loop; do not restate it here.
 
 ## Follow-ups and session kickoff
 
-AGENTS.md states the rule (follow-ups are `PENDING` plans tagged `follow-up`; a kickoff brief is `/ot-loop <planUuid>`). What it omits:
+AGENTS.md states the rule (follow-ups are `PENDING` plans tagged `follow-up`; a kickoff brief is `/ot-loop-apex <planUuid>`). What it omits:
 
 - **Evidence goes in the description.** Name the originating plan id (if any) and what motivated the follow-up — the file and line, the failing output, the review comment. A follow-up with no evidence is a hunch, and the next session cannot check it.
 - **`follow-up` is a platform system tag**, accepted from any caller without being in your skill-tag vocabulary — do not `add_skill_tag` it (an agent token lacks `settings:write`). `add_plan_tag(planId, 'follow-up')` after the fact needs the MCP `admin` toolset. Best-effort: a tag that fails comes back in `tagFailures` and never blocks filing.
@@ -118,7 +118,7 @@ commits carry `Plan-Id:` / `Task-Id:`.
 
 ## Work ledger
 
-This section owns the work-ledger text; `ot-loop` points here.
+This section owns the work-ledger text; `ot-loop-apex` points here.
 
 - **On COMPLETED:** pass `headSha` and `prNumber` to `settle_plan_run` when the PR opens. The server resolves `owner/repo` from the run's checkout and writes the `git_commit` and `pull_request` artifacts itself.
 - **The artifact lands `unverified`.** After merge a verifier maps the branch sha to the landed squash commit and promotes it to `landed`/`verified`; the activity tools align with **landed** commits. A fresh artifact not yet landed is the expected intermediate state, not a reason to re-record it.
@@ -128,4 +128,4 @@ This section owns the work-ledger text; `ot-loop` points here.
 
 ## Cross-links
 
-- **Commits:** `github-commit` · **Execution:** `ot-loop`
+- **Commits:** `github-commit` · **Execution:** `ot-loop-apex`
