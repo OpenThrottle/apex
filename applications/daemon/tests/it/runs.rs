@@ -13,6 +13,13 @@ const FAST: Timing = Timing {
     stub_step_ms: 20,
 };
 
+/// [`FAST`] with a stub step slow enough that a run started by the test is still in flight when
+/// the test reads it back, however loaded the machine is.
+const IN_FLIGHT: Timing = Timing {
+    stub_step_ms: 250,
+    ..FAST
+};
+
 async fn wait_until_settled(client: &Client, id: RunId) -> anyhow::Result<PlanRun> {
     for _ in 0..200 {
         if let Some(run) = client.run_get(id).await?
@@ -29,17 +36,27 @@ async fn wait_until_settled(client: &Client, id: RunId) -> anyhow::Result<PlanRu
 async fn a_started_run_has_a_row_and_a_job_and_settles_when_the_runner_finishes()
 -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    let otd = Daemon::start(dir.path(), FAST).await?;
+    let otd = Daemon::start(dir.path(), IN_FLIGHT).await?;
     let client = otd.unix().await?;
     let (plan, _) = plan_with_tasks(&client, 2).await?;
 
     let queued = client
         .run_start(plan.id, None, None, Some("stub".to_owned()))
         .await?;
-    assert_eq!(queued.status, RunStatus::Queued);
+    // The start reads the run back after queueing its job, so the runner may already have
+    // claimed it: either it is still queued, or claimed once and in progress.
+    assert!(
+        matches!(
+            (queued.status, queued.attempts),
+            (RunStatus::Queued, 0) | (RunStatus::InProgress, 1)
+        ),
+        "queued, or claimed by the runner: {:?} after {} attempts",
+        queued.status,
+        queued.attempts
+    );
     assert_eq!(queued.plan_id, plan.id);
     assert!(queued.job_id.is_some(), "the job that executes it");
-    assert_eq!((queued.attempts, queued.settled_at), (0, None));
+    assert_eq!(queued.settled_at, None);
     assert_eq!(
         client.run_get(queued.id).await?.map(|r| r.id),
         Some(queued.id)

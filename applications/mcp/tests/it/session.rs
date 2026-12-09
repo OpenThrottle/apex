@@ -1903,22 +1903,39 @@ async fn every_tool_works_against_a_real_daemon() -> anyhow::Result<()> {
             ),
         )
         .await?;
-    let mut screen = Value::Null;
-    for _ in 0..200 {
-        screen = s
-            .ok(
-                "read_terminal",
-                json!({ "terminalId": shell.id.0, "scrollbackLines": 100 }),
-            )
-            .await?;
-        if array_at(&screen, "/lines")?
-            .iter()
-            .any(|line| line.as_str() == Some("mk-42"))
-        {
-            break;
+    // The shell may not have drawn anything yet, and a blank screen reads back as no text, so
+    // poll until the marker shows, within a deadline.
+    let screen = tokio::time::timeout(Duration::from_secs(20), async {
+        let mut poll = tokio::time::interval(Duration::from_millis(50));
+        loop {
+            poll.tick().await;
+            let read = s
+                .raw(
+                    "read_terminal",
+                    json!({ "terminalId": shell.id.0, "scrollbackLines": 100 }),
+                )
+                .await?;
+            ensure!(
+                read.is_error != Some(true),
+                "read_terminal failed: {}",
+                text_of(&read)
+            );
+            if text_of(&read).is_empty() {
+                continue;
+            }
+            let screen = read
+                .structured_content
+                .context("read_terminal returned no structured content")?;
+            if array_at(&screen, "/lines")?
+                .iter()
+                .any(|line| line.as_str() == Some("mk-42"))
+            {
+                return anyhow::Ok(screen);
+            }
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    })
+    .await
+    .context("read_terminal showed no `mk-42` within 20s")??;
     let lines = array_at(&screen, "/lines")?;
     assert!(
         lines.iter().any(|l| l.as_str() == Some("mk-42")),
