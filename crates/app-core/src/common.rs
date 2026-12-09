@@ -360,12 +360,16 @@ fn chain_sentence(refusal: &ot_client::domain::ChainRefusal) -> String {
             "That plan has already started, so it can't be moved or removed.".to_owned()
         }
         ChainRefusal::NothingQueued { .. } => "Add a plan to the chain first.".to_owned(),
-        ChainRefusal::AnotherRunning { .. } => {
-            "Another plan in the chain is still running.".to_owned()
-        }
+        ChainRefusal::AnotherRunning { .. } => "A plan in the chain is still running.".to_owned(),
         ChainRefusal::ChainNotRunning { .. } => "The chain isn't running.".to_owned(),
         ChainRefusal::StopPending { .. } => {
             "The chain is still stopping. Try again in a moment.".to_owned()
+        }
+        ChainRefusal::ParentNotInChain { .. } => {
+            "A plan can only stack on a plan in the same chain.".to_owned()
+        }
+        ChainRefusal::ParentCycle { .. } => {
+            "A plan can't stack on itself or on a plan beneath it.".to_owned()
         }
     }
 }

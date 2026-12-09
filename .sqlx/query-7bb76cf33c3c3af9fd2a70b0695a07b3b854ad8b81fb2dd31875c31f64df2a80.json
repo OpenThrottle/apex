@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT plan_id FROM chain_entries WHERE chain_id = ?1 AND state = 'RUNNING'",
+  "query": "SELECT plan_id FROM chain_entries WHERE chain_id = ?1\n             ORDER BY position DESC, created_at DESC, plan_id DESC LIMIT 1",
   "describe": {
     "columns": [
       {
@@ -22,5 +22,5 @@
       false
     ]
   },
-  "hash": "7c96a782a8c1574fe108a916afc3656019d9d62c7573f72e937f3599214c8a64"
+  "hash": "7bb76cf33c3c3af9fd2a70b0695a07b3b854ad8b81fb2dd31875c31f64df2a80"
 }

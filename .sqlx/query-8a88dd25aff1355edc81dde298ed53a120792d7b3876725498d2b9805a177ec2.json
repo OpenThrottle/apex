@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT plan_id FROM chain_entries WHERE chain_id = ?1 AND state = 'RUNNING'\n             ORDER BY position, created_at, plan_id LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "plan_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chain_entries",
+            "name": "plan_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "8a88dd25aff1355edc81dde298ed53a120792d7b3876725498d2b9805a177ec2"
+}

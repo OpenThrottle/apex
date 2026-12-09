@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
-use ot_client::OtApiClient;
 use ot_client::domain::{ChainSettings, LoopId, OnFailure, PlanId};
+use ot_client::{ChainDetail, ChainPlan, OtApiClient};
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 use serde_json::json;
@@ -43,10 +43,14 @@ pub(crate) fn tools() -> Vec<ToolDef> {
         tool::<DelegateChain, _, _>(
             "delegate_chain",
             format!(
-                "Delegate an ordered chain of OpenThrottle plans: otd runs them one after \
-                 another as child loops, each to its own PR. With `stack` (default true) each \
-                 plan's branch starts from the last completed one's; `onFailure` is stop \
-                 (default) or skip. Returns at once; you never wait for it. Its loops take this \
+                "Delegate a chain of OpenThrottle plans, run as child loops, each to its own PR. \
+                 Give `planIds` for a line: each plan starts once the one before it is done, and \
+                 with `stack` (default true) its branch starts from that plan's. Or give `tree` \
+                 for a tree: each plan with the `parentPlanId` it waits for and stacks on, which \
+                 must come before it in the list; plans with no parent start from main at once, \
+                 side by side as slots allow. `onFailure` is stop (default: a failure stops the \
+                 chain) or skip (it holds only the plans stacked beneath it). Returns at once; \
+                 you never wait for it. Its loops take this \
                  loop's driver, model and effort unless given here, and their access never \
                  exceeds this loop's. It runs at once unless this loop's auto-start children is \
                  off: then it lands PAUSED. The parent is this loop (from OT_LOOP_ID) unless \
@@ -107,9 +111,13 @@ impl From<Failure> for OnFailure {
 struct DelegateChain {
     /// What to call the chain.
     name: String,
-    /// The plans, in the order they run.
+    /// The plans as a line, in the order they run. Give this or `tree`.
+    #[serde(default)]
     plan_ids: StringList,
-    /// Each plan's branch starts from the last completed plan's in this chain (default true).
+    /// The plans as a tree, each with the plan it stacks on. Give this or `planIds`.
+    #[serde(default)]
+    tree: Vec<TreePlan>,
+    /// Each plan's branch starts from the branch of the plan it waits for (default true).
     #[serde(default)]
     stack: Option<bool>,
     /// stop (default) or skip.
@@ -127,6 +135,67 @@ struct DelegateChain {
     /// The parent loop; defaults to the loop this agent runs in.
     #[serde(default)]
     parent_loop_id: Option<String>,
+}
+
+/// One plan of a chain given as a tree.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct TreePlan {
+    /// The plan.
+    plan_id: String,
+    /// The plan it waits for and stacks on, given earlier in `tree`; leave it out to start from
+    /// main.
+    #[serde(default)]
+    parent_plan_id: Option<String>,
+}
+
+/// The chain's plans from the call: a line from `planIds`, or a tree from `tree`.
+fn chain_plans(args: &DelegateChain) -> Result<(Vec<PlanId>, Vec<ChainPlan>), ToolError> {
+    match (args.plan_ids.0.is_empty(), args.tree.is_empty()) {
+        (true, true) => Err(ToolError::new(
+            "a chain needs at least one plan, in `planIds` or `tree`",
+        )),
+        (false, false) => Err(ToolError::new(
+            "give the chain's plans as `planIds` or as `tree`, not both",
+        )),
+        (false, true) => Ok((
+            args.plan_ids
+                .0
+                .iter()
+                .map(|plan| id::<PlanId>("planIds", plan))
+                .collect::<Result<Vec<_>, _>>()?,
+            Vec::new(),
+        )),
+        (true, false) => Ok((
+            Vec::new(),
+            args.tree
+                .iter()
+                .map(|plan| {
+                    Ok(ChainPlan {
+                        plan_id: id("tree.planId", &plan.plan_id)?,
+                        parent_plan_id: non_blank(plan.parent_plan_id.clone())
+                            .map(|parent| id("tree.parentPlanId", &parent))
+                            .transpose()?,
+                    })
+                })
+                .collect::<Result<Vec<_>, ToolError>>()?,
+        )),
+    }
+}
+
+/// The chain's entries as an indented tree, one per line: depth first from the plans that start
+/// from main, each stacked plan two spaces deeper than the plan it waits for.
+fn tree_text(chain: &ChainDetail) -> String {
+    let mut text = String::new();
+    for row in chain.tree() {
+        text.push_str(&format!(
+            "{}- {} ({})\n",
+            "  ".repeat(row.depth),
+            row.item.title,
+            row.item.entry.plan_id
+        ));
+    }
+    text
 }
 
 /// The parent: the argument, else this agent's loop from the environment.
@@ -214,21 +283,17 @@ async fn delegate_chain(shared: Arc<Shared>, args: DelegateChain) -> ToolResult 
     if name.is_empty() {
         return Err(ToolError::new("a chain needs a name"));
     }
-    if args.plan_ids.0.is_empty() {
-        return Err(ToolError::new(
-            "a chain needs at least one plan in `planIds`",
-        ));
-    }
-    let plan_ids = args
-        .plan_ids
-        .0
-        .iter()
-        .map(|plan| id::<PlanId>("planIds", plan))
-        .collect::<Result<Vec<_>, _>>()?;
+    let (plan_ids, tree) = chain_plans(&args)?;
     let settings = chain_settings(&args);
     let client = shared.client().await?;
     let chain = client
-        .chain_delegate(parent_id, name, plan_ids, Some(settings))
+        .chain_delegate(
+            parent_id,
+            name,
+            Some(plan_ids).filter(|ids| !ids.is_empty()),
+            Some(settings),
+            Some(tree).filter(|tree| !tree.is_empty()),
+        )
         .await?;
     let mut text = format!(
         "Delegated chain {} ({}) of {} plan(s) from loop {parent_id}, now {}:\n",
@@ -237,14 +302,7 @@ async fn delegate_chain(shared: Arc<Shared>, args: DelegateChain) -> ToolResult 
         chain.entries.len(),
         wire(&chain.chain.state),
     );
-    for (n, item) in chain.entries.iter().enumerate() {
-        text.push_str(&format!(
-            "{}. {} ({})\n",
-            n + 1,
-            item.title,
-            item.entry.plan_id
-        ));
-    }
+    text.push_str(&tree_text(&chain));
     text.push_str("You do not wait for it; read each plan's progress with get_plan_runs.");
     Ok(Outcome::new(text, json!({ "chain": to_json(&chain)? })))
 }
@@ -294,5 +352,48 @@ mod tests {
         assert_eq!(settings.on_failure, OnFailure::Skip);
         assert_eq!(settings.model.as_deref(), Some("opus"));
         assert_eq!(settings.driver, None);
+    }
+
+    #[test]
+    fn a_chain_is_a_line_or_a_tree_never_both() {
+        let (a, b, c) = (
+            "01a25266-9c46-7d8e-8b63-3a266532109a",
+            "01a25266-9c46-7d8e-8b63-3a266532109b",
+            "01a25266-9c46-7d8e-8b63-3a266532109c",
+        );
+        let line: DelegateChain =
+            serde_json::from_value(json!({ "name": "Ship", "planIds": [a, b] }))
+                .unwrap_or_else(|err| panic!("{err}"));
+        let (plan_ids, tree) = chain_plans(&line).unwrap_or_else(|err| panic!("{err:?}"));
+        assert_eq!(plan_ids.len(), 2);
+        assert!(tree.is_empty());
+
+        let shaped: DelegateChain = serde_json::from_value(json!({
+            "name": "Ship",
+            "tree": [
+                { "planId": a },
+                { "planId": b, "parentPlanId": a },
+                { "planId": c, "parentPlanId": " " },
+            ],
+        }))
+        .unwrap_or_else(|err| panic!("{err}"));
+        let (plan_ids, tree) = chain_plans(&shaped).unwrap_or_else(|err| panic!("{err:?}"));
+        assert!(plan_ids.is_empty());
+        let parents: Vec<Option<String>> = tree
+            .iter()
+            .map(|plan| plan.parent_plan_id.map(|id| id.to_string()))
+            .collect();
+        assert_eq!(parents, vec![None, Some(a.to_owned()), None]);
+
+        let both: DelegateChain = serde_json::from_value(json!({
+            "name": "Ship",
+            "planIds": [a],
+            "tree": [{ "planId": b }],
+        }))
+        .unwrap_or_else(|err| panic!("{err}"));
+        assert!(chain_plans(&both).is_err());
+        let neither: DelegateChain =
+            serde_json::from_value(json!({ "name": "Ship" })).unwrap_or_else(|err| panic!("{err}"));
+        assert!(chain_plans(&neither).is_err());
     }
 }

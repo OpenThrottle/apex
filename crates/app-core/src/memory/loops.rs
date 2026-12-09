@@ -10,15 +10,15 @@
 //! [`MemoryDaemon::settle_loop`] and [`MemoryDaemon::settle_chain_entry`].
 
 use ot_client::domain::{
-    Chain, ChainCommand, ChainEntry, ChainEntryState, ChainId, ChainRefusal, ChainSettings,
-    ChainState, DEFAULT_MAX_CONCURRENT_LOOPS, Loop, LoopId, LoopOrigin, LoopOverrides, LoopRefusal,
-    LoopSettings, LoopState, MIGRATED_QUEUE_CHAIN_NAME, Patch, PlanHolder, PlanId, PlanRun,
-    RepositoryId, RunId, RunStatus, StackSlot, UnixMillis, WorkStatus, check_delegation,
-    stack_base,
+    Chain, ChainCommand, ChainEntry, ChainEntryState, ChainId, ChainNode, ChainRefusal,
+    ChainSettings, ChainState, DEFAULT_MAX_CONCURRENT_LOOPS, DelegatedProgress, Loop, LoopId,
+    LoopOrigin, LoopOverrides, LoopRefusal, LoopSettings, LoopState, MIGRATED_QUEUE_CHAIN_NAME,
+    OnFailure, Patch, PlanHolder, PlanId, PlanRun, RepositoryId, RunId, RunStatus, StackSlot,
+    UnixMillis, WorkStatus, check_delegation, check_parent, line_stack_base,
 };
 use ot_client::{
-    ChainDetail, ChainItem, ChainSettingsPatch, Change, Conflict, LoopDelegated, LoopItem,
-    LoopSettingsPatch, LoopStarted, LoopsOverview,
+    ChainDetail, ChainItem, ChainSettingsPatch, Change, Conflict, DelegatedItem, DelegatedWork,
+    LoopDelegated, LoopItem, LoopSettingsPatch, LoopStarted, LoopsOverview,
 };
 
 use super::{MemoryDaemon, State, conflict, not_found};
@@ -223,6 +223,7 @@ fn new_entry(chain_id: ChainId, plan_id: PlanId, position: i64) -> ChainEntry {
     ChainEntry {
         chain_id,
         plan_id,
+        parent_plan_id: None,
         loop_id: None,
         position,
         state: ChainEntryState::Queued,
@@ -320,7 +321,7 @@ fn snapshot(state: &State, chain: &ChainFake) -> ChainDetail {
         let repository_id: Option<RepositoryId> = plan
             .and_then(|p| p.repository_id.as_deref())
             .and_then(|id| id.parse().ok());
-        let predicted = stack_base(chain.chain.settings.stack, repository_id, &slots);
+        let predicted = line_stack_base(chain.chain.settings.stack, repository_id, &slots);
         let stacks_on = if entry.state == ChainEntryState::Queued {
             predicted
         } else {
@@ -346,7 +347,70 @@ fn snapshot(state: &State, chain: &ChainFake) -> ChainDetail {
     ChainDetail {
         chain: chain.chain.clone(),
         entries,
+        delegated: delegated(state, chain),
     }
+}
+
+/// What each entry's loop delegated: its loops no chain started, then its chains.
+fn delegated(state: &State, chain: &ChainFake) -> Vec<DelegatedItem> {
+    let in_chain = |id: LoopId| {
+        state
+            .loops
+            .chains
+            .iter()
+            .any(|c| c.entries.iter().any(|e| e.loop_id == Some(id)))
+    };
+    let mut out = Vec::new();
+    for entry in &chain.entries {
+        let Some(parent) = entry.loop_id else {
+            continue;
+        };
+        for looped in state
+            .loops
+            .loops
+            .iter()
+            .filter(|l| l.parent_loop_id == Some(parent) && !in_chain(l.id))
+        {
+            out.push(DelegatedItem {
+                delegated_by: entry.plan_id,
+                parent_loop_id: parent,
+                work: DelegatedWork::Loop {
+                    loop_id: looped.id,
+                    plan_id: looped.plan_id,
+                },
+                title: state
+                    .plans
+                    .iter()
+                    .find(|p| p.id == looped.plan_id)
+                    .map_or_else(String::new, |p| p.title.clone()),
+                progress: DelegatedProgress::of_loop(looped.state),
+                failure_reason: looped.failure_reason.clone(),
+            });
+        }
+        for nested in state
+            .loops
+            .chains
+            .iter()
+            .filter(|c| c.chain.parent_loop_id == Some(parent))
+        {
+            let any = |to: ChainEntryState| nested.entries.iter().any(|e| e.state == to);
+            out.push(DelegatedItem {
+                delegated_by: entry.plan_id,
+                parent_loop_id: parent,
+                work: DelegatedWork::Chain {
+                    chain_id: nested.chain.id,
+                },
+                title: nested.chain.name.clone(),
+                progress: DelegatedProgress::of_chain(
+                    nested.chain.state,
+                    any(ChainEntryState::Failed),
+                    any(ChainEntryState::Queued),
+                ),
+                failure_reason: None,
+            });
+        }
+    }
+    out
 }
 
 fn task_counts(state: &State, plan_id: PlanId) -> (u32, u32) {
@@ -449,10 +513,116 @@ impl MemoryDaemon {
                 break;
             }
         }
-        let chained: Vec<PlanId> = free.take(2).collect();
+        let chained: Vec<PlanId> = free.by_ref().take(2).collect();
         if !chained.is_empty() {
             let _ = self.chain_delegate_now(parent, "Follow-ups".to_owned(), chained);
         }
+        let rest: Vec<PlanId> = free.collect();
+        if let [a, b, c, d, e, f, g, h, i, j, ..] = rest[..] {
+            self.seed_demo_stack([a, b, c, d, e, f, g, h, i, j]);
+        }
+    }
+
+    /// A stack shaped as a tree for the demo, with every state a node can show: off `main`, a
+    /// failed plan holding the plan stacked on it; a running plan with two delegated plans (one
+    /// running, one failed) and two plans stacked beneath it, queued; and a done plan with its
+    /// pull request, a plan stacked on it waiting for a slot and a skipped one.
+    fn seed_demo_stack(&self, [a, b, c, d, e, f, g, h, i, j]: [PlanId; 10]) {
+        let mut state = self.state();
+        let mut chain = new_chain(
+            "Billing rework".to_owned(),
+            LoopOrigin::User,
+            None,
+            ChainSettings {
+                on_failure: OnFailure::Skip,
+                ..ChainSettings::default()
+            },
+        );
+        chain.chain.state = ChainState::Running;
+        let id = chain.chain.id;
+        let now = UnixMillis::now();
+        let mut failed = new_loop(
+            a,
+            LoopState::Failed,
+            LoopSettings::default(),
+            LoopOrigin::User,
+            None,
+        );
+        failed.failure_reason = Some("Tests failed in the invoice migration".to_owned());
+        failed.finished_at = Some(now);
+        let running = new_loop(
+            c,
+            LoopState::Running,
+            LoopSettings::default(),
+            LoopOrigin::User,
+            None,
+        );
+        let run = attempt(&mut state, &running);
+        let mut child = new_loop(
+            g,
+            LoopState::Failed,
+            running.settings.child(LoopOverrides::default()),
+            LoopOrigin::Agent,
+            Some(&running),
+        );
+        child.failure_reason = Some("The agent hit its turn limit".to_owned());
+        child.finished_at = Some(now);
+        let helper = new_loop(
+            j,
+            LoopState::Running,
+            running.settings.child(LoopOverrides::default()),
+            LoopOrigin::Agent,
+            Some(&running),
+        );
+        attempt(&mut state, &helper);
+        let waiting = new_loop(
+            h,
+            LoopState::Waiting,
+            LoopSettings::default(),
+            LoopOrigin::User,
+            None,
+        );
+        let entry = |plan, parent, position, to: ChainEntryState| {
+            let mut entry = new_entry(id, plan, position);
+            entry.parent_plan_id = parent;
+            entry.state = to;
+            if to != ChainEntryState::Queued {
+                entry.started_at = Some(now);
+            }
+            entry
+        };
+        let mut first = entry(a, None, 1, ChainEntryState::Failed);
+        first.loop_id = Some(failed.id);
+        first.failure_reason.clone_from(&failed.failure_reason);
+        first.finished_at = Some(now);
+        let mut second = entry(c, None, 2, ChainEntryState::Running);
+        second.loop_id = Some(running.id);
+        second.run_id = Some(run.id);
+        let mut third = entry(f, None, 3, ChainEntryState::Done);
+        third.pr_number = Some(41);
+        third.finished_at = Some(now);
+        let mut slotless = entry(h, Some(f), 7, ChainEntryState::Running);
+        slotless.loop_id = Some(waiting.id);
+        let mut skipped = entry(i, Some(f), 8, ChainEntryState::Skipped);
+        skipped.failure_reason = Some("Its run could not start".to_owned());
+        skipped.finished_at = Some(now);
+        chain.entries = vec![
+            first,
+            entry(b, Some(a), 4, ChainEntryState::Queued),
+            second,
+            entry(d, Some(c), 5, ChainEntryState::Queued),
+            entry(e, Some(d), 6, ChainEntryState::Queued),
+            third,
+            slotless,
+            skipped,
+        ];
+        chain.touch();
+        state
+            .loops
+            .loops
+            .extend([failed, running, child, helper, waiting]);
+        state.loops.chains.push(chain);
+        Self::publish(&mut state, Change::ChainChanged(id));
     }
 
     pub(super) fn chain_create_now(
@@ -557,6 +727,68 @@ impl MemoryDaemon {
                 let position = chain.next_position();
                 chain.entries.push(new_entry(id, plan, position));
             }
+            Ok(())
+        })
+    }
+
+    /// `chain.addUnder`: plans stacked on `parent` (`None`: from `main`), after its children.
+    pub(super) fn chain_add_under_now(
+        &self,
+        id: ChainId,
+        plan_ids: Vec<PlanId>,
+        parent: Option<PlanId>,
+    ) -> Fallible<ChainDetail> {
+        if let Some(parent_plan_id) = parent {
+            let known = self.chain_write(id, |state| {
+                let chain = state.loops.chain_mut(id)?;
+                if chain.entries.iter().any(|e| e.plan_id == parent_plan_id) {
+                    Ok(())
+                } else {
+                    Err(refuse(ChainRefusal::ParentNotInChain {
+                        chain_id: id,
+                        plan_id: plan_ids.first().copied().unwrap_or(parent_plan_id),
+                        parent_plan_id,
+                    }))
+                }
+            });
+            known?;
+        }
+        self.chain_add_now(id, plan_ids.clone())?;
+        self.chain_write(id, |state| {
+            let chain = state.loops.chain_mut(id)?;
+            for plan in &plan_ids {
+                chain.entry_mut(*plan)?.parent_plan_id = parent;
+            }
+            Ok(())
+        })
+    }
+
+    /// `chain.setParent`: a queued entry, with what stacks on it, moves under `parent`.
+    pub(super) fn chain_set_parent_now(
+        &self,
+        id: ChainId,
+        plan_id: PlanId,
+        parent: Option<PlanId>,
+    ) -> Fallible<ChainDetail> {
+        self.chain_write(id, |state| {
+            let chain = state.loops.chain_mut(id)?;
+            let nodes: Vec<ChainNode> = chain
+                .entries
+                .iter()
+                .map(|e| ChainNode::of(e, None))
+                .collect();
+            check_parent(id, &nodes, plan_id, parent).map_err(refuse)?;
+            let position = chain.next_position();
+            let entry = chain.entry_mut(plan_id)?;
+            if entry.state != ChainEntryState::Queued {
+                return Err(refuse(ChainRefusal::NotQueued {
+                    chain_id: id,
+                    plan_id,
+                    state: entry.state,
+                }));
+            }
+            entry.parent_plan_id = parent;
+            entry.position = position;
             Ok(())
         })
     }
@@ -1058,5 +1290,79 @@ fn apply(field: &mut Option<String>, patch: Patch<String>) {
         Patch::Keep => {}
         Patch::Clear => *field = None,
         Patch::Set(value) => *field = Some(value),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::super::{Demo, MemoryDaemon};
+    use crate::loops::{
+        Event, LoopsInput, LoopsModel, StackNodeKind, StackNodeState, StackTreeItemView,
+    };
+
+    /// `OT_DEMO_LOOPS`'s tree-shaped stack shows every state a node can be in on the board, so
+    /// the route can be checked without a live run.
+    #[test]
+    fn the_demo_stack_shows_every_node_state() {
+        let daemon = MemoryDaemon::new(Demo::default());
+        daemon.seed_demo_loops();
+        let overview = daemon.loop_overview_now().expect("overview");
+        let id = overview
+            .chains
+            .iter()
+            .find(|c| c.chain.name == "Billing rework")
+            .expect("the demo stack")
+            .chain
+            .id;
+        let mut model = LoopsModel::default();
+        model.set_online(true);
+        model.update(Event::Refresh);
+        model.update(Event::Loaded {
+            generation: 1,
+            overview,
+        });
+        model.update(Event::Input(LoopsInput::SelectStack {
+            stack_id: format!("chain:{id}"),
+        }));
+        let panel = model.view().panel.expect("the stack's panel");
+        let nodes: Vec<_> = panel
+            .rows
+            .iter()
+            .filter_map(|row| match &row.item {
+                StackTreeItemView::Node(node) => Some((row.depth, node)),
+                StackTreeItemView::AddSlot(_) => None,
+            })
+            .collect();
+        let states: HashSet<_> = nodes
+            .iter()
+            .filter(|(_, n)| n.kind == StackNodeKind::Plan)
+            .map(|(_, n)| n.state)
+            .collect();
+        for state in [
+            StackNodeState::Queued,
+            StackNodeState::Held,
+            StackNodeState::Waiting,
+            StackNodeState::Running,
+            StackNodeState::Done,
+            StackNodeState::Failed,
+            StackNodeState::Skipped,
+        ] {
+            assert!(states.contains(&state), "no plan is {state:?}");
+        }
+        let delegated: HashSet<_> = nodes
+            .iter()
+            .filter(|(_, n)| n.kind == StackNodeKind::Delegated)
+            .map(|(_, n)| n.state)
+            .collect();
+        assert_eq!(
+            delegated,
+            HashSet::from([StackNodeState::Running, StackNodeState::Failed])
+        );
+        assert!(
+            nodes.iter().any(|(depth, _)| *depth >= 2),
+            "a stack two deep"
+        );
     }
 }

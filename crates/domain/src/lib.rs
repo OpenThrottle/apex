@@ -63,8 +63,10 @@ pub use agent_client::{
     AgentClientParseError, AgentTier,
 };
 pub use chain::{
-    Chain, ChainCommand, ChainEntry, ChainEntryState, ChainRefusal, ChainSettings, ChainState,
-    MIGRATED_QUEUE_CHAIN_NAME, OnFailure, StackSlot, stack_base,
+    Chain, ChainCommand, ChainEntry, ChainEntryState, ChainNode, ChainRefusal, ChainSettings,
+    ChainState, DelegatedNode, DelegatedProgress, MIGRATED_QUEUE_CHAIN_NAME, OnFailure, StackSlot,
+    TreeProgress, chain_progress, check_parent, check_tree, held_entries, line_stack_base,
+    ready_entries, stack_base, tree_needs_you, tree_order, tree_progress,
 };
 pub use chat::{
     AgentSession, AgentSessionEnd, CHAT_GROUP_NAME_MAX, CHILD_REQUEST_EVENT, Chat, ChatAccess,

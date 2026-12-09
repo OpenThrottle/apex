@@ -21,6 +21,7 @@ fn item(
         entry: ot_client::domain::ChainEntry {
             chain_id: ChainId::new_v7(),
             plan_id,
+            parent_plan_id: None,
             loop_id: None,
             position: 1,
             state,
@@ -63,6 +64,7 @@ fn chain(state: ChainState, entries: Vec<ChainItem>) -> ChainDetail {
             updated_at: UnixMillis(1),
         },
         entries,
+        delegated: Vec::new(),
     }
 }
 

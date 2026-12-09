@@ -76,8 +76,9 @@ pub use actions::{
     TerminalStatus, TerminalSummary,
 };
 pub use chain::{
-    ChainDetail, ChainItem, ChainSettingsPatch, LoopChildren, LoopDelegated, LoopItem,
-    LoopSettingsPatch, LoopStarted, LoopsOverview, RECENT_LOOPS_DEFAULT, RECENT_LOOPS_MAX,
+    ChainDetail, ChainItem, ChainPlan, ChainSettingsPatch, ChainTreeRow, DelegatedItem,
+    DelegatedWork, LoopChildren, LoopDelegated, LoopItem, LoopSettingsPatch, LoopStarted,
+    LoopsOverview, RECENT_LOOPS_DEFAULT, RECENT_LOOPS_MAX,
 };
 pub use chat::{
     AgentSessionChange, CHAT_PAGE_DEFAULT, CHAT_PAGE_MAX, CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX,
@@ -672,31 +673,38 @@ pub trait OtApi {
     #[method(name = "chain.get", param_kind = map)]
     async fn chain_get(&self, id: ChainId) -> RpcResult<ChainDetail>;
 
-    /// Create a chain of plans, in the order given, as the user. `settings` defaults to stacking,
-    /// stop on failure and the plans' own driver, model and effort. With `start`, it runs at once
-    /// (it needs a plan). Every plan is checked against the plan guard (`LOOP_REFUSED`,
-    /// `planBusy`); a plan named twice is refused (`CHAIN_REFUSED`, `alreadyInChain`).
+    /// Create a chain of plans as the user. `planIds` is a flat list: with stacking on, a line,
+    /// each plan stacked on the one before; with it off, every plan starts from `main`. `tree`
+    /// gives the shape instead: each plan with the plan it stacks on, which must come before it
+    /// in the list (`null` starts it from `main`). Give one or the other, not both. `settings`
+    /// defaults to stacking, stop on failure and the plans' own driver, model and effort. With
+    /// `start`, it runs at once (it needs a plan). Every plan is checked against the plan guard
+    /// (`LOOP_REFUSED`, `planBusy`); a plan named twice is refused (`CHAIN_REFUSED`,
+    /// `alreadyInChain`).
     #[method(name = "chain.create", param_kind = map)]
     async fn chain_create(
         &self,
         name: String,
-        plan_ids: Vec<PlanId>,
+        plan_ids: Option<Vec<PlanId>>,
         settings: Option<ChainSettings>,
         start: Option<bool>,
+        tree: Option<Vec<ChainPlan>>,
     ) -> RpcResult<ChainDetail>;
 
     /// Delegate a chain of plans from loop `parentLoopId`, as `loop.delegate` delegates a loop:
-    /// the chain is one child of the parent, whatever its length, and checked against the same
-    /// limits; its loops sit one deeper than the parent. `settings` defaults to stacking, stop on
-    /// failure and the parent's driver, model and effort (each one given here wins). It runs at
-    /// once unless the parent's auto-start children is off: then it lands `PAUSED`.
+    /// the chain is one child of the parent, whatever its shape, and checked against the same
+    /// limits; its loops sit one deeper than the parent. Its plans are `planIds` (a line, as
+    /// `chain.create` reads it) or `tree`. `settings` defaults to stacking, stop on failure and
+    /// the parent's driver, model and effort (each one given here wins). It runs at once unless
+    /// the parent's auto-start children is off: then it lands `PAUSED`.
     #[method(name = "chain.delegate", param_kind = map)]
     async fn chain_delegate(
         &self,
         parent_loop_id: LoopId,
         name: String,
-        plan_ids: Vec<PlanId>,
+        plan_ids: Option<Vec<PlanId>>,
         settings: Option<ChainSettings>,
+        tree: Option<Vec<ChainPlan>>,
     ) -> RpcResult<ChainDetail>;
 
     /// Delete a chain that has no entry running. Its loops stay.
@@ -709,8 +717,44 @@ pub trait OtApi {
     #[method(name = "chain.add", param_kind = map)]
     async fn chain_add(&self, id: ChainId, plan_ids: Vec<PlanId>) -> RpcResult<ChainDetail>;
 
+    /// Add plans stacked on entry `parentPlanId`, or with none given starting from `main`, each
+    /// after that parent's existing children, in the order given (the "+" on a card, or the slot
+    /// at the bottom of the tree). Refused as `chain.add` refuses, and when the parent is not an
+    /// entry of the chain (`parentNotInChain`). Allowed while the chain runs; under a failed
+    /// parent the plans wait for it to be retried.
+    #[method(name = "chain.addUnder", param_kind = map)]
+    async fn chain_add_under(
+        &self,
+        id: ChainId,
+        plan_ids: Vec<PlanId>,
+        parent_plan_id: Option<PlanId>,
+    ) -> RpcResult<ChainDetail>;
+
+    /// Re-parent a queued entry: stack it on entry `parentPlanId`, or with none given start it
+    /// from `main`. It goes after its new siblings, and the entries stacked on it come with it.
+    /// Refused for an entry that has started (`notQueued`), a parent from outside the chain
+    /// (`parentNotInChain`) and one that would make a cycle (`parentCycle`).
+    #[method(name = "chain.setParent", param_kind = map)]
+    async fn chain_set_parent(
+        &self,
+        id: ChainId,
+        plan_id: PlanId,
+        parent_plan_id: Option<PlanId>,
+    ) -> RpcResult<ChainDetail>;
+
+    /// Put the queued entries stacked on `parentPlanId` (none given: those that start from
+    /// `main`) in the order given, which must name each of them exactly once. Their running and
+    /// finished siblings keep their places. Allowed while the chain runs.
+    #[method(name = "chain.reorderChildren", param_kind = map)]
+    async fn chain_reorder_children(
+        &self,
+        id: ChainId,
+        parent_plan_id: Option<PlanId>,
+        plan_ids: Vec<PlanId>,
+    ) -> RpcResult<ChainDetail>;
+
     /// Take a queued plan out of the chain. Only a queued entry can be removed (`notQueued`);
-    /// allowed while the chain runs.
+    /// allowed while the chain runs. The entries stacked on it move up to its own parent.
     #[method(name = "chain.remove", param_kind = map)]
     async fn chain_remove(&self, id: ChainId, plan_id: PlanId) -> RpcResult<ChainDetail>;
 
@@ -744,13 +788,14 @@ pub trait OtApi {
     #[method(name = "chain.start", param_kind = map)]
     async fn chain_start(&self, id: ChainId) -> RpcResult<ChainDetail>;
 
-    /// Pause after the entry in hand: the chain becomes `PAUSING`, and `PAUSED` at the next
-    /// boundary. Refused unless running (`illegalTransition`).
+    /// Pause after the running plans: the chain becomes `PAUSING`, starts nothing more, and
+    /// becomes `PAUSED` once every running entry has settled. Refused unless running
+    /// (`illegalTransition`).
     #[method(name = "chain.pause", param_kind = map)]
     async fn chain_pause(&self, id: ChainId) -> RpcResult<ChainDetail>;
 
-    /// Stop the chain now: it becomes `STOPPED`, and an entry in hand is recorded in
-    /// `stopRequestedAt` for the runner to cancel. Refused while idle.
+    /// Stop the chain now: it becomes `STOPPED`, and while entries run `stopRequestedAt` records
+    /// the stop for the runner, which cancels every one of them. Refused while idle.
     #[method(name = "chain.stop", param_kind = map)]
     async fn chain_stop(&self, id: ChainId) -> RpcResult<ChainDetail>;
 

@@ -516,11 +516,13 @@ pub fn Shell(view: AppView) -> Element {
         ScreenView::Projects { .. } | ScreenView::ProjectDetail { .. }
     );
     let on_usage = matches!(view.screen, ScreenView::Usage { .. });
+    let on_loops = matches!(view.screen, ScreenView::Loops);
     let content_class = if on_chats
         || on_schedules
         || on_issues
         || on_projects
         || on_usage
+        || on_loops
         || inspector.is_some()
     {
         "content fill"

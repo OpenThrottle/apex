@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chain_entries SET parent_plan_id = ?3, position = ?4, updated_at = ?5\n             WHERE chain_id = ?1 AND plan_id = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "a1094ddd47f7b509ee71bf0a21fb9cb33a4dd639ad372f29229feef023df7cc9"
+}

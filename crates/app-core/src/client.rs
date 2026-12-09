@@ -956,6 +956,22 @@ pub trait AppClient: Send + Sync + 'static {
         id: ChainId,
         plan_ids: Vec<PlanId>,
     ) -> impl Future<Output = Fallible<ChainDetail>> + Send;
+    /// Add plans stacked on `parent` (`None`: starting from `main`), after its children
+    /// (`chain.addUnder`).
+    fn chain_add_under(
+        &self,
+        id: ChainId,
+        plan_ids: Vec<PlanId>,
+        parent: Option<PlanId>,
+    ) -> impl Future<Output = Fallible<ChainDetail>> + Send;
+    /// Move a queued entry, with what stacks on it, under `parent` (`None`: `main`)
+    /// (`chain.setParent`).
+    fn chain_set_parent(
+        &self,
+        id: ChainId,
+        plan_id: PlanId,
+        parent: Option<PlanId>,
+    ) -> impl Future<Output = Fallible<ChainDetail>> + Send;
     fn chain_remove(
         &self,
         id: ChainId,
@@ -2762,13 +2778,35 @@ impl AppClient for ot_client::Client {
     }
 
     async fn chain_create(&self, name: String, plan_ids: Vec<PlanId>) -> Fallible<ChainDetail> {
-        OtApiClient::chain_create(self, name, plan_ids, None, None)
+        OtApiClient::chain_create(self, name, Some(plan_ids), None, None, None)
             .await
             .map_err(failure)
     }
 
     async fn chain_add(&self, id: ChainId, plan_ids: Vec<PlanId>) -> Fallible<ChainDetail> {
         OtApiClient::chain_add(self, id, plan_ids)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chain_add_under(
+        &self,
+        id: ChainId,
+        plan_ids: Vec<PlanId>,
+        parent: Option<PlanId>,
+    ) -> Fallible<ChainDetail> {
+        OtApiClient::chain_add_under(self, id, plan_ids, parent)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chain_set_parent(
+        &self,
+        id: ChainId,
+        plan_id: PlanId,
+        parent: Option<PlanId>,
+    ) -> Fallible<ChainDetail> {
+        OtApiClient::chain_set_parent(self, id, plan_id, parent)
             .await
             .map_err(failure)
     }
@@ -2829,7 +2867,7 @@ impl AppClient for ot_client::Client {
         name: String,
         plan_ids: Vec<PlanId>,
     ) -> Fallible<ChainDetail> {
-        OtApiClient::chain_delegate(self, parent, name, plan_ids, None)
+        OtApiClient::chain_delegate(self, parent, name, Some(plan_ids), None, None)
             .await
             .map_err(failure)
     }

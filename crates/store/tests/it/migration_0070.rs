@@ -87,7 +87,8 @@ async fn the_queue_becomes_a_chain_and_runs_get_loops() -> anyhow::Result<()> {
         .execute(&pool)
         .await?;
     }
-    migrator.run(&pool).await?;
+    // Up to 0070 only: 0076 drops its one-running-entry index, checked below.
+    migrator.run_to(70, &pool).await?;
 
     // One loop per plan with runs, holding every run, its state from the latest.
     let loops: Vec<(String, String, String, Option<String>, i64)> = sqlx::query_as(

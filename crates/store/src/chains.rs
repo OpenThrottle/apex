@@ -1,5 +1,6 @@
-//! The `chains` and `chain_entries` tables (OT plan 01a25266): any number of ordered groups of
-//! loops, each worked one entry at a time and optionally stacked within itself.
+//! The `chains` and `chain_entries` tables (OT plan 01a25266): any number of groups of loops,
+//! each a tree of entries (plan 01a25910) whose ready entries run side by side, optionally stacked
+//! on their parents within the chain.
 //!
 //! Every write runs in one `BEGIN IMMEDIATE` transaction, asks `ot-domain` whether the move is
 //! legal ([`ChainState::apply`], [`ChainEntryState::check`]), checks the plan guard of decision 4
@@ -10,11 +11,12 @@
 //! `finish_chain_entry`, `halt_chain`, `drain_chain` and `mark_chain_interrupted`.
 
 use ot_api::domain::{
-    Chain, ChainCommand, ChainEntry, ChainEntryState, ChainId, ChainRefusal, ChainSettings,
-    ChainState, ChatAccess, LoopId, LoopOrigin, LoopSettings, LoopState, PlanId, PlanRun, RunId,
-    StackSlot, UnixMillis, check_delegation, stack_base,
+    Chain, ChainCommand, ChainEntry, ChainEntryState, ChainId, ChainNode, ChainRefusal,
+    ChainSettings, ChainState, ChatAccess, DelegatedProgress, LoopId, LoopOrigin, LoopSettings,
+    LoopState, PlanId, PlanRun, RunId, UnixMillis, check_delegation, check_parent, ready_entries,
+    stack_base,
 };
-use ot_api::{ChainDetail, ChainItem, ChainSettingsPatch};
+use ot_api::{ChainDetail, ChainItem, ChainPlan, ChainSettingsPatch, DelegatedItem, DelegatedWork};
 use sqlx::SqliteConnection;
 
 use crate::events::Change;
@@ -74,6 +76,7 @@ impl TryFrom<ChainRow> for Chain {
 struct ItemRow {
     chain_id: String,
     plan_id: String,
+    parent_plan_id: Option<String>,
     position: i64,
     state: String,
     loop_id: Option<String>,
@@ -109,6 +112,7 @@ impl TryFrom<ItemRow> for ChainItem {
             entry: ChainEntry {
                 chain_id: row.chain_id.parse().map_err(StoreError::corrupt)?,
                 plan_id: row.plan_id.parse().map_err(StoreError::corrupt)?,
+                parent_plan_id: parse_id(row.parent_plan_id)?,
                 position: row.position,
                 state: row.state.parse().map_err(StoreError::corrupt)?,
                 loop_id: parse_id(row.loop_id)?,
@@ -166,7 +170,7 @@ async fn items_in(conn: &mut SqliteConnection, id: ChainId) -> Result<Vec<ChainI
     let id = id.to_string();
     sqlx::query_as!(
         ItemRow,
-        r#"SELECT e.chain_id, e.plan_id, e.position, e.state, e.loop_id, e.run_id, e.branch,
+        r#"SELECT e.chain_id, e.plan_id, e.parent_plan_id, e.position, e.state, e.loop_id, e.run_id, e.branch,
                   e.base_branch, e.base_plan_id, e.pr_number, e.pr_url, e.failure_reason,
                   e.interrupted_at, e.created_at, e.updated_at, e.started_at, e.finished_at,
                   p.title, p.category, p.status AS plan_status,
@@ -188,6 +192,84 @@ async fn items_in(conn: &mut SqliteConnection, id: ChainId) -> Result<Vec<ChainI
     .collect()
 }
 
+/// What chain `id`'s entries' loops delegated (plan 01a25910, decision 3): the loops they
+/// delegated directly (not those a delegated chain started: the chain is the one node) and the
+/// chains they delegated, each under the entry whose loop is its parent, oldest first.
+async fn delegated_in(
+    conn: &mut SqliteConnection,
+    id: ChainId,
+) -> Result<Vec<DelegatedItem>, StoreError> {
+    let id = id.to_string();
+    let loops = sqlx::query!(
+        r#"SELECT e.plan_id AS delegated_by, e.loop_id AS "parent_loop_id!", l.id, l.plan_id,
+                  l.state, l.failure_reason, p.title, l.created_at
+           FROM chain_entries e
+           JOIN loops l ON l.parent_loop_id = e.loop_id
+           JOIN plans p ON p.id = l.plan_id
+           WHERE e.chain_id = ?1
+             AND NOT EXISTS (SELECT 1 FROM chain_entries ce
+                             JOIN chains c ON c.id = ce.chain_id
+                             WHERE ce.loop_id = l.id AND c.parent_loop_id = e.loop_id)
+           ORDER BY l.created_at, l.id"#,
+        id,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let chains = sqlx::query!(
+        r#"SELECT e.plan_id AS delegated_by, e.loop_id AS "parent_loop_id!", c.id, c.name,
+                  c.state, c.created_at,
+                  EXISTS (SELECT 1 FROM chain_entries x
+                          WHERE x.chain_id = c.id AND x.state = 'FAILED') AS "any_failed!: bool",
+                  EXISTS (SELECT 1 FROM chain_entries x
+                          WHERE x.chain_id = c.id AND x.state = 'QUEUED') AS "any_queued!: bool"
+           FROM chain_entries e
+           JOIN chains c ON c.parent_loop_id = e.loop_id
+           WHERE e.chain_id = ?1
+           ORDER BY c.created_at, c.id"#,
+        id,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut out: Vec<(i64, String, DelegatedItem)> = Vec::with_capacity(loops.len() + chains.len());
+    for row in loops {
+        let state: LoopState = row.state.parse().map_err(StoreError::corrupt)?;
+        out.push((
+            row.created_at,
+            row.id.clone(),
+            DelegatedItem {
+                delegated_by: row.delegated_by.parse().map_err(StoreError::corrupt)?,
+                parent_loop_id: row.parent_loop_id.parse().map_err(StoreError::corrupt)?,
+                work: DelegatedWork::Loop {
+                    loop_id: row.id.parse().map_err(StoreError::corrupt)?,
+                    plan_id: row.plan_id.parse().map_err(StoreError::corrupt)?,
+                },
+                title: row.title,
+                progress: DelegatedProgress::of_loop(state),
+                failure_reason: row.failure_reason,
+            },
+        ));
+    }
+    for row in chains {
+        let state: ChainState = row.state.parse().map_err(StoreError::corrupt)?;
+        out.push((
+            row.created_at,
+            row.id.clone(),
+            DelegatedItem {
+                delegated_by: row.delegated_by.parse().map_err(StoreError::corrupt)?,
+                parent_loop_id: row.parent_loop_id.parse().map_err(StoreError::corrupt)?,
+                work: DelegatedWork::Chain {
+                    chain_id: row.id.parse().map_err(StoreError::corrupt)?,
+                },
+                title: row.name,
+                progress: DelegatedProgress::of_chain(state, row.any_failed, row.any_queued),
+                failure_reason: None,
+            },
+        ));
+    }
+    out.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    Ok(out.into_iter().map(|(_, _, item)| item).collect())
+}
+
 /// One entry's state, or `NotFound`.
 async fn entry_state_in(
     conn: &mut SqliteConnection,
@@ -207,7 +289,7 @@ async fn entry_state_in(
     .map_err(StoreError::corrupt)
 }
 
-/// The plan of the chain's running entry, if one runs.
+/// The plan of the chain's first running entry (in position order), if one runs.
 async fn running_in(
     conn: &mut SqliteConnection,
     chain_id: ChainId,
@@ -215,7 +297,8 @@ async fn running_in(
     let chain = chain_id.to_string();
     parse_id(
         sqlx::query_scalar!(
-            "SELECT plan_id FROM chain_entries WHERE chain_id = ?1 AND state = 'RUNNING'",
+            "SELECT plan_id FROM chain_entries WHERE chain_id = ?1 AND state = 'RUNNING'
+             ORDER BY position, created_at, plan_id LIMIT 1",
             chain,
         )
         .fetch_optional(conn)
@@ -372,46 +455,108 @@ pub(crate) async fn retarget_entry_in(
     .collect()
 }
 
-/// Append `plan_ids` to the chain in the order given, each checked against the chain (a plan is
-/// in a chain at most once) and then the plan guard (decision 4).
-async fn append_in(
+/// The chain's last entry in position order, if it has one.
+async fn last_entry_in(
     conn: &mut SqliteConnection,
     chain_id: ChainId,
+) -> Result<Option<PlanId>, StoreError> {
+    let chain = chain_id.to_string();
+    parse_id(
+        sqlx::query_scalar!(
+            "SELECT plan_id FROM chain_entries WHERE chain_id = ?1
+             ORDER BY position DESC, created_at DESC, plan_id DESC LIMIT 1",
+            chain,
+        )
+        .fetch_optional(conn)
+        .await?,
+    )
+}
+
+/// The plans of a flat list as a line: in a chain that stacks, each plan's parent is the entry
+/// before it (the first one's, the chain's last entry); in one that does not, every plan starts
+/// from the default branch.
+async fn line_in(
+    conn: &mut SqliteConnection,
+    chain_id: ChainId,
+    stack: bool,
     plan_ids: &[PlanId],
+) -> Result<Vec<ChainPlan>, StoreError> {
+    let mut parent = if stack {
+        last_entry_in(conn, chain_id).await?
+    } else {
+        None
+    };
+    Ok(plan_ids
+        .iter()
+        .map(|&plan_id| {
+            let plan = ChainPlan {
+                plan_id,
+                parent_plan_id: parent,
+            };
+            if stack {
+                parent = Some(plan_id);
+            }
+            plan
+        })
+        .collect())
+}
+
+/// Add `plans` to the chain in the order given, each after its parent's existing children. Each
+/// is checked against the chain (a plan is in a chain at most once, and its parent must be an
+/// entry of it already or a plan earlier in `plans`) and then the plan guard (decision 4).
+async fn insert_in(
+    conn: &mut SqliteConnection,
+    chain_id: ChainId,
+    plans: &[ChainPlan],
     now: i64,
 ) -> Result<(), StoreError> {
-    for (i, id) in plan_ids.iter().enumerate() {
-        if plan_ids[..i].contains(id) {
-            return Err(StoreError::Invalid(format!("plan {id} is named twice")));
+    for (i, plan) in plans.iter().enumerate() {
+        if plans[..i].iter().any(|p| p.plan_id == plan.plan_id) {
+            return Err(StoreError::Invalid(format!(
+                "plan {} is named twice",
+                plan.plan_id
+            )));
         }
     }
     let chain = chain_id.to_string();
+    let mut nodes: Vec<ChainNode> = items_in(conn, chain_id)
+        .await?
+        .iter()
+        .map(|item| ChainNode::of(&item.entry, None))
+        .collect();
     let mut position = next_position_in(conn, chain_id).await?;
-    for plan_id in plan_ids {
-        match entry_state_in(conn, chain_id, *plan_id).await {
-            Ok(_) => {
-                return Err(ChainRefusal::AlreadyInChain {
-                    chain_id,
-                    plan_id: *plan_id,
-                }
-                .into());
-            }
-            Err(StoreError::NotFound(_)) => {}
-            Err(err) => return Err(err),
+    for plan in plans {
+        let plan_id = plan.plan_id;
+        if nodes.iter().any(|n| n.plan_id == plan_id) {
+            return Err(ChainRefusal::AlreadyInChain { chain_id, plan_id }.into());
         }
-        ensure_plan_free_in(conn, *plan_id, None).await?;
-        let plan = plan_id.to_string();
+        // A parent named later in `plans` is not among `nodes` yet: refused as not in the chain.
+        check_parent(chain_id, &nodes, plan_id, plan.parent_plan_id)?;
+        ensure_plan_free_in(conn, plan_id, None).await?;
+        let (plan_text, parent_text) = (
+            plan_id.to_string(),
+            plan.parent_plan_id.map(|id| id.to_string()),
+        );
         sqlx::query!(
-            "INSERT INTO chain_entries (chain_id, plan_id, position, state, created_at, updated_at)
-             VALUES (?1, ?2, ?3, 'QUEUED', ?4, ?4)",
+            "INSERT INTO chain_entries (chain_id, plan_id, parent_plan_id, position, state,
+                                        created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 'QUEUED', ?5, ?5)",
             chain,
-            plan,
+            plan_text,
+            parent_text,
             position,
             now,
         )
         .execute(&mut *conn)
         .await
         .map_err(|err| StoreError::or_missing(err, "plan"))?;
+        nodes.push(ChainNode {
+            plan_id,
+            parent_plan_id: plan.parent_plan_id,
+            position,
+            state: ChainEntryState::Queued,
+            repository_id: None,
+        });
         position += 1;
     }
     Ok(())
@@ -426,8 +571,12 @@ fn blank(value: &ot_api::domain::Patch<String>) -> bool {
 pub struct NewChain {
     pub name: String,
     pub settings: ChainSettings,
-    /// Its entries, in order.
+    /// Its entries as a flat list, in order: a line when the chain stacks (each plan stacked on
+    /// the one before), else every plan from the default branch. Ignored when `tree` is given.
     pub plan_ids: Vec<PlanId>,
+    /// Its entries as a tree, each with the plan it stacks on, which must come before it. When
+    /// not empty, `plan_ids` must be.
+    pub tree: Vec<ChainPlan>,
     /// The running loop that delegates it: the chain is one child of it, checked against the
     /// delegation limits, and runs at once only when the parent auto-starts children (else it
     /// lands `PAUSED`). `None` is a user's chain.
@@ -455,12 +604,13 @@ pub struct ChainEntryStart {
 
 impl Store {
     /// A chain whole: its entries in order with their plan, run, run target and the plan each
-    /// stacks on (within this chain only).
+    /// stacks on (within this chain only), and the work its entries' loops delegated.
     pub async fn chain(&self, id: ChainId) -> Result<ChainDetail, StoreError> {
-        let (chain, mut entries) = {
+        let (chain, mut entries, delegated) = {
             let mut conn = self.pool.acquire().await?;
             let chain = require_chain_in(&mut conn, id).await?;
-            (chain, items_in(&mut conn, id).await?)
+            let entries = items_in(&mut conn, id).await?;
+            (chain, entries, delegated_in(&mut conn, id).await?)
         };
         for item in &mut entries {
             item.repository_id = self
@@ -469,20 +619,22 @@ impl Store {
                 .ok()
                 .map(|target| target.repository.id);
         }
-        let mut slots: Vec<StackSlot> = Vec::with_capacity(entries.len());
+        let nodes: Vec<ChainNode> = entries
+            .iter()
+            .map(|item| ChainNode::of(&item.entry, item.repository_id))
+            .collect();
         for item in &mut entries {
             item.stacks_on = if item.entry.started_at.is_some() {
                 item.entry.base_plan_id
             } else {
-                stack_base(chain.settings.stack, item.repository_id, &slots)
+                stack_base(chain.settings.stack, &nodes, item.entry.plan_id)
             };
-            slots.push(StackSlot {
-                plan_id: item.entry.plan_id,
-                state: item.entry.state,
-                repository_id: item.repository_id,
-            });
         }
-        Ok(ChainDetail { chain, entries })
+        Ok(ChainDetail {
+            chain,
+            entries,
+            delegated,
+        })
     }
 
     /// Every chain, oldest first.
@@ -574,7 +726,12 @@ impl Store {
             None if new.start => (LoopOrigin::User, ChainState::Running),
             None => (LoopOrigin::User, ChainState::Idle),
         };
-        if state == ChainState::Running && new.plan_ids.is_empty() {
+        if !new.tree.is_empty() && !new.plan_ids.is_empty() {
+            return Err(StoreError::Invalid(
+                "give a chain's plans as a flat list or as a tree, not both".to_owned(),
+            ));
+        }
+        if state == ChainState::Running && new.plan_ids.is_empty() && new.tree.is_empty() {
             return Err(ChainRefusal::NothingQueued { chain_id: id }.into());
         }
         let (id_text, state_text, origin_text) = (id.to_string(), state.as_str(), origin.as_str());
@@ -601,7 +758,12 @@ impl Store {
         )
         .execute(&mut *tx)
         .await?;
-        append_in(&mut tx, id, &new.plan_ids, now).await?;
+        let plans = if new.tree.is_empty() {
+            line_in(&mut tx, id, new.settings.stack, &new.plan_ids).await?
+        } else {
+            new.tree
+        };
+        insert_in(&mut tx, id, &plans, now).await?;
         self.commit_chain(tx, id, &[], now).await
     }
 
@@ -640,12 +802,42 @@ impl Store {
         }
         let now = UnixMillis::now().0;
         let mut tx = self.begin().await?;
-        require_chain_in(&mut tx, id).await?;
-        append_in(&mut tx, id, plan_ids, now).await?;
+        let chain = require_chain_in(&mut tx, id).await?;
+        let plans = line_in(&mut tx, id, chain.settings.stack, plan_ids).await?;
+        insert_in(&mut tx, id, &plans, now).await?;
         self.commit_chain(tx, id, &[], now).await
     }
 
-    /// Take a queued entry out. Any other state is refused.
+    /// Add plans stacked on `parent`, an entry of the chain, or with `None` starting from the
+    /// default branch, each after the parent's existing children, in the order given. Refused as
+    /// [`Self::chain_add`] refuses, and when the parent is not an entry of the chain.
+    pub async fn chain_add_under(
+        &self,
+        id: ChainId,
+        plan_ids: &[PlanId],
+        parent: Option<PlanId>,
+    ) -> Result<ChainDetail, StoreError> {
+        if plan_ids.is_empty() {
+            return Err(StoreError::Invalid(
+                "name at least one plan to add".to_owned(),
+            ));
+        }
+        let now = UnixMillis::now().0;
+        let mut tx = self.begin().await?;
+        require_chain_in(&mut tx, id).await?;
+        let plans: Vec<ChainPlan> = plan_ids
+            .iter()
+            .map(|&plan_id| ChainPlan {
+                plan_id,
+                parent_plan_id: parent,
+            })
+            .collect();
+        insert_in(&mut tx, id, &plans, now).await?;
+        self.commit_chain(tx, id, &[], now).await
+    }
+
+    /// Take a queued entry out. Any other state is refused. Its children move up to its own parent
+    /// (migration 0076's trigger), so the tree keeps its shape.
     pub async fn chain_remove(
         &self,
         id: ChainId,
@@ -728,6 +920,122 @@ impl Store {
         self.commit_chain(tx, id, &[], now).await
     }
 
+    /// Put the queued entries stacked on `parent` (`None`: those that start from the default
+    /// branch) in the order given, which must name each of them exactly once. They take the
+    /// places those entries held, in the new order, so their running and finished siblings keep
+    /// theirs.
+    pub async fn chain_reorder_children(
+        &self,
+        id: ChainId,
+        parent: Option<PlanId>,
+        plan_ids: &[PlanId],
+    ) -> Result<ChainDetail, StoreError> {
+        let now = UnixMillis::now().0;
+        let mut tx = self.begin().await?;
+        require_chain_in(&mut tx, id).await?;
+        let items = items_in(&mut tx, id).await?;
+        if let Some(parent) = parent
+            && !items.iter().any(|item| item.entry.plan_id == parent)
+        {
+            return Err(StoreError::NotFound("chain entry"));
+        }
+        let mut queued: Vec<&ChainEntry> = items
+            .iter()
+            .map(|item| &item.entry)
+            .filter(|entry| entry.parent_plan_id == parent)
+            .filter(|entry| entry.state == ChainEntryState::Queued)
+            .collect();
+        queued.sort_by_key(|entry| (entry.position, entry.created_at, entry.plan_id));
+        for &plan_id in plan_ids {
+            let Some(entry) = items.iter().find(|item| item.entry.plan_id == plan_id) else {
+                return Err(StoreError::NotFound("chain entry"));
+            };
+            if entry.entry.state != ChainEntryState::Queued {
+                return Err(ChainRefusal::NotQueued {
+                    chain_id: id,
+                    plan_id,
+                    state: entry.entry.state,
+                }
+                .into());
+            }
+        }
+        let mut named = plan_ids.to_vec();
+        named.sort_unstable();
+        named.dedup();
+        let mut expected: Vec<PlanId> = queued.iter().map(|entry| entry.plan_id).collect();
+        expected.sort_unstable();
+        if named.len() != plan_ids.len() || named != expected {
+            let under = parent.map_or_else(|| "main".to_owned(), |p| format!("plan {p}"));
+            return Err(StoreError::Invalid(format!(
+                "a reorder must name each of the {} queued plans stacked on {under} exactly once",
+                queued.len()
+            )));
+        }
+        let positions: Vec<i64> = queued.iter().map(|entry| entry.position).collect();
+        let chain = id.to_string();
+        for (plan_id, position) in plan_ids.iter().zip(positions) {
+            let plan = plan_id.to_string();
+            sqlx::query!(
+                "UPDATE chain_entries SET position = ?3, updated_at = ?4
+                 WHERE chain_id = ?1 AND plan_id = ?2",
+                chain,
+                plan,
+                position,
+                now,
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
+        self.commit_chain(tx, id, &[], now).await
+    }
+
+    /// Stack queued entry `plan_id` on `parent`, another entry of the same chain, or with `None`
+    /// start it from the default branch. It goes to the end of its new siblings, and its own
+    /// children come with it. A parent from another chain, or one that would make a cycle, is
+    /// refused ([`check_parent`]); so is an entry that has started.
+    pub async fn chain_set_parent(
+        &self,
+        id: ChainId,
+        plan_id: PlanId,
+        parent: Option<PlanId>,
+    ) -> Result<ChainDetail, StoreError> {
+        let now = UnixMillis::now().0;
+        let mut tx = self.begin().await?;
+        let state = entry_state_in(&mut tx, id, plan_id).await?;
+        if state != ChainEntryState::Queued {
+            return Err(ChainRefusal::NotQueued {
+                chain_id: id,
+                plan_id,
+                state,
+            }
+            .into());
+        }
+        let nodes: Vec<ChainNode> = items_in(&mut tx, id)
+            .await?
+            .iter()
+            .map(|item| ChainNode::of(&item.entry, None))
+            .collect();
+        check_parent(id, &nodes, plan_id, parent)?;
+        let position = next_position_in(&mut tx, id).await?;
+        let (chain, plan, parent) = (
+            id.to_string(),
+            plan_id.to_string(),
+            parent.map(|id| id.to_string()),
+        );
+        sqlx::query!(
+            "UPDATE chain_entries SET parent_plan_id = ?3, position = ?4, updated_at = ?5
+             WHERE chain_id = ?1 AND plan_id = ?2",
+            chain,
+            plan,
+            parent,
+            position,
+            now,
+        )
+        .execute(&mut *tx)
+        .await?;
+        self.commit_chain(tx, id, &[], now).await
+    }
+
     /// Queue a failed or skipped entry again, at the end, clearing its last run's record. A
     /// skipped entry released its plan, so the plan guard (decision 4) is asked again.
     pub async fn chain_retry(
@@ -760,7 +1068,8 @@ impl Store {
         self.commit_chain(tx, id, &[], now).await
     }
 
-    /// Remove every done, failed and skipped entry.
+    /// Remove every done, failed and skipped entry. An entry left behind whose parent goes takes
+    /// the nearest ancestor that stays, or none (migration 0076's trigger).
     pub async fn chain_clear_finished(&self, id: ChainId) -> Result<ChainDetail, StoreError> {
         let now = UnixMillis::now().0;
         let mut tx = self.begin().await?;
@@ -882,17 +1191,19 @@ impl Store {
         self.chain_command(id, ChainCommand::Start).await
     }
 
-    /// Pause after the entry in hand (the user's `pause`).
+    /// Pause once the entries running now have settled, starting no more (the user's `pause`).
     pub async fn pause_chain(&self, id: ChainId) -> Result<ChainDetail, StoreError> {
         self.chain_command(id, ChainCommand::Pause).await
     }
 
-    /// Stop now (the user's `stop`, or the runner's after a failure under `on_failure = STOP`).
+    /// Stop now (the user's `stop`, or the runner's after a failure under `on_failure = STOP`):
+    /// the runner cancels every running entry.
     pub async fn stop_chain(&self, id: ChainId) -> Result<ChainDetail, StoreError> {
         self.chain_command(id, ChainCommand::Stop).await
     }
 
-    /// The runner reached a boundary while pausing: `PAUSING` becomes `PAUSED`.
+    /// The runner found nothing running while pausing, or nothing it may start while a failure
+    /// holds the queued entries: the chain becomes `PAUSED`.
     pub async fn halt_chain(&self, id: ChainId) -> Result<ChainDetail, StoreError> {
         self.chain_command(id, ChainCommand::Halt).await
     }
@@ -904,8 +1215,10 @@ impl Store {
 
     /// The runner starts `plan_id`'s entry: queued to running, with its run, branch and base, and
     /// a new running loop for it holding the run as its first attempt. The loop takes the chain's
-    /// driver, model and effort, its origin and parent. Refused unless the chain is `RUNNING`, no
-    /// other entry of it runs, and nothing outside the chain holds the plan (decision 4).
+    /// driver, model and effort, its origin and parent. Other entries of the chain may be running
+    /// (plan 01a25910). Refused unless the chain is `RUNNING`, the entry is ready (no parent, or
+    /// its parent is done: [`ready_entries`]), and nothing outside the chain holds the plan
+    /// (decision 4).
     pub async fn begin_chain_entry(
         &self,
         id: ChainId,
@@ -925,12 +1238,15 @@ impl Store {
         entry_state_in(&mut tx, id, plan_id)
             .await?
             .check(id, plan_id, ChainEntryState::Running)?;
-        if let Some(other) = running_in(&mut tx, id).await? {
-            return Err(ChainRefusal::AnotherRunning {
-                chain_id: id,
-                plan_id: other,
-            }
-            .into());
+        let nodes: Vec<ChainNode> = items_in(&mut tx, id)
+            .await?
+            .iter()
+            .map(|item| ChainNode::of(&item.entry, None))
+            .collect();
+        if !ready_entries(&nodes).contains(&plan_id) {
+            return Err(StoreError::Invalid(format!(
+                "plan {plan_id} cannot start in chain {id}: the plan it stacks on is not done"
+            )));
         }
         ensure_plan_free_in(&mut tx, plan_id, Some(id)).await?;
         let parent = match chain.parent_loop_id {
@@ -1079,26 +1395,32 @@ impl Store {
         self.commit_chain(tx, id, &moved, now).await
     }
 
-    /// Called once per chain when otd starts: if the chain was mid-run, the entry it was running
+    /// Called once per chain when otd starts: if the chain was mid-run, every entry it was running
     /// is marked failed and interrupted ([`INTERRUPTED_REASON`]) with its loop, any pending stop
     /// is cleared, and a `RUNNING` or `PAUSING` chain becomes `PAUSED`, so nothing resumes until
-    /// the user starts it (decision 13). Returns the plan whose entry was interrupted (if any) and
-    /// the chain; a chain that was not mid-run is left alone and nothing is announced.
+    /// the user starts it (decision 13). Returns the plans whose entries were interrupted, in
+    /// position order, and the chain; a chain that was not mid-run is left alone and nothing is
+    /// announced.
     pub async fn mark_chain_interrupted(
         &self,
         id: ChainId,
-    ) -> Result<(Option<PlanId>, ChainDetail), StoreError> {
+    ) -> Result<(Vec<PlanId>, ChainDetail), StoreError> {
         let now = UnixMillis::now().0;
         let mut tx = self.begin().await?;
         let chain = require_chain_in(&mut tx, id).await?;
         let next = chain.state.apply(id, ChainCommand::Interrupt)?;
-        let running = running_in(&mut tx, id).await?;
-        if next == chain.state && running.is_none() && chain.stop_requested_at.is_none() {
+        let running: Vec<PlanId> = items_in(&mut tx, id)
+            .await?
+            .into_iter()
+            .filter(|item| item.entry.state == ChainEntryState::Running)
+            .map(|item| item.entry.plan_id)
+            .collect();
+        if next == chain.state && running.is_empty() && chain.stop_requested_at.is_none() {
             drop(tx);
-            return Ok((None, self.chain(id).await?));
+            return Ok((running, self.chain(id).await?));
         }
         let mut moved = Vec::new();
-        if let Some(plan_id) = running {
+        for &plan_id in &running {
             ChainEntryState::Running.check(id, plan_id, ChainEntryState::Failed)?;
             let (chain_text, plan) = (id.to_string(), plan_id.to_string());
             let loop_id: Option<LoopId> = parse_id(
