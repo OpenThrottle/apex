@@ -3,6 +3,9 @@
 //! While CI is paused (see the header of `.github/workflows/ci.yml`) this is the only gate, so run it
 //! before every push. It checks the whole workspace rather than only the affected crates: locally
 //! the cost is seconds, and a stale crate cannot slip through.
+//!
+//! Once every step has passed, it sweeps dead build units from this worktree's target dirs
+//! (`cargo xtask sweep`). The sweep never fails the gate: an error is printed as a warning.
 
 use std::path::Path;
 use std::process::Command;
@@ -11,7 +14,8 @@ use std::time::Instant;
 use anyhow::Context;
 
 use crate::{
-    Mode, agent_config, boundaries, codegen, spacing, sqlx_prepare, test_layout, tokens, workspace,
+    Mode, agent_config, boundaries, codegen, spacing, sqlx_prepare, sweep, test_layout, tokens,
+    workspace,
 };
 
 /// One step of the gate.
@@ -95,5 +99,15 @@ pub(crate) fn run(root: &Path) -> anyhow::Result<()> {
         .with_context(|| format!("local gate failed at `{name}`"))?;
     }
     println!("── local gate passed in {:.0?}", started.elapsed());
+    // Only after a pass, and never fatal: the sweep is housekeeping, not part of the gate.
+    println!("── sweep");
+    let options = sweep::Options {
+        min_age_minutes: sweep::DEFAULT_MIN_AGE_MINUTES,
+        dry_run: false,
+        all_worktrees: false,
+    };
+    if let Err(error) = sweep::run(root, &options) {
+        eprintln!("sweep failed: {error:#}");
+    }
     Ok(())
 }
