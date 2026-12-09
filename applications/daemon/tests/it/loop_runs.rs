@@ -1550,9 +1550,11 @@ async fn a_red_setup_fails_the_run_before_any_task() -> anyhow::Result<()> {
     assert_eq!(run.status, RunStatus::Failed, "{run:?}");
     let reason = run.settled_reason.clone().unwrap_or_default();
     assert!(
-        reason.contains("setup failed") && reason.contains("setup-marker"),
+        reason.starts_with("setup failed: `echo setup-marker >&2; false` exited 1"),
         "{reason}"
     );
+    assert_eq!(reason.matches("setup failed").count(), 1, "{reason}");
+    assert!(reason.contains("setup-marker"), "{reason}");
     assert!(scratch.calls()?.is_empty(), "the agent never ran");
     let after = client.task_list_by_plan(plan.id).await?;
     assert_eq!(after[0].status, WorkStatus::Pending);

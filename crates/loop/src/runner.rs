@@ -634,7 +634,7 @@ impl Inner {
                     .run_list(&ctx, &ctx.config.setup, ("setup", "setup"), None, None)
                     .await?
                 {
-                    return Err(Stop::Fail(format!("setup failed: {failure}")));
+                    return Err(Stop::Fail(failure));
                 }
             }
             match self.work_task(&mut ctx, &task).await? {
