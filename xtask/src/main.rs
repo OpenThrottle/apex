@@ -34,7 +34,8 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Run the whole local gate (fmt, clippy, nextest, every drift check, deny, and on macOS the
-    /// Swift smoke build), stopping at the first failure.
+    /// Swift smoke build), stopping at the first failure. After a pass it sweeps this worktree's
+    /// dead build units; a failed sweep only warns.
     Ci,
     /// Fail when a crate depends on one it may not, or app-core pulls in a UI framework.
     CheckBoundaries,
@@ -42,11 +43,11 @@ enum Command {
     CheckSpacing,
     /// Fail when a crate has more than one top-level `tests/*.rs` file (one test binary each).
     CheckTests,
-    /// Delete build units in `target/` that nothing has written to lately (cargo never does).
+    /// Delete build units and incremental dirs in `target/` that cargo could never reuse.
     Sweep {
-        /// Delete units whose newest file is older than this many days.
-        #[arg(long, default_value_t = 2)]
-        days: u64,
+        /// Keep every unit written in the last this many minutes, even a dead one.
+        #[arg(long, default_value_t = sweep::DEFAULT_MIN_AGE_MINUTES)]
+        min_age: u64,
         /// List what would be deleted without deleting it.
         #[arg(long)]
         dry_run: bool,
@@ -238,13 +239,13 @@ fn main() -> anyhow::Result<()> {
         Command::CheckSpacing => spacing::run(&root),
         Command::CheckTests => test_layout::run(&root),
         Command::Sweep {
-            days,
+            min_age,
             dry_run,
             all_worktrees,
         } => sweep::run(
             &root,
             &sweep::Options {
-                days,
+                min_age_minutes: min_age,
                 dry_run,
                 all_worktrees,
             },
