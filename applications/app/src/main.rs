@@ -78,10 +78,25 @@
 ))]
 mod menu;
 
+#[cfg(all(
+    feature = "desktop",
+    any(target_os = "macos", target_os = "windows", target_os = "linux")
+))]
+mod tray;
+
+#[cfg(all(
+    feature = "desktop",
+    any(target_os = "macos", target_os = "windows", target_os = "linux")
+))]
+mod daemon_health;
+
 mod dictation;
 
 #[cfg(all(feature = "desktop", target_os = "macos"))]
 mod daemon_agent;
+
+#[cfg(all(feature = "desktop", target_os = "macos"))]
+mod claude_code;
 
 use std::path::PathBuf;
 
@@ -506,7 +521,16 @@ const APP_ICON: &[u8] =
 
 fn main() {
     #[cfg(all(feature = "desktop", target_os = "macos"))]
-    daemon_agent::start(&home());
+    {
+        daemon_agent::start(&home());
+        // The banner's Open Login Items… and Try Again reach the agent, when there is one.
+        if daemon_agent::handle().is_some() {
+            ot_ui::set_daemon_host(ot_ui::DaemonHost {
+                open_login_items: daemon_agent::open_login_items,
+                try_again: daemon_agent::try_again,
+            });
+        }
+    }
     let pair = needs_pairing();
     let launch = Launch {
         // Replaced by the paired daemon once the pairing screen is done.
@@ -554,7 +578,15 @@ fn main() {
         feature = "desktop",
         any(target_os = "macos", target_os = "windows", target_os = "linux")
     ))]
-    let config = config.with_menu(menu::menu_bar());
+    let config = config
+        .with_menu(menu::menu_bar())
+        // A left click on the status item opens its menu (`tray`), not the window.
+        .with_tray_icon_show_window_on_click(false);
+    // macOS: closing the window (its button or Cmd+W) hides it and the app stays in the menu bar,
+    // as an app with a status item does there; Cmd+Q and the status item's Quit end it. Windows and
+    // Linux keep quitting on close.
+    #[cfg(all(feature = "desktop", target_os = "macos"))]
+    let config = config.with_close_behaviour(dioxus::desktop::WindowCloseBehaviour::WindowHides);
     #[cfg(feature = "desktop")]
     let builder = builder.with_cfg(config);
     builder.launch(Root);
@@ -567,11 +599,13 @@ fn Root() -> Element {
     let scale = ot_ui::use_text_scale(Some(prefs_path()));
     let _appearance = ot_ui::use_appearance(Some(prefs_path()));
     let history = ot_ui::use_history_state();
+    let connection = ot_ui::use_connection_state();
     #[cfg(all(
         feature = "desktop",
         any(target_os = "macos", target_os = "windows", target_os = "linux")
     ))]
     {
+        tray::use_status_item(connection, APP_ICON);
         dioxus::desktop::use_muda_event_handler(move |event| {
             if let Some(step) = menu::zoom_for(event) {
                 ot_ui::zoom(scale, step);
@@ -593,7 +627,8 @@ fn Root() -> Element {
                 ot_ui::new_terminal();
             } else if menu::is_close(event) {
                 // Cmd+W: the focused terminal's tab while a terminal has the keyboard, else the
-                // window, as the predefined item did. Nothing while a busy shell's close asks.
+                // window (hidden on macOS: the app stays in the menu bar). Nothing while a busy
+                // shell's close asks.
                 spawn(async move {
                     if ot_ui::terminal_close_confirm_open().await {
                         return;
@@ -606,15 +641,20 @@ fn Root() -> Element {
                 });
             }
         });
-        // The OS can install or remove the speech model while the window is away: ask again.
         dioxus::desktop::use_wry_event_handler(|event, _| {
             use dioxus::desktop::tao::event::{Event, WindowEvent};
-            if let Event::WindowEvent {
-                event: WindowEvent::Focused(true),
-                ..
-            } = event
-            {
-                ot_ui::check_dictation_model();
+            match event {
+                // The OS can install or remove the speech model while the window is away: ask again.
+                Event::WindowEvent {
+                    event: WindowEvent::Focused(true),
+                    ..
+                } => ot_ui::check_dictation_model(),
+                // A Dock click with the window closed (hidden, on macOS) brings it back.
+                Event::Reopen {
+                    has_visible_windows: false,
+                    ..
+                } => tray::show_window(),
+                _ => {}
             }
         });
         use_effect(move || menu::sync_items(scale()));
@@ -624,7 +664,7 @@ fn Root() -> Element {
         feature = "desktop",
         any(target_os = "macos", target_os = "windows", target_os = "linux")
     )))]
-    let _ = (scale, history);
+    let _ = (scale, history, connection);
     if !boot.pair {
         let launch = boot.launch;
         return rsx! { App { launch } };

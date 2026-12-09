@@ -1305,6 +1305,7 @@ fn ConnectionRow(problem: Option<ScreenProblem>, connection: ConnectionView) -> 
         format!("conn-banner {}", crate::common::tone(banner.tone))
     };
     let diagnostics = connection.diagnostics.clone();
+    let host = crate::connection_state::daemon_host();
     rsx! {
         div { class: "{class}", role: "status",
             if banner.busy {
@@ -1312,19 +1313,29 @@ fn ConnectionRow(problem: Option<ScreenProblem>, connection: ConnectionView) -> 
             }
             span { class: "conn-banner-text", "{banner.text}" }
             for action in banner.actions.iter().copied() {
-                // Only a host that runs the daemon can open its Login Items: the Mac app.
-                if action != ConnectionAction::OpenLoginItems {
+                // Only a host that runs the daemon can open its Login Items: the packaged Mac app.
+                if action != ConnectionAction::OpenLoginItems || host.is_some() {
                     button {
                         key: "{action:?}",
                         class: "btn conn-banner-action",
                         onclick: {
                             let diagnostics = diagnostics.clone();
                             move |_| match action {
-                                ConnectionAction::TryAgain => send(Intent::RetryConnection),
+                                ConnectionAction::TryAgain => {
+                                    send(Intent::RetryConnection);
+                                    // And a host that runs the daemon starts it again.
+                                    if let Some(host) = host {
+                                        (host.try_again)();
+                                    }
+                                }
                                 ConnectionAction::CopyDiagnostics => {
                                     crate::common::copy(&diagnostics, "Diagnostics");
                                 }
-                                ConnectionAction::OpenLoginItems => {}
+                                ConnectionAction::OpenLoginItems => {
+                                    if let Some(host) = host {
+                                        (host.open_login_items)();
+                                    }
+                                }
                             }
                         },
                         {action_label(action)}

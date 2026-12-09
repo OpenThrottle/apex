@@ -7,22 +7,86 @@
 //! A port of the frozen SwiftUI app's `DaemonService.swift` and `DaemonStartLogic.swift` (OT plan
 //! 1859ca43 explains the schedule). It runs on its own thread, so the window never waits on it.
 //! Nothing happens outside a packaged bundle (`cargo run`, `dx serve`): there is no agent to register.
+//!
+//! What it is doing is published two ways: to app-core as `Event::DaemonLifecycle`
+//! (`ot_ui::report_daemon_lifecycle`), which draws the in-window banner and its Login Items prompt,
+//! and as an [`AgentState`] the status item reads through [`handle`]. [`restart`] (the status item's
+//! Restart Daemon) and [`try_again`] (the banner's Try Again) replace the start in flight.
 
 // The ServiceManagement calls and `getuid` are FFI; each `unsafe` block says why it is sound.
 #![allow(unsafe_code)]
 
+use std::cell::Cell;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use objc2_foundation::NSString;
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
+use ot_ui::DaemonLifecycle;
+use tokio::sync::watch;
+
+use crate::daemon_health::{AgentState, Registration};
 
 /// The plist in `Contents/Library/LaunchAgents/`.
 const PLIST_NAME: &str = "ai.openthrottle.otd.plist";
 /// Where the bundled `otd` was last registered from, so an update is noticed.
 const STAMP_FILE: &str = ".openthrottle/apex/app-daemon-stamp";
+
+/// What the UI asks of the agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ask {
+    /// Restart Daemon: unregister, then register again.
+    Restart,
+    /// The banner's Try Again: look again, kickstarting before registering anew, so a daemon that
+    /// is slow but on its way is not stopped mid-start.
+    TryAgain,
+}
+
+/// How the UI reaches a running agent.
+pub(crate) struct Handle {
+    state: watch::Receiver<AgentState>,
+    asks: mpsc::Sender<Ask>,
+}
+
+impl Handle {
+    /// The agent's state, current and as it changes.
+    pub(crate) fn state(&self) -> watch::Receiver<AgentState> {
+        self.state.clone()
+    }
+}
+
+static HANDLE: OnceLock<Handle> = OnceLock::new();
+
+/// The agent, when this is a packaged app and it started; `None` for `cargo run` and `dx serve`.
+pub(crate) fn handle() -> Option<&'static Handle> {
+    HANDLE.get()
+}
+
+/// Restart Daemon: replaces the start in flight. Does nothing without an agent.
+pub(crate) fn restart() {
+    ask(Ask::Restart);
+}
+
+/// The banner's Try Again. Does nothing without an agent.
+pub(crate) fn try_again() {
+    ask(Ask::TryAgain);
+}
+
+fn ask(ask: Ask) {
+    if let Some(handle) = handle() {
+        // The agent thread is gone only if it panicked; nothing to restart then.
+        let _ = handle.asks.send(ask);
+    }
+}
+
+/// Open System Settings › Login Items, where the user allows the login item.
+pub(crate) fn open_login_items() {
+    // SAFETY: a class method with no arguments that only opens System Settings.
+    unsafe { SMAppService::openSystemSettingsLoginItems() };
+}
 
 /// Start the daemon (and repair the MCP registration) in the background, when this is a packaged
 /// app. Returns at once.
@@ -31,14 +95,24 @@ pub(crate) fn start(home: &Path) {
         return;
     };
     let home = home.to_path_buf();
+    let (state_tx, state) = watch::channel(AgentState {
+        registration: Registration::NotRegistered,
+        lifecycle: None,
+    });
+    let (asks, asks_rx) = mpsc::channel();
     let spawned = std::thread::Builder::new()
         .name("daemon-agent".to_owned())
         .spawn(move || {
+            let agent = Agent::new(&bundle, &home, state_tx, asks_rx);
+            agent.refresh();
             repair_mcp(&bundle);
-            Agent::new(&bundle, &home).run();
+            agent.serve();
         });
-    if let Err(err) = spawned {
-        eprintln!("ot-app: could not start the daemon thread: {err}");
+    match spawned {
+        Ok(_) => {
+            let _ = HANDLE.set(Handle { state, asks });
+        }
+        Err(err) => eprintln!("ot-app: could not start the daemon thread: {err}"),
     }
 }
 
@@ -73,15 +147,32 @@ fn repair_mcp(bundle: &Path) {
     }
 }
 
+/// Why a start begins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reason {
+    Launch,
+    Restart,
+    TryAgain,
+}
+
 struct Agent {
     service: objc2::rc::Retained<SMAppService>,
     socket: PathBuf,
     otd: PathBuf,
     stamp_file: PathBuf,
+    state: watch::Sender<AgentState>,
+    asks: mpsc::Receiver<Ask>,
+    /// An ask that arrived mid-start: the start returns, and this one begins.
+    pending: Cell<Option<Ask>>,
 }
 
 impl Agent {
-    fn new(bundle: &Path, home: &Path) -> Self {
+    fn new(
+        bundle: &Path,
+        home: &Path,
+        state: watch::Sender<AgentState>,
+        asks: mpsc::Receiver<Ask>,
+    ) -> Self {
         let name = NSString::from_str(PLIST_NAME);
         // SAFETY: `agentServiceWithPlistName:` only reads the name; the plist is in this bundle.
         let service = unsafe { SMAppService::agentServiceWithPlistName(&name) };
@@ -92,7 +183,73 @@ impl Agent {
             socket,
             otd: bundle.join("Contents/MacOS/otd"),
             stamp_file: home.join(STAMP_FILE),
+            state,
+            asks,
+            pending: Cell::new(None),
         }
+    }
+
+    /// Start at launch, then once more for every ask, for as long as the app runs.
+    fn serve(&self) {
+        let mut reason = Reason::Launch;
+        loop {
+            self.run(reason);
+            let ask = match self.pending.take() {
+                Some(ask) => ask,
+                None => match self.asks.recv() {
+                    Ok(ask) => ask,
+                    // The app is going away.
+                    Err(_) => return,
+                },
+            };
+            reason = match ask {
+                Ask::Restart => Reason::Restart,
+                Ask::TryAgain => Reason::TryAgain,
+            };
+        }
+    }
+
+    /// Whether an ask has replaced this start.
+    fn replaced(&self) -> bool {
+        if self.pending.get().is_some() {
+            return true;
+        }
+        match self.asks.try_recv() {
+            Ok(ask) => {
+                self.pending.set(Some(ask));
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Publish what the agent is doing, to the status item and to app-core.
+    fn set(&self, lifecycle: DaemonLifecycle) {
+        let changed = self.state.send_if_modified(|state| {
+            if state.lifecycle.as_ref() == Some(&lifecycle) {
+                return false;
+            }
+            state.lifecycle = Some(lifecycle.clone());
+            true
+        });
+        if changed {
+            ot_ui::report_daemon_lifecycle(lifecycle);
+        }
+    }
+
+    fn set_registration(&self, registration: Registration) {
+        self.state.send_if_modified(|state| {
+            if state.registration == registration {
+                return false;
+            }
+            state.registration = registration;
+            true
+        });
+    }
+
+    /// Read the login item's status again (which clears a failed registration's reason).
+    fn refresh(&self) {
+        self.set_registration(registration(self.status()));
     }
 
     fn status(&self) -> SMAppServiceStatus {
@@ -100,21 +257,39 @@ impl Agent {
         unsafe { self.service.status() }
     }
 
-    /// Bring the daemon up and keep at it until it answers.
-    fn run(&self) {
-        let registered = if self.status() != SMAppServiceStatus::Enabled {
-            // First launch: register the agent once.
-            self.register();
-            true
-        } else if self.daemon_changed() {
-            // An update replaced `Contents/MacOS/otd` on disk, but launchd keeps running the old
-            // process (or, after a move from the SwiftUI app, another bundle's): restart it.
-            self.unregister();
-            self.register();
-            true
-        } else {
-            // The usual launch: the daemon has been running since login.
-            false
+    /// Bring the daemon up and keep at it until it answers or an ask replaces this start.
+    fn run(&self, reason: Reason) {
+        let registered = match reason {
+            Reason::Restart => {
+                self.set(DaemonLifecycle::Starting);
+                self.unregister();
+                self.register();
+                true
+            }
+            Reason::TryAgain => {
+                self.set(DaemonLifecycle::Starting);
+                self.refresh();
+                false
+            }
+            Reason::Launch if self.status() != SMAppServiceStatus::Enabled => {
+                // First launch: register the agent once.
+                self.set(DaemonLifecycle::Registering);
+                self.register();
+                true
+            }
+            Reason::Launch if self.daemon_changed() => {
+                // An update replaced `Contents/MacOS/otd` on disk, but launchd keeps running the
+                // old process (or, after a move from the SwiftUI app, another bundle's): restart it.
+                self.set(DaemonLifecycle::Updating);
+                self.unregister();
+                self.register();
+                true
+            }
+            Reason::Launch => {
+                // The usual launch: the daemon has been running since login.
+                self.set(DaemonLifecycle::Starting);
+                false
+            }
         };
         self.until_answered(registered);
     }
@@ -127,6 +302,9 @@ impl Agent {
         let mut round = 0;
         loop {
             for step in plan::steps(round, registered) {
+                if self.replaced() {
+                    return;
+                }
                 if self.status() == SMAppServiceStatus::RequiresApproval {
                     eprintln!("ot-app: allow OpenThrottle in System Settings › Login Items");
                     self.until_approved();
@@ -139,6 +317,8 @@ impl Agent {
                                 "ot-app: the daemon answered after {:?}, round {round}",
                                 began.elapsed()
                             );
+                            self.refresh();
+                            self.set(DaemonLifecycle::Running);
                             return;
                         }
                     }
@@ -155,27 +335,34 @@ impl Agent {
     }
 
     /// While the login item waits on the user, registering again would only repeat the system's
-    /// notification. Returns once it is allowed or the daemon answers.
+    /// notification. Returns once it is allowed, the daemon answers, or an ask replaces the start.
     fn until_approved(&self) {
+        self.set(DaemonLifecycle::NeedsApproval);
+        self.set_registration(Registration::RequiresApproval);
         loop {
-            if self.answers_within(Duration::from_secs_f64(plan::APPROVAL_POLL)) {
+            if self.answers_within(Duration::from_secs_f64(plan::APPROVAL_POLL)) || self.replaced()
+            {
                 return;
             }
             if self.status() != SMAppServiceStatus::RequiresApproval {
+                eprintln!("ot-app: the login item was allowed");
+                self.set(DaemonLifecycle::Starting);
+                self.refresh();
                 return;
             }
         }
     }
 
     /// Whether the daemon accepts a connection within `limit`, looking every 100 ms. A socket file
-    /// a dead daemon left behind refuses the connection.
+    /// a dead daemon left behind refuses the connection. Gives up early when an ask replaces the
+    /// start.
     fn answers_within(&self, limit: Duration) -> bool {
         let deadline = Instant::now() + limit;
         loop {
             if std::os::unix::net::UnixStream::connect(&self.socket).is_ok() {
                 return true;
             }
-            if Instant::now() >= deadline {
+            if Instant::now() >= deadline || self.replaced() {
                 return false;
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -184,18 +371,18 @@ impl Agent {
 
     fn register(&self) {
         // SAFETY: registers the agent whose plist is in this bundle.
-        match unsafe { self.service.registerAndReturnError() } {
-            Ok(()) => {}
+        if let Err(err) = unsafe { self.service.registerAndReturnError() } {
             // It fails while approval is pending; the status says so and the loop waits for it.
-            Err(err) if self.status() == SMAppServiceStatus::RequiresApproval => {
-                let _ = err;
+            if self.status() != SMAppServiceStatus::RequiresApproval {
+                let reason = err.localizedDescription().to_string();
+                eprintln!("ot-app: registering the daemon failed: {reason}");
+                self.set_registration(Registration::Failed(reason.clone()));
+                self.set(DaemonLifecycle::Failed { reason });
+                return;
             }
-            Err(err) => eprintln!(
-                "ot-app: registering the daemon failed: {}",
-                err.localizedDescription()
-            ),
         }
         self.record_stamp();
+        self.refresh();
     }
 
     fn unregister(&self) {
@@ -222,6 +409,16 @@ impl Agent {
             }
             let _ = std::fs::write(&self.stamp_file, now);
         }
+    }
+}
+
+/// The login item's status, for the status item.
+fn registration(status: SMAppServiceStatus) -> Registration {
+    match status {
+        SMAppServiceStatus::Enabled => Registration::Enabled,
+        SMAppServiceStatus::RequiresApproval => Registration::RequiresApproval,
+        SMAppServiceStatus::NotFound => Registration::NotFound,
+        _ => Registration::NotRegistered,
     }
 }
 
