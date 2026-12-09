@@ -4538,6 +4538,9 @@ dependencies = [
  "objc2-service-management",
  "ot-ui",
  "rfd",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

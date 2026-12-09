@@ -34,3 +34,8 @@ objc2.workspace = true
 objc2-foundation.workspace = true
 objc2-service-management.workspace = true
 libc.workspace = true
+# The agent's state, published to the status item from its thread.
+tokio.workspace = true
+# Reading the bundled `ot doctor --json` for "Claude Code not found" (`src/claude_code.rs`).
+serde.workspace = true
+serde_json.workspace = true

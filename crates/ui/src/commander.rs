@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 use dioxus::prelude::*;
 use ot_app_core::driver::Controller;
 use ot_app_core::{
-    CommanderGroupView, CommanderRowKind, CommanderRowView, CommanderView, HighlightRange, Intent,
+    CommanderGroupView, CommanderRowKind, CommanderRowView, CommanderView, Event, HighlightRange,
+    Intent,
 };
 
 use crate::common::{Pill, send};
@@ -78,9 +79,14 @@ pub fn check_dictation_model() {
 
 /// Send `intent` from outside the component tree (a menu handler).
 pub(crate) fn send_outside(intent: Intent) {
+    send_event_outside(Event::Intent(intent));
+}
+
+/// Send `event` from outside the component tree, from any thread. Dropped before the app starts.
+pub(crate) fn send_event_outside(event: Event) {
     let controller = CONTROLLER.lock().ok().and_then(|slot| slot.clone());
     if let Some(controller) = controller {
-        controller.intent(intent);
+        controller.send(event);
     }
 }
 

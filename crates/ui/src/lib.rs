@@ -17,6 +17,7 @@ mod chat_list;
 mod commander;
 mod common;
 mod composer;
+mod connection_state;
 mod detail;
 mod dock;
 mod drawer;
@@ -73,6 +74,10 @@ use std::sync::{Arc, OnceLock};
 
 pub use appearance::{AppearancePrefs, use_appearance};
 pub use commander::{check_dictation_model, toggle_commander};
+pub use connection_state::{
+    ConnectionState, DaemonHost, report_daemon_lifecycle, send_intent, set_daemon_host,
+    use_connection_state,
+};
 use dioxus::prelude::*;
 pub use history::{HistoryState, history_back, history_forward, use_history_state};
 use ot_app_core::AppView;
@@ -81,11 +86,12 @@ use ot_app_core::driver::{Controller, Options, Source, ViewSink};
 /// What a launcher does with [`PairingScreen`]'s credentials: keep them, then connect.
 pub use ot_app_core::source::{remote_source, save_credentials};
 pub use ot_app_core::{
-    ActionsInput, AddAction, AddRepositoryInput, Credentials, DictationEngine, DictationSink,
-    Intent, IssueCredentialInput, IssuePickerKind, IssueSettingsInput, IssuesInput, McpImportInput,
-    McpInput, ModelAvailability, ModelSink, PublishInput, RepositoryDetailInput,
-    RepositorySkillsInput, RepositoryTab, RewindInput, SettingsPage, SourceError, Tab,
-    ThreadRepositoriesInput, WidthClass, demo_tracker_intents, source_from_env,
+    ActionsInput, AddAction, AddRepositoryInput, ConnectionStatus, Credentials, DaemonLifecycle,
+    DictationEngine, DictationSink, Intent, IssueCredentialInput, IssuePickerKind,
+    IssueSettingsInput, IssuesInput, McpImportInput, McpInput, ModelAvailability, ModelSink,
+    PublishInput, RepositoryDetailInput, RepositorySkillsInput, RepositoryTab, RewindInput,
+    SettingsPage, SourceError, Tab, ThreadRepositoriesInput, WidthClass, demo_tracker_intents,
+    source_from_env,
 };
 pub use pair_phone::PairingScreen;
 pub use repository_sheets::{FolderPanel, PanelFuture, WorkspacePanel};
@@ -230,6 +236,8 @@ pub fn App(launch: Launch) -> Element {
     let mut view = use_signal(|| None::<AppView>);
     // A launcher's menu follows the history, when it asked to (`use_history_state`).
     let history = try_use_context::<Signal<history::HistoryState>>();
+    // And its status item follows the connection (`use_connection_state`).
+    let connection = try_use_context::<Signal<ConnectionState>>();
     let controller: Controller = use_hook(|| {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let (platform_tx, mut platform_rx) = mpsc::unbounded_channel::<PlatformRequest>();
@@ -249,6 +257,9 @@ pub fn App(launch: Launch) -> Element {
                 terminal_ready,
             }),
         );
+        // What the launcher reported about the daemon before this app started.
+        commander::register(&controller);
+        connection_state::replay_daemon_lifecycle(&controller);
         let starter = controller.clone();
         if launch.start_intent_delay.is_zero() {
             for intent in launch.start_intents.iter().cloned() {
@@ -287,6 +298,12 @@ pub fn App(launch: Launch) -> Element {
                     let now = history::HistoryState::of(&next);
                     if *history.peek() != now {
                         history.set(now);
+                    }
+                }
+                if let Some(mut connection) = connection {
+                    let now = ConnectionState::of(&next);
+                    if *connection.peek() != now {
+                        connection.set(now);
                     }
                 }
                 view.set(Some(next));
