@@ -140,6 +140,7 @@ impl AgentDriver for ReplayDriver {
             native_compact: true,
             allowed_commands: false,
             hide_skills: false,
+            mcp: true,
         }
     }
 
@@ -186,6 +187,8 @@ impl AgentDriver for ReplayDriver {
 #[derive(Debug, Default)]
 struct StubDriver {
     requests: Mutex<Vec<RunRequest>>,
+    /// The CLI cannot take MCP servers (`DriverCapabilities::mcp` false).
+    no_mcp: bool,
 }
 
 impl AgentDriver for StubDriver {
@@ -208,6 +211,7 @@ impl AgentDriver for StubDriver {
             native_compact: false,
             allowed_commands: false,
             hide_skills: false,
+            mcp: !self.no_mcp,
         }
     }
 
@@ -325,6 +329,7 @@ impl AgentDriver for PromptDriver {
             native_compact: false,
             allowed_commands: false,
             hide_skills: false,
+            mcp: false,
         }
     }
 
@@ -1218,6 +1223,36 @@ async fn the_browser_server_runs_only_in_a_chat_with_the_browser_on() -> anyhow:
         })
         .collect();
     assert_eq!(told, [false, true, false]);
+    h.stop(worker).await
+}
+
+/// A driver that cannot take MCP servers is handed none, even on a chat with the browser on:
+/// its CLI's own configuration is left alone, and the agent is not told about a browser.
+#[tokio::test]
+async fn a_driver_without_mcp_is_handed_no_servers() -> anyhow::Result<()> {
+    let mut h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    h.browser = Some(ot_agents::mcp::BrowserMcp {
+        command: "/bin/sh".into(),
+        socket: h.dir.path().join("otd.sock"),
+    });
+    h.stub = Arc::new(StubDriver {
+        no_mcp: true,
+        ..StubDriver::default()
+    });
+    let worker = h.start_worker();
+    let chat = h.stub_chat().await?;
+    h.store.set_chat_browser(chat.id, true).await?;
+    let turn = h.send(&chat, "hello").await?;
+    h.wait_status(turn.id, TurnStatus::Completed).await?;
+    let requests = h.stub.requests.lock().expect("requests").clone();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].mcp, None);
+    assert!(
+        requests[0]
+            .append_system_prompt
+            .as_deref()
+            .is_none_or(|prompt| !prompt.contains(ot_chat::BROWSER_SYSTEM_PROMPT))
+    );
     h.stop(worker).await
 }
 

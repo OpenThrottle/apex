@@ -708,10 +708,30 @@ impl Session {
             }
         }
         let reply = cdp
-            .send(Some(&tab.session_id), "Page.captureScreenshot", params)
+            .send(
+                Some(&tab.session_id),
+                "Page.captureScreenshot",
+                params.clone(),
+            )
             .await?;
-        let data = string_at(&reply, "data")?;
-        let info = self.eval(&cdp, &tab.session_id, page::INFO).await?;
+        let mut data = string_at(&reply, "data")?;
+        let mut info = self.eval(&cdp, &tab.session_id, page::SHOWN).await?;
+        // A hidden tab is not drawn, so its capture can be a stale frame (a design canvas still
+        // "Loading…"). Only then bring it to the front and capture once more: a normal capture
+        // never steals focus.
+        if info.get("hidden").and_then(Value::as_bool) == Some(true) {
+            cdp.send(
+                None,
+                "Target.activateTarget",
+                json!({ "targetId": tab.target_id }),
+            )
+            .await?;
+            let reply = cdp
+                .send(Some(&tab.session_id), "Page.captureScreenshot", params)
+                .await?;
+            data = string_at(&reply, "data")?;
+            info = self.eval(&cdp, &tab.session_id, page::INFO).await?;
+        }
         Ok(Shot {
             url: info_of(&info).0,
             data,

@@ -365,6 +365,7 @@ impl AgentDriver for Probe {
             native_compact: false,
             allowed_commands: self.allowed,
             hide_skills: true,
+            mcp: false,
         }
     }
 

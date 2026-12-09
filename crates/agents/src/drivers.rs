@@ -246,4 +246,27 @@ mod tests {
         assert!(drivers.available("fake"));
         assert_eq!(drivers.resolve_binary("fake"), None);
     }
+
+    #[test]
+    fn which_drivers_take_mcp_servers() {
+        let mcp: Vec<(String, bool)> = Drivers::standard()
+            .capabilities()
+            .into_iter()
+            .map(|caps| (caps.id, caps.mcp))
+            .collect();
+        assert_eq!(
+            mcp,
+            [
+                ("antigravity", false),
+                ("claude", true),
+                ("codex", true),
+                ("copilot", true),
+                ("cursor", true),
+                ("grok", false),
+                ("local", true),
+                ("opencode", true),
+            ]
+            .map(|(id, mcp)| (id.to_owned(), mcp))
+        );
+    }
 }

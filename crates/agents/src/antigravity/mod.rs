@@ -25,6 +25,19 @@
 //! agy's own `--mode auto` is not offered: it runs shell commands in a terminal sandbox and asks
 //! (a model reviews) before leaving it, which no access mode here means. See [`events`] for the
 //! stream model.
+//!
+//! ## MCP servers
+//!
+//! A `-p` run cannot take a run's servers ([`RunRequest::mcp`]), so `capabilities().mcp` is false
+//! and the runners pass none. Measured on 1.5.25: agy reads servers only from
+//! `~/.gemini/config/mcp_config.json` and from plugins under `~/.gemini/config/plugins/` (a
+//! workspace's `.agents/plugins.json` may only point inside the repository), there is no flag or
+//! env var for either, and `--settings` refuses `mcpServers` ("unknown setting"). The hidden
+//! `--gemini_dir` flag moves that file, but with it agy's whole state (sign-in, settings, rules,
+//! conversations), and agy expands no `${VAR}` in it, so an HTTP server's secret header would have
+//! to be written into the file. `agy acp` does take per-session `mcpServers` (`session/new`), and
+//! an `mcp(<server>/<tool>)` allow rule pre-approves a tool in a supervised `-p` run, so a driver
+//! over ACP could support them.
 
 pub mod events;
 
@@ -149,6 +162,7 @@ impl AgentDriver for AntigravityDriver {
             native_compact: false,
             allowed_commands: false,
             hide_skills: false,
+            mcp: false,
         }
     }
 

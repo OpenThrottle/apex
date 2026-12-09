@@ -27,6 +27,12 @@
 //! OpenCode 2's refusal names no allowed directory, so the model would never find an extra one:
 //! the driver names them in the prompt's prefix ([`OpencodeDriver::adapt`]).
 //!
+//! A run's MCP servers ([`RunRequest::mcp`]) are the inline config's `mcp` member, with a
+//! permission rule per server so its tools run headless in every access mode: see
+//! [`OpencodeDriver::mcp_servers`]. OpenCode merges that member into the servers of the user's
+//! own config (2.4.1), so unlike Claude's `--strict-mcp-config` the user's servers stay, and a
+//! run's server of the same name replaces theirs.
+//!
 //! Two things in the command are OpenCode 2's:
 //!
 //! - `--standalone` gives the run a private server. OpenCode 2 otherwise hands the run to a
@@ -37,12 +43,15 @@
 
 pub mod events;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use ot_api::domain::{ChatAccess, DriverCapabilities, ModelOption, TokenUsage};
-use serde_json::Value;
+use ot_api::domain::{
+    ChatAccess, DriverCapabilities, McpResolution, McpResolvedTransport, McpResolvedValue,
+    McpServerSpec, ModelOption, TokenUsage,
+};
+use serde_json::{Map, Value, json};
 
 use self::events::{ErrorEvent, Event, Line, StepFinish, ToolPart, parse_line};
 use crate::claude::events::{Tagged, shape_error};
@@ -207,16 +216,22 @@ impl OpencodeDriver {
         args
     }
 
-    /// The inline config (`OPENCODE_CONFIG_CONTENT`) that pins `permission` and admits exactly
-    /// `add_dirs` outside the working directory.
+    /// The inline config (`OPENCODE_CONFIG_CONTENT`) that pins `permission`, admits exactly
+    /// `add_dirs` outside the working directory and adds the run's MCP servers, `mcp`.
     #[must_use]
-    pub fn config(permission: PermissionMode, add_dirs: &[PathBuf]) -> String {
-        format!("{{{}}}", Self::permission_rules(permission, add_dirs))
+    pub fn config(
+        permission: PermissionMode,
+        add_dirs: &[PathBuf],
+        mcp: Option<&McpResolution>,
+    ) -> String {
+        format!("{{{}}}", Self::permission_rules(permission, add_dirs, mcp))
     }
 
     /// The access mode's members of the inline config, without the braces around them, so
     /// another driver of the same CLI can put its own members beside them ([`crate::local`]):
-    /// `"permission":{…}`, and in supervised and accept-edits `"automations":false`.
+    /// `"permission":{…}`, in supervised and accept-edits `"automations":false`, and with `mcp`
+    /// its servers as `"mcp":{…}` ([`Self::mcp_servers`]) and their tools' rules
+    /// ([`Self::mcp_rules`]) last in `permission`.
     /// Written by hand: rule order matters (the last match wins), and a JSON map would sort the
     /// keys.
     ///
@@ -228,7 +243,11 @@ impl OpencodeDriver {
     /// `execute` (Code Mode) and subagents stay allowed: `bash: deny` already takes `shell` out of
     /// both.
     #[must_use]
-    pub fn permission_rules(permission: PermissionMode, add_dirs: &[PathBuf]) -> String {
+    pub fn permission_rules(
+        permission: PermissionMode,
+        add_dirs: &[PathBuf],
+        mcp: Option<&McpResolution>,
+    ) -> String {
         let (edit, bash, automation) = match permission {
             PermissionMode::Default => ("deny", "deny", "deny"),
             PermissionMode::AcceptEdits => ("allow", "deny", "deny"),
@@ -240,13 +259,100 @@ impl OpencodeDriver {
             let dir = dir.trim_end_matches('/');
             dirs.push(format!("{}:\"allow\"", quoted(&format!("{dir}/**"))));
         }
+        let servers = mcp.map(|mcp| mcp.included.as_slice()).unwrap_or_default();
+        let tools: String = servers
+            .iter()
+            .flat_map(Self::mcp_rules)
+            .map(|(pattern, action)| format!(",{}:\"{action}\"", quoted(&pattern)))
+            .collect();
         let mut rules = format!(
-            "\"permission\":{{\"edit\":\"{edit}\",\"bash\":\"{bash}\",\"automation_*\":\"{automation}\",\"external_directory\":{{{}}}}}",
+            "\"permission\":{{\"edit\":\"{edit}\",\"bash\":\"{bash}\",\"automation_*\":\"{automation}\",\"external_directory\":{{{}}}{tools}}}",
             dirs.join(",")
         );
         if automation == "deny" {
             rules.push_str(",\"automations\":false");
         }
+        if let Some(mcp) = mcp {
+            rules.push_str(&format!(",\"mcp\":{}", Self::mcp_servers(mcp)));
+        }
+        rules
+    }
+
+    /// The `mcp` member for `mcp`: each server by name, enabled, a stdio one as `local` with the
+    /// command and its args in `command` and its variables in `environment`, an HTTP one as
+    /// `remote` with `url` and `headers` and OpenCode's own OAuth off (OT signs in, and a headless
+    /// run cannot). A secret is `{env:VAR}` after its prefix, which OpenCode substitutes from its
+    /// own environment (JSON-escaped; an unset variable is empty), so no value is in the config.
+    #[must_use]
+    pub fn mcp_servers(mcp: &McpResolution) -> Value {
+        let render = |values: &BTreeMap<String, McpResolvedValue>| -> Map<String, Value> {
+            values
+                .iter()
+                .map(|(key, value)| {
+                    let text = match value {
+                        McpResolvedValue::Plain { value } => value.clone(),
+                        McpResolvedValue::Secret { var, prefix, .. } => {
+                            format!("{}{{env:{var}}}", prefix.as_deref().unwrap_or_default())
+                        }
+                    };
+                    (key.clone(), Value::String(text))
+                })
+                .collect()
+        };
+        let servers: Map<String, Value> = mcp
+            .included
+            .iter()
+            .map(|spec| {
+                let server = match &spec.transport {
+                    McpResolvedTransport::Stdio { command, args, env } => {
+                        let command: Vec<&String> = std::iter::once(command).chain(args).collect();
+                        json!({
+                            "type": "local",
+                            "command": command,
+                            "environment": render(env),
+                            "enabled": true,
+                        })
+                    }
+                    McpResolvedTransport::Http { url, headers } => json!({
+                        "type": "remote",
+                        "url": url,
+                        "headers": render(headers),
+                        "oauth": false,
+                        "enabled": true,
+                    }),
+                };
+                (spec.name.to_string(), server)
+            })
+            .collect();
+        Value::Object(servers)
+    }
+
+    /// The permission rules for one server's tools, in order. OpenCode names a tool
+    /// `<server>_<tool>`, anything but letters, digits, `_` and `-` in the tool as `_`, and a
+    /// server name (a slug) holds no `_`, so `<server>_*` is exactly its tools. `*` allows them
+    /// all; otherwise they are denied (OpenCode then never offers them) and each named tool
+    /// allowed after, since the last match wins. An allow is explicit even where OpenCode's
+    /// default would allow, so a user's own `ask` cannot stall a headless run.
+    #[must_use]
+    pub fn mcp_rules(spec: &McpServerSpec) -> Vec<(String, &'static str)> {
+        let server = spec.name.as_str();
+        if spec.allowed_tools.iter().any(|tool| tool == "*") {
+            return vec![(format!("{server}_*"), "allow")];
+        }
+        let mut rules = vec![(format!("{server}_*"), "deny")];
+        rules.extend(spec.allowed_tools.iter().map(|tool| {
+            let tool: String = tool
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            (format!("{server}_{tool}"), "allow")
+        }));
         rules
     }
 
@@ -268,6 +374,7 @@ impl OpencodeDriver {
             native_compact: false,
             allowed_commands: false,
             hide_skills: false,
+            mcp: true,
         }
     }
 
@@ -328,7 +435,7 @@ impl AgentDriver for OpencodeDriver {
                 .collect(),
             cwd: request.cwd.clone(),
             env: Self::env(
-                Self::config(request.permission, &request.add_dirs),
+                Self::config(request.permission, &request.add_dirs, request.mcp.as_ref()),
                 request.cwd.as_deref(),
             ),
         })
@@ -596,7 +703,7 @@ mod tests {
     #[test]
     fn each_access_mode_is_a_rule_set_and_only_full_access_is_auto() -> anyhow::Result<()> {
         let rules = |p| -> anyhow::Result<Value> {
-            Ok(serde_json::from_str(&OpencodeDriver::config(p, &[]))?)
+            Ok(serde_json::from_str(&OpencodeDriver::config(p, &[], None))?)
         };
         let default = rules(PermissionMode::Default)?;
         assert_eq!(default["permission"]["edit"], "deny");
@@ -621,7 +728,7 @@ mod tests {
     #[test]
     fn only_full_access_lets_the_run_schedule_an_automation() -> anyhow::Result<()> {
         let rules = |p| -> anyhow::Result<Value> {
-            Ok(serde_json::from_str(&OpencodeDriver::config(p, &[]))?)
+            Ok(serde_json::from_str(&OpencodeDriver::config(p, &[], None))?)
         };
         for mode in [PermissionMode::Default, PermissionMode::AcceptEdits] {
             let config = rules(mode)?;
@@ -640,12 +747,151 @@ mod tests {
         let config = OpencodeDriver::config(
             PermissionMode::Default,
             &[PathBuf::from("/a \"b\"/"), PathBuf::from("/c")],
+            None,
         );
         let deny = config.find(r#""*":"deny""#).unwrap_or(usize::MAX);
         let allow = config.find(r#""/a \"b\"/**":"allow""#).unwrap_or(0);
         assert!(deny < allow, "{config}");
         assert!(config.contains(r#""/c/**":"allow""#));
         assert!(serde_json::from_str::<Value>(&config).is_ok(), "{config}");
+    }
+
+    fn mcp_set() -> McpResolution {
+        use ot_api::domain::McpName;
+        let name = |n: &str| n.parse::<McpName>().expect("slug");
+        let secret = |var: &str, prefix: Option<&str>| McpResolvedValue::Secret {
+            var: var.to_owned(),
+            prefix: prefix.map(str::to_owned),
+            secret_ref: "mcp/x/field".to_owned(),
+        };
+        let plain = |value: &str| McpResolvedValue::Plain {
+            value: value.to_owned(),
+        };
+        McpResolution {
+            included: vec![
+                McpServerSpec {
+                    name: name("browser"),
+                    transport: McpResolvedTransport::Stdio {
+                        command: "/opt/ot/ot-mcp".to_owned(),
+                        args: vec!["--browser".to_owned()],
+                        env: BTreeMap::from([
+                            ("OTD_SOCKET".to_owned(), plain("/tmp/otd \"x\".sock")),
+                            ("TOKEN".to_owned(), secret("OT_MCP_BROWSER_TOKEN", None)),
+                        ]),
+                    },
+                    allowed_tools: vec!["*".to_owned()],
+                },
+                McpServerSpec {
+                    name: name("git-hub"),
+                    transport: McpResolvedTransport::Http {
+                        url: "https://api.githubcopilot.com/mcp/".to_owned(),
+                        headers: BTreeMap::from([
+                            (
+                                "Authorization".to_owned(),
+                                secret("OT_MCP_GIT_HUB_AUTHORIZATION", Some("Bearer ")),
+                            ),
+                            ("X-Team".to_owned(), plain("core")),
+                        ]),
+                    },
+                    allowed_tools: vec!["get_issue".to_owned(), "list.prs".to_owned()],
+                },
+            ],
+            skipped: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_mcp_set_is_the_mcp_member_carrying_only_references() -> anyhow::Result<()> {
+        let set = mcp_set();
+        let config: Value = serde_json::from_str(&OpencodeDriver::config(
+            PermissionMode::Default,
+            &[],
+            Some(&set),
+        ))?;
+        assert_eq!(
+            config["mcp"],
+            json!({
+                "browser": {
+                    "type": "local",
+                    "command": ["/opt/ot/ot-mcp", "--browser"],
+                    "environment": {
+                        "OTD_SOCKET": "/tmp/otd \"x\".sock",
+                        "TOKEN": "{env:OT_MCP_BROWSER_TOKEN}",
+                    },
+                    "enabled": true,
+                },
+                "git-hub": {
+                    "type": "remote",
+                    "url": "https://api.githubcopilot.com/mcp/",
+                    "headers": {
+                        "Authorization": "Bearer {env:OT_MCP_GIT_HUB_AUTHORIZATION}",
+                        "X-Team": "core",
+                    },
+                    "oauth": false,
+                    "enabled": true,
+                },
+            })
+        );
+        // An empty set is an empty member; no set leaves OpenCode's own servers alone.
+        let empty = OpencodeDriver::config(
+            PermissionMode::Default,
+            &[],
+            Some(&McpResolution::default()),
+        );
+        assert!(empty.ends_with(r#","mcp":{}}"#), "{empty}");
+        let none = OpencodeDriver::config(PermissionMode::Default, &[], None);
+        assert!(!none.contains("\"mcp\""), "{none}");
+        Ok(())
+    }
+
+    #[test]
+    fn every_access_mode_lets_the_included_tools_run_headless() -> anyhow::Result<()> {
+        let set = mcp_set();
+        for mode in [
+            PermissionMode::Default,
+            PermissionMode::AcceptEdits,
+            PermissionMode::Bypass,
+        ] {
+            let config = OpencodeDriver::config(mode, &[], Some(&set));
+            // The server's tools come last in `permission`, a restricted server's catch-all deny
+            // before the tools it allows (the last match wins); a tool name's `.` is OpenCode's `_`.
+            assert!(
+                config.contains(concat!(
+                    r#""external_directory":{"*":"deny"},"browser_*":"allow","#,
+                    r#""git-hub_*":"deny","git-hub_get_issue":"allow","git-hub_list_prs":"allow"}"#
+                )),
+                "{mode:?}: {config}"
+            );
+            let json: Value = serde_json::from_str(&config)?;
+            assert_eq!(json["permission"]["browser_*"], "allow");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_command_passes_the_runs_servers_in_the_inline_config() -> anyhow::Result<()> {
+        let spec = OpencodeDriver::default()
+            .command(&RunRequest {
+                mcp: Some(mcp_set()),
+                ..request(PermissionMode::AcceptEdits)
+            })
+            .map_err(anyhow::Error::msg)?;
+        let config = spec
+            .env
+            .iter()
+            .find(|(name, _)| name == CONFIG_ENV)
+            .map(|(_, value)| value.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let json: Value = serde_json::from_str(&config)?;
+        assert_eq!(json["mcp"]["browser"]["type"], "local");
+        assert_eq!(json["permission"]["git-hub_get_issue"], "allow");
+        assert!(
+            spec.args
+                .iter()
+                .all(|arg| !arg.to_string_lossy().contains("mcp"))
+        );
+        assert!(OpencodeDriver::default().capabilities().mcp);
+        Ok(())
     }
 
     #[test]

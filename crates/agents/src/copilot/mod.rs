@@ -24,15 +24,44 @@
 //! Tokens are not in the stream: the decoder reads the run's `session.usage_record` lines from
 //! `$COPILOT_HOME/session-state/<id>/events.jsonl` when the run ends. Copilot bills AI credits (or
 //! premium requests on legacy plans), not dollars, so no cost is reported. See [`events`].
+//!
+//! ## MCP servers
+//!
+//! A run's servers ([`RunRequest::mcp`]) are one `--additional-mcp-config=<json>` (an
+//! `mcpServers` object, [`CopilotDriver::mcp_config`]): a stdio server is `type: local` with
+//! `command`, `args` and `env`, an HTTP one `type: http` with `url` and `headers`. `tools` limits a
+//! server to its allowed tools, so the model never sees the others, and `--allow-tool=<server>` (or
+//! `<server>(<tool>)` for each allowed tool) lets them run headless in every access mode: with no
+//! rule a `-p` run denies the call.
+//!
+//! Copilot expands `$VAR`, `${VAR}` and `${VAR:-default}` in every string of a server (command,
+//! args, URL, env and header values), so a secret is a `${VAR}` reference filled in from the
+//! CLI's environment and no value enters the argv. It has no escape (`$$HOME` is `$` and the home
+//! directory) but does not expand a value twice, so any other `$` is written as
+//! `${OT_COPILOT_DOLLAR}`, which the command's env sets to `$`.
+//!
+//! The servers are added to the user's own (`~/.copilot/mcp-config.json`, and a trusted folder's
+//! `.mcp.json`): there is no strict mode, as with Codex and OpenCode, and leaving them out would
+//! take a `--disable-mcp-server` per name. `--additional-mcp-config` is read last, so a run's
+//! server of the same name wins. The built-in GitHub servers stay off (`--disable-builtin-mcps`).
+//! Copilot names a server's tools `<server>-<tool>`. Its model API reserves some namespaces for
+//! Copilot's own tools (`browser`: a turn with a server of that name fails with `400 Invalid Value:
+//! 'tools' … reserved namespace 'browser'`), so such a server is passed as `ot-<name>`, and OT's
+//! browser tools are `ot-browser-<tool>`. Measured on 1.0.118: env and header secrets
+//! expanded, an unlisted tool was hidden, `<server>(<tool>)` allowed only that tool in supervised
+//! mode, and a call with no rule was denied.
 
 pub mod events;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use ot_api::domain::{ChatAccess, DriverCapabilities, ModelOption, TokenUsage};
-use serde_json::Value;
+use ot_api::domain::{
+    ChatAccess, DriverCapabilities, McpResolution, McpResolvedTransport, McpResolvedValue,
+    ModelOption, TokenUsage,
+};
+use serde_json::{Map, Value, json};
 
 use self::events::{Event, Line, RunResult, ToolComplete, last_run_usage, parse_line};
 use crate::claude::events::{Tagged, shape_error};
@@ -62,6 +91,8 @@ pub const BINARY: Binary = Binary {
 const DEFAULT_MODEL: &str = "auto";
 /// The working directory plus three extra directories, as for Claude.
 const MAX_TARGETS: u32 = 4;
+/// The variable a literal `$` in a run's MCP config is written as (see the module docs).
+const DOLLAR_VAR: &str = "OT_COPILOT_DOLLAR";
 
 /// GitHub Copilot, run non-interactively with `copilot -p --output-format json`.
 #[derive(Clone, Debug)]
@@ -108,6 +139,14 @@ impl CopilotDriver {
             }
             PermissionMode::Bypass => args.push("--allow-all".to_owned()),
         }
+        if let Some(mcp) = request.mcp.as_ref().filter(|mcp| !mcp.included.is_empty()) {
+            args.push(format!("--additional-mcp-config={}", Self::mcp_config(mcp)));
+            args.extend(
+                Self::mcp_allow(mcp)
+                    .into_iter()
+                    .map(|rule| format!("--allow-tool={rule}")),
+            );
+        }
         for dir in &request.add_dirs {
             args.push(format!("--add-dir={}", dir.to_string_lossy()));
         }
@@ -123,6 +162,120 @@ impl CopilotDriver {
         }
         Ok(args)
     }
+
+    /// The `--additional-mcp-config` JSON for `mcp`: `{"mcpServers": …}`, a secret as `${VAR}`
+    /// (after its prefix) and any other `$` as `${OT_COPILOT_DOLLAR}`.
+    #[must_use]
+    pub fn mcp_config(mcp: &McpResolution) -> Value {
+        let render = |values: &BTreeMap<String, McpResolvedValue>| -> Map<String, Value> {
+            values
+                .iter()
+                .map(|(key, value)| {
+                    let text = match value {
+                        McpResolvedValue::Plain { value } => literal(value),
+                        McpResolvedValue::Secret { var, prefix, .. } => format!(
+                            "{}${{{var}}}",
+                            literal(prefix.as_deref().unwrap_or_default())
+                        ),
+                    };
+                    (key.clone(), Value::String(text))
+                })
+                .collect()
+        };
+        let servers: Map<String, Value> = mcp
+            .included
+            .iter()
+            .map(|spec| {
+                let tools = if spec.allowed_tools.iter().any(|tool| tool == "*") {
+                    vec!["*".to_owned()]
+                } else {
+                    spec.allowed_tools.clone()
+                };
+                let server = match &spec.transport {
+                    McpResolvedTransport::Stdio { command, args, env } => json!({
+                        "type": "local",
+                        "command": literal(command),
+                        "args": args.iter().map(|arg| literal(arg)).collect::<Vec<_>>(),
+                        "env": render(env),
+                        "tools": tools,
+                    }),
+                    McpResolvedTransport::Http { url, headers } => json!({
+                        "type": "http",
+                        "url": literal(url),
+                        "headers": render(headers),
+                        "tools": tools,
+                    }),
+                };
+                (server_name(&spec.name.to_string()), server)
+            })
+            .collect();
+        json!({ "mcpServers": servers })
+    }
+
+    /// The `--allow-tool` rules for `mcp`'s tools: `<server>` for a server with every tool
+    /// allowed, else `<server>(<tool>)` for each allowed one.
+    #[must_use]
+    pub fn mcp_allow(mcp: &McpResolution) -> Vec<String> {
+        mcp.included
+            .iter()
+            .flat_map(|spec| {
+                let name = server_name(&spec.name.to_string());
+                if spec.allowed_tools.iter().any(|tool| tool == "*") {
+                    vec![name]
+                } else {
+                    spec.allowed_tools
+                        .iter()
+                        .map(|tool| format!("{name}({tool})"))
+                        .collect()
+                }
+            })
+            .collect()
+    }
+}
+
+/// The tool namespaces Copilot's model API keeps for its own tools: a server named one of these
+/// fails every turn with `400 … not allowed in reserved namespace`, so it is passed as `ot-<name>`.
+const RESERVED_NAMES: [&str; 1] = ["browser"];
+
+/// The name a run's server `name` is given in Copilot's config and allow rules.
+fn server_name(name: &str) -> String {
+    if RESERVED_NAMES.contains(&name) {
+        format!("ot-{name}")
+    } else {
+        name.to_owned()
+    }
+}
+
+/// `text` as Copilot reads it back: each `${NAME}` (or `${NAME:-default}`) reference stays for
+/// the CLI to expand, and every other `$` becomes `${OT_COPILOT_DOLLAR}`.
+fn literal(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('$') {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at..];
+        let len = reference_len(tail).unwrap_or(0);
+        if len > 0 {
+            out.push_str(&tail[..len]);
+            rest = &tail[len..];
+        } else {
+            out.push_str(&format!("${{{DOLLAR_VAR}}}"));
+            rest = &tail[1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The length of the `${NAME}` or `${NAME:-default}` reference `tail` starts with, if it does.
+fn reference_len(tail: &str) -> Option<usize> {
+    let inner = tail.strip_prefix("${")?;
+    let end = inner.find('}')?;
+    let inner = &inner[..end];
+    let name = inner.split_once(":-").map_or(inner, |(name, _)| name);
+    let valid = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    valid.then_some(end + 3)
 }
 
 impl AgentDriver for CopilotDriver {
@@ -150,6 +303,7 @@ impl AgentDriver for CopilotDriver {
             native_compact: false,
             allowed_commands: false,
             hide_skills: false,
+            mcp: true,
         }
     }
 
@@ -185,8 +339,12 @@ impl AgentDriver for CopilotDriver {
                 .map(OsString::from)
                 .collect(),
             cwd: request.cwd.clone(),
-            // A resume otherwise moves to the directory the session was recorded in.
-            env: vec![("COPILOT_DISABLE_RESUME_AUTO_CD".into(), "1".into())],
+            env: vec![
+                // A resume otherwise moves to the directory the session was recorded in.
+                ("COPILOT_DISABLE_RESUME_AUTO_CD".into(), "1".into()),
+                // A literal `$` in the run's MCP config (see the module docs).
+                (DOLLAR_VAR.into(), "$".into()),
+            ],
         })
     }
 
@@ -530,6 +688,163 @@ mod tests {
         assert!(!keys.contains(&"GH_TOKEN"));
         assert!(!keys.contains(&"GITHUB_TOKEN"));
         assert!(keys.contains(&"COPILOT_GITHUB_TOKEN"));
+    }
+
+    fn mcp_set() -> McpResolution {
+        use ot_api::domain::{McpName, McpServerSpec};
+        let name = |n: &str| n.parse::<McpName>().expect("slug");
+        McpResolution {
+            included: vec![
+                McpServerSpec {
+                    name: name("github"),
+                    transport: McpResolvedTransport::Http {
+                        url: "https://api.githubcopilot.com/mcp/".to_owned(),
+                        headers: BTreeMap::from([(
+                            "Authorization".to_owned(),
+                            McpResolvedValue::Secret {
+                                var: "OT_MCP_GITHUB_AUTHORIZATION".to_owned(),
+                                prefix: Some("Bearer ".to_owned()),
+                                secret_ref: "mcp/x/header:Authorization".to_owned(),
+                            },
+                        )]),
+                    },
+                    allowed_tools: vec!["*".to_owned()],
+                },
+                McpServerSpec {
+                    name: name("pg"),
+                    transport: McpResolvedTransport::Stdio {
+                        command: "${HOME}/bin/pg-mcp".to_owned(),
+                        args: vec!["--price=$5".to_owned()],
+                        env: BTreeMap::from([
+                            (
+                                "DATABASE_URI".to_owned(),
+                                McpResolvedValue::Secret {
+                                    var: "OT_MCP_PG_DATABASE_URI".to_owned(),
+                                    prefix: None,
+                                    secret_ref: "mcp/y/env:DATABASE_URI".to_owned(),
+                                },
+                            ),
+                            (
+                                "MODE".to_owned(),
+                                McpResolvedValue::Plain {
+                                    value: "ro".to_owned(),
+                                },
+                            ),
+                        ]),
+                    },
+                    allowed_tools: vec!["query".to_owned(), "list_schemas".to_owned()],
+                },
+            ],
+            skipped: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_mcp_config_carries_references_only_and_limits_each_server_s_tools() {
+        assert_eq!(
+            CopilotDriver::mcp_config(&mcp_set()),
+            json!({"mcpServers": {
+                "github": {
+                    "type": "http",
+                    "url": "https://api.githubcopilot.com/mcp/",
+                    "headers": {"Authorization": "Bearer ${OT_MCP_GITHUB_AUTHORIZATION}"},
+                    "tools": ["*"],
+                },
+                "pg": {
+                    "type": "local",
+                    "command": "${HOME}/bin/pg-mcp",
+                    "args": ["--price=${OT_COPILOT_DOLLAR}5"],
+                    "env": {"DATABASE_URI": "${OT_MCP_PG_DATABASE_URI}", "MODE": "ro"},
+                    "tools": ["query", "list_schemas"],
+                },
+            }})
+        );
+        assert_eq!(
+            CopilotDriver::mcp_allow(&mcp_set()),
+            ["github", "pg(query)", "pg(list_schemas)"]
+        );
+    }
+
+    #[test]
+    fn a_server_in_a_reserved_namespace_is_passed_under_an_ot_prefix() {
+        let mut mcp = mcp_set();
+        mcp.included.truncate(1);
+        mcp.included[0].name = "browser".parse().expect("slug");
+        let config = CopilotDriver::mcp_config(&mcp);
+        let servers = config["mcpServers"].as_object().expect("object");
+        assert_eq!(servers.keys().collect::<Vec<_>>(), ["ot-browser"]);
+        assert_eq!(CopilotDriver::mcp_allow(&mcp), ["ot-browser"]);
+        mcp.included[0].allowed_tools = vec!["open".to_owned()];
+        assert_eq!(CopilotDriver::mcp_allow(&mcp), ["ot-browser(open)"]);
+    }
+
+    #[test]
+    fn a_dollar_that_is_not_a_reference_is_written_as_one() {
+        assert_eq!(literal("plain"), "plain");
+        assert_eq!(literal("${A_1}"), "${A_1}");
+        assert_eq!(literal("${A:-x}/y"), "${A:-x}/y");
+        let d = "${OT_COPILOT_DOLLAR}";
+        assert_eq!(literal("$HOME"), format!("{d}HOME"));
+        assert_eq!(literal("$$"), format!("{d}{d}"));
+        assert_eq!(literal("${1}"), format!("{d}{{1}}"));
+        assert_eq!(literal("a${b"), format!("a{d}{{b"));
+        assert_eq!(literal("$${X}"), format!("{d}${{X}}"));
+    }
+
+    #[test]
+    fn a_run_s_servers_are_one_flag_and_their_rules_in_every_mode() -> anyhow::Result<()> {
+        for permission in [
+            PermissionMode::Default,
+            PermissionMode::AcceptEdits,
+            PermissionMode::Bypass,
+        ] {
+            let spec = CopilotDriver::default()
+                .command(&RunRequest {
+                    mcp: Some(mcp_set()),
+                    ..request(permission)
+                })
+                .map_err(anyhow::Error::msg)?;
+            let args: Vec<String> = spec
+                .args
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            let configs: Vec<&String> = args
+                .iter()
+                .filter(|a| a.starts_with("--additional-mcp-config="))
+                .collect();
+            assert_eq!(configs.len(), 1, "{permission:?}");
+            let config: Value =
+                serde_json::from_str(configs[0].trim_start_matches("--additional-mcp-config="))?;
+            assert_eq!(config, CopilotDriver::mcp_config(&mcp_set()));
+            for rule in ["github", "pg(query)", "pg(list_schemas)"] {
+                assert!(args.contains(&format!("--allow-tool={rule}")), "{rule}");
+            }
+            for leaked in ["mcp/x/header", "mcp/y/env", "secret_ref"] {
+                assert!(!args.iter().any(|a| a.contains(leaked)), "{leaked}");
+            }
+            assert!(
+                spec.env
+                    .contains(&(OsString::from(DOLLAR_VAR), OsString::from("$")))
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn no_included_server_adds_no_flag() {
+        for mcp in [None, Some(McpResolution::default())] {
+            let args = args(&RunRequest {
+                mcp,
+                ..request(PermissionMode::Default)
+            });
+            assert!(
+                !args
+                    .iter()
+                    .any(|a| a.starts_with("--additional-mcp-config"))
+            );
+            assert!(!args.iter().any(|a| a.starts_with("--allow-tool")));
+        }
     }
 
     #[test]

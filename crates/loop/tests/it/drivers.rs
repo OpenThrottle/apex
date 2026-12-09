@@ -68,6 +68,7 @@ impl AgentDriver for Fake {
             native_compact: false,
             allowed_commands: false,
             hide_skills: false,
+            mcp: false,
         }
     }
 

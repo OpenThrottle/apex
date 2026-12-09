@@ -614,6 +614,9 @@ struct Mention {
     selected: usize,
 }
 
+/// Why the Browser toggle is off on a driver that cannot take MCP servers (the browser is one).
+pub(crate) const BROWSER_NO_MCP_REASON: &str = "This agent cannot use the browser";
+
 /// The note on the Browser toggle while the profile was never opened.
 pub(crate) const BROWSER_UNSIGNED_HINT: &str =
     "No sites signed in yet: open the browser from Settings › Browser";
@@ -1327,6 +1330,10 @@ impl ComposerScreen {
                     if self.driver != id {
                         self.driver.clone_from(&id);
                         self.apply_prefs();
+                        // A driver that cannot use the browser takes it off the new thread.
+                        if self.browser_unsupported() {
+                            self.browser = false;
+                        }
                     }
                     self.prefs.set_last_driver(&id);
                     return vec![Effect::SaveChatPrefs {
@@ -1423,8 +1430,9 @@ impl ComposerScreen {
                 if !self.online || self.browser == enabled {
                     return Vec::new();
                 }
-                // Turning it off is always possible; turning it on needs an installed browser.
-                if enabled && self.browser_missing() {
+                // Turning it off is always possible; turning it on needs an installed browser and a
+                // driver that can take the browser's MCP server.
+                if enabled && (self.browser_missing() || self.browser_unsupported()) {
                     return Vec::new();
                 }
                 self.browser = enabled;
@@ -1518,7 +1526,10 @@ impl ComposerScreen {
                         model: self.model.clone(),
                         effort: self.effort.clone(),
                         access: Some(self.access),
-                        browser: (self.chat_id.is_none() && self.browser).then_some(true),
+                        browser: (self.chat_id.is_none()
+                            && self.browser
+                            && !self.browser_unsupported())
+                        .then_some(true),
                         targets: Some(self.send_targets())
                             .filter(|t| !t.is_empty() && self.new_worktree().is_none()),
                         worktree: self.new_worktree(),
@@ -2032,9 +2043,18 @@ impl ComposerScreen {
             .is_some_and(|status| status.installed.is_none())
     }
 
+    /// The composer's driver cannot take MCP servers, so not the browser's either. Unknown until
+    /// the capabilities have loaded, and then not assumed.
+    fn browser_unsupported(&self) -> bool {
+        self.caps().is_some_and(|caps| !caps.mcp)
+    }
+
     fn browser_view(&self) -> BrowserToggleView {
+        let unsupported = self.browser_unsupported();
         let disabled_reason = if !self.online {
             Some(OFFLINE_REASON.to_owned())
+        } else if unsupported {
+            Some(BROWSER_NO_MCP_REASON.to_owned())
         } else if !self.browser && self.browser_missing() {
             Some(crate::browser_settings::NOT_INSTALLED.to_owned())
         } else {
@@ -2048,10 +2068,10 @@ impl ComposerScreen {
             label: "Browser".to_owned(),
             description: "Lets the agent open and read pages in the browser you signed in with"
                 .to_owned(),
-            enabled: self.browser,
+            enabled: self.browser && !unsupported,
             can_toggle: disabled_reason.is_none(),
             disabled_reason,
-            hint: unsigned.then(|| BROWSER_UNSIGNED_HINT.to_owned()),
+            hint: (unsigned && !unsupported).then(|| BROWSER_UNSIGNED_HINT.to_owned()),
         }
     }
 
@@ -2270,6 +2290,7 @@ mod tests {
             native_compact: true,
             allowed_commands: false,
             hide_skills: false,
+            mcp: true,
         }
     }
 
@@ -3077,6 +3098,28 @@ mod tests {
     }
 
     #[test]
+    fn a_driver_without_mcp_keeps_the_browser_off_and_says_why() {
+        let mut screen = three_drivers(ChatPrefs::default());
+        screen.update(Event::BrowserStatusLoaded(browser_status(true, false)));
+        assert_eq!(screen.update(Event::BrowserToggled(true)), []);
+        assert!(screen.view(false).browser.enabled, "claude takes it");
+
+        // Switching the new thread to a driver without MCP servers turns it off.
+        screen.update(Event::DriverSelected("codex".to_owned()));
+        let off = screen.view(false).browser;
+        assert!(!off.enabled && !off.can_toggle && off.hint.is_none());
+        assert_eq!(off.disabled_reason.as_deref(), Some(BROWSER_NO_MCP_REASON));
+        assert_eq!(screen.update(Event::BrowserToggled(true)), []);
+        assert!(!screen.view(false).browser.enabled);
+
+        // And back on a driver that has them, it stays off until turned on again.
+        screen.update(Event::DriverSelected("claude".to_owned()));
+        let back = screen.view(false).browser;
+        assert!(!back.enabled && back.can_toggle);
+        assert_eq!(back.disabled_reason, None);
+    }
+
+    #[test]
     fn an_existing_threads_toggle_saves_the_chat_and_follows_its_row() {
         let (mut screen, checkouts) = ready(ChatPrefs::default());
         let mut existing = chat("old", 1, false);
@@ -3784,6 +3827,7 @@ mod tests {
             native_compact: false,
             allowed_commands: false,
             hide_skills: false,
+            mcp: false,
         }
     }
 

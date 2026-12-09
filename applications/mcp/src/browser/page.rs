@@ -105,3 +105,7 @@ pub(super) fn lookup(value: &Value) -> Lookup {
     }
     Lookup::Missing
 }
+
+/// The page's address, and whether it is hidden (a tab behind another in its window, or an
+/// occluded window): such a page is not drawn, so a capture of it can show a stale frame.
+pub(super) const SHOWN: &str = "({ url: location.href, title: document.title, hidden: document.visibilityState === 'hidden' })";

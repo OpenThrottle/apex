@@ -19,14 +19,50 @@
 //!
 //! `--` ends the options before the prompt, which may start with `---` (a skill's frontmatter).
 //! See [`events`] for the stream model.
+//!
+//! ## MCP servers
+//!
+//! cursor-agent has no flag for an MCP config, but it loads a local plugin from `--plugin-dir`, and
+//! a plugin's `.mcp.json` (`{"mcpServers": …}`) adds its servers. So a run's servers
+//! ([`RunRequest::mcp`]) go into a plugin the driver writes to a directory of its own
+//! ([`CursorDriver::mcp_root`], under the system temp dir), never the user's `~/.cursor` or the
+//! repository's `.cursor`. The directory is named by a hash of what it holds, so runs with the same
+//! servers share one and each run rewrites it (a temp-dir sweep loses nothing). Secrets are
+//! `${env:VAR}` references the CLI fills in from its environment, so the files hold none.
+//!
+//! The plugin directory is named `ot`, and the CLI calls a plugin's server `plugin-<dir>-<server>`
+//! (`plugin-ot-browser`), its tools `plugin-ot-browser-<tool>`. Plugin servers need no approval
+//! (`--approve-mcps` is never passed: it would also approve the repository's `.cursor/mcp.json`). A
+//! tool call is still a permission: `--force` runs it, while agent and `--mode ask` reject it unless
+//! a `permissions.allow` rule `Mcp(<server>:<tool>)` matches. The CLI reads those rules from
+//! `~/.cursor/cli-config.json` and from each `.cursor/cli.json` between the git root of its process
+//! cwd and that cwd, never from `--workspace`. So outside full access the driver also writes a
+//! `.cursor/cli.json` allowing the run's tools (`*` or each allowed one) and starts the CLI in that
+//! directory, with the repository still the `--workspace`: AGENTS.md, rules and shell commands all
+//! follow `--workspace`. The cost is that the repository's own `.cursor/cli.json` is not read for
+//! such a run. Under `--force` every tool of a server runs, as under Claude's bypass mode; the
+//! `enabledTools` a server entry takes was not enforced (2026.12.01), so it is not written.
+//!
+//! The CLI's own servers (`~/.cursor/mcp.json`, and the repository's `.cursor/mcp.json` once the
+//! user has approved it) are not turned off: there is no strict mode, as with Codex and OpenCode.
+//! A server the user has not approved or has disabled stays off. Measured on 2026.12.01: a stdio
+//! server got its
+//! `${env:VAR}` secret, `Mcp(plugin-ot-x:tool)` and `Mcp(plugin-ot-x:*)` let a call run in agent
+//! and ask modes and an unlisted tool was rejected, and AGENTS.md was read with the process cwd
+//! moved.
 
 pub mod events;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
+use std::hash::{Hash as _, Hasher as _};
+use std::path::{Path, PathBuf};
 
-use ot_api::domain::{ChatAccess, DriverCapabilities, ModelOption, TokenUsage};
-use serde_json::Value;
+use ot_api::domain::{
+    ChatAccess, DriverCapabilities, McpResolution, McpResolvedTransport, McpResolvedValue,
+    ModelOption, TokenUsage,
+};
+use serde_json::{Map, Value, json};
 
 use self::events::{Assistant, Event, Line, ResultEvent, ToolCall, ToolOutcome, parse_line};
 use crate::claude::events::{Tagged, shape_error};
@@ -65,26 +101,77 @@ const MODELS: &[(&str, &str)] = &[
     ("grok-4.7-high", "Grok 4.7 High"),
 ];
 
+/// The plugin directory a run's MCP servers go in, inside its [`McpFiles`] directory (the paths
+/// in [`CursorDriver::mcp_files`] spell it out). The CLI puts it in every server's name:
+/// `plugin-ot-<server>`.
+const PLUGIN_DIR: &str = "ot";
+
 /// Cursor's CLI, run non-interactively with `cursor-agent --print --output-format stream-json`.
 #[derive(Clone, Debug)]
 pub struct CursorDriver {
     /// The executable: `cursor-agent`, else its alias `agent`, off PATH unless overridden ([`BINARY`]).
     pub program: OsString,
+    /// Where a run's MCP files are written, one directory per set (see the module docs):
+    /// `ot-cursor-mcp` in the system temp dir.
+    pub mcp_root: PathBuf,
 }
 
 impl Default for CursorDriver {
     fn default() -> Self {
         Self {
             program: BINARY.program(),
+            mcp_root: std::env::temp_dir().join("ot-cursor-mcp"),
         }
+    }
+}
+
+/// The files that give one run its MCP servers, by path relative to their directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct McpFiles {
+    pub files: Vec<(&'static str, String)>,
+}
+
+impl McpFiles {
+    /// The directory under `root` these files go in: named by a hash of them.
+    #[must_use]
+    pub fn dir(&self, root: &Path) -> PathBuf {
+        let mut hasher = std::hash::DefaultHasher::new();
+        self.files.hash(&mut hasher);
+        root.join(format!("{:016x}", hasher.finish()))
+    }
+
+    /// Write the files under `root` and return their directory. Each file is written beside its
+    /// place and renamed into it, so a run reading the directory while another writes it never
+    /// sees half a file.
+    ///
+    /// # Errors
+    /// When a directory or file cannot be written.
+    pub fn write(&self, root: &Path) -> std::io::Result<PathBuf> {
+        let dir = self.dir(root);
+        for (path, text) in &self.files {
+            let path = dir.join(path);
+            let parent = path.parent().unwrap_or(&dir);
+            std::fs::create_dir_all(parent)?;
+            let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+            std::io::Write::write_all(&mut staged, text.as_bytes())?;
+            staged.persist(&path).map_err(|err| err.error)?;
+        }
+        Ok(dir)
     }
 }
 
 impl CursorDriver {
     /// The argument vector for `request` (already [`RunRequest::adapted`]: the system prompt is in
     /// the prompt), in the order the recordings carry it. The prompt is always last, after `--`.
+    /// A run's MCP servers add `--plugin-dir` ([`Self::args_with_plugin`]).
     #[must_use]
     pub fn args(request: &RunRequest) -> Vec<String> {
+        Self::args_with_plugin(request, None)
+    }
+
+    /// [`Self::args`] loading the plugin at `plugin`, the run's MCP servers ([`Self::mcp_files`]).
+    #[must_use]
+    pub fn args_with_plugin(request: &RunRequest, plugin: Option<&Path>) -> Vec<String> {
         let mut args: Vec<String> = ["--print", "--output-format", "stream-json"]
             .map(str::to_owned)
             .to_vec();
@@ -109,8 +196,95 @@ impl CursorDriver {
         if let Some(model) = &request.model {
             args.extend(["--model".to_owned(), model.clone()]);
         }
+        if let Some(plugin) = plugin {
+            args.extend([
+                "--plugin-dir".to_owned(),
+                plugin.to_string_lossy().into_owned(),
+            ]);
+        }
         args.extend(["--".to_owned(), request.prompt.clone()]);
         args
+    }
+
+    /// The files for `mcp`, or `None` when it includes no server (nothing to add: the CLI cannot
+    /// leave out the user's own servers anyway).
+    #[must_use]
+    pub fn mcp_files(mcp: &McpResolution) -> Option<McpFiles> {
+        if mcp.included.is_empty() {
+            return None;
+        }
+        let config = json!({ "mcpServers": Self::mcp_servers(mcp) });
+        let permissions = json!({ "permissions": { "allow": Self::mcp_allow(mcp), "deny": [] } });
+        Some(McpFiles {
+            files: vec![
+                (
+                    "ot/.cursor-plugin/plugin.json",
+                    json!({ "name": PLUGIN_DIR }).to_string(),
+                ),
+                ("ot/.mcp.json", config.to_string()),
+                (".cursor/cli.json", permissions.to_string()),
+            ],
+        })
+    }
+
+    /// The plugin's `mcpServers`: a stdio server as `command`, `args`, `env` and an HTTP one as
+    /// `url`, `headers`. A secret is `${env:VAR}` (after its prefix).
+    #[must_use]
+    pub fn mcp_servers(mcp: &McpResolution) -> Value {
+        let render = |values: &BTreeMap<String, McpResolvedValue>| -> Map<String, Value> {
+            values
+                .iter()
+                .map(|(key, value)| {
+                    let text = match value {
+                        McpResolvedValue::Plain { value } => value.clone(),
+                        McpResolvedValue::Secret { var, prefix, .. } => {
+                            format!("{}${{env:{var}}}", prefix.as_deref().unwrap_or_default())
+                        }
+                    };
+                    (key.clone(), Value::String(text))
+                })
+                .collect()
+        };
+        let servers: Map<String, Value> = mcp
+            .included
+            .iter()
+            .map(|spec| {
+                let server = match &spec.transport {
+                    McpResolvedTransport::Stdio { command, args, env } => json!({
+                        "command": command,
+                        "args": args,
+                        "env": render(env),
+                    }),
+                    McpResolvedTransport::Http { url, headers } => json!({
+                        "url": url,
+                        "headers": render(headers),
+                    }),
+                };
+                (spec.name.to_string(), server)
+            })
+            .collect();
+        Value::Object(servers)
+    }
+
+    /// The `permissions.allow` rules for `mcp`'s tools: `Mcp(plugin-ot-<server>:<tool>)`, the tool
+    /// `*` for a server with every tool allowed.
+    #[must_use]
+    pub fn mcp_allow(mcp: &McpResolution) -> Vec<String> {
+        mcp.included
+            .iter()
+            .flat_map(|spec| {
+                let server = format!("plugin-{PLUGIN_DIR}-{}", spec.name);
+                let tools: Vec<&str> = if spec.allowed_tools.iter().any(|tool| tool == "*") {
+                    vec!["*"]
+                } else {
+                    spec.allowed_tools.iter().map(String::as_str).collect()
+                };
+                tools
+                    .into_iter()
+                    .map(move |tool| format!("Mcp({server}:{tool})"))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
     }
 }
 
@@ -143,6 +317,7 @@ impl AgentDriver for CursorDriver {
             native_compact: false,
             allowed_commands: false,
             hide_skills: false,
+            mcp: true,
         }
     }
 
@@ -170,13 +345,32 @@ impl AgentDriver for CursorDriver {
         if matches!(request.session, Session::Fork { .. }) {
             return Err("cursor-agent cannot fork a chat".to_owned());
         }
+        let mcp_dir = match request.mcp.as_ref().and_then(Self::mcp_files) {
+            Some(files) => Some(files.write(&self.mcp_root).map_err(|err| {
+                format!(
+                    "could not write cursor-agent's MCP config under {}: {err}",
+                    self.mcp_root.display()
+                )
+            })?),
+            None => None,
+        };
+        let plugin = mcp_dir.as_ref().map(|dir| dir.join(PLUGIN_DIR));
+        // Outside full access the run's tools are allowed by the `.cursor/cli.json` in the MCP
+        // directory, which the CLI reads from its process cwd only (see the module docs). The
+        // repository stays the workspace; without one the cwd is the workspace, so it stays.
+        let cwd = match (&mcp_dir, request.permission, &request.cwd) {
+            (Some(dir), PermissionMode::Default | PermissionMode::AcceptEdits, Some(_)) => {
+                Some(dir.clone())
+            }
+            _ => request.cwd.clone(),
+        };
         Ok(CommandSpec {
             program: self.program.clone(),
-            args: Self::args(request)
+            args: Self::args_with_plugin(request, plugin.as_deref())
                 .into_iter()
                 .map(OsString::from)
                 .collect(),
-            cwd: request.cwd.clone(),
+            cwd,
             env: Vec::new(),
         })
     }
@@ -529,6 +723,192 @@ mod tests {
         assert!(caps.efforts.is_empty());
         assert_eq!(caps.models.iter().filter(|m| m.is_default).count(), 1);
         assert!(!caps.fork);
+    }
+
+    fn mcp_set() -> McpResolution {
+        use ot_api::domain::{McpName, McpServerSpec};
+        let name = |n: &str| n.parse::<McpName>().expect("slug");
+        McpResolution {
+            included: vec![
+                McpServerSpec {
+                    name: name("github"),
+                    transport: McpResolvedTransport::Http {
+                        url: "https://api.githubcopilot.com/mcp/".to_owned(),
+                        headers: BTreeMap::from([(
+                            "Authorization".to_owned(),
+                            McpResolvedValue::Secret {
+                                var: "OT_MCP_GITHUB_AUTHORIZATION".to_owned(),
+                                prefix: Some("Bearer ".to_owned()),
+                                secret_ref: "mcp/x/header:Authorization".to_owned(),
+                            },
+                        )]),
+                    },
+                    allowed_tools: vec!["*".to_owned()],
+                },
+                McpServerSpec {
+                    name: name("pg"),
+                    transport: McpResolvedTransport::Stdio {
+                        command: "uvx".to_owned(),
+                        args: vec!["postgres-mcp@0.3.0".to_owned()],
+                        env: BTreeMap::from([
+                            (
+                                "DATABASE_URI".to_owned(),
+                                McpResolvedValue::Secret {
+                                    var: "OT_MCP_PG_DATABASE_URI".to_owned(),
+                                    prefix: None,
+                                    secret_ref: "mcp/y/env:DATABASE_URI".to_owned(),
+                                },
+                            ),
+                            (
+                                "MODE".to_owned(),
+                                McpResolvedValue::Plain {
+                                    value: "ro".to_owned(),
+                                },
+                            ),
+                        ]),
+                    },
+                    allowed_tools: vec!["query".to_owned(), "list_schemas".to_owned()],
+                },
+            ],
+            skipped: Vec::new(),
+        }
+    }
+
+    fn read_json(path: &Path) -> anyhow::Result<Value> {
+        Ok(serde_json::from_str(&std::fs::read_to_string(path)?)?)
+    }
+
+    #[test]
+    fn the_mcp_files_are_a_plugin_and_its_allow_rules_with_references_only() -> anyhow::Result<()> {
+        let files = CursorDriver::mcp_files(&mcp_set()).ok_or(anyhow::anyhow!("files"))?;
+        let paths: Vec<&str> = files.files.iter().map(|(path, _)| *path).collect();
+        assert_eq!(
+            paths,
+            [
+                "ot/.cursor-plugin/plugin.json",
+                "ot/.mcp.json",
+                ".cursor/cli.json"
+            ]
+        );
+        let file = |path: &str| -> anyhow::Result<Value> {
+            let (_, text) = files
+                .files
+                .iter()
+                .find(|(p, _)| *p == path)
+                .ok_or(anyhow::anyhow!("{path}"))?;
+            Ok(serde_json::from_str(text)?)
+        };
+        assert_eq!(
+            file("ot/.cursor-plugin/plugin.json")?,
+            json!({"name": "ot"})
+        );
+        assert_eq!(
+            file("ot/.mcp.json")?,
+            json!({"mcpServers": {
+                "github": {
+                    "url": "https://api.githubcopilot.com/mcp/",
+                    "headers": {"Authorization": "Bearer ${env:OT_MCP_GITHUB_AUTHORIZATION}"},
+                },
+                "pg": {
+                    "command": "uvx",
+                    "args": ["postgres-mcp@0.3.0"],
+                    "env": {"DATABASE_URI": "${env:OT_MCP_PG_DATABASE_URI}", "MODE": "ro"},
+                },
+            }})
+        );
+        assert_eq!(
+            file(".cursor/cli.json")?,
+            json!({"permissions": {
+                "allow": [
+                    "Mcp(plugin-ot-github:*)",
+                    "Mcp(plugin-ot-pg:query)",
+                    "Mcp(plugin-ot-pg:list_schemas)",
+                ],
+                "deny": [],
+            }})
+        );
+        for (_, text) in &files.files {
+            for leaked in ["mcp/x/header", "mcp/y/env", "secret_ref"] {
+                assert!(!text.contains(leaked), "{leaked} in {text}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn no_included_server_writes_nothing_and_adds_no_flag() -> anyhow::Result<()> {
+        assert_eq!(CursorDriver::mcp_files(&McpResolution::default()), None);
+        let root = tempfile::tempdir()?;
+        let driver = CursorDriver {
+            mcp_root: root.path().join("mcp"),
+            ..CursorDriver::default()
+        };
+        let spec = driver
+            .command(&RunRequest {
+                mcp: Some(McpResolution::default()),
+                ..request(PermissionMode::Default)
+            })
+            .map_err(anyhow::Error::msg)?;
+        assert!(!spec.args.iter().any(|a| a == "--plugin-dir"));
+        assert_eq!(spec.cwd, Some(PathBuf::from("/work")));
+        assert!(!root.path().join("mcp").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_run_with_servers_loads_the_written_plugin_and_moves_the_cwd_unless_forced()
+    -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let driver = CursorDriver {
+            mcp_root: root.path().to_path_buf(),
+            ..CursorDriver::default()
+        };
+        let dir = CursorDriver::mcp_files(&mcp_set())
+            .ok_or(anyhow::anyhow!("files"))?
+            .dir(root.path());
+        for permission in [
+            PermissionMode::Default,
+            PermissionMode::AcceptEdits,
+            PermissionMode::Bypass,
+        ] {
+            let spec = driver
+                .command(&RunRequest {
+                    mcp: Some(mcp_set()),
+                    ..request(permission)
+                })
+                .map_err(anyhow::Error::msg)?;
+            let args: Vec<String> = spec
+                .args
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            let at = args
+                .iter()
+                .position(|a| a == "--plugin-dir")
+                .ok_or(anyhow::anyhow!("--plugin-dir"))?;
+            assert_eq!(args[at + 1], dir.join("ot").to_string_lossy());
+            assert_eq!(&args[at + 2..], ["--", "hi"]);
+            // The repository stays the workspace whatever the process cwd.
+            assert_eq!(
+                args[args.iter().position(|a| a == "--workspace").unwrap_or(0) + 1],
+                "/work"
+            );
+            let expected = if permission == PermissionMode::Bypass {
+                PathBuf::from("/work")
+            } else {
+                dir.clone()
+            };
+            assert_eq!(spec.cwd, Some(expected), "{permission:?}");
+        }
+        assert_eq!(
+            read_json(&dir.join("ot/.mcp.json"))?["mcpServers"]["pg"]["command"],
+            "uvx"
+        );
+        assert!(read_json(&dir.join("ot/.cursor-plugin/plugin.json")).is_ok());
+        assert!(read_json(&dir.join(".cursor/cli.json")).is_ok());
+        // One directory for the set, however many runs wrote it.
+        assert_eq!(std::fs::read_dir(root.path())?.count(), 1);
+        Ok(())
     }
 
     #[test]
