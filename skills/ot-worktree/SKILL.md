@@ -148,10 +148,10 @@ Only relevant where the OpenThrottle server and its `package.json` scripts exist
 - **Agent registrations:** teardown also undoes per-checkout agent state (Claude's local-scope plugins) via `scripts/utils/agent-checkout-registrations.ts`; `pnpm worktree:prune-agents` sweeps leftovers. [Rule](https://github.com/openthrottle/monorepo/blob/main/docs/monorepo/agent-editor-folders.md#per-checkout-registrations-ship-with-their-removal).
 - **Checkout record:** after a successful removal, and after asking otd (above), `scripts/deregister.sh` calls v1's `deregisterWorktreeCheckout` with the path, resolving endpoint and token from the _primary_ checkout's `.env`, then the ambient environment, then `~/.openthrottle/.env`. Strictly fail-open: no `curl`, no endpoint or token, a server that is down, or a refused request each log one line and removal still succeeds. The server keeps the record while an unsettled plan run points at it, so settle a run before tearing down its worktree. `OPENTHROTTLE_WORKTREE_DEREGISTER=0` skips it.
 - **Active-run guard:** _before_ teardown, unless otd already refused, `destroy.sh` sends v1 the same call while the worktree still exists; the server checks runs before liveness, so it never prunes here. `SKIPPED_ACTIVE_RUN` refuses the removal. Fail-open; `OPENTHROTTLE_WORKTREE_ACTIVE_RUN_GUARD=0` skips it.
-- **Outcome telemetry:** once per action, as soon as the script returns, on every exit path — `error` if it exited non-zero, `abandoned` if called off ([why](https://github.com/openthrottle/monorepo/blob/main/docs/monorepo/skill-usage-telemetry-scope.md#reporting-an-outcome-from-a-skill)):
+- **Outcome telemetry:** once per action, as soon as the script returns, on every exit path — `error` if it exited non-zero, `abandoned` if called off (`ot` only checks the line, and otd's usage scan reads it from this transcript):
 
   ```bash
-  r="$(command -v skill-usage-outcome.cjs || echo "$(git rev-parse --show-toplevel 2>/dev/null)/plugins/openthrottle/bin/skill-usage-outcome.cjs")"; if [ -f "$r" ]; then node "$r" --skill ot-worktree --outcome success; fi
+  if command -v ot >/dev/null 2>&1; then ot skill-usage outcome --skill ot-worktree --outcome success; fi
   ```
 
 ### Gotchas in OpenThrottle

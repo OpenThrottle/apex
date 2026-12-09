@@ -17,6 +17,7 @@ mod phone_access;
 mod project;
 mod repo;
 mod settings;
+mod skill_usage;
 mod terminal;
 mod thread;
 mod thread_changes;
@@ -158,11 +159,37 @@ enum Command {
     /// Remove everything `ot` set up: the MCP registrations, the PATH links and the daemon, and
     /// with `--delete-data` the data folder. The macOS app's Uninstall runs it.
     Uninstall(uninstall::Args),
+    /// Report how a skill run ended: `ot skill-usage outcome --skill X --outcome success|error|
+    /// abandoned`. Only checks its arguments and always exits 0; otd reads the line back from the
+    /// agent's transcript (plan 01a25698).
+    SkillUsage {
+        #[command(subcommand)]
+        action: skill_usage::Action,
+    },
     /// Import data from another OpenThrottle version into apex's SQLite file.
     Import {
         #[command(subcommand)]
         from: ImportFrom,
     },
+}
+
+/// Exit for arguments clap rejects. `ot skill-usage …` must never fail the skill that runs it, so
+/// there a parse error (an unknown flag, a missing value) is a warning and exit 0; help and
+/// version print as usual.
+fn parse_failed(error: &clap::Error) -> ! {
+    use clap::error::ErrorKind;
+    let help = matches!(
+        error.kind(),
+        ErrorKind::DisplayHelp
+            | ErrorKind::DisplayVersion
+            | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+    );
+    if !help && std::env::args().nth(1).as_deref() == Some("skill-usage") {
+        let message = error.kind().as_str().unwrap_or("bad arguments");
+        skill_usage::warn(message);
+        std::process::exit(0);
+    }
+    error.exit()
 }
 
 #[derive(Debug, Subcommand)]
@@ -217,7 +244,11 @@ struct V1Args {
 }
 
 fn main() -> anyhow::Result<()> {
-    match Cli::parse().command {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) => parse_failed(&error),
+    };
+    match cli.command {
         Command::Hook { event } => hook(&event),
         Command::Doctor(args) => doctor::run(&args),
         Command::Triage(args) => triage::run(&args),
@@ -242,6 +273,10 @@ fn main() -> anyhow::Result<()> {
         Command::Browser { action } => browser::run(action),
         Command::Mcp(args) => mcp::run(args),
         Command::Uninstall(args) => uninstall::run(&args),
+        Command::SkillUsage { action } => {
+            skill_usage::run(action);
+            Ok(())
+        }
         Command::Import {
             from: ImportFrom::V1(args),
         } => import_v1(&args),

@@ -160,7 +160,7 @@ pub use textgen::{
     TextGenConfig, TextGenKey, TextGenMode, TextGenProvider, TextGenState, TextGenTest,
     TextGenUpdate, TextGeneration,
 };
-pub use usage::{UsageCostByType, UsageSummary};
+pub use usage::{SKILL_USAGE_DEFAULT_DAYS, SkillUsageSummary, UsageCostByType, UsageSummary};
 pub use uuid::Uuid;
 pub use wake::{WakeSetting, WakeSettingUpdate};
 
@@ -1870,6 +1870,19 @@ pub trait OtApi {
         range: UsageRange,
         provider: Option<String>,
     ) -> RpcResult<UsageSummary>;
+
+    /// Skill calls per skill (plan 01a25698), read from the Claude Code and Codex transcripts:
+    /// how many, how they ended (`none` for a call that reported no outcome) and how they were
+    /// made (the agent's tool, a typed command, a subagent). The window is `[start, end)`; `end`
+    /// defaults to now and `start` to 30 days before `end`. With `agent` (`claude` or `codex`),
+    /// that agent's calls only. A start at or after the end is `INVALID`.
+    #[method(name = "usage.skills", param_kind = map)]
+    async fn usage_skills(
+        &self,
+        start: Option<UnixMillis>,
+        end: Option<UnixMillis>,
+        agent: Option<String>,
+    ) -> RpcResult<SkillUsageSummary>;
 
     /// Scan the transcripts for new usage now. Returns `true` once the scan finished, or `false`
     /// if it is still running after a few seconds (it carries on; `usage.summary` shows it later).

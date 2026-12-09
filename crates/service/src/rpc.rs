@@ -47,7 +47,7 @@ use ot_api::{
     RepositoryActivity, RepositoryOverrides, RepositorySkills, ResolvedItem, RpcResult, RunSettled,
     RunTarget, ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
     ScheduledWorktree, ScheduledWorktreeSize, SessionActivity, SessionContext, SessionCost,
-    SessionSettings, SessionTarget, SessionToolCall, SettingEntry, SkillFolder,
+    SessionSettings, SessionTarget, SessionToolCall, SettingEntry, SkillFolder, SkillUsageSummary,
     SourceControlStatus, TerminalForeground, TerminalId, TerminalScreenText, TerminalSearchResult,
     TerminalSummary, TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings,
     UsageSummary, Uuid, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent,
@@ -2490,6 +2490,22 @@ impl OtApiServer for Service {
         self.usage_summary(range, provider)
             .await
             .map_err(store_error)
+    }
+
+    async fn usage_skills(
+        &self,
+        start: Option<UnixMillis>,
+        end: Option<UnixMillis>,
+        agent: Option<String>,
+    ) -> RpcResult<SkillUsageSummary> {
+        let agent = agent
+            .map(|agent| agent.trim().to_ascii_lowercase())
+            .filter(|agent| !agent.is_empty());
+        let window = crate::usage::skill_window(start, end, agent);
+        if window.start >= window.end {
+            return invalid("start must be before end");
+        }
+        self.usage_skills(window).await.map_err(store_error)
     }
 
     async fn usage_refresh(&self) -> RpcResult<bool> {

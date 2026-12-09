@@ -104,11 +104,11 @@ OPENTHROTTLE_PERSONAL_SKILLS_DIR=/path/to/my/skills bash <path>/scripts/sync.sh
 
 ## In OpenThrottle repos
 
-- **Report the outcome when `sync.sh --check` passes** ([why](https://github.com/openthrottle/monorepo/blob/main/docs/monorepo/skill-usage-telemetry-scope.md#reporting-an-outcome-from-a-skill)): `success`; `error` if it still
+- **Report the outcome when `sync.sh --check` passes** (`ot` only checks the line, and otd's usage scan reads it from this transcript): `success`; `error` if it still
   fails when you stop; `abandoned` if no layout change was needed. Fail-open in any repo.
 
   ```bash
-  r="$(command -v skill-usage-outcome.cjs || echo "$(git rev-parse --show-toplevel 2>/dev/null)/plugins/openthrottle/bin/skill-usage-outcome.cjs")"; if [ -f "$r" ]; then node "$r" --skill ot-skill-sync --outcome success; fi
+  if command -v ot >/dev/null 2>&1; then ot skill-usage outcome --skill ot-skill-sync --outcome success; fi
   ```
 
 - OT's shared skills come from `openthrottle/monorepo`, lockfile-managed per repo: `npx skills add openthrottle/monorepo --skill <skill_name> --agent universal`.

@@ -7,6 +7,7 @@
 //!   shrank below the cursor's size (rewritten) ──▶ read from 0 with a fresh context
 //!   otherwise ──▶ read from the cursor's offset with its saved context
 //!   complete lines only: a torn last line is left for the next scan
+//!   skill calls and outcomes first, in their own transaction (Store::record_skill_events)
 //!   entries in chunks of INSERT_CHUNK, each its own transaction; the last carries the cursor
 //!   (Store::record_usage_scan), so a long catch-up releases the writer between chunks
 //! ```
@@ -22,7 +23,7 @@ use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use ot_jobs::{HandlerError, Job, Jobs, JobsError};
-use ot_store::domain::{UnixMillis, UsageCursor, UsageEntry};
+use ot_store::domain::{SkillEvent, UnixMillis, UsageCursor, UsageEntry};
 use ot_store::{Store, StoreError};
 use tokio_util::sync::CancellationToken;
 
@@ -63,12 +64,17 @@ pub struct ScanReport {
     pub files_read: u64,
     /// Calls stored that were not stored before.
     pub entries_added: u64,
+    /// Skill calls stored that were not stored before.
+    pub skill_calls_added: u64,
+    /// Skill outcomes stored that were not stored before.
+    pub skill_outcomes_added: u64,
 }
 
 /// One file's new usage and where its cursor moves to.
 #[derive(Debug)]
 struct FileRead {
     entries: Vec<UsageEntry>,
+    skills: Vec<SkillEvent>,
     cursor: UsageCursor,
 }
 
@@ -154,6 +160,7 @@ fn read_file(
     let mut file = BufReader::new(File::open(path)?);
     file.seek(SeekFrom::Start(offset))?;
     let mut entries = Vec::new();
+    let mut skills = Vec::new();
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -167,9 +174,11 @@ fn read_file(
             continue;
         };
         entries.extend(reader.read_line(&mut context, &value));
+        skills.extend(reader.read_skills(&mut context, &value));
     }
     Ok(Some(FileRead {
         entries,
+        skills,
         cursor: UsageCursor {
             path: path.display().to_string(),
             provider: reader.provider().to_owned(),
@@ -253,6 +262,10 @@ impl UsageScanner {
                         continue;
                     }
                 };
+                // Skill events first: they are kept once whatever happens to the cursor after.
+                let skills = self.store.record_skill_events(&read.skills).await?;
+                report.skill_calls_added += skills.calls;
+                report.skill_outcomes_added += skills.outcomes;
                 report.entries_added += self.record(&read).await?;
                 report.files_read += 1;
             }
@@ -284,6 +297,8 @@ impl UsageScanner {
                     job_id = %job.id,
                     files = report.files_read,
                     added = report.entries_added,
+                    skill_calls = report.skill_calls_added,
+                    skill_outcomes = report.skill_outcomes_added,
                     "usage scan finished"
                 );
                 Ok(())

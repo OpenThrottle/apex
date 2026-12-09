@@ -5,11 +5,12 @@
 
 use std::path::{Path, PathBuf};
 
-use ot_store::domain::UsageEntry;
+use ot_store::domain::{SkillCallPath, SkillEvent, SkillOutcome, UsageEntry};
 use serde_json::Value;
 
 use crate::pricing::{CallTokens, Pricing};
 use crate::reader::{FileContext, TranscriptReader, count, file_stem, parse_timestamp};
+use crate::skills::{Place, Remotes, branch, is_skill_name, outcome_reports};
 
 /// The provider id.
 pub const CLAUDE: &str = "claude";
@@ -25,16 +26,23 @@ const STANDARD_GEOGRAPHIES: [&str; 2] = ["global", "not_available"];
 const US_GEOGRAPHY: &str = "us";
 const US_GEOGRAPHY_MULTIPLIER: f64 = 1.1;
 
+/// The text Claude Code puts first in a skill's expanded instructions.
+const SKILL_BASE: &str = "Base directory for this skill:";
+
 /// Reads Claude Code transcripts.
 #[derive(Debug)]
 pub struct ClaudeReader {
     roots: Vec<PathBuf>,
+    remotes: Remotes,
 }
 
 impl ClaudeReader {
     #[must_use]
-    pub const fn new(roots: Vec<PathBuf>) -> Self {
-        Self { roots }
+    pub fn new(roots: Vec<PathBuf>) -> Self {
+        Self {
+            roots,
+            remotes: Remotes::default(),
+        }
     }
 
     /// `$CLAUDE_CONFIG_DIR/projects`, else `~/.claude/projects`.
@@ -180,6 +188,149 @@ impl TranscriptReader for ClaudeReader {
             cost_estimated,
         }]
     }
+
+    fn read_skills(&self, context: &mut FileContext, line: &Value) -> Vec<SkillEvent> {
+        let kind = line.get("type").and_then(Value::as_str);
+        if !matches!(kind, Some("assistant" | "user")) {
+            return Vec::new();
+        }
+        let Some(at) = parse_timestamp(line.get("timestamp")) else {
+            return Vec::new();
+        };
+        // A subagent's lines carry its parent's session id.
+        let sidechain = line.get("isSidechain").and_then(Value::as_bool) == Some(true);
+        let place = || Place {
+            agent: CLAUDE,
+            session_id: context.session_id.clone().unwrap_or_default(),
+            path: if sidechain {
+                SkillCallPath::Subagent
+            } else {
+                SkillCallPath::Tool
+            },
+            remote: self
+                .remotes
+                .of(line.get("cwd").and_then(Value::as_str).unwrap_or_default()),
+            branch: branch(line.get("gitBranch").and_then(Value::as_str)),
+            at,
+        };
+        if kind == Some("assistant") {
+            // A typed command expands before the agent answers; after that it is not pending.
+            context.pending_command = None;
+            let found = tool_uses(line);
+            if found.is_empty() {
+                return Vec::new();
+            }
+            let place = place();
+            return found
+                .into_iter()
+                .map(|found| match found {
+                    Found::Call { key, skill } => place.call(&key, &skill, SkillCallPath::Tool),
+                    Found::Outcome {
+                        key,
+                        report: (skill, outcome),
+                    } => place.outcome(key, skill, outcome),
+                })
+                .collect();
+        }
+        let content = line
+            .get("message")
+            .and_then(|message| message.get("content"));
+        let text = text_of(content);
+        if let Some(name) = command_name(&text) {
+            context.pending_command = Some(name.to_owned()).filter(|name| is_skill_name(name));
+            return Vec::new();
+        }
+        // A typed `/skill` expands to a meta line with the skill's instructions. The `Skill` tool
+        // expands the same way, but names its tool use and comes after an assistant line.
+        let meta = line.get("isMeta").and_then(Value::as_bool) == Some(true);
+        if !meta || line.get("sourceToolUseID").is_some() || !text.starts_with(SKILL_BASE) {
+            return Vec::new();
+        }
+        let Some(skill) = context.pending_command.take() else {
+            return Vec::new();
+        };
+        let Some(key) = line.get("uuid").and_then(Value::as_str) else {
+            return Vec::new();
+        };
+        vec![place().call(key, &skill, SkillCallPath::Command)]
+    }
+}
+
+/// The text of a message's content: a string, or its text blocks joined.
+fn text_of(content: Option<&Value>) -> String {
+    match content {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(blocks)) => blocks
+            .iter()
+            .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+            .filter_map(|block| block.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// The `/name` in a typed command's `<command-name>/name</command-name>`.
+fn command_name(text: &str) -> Option<&str> {
+    let (_, rest) = text.split_once("<command-name>")?;
+    let (name, _) = rest.split_once("</command-name>")?;
+    Some(name.trim().trim_start_matches('/'))
+}
+
+/// What one tool use says about skills, before it is placed in its session.
+enum Found {
+    Call {
+        key: String,
+        skill: String,
+    },
+    Outcome {
+        key: String,
+        report: (String, SkillOutcome),
+    },
+}
+
+/// Skill calls through the `Skill` tool, and outcomes reported from a `Bash` command.
+fn tool_uses(line: &Value) -> Vec<Found> {
+    let Some(Value::Array(blocks)) = line.get("message").and_then(|m| m.get("content")) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for block in blocks {
+        if block.get("type").and_then(Value::as_str) != Some("tool_use") {
+            continue;
+        }
+        let Some(id) = block.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let input = |name: &str| {
+            block
+                .get("input")
+                .and_then(|input| input.get(name))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+        };
+        match block.get("name").and_then(Value::as_str) {
+            Some("Skill") => {
+                let skill = input("skill").trim();
+                if is_skill_name(skill) {
+                    found.push(Found::Call {
+                        key: id.to_owned(),
+                        skill: skill.to_owned(),
+                    });
+                }
+            }
+            Some("Bash") => {
+                for (index, report) in outcome_reports(input("command")).into_iter().enumerate() {
+                    found.push(Found::Outcome {
+                        key: format!("{id}:{index}"),
+                        report,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    found
 }
 
 #[cfg(test)]

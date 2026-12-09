@@ -4,6 +4,10 @@
     "pr": ""
   },
   "enabledMcpjsonServers": [],
+  "enabledPlugins": {
+    "openthrottle@openthrottle": false,
+    "openthrottle@openthrottle-dev": false
+  },
   "hooks": {
     "WorktreeCreate": [
       {

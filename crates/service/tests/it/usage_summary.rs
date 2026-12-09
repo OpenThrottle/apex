@@ -129,3 +129,85 @@ async fn the_provider_filter_narrows_everything_but_the_provider_list() -> anyho
     assert_eq!(unknown["totals"]["costUsd"], Value::Null);
     Ok(())
 }
+
+/// `usage.skills` (plan 01a25698): per skill over a window, with the agent filter.
+#[tokio::test]
+async fn skill_usage_counts_calls_per_skill_over_a_window() -> anyhow::Result<()> {
+    use ot_api::domain::{SkillCall, SkillCallPath, SkillEvent, SkillOutcome, SkillOutcomeReport};
+
+    let dir = tempfile::tempdir()?;
+    let config = Config {
+        model_dir: dir.path().join("no-model"),
+        ..Config::default()
+    };
+    let service = Service::open(&dir.path().join("otd.db"), config).await?;
+    let now = now_millis();
+    let call = |agent: &str, key: &str, skill: &str, ago: i64| {
+        SkillEvent::Call(SkillCall {
+            agent: agent.to_owned(),
+            call_key: key.to_owned(),
+            session_id: format!("{agent}-session"),
+            skill: skill.to_owned(),
+            path: SkillCallPath::Tool,
+            remote: None,
+            branch: None,
+            called_at: UnixMillis(now - ago),
+        })
+    };
+    service
+        .store()
+        .record_skill_events(&[
+            call("claude", "a", "ot-plans", 2 * HOUR_MILLIS),
+            call("claude", "b", "ot-plans", 3 * DAY_MILLIS),
+            call("codex", "c", "github-commit", HOUR_MILLIS),
+            call("claude", "old", "ot-plans", 45 * DAY_MILLIS),
+            SkillEvent::Outcome(SkillOutcomeReport {
+                agent: "claude".to_owned(),
+                outcome_key: "o".to_owned(),
+                session_id: "claude-session".to_owned(),
+                skill: "ot-plans".to_owned(),
+                outcome: SkillOutcome::Success,
+                at: UnixMillis(now - HOUR_MILLIS),
+            }),
+        ])
+        .await?;
+    let module = service.into_rpc();
+    let skills = |params: Value| {
+        let module = &module;
+        async move {
+            let mut object = ObjectParams::new();
+            if let Value::Object(map) = params {
+                for (name, value) in map {
+                    object.insert(&name, value)?;
+                }
+            }
+            anyhow::Ok(module.call::<_, Value>("usage.skills", object).await?)
+        }
+    };
+
+    // The default window is the last 30 days.
+    let all = skills(json!({})).await?;
+    assert_eq!(all["calls"], 3);
+    assert_eq!(all["skills"][0]["skill"], "ot-plans");
+    assert_eq!(all["skills"][0]["calls"], 2);
+    assert_eq!(
+        all["skills"][0]["outcomes"],
+        json!({ "success": 1, "error": 0, "abandoned": 0, "none": 1 })
+    );
+    assert_eq!(
+        all["skills"][0]["paths"],
+        json!({ "tool": 2, "command": 0, "subagent": 0 })
+    );
+
+    let codex = skills(json!({ "agent": "Codex" })).await?;
+    assert_eq!(codex["agent"], "codex");
+    assert_eq!(codex["skills"].as_array().map(Vec::len), Some(1));
+    assert_eq!(codex["skills"][0]["skill"], "github-commit");
+
+    let wide = skills(json!({ "start": now - 60 * DAY_MILLIS })).await?;
+    assert_eq!(wide["calls"], 4);
+
+    let backwards = skills(json!({ "start": now, "end": now - 1 })).await;
+    assert!(backwards.is_err());
+    Ok(())
+}

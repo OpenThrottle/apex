@@ -1,9 +1,11 @@
-//! `usage.summary` and `usage.refresh` (plan ed3dae8b).
+//! `usage.summary` and `usage.refresh` (plan ed3dae8b), and `usage.skills` (plan 01a25698).
 
 use std::time::Duration;
 
-use ot_api::domain::{UsageAggregate, UsageGroup, UsageRange};
-use ot_api::{UsageCostByType, UsageSummary};
+use ot_api::domain::{
+    DAY_MILLIS, SkillUsageWindow, UnixMillis, UsageAggregate, UsageGroup, UsageRange,
+};
+use ot_api::{SKILL_USAGE_DEFAULT_DAYS, SkillUsageSummary, UsageCostByType, UsageSummary};
 use ot_jobs::JobStatus;
 use ot_store::StoreError;
 use ot_usage::{Pricing, local_window_now};
@@ -47,6 +49,20 @@ fn cache_savings(models: &[UsageGroup]) -> Option<f64> {
         .fold(None, |sum, saved| Some(sum.unwrap_or(0.0) + saved))
 }
 
+/// The window `usage.skills` reads: `end` defaulting to now, `start` to the default days before.
+pub(crate) fn skill_window(
+    start: Option<UnixMillis>,
+    end: Option<UnixMillis>,
+    agent: Option<String>,
+) -> SkillUsageWindow {
+    let end = end.unwrap_or_else(UnixMillis::now);
+    let start = start.unwrap_or(UnixMillis(
+        end.0
+            .saturating_sub(i64::from(SKILL_USAGE_DEFAULT_DAYS) * DAY_MILLIS),
+    ));
+    SkillUsageWindow { start, end, agent }
+}
+
 impl Service {
     pub(crate) async fn usage_summary(
         &self,
@@ -80,6 +96,22 @@ impl Service {
             models,
             buckets,
             bucket_labels: local.labels,
+            last_scanned_at: self.store.usage_last_scanned_at().await?,
+        })
+    }
+
+    /// Skill calls per skill over `window` (see [`skill_window`]).
+    pub(crate) async fn usage_skills(
+        &self,
+        window: SkillUsageWindow,
+    ) -> Result<SkillUsageSummary, StoreError> {
+        let skills = self.store.skill_usage(&window).await?;
+        Ok(SkillUsageSummary {
+            start: window.start,
+            end: window.end,
+            calls: skills.iter().map(|skill| skill.calls).sum(),
+            agent: window.agent,
+            skills,
             last_scanned_at: self.store.usage_last_scanned_at().await?,
         })
     }

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE skill_calls\n         SET (outcome, outcome_at) = (\n             SELECT o.outcome, o.at FROM skill_outcomes o\n             WHERE o.agent = skill_calls.agent AND o.session_id = skill_calls.session_id\n               AND o.skill = skill_calls.skill AND o.at >= skill_calls.called_at\n               AND NOT EXISTS (\n                   SELECT 1 FROM skill_calls n\n                   WHERE n.agent = skill_calls.agent AND n.session_id = skill_calls.session_id\n                     AND n.skill = skill_calls.skill AND n.called_at <= o.at\n                     AND (n.called_at > skill_calls.called_at\n                          OR (n.called_at = skill_calls.called_at AND n.id > skill_calls.id)))\n             ORDER BY o.at DESC, o.id DESC LIMIT 1)\n         WHERE agent = ?1 AND session_id = ?2 AND skill = ?3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "e96d5c5e60d221610837eae765d0b4f4977901e2b176ceab86656842672f58ac"
+}

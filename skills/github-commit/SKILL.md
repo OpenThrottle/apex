@@ -125,8 +125,8 @@ Task-Id: 00000000-0000-4000-8000-000000000002
 
 ### Report the outcome
 
-Once per invocation, on every exit path: `success` when the commit lands, `error` if it could not be made, `abandoned` if called off ([why](https://github.com/openthrottle/monorepo/blob/main/docs/monorepo/skill-usage-telemetry-scope.md#reporting-an-outcome-from-a-skill)):
+Once per invocation, on every exit path: `success` when the commit lands, `error` if it could not be made, `abandoned` if called off (`ot` only checks the line, and otd's usage scan reads it from this transcript):
 
 ```bash
-r="$(command -v skill-usage-outcome.cjs || echo "$(git rev-parse --show-toplevel 2>/dev/null)/plugins/openthrottle/bin/skill-usage-outcome.cjs")"; if [ -f "$r" ]; then node "$r" --skill github-commit --outcome success; fi
+if command -v ot >/dev/null 2>&1; then ot skill-usage outcome --skill github-commit --outcome success; fi
 ```
