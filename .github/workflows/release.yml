@@ -1,6 +1,8 @@
-# Release (ADR-19): a `v*` tag builds the signed, notarized macOS DMG, attaches it to the GitHub
-# release and uploads the iOS app to TestFlight. Tags only: nothing else triggers it, so a release
-# is the one deliberate macOS-minutes spend. Secrets and setup: docs/release.md.
+# Release (ADR-19): a `v*` tag builds the signed, notarized macOS DMG of the Dioxus app
+# (OpenThrottle), attaches it to the GitHub release and uploads its iPhone and iPad build to
+# TestFlight. The frozen SwiftUI app (OpenThrottle Beta) is not released (plan 9be2c046). Tags only:
+# nothing else triggers it, so a release is the one deliberate macOS-minutes spend. Secrets and
+# setup: docs/release.md.
 
 name: Release
 
@@ -24,10 +26,19 @@ jobs:
       IOS_PROFILE_B64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-ios
+      # rustup installs the toolchain pinned in rust-toolchain.toml (with llvm-tools, which `dx`
+      # strips with) on first use; the iOS target is added to that toolchain, not to stable.
+      - name: Add the iOS target
+        run: rustup target add aarch64-apple-ios
       - uses: Swatinem/rust-cache@v2
+
+      - name: Install dx at the dioxus version in Cargo.lock
+        # The cache restores ~/.cargo/bin, so this is a no-op when that version is already there.
+        run: |
+          set -euo pipefail
+          version="$(awk '/^name = "dioxus"$/ { getline; gsub(/[^0-9.]/, ""); print; exit }' Cargo.lock)"
+          cargo install dioxus-cli --version "$version" --locked
+          dx --version
 
       - name: Import the Developer ID certificate into a temporary keychain
         env:
@@ -46,27 +57,27 @@ jobs:
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
           rm "$RUNNER_TEMP/cert.p12"
 
-      - name: Package the macOS app and DMG
+      - name: Package OpenThrottle.app and its DMG
         env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-        run: cargo xtask package-macos
+        run: cargo xtask package-dioxus
 
       - name: Upload the DMG to the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          dmg="$(ls target/package/macos/*.dmg)"
+          dmg="$(ls target/package/dioxus-macos/*.dmg)"
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --title "$GITHUB_REF_NAME" --generate-notes
           gh release upload "$GITHUB_REF_NAME" "$dmg" --clobber
 
       - name: Package the iOS app and upload it to TestFlight
-        # Needs the Apple Distribution certificate in the same .p12 and a provisioning profile; skipped
-        # until IOS_PROVISIONING_PROFILE_BASE64 is set.
+        # Needs the Apple Distribution certificate in the same .p12 and an App Store provisioning
+        # profile for ai.openthrottle.apex.dioxus; skipped until IOS_PROVISIONING_PROFILE_BASE64 is set.
         if: ${{ env.IOS_PROFILE_B64 != '' }}
         env:
           IOS_SIGNING_IDENTITY: ${{ secrets.IOS_SIGNING_IDENTITY }}
         run: |
           set -euo pipefail
           echo "$IOS_PROFILE_B64" | base64 --decode > "$RUNNER_TEMP/profile.mobileprovision"
-          IOS_PROVISIONING_PROFILE="$RUNNER_TEMP/profile.mobileprovision" cargo xtask package-ios
+          IOS_PROVISIONING_PROFILE="$RUNNER_TEMP/profile.mobileprovision" cargo xtask package-dioxus-mobile --upload

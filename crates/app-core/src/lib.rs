@@ -420,7 +420,7 @@ pub use skills_settings::{
     HiddenSkillRowView, SkillChoiceView, SkillOverrideRowView, SkillsInput, SkillsRepositoryView,
     SkillsView, skill_name_problem,
 };
-pub use source::{SourceError, source_from_env};
+pub use source::{SourceError, TokenStore, source_from_env, source_from_env_with};
 pub use source_control::{
     ForgeChoiceView, ForgeCredentialView, ForgeKindView, ForgeRowView, HostMappingView,
     HostMappingsView, SourceControlCredential, SourceControlInput, SourceControlRowInfo,

@@ -3,8 +3,9 @@
 ADR-19 sets the shape: macOS ships as a notarized Developer ID DMG, iOS through TestFlight, no App
 Store. Since 2026-12-07 (plan 9be2c046, overriding ADR-22) both ship the Dioxus
 app as **OpenThrottle**; the frozen SwiftUI app ships as **OpenThrottle Beta**, a window with no daemon of
-its own. In-app updates are not built yet. `.github/workflows/release.yml` still runs `package-macos` and
-`package-ios`, the Beta builds, until it is moved to `package-dioxus`.
+its own. In-app updates are not built yet. `.github/workflows/release.yml` releases only OpenThrottle
+(`package-dioxus` and `package-dioxus-mobile --upload`); Beta is no longer released, and
+`package-macos` and `package-ios` remain for building it locally.
 
 **An Apple Developer Program membership (paid, per year) is required** for everything marked "needs
 membership" below: the Developer ID certificate, notarization, the iOS distribution certificate, the
@@ -118,9 +119,10 @@ git tag v0.1.0 && git push origin v0.1.0
 ```
 
 `.github/workflows/release.yml` runs on `v*` tags only. It imports the certificate into a temporary
-keychain, runs `cargo xtask package-macos` (build, sign with the hardened runtime, DMG, notarize,
-staple), uploads the DMG to the GitHub release (created as a draft if missing), and, when the iOS
-profile secret exists, runs `cargo xtask package-ios`, which uploads to TestFlight. The tag becomes the
+keychain, installs `dx` at the `dioxus` version in `Cargo.lock`, runs `cargo xtask package-dioxus`
+(bundle, add the daemon, sign with the hardened runtime, DMG, notarize, staple), uploads the DMG to the
+GitHub release (created as a draft if missing), and, when the iOS profile secret exists, runs
+`cargo xtask package-dioxus-mobile --upload`, which signs the IPA and uploads it to TestFlight. The tag becomes the
 bundle version (`v1.2.3-rc.1` becomes `1.2.3`); the run number becomes the build number.
 
 ## Secrets (repository settings, Actions)
@@ -133,21 +135,25 @@ bundle version (`v1.2.3-rc.1` becomes `1.2.3`); the run number becomes the build
 | `APPLE_API_KEY_ID` | yes | App Store Connect API key id (Users and Access, Integrations, Team Keys) |
 | `APPLE_API_ISSUER` | yes | The issuer UUID on that same page |
 | `APPLE_API_KEY_P8` | yes | The full text of `AuthKey_<id>.p8` (downloadable once). Used for notarization and the TestFlight upload |
-| `IOS_PROVISIONING_PROFILE_BASE64` | yes | `base64 -i profile.mobileprovision`, an App Store distribution profile for `ai.openthrottle.apex.swiftui`. The iOS step is skipped while this is unset |
+| `IOS_PROVISIONING_PROFILE_BASE64` | yes | `base64 -i profile.mobileprovision`, an App Store distribution profile for `ai.openthrottle.apex.dioxus`. The iOS step is skipped while this is unset |
 | `IOS_SIGNING_IDENTITY` | yes | e.g. `Apple Distribution: Name (TEAMID)` |
 
 The API key needs the App Manager role or higher for TestFlight uploads. Register the bundle id
-`ai.openthrottle.apex.swiftui` and create the app record in App Store Connect once, by hand.
+`ai.openthrottle.apex.dioxus` and create the app record in App Store Connect once, by hand.
 
 ## Running the steps locally
 
 ```bash
-cargo xtask package-macos --version 0.1.0   # ad hoc unless APPLE_SIGNING_IDENTITY is set
-cargo xtask package-ios                      # builds the device app; signs and uploads only with credentials
+cargo xtask package-dioxus --version 0.1.0   # ad hoc unless APPLE_SIGNING_IDENTITY is set
+cargo xtask package-dioxus-mobile            # the device app; signed into an IPA only with credentials
+cargo xtask package-dioxus-mobile --upload   # and to TestFlight (needs the API key variables)
 ```
 
-Outputs land in `target/package/macos/` (`OpenThrottle.app`, `OpenThrottle-<version>-macos-arm64.dmg`)
-and `target/package/ios/`. The commands read the same variables as the workflow: `APPLE_SIGNING_IDENTITY`;
+Outputs land in `target/package/dioxus-macos/` (`OpenThrottle.app`, `OpenThrottle-<version>-macos-arm64.dmg`)
+and `target/package/dioxus-ios/`. `dx` must match the `dioxus` version in `Cargo.lock`
+(`cargo install dioxus-cli --version <it> --locked`, see [applications/AGENTS.md](../applications/AGENTS.md)).
+`package-macos` and `package-ios` build the Beta the same way into `target/package/macos/` and
+`target/package/ios/`. The commands read the same variables as the workflow: `APPLE_SIGNING_IDENTITY`;
 `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` plus `APPLE_API_KEY_P8` (or `APPLE_API_KEY_PATH`, a `.p8` file);
 `IOS_SIGNING_IDENTITY` and `IOS_PROVISIONING_PROFILE` (a path). Notarization needs a real identity.
 A Developer ID build uses `native/apple/OpenThrottle.entitlements`: hardened runtime, no exceptions.
@@ -159,7 +165,7 @@ The Rust targets must be installed: `rustup target add aarch64-apple-ios`.
 - **The app icon is a placeholder, and the TestFlight upload is unverified.** The build compiles
   `native/apple/Assets.xcassets` with `xcrun actool` into `Assets.car` and merges the icon keys
   (`CFBundleIconName`, `CFBundleIcons`) into the Info.plist, so no Xcode project is needed for that. Not
-  yet checked: a real App Store Connect validation of the plain-`swiftc` bundle. If it rejects something
+  yet checked: a real App Store Connect validation of the `dx`-built bundle. If it rejects something
   `actool` cannot fix, generate an Xcode project (XcodeGen or Tuist) for the iOS archive only.
 - iOS `altool --upload-app` is the upload path; Apple has deprecated it in favour of `iTMSTransporter`,
   but it still accepts API keys.

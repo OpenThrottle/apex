@@ -39,3 +39,9 @@ tokio.workspace = true
 # Reading the bundled `ot doctor --json` for "Claude Code not found" (`src/claude_code.rs`).
 serde.workspace = true
 serde_json.workspace = true
+
+# The iPhone keeps its pairing token in the Keychain (`src/keychain.rs`) and hands a QR scan's
+# result back to the pairing screen over a oneshot channel (`src/qr_scan.rs`).
+[target.'cfg(target_os = "ios")'.dependencies]
+security-framework.workspace = true
+tokio.workspace = true

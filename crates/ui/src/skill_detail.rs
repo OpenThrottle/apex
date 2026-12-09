@@ -31,7 +31,9 @@ pub fn SkillDetailScreen(view: RepositorySkillDetailView) -> Element {
     let wide: Wide = use_context();
     let wide = wide.0();
     // The rail is a column only with room left for the file beside it and the properties.
-    let roomy = wide && try_use_context::<crate::common::Roomy>().is_none_or(|roomy| roomy.0());
+    // The hook runs on every render: behind `wide &&` it would be skipped once the window is narrow.
+    let roomy_context = try_use_context::<crate::common::Roomy>();
+    let roomy = wide && roomy_context.is_none_or(|roomy| roomy.0());
     let mut rail_open = use_signal(|| false);
     // Another skill (stepped to, or picked in the rail) closes the sheet.
     use_effect(use_reactive!(|view| {

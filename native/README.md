@@ -9,8 +9,8 @@
   `swiftc`, no Xcode project.
   `DaemonService.swift` and `MenuBarContent.swift` (macOS only) register `otd` as a login item and draw
   the menu-bar status item (ADR-12), whose menu also carries the quick actions (New Thread, New
-  Repository, New Scheduled Run). `cargo xtask package-macos` / `package-ios` build the release
-  bundles; see [docs/release.md](../docs/release.md).
+  Repository, New Scheduled Run). `cargo xtask package-macos` / `package-ios` build its bundles,
+  which are no longer released; see [docs/release.md](../docs/release.md).
   `CommandLineTools.swift` (macOS only) runs the bundled `ot` for the Settings rows (`ot cli`, `ot mcp`),
   retries `ot cli install` through an administrator prompt on exit 77, runs `ot mcp repair` at every
   launch and shows the one-time "Connect Claude Code" sheet.

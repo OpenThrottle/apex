@@ -132,8 +132,8 @@ enum Command {
         #[arg(long)]
         version: Option<String>,
     },
-    /// Install the packaged macOS app as a first install and then as updates, under its own
-    /// identity and a data folder in /tmp, and time each launch until its daemon answers.
+    /// Install the Dioxus app from package-dioxus as a first install and then as updates, under its
+    /// own identity and a data folder in /tmp, and time each launch until its daemon answers.
     DaemonRepro {
         /// Updates to install after the first install.
         #[arg(long, default_value_t = 1)]

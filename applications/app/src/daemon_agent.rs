@@ -30,10 +30,20 @@ use tokio::sync::watch;
 
 use crate::daemon_health::{AgentState, Registration};
 
-/// The plist in `Contents/Library/LaunchAgents/`.
+/// The plist in `Contents/Library/LaunchAgents/`, unless `OT_DAEMON_AGENT_PLIST` names another:
+/// `cargo xtask daemon-repro` installs a copy of the app with its own agent (and sets it through
+/// `LSEnvironment`), so its runs never touch the installed app's daemon.
 const PLIST_NAME: &str = "ai.openthrottle.otd.plist";
-/// Where the bundled `otd` was last registered from, so an update is noticed.
-const STAMP_FILE: &str = ".openthrottle/apex/app-daemon-stamp";
+/// Where the bundled `otd` was last registered from, so an update is noticed: next to the socket,
+/// so a copy with its own `OTD_SOCKET` keeps its own.
+const STAMP_FILE: &str = "app-daemon-stamp";
+
+fn plist_name() -> String {
+    std::env::var("OT_DAEMON_AGENT_PLIST")
+        .ok()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| PLIST_NAME.to_owned())
+}
 
 /// What the UI asks of the agent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,7 +133,7 @@ fn packaged_bundle() -> Option<PathBuf> {
     let bundle = exe.parent()?.parent()?.parent()?.to_path_buf();
     bundle
         .join("Contents/Library/LaunchAgents")
-        .join(PLIST_NAME)
+        .join(plist_name())
         .is_file()
         .then_some(bundle)
 }
@@ -157,6 +167,8 @@ enum Reason {
 
 struct Agent {
     service: objc2::rc::Retained<SMAppService>,
+    /// The launchd label, from the plist's name.
+    label: String,
     socket: PathBuf,
     otd: PathBuf,
     stamp_file: PathBuf,
@@ -173,16 +185,18 @@ impl Agent {
         state: watch::Sender<AgentState>,
         asks: mpsc::Receiver<Ask>,
     ) -> Self {
-        let name = NSString::from_str(PLIST_NAME);
+        let plist = plist_name();
+        let name = NSString::from_str(&plist);
         // SAFETY: `agentServiceWithPlistName:` only reads the name; the plist is in this bundle.
         let service = unsafe { SMAppService::agentServiceWithPlistName(&name) };
         let socket = std::env::var_os("OTD_SOCKET")
             .map_or_else(|| home.join(".openthrottle/apex/otd.sock"), PathBuf::from);
         Self {
             service,
+            label: plan::label(&plist).to_owned(),
+            stamp_file: socket.with_file_name(STAMP_FILE),
             socket,
             otd: bundle.join("Contents/MacOS/otd"),
-            stamp_file: home.join(STAMP_FILE),
             state,
             asks,
             pending: Cell::new(None),
@@ -322,7 +336,7 @@ impl Agent {
                             return;
                         }
                     }
-                    plan::Step::Kickstart => kickstart(),
+                    plan::Step::Kickstart => kickstart(&self.label),
                     plan::Step::Reregister => {
                         self.unregister();
                         self.register();
@@ -432,10 +446,10 @@ fn stamp(otd: &Path) -> Option<String> {
 /// `launchctl kickstart`: start the job now if launchd has it and it is not running, which is all a
 /// daemon stopped with `ot daemon stop` needs. Cut short: on a job that keeps failing, launchctl
 /// blocks until the job's ThrottleInterval lets it try.
-fn kickstart() {
+fn kickstart(label: &str) {
     // SAFETY: getuid has no preconditions.
     let uid = unsafe { libc::getuid() };
-    let target = format!("gui/{uid}/{}", plan::label(PLIST_NAME));
+    let target = format!("gui/{uid}/{label}");
     let Ok(mut child) = Command::new("/bin/launchctl")
         .args(["kickstart", &target])
         .stdout(Stdio::null())

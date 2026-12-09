@@ -18,9 +18,10 @@ use crate::{
 };
 use ot_app_core::{ChatListView, ChatView};
 
-/// Tells the page's width class (the `700px` breakpoint of `app.css`) to Rust.
+/// Tells the page's width class to Rust: the opposite of `app.css`'s narrow query (700px or less, or a
+/// touch screen under 1024px, so a phone either way up and an upright iPad are narrow).
 const WIDE_LISTENER: &str = r"
-const query = window.matchMedia('(min-width: 701px)');
+const query = window.matchMedia('(min-width: 1024px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none)');
 dioxus.send(query.matches);
 query.addEventListener('change', (event) => dioxus.send(event.matches));
 await new Promise(() => {});

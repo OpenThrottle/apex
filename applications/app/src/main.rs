@@ -34,6 +34,8 @@
 //!   while the speech model is missing; `install` also presses Download (screenshots).
 //! - `OT_DICTATION_FAKE_MODEL=missing|fail|stuck` pretends the speech model is missing, to show its
 //!   download in Settings › Dictation (screenshots; see `SpeechDictationEngine.swift`).
+//! - On an iPhone with a camera the pairing screen scans the QR code `ot pair` shows, through the
+//!   SwiftUI app's scanner linked in as a static library (`build.rs`, `src/qr_scan.rs`).
 //! - `OT_APP_TERMINAL=new` opens a shell terminal in the terminal panel (screenshots);
 //!   `OT_APP_TERMINAL=close` opens the panel and closes the newest terminal's tab as Cmd+W does,
 //!   which asks first while its shell runs a job (screenshots of the close confirm; use with
@@ -92,11 +94,16 @@ mod daemon_health;
 
 mod dictation;
 
+mod qr_scan;
+
 #[cfg(all(feature = "desktop", target_os = "macos"))]
 mod daemon_agent;
 
 #[cfg(all(feature = "desktop", target_os = "macos"))]
 mod claude_code;
+
+#[cfg(target_os = "ios")]
+mod keychain;
 
 use std::path::PathBuf;
 
@@ -169,12 +176,26 @@ fn env_var(name: &str) -> Option<String> {
         })
 }
 
-/// The paired daemon's credentials: in the app sandbox on iOS, under `~/.openthrottle` elsewhere.
+/// The paired daemon's credentials: in the app sandbox on iOS (all but the token, which is in the
+/// Keychain: see [`token_store`]), under `~/.openthrottle` elsewhere.
 fn credentials_path() -> PathBuf {
     if cfg!(target_os = "ios") {
         home().join("Library/Application Support/remote.json")
     } else {
         home().join(".openthrottle/apex/remote.json")
+    }
+}
+
+/// Where the device token is kept instead of the credentials file: the Keychain on iOS. Elsewhere
+/// the token stays in the 0600 file.
+fn token_store() -> Option<&'static dyn ot_ui::TokenStore> {
+    #[cfg(target_os = "ios")]
+    {
+        Some(&keychain::Keychain)
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        None
     }
 }
 
@@ -188,12 +209,17 @@ struct Boot {
 }
 
 /// Whether to ask for a pairing code before starting: a remote source with no saved credentials
-/// and no code given in the environment.
+/// and no code given in the environment. With a token store (iOS), credentials that do not load,
+/// such as a file whose token is missing from the Keychain, also ask for a code.
 fn needs_pairing() -> bool {
     env_var("OT_SOURCE").as_deref() == Some("remote")
         && env_var("OT_PAIRING_PAYLOAD").is_none()
-        && env_var("OT_REMOTE_CREDENTIALS")
-            .is_some_and(|path| !std::path::Path::new(&path).exists())
+        && env_var("OT_REMOTE_CREDENTIALS").is_some_and(|path| {
+            let path = std::path::Path::new(&path);
+            !path.exists()
+                || token_store()
+                    .is_some_and(|tokens| ot_ui::load_credentials_with(path, Some(tokens)).is_err())
+        })
 }
 
 /// What this device is called on the daemon's Devices list until the user renames it.
@@ -211,7 +237,7 @@ fn device_name() -> String {
 /// code) is reported and ends the launch rather than silently showing demo data.
 fn source() -> Source {
     let env = |name: &str| env_var(name);
-    match ot_ui::source_from_env(&env, &home()) {
+    match ot_ui::source_from_env_with(&env, &home(), token_store()) {
         Ok(source) => source,
         Err(err) => {
             eprintln!("ot-app: {err}");
@@ -220,10 +246,13 @@ fn source() -> Source {
     }
 }
 
-/// The offline cache: the app sandbox's caches folder on iOS, `~/.openthrottle/apex/app-cache`
+/// The offline cache: `OT_APP_CACHE_DIR` when set (`cargo xtask daemon-repro` gives its copy of
+/// the app its own), else the app sandbox's caches folder on iOS, `~/.openthrottle/apex/app-cache`
 /// elsewhere.
 fn cache_dir() -> PathBuf {
-    if cfg!(target_os = "ios") {
+    if let Some(dir) = std::env::var_os("OT_APP_CACHE_DIR").filter(|dir| !dir.is_empty()) {
+        PathBuf::from(dir)
+    } else if cfg!(target_os = "ios") {
         home().join("Library/Caches/app-cache")
     } else {
         home().join(".openthrottle/apex/app-cache")
@@ -680,9 +709,10 @@ fn Root() -> Element {
         None => rsx! {
             PairingScreen {
                 device_name: device_name(),
+                scanner: qr_scan::scanner(),
                 on_paired: move |credentials: Credentials| {
                     let path = credentials_path_in_use();
-                    match ot_ui::save_credentials(&path, &credentials) {
+                    match ot_ui::save_credentials_with(&path, &credentials, token_store()) {
                         Ok(()) => paired.set(Some(ot_ui::remote_source(&credentials))),
                         // Connect anyway; the next launch asks for a code again.
                         Err(err) => {
