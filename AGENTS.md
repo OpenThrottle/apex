@@ -20,7 +20,7 @@ not port changes to it, and do not delete it (plan `9be2c046`, decided 2026-12-0
 ## Plans and decisions live in OpenThrottle
 
 Plans, tasks and the decisions behind them live in OpenThrottle (OT), never in Markdown files here. Use
-the `ot-plans` skill to read or update them and `ot-loop` to execute one. For apex, use apex's own MCP
+the `ot-plans` skill to read or update them and `ot-loop-apex` to execute one. For apex, use apex's own MCP
 server (`openthrottle-apex`, the `ot-mcp` binary), not v1's `openthrottle-mcp`: v1 data is imported
 and apex is being dogfooded. A gap or bug in it is worth reporting, not working around through v1. The rebuild itself is plan
 `9be2c046-27d7-4ba8-bf99-cb7f1dcb16d8`.

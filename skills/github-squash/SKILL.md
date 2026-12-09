@@ -35,7 +35,7 @@ git rev-parse --abbrev-ref --symbolic-full-name @{u}   # fails => no upstream =>
 git log --oneline @{u}..HEAD                            # what is unpushed, if there is an upstream
 ```
 
-**Pre-push** — what the `ot-loop` skill does, so the branch costs one CI run instead of N. Nothing
+**Pre-push** — what the `ot-loop-apex` skill does, so the branch costs one CI run instead of N. Nothing
 is on the remote, so the squash is invisible to everyone else and landing is a plain
 `git push -u <remote> <branch>`. Do **not** prompt for a force-push confirmation. The danger is
 total loss of whatever the squashed message leaves out.

@@ -3,7 +3,7 @@
 The MCP server for agents (ADR-03): Rust, `rmcp`, over stdio. It is a thin client of `otd`: every tool is a
 call (or a few) on the daemon's JSON-RPC API through `ot-client`, and it never opens the database. It
 serves v1 `openthrottle-mcp`'s core-loop tools (ADR-06) under v1's names, argument shapes and result keys
-(`{plan}`, `{tasks}`, `{run}`, `{claim: {messages}}`, ...), so the `ot-plans` and `ot-loop` skills keep working.
+(`{plan}`, `{tasks}`, `{run}`, `{claim: {messages}}`, ...), so the `ot-plans` and `ot-loop-apex` skills keep working.
 
 ## Finding the daemon
 
