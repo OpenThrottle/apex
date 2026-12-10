@@ -75,6 +75,11 @@ async fn each_tier_reaches_only_its_methods() -> anyhow::Result<()> {
     // No tier reaches what only the user may do.
     assert!(as_full.pairing_begin().await.is_err());
     assert!(as_full.agent_client_list().await.is_err());
+    // Nor a user's terminal: an agent reads one, it never clears it.
+    let refused = as_full
+        .terminals_clear(ot_client::TerminalId("any".to_owned()))
+        .await;
+    assert!(is_code(&refused, METHOD_NOT_FOUND), "{refused:?}");
 
     // A legacy ot-mcp with no token keeps the whole agent surface.
     let legacy = connect_unix_as_agent(&otd.socket, None).await?;

@@ -252,8 +252,22 @@ impl TerminalViewModel {
             return false;
         }
         match item {
-            TerminalOutput::Snapshot { data, start, end } => {
-                self.lock().snapshot(start, end, &data.0);
+            TerminalOutput::Snapshot {
+                data,
+                start,
+                end,
+                replace,
+            } => {
+                {
+                    let mut buffer = self.lock();
+                    if replace {
+                        // The terminal was cleared: its `end` may be exactly what the buffer has
+                        // seen, which alone would keep the old bytes.
+                        buffer.cleared(start, end, &data.0);
+                    } else {
+                        buffer.snapshot(start, end, &data.0);
+                    }
+                }
                 self.attach = Attach::Attached;
                 self.error = None;
             }
@@ -291,6 +305,18 @@ impl TerminalViewModel {
         vec![Effect::TerminalInput {
             terminal_id: self.summary.id.clone(),
             data,
+        }]
+    }
+
+    /// ⌘K: ask the daemon to clear the terminal. Nothing changes here until the cleared screen
+    /// arrives on the output stream, so every widget showing it (other tabs, other windows) draws
+    /// the same thing. An exited terminal has nothing to clear.
+    pub(crate) fn clear(&self) -> Vec<Effect> {
+        if !self.is_running() || !self.online {
+            return Vec::new();
+        }
+        vec![Effect::ClearTerminal {
+            terminal_id: self.summary.id.clone(),
         }]
     }
 
@@ -461,6 +487,7 @@ mod tests {
             data: ot_api::Base64Bytes(b"$ ".to_vec()),
             start: None,
             end: Some(2),
+            replace: false,
         }
     }
 

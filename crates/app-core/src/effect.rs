@@ -1218,6 +1218,10 @@ pub enum Effect {
         rows: u16,
         cols: u16,
     },
+    /// `terminals.clear`: drop the terminal's scrollback and the lines above its cursor.
+    ClearTerminal {
+        terminal_id: TerminalId,
+    },
     StopTerminal {
         terminal_id: TerminalId,
     },

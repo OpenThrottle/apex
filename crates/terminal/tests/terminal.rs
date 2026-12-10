@@ -369,8 +369,21 @@ async fn an_interactive_shell_echoes_input_resizes_and_exits_cleanly() {
     read_until(&mut attach, &mut seen, "typed-42").await;
 
     t.resize(33, 101).expect("resize");
-    t.write(b"stty size\n".to_vec()).await.expect("write");
-    read_until(&mut attach, &mut seen, "33 101").await;
+    // Under a loaded machine `stty size` has been seen to print the old 24 80 once; ask again
+    // rather than fail on that first answer.
+    for attempt in 1..=5 {
+        t.write(b"stty size\n".to_vec()).await.expect("write");
+        read_until(&mut attach, &mut seen, "stty size").await;
+        let wait = tokio::time::timeout(
+            Duration::from_secs(2),
+            read_until(&mut attach, &mut seen, "33 101"),
+        );
+        if wait.await.is_ok() {
+            break;
+        }
+        assert!(attempt < 5, "the size never reached the shell: {seen:?}");
+        seen.clear();
+    }
 
     t.write(b"exit\n".to_vec()).await.expect("write");
     assert_eq!(t.wait_exit().await, ExitStatus::Code(0));

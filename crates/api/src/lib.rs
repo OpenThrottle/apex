@@ -2928,6 +2928,14 @@ pub trait OtApi {
     #[method(name = "terminals.input", param_kind = map)]
     async fn terminals_input(&self, terminal_id: TerminalId, data: Base64Bytes) -> RpcResult<()>;
 
+    /// Clear a running terminal as ⌘K does in macOS Terminal (local clients only): its scrollback
+    /// and every row above the cursor's go, from the screen, `terminals.search` and
+    /// `terminals.readScreen` alike, and each `terminals.output` subscriber gets the cleared screen
+    /// as a `snapshot` with `replace`. A program on the alternate screen (vim, less) keeps it: the
+    /// call succeeds and changes nothing. `INVALID` once the terminal has exited.
+    #[method(name = "terminals.clear", param_kind = map)]
+    async fn terminals_clear(&self, terminal_id: TerminalId) -> RpcResult<()>;
+
     /// Search a terminal's scrollback and screen (a running or finished one) for the regex `query`.
     /// `caseSensitive` is exact: false matches any case, true only the case written. At most
     /// `maxMatches` (default and cap [`TERMINAL_SEARCH_MAX_MATCHES`]) come back, with `truncated`

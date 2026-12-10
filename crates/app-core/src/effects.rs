@@ -2576,6 +2576,7 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::LoadTerminals
         | Effect::TerminalInput { .. }
         | Effect::ResizeTerminal { .. }
+        | Effect::ClearTerminal { .. }
         | Effect::StopTerminal { .. }
         | Effect::RestartTerminal { .. }
         | Effect::DismissTerminal { .. }

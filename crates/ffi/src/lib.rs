@@ -1448,6 +1448,9 @@ pub enum Intent {
         rows: u16,
         cols: u16,
     },
+    ClearTerminal {
+        terminal_id: String,
+    },
     StopTerminal {
         terminal_id: String,
     },

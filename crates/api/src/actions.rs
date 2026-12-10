@@ -207,12 +207,19 @@ pub enum TerminalOutput {
     /// An older daemon sends its raw scrollback with `start`, the offset of `data[0]` in everything
     /// the terminal printed (plan a80e5bd0): a client that holds the bytes before
     /// `start + data.len()` adds only the rest and otherwise replaces what it holds. Neither: replace.
+    ///
+    /// `replace` set (plan 01a2599d): the terminal was cleared (`terminals.clear`) and `data` is the
+    /// cleared screen, rendered. The client replaces what it holds whatever `end` says: a clear
+    /// prints nothing, so `end` is often exactly what the client has drawn. It is a field, not a
+    /// variant of its own, so an older client, which ignores it, keeps its stream and its drawing.
     Snapshot {
         data: Base64Bytes,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         start: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         end: Option<u64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        replace: bool,
     },
     /// Raw bytes after the snapshot, in order.
     Data { data: Base64Bytes },

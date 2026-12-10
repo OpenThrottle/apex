@@ -10,6 +10,12 @@
 //! shortcuts, which the terminal's copy and paste use too) and, in debug builds, the Help menu
 //! whose items Dioxus handles by id. Window's Close is ours rather than the predefined one: Cmd+W
 //! closes the focused terminal's tab while a terminal has the keyboard (plan 74423800).
+//!
+//! Open Commander… carries Cmd+K on macOS only. Elsewhere Ctrl+K is the shell's kill-line in a
+//! focused terminal, and a menu accelerator would take it first: on Linux muda puts accelerators
+//! in a GTK accel group on the window, which GTK activates before the focused web view sees the
+//! key. The page's key handler opens the commander on Ctrl+K outside a terminal (`ot_ui`'s
+//! commander module), so the item needs no accelerator there.
 
 use std::cell::RefCell;
 
@@ -27,6 +33,13 @@ const TERMINAL: &str = "ot-toggle-terminal";
 const NEW_TERMINAL: &str = "ot-new-terminal";
 const CLOSE: &str = "ot-close-window";
 const BACK: &str = "ot-history-back";
+
+/// Open Commander…'s accelerator: Cmd+K on macOS, none elsewhere (see the module docs).
+const COMMANDER_ACCELERATOR: Option<&str> = if cfg!(target_os = "macos") {
+    Some("CmdOrCtrl+K")
+} else {
+    None
+};
 const FORWARD: &str = "ot-history-forward";
 
 /// The View menu's items, kept so their enabled state can follow the text size. Menus live on
@@ -49,7 +62,12 @@ thread_local! {
 }
 
 fn item(id: &str, label: &str, accelerator: &str) -> MenuItem {
-    MenuItem::with_id(id, label, true, accelerator.parse::<Accelerator>().ok())
+    optional_item(id, label, Some(accelerator))
+}
+
+fn optional_item(id: &str, label: &str, accelerator: Option<&str>) -> MenuItem {
+    let accelerator = accelerator.and_then(|key| key.parse::<Accelerator>().ok());
+    MenuItem::with_id(id, label, true, accelerator)
 }
 
 /// Dioxus's default Window and Edit menus.
@@ -142,7 +160,7 @@ pub(crate) fn menu_bar() -> Menu {
     // Nothing to go back or forward to until the first navigation.
     back.set_enabled(false);
     forward.set_enabled(false);
-    let commander = item(COMMANDER, "Open Commander…", "CmdOrCtrl+K");
+    let commander = optional_item(COMMANDER, "Open Commander…", COMMANDER_ACCELERATOR);
     let go = Submenu::new("Go", true);
     if let Err(err) = go.append_items(&[
         &back,
@@ -257,17 +275,29 @@ mod tests {
             "CmdOrCtrl+Digit0",
             "CmdOrCtrl+BracketLeft",
             "CmdOrCtrl+BracketRight",
-            "CmdOrCtrl+K",
             "CmdOrCtrl+KeyB",
             "CmdOrCtrl+KeyI",
             "CmdOrCtrl+KeyJ",
             "CmdOrCtrl+KeyW",
             "Ctrl+Shift+Backquote",
-        ] {
+        ]
+        .into_iter()
+        .chain(COMMANDER_ACCELERATOR)
+        {
             assert!(
                 accelerator.parse::<Accelerator>().is_ok(),
                 "{accelerator} does not parse"
             );
+        }
+    }
+
+    /// Off macOS, Ctrl+K stays with a focused terminal's shell: the menu must not bind it.
+    #[test]
+    fn commander_accelerator_is_mac_only() {
+        if cfg!(target_os = "macos") {
+            assert_eq!(COMMANDER_ACCELERATOR, Some("CmdOrCtrl+K"));
+        } else {
+            assert_eq!(COMMANDER_ACCELERATOR, None);
         }
     }
 }

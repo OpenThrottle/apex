@@ -15,10 +15,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::index::Line;
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::{Config, Term};
 use alacritty_terminal::vte::ansi::{
-    Handler, NamedPrivateMode, PrivateMode, Processor, StdSyncHandler,
+    Color, Handler, NamedPrivateMode, PrivateMode, Processor, StdSyncHandler,
 };
 
 use crate::snapshot;
@@ -187,6 +188,30 @@ impl Screen {
         self.observer.region = None;
     }
 
+    /// Clears like macOS Terminal's ⌘K: drops the history and every row above the cursor's, moving
+    /// the cursor's row to the top. The rows below it move up with it. A scrolling region is
+    /// ignored: the whole screen moves. Returns `false`, changing nothing, while the alternate
+    /// screen is shown: a full-screen program redraws it at its next update, so a clear there
+    /// would not last (plan 01a2599d).
+    pub(crate) fn clear(&mut self) -> bool {
+        if self.term.mode().contains(TermMode::ALT_SCREEN) {
+            return false;
+        }
+        let grid = self.term.grid_mut();
+        let rows = grid.screen_lines();
+        let up = usize::try_from(grid.cursor.point.line.0).unwrap_or(0);
+        if up > 0 {
+            let all = Line(0)..Line(i32::try_from(rows).unwrap_or(i32::MAX));
+            grid.scroll_up::<Color>(&all, up);
+            let shift = i32::try_from(up).unwrap_or(i32::MAX);
+            grid.cursor.point.line = Line(grid.cursor.point.line.0 - shift);
+            let saved = &mut grid.saved_cursor.point.line;
+            *saved = Line((saved.0 - shift).max(0));
+        }
+        grid.clear_history();
+        true
+    }
+
     /// The title the program set with OSC 0 or 2; `None` before one, after a reset or an empty title.
     pub(crate) fn title(&self) -> Option<String> {
         self.title
@@ -340,6 +365,41 @@ mod tests {
         assert_eq!(s.title().as_deref(), Some("vim"));
         s.feed(b"\x1b[23;0t");
         assert_eq!(s.title(), None);
+    }
+
+    #[test]
+    fn clear_moves_the_cursor_row_to_the_top_and_drops_history() {
+        let mut s = Screen::new(3, 10, 100);
+        // l1 and l2 scroll into history; the cursor goes back up to l4's row.
+        s.feed(b"l1\r\nl2\r\nl3\r\nl4\r\n$ ls\x1b[2;3H");
+        assert!(s.term().grid().history_size() > 0);
+        assert!(s.clear());
+        assert_eq!(s.term().grid().history_size(), 0);
+        assert_eq!(visible(&s), ["l4", "$ ls", ""]);
+        assert_eq!(cursor(&s), Point::new(Line(0), Column(2)));
+    }
+
+    #[test]
+    fn clear_on_the_top_row_only_drops_history() {
+        let mut s = Screen::new(2, 10, 100);
+        s.feed(b"a\r\nb\r\nc\x1b[1;1H");
+        assert!(s.clear());
+        assert_eq!(s.term().grid().history_size(), 0);
+        assert_eq!(visible(&s), ["b", "c"]);
+    }
+
+    #[test]
+    fn clear_ignores_the_alternate_screen() {
+        let mut s = Screen::new(3, 10, 100);
+        s.feed(b"l1\r\nl2\r\nl3\r\nl4\x1b[?1049h\x1b[2;1Hvim");
+        assert!(!s.clear());
+        assert_eq!(visible(&s), ["", "vim", ""]);
+        s.feed(b"\x1b[?1049l");
+        assert_eq!(
+            s.term().grid().history_size(),
+            1,
+            "the primary's history is kept"
+        );
     }
 
     #[test]

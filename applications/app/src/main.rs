@@ -706,12 +706,18 @@ fn Root() -> Element {
                     ot_ui::history_forward();
                 }
             } else if menu::is_commander(event) {
-                // Cmd+K: clears the terminal that has the keyboard, else opens the commander.
-                spawn(async move {
-                    if !ot_ui::terminal_takes_commander_key().await {
-                        ot_ui::toggle_commander();
-                    }
-                });
+                // Cmd+K on macOS: clears the terminal that has the keyboard, else opens the
+                // commander. Elsewhere the item has no accelerator (Ctrl+K is the shell's), so
+                // this is a click and always opens the commander.
+                if cfg!(target_os = "macos") {
+                    spawn(async move {
+                        if !ot_ui::terminal_takes_commander_key().await {
+                            ot_ui::toggle_commander();
+                        }
+                    });
+                } else {
+                    ot_ui::toggle_commander();
+                }
             } else if menu::is_sidebar(event) {
                 ot_ui::toggle_sidebar();
             } else if menu::is_session_details(event) {

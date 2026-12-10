@@ -23,7 +23,7 @@ use crate::model_download::ModelDownloadNotice;
 
 /// Cmd+K on macOS, Ctrl+K elsewhere, in the capture phase on the window. While a terminal has the
 /// keyboard the key is the terminal's: ⌘K clears it (`window.__otTerminalClear`, set by its
-/// widget), and Ctrl+K off macOS is left for the shell, where it is readline's kill-line.
+/// widget, sends `Intent::ClearTerminal` so the daemon clears it for every widget), and Ctrl+K off macOS is left for the shell, where it is readline's kill-line.
 const HOTKEY_LISTENER: &str = r"
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
 window.addEventListener('keydown', (event) => {

@@ -31,6 +31,9 @@ pub struct Scrollback {
     newlines: usize,
     /// Bytes trimmed off the front so far: the offset in the terminal's whole output of `bytes[0]`.
     dropped: u64,
+    /// The offset at the last [`Self::clear`]: a reader holding output up to it drew what was
+    /// cleared, so it gets no raw bytes and redraws from the rendered screen.
+    cleared_at: Option<u64>,
 }
 
 impl Scrollback {
@@ -42,7 +45,17 @@ impl Scrollback {
             bytes: VecDeque::new(),
             newlines: 0,
             dropped: 0,
+            cleared_at: None,
         }
+    }
+
+    /// Drops every byte kept, keeping [`Self::end`]: [`Self::since`] then gives nothing for an
+    /// offset up to here, so a reader that drew the cleared output redraws from the screen.
+    pub fn clear(&mut self) {
+        self.dropped = self.end();
+        self.bytes.clear();
+        self.newlines = 0;
+        self.cleared_at = Some(self.dropped);
     }
 
     /// Appends output, then trims to the limits.
@@ -76,9 +89,13 @@ impl Scrollback {
     }
 
     /// The bytes after offset `from` (in everything the terminal printed), while they are all
-    /// kept; `None` once the front of them was dropped, or for an offset not printed yet.
+    /// kept; `None` once the front of them was dropped, for an offset not printed yet, or for one
+    /// at or before the last [`Self::clear`].
     #[must_use]
     pub fn since(&self, from: u64) -> Option<Vec<u8>> {
+        if self.cleared_at.is_some_and(|at| from <= at) {
+            return None;
+        }
         let skip = usize::try_from(from.checked_sub(self.dropped)?).ok()?;
         (skip <= self.bytes.len()).then(|| self.bytes.iter().skip(skip).copied().collect())
     }
@@ -184,6 +201,25 @@ mod tests {
         assert_eq!(s.end(), 8);
         assert_eq!(s.since(1), None, "dropped");
         assert_eq!(s.since(2).as_deref(), Some(&b"cdefgh"[..]));
+    }
+
+    #[test]
+    fn clear_keeps_the_end_and_gives_nothing_up_to_it() {
+        let mut s = Scrollback::new(Limits::default());
+        s.push(b"a\nb\n");
+        s.clear();
+        assert!(s.is_empty());
+        assert_eq!((s.start(), s.end()), (4, 4));
+        assert_eq!(s.since(0), None, "before the clear");
+        assert_eq!(
+            s.since(4),
+            None,
+            "at the clear: the reader drew what was cleared"
+        );
+        s.push(b"c\n");
+        assert_eq!(s.snapshot(), b"c\n");
+        assert_eq!(s.since(4), None);
+        assert_eq!(s.since(5).as_deref(), Some(&b"\n"[..]), "after the clear");
     }
 
     #[test]

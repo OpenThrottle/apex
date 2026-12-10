@@ -1381,6 +1381,9 @@ pub trait AppClient: Send + Sync + 'static {
         rows: u16,
         cols: u16,
     ) -> impl Future<Output = Fallible<()>> + Send;
+    /// `terminals.clear`: drop the terminal's scrollback and everything above its cursor's line.
+    /// The cleared screen reaches every output subscriber as a replacing snapshot.
+    fn terminals_clear(&self, id: TerminalId) -> impl Future<Output = Fallible<()>> + Send;
     fn terminals_stop(
         &self,
         id: TerminalId,
@@ -3502,6 +3505,12 @@ impl AppClient for ot_client::Client {
 
     async fn terminals_resize(&self, id: TerminalId, rows: u16, cols: u16) -> Fallible<()> {
         OtApiClient::terminals_resize(self, id, rows, cols)
+            .await
+            .map_err(failure)
+    }
+
+    async fn terminals_clear(&self, id: TerminalId) -> Fallible<()> {
+        OtApiClient::terminals_clear(self, id)
             .await
             .map_err(failure)
     }

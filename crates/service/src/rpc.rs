@@ -4891,6 +4891,10 @@ impl OtApiServer for Service {
         self.terminals_input_impl(terminal_id, data).await
     }
 
+    async fn terminals_clear(&self, terminal_id: TerminalId) -> RpcResult<()> {
+        self.terminals_clear_impl(terminal_id)
+    }
+
     async fn terminals_search(
         &self,
         terminal_id: TerminalId,

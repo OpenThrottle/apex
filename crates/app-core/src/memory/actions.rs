@@ -33,6 +33,8 @@ pub(super) struct ActionState {
     /// What the clients sent, for tests.
     inputs: Vec<(TerminalId, Vec<u8>)>,
     resizes: Vec<(TerminalId, u16, u16)>,
+    /// The terminals `terminals.clear` cleared, in order.
+    clears: Vec<TerminalId>,
     /// `actions.run` calls answered, and `terminals.subscribeOutput` calls.
     runs: usize,
     output_subscriptions: usize,
@@ -645,6 +647,39 @@ impl MemoryDaemon {
         Ok(result)
     }
 
+    /// As the real daemon: a running terminal's output is dropped and every watcher gets the
+    /// cleared screen (here: nothing) as a replacing snapshot.
+    pub(super) fn terminal_clear_now(&self, id: &TerminalId) -> Fallible<()> {
+        let mut state = self.state();
+        let running = state
+            .actions_state
+            .terminals
+            .iter()
+            .find(|t| t.id == *id)
+            .ok_or_else(|| not_found("terminal"))?
+            .status
+            == TerminalStatus::Running;
+        if !running {
+            return Err(invalid("the terminal has exited"));
+        }
+        state.actions_state.clears.push(id.clone());
+        let end = state
+            .actions_state
+            .scrollback
+            .get_mut(id)
+            .map_or(0, |scrollback| std::mem::take(scrollback).len() as u64);
+        state.actions_state.send_output(
+            id,
+            &TerminalOutput::Snapshot {
+                data: Base64Bytes(Vec::new()),
+                start: None,
+                end: Some(end),
+                replace: true,
+            },
+        );
+        Ok(())
+    }
+
     pub(super) fn terminal_resize_now(
         &self,
         id: &TerminalId,
@@ -773,6 +808,7 @@ impl MemoryDaemon {
             data: Base64Bytes(data),
             start: raw,
             end: Some(end),
+            replace: false,
         });
         match terminal.status {
             TerminalStatus::Exited { exit } => {
@@ -844,6 +880,7 @@ impl MemoryDaemon {
                 data: Base64Bytes(data),
                 start: None,
                 end: Some(end),
+                replace: false,
             },
         );
     }
@@ -857,6 +894,7 @@ impl MemoryDaemon {
                 data: Base64Bytes(data.to_vec()),
                 start: None,
                 end: Some(end),
+                replace: false,
             },
         );
     }
@@ -871,6 +909,7 @@ impl MemoryDaemon {
                 data: Base64Bytes(data.to_vec()),
                 start: Some(start),
                 end: None,
+                replace: false,
             },
         );
     }
@@ -925,6 +964,12 @@ impl MemoryDaemon {
     #[must_use]
     pub fn terminal_resizes(&self) -> Vec<(TerminalId, u16, u16)> {
         self.state().actions_state.resizes.clone()
+    }
+
+    /// The terminals clients cleared, in order.
+    #[must_use]
+    pub fn terminal_clears(&self) -> Vec<TerminalId> {
+        self.state().actions_state.clears.clone()
     }
 
     /// How many actions a repository holds.

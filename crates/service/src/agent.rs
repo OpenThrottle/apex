@@ -383,6 +383,7 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "system.shutdown",
     "task.subscribeStatus",
     "task.unsubscribeStatus",
+    "terminals.clear",
     "terminals.dismiss",
     "terminals.foreground",
     "terminals.input",
@@ -525,6 +526,7 @@ mod tests {
             "agentClient.setTier",
             "agentClient.revoke",
             "terminals.input",
+            "terminals.clear",
             "terminals.open",
             "terminals.restart",
             "terminals.stop",
@@ -556,6 +558,7 @@ mod tests {
             assert!(allows(tier, "terminals.list"));
             assert!(allows(tier, "terminals.readScreen"));
             assert!(!allows(tier, "terminals.input"));
+            assert!(!allows(tier, "terminals.clear"));
             assert!(!allows(tier, "terminals.subscribeOutput"));
         }
     }
