@@ -601,6 +601,11 @@ pub enum Intent {
         rows: u16,
         cols: u16,
     },
+    /// Clear a running terminal (⌘K): the daemon drops its scrollback and everything above the
+    /// cursor's line, and every widget showing it redraws from the cleared screen.
+    ClearTerminal {
+        terminal_id: String,
+    },
     StopTerminal {
         terminal_id: String,
     },
@@ -4994,6 +4999,7 @@ impl App {
             | Intent::FocusTerminal { .. }
             | Intent::TerminalInput { .. }
             | Intent::ResizeTerminal { .. }
+            | Intent::ClearTerminal { .. }
             | Intent::StopTerminal { .. }
             | Intent::RestartTerminal { .. }
             | Intent::DismissTerminal { .. }

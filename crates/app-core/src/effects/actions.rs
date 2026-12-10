@@ -127,6 +127,12 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
                 out.send(terminal_event(terminal::Event::WriteFailed(failure)));
             }
         }
+        Effect::ClearTerminal { terminal_id } => {
+            // The cleared screen arrives on the output stream, to every client following it.
+            if let Err(failure) = settle(out, client.terminals_clear(terminal_id).await) {
+                out.send(terminal_event(terminal::Event::WriteFailed(failure)));
+            }
+        }
         Effect::StopTerminal { terminal_id } => {
             let outcome = settle(out, client.terminals_stop(terminal_id.clone()).await);
             out.send(terminal_event(terminal::Event::Stopped {

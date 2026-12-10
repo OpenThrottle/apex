@@ -228,6 +228,58 @@ async fn data_appends_and_a_fresh_snapshot_replaces_the_buffer() -> anyhow::Resu
 }
 
 #[tokio::test]
+async fn clearing_a_terminal_redraws_every_widget_from_the_cleared_screen() -> anyhow::Result<()> {
+    let daemon = quick();
+    let (controller, frames) = start(&daemon);
+    let view = run(&daemon, &controller, &frames, "Tests", "run").await?;
+    let shown = terminal(&view)
+        .ok_or_else(|| anyhow::anyhow!("terminal"))?
+        .clone();
+    let terminal_id = daemon.terminals_now()[0].id.clone();
+    daemon.terminal_print(&terminal_id, b"old line\r\n");
+    let end = shown.end_offset + 10;
+    buffer_reaches(&controller, &shown.terminal_id, shown.epoch, end).await?;
+
+    // ⌘K: the daemon clears, and its replacing snapshot (at the same `end`) is a new epoch.
+    controller.intent(Intent::ClearTerminal {
+        terminal_id: terminal_id.to_string(),
+    });
+    let view = frames
+        .until("the cleared epoch", |v| {
+            terminal(v).is_some_and(|t| t.epoch == shown.epoch + 1)
+        })
+        .await?;
+    assert_eq!(daemon.terminal_clears(), std::slice::from_ref(&terminal_id));
+    let now = terminal(&view).ok_or_else(|| anyhow::anyhow!("terminal"))?;
+    // A widget that drew the old lines (another tab, another window) starts over from nothing.
+    let read = controller
+        .terminal_bytes(&now.terminal_id, shown.epoch, end)
+        .ok_or_else(|| anyhow::anyhow!("read"))?;
+    assert!(read.reset);
+    assert!(read.bytes.is_empty(), "{:?}", read.bytes);
+    // Output after the clear follows on the same epoch.
+    daemon.terminal_print(&terminal_id, b"$ ");
+    buffer_reaches(&controller, &now.terminal_id, now.epoch, now.end_offset + 2).await?;
+    let read = controller
+        .terminal_bytes(&now.terminal_id, now.epoch, now.end_offset)
+        .ok_or_else(|| anyhow::anyhow!("read"))?;
+    assert_eq!((read.reset, read.bytes.as_slice()), (false, &b"$ "[..]));
+
+    // An exited terminal is not cleared.
+    daemon.terminal_exit(&terminal_id, TerminalExit::Code(0));
+    frames
+        .until("the exit", |v| terminal(v).is_some_and(|t| !t.running))
+        .await?;
+    controller.intent(Intent::ClearTerminal {
+        terminal_id: terminal_id.to_string(),
+    });
+    controller.intent(Intent::OpenTab { tab: Tab::Plans });
+    frames.until("settled", |v| v.tab == Tab::Plans).await?;
+    assert_eq!(daemon.terminal_clears().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn the_client_buffer_is_capped_and_trims_the_front() -> anyhow::Result<()> {
     let daemon = quick();
     let (controller, frames) = start(&daemon);

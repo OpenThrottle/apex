@@ -175,6 +175,7 @@ impl App {
                 rows,
                 cols,
             } => self.terminals.resize(&terminal_id(id), rows, cols),
+            Intent::ClearTerminal { terminal_id: id } => self.terminals.clear(&terminal_id(id)),
             Intent::StopTerminal { terminal_id: id } => self.terminals.stop(&terminal_id(id)),
             Intent::RestartTerminal { terminal_id: id } => self.terminals.restart(&terminal_id(id)),
             Intent::DismissTerminal { terminal_id: id } => self.terminals.dismiss(&terminal_id(id)),

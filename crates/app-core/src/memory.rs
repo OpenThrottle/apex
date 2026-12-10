@@ -4099,6 +4099,11 @@ impl AppClient for MemoryDaemon {
         self.terminal_resize_now(&id, rows, cols)
     }
 
+    async fn terminals_clear(&self, id: ot_client::TerminalId) -> Fallible<()> {
+        self.reach()?;
+        self.terminal_clear_now(&id)
+    }
+
     async fn terminals_stop(
         &self,
         id: ot_client::TerminalId,

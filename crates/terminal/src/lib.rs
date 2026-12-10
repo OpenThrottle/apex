@@ -30,7 +30,8 @@ mod snapshot;
 
 pub use error::TerminalError;
 pub use pty::{
-    Attach, ExitStatus, Foreground, Launch, Terminal, TerminalId, TerminalSpec, TerminalState,
+    Attach, Clear, ExitStatus, Foreground, Launch, Terminal, TerminalId, TerminalSpec,
+    TerminalState,
 };
 pub use read::ScreenText;
 pub use registry::{RegistryConfig, TerminalInfo, TerminalRegistry};

@@ -258,9 +258,11 @@ pub async fn terminal_has_focus() -> bool {
 }
 
 /// Whether a terminal widget has the keyboard and so keeps Cmd/Ctrl+K from the commander. On
-/// macOS this also clears that terminal's screen and scrollback, like Terminal.app's ⌘K (clearing
-/// twice for one press is harmless); elsewhere Ctrl+K is the shell's kill-line and nothing is
-/// cleared. The desktop menu's accelerator asks this, as the page's key handler decides the same.
+/// macOS this also asks the daemon to clear that terminal's scrollback and everything above the
+/// cursor's line, like Terminal.app's ⌘K, through the widget's hook (`Intent::ClearTerminal` for
+/// its terminal; a second clear for one press drops nothing more); elsewhere Ctrl+K is the shell's
+/// kill-line and nothing is cleared. The macOS menu's Cmd+K asks this, as the page's key handler
+/// decides the same; off macOS the menu item has no accelerator, so it never sees Ctrl+K.
 pub async fn terminal_takes_commander_key() -> bool {
     let mut ask = document::eval(
         "const a = document.activeElement; \

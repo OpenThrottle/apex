@@ -173,6 +173,20 @@ pub struct Attach {
     /// Every chunk after the snapshot, in order, none repeated. On `RecvError::Lagged` chunks were
     /// lost: attach again. It closes when the terminal exits and its output is drained.
     pub live: broadcast::Receiver<Arc<[u8]>>,
+    /// How many times the terminal was cleared ([`Terminal::clear`]), seen as of the snapshot:
+    /// `changed()` resolves at the next clear. A client then attaches again from what it was
+    /// given, and gets the cleared screen rendered.
+    pub cleared: watch::Receiver<u64>,
+}
+
+/// What [`Terminal::clear`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Clear {
+    /// The history and the rows above the cursor's are gone.
+    Cleared,
+    /// Ignored: a full-screen program (vim, less) shows the alternate screen, which it redraws
+    /// at its next update, so a clear would not last (plan 01a2599d).
+    AltScreen,
 }
 
 struct Output {
@@ -183,6 +197,9 @@ struct Output {
     scrollback: Scrollback,
     /// Dropped at exit, which closes every receiver.
     live: Option<broadcast::Sender<Arc<[u8]>>>,
+    /// Counts clears; bumped under this lock, so an attach sees each one either in its snapshot or
+    /// as a change.
+    cleared: watch::Sender<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -331,6 +348,7 @@ impl Terminal {
                 screen: Screen::new(rows, cols, spec.limits.max_lines),
                 scrollback: Scrollback::new(spec.limits),
                 live: Some(live),
+                cleared: watch::channel(0).0,
             }),
             master: Mutex::new(pair.master),
             writer: Mutex::new(writer),
@@ -544,6 +562,7 @@ impl Terminal {
             // Finished: hand back a receiver that is already closed.
             None => broadcast::channel(1).1,
         };
+        let cleared = out.cleared.subscribe();
         let end = out.scrollback.end();
         if let Some((start, bytes)) = from.and_then(|f| Some((f, out.scrollback.since(f)?))) {
             return Attach {
@@ -551,6 +570,7 @@ impl Terminal {
                 start: Some(start),
                 end,
                 live,
+                cleared,
             };
         }
         let snapshot = out.screen.snapshot();
@@ -560,7 +580,23 @@ impl Terminal {
             start: None,
             end,
             live,
+            cleared,
         }
+    }
+
+    /// Clears the terminal as macOS Terminal's ⌘K does: drops the history and every row above the
+    /// cursor's, moving the cursor's row to the top, and empties the raw [`Scrollback`] (its
+    /// offsets go on), so neither a later attach, [`Terminal::search`] nor
+    /// [`Terminal::read_screen`] finds the cleared lines. Every [`Attach::cleared`] then changes.
+    /// On the alternate screen it does nothing and returns [`Clear::AltScreen`].
+    pub fn clear(&self) -> Clear {
+        let mut out = lock(&self.inner.output);
+        if !out.screen.clear() {
+            return Clear::AltScreen;
+        }
+        out.scrollback.clear();
+        out.cleared.send_modify(|n| *n += 1);
+        Clear::Cleared
     }
 
     /// Writes input (keystrokes, paste) to the terminal.
@@ -787,6 +823,67 @@ mod tests {
         let more = t.read_screen(100);
         assert_eq!(more.lines.first().map(String::as_str), Some("line1"));
         assert_eq!(more.lines.len(), 5 + more.scrollback_lines as usize);
+    }
+
+    #[tokio::test]
+    async fn clear_drops_what_is_above_the_cursor_everywhere() {
+        let t = Terminal::spawn(
+            "k",
+            spec("for i in 1 2 3 4 5 6 7 8; do echo line$i; done; printf 'prompt'"),
+        )
+        .expect("spawn");
+        assert!(t.wait_exit().await.success());
+        let before = t.attach();
+        let end = before.end;
+        assert_eq!(t.clear(), Clear::Cleared);
+        assert!(
+            before.cleared.has_changed().unwrap_or(false),
+            "a live reader is told"
+        );
+
+        let screen = t.read_screen(100);
+        assert_eq!(screen.scrollback_lines, 0);
+        assert_eq!(screen.lines, ["prompt", "", "", "", ""]);
+        assert_eq!((screen.cursor_row, screen.cursor_col), (0, 6));
+        assert!(
+            t.search("line", false, 100)
+                .expect("search")
+                .hits
+                .is_empty()
+        );
+
+        let snapshot = t.attach();
+        let text = String::from_utf8_lossy(&snapshot.snapshot).into_owned();
+        assert!(
+            text.contains("prompt") && !text.contains("line"),
+            "{text:?}"
+        );
+        assert_eq!(snapshot.end, end, "offsets go on");
+        assert!(!snapshot.cleared.has_changed().unwrap_or(true));
+
+        for from in [0, end - 1, end] {
+            let again = t.attach_from(Some(from));
+            assert_eq!(again.start, None, "from {from}: the rendered screen");
+            assert!(!String::from_utf8_lossy(&again.snapshot).contains("line"));
+        }
+    }
+
+    #[tokio::test]
+    async fn clear_leaves_the_alternate_screen_alone() {
+        let t = Terminal::spawn("k", spec("echo line1; printf '\\033[?1049hvim'; sleep 5"))
+            .expect("spawn");
+        for _ in 0..200 {
+            if t.read_screen(0).lines.iter().any(|l| l == "vim") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let attach = t.attach();
+        assert_eq!(t.clear(), Clear::AltScreen);
+        assert!(!attach.cleared.has_changed().unwrap_or(true));
+        let screen = t.read_screen(0);
+        assert!(screen.alt_screen && screen.lines[1] == "vim", "{screen:?}");
+        t.stop().await;
     }
 
     #[tokio::test]

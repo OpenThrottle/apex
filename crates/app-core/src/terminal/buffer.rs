@@ -126,6 +126,16 @@ impl ByteBuffer {
         }
     }
 
+    /// The daemon cleared the terminal (`terminals.clear`) and sent the cleared screen: `bytes`
+    /// replace the buffer whatever it holds, a new epoch, so every widget redraws from them. The
+    /// daemon's `end` does not move on a clear, so [`Self::snapshot`] would keep the old bytes.
+    /// `printed` follows `end` (or the raw bytes' end), and a later snapshot at it keeps the epoch.
+    pub fn cleared(&mut self, start: Option<u64>, end: Option<u64>, bytes: &[u8]) {
+        let from = start.unwrap_or(0);
+        self.replace(from, bytes);
+        self.printed = end.or_else(|| start.map(|start| start + bytes.len() as u64));
+    }
+
     /// How many bytes the terminal has printed, as far as the buffer has seen: what a rendered
     /// snapshot's `end` is compared with. `None` when the daemon never said.
     #[must_use]
@@ -453,6 +463,29 @@ mod tests {
         assert_eq!((buffer.epoch(), buffer.len()), (1, 4));
         buffer.clear();
         assert_eq!(buffer.printed(), None);
+    }
+
+    #[test]
+    fn a_cleared_screen_is_a_new_epoch_even_at_the_same_end() {
+        let mut buffer = ByteBuffer::new(1024);
+        buffer.snapshot(None, Some(500), b"old lines\r\n$ ");
+        let epoch = buffer.epoch();
+        // Another widget has drawn everything.
+        let drawn = buffer.read(epoch, 0);
+        // Cleared with nothing printed since: the same `end`, but the cleared screen replaces it.
+        buffer.cleared(None, Some(500), b"$ ");
+        assert_eq!(buffer.epoch(), epoch + 1);
+        assert_eq!(buffer.printed(), Some(500), "printed follows `end`");
+        let read = buffer.read(drawn.epoch, drawn.end);
+        assert!(read.reset, "a widget on the old epoch redraws");
+        assert_eq!((read.from, read.bytes.as_slice()), (0, &b"$ "[..]));
+        // The snapshot sent again (a tab attached again) changes nothing.
+        buffer.snapshot(None, Some(500), b"$ ");
+        assert_eq!(buffer.epoch(), epoch + 1, "the cleared epoch stays");
+        buffer.append(b"ls");
+        assert_eq!(buffer.printed(), Some(502));
+        let next = buffer.read(read.epoch, read.end);
+        assert_eq!((next.reset, next.bytes.as_slice()), (false, &b"ls"[..]));
     }
 
     #[test]

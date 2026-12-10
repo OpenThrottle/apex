@@ -970,6 +970,12 @@ impl Terminals {
             .map_or_else(Vec::new, |m| m.resize(rows, cols))
     }
 
+    /// Clear `id` (⌘K) on the daemon, so every widget showing it redraws from the cleared screen.
+    pub(crate) fn clear(&self, id: &TerminalId) -> Vec<Effect> {
+        self.model(id)
+            .map_or_else(Vec::new, TerminalViewModel::clear)
+    }
+
     /// Stop `id`: it reads "Stopping…" and takes no input from this moment, before the daemon
     /// answers (plan a80e5bd0).
     pub(crate) fn stop(&mut self, id: &TerminalId) -> Vec<Effect> {

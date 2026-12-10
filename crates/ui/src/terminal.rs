@@ -151,7 +151,7 @@ if (!window.otTerminalResizer) {
 /// `{k: 'find', hit}` (the find bar's current match as [`find_message`] words it, or `null` to
 /// drop the highlight) and
 /// `{k: 'look', ...}` when the terminal's font, size or theme changes; the widget sends
-/// `{k: 'data', d}` and `{k: 'size', rows, cols}`. The look carries app-core's resolved
+/// `{k: 'data', d}`, `{k: 'size', rows, cols}` and `{k: 'clear'}` (⌘K). The look carries app-core's resolved
 /// `TerminalAppearanceView` for both schemes, which the widget only picks from, and app-core's line-editing
 /// chords (`chords`: `key`, `meta`, `alt` and either base64 `bytes` or a `scroll` of `top` or `bottom`).
 const PANE: &str = r"
@@ -301,9 +301,12 @@ const retheme = () => {
   measure();
 };
 scheme.addEventListener('change', retheme);
-// ⌘K while this terminal has the keyboard (the commander's key handler and the menu call it): drop
-// the scrollback and everything above the cursor's line, which becomes the first line.
-const clearScreen = () => { term.clearSelection(); term.clear(); };
+// ⌘K while this terminal has the keyboard (the commander's key handler and the menu call it): ask
+// the app to clear this terminal. Nothing is cleared here: the daemon drops its scrollback and
+// everything above the cursor's line, and the cleared screen comes back as a new buffer epoch that
+// every widget on the terminal redraws from (an exited terminal, or vim on the alternate screen,
+// stays as it is).
+const clearScreen = () => { term.clearSelection(); dioxus.send({ k: 'clear' }); };
 window.__otTerminalClear = clearScreen;
 const watch = setInterval(() => {
   if (host.isConnected) return;
@@ -428,6 +431,8 @@ enum Heard {
         rows: u16,
         cols: u16,
     },
+    /// ⌘K while the widget had the keyboard.
+    Clear,
     /// A hop the widget stamped (`OT_TERMINAL_TIMING`).
     Timing,
 }
@@ -442,6 +447,7 @@ fn heard(message: &serde_json::Value) -> Option<Heard> {
             rows: u16::try_from(message.get("rows")?.as_u64()?).ok()?,
             cols: u16::try_from(message.get("cols")?.as_u64()?).ok()?,
         }),
+        "clear" => Some(Heard::Clear),
         "timing" => {
             if timing() {
                 eprintln!(
@@ -924,6 +930,9 @@ fn TerminalPane(
                             rows,
                             cols,
                         }),
+                        Some(Heard::Clear) => send(Intent::ClearTerminal {
+                            terminal_id: id.clone(),
+                        }),
                         Some(Heard::Timing) | None => {}
                     }
                 }
@@ -1090,9 +1099,15 @@ mod tests {
 
     #[test]
     fn the_focused_widget_offers_its_clear_to_the_commander_key() {
-        // ⌘K reaches the widget through this hook: xterm's `clear` drops the scrollback too.
+        // ⌘K reaches the widget through this hook, which asks the app to clear this terminal and
+        // clears nothing itself: the daemon's cleared screen arrives as a new epoch.
         assert!(PANE.contains("window.__otTerminalClear = clearScreen"));
-        assert!(PANE.contains("term.clear()"));
+        assert!(PANE.contains("dioxus.send({ k: 'clear' })"));
+        assert!(!PANE.contains("term.clear()"));
+        assert!(matches!(
+            heard(&serde_json::json!({ "k": "clear" })),
+            Some(Heard::Clear)
+        ));
         // A widget that went away takes its hook with it, unless a newer widget owns it.
         assert!(PANE.contains("if (window.__otTerminalClear === clearScreen) delete"));
     }

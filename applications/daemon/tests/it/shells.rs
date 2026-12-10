@@ -466,6 +466,138 @@ async fn a_shells_screen_and_scrollback_are_readable_as_text() -> anyhow::Result
     Ok(())
 }
 
+#[tokio::test]
+async fn clearing_a_shell_drops_its_history_for_every_reader() -> anyhow::Result<()> {
+    let (dir, home) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    let otd = daemon(dir.path(), home.path()).await?;
+    let client = otd.unix().await?;
+    let shell = client.terminals_open(None).await?;
+    client.terminals_resize(shell.id.clone(), 5, 60).await?;
+    let mut output = client
+        .terminals_subscribe_output(shell.id.clone(), None)
+        .await?;
+    type_and_wait(
+        &client,
+        &shell.id,
+        &mut output,
+        "for i in 1 2 3 4 5 6 7 8; do echo Gone-$i; done; echo done-$((6*7))\n",
+        "done-42",
+    )
+    .await?;
+
+    client.terminals_clear(shell.id.clone()).await?;
+    let found = client
+        .terminals_search(shell.id.clone(), "Gone-[0-9]".to_owned(), true, None)
+        .await?;
+    assert!(found.matches.is_empty(), "{found:?}");
+    let screen = client
+        .terminals_read_screen(shell.id.clone(), Some(100))
+        .await?;
+    assert_eq!(screen.scrollback_lines, 0, "{screen:?}");
+    assert!(
+        !screen.lines.iter().any(|l| l.contains("Gone-")),
+        "{screen:?}"
+    );
+
+    // The live subscriber gets the cleared screen as a replacing snapshot, between data chunks:
+    // what follows it adds on with nothing missed or repeated.
+    client
+        .terminals_input(
+            shell.id.clone(),
+            Base64Bytes(b"echo after-$((6*7))\n".to_vec()),
+        )
+        .await?;
+    let mut text: Option<Vec<u8>> = None;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            match output
+                .next()
+                .await
+                .ok_or_else(|| anyhow::anyhow!("stream ended"))??
+            {
+                TerminalOutput::Snapshot { data, replace, .. } => {
+                    if replace {
+                        text = Some(data.0);
+                    } else {
+                        anyhow::ensure!(text.is_none(), "a plain snapshot after the clear");
+                    }
+                }
+                TerminalOutput::Data { data } => {
+                    if let Some(text) = &mut text {
+                        text.extend(data.0);
+                    }
+                }
+                TerminalOutput::Exited { exit } => anyhow::bail!("exited {exit:?}"),
+            }
+            if let Some(text) = &text {
+                let seen = String::from_utf8_lossy(text);
+                if seen.contains("after-42\r\n") {
+                    return Ok(());
+                }
+            }
+        }
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("never saw the cleared screen and after-42"))??;
+    let seen = String::from_utf8_lossy(text.as_deref().unwrap_or_default()).into_owned();
+    assert!(!seen.contains("Gone-"), "{seen:?}");
+    assert_eq!(seen.matches("after-42").count(), 1, "{seen:?}");
+
+    // A new subscriber sees only the cleared screen, even one that says it holds everything.
+    let mut again = client
+        .terminals_subscribe_output(shell.id.clone(), Some(0))
+        .await?;
+    match again
+        .next()
+        .await
+        .ok_or_else(|| anyhow::anyhow!("no snapshot"))??
+    {
+        TerminalOutput::Snapshot { data, start, .. } => {
+            assert_eq!(start, None, "rendered, not raw bytes");
+            let fresh = String::from_utf8_lossy(&data.0).into_owned();
+            assert!(
+                !fresh.contains("Gone-") && fresh.contains("after-42"),
+                "{fresh:?}"
+            );
+        }
+        other => anyhow::bail!("{other:?}"),
+    }
+
+    // Only a local client may clear, and only a running terminal.
+    let phone = otd.tcp().await?;
+    let denied = phone.terminals_clear(shell.id.clone()).await;
+    assert!(
+        matches!(&denied, Err(ot_client::ClientError::Call(e)) if e.code() == codes::FORBIDDEN),
+        "{denied:?}"
+    );
+    let missing = client.terminals_clear(TerminalId("nope".to_owned())).await;
+    assert!(
+        matches!(&missing, Err(ot_client::ClientError::Call(e)) if e.code() == codes::NOT_FOUND),
+        "{missing:?}"
+    );
+    client
+        .terminals_input(shell.id.clone(), Base64Bytes(b"exit 3\n".to_vec()))
+        .await?;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while let Some(item) = output.next().await {
+            if matches!(item?, TerminalOutput::Exited { .. }) {
+                return Ok(());
+            }
+        }
+        anyhow::bail!("the stream ended without exited")
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("the shell never exited"))??;
+    let finished = client.terminals_clear(shell.id.clone()).await;
+    assert!(
+        matches!(&finished, Err(ot_client::ClientError::Call(e))
+            if e.code() == codes::INVALID && e.message().contains("exited")),
+        "{finished:?}"
+    );
+    client.terminals_dismiss(shell.id).await?;
+    Ok(())
+}
+
 /// Polls `terminals.foreground` until it reads `want`.
 async fn foreground_becomes(
     client: &Client,

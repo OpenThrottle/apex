@@ -624,6 +624,20 @@ impl Service {
         written
     }
 
+    /// Clears a running terminal ([`Terminal::clear`]); its output subscribers learn of it through
+    /// [`ot_terminal::Attach::cleared`]. On the alternate screen it changes nothing and still
+    /// answers `Ok`: vim keeping its screen through ⌘K is not an error.
+    pub(crate) fn terminals_clear_impl(&self, terminal_id: TerminalId) -> RpcResult<()> {
+        self.local_only("clear a terminal")?;
+        let terminal = self.terminal(&terminal_id)?;
+        if !terminal.is_running() {
+            return Err(terminal_error(TerminalError::Exited));
+        }
+        let cleared = terminal.clear();
+        tracing::debug!(?cleared, "terminal cleared");
+        Ok(())
+    }
+
     /// Searches the parsed screen and its history on a blocking thread: the scan holds the lock the
     /// terminal's reader feeds the screen under, so it is capped.
     pub(crate) async fn terminals_search_impl(
@@ -760,14 +774,16 @@ impl Service {
             data: Base64Bytes(snapshot),
             start: attach.start,
             end: Some(attach.end),
+            replace: false,
         })?)
         .await?;
         // How much of the output this client has been given: where it catches up from if it lags.
         let mut sent = attach.end;
         tracing::debug!(target: "ot_timing", hop = "rpc.output.snapshot_sent");
         loop {
-            let lagged = tokio::select! {
+            let resync = tokio::select! {
                 () = sink.closed() => return Ok(()),
+                () = next_clear(&mut attach.cleared) => Some(Resync::Cleared),
                 chunk = attach.live.recv() => match chunk {
                     Ok(bytes) => {
                         // Everything already queued goes in the same message: one notification
@@ -778,23 +794,29 @@ impl Service {
                         sink.send(send(TerminalOutput::Data { data: Base64Bytes(data) })?)
                             .await?;
                         tracing::debug!(target: "ot_timing", hop = "rpc.output.sent");
-                        lagged
+                        lagged.then_some(Resync::Lagged)
                     }
-                    Err(RecvError::Lagged(_)) => true,
+                    Err(RecvError::Lagged(_)) => Some(Resync::Lagged),
                     Err(RecvError::Closed) => break,
                 },
             };
-            if lagged {
-                tracing::debug!(sent, "terminal subscriber lagged; catching up");
-                attach = catch_up(&terminal, Some(sent)).await?;
-                sink.send(send(TerminalOutput::Snapshot {
-                    data: Base64Bytes(std::mem::take(&mut attach.snapshot)),
-                    start: attach.start,
-                    end: Some(attach.end),
-                })?)
-                .await?;
-                sent = attach.end;
-            }
+            let Some(resync) = resync else { continue };
+            // A clear seen late, after chunks printed since it, still replaces: the cleared screen
+            // is rendered afresh, not caught up from `sent`, which may lie after the clear.
+            let replace =
+                resync == Resync::Cleared || attach.cleared.has_changed().unwrap_or(false);
+            tracing::debug!(sent, ?resync, "terminal subscriber resyncing");
+            // The new attach brings new receivers for the bytes and the clears, both starting where
+            // its snapshot ends, so dropping the old ones' queues misses nothing.
+            attach = catch_up(&terminal, (!replace).then_some(sent)).await?;
+            sink.send(send(TerminalOutput::Snapshot {
+                data: Base64Bytes(std::mem::take(&mut attach.snapshot)),
+                start: attach.start,
+                end: Some(attach.end),
+                replace,
+            })?)
+            .await?;
+            sent = attach.end;
         }
         let exit = exit_of(terminal.wait_exit().await);
         sink.send(send(TerminalOutput::Exited { exit })?).await?;
@@ -819,6 +841,23 @@ impl Service {
                 },
             }
         }
+    }
+}
+
+/// Why a subscriber is sent a fresh snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Resync {
+    /// It fell behind the live stream.
+    Lagged,
+    /// The terminal was cleared.
+    Cleared,
+}
+
+/// Resolves at the terminal's next clear. The sender lives as long as the terminal, which the
+/// subscription holds, so it never closes; if it did, no clear could come.
+async fn next_clear(cleared: &mut tokio::sync::watch::Receiver<u64>) {
+    if cleared.changed().await.is_err() {
+        std::future::pending::<()>().await;
     }
 }
 
