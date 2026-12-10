@@ -21,6 +21,7 @@ pub(crate) const AGENT_READ: &[&str] = &[
     "plan.issueLinks",
     "task.get",
     "task.listByPlan",
+    "task.next",
     "run.list",
     "session.list",
     "output.list",

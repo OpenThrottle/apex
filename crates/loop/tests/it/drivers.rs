@@ -117,6 +117,92 @@ impl Decoder for FakeDecoder {
     }
 }
 
+/// A CLI that, during its first turn, has `add` create tasks in the plan, then lets the turn end.
+/// It records the title of each task it is asked to work, in order.
+struct Adder {
+    store: Store,
+    plan: PlanId,
+    add: Vec<NewTask>,
+    marker: PathBuf,
+    worked: Mutex<Vec<String>>,
+}
+
+impl std::fmt::Debug for Adder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Adder").finish_non_exhaustive()
+    }
+}
+
+impl Adder {
+    fn worked(&self) -> Vec<String> {
+        self.worked.lock().map(|w| w.clone()).unwrap_or_default()
+    }
+}
+
+impl AgentDriver for Adder {
+    fn id(&self) -> &'static str {
+        "adder"
+    }
+
+    fn capabilities(&self) -> DriverCapabilities {
+        Fake::new("adder", None).capabilities()
+    }
+
+    fn command(&self, request: &RunRequest) -> Result<CommandSpec, String> {
+        let title = request
+            .prompt
+            .split("# Task\n")
+            .nth(1)
+            .and_then(|rest| rest.lines().next())
+            .unwrap_or_default()
+            .to_owned();
+        let first = {
+            let mut worked = self.worked.lock().map_err(|e| e.to_string())?;
+            worked.push(title);
+            worked.len() == 1
+        };
+        let wait = if first {
+            // Created on another thread (this call is sync) while the turn waits for the marker,
+            // so the tasks exist before the turn ends.
+            let (store, plan, add, marker) = (
+                self.store.clone(),
+                self.plan,
+                self.add.clone(),
+                self.marker.clone(),
+            );
+            let handle = tokio::runtime::Handle::current();
+            std::thread::spawn(move || {
+                handle.block_on(async {
+                    for mut task in add {
+                        task.plan_id = plan;
+                        let _ = store.create_task(task).await;
+                    }
+                });
+                let _ = std::fs::write(marker, "");
+            });
+            format!(
+                "until [ -e '{}' ]; do sleep 0.05; done; ",
+                self.marker.display()
+            )
+        } else {
+            String::new()
+        };
+        Ok(CommandSpec {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                format!("{wait}echo work > work.txt; printf 'session s-1\\ndone\\n'").into(),
+            ],
+            cwd: request.cwd.clone(),
+            env: Vec::new(),
+        })
+    }
+
+    fn decoder(&self) -> Box<dyn Decoder> {
+        Box::new(FakeDecoder)
+    }
+}
+
 /// A check that answers one way for every driver.
 #[derive(Debug)]
 struct Fixed(Result<(), String>);
@@ -560,5 +646,79 @@ async fn static_branch_naming_never_asks_the_generator_for_a_branch() -> anyhow:
     let kinds: Vec<TextKind> = fake.prompts().iter().map(|p| p.kind).collect();
     assert!(!kinds.contains(&TextKind::BranchName), "{kinds:?}");
     assert!(kinds.contains(&TextKind::CommitMessage), "{kinds:?}");
+    Ok(())
+}
+
+/// A plan of `tasks` (title, sortOrder), then a run of it on an [`Adder`] that creates `add`
+/// during its first turn. Returns the run's status and the titles worked, in order.
+async fn run_adding(
+    fx: &Fixture,
+    tasks: &[(&str, i64)],
+    add: Vec<NewTask>,
+) -> anyhow::Result<(RunStatus, Vec<String>)> {
+    let plan = fx.plan("chore", None).await?;
+    for task in fx.store.list_tasks(plan).await? {
+        fx.store.delete_task(task.id).await?;
+    }
+    for (title, order) in tasks {
+        let mut task = NewTask::new(plan, *title);
+        task.sort_order = Some(*order);
+        fx.store.create_task(task).await?;
+    }
+    let driver = Arc::new(Adder {
+        store: fx.store.clone(),
+        plan,
+        add,
+        marker: fx.root.join("added"),
+        worked: Mutex::new(Vec::new()),
+    });
+    let run = PlanRuns::new(fx.store.clone(), fx.jobs.clone())
+        .start(
+            plan,
+            StartOptions {
+                driver: Some("adder".to_owned()),
+                ..StartOptions::default()
+            },
+        )
+        .await?;
+    let lease = fx.jobs.claim("test").await?.context("nothing to claim")?;
+    let runner = PlanRunner::new(
+        fx.store.clone(),
+        RunnerConfig::new(fx.worktrees()),
+        Drivers::default().with("adder", driver.clone()),
+        Arc::new(ForgeRegistry::fake(fx.store.clone(), None)),
+    )
+    .with_account_resolver(AccountResolver::fixed(AgentAccount::unattributed(
+        UnattributedReason::Unsupported,
+    )));
+    runner
+        .handle(lease.job, CancellationToken::new())
+        .await
+        .map_err(|err| anyhow::anyhow!("{err:?}"))?;
+    let run = fx.store.get_run(run.id).await?.context("run gone")?;
+    Ok((run.status, driver.worked()))
+}
+
+#[tokio::test]
+async fn a_task_inserted_between_two_open_tasks_is_worked_before_the_second() -> anyhow::Result<()>
+{
+    let fx = Fixture::new().await?;
+    let mut between = NewTask::new(PlanId::new_v7(), "Between");
+    between.sort_order = Some(1500);
+    let (status, worked) =
+        run_adding(&fx, &[("First", 1000), ("Second", 2000)], vec![between]).await?;
+    assert_eq!(status, RunStatus::Completed);
+    assert_eq!(worked, ["First", "Between", "Second"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_task_appended_during_the_last_open_task_is_worked_before_the_run_finishes()
+-> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let late = NewTask::new(PlanId::new_v7(), "Late");
+    let (status, worked) = run_adding(&fx, &[("Only", 1000)], vec![late]).await?;
+    assert_eq!(status, RunStatus::Completed);
+    assert_eq!(worked, ["Only", "Late"]);
     Ok(())
 }

@@ -135,7 +135,7 @@ pub use project::{
     Base64Bytes, PlanActivity, ProjectAvatar, ProjectSummary, RepositoryActivity, RunTarget,
     RunTargetSource,
 };
-pub use run::RunSettled;
+pub use run::{NextTask, RunSettled};
 pub use scheduled_worktrees::{
     KeptWorktree, PrunedBranch, RemovedScheduledWorktree, ScheduledWorktree, ScheduledWorktreeSize,
     ScheduledWorktreeState, ScheduledWorktreeSummary, WorktreeRemoval,
@@ -463,6 +463,13 @@ pub trait OtApi {
     /// A plan's tasks in run order: `sort_order`, then creation.
     #[method(name = "task.listByPlan", param_kind = map)]
     async fn task_list_by_plan(&self, plan_id: PlanId) -> RpcResult<Vec<Task>>;
+
+    /// The task a plan loop works on next: the lowest-`sortOrder` `IN_PROGRESS` task, else the
+    /// lowest-`sortOrder` `PENDING` or `QUEUED` one (ties by creation, then id), with the count of
+    /// open tasks (`PENDING`, `QUEUED`, `IN_PROGRESS`). `BLOCKED`, `BACKLOG` and resolved tasks
+    /// are never returned.
+    #[method(name = "task.next", param_kind = map)]
+    async fn task_next(&self, plan_id: PlanId) -> RpcResult<NextTask>;
 
     #[method(name = "task.update", param_kind = map)]
     async fn task_update(&self, id: TaskId, patch: TaskPatch) -> RpcResult<Task>;

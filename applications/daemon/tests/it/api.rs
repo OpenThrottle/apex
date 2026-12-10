@@ -274,3 +274,26 @@ async fn wait_for_run(
     }
     anyhow::bail!("run did not finish")
 }
+
+#[tokio::test]
+async fn task_next_is_callable_through_the_client() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.tcp().await?;
+    let (plan, tasks) = plan_with_tasks(&client, 2).await?;
+
+    let next = client.task_next(plan.id).await?;
+    assert_eq!(next.task.map(|t| t.id), Some(tasks[0].id));
+    assert_eq!(next.open_count, 2);
+
+    client
+        .task_update(tasks[0].id, TaskPatch::status(WorkStatus::Completed))
+        .await?;
+    client
+        .task_update(tasks[1].id, TaskPatch::status(WorkStatus::Blocked))
+        .await?;
+    let next = client.task_next(plan.id).await?;
+    assert_eq!(next.task, None);
+    assert_eq!(next.open_count, 0);
+    Ok(())
+}

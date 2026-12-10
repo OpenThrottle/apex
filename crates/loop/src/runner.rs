@@ -615,16 +615,9 @@ impl Inner {
             if self.at_boundary(&ctx).await? {
                 return Ok(());
             }
-            let tasks = self.store.list_tasks(ctx.plan.id).await?;
-            let next = tasks
-                .iter()
-                .find(|t| t.status == WorkStatus::InProgress)
-                .or_else(|| {
-                    tasks
-                        .iter()
-                        .find(|t| matches!(t.status, WorkStatus::Pending | WorkStatus::Queued))
-                });
-            let Some(task) = next.cloned() else {
+            // One read per iteration, never carried to the next: a task added mid-turn is seen.
+            let next = self.store.next_task(ctx.plan.id).await?.task;
+            let Some(task) = next else {
                 break;
             };
             if !setup_done {
