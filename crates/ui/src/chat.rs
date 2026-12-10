@@ -1345,7 +1345,7 @@ fn QueuedRow(turn: QueuedTurnView) -> Element {
     };
     let mut save_on_click = save.clone();
     rsx! {
-        div { class: "queued",
+        div { class: "queued-turn",
             span { class: "queued-number", "{turn.number}" }
             if editing() {
                 input {

@@ -336,6 +336,7 @@ fn StackRow(row: StackRowView) -> Element {
         "pg-row loops-row"
     };
     let strip_label = format!("{} in the stack", plural_plans(row.strip.len()));
+    let (shown, hidden) = strip_cells(row.strip.len());
     rsx! {
         li {
             class,
@@ -366,12 +367,29 @@ fn StackRow(row: StackRowView) -> Element {
             }
             span { class: "loops-row-note {tone(row.tone)}", "{row.status}" }
             span { class: "loops-strip", role: "img", aria_label: "{strip_label}",
-                for (at , state) in row.strip.iter().enumerate() {
+                for (at , state) in row.strip.iter().take(shown).enumerate() {
                     span { key: "{at}", class: "loops-cell {cell_class(*state)}" }
+                }
+                if hidden > 0 {
+                    span { class: "loops-strip-more", "+{hidden}" }
                 }
             }
             Icon { d: ICON_CHEVRON, class: "loops-row-chevron" }
         }
+    }
+}
+
+/// The most cells a row's strip draws: 9 fit its column (8px cells, 2px gaps, in 96px).
+const STRIP_FIT: usize = 9;
+/// Cells drawn when the stack has more than fit, leaving room for the `+N` count.
+const STRIP_CAPPED: usize = 7;
+
+/// How many of `len` plans the strip draws as cells, and how many it counts as `+N` instead.
+const fn strip_cells(len: usize) -> (usize, usize) {
+    if len <= STRIP_FIT {
+        (len, 0)
+    } else {
+        (STRIP_CAPPED, len - STRIP_CAPPED)
     }
 }
 
@@ -647,7 +665,7 @@ fn StackTreeRow(
         "stack-cell"
     };
     rsx! {
-        div { class: "stack-row", role: "listitem", aria_level: "{row.depth + 1}",
+        div { class: if slot { "stack-row slot" } else { "stack-row" }, role: "listitem", aria_level: "{row.depth + 1}",
             for (at , on) in row.rails.iter().enumerate() {
                 span {
                     key: "{at}",
@@ -797,7 +815,7 @@ fn StackCard(node: StackNodeView, stack_id: String, chain_id: Option<String>) ->
                         "{title}"
                     }
                 } else {
-                    span { class: "stack-card-title", "{title}" }
+                    span { class: "stack-card-title", title: "{title}", "{title}" }
                 }
                 div { class: "stack-card-tools",
                     {action}
@@ -1533,6 +1551,18 @@ fn Settings(settings: ChainSettingsView, chain_id: String, working: bool) -> Ele
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_strip_draws_every_cell_that_fits_and_counts_the_rest() {
+        assert_eq!(strip_cells(0), (0, 0));
+        assert_eq!(strip_cells(4), (4, 0));
+        assert_eq!(strip_cells(STRIP_FIT), (STRIP_FIT, 0));
+        assert_eq!(
+            strip_cells(STRIP_FIT + 1),
+            (STRIP_CAPPED, STRIP_FIT + 1 - STRIP_CAPPED)
+        );
+        assert_eq!(strip_cells(20), (STRIP_CAPPED, 13));
+    }
 
     fn plan(title: &str, state: StackNodeState, kind: StackNodeKind) -> StackNodeView {
         StackNodeView {
