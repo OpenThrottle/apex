@@ -150,6 +150,8 @@ pub struct Config {
     pub lease: Duration,
     /// The stub run's pause per task.
     pub stub_step: Duration,
+    /// The cores running loops share; `None` asks the machine. Tests set it.
+    pub loop_cores: Option<usize>,
     pub worker: WorkerConfig,
     /// How long an interactive run may go without a heartbeat before the sweep settles it `STALE`.
     pub stale_run_after: Duration,
@@ -280,6 +282,7 @@ impl Default for Config {
         Self {
             lease: Duration::from_secs(30),
             stub_step: Duration::from_secs(1),
+            loop_cores: None,
             worker: WorkerConfig::default(),
             stale_run_after: Duration::from_secs(15 * 60),
             sweep_every: Duration::from_secs(60),
@@ -853,6 +856,10 @@ impl Service {
             worktree_defaults: self.worktree_defaults(),
             textgen: self.textgen(),
             ..RunnerConfig::new(self.config.worktrees_root.clone())
+        };
+        let runner_config = RunnerConfig {
+            cores: self.config.loop_cores.unwrap_or(runner_config.cores),
+            ..runner_config
         };
         let handler = Arc::new(Dispatch {
             plan_runs: PlanRunner::new(

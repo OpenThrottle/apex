@@ -86,7 +86,7 @@ rustls-platform-verifier = "0.7"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
 rmcp = { version = "3.12.0", default-features = false, features = ["server", "transport-io"] }
 security-framework = "3.7.0"
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.10.9"
 sqlite-vec = "0.1.9"

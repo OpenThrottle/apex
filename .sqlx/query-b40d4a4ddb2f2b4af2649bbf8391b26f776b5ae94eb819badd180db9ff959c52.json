@@ -1,0 +1,33 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT\n                 (SELECT r.status = 'COMPLETED' FROM plan_runs r\n                   WHERE r.checkout_id = c.id OR r.checkout = c.path\n                   ORDER BY coalesce(r.settled_at, r.updated_at) DESC, r.id DESC LIMIT 1)\n                   AS \"latest_completed?: bool\",\n                 (SELECT r.head_sha FROM plan_runs r\n                   WHERE (r.checkout_id = c.id OR r.checkout = c.path)\n                     AND r.settled_at IS NOT NULL AND r.pr_number IS NOT NULL\n                   ORDER BY r.settled_at DESC, r.id DESC LIMIT 1) AS \"pr_head_sha?: String\"\n               FROM repository_checkouts c\n               WHERE c.id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "latest_completed?: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "pr_head_sha?: String",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "head_sha"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "b40d4a4ddb2f2b4af2649bbf8391b26f776b5ae94eb819badd180db9ff959c52"
+}

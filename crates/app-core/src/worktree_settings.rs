@@ -1824,19 +1824,23 @@ impl WorktreesSettings {
             })
             .collect();
         let summary = self.preview.entries.as_ref().map(|entries| {
+            let freeing = entries
+                .iter()
+                .filter(|e| matches!(e.action, CleanupAction::WouldFree | CleanupAction::Freed))
+                .count();
             let removing = entries
                 .iter()
-                .filter(|e| e.action != CleanupAction::Refused)
+                .filter(|e| {
+                    e.action == CleanupAction::WouldRemove || e.action == CleanupAction::Removed
+                })
                 .count();
-            let kept = entries.len() - removing;
+            let kept = entries.len() - removing - freeing;
             let worktrees = worktrees_count;
+            let freed = format!("Would free the build output of {}.", worktrees(freeing));
             match (removing, kept) {
-                (0, 0) => "Nothing to clean up.".to_owned(),
-                (0, kept) => format!("Nothing would be removed. Keeping {}.", worktrees(kept)),
-                (removing, 0) => format!("Would remove {}.", worktrees(removing)),
-                (removing, kept) => {
-                    format!("Would remove {}, keep {kept}.", worktrees(removing))
-                }
+                (0, 0) if freeing > 0 => freed,
+                _ if freeing > 0 => format!("{} {freed}", removing_sentence(removing, kept)),
+                (removing, kept) => removing_sentence(removing, kept),
             }
         });
         WorktreePreviewView {
@@ -1850,12 +1854,26 @@ impl WorktreesSettings {
     }
 }
 
-/// "Plan or thread deleted", "Merged" or "Inactive".
+/// The preview's sentence about removals and kept worktrees.
+fn removing_sentence(removing: usize, kept: usize) -> String {
+    match (removing, kept) {
+        (0, 0) => "Nothing to clean up.".to_owned(),
+        (0, kept) => format!(
+            "Nothing would be removed. Keeping {}.",
+            worktrees_count(kept)
+        ),
+        (removing, 0) => format!("Would remove {}.", worktrees_count(removing)),
+        (removing, kept) => format!("Would remove {}, keep {kept}.", worktrees_count(removing)),
+    }
+}
+
+/// "Plan or thread deleted", "Merged", "Inactive" or "Build output".
 fn policy_label(policy: CleanupPolicy) -> &'static str {
     match policy {
         CleanupPolicy::Deleted => "Plan or thread deleted",
         CleanupPolicy::Merged => "Merged",
         CleanupPolicy::Inactive => "Inactive",
+        CleanupPolicy::BuildOutput => "Build output",
     }
 }
 
@@ -1865,13 +1883,15 @@ fn action_label(action: CleanupAction) -> &'static str {
         CleanupAction::WouldRemove => "Would remove",
         CleanupAction::Removed => "Removed",
         CleanupAction::Refused => "Kept",
+        CleanupAction::WouldFree => "Would free build output",
+        CleanupAction::Freed => "Build output freed",
     }
 }
 
 fn action_tone(action: CleanupAction) -> Tone {
     match action {
-        CleanupAction::WouldRemove => Tone::Warning,
-        CleanupAction::Removed => Tone::Neutral,
+        CleanupAction::WouldRemove | CleanupAction::WouldFree => Tone::Warning,
+        CleanupAction::Removed | CleanupAction::Freed => Tone::Neutral,
         CleanupAction::Refused => Tone::Success,
     }
 }
@@ -1900,6 +1920,21 @@ fn clean_now_summary(entries: &[WorktreeCleanupEntry]) -> String {
             "Dry run: would remove"
         };
         parts.push(format!("{lead} {}", worktrees_count(would)));
+    }
+    let freed = count(CleanupAction::Freed);
+    let would_free = count(CleanupAction::WouldFree);
+    if freed > 0 {
+        let lead = if parts.is_empty() { "Freed" } else { "freed" };
+        parts.push(format!(
+            "{lead} the build output of {}",
+            worktrees_count(freed)
+        ));
+    }
+    if would_free > 0 {
+        parts.push(format!(
+            "would free the build output of {}",
+            worktrees_count(would_free)
+        ));
     }
     if kept > 0 {
         let lead = if parts.is_empty() {

@@ -56,4 +56,5 @@ nix.workspace = true
 
 [dev-dependencies]
 anyhow.workspace = true
+sqlx.workspace = true
 tempfile.workspace = true

@@ -13,8 +13,8 @@ arguments:
   planId: string
 metadata:
   author: openthrottle
-  last-reviewed: '2026-12-08'
-  version: '1.0.0'
+  last-reviewed: '2026-12-09'
+  version: '1.1.0'
 ---
 
 `$planId` is the only argument. If it is not an OpenThrottle plan or task id, stop and say so.
@@ -86,6 +86,10 @@ iteration: tasks are added and reordered mid-run, and a run on its setup list sk
    non-zero exit. If the task changed `.openthrottle/ot-loop.json`, call `get_loop_commands` again
    first and run what it now returns. A list that changed to unapproved text sets the task
    `BLOCKED` with the tool's `refusal` and the new text in `summary`. Don't commit on red.
+   - **Skip it on the last task when the gate follows.** When `get_loop_commands` returns
+     `skipValidationBeforeFinal: true`, this is the plan's last open task, and the `final` list is
+     approved and not empty, run nothing here: the final gate covers it. Say so in the plan output
+     (`validation skipped: the final gate follows`). Otherwise validate as above.
 4. **Commit** with `/github-commit`: a conventional commit with `Plan-Id:` and `Task-Id:` footers.
    Verify it landed: HEAD moved and `git log -1` carries this task's `Task-Id:`. Never judge a
    commit by output piped through `tail` or `grep`, which hides the hook's exit status.
@@ -101,7 +105,9 @@ iteration: tasks are added and reordered mid-run, and a run on its setup list sk
    do step 6 first.**
 6. **Add tasks when the work reveals more work** with `create_tasks`, before the last step-5 flip
    (completing the last open task closes the plan). Already closed: `update_plan` to `PENDING`,
-   then `IN_PROGRESS`, then `create_tasks`.
+   then `IN_PROGRESS`, then `create_tasks`. Do not write "`cargo xtask validate-task` passes" or
+   "`cargo xtask ci` passes" as a requirement of a task a headless loop will run: the loop enforces
+   both.
 7. **Repeat:** confirm the task you just finished is committed (or changed nothing) and
    `COMPLETED`, poll for a cancel, call `get_next_task(planId)`, and claim the inbox for the task
    it returns. Stop when it returns no task (`task` is `null`).
@@ -120,12 +126,17 @@ own runner uses: per list the plan's run config, else the repository's setting, 
 
 - **setup**, once, at [§ Setup](#setup-once-before-the-loop) step 8;
 - **validation**, per task, at loop step 3;
-- **final**, once, at [§ Finishing](#finishing) step 2.
+- **final**, once, at [§ Finishing](#finishing) step 4, on the squashed commit.
 
 Run each from the worktree root, in order, **sequentially**: never two build commands at once, they
 queue on the same lock. Start any command that may outrun about 2 minutes in the background and
 wait for it. A command gets the list's `timeoutMinutes`; one that exceeds it is red. Stop a list at
 the first non-zero exit. Run only approved lists.
+
+In the file, `validation.skipBeforeFinal: true` (opt-in, not part of what an approval covers) skips the
+per-task validation on the plan's last task when an approved final list runs right after it; a
+validation list from the plan's run config or the repository setting never skips. The headless runner
+(`crates/loop`) honours it; here, skip it only if the user asked you to.
 
 **A list with no commands** (`source: none`) runs nothing: nothing is invented in its place. If the
 per-task list is empty, say once in the plan output that tasks are not validated.
@@ -180,17 +191,20 @@ the run `STALE` after 15 minutes without a heartbeat. Your duties
      draft PR listing what is blocked, and settle the run `COMPLETED`.
    - **Else:** `update_plan(planId, { status: 'COMPLETED' })`. The server refuses that while any task
      is unresolved; a refusal means take the `BLOCKED` branch, not retry.
-2. **Run the final list once:** the `final` commands from `get_loop_commands` (re-call it first if
-   a task changed `.openthrottle/ot-loop.json`), in the background, and wait for it. Fix what it
-   flags. A fix that needs real work becomes a task (loop step 6; reopen the plan if step 1 closed
-   it). The PR's Testing section names what ran and says it passed on the head commit. With no
-   final list, say so there.
-3. **Squash** with `/github-squash`: one commit, with the plan's `Task-Id:` footers taken from OT,
-   rebased onto `origin/main`.
-4. **Confirm one commit on top of `origin/main`:** `git rev-list --count origin/main..HEAD` is `1`
-   and `git rev-list --count HEAD..origin/main` is `0`. If `main` moved,
-   `git fetch origin main && git rebase origin/main`, then rerun the final list if the rebase brought in
-   changes to crates this plan touched.
+2. **Squash** with `/github-squash`: one commit, with the plan's `Task-Id:` footers taken from OT,
+   rebased onto `origin/main` (`git fetch origin main` first).
+3. **Confirm one commit on top of `origin/main`:** `git rev-list --count origin/main..HEAD` is `1`
+   and `git rev-list --count HEAD..origin/main` is `0`.
+4. **Run the final list once, on that commit:** the `final` commands from `get_loop_commands`
+   (re-call it first if a task changed `.openthrottle/ot-loop.json`), in the background, and wait
+   for it. This is the only gate run: the headless runner gates the squashed head too, so nothing
+   runs before the squash and nothing reruns after a rebase.
+   - **Red:** fix it in the same commit, `git commit --amend --no-edit` after staging the fix (the
+     footers stay), and run the final list again. A fix that needs real work becomes a task (loop
+     step 6; reopen the plan if step 1 closed it), and its commit is squashed in the same way.
+   - The PR's Testing section names the final list, the commit it passed on (the head sha) and,
+     for apex's scoped gate, whether it ran scoped or fell back to the whole gate. With no final
+     list, say so there.
 5. **Open a draft PR** with `/github-pull-request`: the plan's one push. Capture the PR number and
    the head sha.
 6. **Settle:** `settle_plan_run(planRunId, 'COMPLETED', headSha, prNumber)`.

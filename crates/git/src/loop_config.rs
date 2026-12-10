@@ -1,7 +1,9 @@
 //! A repository's committed loop commands: `<primary checkout>/.openthrottle/ot-loop.json`, in
 //! v1's shape. Each of `setup`, `validation` and `finalValidation` is a block with a `commands`
 //! array of strings and an optional `timeoutMinutes`; other keys (such as `uiVerification`) are
-//! ignored.
+//! ignored. `validation.skipBeforeFinal` (a boolean, default false) opts a run out of the per-task
+//! validation on a plan's last task when a final list runs straight after it; like
+//! `timeoutMinutes`, it is not part of the text an approval covers.
 //!
 //! The file is repository text that ends up as shell commands, so it is read like
 //! `worktree.json` ([`crate::custom_worktree::read_config`]): from the primary checkout, at most
@@ -34,6 +36,9 @@ pub struct LoopFile {
     pub setup: Option<FileList>,
     pub validation: Option<FileList>,
     pub final_validation: Option<FileList>,
+    /// `validation.skipBeforeFinal`: skip the per-task validation on the plan's last task when an
+    /// approved final list follows. Opt-in, and read from the file only.
+    pub skip_validation_before_final: bool,
 }
 
 /// The canonical text of a list that an approval covers: the commands as a JSON array of strings,
@@ -59,7 +64,7 @@ pub fn list_hash(commands: &[String]) -> String {
 /// # Errors
 /// A readable reason when the file is unreadable, too big, not UTF-8, not JSON, not an object, or
 /// a block is malformed (`commands` not an array of strings, `timeoutMinutes` not a whole number
-/// of at least 1). A missing file is not an error.
+/// of at least 1, `validation.skipBeforeFinal` not a boolean). A missing file is not an error.
 pub fn read_file(primary: &Path) -> Result<LoopFile, String> {
     let path = primary.join(CONFIG_PATH);
     // Resolve every link first: the file must really live inside the checkout.
@@ -91,6 +96,20 @@ pub fn parse(text: &str) -> Result<LoopFile, String> {
         setup: block(object.get("setup"), "setup")?,
         validation: block(object.get("validation"), "validation")?,
         final_validation: block(object.get("finalValidation"), "finalValidation")?,
+        skip_validation_before_final: skip_before_final(object.get("validation"))?,
+    })
+}
+
+fn skip_before_final(validation: Option<&Value>) -> Result<bool, String> {
+    let Some(flag) = validation
+        .and_then(Value::as_object)
+        .and_then(|object| object.get("skipBeforeFinal"))
+        .filter(|value| !value.is_null())
+    else {
+        return Ok(false);
+    };
+    flag.as_bool().ok_or_else(|| {
+        format!("{CONFIG_PATH}: \"validation.skipBeforeFinal\" must be true or false")
     })
 }
 
@@ -241,6 +260,7 @@ mod tests {
                 strings(&[
                     "bash skills/ot-loop-apex/scripts/check-disk-space.sh",
                     "bash skills/ot-skill-sync/scripts/sync.sh",
+                    "sh .worktree/seed-target.sh",
                 ]),
                 Some(5)
             ))
@@ -249,12 +269,31 @@ mod tests {
             list(file.validation),
             Some((
                 strings(&["cargo xtask validate-task --base {taskStartSha}"]),
-                Some(15)
+                Some(25)
             ))
         );
         assert_eq!(
             list(file.final_validation),
-            Some((strings(&["cargo xtask ci"]), Some(45)))
+            Some((strings(&["cargo xtask ci --base origin/main"]), Some(45)))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn skip_before_final_is_an_opt_in_flag_outside_the_approved_text() -> Result<(), String> {
+        assert!(!parse(r#"{ "validation": { "commands": ["a"] } }"#)?.skip_validation_before_final);
+        let file = parse(r#"{ "validation": { "commands": ["a"], "skipBeforeFinal": true } }"#)?;
+        assert!(file.skip_validation_before_final);
+        assert_eq!(
+            file.validation.map(|list| list_hash(&list.commands)),
+            Some(list_hash(&strings(&["a"])))
+        );
+        assert!(
+            parse(r#"{ "validation": { "skipBeforeFinal": true } }"#)?.skip_validation_before_final
+        );
+        assert!(
+            !parse(r#"{ "validation": { "skipBeforeFinal": false } }"#)?
+                .skip_validation_before_final
         );
         Ok(())
     }
@@ -269,6 +308,8 @@ mod tests {
             r#"{ "setup": { "commands": [1] } }"#,
             r#"{ "setup": { "commands": ["a"], "timeoutMinutes": 0 } }"#,
             r#"{ "setup": { "commands": ["a"], "timeoutMinutes": "5" } }"#,
+            r#"{ "validation": { "commands": ["a"], "skipBeforeFinal": "yes" } }"#,
+            r#"{ "validation": { "skipBeforeFinal": 1 } }"#,
         ] {
             let err = parse(bad).err();
             assert!(err.is_some_and(|why| why.contains(CONFIG_PATH)), "{bad}");

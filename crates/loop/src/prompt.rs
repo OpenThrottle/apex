@@ -14,6 +14,10 @@ pub struct PromptInput<'a> {
     pub done: &'a [Task],
     /// Operator messages claimed for this task.
     pub messages: &'a [PlanMessage],
+    /// The commands the runner runs after this task's turn.
+    pub validation: &'a [String],
+    /// The commands the runner runs on the plan's final head: empty unless this is the last task.
+    pub final_validation: &'a [String],
 }
 
 /// The task prompt.
@@ -24,6 +28,8 @@ pub fn build_prompt(input: PromptInput<'_>) -> String {
         task,
         done,
         messages,
+        validation,
+        final_validation,
     } = input;
     let mut prompt = String::from(
         "You are working one task from a plan, inside a git worktree at the repository root.\n",
@@ -78,10 +84,42 @@ pub fn build_prompt(input: PromptInput<'_>) -> String {
          runner validates and commits your work after you finish.\n\
          - Leave your changes in the working tree. Follow the repository's own AGENTS.md / \
          CLAUDE.md where they apply.\n\
+         - Run a long command (a build, a test suite) in the foreground, with a timeout long \
+         enough for it to finish. Do not run it in the background, schedule a wake-up, or end \
+         your turn to wait while a command you need is still running.\n\
          - When you are done, reply with one short paragraph saying what you changed: it becomes \
          the task's summary.\n",
     );
+    if !validation.is_empty() {
+        let _ = writeln!(
+            prompt,
+            "- After you finish, the runner runs {}. Do not run these yourself, even if the task \
+             says they must pass: the runner's run is what satisfies that. You may run a narrow \
+             check of what you changed, such as the tests of the code you touched, in the form \
+             the repository's agent instructions give for one if they do (it may reuse the \
+             runner's build). If a runner command fails, you get its output and one turn to fix \
+             it.",
+            code_list(validation)
+        );
+    }
+    if !final_validation.is_empty() {
+        let _ = writeln!(
+            prompt,
+            "- This is the plan's last task, so once it is done the runner also runs {} on the \
+             whole plan. Do not run these yourself either.",
+            code_list(final_validation)
+        );
+    }
     prompt
+}
+
+/// The commands as an inline-code list: `a`, `b`.
+fn code_list(commands: &[String]) -> String {
+    commands
+        .iter()
+        .map(|command| format!("`{}`", command.trim()))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The prompt for the one fix attempt after the commit was refused.
@@ -187,6 +225,8 @@ mod tests {
             task: &second,
             done: std::slice::from_ref(&first),
             messages: std::slice::from_ref(&message),
+            validation: &[],
+            final_validation: &[],
         });
         for expected in [
             "# Plan\nGreet\n\nSay hello in files.",
@@ -213,9 +253,69 @@ mod tests {
             task: &only,
             done: &[],
             messages: &[],
+            validation: &[],
+            final_validation: &[],
         });
         assert!(!prompt.contains("# Acceptance criteria"));
         assert!(!prompt.contains("# Done so far"));
         assert!(!prompt.contains("# Operator guidance"));
+    }
+
+    #[test]
+    fn the_prompt_names_the_runners_commands_and_says_not_to_run_them() {
+        let plan = plan();
+        let only = task(&plan, "Only", None);
+        let validation = vec!["cargo xtask validate-task --base {taskStartSha}".to_owned()];
+        let last = vec!["cargo xtask ci".to_owned()];
+        let input = |validation, final_validation| PromptInput {
+            plan: &plan,
+            task: &only,
+            done: &[],
+            messages: &[],
+            validation,
+            final_validation,
+        };
+        let prompt = build_prompt(input(&validation, &last));
+        for expected in [
+            "the runner runs `cargo xtask validate-task --base {taskStartSha}`. Do not run these \
+             yourself, even if the task says they must pass: the runner's run is what satisfies \
+             that.",
+            "You may run a narrow check of what you changed",
+            "you get its output and one turn to fix it.",
+            "This is the plan's last task, so once it is done the runner also runs \
+             `cargo xtask ci` on the whole plan. Do not run these yourself either.",
+        ] {
+            assert!(
+                prompt.contains(expected),
+                "missing {expected:?} in:\n{prompt}"
+            );
+        }
+        let not_last = build_prompt(input(&validation, &[]));
+        assert!(!not_last.contains("last task"));
+        let none = build_prompt(input(&[], &[]));
+        assert!(!none.contains("the runner runs"));
+        assert!(!none.contains("last task"));
+    }
+
+    #[test]
+    fn the_prompt_says_to_wait_for_long_commands_in_the_foreground() {
+        let plan = plan();
+        let only = task(&plan, "Only", None);
+        let prompt = build_prompt(PromptInput {
+            plan: &plan,
+            task: &only,
+            done: &[],
+            messages: &[],
+            validation: &[],
+            final_validation: &[],
+        });
+        assert!(
+            prompt.contains(
+                "- Run a long command (a build, a test suite) in the foreground, with a timeout \
+                 long enough for it to finish. Do not run it in the background, schedule a \
+                 wake-up, or end your turn to wait while a command you need is still running."
+            ),
+            "{prompt}"
+        );
     }
 }

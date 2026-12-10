@@ -14,9 +14,14 @@ use crate::{PLAN_RUN, PlanRunPayload};
 /// The stub run: each unresolved task goes `IN_PROGRESS`, waits `step`, then `COMPLETED`, and the
 /// run settles `COMPLETED`.
 ///
-/// Between tasks it heartbeats the run and honours a stop request (`run.requestCancel`, or the
-/// run settled from outside), settling `CANCELLED`. Safe to re-run after a crash: resolved tasks
+/// It heartbeats the run and honours a stop request (`run.requestCancel`, or the run settled from
+/// outside) between tasks and, every [`CANCEL_POLL`], during a task's wait, settling `CANCELLED`
+/// (a task stopped mid-wait goes back to `PENDING`). Safe to re-run after a crash: resolved tasks
 /// are skipped, and a task a crash left `IN_PROGRESS` is simply done again.
+/// How often a task's wait checks for a stop request: as the real runner's `cancel_poll`, a stop
+/// lands within a fraction of a second rather than at the end of a long `step`.
+const CANCEL_POLL: Duration = Duration::from_millis(250);
+
 #[derive(Clone, Debug)]
 pub struct StubPlanRunner {
     store: Store,
@@ -57,9 +62,18 @@ impl StubPlanRunner {
             self.store
                 .update_task(task.id, TaskPatch::status(WorkStatus::InProgress))
                 .await?;
-            tokio::select! {
-                () = tokio::time::sleep(self.step) => {}
+            let stopped = tokio::select! {
+                () = tokio::time::sleep(self.step) => false,
                 () = cancel.cancelled() => return Err(RunStop::LeaseLost),
+                watched = self.watch_stop(run_id) => watched?,
+            };
+            if stopped {
+                self.store
+                    .update_task(task.id, TaskPatch::status(WorkStatus::Pending))
+                    .await?;
+                self.settle(run_id, RunStatus::Cancelled, "cancelled")
+                    .await?;
+                return Ok(());
             }
             self.store
                 .update_task(task.id, TaskPatch::status(WorkStatus::Completed))
@@ -83,6 +97,16 @@ impl StubPlanRunner {
     async fn stop_requested(&self, run_id: RunId) -> Result<bool, StoreError> {
         let run = self.store.heartbeat_run(run_id).await?;
         Ok(run.cancel_requested_at.is_some() || run.status.is_settled())
+    }
+
+    /// Return once a stop is requested, polling every [`CANCEL_POLL`].
+    async fn watch_stop(&self, run_id: RunId) -> Result<bool, StoreError> {
+        loop {
+            tokio::time::sleep(CANCEL_POLL).await;
+            if self.stop_requested(run_id).await? {
+                return Ok(true);
+            }
+        }
     }
 
     /// Settle the run; a no-op if it is already settled.

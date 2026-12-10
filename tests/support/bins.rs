@@ -1,32 +1,37 @@
-//! `ot` and `otd` for tests that run them as child processes, built where no other build relinks
-//! them. Included with `#[path]` by every test that needs either binary, so all of them build the
-//! same way.
+//! `ot` and `otd` for tests that run them as child processes, from copies no build ever touches.
+//! Included with `#[path]` by every test that needs either binary, so all of them find them the
+//! same way, and by `cargo xtask test-bins`, which prepares them under nextest.
 //!
-//! Never `target/debug/{ot,otd}`: nextest runs each test in its own process, and a `cargo build -p`
-//! from one test resolves features differently from the workspace build (and from a `-p` build of
-//! the other package), so cargo re-links the binary in `target/debug` even when nothing compiles.
-//! A test spawning it at that moment fails with "No such file or directory (os error 2)". Here
-//! every caller runs one identical command into `<target>/test-bins`, which nothing else builds:
-//! the first caller of a run builds or re-links, and cargo's lock holds the rest until it is done.
+//! Never `target/debug/{ot,otd}` directly: nextest runs each test in its own process, and a
+//! `cargo build -p` from one test resolves features differently from the workspace build (and
+//! from a `-p` build of the other package), so cargo re-links the binary in `target/debug` even
+//! when nothing compiles. A test spawning it at that moment fails with "No such file or directory
+//! (os error 2)". Nor any file a build writes: every `cargo build`, even one with nothing to do,
+//! puts its binaries there afresh (a new inode each time), and a test starting `ot` at that moment
+//! found no file, or a half-written one that macOS killed (SIGKILL, no output). So the tests run
+//! copies in a folder named from the binaries' sizes and modification times, which a later build
+//! never touches, made complete before the folder gets its name.
 //!
-//! Never `<target>/test-bins/debug/{ot,otd}` either: every `cargo build`, even one with nothing to
-//! do, puts those two files there afresh (a new inode each time), and every test process runs
-//! one. A test starting `ot` at that moment found no file, or a half-written one that macOS
-//! killed (SIGKILL, no output). So each build is followed, under one file lock, by a copy to a
-//! name made from the binary's size and modification time, which a later build never touches:
-//! that copy is what the tests run.
-//!
-//! Under nextest the build itself runs once, before any test, as `.config/nextest.toml`'s
-//! `test-bins` setup script, with this very command; here it is then a no-op freshness check. A
-//! cold build inside a test held every other heavy test on the lock for minutes and billed the
-//! wait to them (OT plan 01a241c4).
+//! Under nextest, `.config/nextest.toml`'s `test-bins` setup script (`cargo xtask test-bins`)
+//! makes those copies once, before any test, and names the folder in `OT_TEST_BINS`. It copies
+//! the `ot` and `otd` nextest's own build left in `target/debug` when they are newer than every
+//! file git sees in the worktree (a run that builds the workspace's tests builds both, after any
+//! edit), so the daemon's dependency tree compiles once per run. Otherwise, as in a run of one package that does
+//! not build them, it builds them into `<target>/test-bins` first, where nothing else builds: one
+//! cold build before the tests rather than inside one (OT plan 01a241c4). Outside nextest
+//! (`cargo test`), the first test to need them does that build itself.
 
 #![allow(dead_code, unreachable_pub)]
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::SystemTime;
 
 use anyhow::{Context, ensure};
+
+/// The variable the setup script names the copies' folder in.
+pub const ENV: &str = "OT_TEST_BINS";
+const BINS: [&str; 2] = ["ot", "otd"];
 
 /// The fresh `ot`.
 pub fn ot() -> anyhow::Result<PathBuf> {
@@ -38,31 +43,54 @@ pub fn otd() -> anyhow::Result<PathBuf> {
     Ok(dir()?.join("otd"))
 }
 
-/// Build both (a no-op when fresh) and return the folder that holds this build's copies of
-/// them. Always built: a leftover binary from an older checkout would lack what the test
-/// exercises.
+/// The folder that holds this run's copies of both: the setup script's, or, without one, built
+/// here (a no-op when fresh). Always checked: a leftover binary from an older checkout would lack
+/// what the test exercises.
 fn dir() -> anyhow::Result<&'static Path> {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     if let Some(dir) = DIR.get() {
         return Ok(dir);
     }
-    let target = target_dir()?.join("test-bins");
-    std::fs::create_dir_all(&target)?;
-    // Held over the build and the copy: no other test process's build replaces the binaries
-    // while this one reads them. Released when `lock` drops (or the process dies).
-    let lock = std::fs::File::create(target.join(".ot-test-bins.lock"))?;
-    lock.lock().context("locking the test binaries")?;
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    if let Some(prepared) = std::env::var_os(ENV).map(PathBuf::from)
+        && BINS.iter().all(|bin| prepared.join(bin).is_file())
+    {
+        return Ok(DIR.get_or_init(|| prepared));
+    }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let stable = build_copies(&target_dir()?, &root)?;
+    Ok(DIR.get_or_init(|| stable))
+}
+
+/// Copy the `ot` and `otd` in `<target>/debug` when both are at least as new as every file in
+/// `sources`, and return the copies' folder; `Err` says why they were not used.
+pub fn fresh_copies(target: &Path, sources: &[PathBuf]) -> anyhow::Result<Result<PathBuf, String>> {
+    let built = target.join("debug");
+    let _lock = lock(target)?;
+    for bin in BINS {
+        if let Some(why) = stale(&built.join(bin), sources) {
+            return Ok(Err(why));
+        }
+    }
+    stable_copies(&built, &stable_root(target)).map(Ok)
+}
+
+/// Build both into `<target>/test-bins` (a no-op when fresh) from the workspace at `root`, copy
+/// them, and return the copies' folder.
+pub fn build_copies(target: &Path, root: &Path) -> anyhow::Result<PathBuf> {
+    let own = target.join("test-bins");
+    // Held over the build and the copy: no other process's build replaces the binaries while
+    // this one reads them. Released when it drops (or the process dies).
+    let _lock = lock(target)?;
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut build = std::process::Command::new(cargo);
     build
         .args(["build", "-q", "--locked", "-p", "ot", "-p", "otd"])
         .args(["--bin", "ot", "--bin", "otd", "--target-dir"])
-        .arg(&target)
+        .arg(&own)
         .current_dir(root);
     // Cargo gives a test its own package's variables. Passed on, they make build scripts that
     // watch them run again, so otd's tests and ot-mcp's would each relink the binaries the other
-    // is running, and neither would match the build `.config/nextest.toml`'s setup script made.
+    // is running.
     for (key, _) in std::env::vars_os() {
         let key = key.to_string_lossy();
         let package = [
@@ -80,9 +108,39 @@ fn dir() -> anyhow::Result<&'static Path> {
     }
     let status = build.status()?;
     ensure!(status.success(), "building ot and otd failed");
-    let stable = stable_copies(&target.join("debug"), &target.join("stable"))?;
-    drop(lock);
-    Ok(DIR.get_or_init(|| stable))
+    stable_copies(&own.join("debug"), &stable_root(target))
+}
+
+fn stable_root(target: &Path) -> PathBuf {
+    target.join("test-bins").join("stable")
+}
+
+/// The lock every maker of copies holds.
+fn lock(target: &Path) -> anyhow::Result<std::fs::File> {
+    let own = target.join("test-bins");
+    std::fs::create_dir_all(&own)?;
+    let lock = std::fs::File::create(own.join(".ot-test-bins.lock"))?;
+    lock.lock().context("locking the test binaries")?;
+    Ok(lock)
+}
+
+/// Why `bin` cannot be used, or `None` when it exists and no file in `sources` is newer. A file
+/// in `sources` that is gone is skipped: it cannot have changed since.
+pub fn stale(bin: &Path, sources: &[PathBuf]) -> Option<String> {
+    let Some(built) = modified(bin) else {
+        return Some(format!("no {}", bin.display()));
+    };
+    sources.iter().find_map(|source| {
+        modified(source)
+            .filter(|at| *at > built)
+            .map(|_| format!("{} is newer than {}", source.display(), bin.display()))
+    })
+}
+
+fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
 }
 
 /// The cargo target folder this test was built in: the nearest folder above the test executable
@@ -104,18 +162,9 @@ fn target_dir() -> anyhow::Result<PathBuf> {
 /// earlier builds go once they are an hour old: a test still running one keeps it. The caller
 /// holds the lock.
 fn stable_copies(built: &Path, root: &Path) -> anyhow::Result<PathBuf> {
-    let mut name = String::new();
-    for bin in ["ot", "otd"] {
-        let meta = std::fs::metadata(built.join(bin))
-            .with_context(|| format!("no {bin} in {}", built.display()))?;
-        let modified = meta
-            .modified()?
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_nanos());
-        name.push_str(&format!("{bin}-{}-{modified}.", meta.len()));
-    }
-    let dir = root.join(name.trim_end_matches('.'));
-    if dir.join("otd").is_file() && dir.join("ot").is_file() {
+    let name = build_name(built)?;
+    let dir = root.join(&name);
+    if BINS.iter().all(|bin| dir.join(bin).is_file()) {
         return Ok(dir);
     }
     // Another build's copies. Not at once: a test of a run that started before this build may be
@@ -124,13 +173,36 @@ fn stable_copies(built: &Path, root: &Path) -> anyhow::Result<PathBuf> {
     remove_stale(root, std::time::Duration::from_secs(3600));
     // Complete before it has its name: a test that sees the folder sees both binaries whole.
     let filling = root.join(format!(".filling-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&filling);
     std::fs::create_dir_all(&filling)?;
-    for bin in ["ot", "otd"] {
+    for bin in BINS {
         std::fs::copy(built.join(bin), filling.join(bin))
             .with_context(|| format!("copying {bin}"))?;
     }
+    // A build outside the lock (another cargo command in the same target dir) may have replaced
+    // a binary while it was copied; then the copy may be torn, and is not used.
+    ensure!(
+        build_name(built)? == name,
+        "{} changed while it was copied",
+        built.display()
+    );
     std::fs::rename(&filling, &dir)?;
     Ok(dir)
+}
+
+/// `ot-<size>-<mtime>.otd-<size>-<mtime>` for the binaries in `built`.
+fn build_name(built: &Path) -> anyhow::Result<String> {
+    let mut name = String::new();
+    for bin in BINS {
+        let meta = std::fs::metadata(built.join(bin))
+            .with_context(|| format!("no {bin} in {}", built.display()))?;
+        let modified = meta
+            .modified()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos());
+        name.push_str(&format!("{bin}-{}-{modified}.", meta.len()));
+    }
+    Ok(name.trim_end_matches('.').to_owned())
 }
 
 /// Remove the folders in `root` last changed more than `age` ago.

@@ -25,7 +25,47 @@ pub struct CheckoutUsage {
     pub last_turn_at: Option<UnixMillis>,
 }
 
+/// What a checkout's runs say about keeping it as a loop slot's warm worktree.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CheckoutSlotState {
+    /// The run most recently active on it settled `COMPLETED`.
+    pub latest_completed: bool,
+    /// The head commit of the newest settled run on it that opened a pull request: the commit
+    /// that pull request carries.
+    pub pr_head_sha: Option<String>,
+}
+
 impl Store {
+    /// What the runs on `id` (by link or by path) say about reusing it for another plan: how
+    /// the latest one ended and the commit of the newest pull request one of them opened.
+    pub async fn checkout_slot_state(
+        &self,
+        id: CheckoutId,
+    ) -> Result<CheckoutSlotState, StoreError> {
+        let id = id.to_string();
+        let row = sqlx::query!(
+            r#"SELECT
+                 (SELECT r.status = 'COMPLETED' FROM plan_runs r
+                   WHERE r.checkout_id = c.id OR r.checkout = c.path
+                   ORDER BY coalesce(r.settled_at, r.updated_at) DESC, r.id DESC LIMIT 1)
+                   AS "latest_completed?: bool",
+                 (SELECT r.head_sha FROM plan_runs r
+                   WHERE (r.checkout_id = c.id OR r.checkout = c.path)
+                     AND r.settled_at IS NOT NULL AND r.pr_number IS NOT NULL
+                   ORDER BY r.settled_at DESC, r.id DESC LIMIT 1) AS "pr_head_sha?: String"
+               FROM repository_checkouts c
+               WHERE c.id = ?1"#,
+            id,
+        )
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(StoreError::NotFound("checkout"))?;
+        Ok(CheckoutSlotState {
+            latest_completed: row.latest_completed.unwrap_or(false),
+            pr_head_sha: row.pr_head_sha,
+        })
+    }
+
     /// How `id` is used. A chat deleted at or before `chat_cutoff` no longer counts as live: pass
     /// "now minus 24 hours" (OT plan 4ae66d2c).
     pub async fn checkout_usage(

@@ -7,6 +7,12 @@
 //! clean, nothing unsettled using it), and every decision, refusals included, is recorded as a
 //! `worktree.removed`, `worktree.refused` or `worktree.wouldRemove` event.
 //!
+//! Build output is the one thing freed without removing a worktree: see
+//! [`Reaper::free_build_output`], which runs in the same pass whatever the three policies say.
+//!
+//! A loop slot's warm worktree is kept (see [`Reaper::kept_slots`]): the runner takes it over for
+//! the next plan, so removing it would throw away the `target/` it exists to keep.
+//!
 //! Everything external is a typed argv: `git` through [`Git`], the forge through [`Forge`].
 //! Nothing is ever forced: `git worktree remove` runs without `--force`, so git itself declines a
 //! worktree with changes the status check missed (a locked one, one with submodules).
@@ -38,7 +44,7 @@ pub const WORKTREE_REAP: &str = "worktree_reap";
 const DAY_MILLIS: i64 = 24 * 60 * 60 * 1000;
 /// A deleted chat still counts as using its worktree for this long, so an undo never finds the
 /// folder gone (OT plan 4ae66d2c).
-const CHAT_UNDO_MILLIS: i64 = DAY_MILLIS;
+pub(crate) const CHAT_UNDO_MILLIS: i64 = DAY_MILLIS;
 /// How long a fetch of one repository stays fresh within and across passes.
 const FETCH_FRESH: Duration = Duration::from_secs(60);
 
@@ -194,22 +200,20 @@ impl Reaper {
         handled: &mut HashSet<CheckoutId>,
     ) -> Result<Vec<WorktreeCleanupEntry>, ReapError> {
         let settings = self.settings(repository.id).await?;
-        if !(settings.delete_with_deleted
-            || settings.delete_merged
-            || settings.inactive_days.is_some())
-        {
-            return Ok(Vec::new());
-        }
         let checkouts = self.store.list_checkouts(Some(repository.id)).await?;
+        let kept = self.kept_slots(&checkouts, now).await?;
         let mut entries = Vec::new();
+        let policies_on = settings.delete_with_deleted
+            || settings.delete_merged
+            || settings.inactive_days.is_some();
         for checkout in checkouts
             .iter()
-            .filter(|c| c.kind == CheckoutKind::Worktree && c.managed)
+            .filter(|c| policies_on && c.kind == CheckoutKind::Worktree && c.managed)
         {
             if cancel.is_cancelled() {
                 return Err(ReapError::Cancelled);
             }
-            if handled.contains(&checkout.id) {
+            if handled.contains(&checkout.id) || kept.contains(&checkout.id) {
                 continue;
             }
             let usage = match self
@@ -234,7 +238,213 @@ impl Reaper {
             handled.extend(entry.thread_checkout_ids.iter().copied());
             entries.push(entry);
         }
+        // Whatever a policy decided about a worktree (removed, would remove, refused) stands for
+        // it: its build output is not looked at separately.
+        let decided: HashSet<CheckoutId> = entries
+            .iter()
+            .flat_map(|e| {
+                std::iter::once(e.checkout_id).chain(e.thread_checkout_ids.iter().copied())
+            })
+            .collect();
+        for checkout in checkouts
+            .iter()
+            .filter(|c| c.kind == CheckoutKind::Worktree && c.managed)
+        {
+            if cancel.is_cancelled() {
+                return Err(ReapError::Cancelled);
+            }
+            if decided.contains(&checkout.id)
+                || handled.contains(&checkout.id)
+                || kept.contains(&checkout.id)
+            {
+                continue;
+            }
+            if let Some(entry) = self
+                .free_build_output(repository, &settings, checkout, mode, now, cancel)
+                .await?
+            {
+                entries.push(entry);
+            }
+        }
         Ok(entries)
+    }
+
+    /// Delete the `target/` of a managed worktree whose build output is no longer worth keeping,
+    /// leaving the worktree, its files and its branch (review fixes and reruns need them).
+    ///
+    /// This is not a removal policy and has no setting: build output is always regenerable, so it
+    /// runs in every pass, even with the three removal policies off. The rule: the worktree is not
+    /// a kept slot (the caller spares those, the next plan reuses their warm `target/`), no
+    /// unsettled plan run, live chat or active chat turn uses it, its latest run settled
+    /// `COMPLETED`, `git status --porcelain` is clean (the runner's own settings file aside) and
+    /// `<worktree>/target` is a real directory. A worktree that fails any of these is simply
+    /// skipped, with no entry: most worktrees would otherwise be reported on every pass.
+    ///
+    /// Only the worktree's own `target/` folder is in scope. Where cargo builds elsewhere
+    /// (`CARGO_TARGET_DIR`, or `build.target-dir` in `.cargo/config.toml`) nothing is freed. A
+    /// `target` that is a symlink is skipped, never followed and never removed.
+    ///
+    /// In [`ReapMode::Preview`], or with the repository's dry run on, it only reports
+    /// ([`CleanupAction::WouldFree`]). Otherwise the guards are checked again under the
+    /// repository lock (a loop taking the worktree over holds it), the folder is deleted, and the
+    /// decision is recorded as `worktree.freed` with the bytes freed (a capped walk: a figure
+    /// that stopped early reads "at least").
+    async fn free_build_output(
+        &self,
+        repository: &Repository,
+        settings: &WorktreeSettings,
+        checkout: &Checkout,
+        mode: ReapMode,
+        now: UnixMillis,
+        cancel: &CancellationToken,
+    ) -> Result<Option<WorktreeCleanupEntry>, ReapError> {
+        let folder = PathBuf::from(&checkout.path);
+        let target = folder.join("target");
+        // Cheapest first: most worktrees have no target/.
+        if !is_real_dir(&target) {
+            return Ok(None);
+        }
+        if !self
+            .build_output_idle(checkout, &folder, now, cancel)
+            .await?
+        {
+            return Ok(None);
+        }
+        let (bytes, complete) = measure(&target).await;
+        let size = describe_size(bytes, complete);
+        let entry = |action, reason: String| WorktreeCleanupEntry {
+            checkout_id: checkout.id,
+            path: checkout.path.clone(),
+            branch: checkout.branch.clone(),
+            repository_id: checkout.repository_id,
+            policy: CleanupPolicy::BuildOutput,
+            action,
+            reason,
+            thread_checkout_ids: Vec::new(),
+        };
+        let seen = "its latest run completed and nothing uses it";
+        let result = if mode == ReapMode::Preview || settings.dry_run {
+            entry(
+                CleanupAction::WouldFree,
+                format!("{seen}; target/ holds {size}"),
+            )
+        } else {
+            let primary = self.primary(repository.id).await?;
+            let locked = match &primary {
+                Some(primary) => Some(ot_git::lock_repository(primary, cancel).await?),
+                None => None,
+            };
+            // Again, now that nothing can take the worktree over.
+            let still = is_real_dir(&target)
+                && self
+                    .build_output_idle(checkout, &folder, now, cancel)
+                    .await?;
+            if !still {
+                return Ok(None);
+            }
+            let doomed = target.clone();
+            let outcome = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(doomed))
+                .await
+                .map_err(|err| StoreError::Invalid(err.to_string()))?;
+            drop(locked);
+            match outcome {
+                Ok(()) => entry(
+                    CleanupAction::Freed,
+                    format!("{seen}; deleted target/ ({size} freed)"),
+                ),
+                Err(err) => entry(
+                    CleanupAction::Refused,
+                    format!("{seen}; could not delete target/: {err}"),
+                ),
+            }
+        };
+        if mode == ReapMode::Apply {
+            self.store.record_worktree_decision(&result, now).await?;
+        }
+        tracing::info!(
+            checkout_id = %result.checkout_id,
+            path = %result.path,
+            action = ?result.action,
+            reason = %result.reason,
+            "worktree build output decision"
+        );
+        Ok(Some(result))
+    }
+
+    /// The guards of [`Self::free_build_output`] that can change between looks.
+    async fn build_output_idle(
+        &self,
+        checkout: &Checkout,
+        folder: &Path,
+        now: UnixMillis,
+        cancel: &CancellationToken,
+    ) -> Result<bool, ReapError> {
+        let usage = match self
+            .store
+            .checkout_usage(checkout.id, now.plus_millis(-CHAT_UNDO_MILLIS))
+            .await
+        {
+            Ok(usage) => usage,
+            Err(StoreError::NotFound(_)) => return Ok(false),
+            Err(err) => return Err(err.into()),
+        };
+        if usage.open_plan_runs > 0 || usage.live_chats > 0 || usage.active_turns > 0 {
+            return Ok(false);
+        }
+        match self.store.checkout_slot_state(checkout.id).await {
+            Ok(state) if state.latest_completed => {}
+            Ok(_) | Err(StoreError::NotFound(_)) => return Ok(false),
+            Err(err) => return Err(err.into()),
+        }
+        Ok(self.dirty(folder, cancel).await?.is_none())
+    }
+
+    /// The worktrees a loop slot keeps between plans, which no policy picks: a managed worktree
+    /// whose latest run settled `COMPLETED` with a pull request (so its branch was pushed), that
+    /// no unsettled run, live chat or chat turn uses, and that is among the repository's
+    /// `loops.maxConcurrent` most recently used such worktrees. One more than the slots is not
+    /// kept: the runner would never need it, so the policies reap it as they would any other.
+    /// No migration or flag: it is read from the runs.
+    async fn kept_slots(
+        &self,
+        checkouts: &[Checkout],
+        now: UnixMillis,
+    ) -> Result<HashSet<CheckoutId>, ReapError> {
+        let slots = ot_store::domain::loop_slots(
+            &self
+                .store
+                .resolve_setting(ot_store::domain::SettingKey::LoopsMaxConcurrent, None)
+                .await?
+                .value,
+        );
+        let mut slotted = Vec::new();
+        for checkout in checkouts
+            .iter()
+            .filter(|c| c.kind == CheckoutKind::Worktree && c.managed)
+        {
+            let usage = match self
+                .store
+                .checkout_usage(checkout.id, now.plus_millis(-CHAT_UNDO_MILLIS))
+                .await
+            {
+                Ok(usage) => usage,
+                Err(StoreError::NotFound(_)) => continue,
+                Err(err) => return Err(err.into()),
+            };
+            if usage.open_plan_runs > 0 || usage.live_chats > 0 || usage.active_turns > 0 {
+                continue;
+            }
+            let state = match self.store.checkout_slot_state(checkout.id).await {
+                Ok(state) => state,
+                Err(StoreError::NotFound(_)) => continue,
+                Err(err) => return Err(err.into()),
+            };
+            if state.latest_completed && state.pr_head_sha.is_some() {
+                slotted.push((usage.last_run_at.map_or(0, |at| at.0), checkout.id));
+            }
+        }
+        slotted.sort_by_key(|a| std::cmp::Reverse(a.0));
+        Ok(slotted.into_iter().take(slots).map(|(_, id)| id).collect())
     }
 
     async fn settings(&self, repository_id: RepositoryId) -> Result<WorktreeSettings, StoreError> {
@@ -880,6 +1090,69 @@ impl Reaper {
             map.insert(repository_id, Instant::now());
         }
         Ok(())
+    }
+}
+
+/// Whether `path` is a directory itself, not a symlink to one.
+fn is_real_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+}
+
+/// How many directory entries a size walk reads before it gives up, and how long it may take.
+const MEASURE_MAX_ENTRIES: u64 = 300_000;
+const MEASURE_MAX_TIME: Duration = Duration::from_secs(3);
+
+/// The size of the files under `dir` and whether the walk finished: it stops at
+/// [`MEASURE_MAX_ENTRIES`] entries or [`MEASURE_MAX_TIME`], never follows a symlink, and runs off
+/// the async threads.
+async fn measure(dir: &Path) -> (u64, bool) {
+    let dir = dir.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let started = Instant::now();
+        let (mut bytes, mut seen) = (0_u64, 0_u64);
+        let mut stack = vec![dir];
+        while let Some(next) = stack.pop() {
+            let Ok(read) = std::fs::read_dir(&next) else {
+                continue;
+            };
+            for item in read.flatten() {
+                seen += 1;
+                if seen > MEASURE_MAX_ENTRIES || started.elapsed() > MEASURE_MAX_TIME {
+                    return (bytes, false);
+                }
+                let Ok(meta) = item.metadata() else { continue };
+                if meta.is_dir() {
+                    stack.push(item.path());
+                } else {
+                    bytes += meta.len();
+                }
+            }
+        }
+        (bytes, true)
+    })
+    .await
+    .unwrap_or((0, false))
+}
+
+/// "28.1 GB", or "at least 4.0 GB" when the walk stopped early.
+fn describe_size(bytes: u64, complete: bool) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    #[allow(clippy::cast_precision_loss)]
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1000.0 && unit + 1 < UNITS.len() {
+        value /= 1000.0;
+        unit += 1;
+    }
+    let text = if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    };
+    if complete {
+        text
+    } else {
+        format!("at least {text}")
     }
 }
 

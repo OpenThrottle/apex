@@ -713,6 +713,23 @@ async fn every_tool_works_against_a_real_daemon() -> anyhow::Result<()> {
         assert_eq!(str_at(&commands, &format!("/{list}/source"))?, "none");
     }
     assert!(commands["refusal"].is_null(), "{commands}");
+    assert_eq!(commands["skipValidationBeforeFinal"], json!(false));
+    // The file's `validation.skipBeforeFinal` comes back for the interactive loop to honour.
+    std::fs::create_dir_all(worktree.join(".openthrottle"))?;
+    std::fs::write(
+        worktree.join(".openthrottle/ot-loop.json"),
+        r#"{ "validation": { "commands": ["true"], "skipBeforeFinal": true } }"#,
+    )?;
+    let commands = s
+        .ok("get_loop_commands", json!({ "planId": plan_id }))
+        .await?;
+    assert_eq!(str_at(&commands, "/validation/source")?, "file");
+    assert_eq!(
+        commands["skipValidationBeforeFinal"],
+        json!(true),
+        "{commands}"
+    );
+    std::fs::remove_dir_all(worktree.join(".openthrottle"))?;
 
     // --- work sessions and the ledger --------------------------------------------------------
     let begun = s

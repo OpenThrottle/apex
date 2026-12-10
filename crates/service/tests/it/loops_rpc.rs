@@ -455,6 +455,40 @@ async fn a_settled_attempt_frees_its_plan_at_once() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A queued attempt that carries a cancel request but was never settled (another pass stamped
+/// it and has not settled it yet, or died between the two) is still cancelled before
+/// `loop.stop` returns: the stop settles it itself rather than trusting the stamp.
+#[tokio::test]
+async fn stopping_a_loop_settles_a_queued_attempt_that_is_already_stamped() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let config = Config {
+        model_dir: dir.path().join("no-model"),
+        ..Config::default()
+    };
+    let service = Service::open(&dir.path().join("otd.db"), config).await?;
+    let store = service.store().clone();
+    let module = service.into_rpc();
+    let a = plan(&module, "a").await?;
+    let started = call(
+        &module,
+        "loop.start",
+        json!({ "planId": a, "driver": "stub" }),
+    )
+    .await?;
+    assert_eq!(started["run"]["status"], "QUEUED");
+    let run_id: ot_api::domain::RunId = id(&started["run"]["id"])?;
+    sqlx::query("UPDATE plan_runs SET cancel_requested_at = updated_at WHERE id = ?1")
+        .bind(run_id.to_string())
+        .execute(store.pool())
+        .await?;
+
+    call(&module, "loop.stop", json!({ "id": started["loop"]["id"] })).await?;
+    let run = store.get_run(run_id).await?.expect("the run exists");
+    assert_eq!(run.status, ot_api::domain::RunStatus::Cancelled, "{run:?}");
+    assert!(run.settled_at.is_some(), "{run:?}");
+    Ok(())
+}
+
 /// A plan whose run config names `permission_mode`.
 async fn plan_with_permission(
     module: &RpcModule<Service>,

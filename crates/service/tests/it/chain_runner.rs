@@ -1506,7 +1506,13 @@ async fn a_deleted_base_branch_is_retargeted(locally: bool) -> anyhow::Result<()
             .await?
             .checkout
             .context("the first plan's run has no worktree")?;
-        git_in(&work, &["worktree", "remove", "--force", &worktree])?;
+        // The second plan's run may have taken the first one's worktree over (a warm worktree
+        // per loop slot), leaving the branch checked out nowhere; only a worktree still on it
+        // is the first plan's to remove.
+        let on = git_in(Path::new(&worktree), &["branch", "--show-current"])?;
+        if on.trim() == ba {
+            git_in(&work, &["worktree", "remove", "--force", &worktree])?;
+        }
         git_in(&work, &["branch", "-D", &ba])?;
     }
     rig.open_gate()?;

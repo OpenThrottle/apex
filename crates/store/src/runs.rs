@@ -257,6 +257,18 @@ impl Store {
         .await
     }
 
+    /// How many job-backed runs are working right now: `IN_PROGRESS` with a job. A `QUEUED` run
+    /// waiting for a slot does not count, and neither does an interactive run (it has no job).
+    pub async fn running_job_runs(&self) -> Result<usize, StoreError> {
+        let count = sqlx::query_scalar!(
+            r#"SELECT COUNT(*) AS "count!: i64"
+               FROM plan_runs WHERE status = 'IN_PROGRESS' AND job_id IS NOT NULL"#,
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(usize::try_from(count).unwrap_or(0))
+    }
+
     pub async fn get_run(&self, id: RunId) -> Result<Option<PlanRun>, StoreError> {
         let mut conn = self.pool.acquire().await?;
         get_run_in(&mut conn, &id.to_string()).await
@@ -424,6 +436,11 @@ impl Store {
     }
 
     /// Ask an open run to stop. The first request's time is kept. A settled run is left as it is.
+    ///
+    /// A job-backed run that is still `QUEUED` has no executor to notice the request, so it
+    /// settles `CANCELLED` here, at once, and its job (if nobody claimed it yet) is completed so
+    /// it leaves the queue. A job a worker already claimed finds the run settled and does
+    /// nothing. The plan's status is not touched: the run never worked it.
     pub async fn request_run_cancel(&self, id: RunId) -> Result<PlanRun, StoreError> {
         let id_text = id.to_string();
         let now = UnixMillis::now().0;
@@ -436,7 +453,32 @@ impl Store {
         )
         .execute(&self.pool)
         .await?;
-        self.require_run(id).await
+        let run = self.require_run(id).await?;
+        let Some(job_id) = run.job_id.filter(|_| run.status == RunStatus::Queued) else {
+            return Ok(run);
+        };
+        let settled = self
+            .settle_run_reporting(
+                id,
+                RunStatus::Cancelled,
+                None,
+                None,
+                None,
+                Some("cancelled before it started"),
+            )
+            .await?;
+        if settled.changed {
+            let job_text = job_id.to_string();
+            sqlx::query!(
+                "UPDATE jobs SET status = 'COMPLETED', last_error = NULL, updated_at = ?2
+                 WHERE id = ?1 AND status = 'QUEUED'",
+                job_text,
+                now,
+            )
+            .execute(&self.pool)
+            .await?;
+        }
+        Ok(settled.run)
     }
 
     /// End an open run. One statement, so of two racing settles exactly one wins and the other

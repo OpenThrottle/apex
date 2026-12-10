@@ -201,6 +201,11 @@ pub struct ResolvedLoopCommands {
     /// Why a run may not start on these lists (an unapproved file list, and where to approve it);
     /// `None` when every list may run.
     pub refusal: Option<String>,
+    /// The file's `validation.skipBeforeFinal`, true only when the validation list comes from the
+    /// file: the plan's last open task skips the validation list when an approved, non-empty
+    /// final list follows.
+    #[serde(default)]
+    pub skip_validation_before_final: bool,
 }
 
 /// A repository's loop commands: what the setting holds, and what its committed file offers with

@@ -56,6 +56,13 @@ injection and every list tool sort by `sortOrder ASC, createdAt ASC`.
 - **Renumber:** `reorder_plan_tasks` assigns `1000, 2000, …` in the task-id order you give.
 - Schema: [`databases/openthrottle/README.md`](https://github.com/openthrottle/monorepo/blob/main/databases/openthrottle/README.md) § Task sort_order.
 
+## Task requirements
+
+For a plan a headless loop will run, do not write "`cargo xtask validate-task` passes" or
+"`cargo xtask ci` passes" as a task requirement: the loop runs the repository's validation after
+each task and the final list on the last, so the agent need not (and, told to, wastes minutes
+running them itself).
+
 ## Task wave (concurrency layer) — set it while you author
 
 `wave` is a nullable integer, `>= 1`, that groups a contiguous `sortOrder` run as the plan's claim
