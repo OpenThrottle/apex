@@ -357,7 +357,47 @@ fn squash_message(plan: &Plan, commits: &[worktree::Commit]) -> String {
         message.push_str(&format!("- {}\n", commit.subject));
     }
     message.push_str(&squash_footers(plan, commits));
-    message
+    wrap_body(&message)
+}
+
+/// `message` with every body line longer than [`MAX_HEADER`] characters wrapped at spaces, so a
+/// repository's commit lint (apex's `cargo xtask lint-commit` allows 100 per line) does not refuse
+/// it. A bullet's continuation lines are indented under its text. The header is left as it is, and
+/// so is a line holding a URL, which commit lints exempt, and a single word too long to break.
+fn wrap_body(message: &str) -> String {
+    let mut out = String::with_capacity(message.len());
+    for (number, line) in message.lines().enumerate() {
+        if number == 0 || line.chars().count() <= MAX_HEADER || line.contains("://") {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        let text = line.trim_start();
+        let lead = line.get(..line.len() - text.len()).unwrap_or_default();
+        let marker = ["- ", "* "]
+            .into_iter()
+            .find(|marker| text.starts_with(marker))
+            .unwrap_or_default();
+        let hang = format!("{lead}{}", " ".repeat(marker.len()));
+        let mut current = format!("{lead}{marker}");
+        let words = text
+            .get(marker.len()..)
+            .unwrap_or_default()
+            .split_whitespace();
+        for (index, word) in words.enumerate() {
+            if index > 0 && current.chars().count() + 1 + word.chars().count() > MAX_HEADER {
+                out.push_str(&current);
+                out.push('\n');
+                current.clone_from(&hang);
+            } else if index > 0 {
+                current.push(' ');
+            }
+            current.push_str(word);
+        }
+        out.push_str(&current);
+        out.push('\n');
+    }
+    out
 }
 
 /// The squash commit's footers: every `Plan-Id:` and `Task-Id:` the task commits carried, after
@@ -1441,7 +1481,8 @@ impl Inner {
                 &TextContext::new(plan.title.clone()).with_details(details),
             )
             .await?;
-        if !conventional(text.lines().next().unwrap_or_default()) {
+        let first = text.lines().next().unwrap_or_default();
+        if !conventional(first) || first.chars().count() > MAX_HEADER {
             return None;
         }
         // A generated footer would be wrong; only the commits' own are kept.
@@ -1449,11 +1490,11 @@ impl Inner {
             .lines()
             .filter(|line| !line.starts_with("Plan-Id:") && !line.starts_with("Task-Id:"))
             .collect();
-        Some(format!(
+        Some(wrap_body(&format!(
             "{}\n{}",
             body.join("\n").trim_end(),
             squash_footers(plan, commits)
-        ))
+        )))
     }
 
     /// The pull request's title and body from the text generator; `None` when nothing usable
@@ -3087,6 +3128,112 @@ mod tests {
         assert!(is_rebase_request("  /REBASE\n"));
         assert!(!is_rebase_request("please /rebase onto main"));
         assert!(!is_rebase_request("rebase"));
+    }
+
+    fn squash_plan() -> Plan {
+        Plan {
+            id: ot_store::domain::PlanId::new_v7(),
+            title: "Make the gate's timing-sensitive tests pass under load".to_owned(),
+            description: None,
+            status: ot_store::domain::WorkStatus::InProgress,
+            author: "a".to_owned(),
+            category: "c".to_owned(),
+            summary: None,
+            created_at: ot_store::domain::UnixMillis(0),
+            updated_at: ot_store::domain::UnixMillis(0),
+            completed_at: None,
+            assignee: None,
+            run_config: None,
+            job_run_hooks: None,
+            repository_id: None,
+            project_id: None,
+        }
+    }
+
+    #[test]
+    fn a_squash_of_long_task_subjects_fits_the_commit_lint() {
+        let plan = squash_plan();
+        let (one, two) = (
+            ot_store::domain::TaskId::new_v7(),
+            ot_store::domain::TaskId::new_v7(),
+        );
+        let subject = header(
+            "fix",
+            "A blocked task's summary and the run's reason quote the failing test, not the first \
+             lines of passing output",
+        );
+        assert_eq!(
+            subject.chars().count(),
+            MAX_HEADER,
+            "a subject at the limit"
+        );
+        let commits = vec![
+            worktree::Commit {
+                subject: subject.clone(),
+                message: format!("{subject}\n\nPlan-Id: {}\nTask-Id: {one}\n", plan.id),
+            },
+            worktree::Commit {
+                subject: "feat: a short one".to_owned(),
+                message: format!(
+                    "feat: a short one\n\nPlan-Id: {}\nTask-Id: {two}\n",
+                    plan.id
+                ),
+            },
+        ];
+        let message = squash_message(&plan, &commits);
+        for line in message.lines() {
+            assert!(line.chars().count() <= MAX_HEADER, "too long: {line:?}");
+        }
+        let lines: Vec<&str> = message.lines().collect();
+        assert_eq!(
+            lines.first().copied(),
+            Some("feat: make the gate's timing-sensitive tests pass under load")
+        );
+        assert!(
+            lines
+                .get(2)
+                .is_some_and(|line| line.starts_with("- fix: a blocked task's"))
+        );
+        assert!(
+            lines
+                .get(3)
+                .is_some_and(|line| line.starts_with("  ") && !line.starts_with("   ")),
+            "the bullet's rest is indented under its text: {message}"
+        );
+        assert_eq!(lines.get(4).copied(), Some("- feat: a short one"));
+        assert!(message.ends_with(&format!(
+            "Plan-Id: {}\nTask-Id: {one}\nTask-Id: {two}\n",
+            plan.id
+        )));
+        let words = |text: &str| {
+            text.split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            words(&lines[2..4].join(" ")),
+            words(&format!("- {subject}")),
+            "no word is lost or changed"
+        );
+    }
+
+    #[test]
+    fn wrapping_leaves_the_header_urls_and_short_lines_alone() {
+        let header_line = "x".repeat(120);
+        let url = format!("See https://example.com/{}", "a".repeat(120));
+        let message = format!("{header_line}\n\nshort\n{url}\n");
+        assert_eq!(wrap_body(&message), message);
+        let prose = format!("{} {}", "word ".repeat(30).trim_end(), "end");
+        let wrapped = wrap_body(&format!("feat: x\n\n{prose}\n"));
+        assert!(
+            wrapped
+                .lines()
+                .all(|line| line.chars().count() <= MAX_HEADER)
+        );
+        assert!(
+            wrapped.lines().skip(2).all(|line| !line.starts_with(' ')),
+            "prose is not indented: {wrapped}"
+        );
     }
 
     #[test]
