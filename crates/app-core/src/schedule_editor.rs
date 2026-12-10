@@ -1644,6 +1644,7 @@ mod tests {
             native_compact: true,
             allowed_commands: true,
             hide_skills: false,
+            no_tools: false,
             mcp: false,
             images: false,
         }
@@ -2066,6 +2067,7 @@ mod tests {
             name: "Codex".to_owned(),
             allowed_commands: false,
             hide_skills: false,
+            no_tools: false,
             mcp: false,
             ..capabilities()
         };

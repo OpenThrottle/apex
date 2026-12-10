@@ -292,6 +292,10 @@ pub struct DriverCapabilities {
     /// skills; a run on one without it warns that they may still load.
     #[serde(default)]
     pub hide_skills: bool,
+    /// Whether the driver can run a session in which no tool works (Claude's `--tools ""`), for a
+    /// run that only writes text. A driver without it runs such a request with its usual tools.
+    #[serde(default)]
+    pub no_tools: bool,
     /// Whether the driver can take OpenThrottle's MCP servers for a run (Claude's `--mcp-config`,
     /// Codex's `-c mcp_servers={...}`). Only a driver that has it is handed
     /// [`RunRequest::mcp`]; the composer's Browser switch stays off for one that has not, since

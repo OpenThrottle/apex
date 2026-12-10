@@ -25,17 +25,13 @@
 //! (`ot-service`) discovers them and puts them in the shared [`LocalModels`].
 
 use std::ffi::OsString;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use ot_api::domain::{DriverCapabilities, McpResolution, ModelOption};
+use ot_api::domain::{DriverCapabilities, ModelOption};
 use serde_json::Value;
 
 use crate::opencode::{BINARY, OpencodeDecoder, OpencodeDriver};
-use crate::{
-    AgentDriver, Binary, CommandSpec, Decoder, DriverTraits, PermissionMode, RunRequest,
-    SecretValue,
-};
+use crate::{AgentDriver, Binary, CommandSpec, Decoder, DriverTraits, RunRequest, SecretValue};
 
 /// The driver's id, and the id of the provider it injects into OpenCode.
 pub const ID: &str = "local";
@@ -160,27 +156,20 @@ impl LocalDriver {
     }
 
     /// The inline config (`OPENCODE_CONFIG_CONTENT`): the `local` provider at `endpoint` offering
-    /// `model`, then the `opencode` driver's permission rules and the run's MCP servers `mcp`,
-    /// unchanged and in their order ([`OpencodeDriver::permission_rules`]).
+    /// `model`, then `rules`, the `opencode` driver's permission rules and MCP servers, unchanged
+    /// and in their order ([`OpencodeDriver::request_rules`]).
     #[must_use]
-    pub fn config(
-        endpoint: &LocalEndpoint,
-        model: &str,
-        permission: PermissionMode,
-        add_dirs: &[PathBuf],
-        mcp: Option<&McpResolution>,
-    ) -> String {
+    pub fn config(endpoint: &LocalEndpoint, model: &str, rules: &str) -> String {
         let mut options = format!("\"baseURL\":{}", quoted(&endpoint.base_url));
         if let Some(key) = &endpoint.api_key {
             options.push_str(&format!(",\"apiKey\":{}", quoted(key.expose())));
         }
         let model = quoted(model);
         format!(
-            "{{\"provider\":{{{}:{{\"npm\":{},\"name\":{},\"options\":{{{options}}},\"models\":{{{model}:{{\"name\":{model}}}}}}}}},{}}}",
+            "{{\"provider\":{{{}:{{\"npm\":{},\"name\":{},\"options\":{{{options}}},\"models\":{{{model}:{{\"name\":{model}}}}}}}}},{rules}}}",
             quoted(ID),
             quoted(PROVIDER_PACKAGE),
             quoted(NAME),
-            OpencodeDriver::permission_rules(permission, add_dirs, mcp)
         )
     }
 
@@ -245,13 +234,7 @@ impl AgentDriver for LocalDriver {
         let endpoint = self.models.endpoint().ok_or(NOT_CONFIGURED)?;
         let model = self.model(request)?;
         let env = OpencodeDriver::env(
-            Self::config(
-                &endpoint,
-                &model,
-                request.permission,
-                &request.add_dirs,
-                request.mcp.as_ref(),
-            ),
+            Self::config(&endpoint, &model, &OpencodeDriver::request_rules(request)),
             request.cwd.as_deref(),
         );
         Ok(CommandSpec {
@@ -276,12 +259,13 @@ mod tests {
 
     use super::*;
     use std::collections::BTreeMap;
+    use std::path::PathBuf;
 
-    use ot_api::domain::{McpName, McpResolvedTransport, McpServerSpec};
+    use ot_api::domain::{McpName, McpResolution, McpResolvedTransport, McpServerSpec};
 
     use crate::opencode::CONFIG_ENV;
     use crate::record::sanitize::{PathToken, Sanitizer};
-    use crate::{Session, child_env};
+    use crate::{PermissionMode, Session, child_env};
 
     const KEY: &str = "local-key-0123456789";
 
@@ -397,15 +381,9 @@ mod tests {
             }],
             skipped: Vec::new(),
         };
-        let config = LocalDriver::config(
-            &endpoint(None),
-            "qwen3:8b",
-            PermissionMode::AcceptEdits,
-            &dirs,
-            Some(&mcp),
-        );
         let rules =
             OpencodeDriver::permission_rules(PermissionMode::AcceptEdits, &dirs, Some(&mcp));
+        let config = LocalDriver::config(&endpoint(None), "qwen3:8b", &rules);
         assert!(rules.contains(r#""browser_*":"allow""#), "{rules}");
         assert!(config.ends_with(&format!("{rules}}}")), "{config}");
         let deny = config.find(r#""*":"deny""#).unwrap_or(usize::MAX);
@@ -426,7 +404,11 @@ mod tests {
             base_url: "http://host/v\"1".to_owned(),
             api_key: Some(SecretValue::new("k\"ey\\")),
         };
-        let config = LocalDriver::config(&odd, "hf.co/a\"b:Q4", PermissionMode::Default, &[], None);
+        let config = LocalDriver::config(
+            &odd,
+            "hf.co/a\"b:Q4",
+            &OpencodeDriver::permission_rules(PermissionMode::Default, &[], None),
+        );
         let json: Value = serde_json::from_str(&config)?;
         let local = &json["provider"]["local"];
         assert_eq!(local["options"]["baseURL"], "http://host/v\"1");

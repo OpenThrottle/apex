@@ -826,6 +826,7 @@ impl ChatRunner {
             allowed_commands: Vec::new(),
             // Set by the caller, from the turn's repository, once the driver is known.
             hidden_skills: Vec::new(),
+            no_tools: false,
             images,
         })
     }

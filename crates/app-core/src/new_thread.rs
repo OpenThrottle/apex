@@ -458,6 +458,7 @@ mod tests {
             native_compact: true,
             allowed_commands: false,
             hide_skills: false,
+            no_tools: false,
             mcp: true,
             images: false,
         }]

@@ -227,6 +227,18 @@ impl OpencodeDriver {
         format!("{{{}}}", Self::permission_rules(permission, add_dirs, mcp))
     }
 
+    /// The members of the inline config that say what `request` may do:
+    /// [`Self::permission_rules`], or every tool denied when it asks for none. OpenCode then
+    /// shows the model only `skill`, and refuses a call to it, whatever the user's own config
+    /// allows (measured on 2.4.1).
+    #[must_use]
+    pub fn request_rules(request: &RunRequest) -> String {
+        if request.no_tools {
+            return "\"permission\":{\"*\":\"deny\"},\"automations\":false".to_owned();
+        }
+        Self::permission_rules(request.permission, &request.add_dirs, request.mcp.as_ref())
+    }
+
     /// The access mode's members of the inline config, without the braces around them, so
     /// another driver of the same CLI can put its own members beside them ([`crate::local`]):
     /// `"permission":{…}`, in supervised and accept-edits `"automations":false`, and with `mcp`
@@ -374,6 +386,7 @@ impl OpencodeDriver {
             native_compact: false,
             allowed_commands: false,
             hide_skills: false,
+            no_tools: true,
             mcp: true,
             images: false,
         }
@@ -436,7 +449,7 @@ impl AgentDriver for OpencodeDriver {
                 .collect(),
             cwd: request.cwd.clone(),
             env: Self::env(
-                Self::config(request.permission, &request.add_dirs, request.mcp.as_ref()),
+                format!("{{{}}}", Self::request_rules(request)),
                 request.cwd.as_deref(),
             ),
         })

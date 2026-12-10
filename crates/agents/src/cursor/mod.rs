@@ -317,6 +317,7 @@ impl AgentDriver for CursorDriver {
             native_compact: false,
             allowed_commands: false,
             hide_skills: false,
+            no_tools: false,
             mcp: true,
             images: false,
         }
