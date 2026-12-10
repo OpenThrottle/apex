@@ -20,8 +20,10 @@ mod reaper;
 mod routing;
 mod runner;
 mod search;
+mod share;
 mod stub;
 mod summary;
+mod timing;
 mod worktree;
 
 use ot_jobs::{Jobs, JobsError};

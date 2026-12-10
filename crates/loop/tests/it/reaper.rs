@@ -8,8 +8,8 @@ use std::sync::Arc;
 use ot_loop::{FakeForge, ForgeRegistry, Pick, PullRequestState, ReapMode, Reaper, ReaperConfig};
 use ot_store::domain::{
     ChatAccess, Checkout, CheckoutKind, InactiveDays, NewChat, NewChatTurn, NewCheckout, NewPlan,
-    NewRepository, Patch, PlanId, Repository, RunId, RunStatus, SettingsScope, UnixMillis,
-    WorktreeSettingsPatch,
+    NewRepository, Patch, PlanId, Repository, RunId, RunStatus, SettingKey, SettingsScope,
+    UnixMillis, WorktreeSettingsPatch,
 };
 use ot_store::{CleanupAction, CleanupPolicy, Store, WorktreeCleanupEntry};
 use tokio_util::sync::CancellationToken;
@@ -236,6 +236,8 @@ impl Fixture {
                     CleanupAction::Removed => "removed",
                     CleanupAction::Refused => "refused",
                     CleanupAction::WouldRemove => "wouldRemove",
+                    CleanupAction::WouldFree => "wouldFree",
+                    CleanupAction::Freed => "freed",
                 };
                 format!("worktree.{kind}")
             })
@@ -969,5 +971,229 @@ async fn a_clean_thread_is_removed_together_with_its_folder() -> anyhow::Result<
     // Their branch stays: nothing proved it merged.
     assert!(branch_exists(&fx.primary, "chat/cross"));
     assert!(branch_exists(&t.second_primary, "chat/cross"));
+    Ok(())
+}
+
+/// A managed worktree whose run completed and opened a pull request: a loop slot's warm worktree.
+async fn kept(fx: &Fixture, name: &str, pr: Option<i64>) -> anyhow::Result<Checkout> {
+    let wt = fx.worktree(name, true).await?;
+    let (_, run_id) = fx.run_in(&wt).await?;
+    let head = git(Path::new(&wt.path), &["rev-parse", "HEAD"])?;
+    fx.store
+        .settle_run(
+            run_id,
+            RunStatus::Completed,
+            pr.map(|_| head.as_str()),
+            pr,
+            None,
+            None,
+        )
+        .await?;
+    Ok(wt)
+}
+
+#[tokio::test]
+async fn a_loop_slots_kept_worktree_is_left_alone_by_every_policy() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    fx.settings(on(true, true, Some(7))).await?;
+    let slot = kept(&fx, "slot", Some(7)).await?;
+    // The same age and merged-ness, but no pull request on record: an ordinary worktree.
+    let plain = kept(&fx, "plain", None).await?;
+    // Its branch is merged (it is main's tip) and it is 40 days idle: the merged and inactive
+    // policies would both take it.
+    let entries = fx.apply_at(40 * DAY).await?;
+    let entry = only(&entries)?;
+    assert_eq!(entry.checkout_id, plain.id);
+    assert_eq!(entry.action, CleanupAction::Removed);
+    assert!(fx.registered(&slot).await?);
+    assert!(Path::new(&slot.path).exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_as_many_kept_worktrees_as_loop_slots_are_spared() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    fx.settings(on(false, false, Some(7))).await?;
+    fx.store
+        .set_setting(
+            SettingsScope::Global,
+            SettingKey::LoopsMaxConcurrent,
+            &serde_json::json!(1),
+        )
+        .await?;
+    let first = kept(&fx, "first", Some(1)).await?;
+    let second = kept(&fx, "second", Some(2)).await?;
+    let entries = fx.apply_at(40 * DAY).await?;
+    let entry = only(&entries)?;
+    assert_eq!(entry.action, CleanupAction::Removed);
+    let survivors = [fx.registered(&first).await?, fx.registered(&second).await?];
+    assert_eq!(
+        survivors.iter().filter(|alive| **alive).count(),
+        1,
+        "{survivors:?}"
+    );
+    Ok(())
+}
+
+/// A worktree with a built `target/` and a tracked file, whose latest run settled `COMPLETED`
+/// (with a pull request when `pr` is given). `target/` is gitignored, as in a real repository.
+async fn built(fx: &Fixture, name: &str, pr: Option<i64>) -> anyhow::Result<Checkout> {
+    let wt = kept(fx, name, pr).await?;
+    let dir = Path::new(&wt.path);
+    std::fs::write(dir.join("notes.txt"), "tracked")?;
+    std::fs::write(dir.join(".gitignore"), "/target\n")?;
+    git(dir, &["add", "."])?;
+    commit_all(dir)?;
+    std::fs::create_dir_all(dir.join("target/debug/deps"))?;
+    std::fs::write(dir.join("target/debug/deps/libx.rlib"), vec![0_u8; 4096])?;
+    Ok(wt)
+}
+
+fn commit_all(dir: &Path) -> anyhow::Result<()> {
+    git(dir, &["commit", "-m", "chore: tracked file"])?;
+    Ok(())
+}
+
+fn has_target(wt: &Checkout) -> bool {
+    Path::new(&wt.path).join("target").exists()
+}
+
+#[tokio::test]
+async fn a_finished_worktree_beyond_the_slots_loses_its_target_and_keeps_the_rest()
+-> anyhow::Result<()> {
+    let fx = fixture().await?;
+    // Every removal policy is off.
+    fx.settings(on(false, false, None)).await?;
+    let wt = built(&fx, "done", None).await?;
+
+    let entries = fx.apply_at(HOUR).await?;
+    let entry = only(&entries)?;
+    assert_eq!(entry.policy, CleanupPolicy::BuildOutput);
+    assert_eq!(entry.action, CleanupAction::Freed);
+    assert!(entry.reason.contains("target/"), "{}", entry.reason);
+    assert!(!has_target(&wt));
+    assert!(Path::new(&wt.path).join("notes.txt").is_file());
+    assert!(fx.registered(&wt).await?);
+    assert!(branch_exists(&fx.primary, "ot/done"));
+    assert_eq!(fx.kinds().await?, ["worktree.freed"]);
+    // Nothing left to free: the next pass is quiet.
+    assert!(fx.apply_at(2 * HOUR).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_slot_beyond_the_kept_ones_with_a_pull_request_is_freed_too() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    fx.settings(on(false, false, None)).await?;
+    fx.store
+        .set_setting(
+            SettingsScope::Global,
+            SettingKey::LoopsMaxConcurrent,
+            &serde_json::json!(1),
+        )
+        .await?;
+    let first = built(&fx, "first", Some(1)).await?;
+    let second = built(&fx, "second", Some(2)).await?;
+    let entries = fx.apply_at(HOUR).await?;
+    assert_eq!(only(&entries)?.action, CleanupAction::Freed);
+    let targets = [has_target(&first), has_target(&second)];
+    assert_eq!(targets.iter().filter(|t| **t).count(), 1, "{targets:?}");
+    assert!(fx.registered(&first).await? && fx.registered(&second).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_kept_slot_keeps_its_target() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    fx.settings(on(false, false, None)).await?;
+    let slot = built(&fx, "slot", Some(7)).await?;
+    assert!(fx.apply_at(HOUR).await?.is_empty());
+    assert!(has_target(&slot));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_worktree_that_is_unsettled_failed_dirty_or_in_a_chat_keeps_its_target()
+-> anyhow::Result<()> {
+    let fx = fixture().await?;
+    fx.settings(on(false, false, None)).await?;
+
+    let running = built(&fx, "running", None).await?;
+    fx.run_in(&running).await?;
+
+    let failed = fx.worktree("failed", true).await?;
+    let (_, run_id) = fx.run_in(&failed).await?;
+    fx.store
+        .settle_run(run_id, RunStatus::Failed, None, None, None, None)
+        .await?;
+    std::fs::create_dir_all(Path::new(&failed.path).join("target"))?;
+    std::fs::write(Path::new(&failed.path).join(".gitignore"), "/target\n")?;
+
+    let dirty = built(&fx, "dirty", None).await?;
+    std::fs::write(Path::new(&dirty.path).join("notes.txt"), "edited")?;
+
+    let chatty = built(&fx, "chatty", None).await?;
+    fx.chat_on(&chatty).await?;
+
+    assert!(fx.apply_at(HOUR).await?.is_empty());
+    for wt in [&running, &failed, &dirty, &chatty] {
+        assert!(has_target(wt), "{}", wt.path);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn preview_and_dry_run_report_the_target_and_delete_nothing() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    fx.settings(on(false, false, None)).await?;
+    let wt = built(&fx, "rehearsal", None).await?;
+
+    let preview = fx.reap(ReapMode::Preview, UnixMillis::now()).await?;
+    let entry = only(&preview)?;
+    assert_eq!(entry.action, CleanupAction::WouldFree);
+    assert_eq!(entry.policy, CleanupPolicy::BuildOutput);
+    assert!(has_target(&wt));
+    assert!(fx.kinds().await?.is_empty());
+
+    fx.settings(WorktreeSettingsPatch {
+        dry_run: Patch::Set(true),
+        ..on(false, false, None)
+    })
+    .await?;
+    let entries = fx.apply_at(HOUR).await?;
+    assert_eq!(only(&entries)?.action, CleanupAction::WouldFree);
+    assert!(has_target(&wt));
+    assert_eq!(fx.kinds().await?, ["worktree.wouldFree"]);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_symlinked_target_is_neither_followed_nor_removed() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    fx.settings(on(false, false, None)).await?;
+    let wt = built(&fx, "linked", None).await?;
+    let dir = Path::new(&wt.path);
+    let elsewhere = fx.worktrees.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere)?;
+    std::fs::write(elsewhere.join("keep.bin"), "x")?;
+    std::fs::remove_dir_all(dir.join("target"))?;
+    std::os::unix::fs::symlink(&elsewhere, dir.join("target"))?;
+
+    assert!(fx.apply_at(HOUR).await?.is_empty());
+    assert!(elsewhere.join("keep.bin").is_file());
+    assert!(std::fs::symlink_metadata(dir.join("target"))?.is_symlink());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_worktree_a_policy_removes_needs_no_separate_target_entry() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    fx.settings(on(false, false, Some(1))).await?;
+    let wt = built(&fx, "stale", None).await?;
+    let entries = fx.apply_at(30 * DAY).await?;
+    let entry = only(&entries)?;
+    assert_eq!(entry.action, CleanupAction::Removed);
+    assert!(!Path::new(&wt.path).exists());
     Ok(())
 }

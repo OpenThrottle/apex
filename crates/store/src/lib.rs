@@ -97,7 +97,7 @@ pub use schedule_runs::{FiredRun, LimitResolution, ScheduleRunPageKey, ScheduleR
 pub use schedules::AGENT_SCHEDULE_CAP;
 pub use search::{DirtyEntity, SearchText};
 pub use skill_usage::SkillEventsAdded;
-pub use worktree_reap::CheckoutUsage;
+pub use worktree_reap::{CheckoutSlotState, CheckoutUsage};
 
 /// How many unread events a slow subscriber may fall behind by before it misses some.
 const EVENT_BUFFER: usize = 1024;

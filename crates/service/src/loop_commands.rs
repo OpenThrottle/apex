@@ -193,6 +193,7 @@ impl Service {
             plan_id: plan,
             worktree_path: path,
             refusal: resolved.refusal(),
+            skip_validation_before_final: resolved.skip_validation_before_final,
             setup: wire_list(&resolved.setup),
             validation: wire_list(&resolved.validation),
             final_validation: wire_list(&resolved.final_validation),

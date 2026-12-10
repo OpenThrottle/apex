@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use crate::common::{Daemon, Timing, is_code};
 use ot_client::domain::{
-    CheckoutKind, InactiveDays, NewCheckout, NewRepository, Patch, Repository, SettingsScope,
-    WorktreeSettingsPatch,
+    CheckoutKind, InactiveDays, NewCheckout, NewPlan, NewRepository, Patch, Repository, RunStatus,
+    SettingsScope, WorktreeSettingsPatch,
 };
 use ot_client::{CleanupAction, CleanupPolicy, Client, OtApiClient, WorktreeCleanupEntry, codes};
 
@@ -353,5 +353,58 @@ async fn the_scheduled_pass_removes_what_policies_pick() -> anyhow::Result<()> {
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_finished_runs_target_is_freed_by_cleanup_now_with_every_policy_off() -> anyhow::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start_with(dir.path(), FAST, &["--forge", "fake"]).await?;
+    let client = otd.unix().await?;
+    let repo = merged_worktree(&client, dir.path()).await?;
+    // The run settled COMPLETED in the worktree, which keeps its target/ out of git's sight.
+    let plan = client
+        .plan_create(NewPlan {
+            title: "p".to_owned(),
+            author: "a".to_owned(),
+            category: "c".to_owned(),
+            ..NewPlan::default()
+        })
+        .await?;
+    let run = client
+        .run_register(plan.id, None, None, Some("claude".to_owned()))
+        .await?;
+    client
+        .run_set_checkout(run.id, repo.worktree.to_string_lossy().into_owned())
+        .await?;
+    client
+        .run_settle(run.id, RunStatus::Completed, None, None, None)
+        .await?;
+    std::fs::write(repo.worktree.join(".gitignore"), "/target\n")?;
+    git(&repo.worktree, &["add", ".gitignore"])?;
+    git(&repo.worktree, &["commit", "-m", "chore: ignore target"])?;
+    std::fs::create_dir_all(repo.worktree.join("target/debug"))?;
+    std::fs::write(repo.worktree.join("target/debug/x"), "built")?;
+
+    let preview = client
+        .worktrees_cleanup_preview(SettingsScope::Global)
+        .await?;
+    let entry = only(&preview)?;
+    assert_eq!(entry.policy, CleanupPolicy::BuildOutput);
+    assert_eq!(entry.action, CleanupAction::WouldFree);
+    assert!(repo.worktree.join("target").is_dir());
+
+    let done = client.worktrees_cleanup_now(SettingsScope::Global).await?;
+    assert_eq!(only(&done)?.action, CleanupAction::Freed);
+    assert!(!repo.worktree.join("target").exists());
+    assert!(repo.worktree.join(".gitignore").is_file());
+    assert!(
+        client
+            .checkout_list(Some(repo.repository.id))
+            .await?
+            .iter()
+            .any(|c| c.id == repo.worktree_id)
+    );
     Ok(())
 }

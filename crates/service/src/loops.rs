@@ -16,13 +16,16 @@
 
 use jsonrpsee::types::ErrorObjectOwned;
 use ot_api::domain::{
-    ChainSettings, ChainState, ChatAccess, Loop, LoopId, LoopOverrides, LoopState, Patch, PlanId,
-    RunStatus,
+    ChainSettings, ChainState, ChatAccess, Loop, LoopId, LoopOverrides, LoopRefusal, LoopState,
+    Patch, PlanId, RunStatus,
 };
 use ot_api::{
-    ApiError, ChainDetail, ChainPlan, LoopChildren, LoopDelegated, LoopSettingsPatch, LoopStarted,
+    ApiError, ChainDetail, ChainPlan, Conflict, LoopChildren, LoopDelegated, LoopSettingsPatch,
+    LoopStarted,
 };
-use ot_loop::{RunConfig, StartOptions};
+use std::sync::Arc;
+
+use ot_loop::{PlanRunner, RunConfig, RunnerConfig, StartOptions};
 use ot_store::{NewChain, NewLoop};
 
 use crate::Service;
@@ -238,7 +241,21 @@ impl Service {
     /// theirs in turn (decision 9: children are independent unless the user asks). A child that
     /// is already finished, or a chain that is idle or stopped, is left as it is; one that
     /// cannot be stopped is logged and skipped, so the rest still stop.
+    ///
+    /// A stopped loop whose attempt still waits for a slot has it cancelled at once (it settles
+    /// `CANCELLED` and leaves the queue), instead of at the next poll of the loop watcher.
     pub(crate) async fn stop_loop_tree(
+        &self,
+        id: LoopId,
+        reason: &str,
+        children: bool,
+    ) -> Result<Loop, ErrorObjectOwned> {
+        let result = self.stop_loop_tree_now(id, reason, children).await;
+        self.settle_finished_loops().await;
+        result
+    }
+
+    async fn stop_loop_tree_now(
         &self,
         id: LoopId,
         reason: &str,
@@ -327,6 +344,43 @@ impl Service {
     ) -> Result<LoopStarted, ErrorObjectOwned> {
         let id = waiting.id;
         let settings = &waiting.settings;
+        // The read-only part of the claim's worktree check, so the user hears a refusal now and
+        // not after the run waited for a slot. The claim checks again.
+        let checker = PlanRunner::new(
+            self.store.clone(),
+            RunnerConfig {
+                worktree_defaults: self.worktree_defaults(),
+                textgen: self.textgen(),
+                ..RunnerConfig::new(self.config.worktrees_root.clone())
+            },
+            self.drivers.clone(),
+            Arc::clone(&self.forges),
+        );
+        if let Some(reason) = checker
+            .worktree_refusal(waiting.plan_id, branch.as_deref())
+            .await
+        {
+            let plan_id = waiting.plan_id;
+            let stopped = self.store.stop_loop(id, Some(&reason)).await;
+            match stopped {
+                Ok(_) if created => {
+                    if let Err(delete) = self.store.delete_loop(id).await {
+                        tracing::warn!(loop_id = %id, %delete, "could not delete a loop whose start was refused");
+                    }
+                }
+                Ok(_) => {}
+                Err(stop) => {
+                    tracing::warn!(loop_id = %id, %stop, "could not stop a loop whose start was refused");
+                }
+            }
+            return Err(
+                ApiError::Conflict(Conflict::Loop(LoopRefusal::WorktreeRefused {
+                    plan_id,
+                    reason,
+                }))
+                .into(),
+            );
+        }
         let options = StartOptions {
             model: settings.model.clone(),
             branch,

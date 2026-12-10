@@ -64,26 +64,14 @@ impl Lines {
                     cut(message.trim(), MAX_DETAIL)
                 ));
             }
-            AgentEvent::Finished {
-                outcome,
-                cost_usd,
-                turns,
-                ..
-            } => {
+            // A result is the end of a turn, not necessarily of the task: the CLI can emit more
+            // than one in a run (a background wait re-waking the session). The runner logs
+            // `finished` once, for the result it acts on ([`finished_line`]).
+            AgentEvent::Finished { outcome, turns, .. } => {
                 self.flush_into(&mut lines);
-                let how = match outcome {
-                    Outcome::Success => "success".to_owned(),
-                    Outcome::Error { message } => {
-                        format!("error: {}", cut(message.trim(), MAX_DETAIL))
-                    }
-                    Outcome::UsageLimited(_) => "usage limit reached".to_owned(),
-                };
-                let mut line = format!("[agent] finished: {how}");
+                let mut line = format!("[agent] turn ended: {}", outcome_text(outcome));
                 if let Some(turns) = turns {
                     line.push_str(&format!(", {turns} turns"));
-                }
-                if let Some(cost) = cost_usd {
-                    line.push_str(&format!(", ${cost:.4}"));
                 }
                 lines.push(line);
             }
@@ -121,6 +109,32 @@ impl Lines {
         let rest = std::mem::take(&mut self.partial);
         push_line(lines, rest.trim_end());
     }
+}
+
+/// How a result reads in a line.
+fn outcome_text(outcome: &Outcome) -> String {
+    match outcome {
+        Outcome::Success => "success".to_owned(),
+        Outcome::Error { message } => format!("error: {}", cut(message.trim(), MAX_DETAIL)),
+        Outcome::UsageLimited(_) => "usage limit reached".to_owned(),
+    }
+}
+
+/// The line for the result the runner acts on, once a turn's process has exited. `cost_usd` is
+/// the CLI's session total at that result.
+pub(crate) fn finished_line(
+    outcome: &Outcome,
+    turns: Option<u32>,
+    cost_usd: Option<f64>,
+) -> String {
+    let mut line = format!("[agent] finished: {}", outcome_text(outcome));
+    if let Some(turns) = turns {
+        line.push_str(&format!(", {turns} turns"));
+    }
+    if let Some(cost) = cost_usd {
+        line.push_str(&format!(", ${cost:.4}"));
+    }
+    line
 }
 
 fn push_line(lines: &mut Vec<String>, line: &str) {
@@ -270,7 +284,7 @@ mod tests {
     }
 
     #[test]
-    fn tool_calls_and_the_finish_are_one_line_each() {
+    fn tool_calls_and_a_result_are_one_line_each() {
         let mut lines = Lines::default();
         let mut out = lines.push(&AgentEvent::TextDelta("thinking aloud".to_owned()));
         out.extend(lines.push(&AgentEvent::ToolCall {
@@ -298,8 +312,20 @@ mod tests {
                 "thinking aloud",
                 "[tool] Bash: cargo test -p x",
                 "[tool] TodoWrite",
-                "[agent] finished: success, 3 turns, $0.0100",
+                "[agent] turn ended: success, 3 turns",
             ]
+        );
+    }
+
+    #[test]
+    fn the_finished_line_carries_the_cost_once() {
+        assert_eq!(
+            finished_line(&Outcome::Success, Some(3), Some(0.01)),
+            "[agent] finished: success, 3 turns, $0.0100"
+        );
+        assert_eq!(
+            finished_line(&Outcome::Success, None, None),
+            "[agent] finished: success"
         );
     }
 

@@ -56,6 +56,9 @@ struct Args {
     /// The stub plan run's pause per task, in milliseconds.
     #[arg(long, default_value_t = 1_000)]
     stub_step_ms: u64,
+    /// The cores running loops share between them. Default: the machine's. For tests.
+    #[arg(long, hide = true)]
+    loop_cores: Option<usize>,
     /// Settle an interactive run `STALE` after this long without a heartbeat, in milliseconds.
     #[arg(long, default_value_t = 15 * 60 * 1_000)]
     stale_run_ms: u64,
@@ -390,6 +393,7 @@ async fn run(
     let config = Config {
         lease: Duration::from_millis(args.lease_ms),
         stub_step: Duration::from_millis(args.stub_step_ms),
+        loop_cores: args.loop_cores.filter(|cores| *cores > 0),
         stale_run_after: Duration::from_millis(args.stale_run_ms),
         sweep_every: Duration::from_millis(args.sweep_ms),
         reap_first: Duration::from_millis(args.reap_first_ms),

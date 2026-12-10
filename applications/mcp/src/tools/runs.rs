@@ -76,7 +76,9 @@ pub(crate) fn tools() -> Vec<ToolDef> {
              run, pass it. {taskStartSha} is left as written in the commands: replace it with \
              the commit HEAD pointed at when the task started. Run only approved lists. A list \
              from the repository's .openthrottle/ot-loop.json that the user has not approved \
-             comes back with approved false and the refusal names where to approve it.",
+             comes back with approved false and the refusal names where to approve it. \
+             skipValidationBeforeFinal true means: on the plan's last open task, skip the \
+             validation list when the final list is approved and not empty.",
             get_loop_commands,
         ),
     ]
@@ -334,6 +336,13 @@ fn describe_commands(resolved: &ResolvedLoopCommands) -> String {
         &resolved.final_validation,
     ] {
         lines.push(describe_list(list));
+    }
+    if resolved.skip_validation_before_final {
+        lines.push(
+            "skipValidationBeforeFinal: on the plan's last open task, skip the validation list \
+             when the final list is approved and not empty"
+                .to_owned(),
+        );
     }
     if let Some(refusal) = &resolved.refusal {
         lines.push(format!("Refused: {refusal}"));

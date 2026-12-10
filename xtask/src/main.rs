@@ -17,6 +17,7 @@ mod spacing;
 mod sqlx_prepare;
 mod sweep;
 mod terminal_timing;
+mod test_bins;
 mod test_layout;
 mod tokens;
 mod validate_task;
@@ -36,9 +37,16 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Run the whole local gate (fmt, clippy, nextest, every drift check, deny, and on macOS the
-    /// Swift smoke build), stopping at the first failure. After a pass it sweeps this worktree's
-    /// dead build units; a failed sweep only warns.
-    Ci,
+    /// Swift smoke build), stopping at the first failure. With `--base`, only what the changes
+    /// since its merge-base call for. After a pass it sweeps this worktree's dead build units; a
+    /// failed sweep only warns.
+    Ci {
+        /// Scope the gate to what changed since the merge-base with this rev (a branch's check:
+        /// `origin/main`). Falls back to the whole gate when the change touches what the scope
+        /// cannot reason about.
+        #[arg(long)]
+        base: Option<String>,
+    },
     /// Run the per-task check scoped to what changed since `--base`: fmt, then clippy and nextest
     /// over the affected crates, then each conditional check the changed files call for.
     ValidateTask {
@@ -52,6 +60,9 @@ enum Command {
     CheckSpacing,
     /// Fail when a crate has more than one top-level `tests/*.rs` file (one test binary each).
     CheckTests,
+    /// nextest's setup script: copies of `ot` and `otd` for the tests that spawn them, taken from
+    /// this run's build when fresh, else built into `<target>/test-bins`.
+    TestBins,
     /// Delete build units and incremental dirs in `target/` that cargo could never reuse.
     Sweep {
         /// Keep every unit written in the last this many minutes, even a dead one.
@@ -248,11 +259,12 @@ impl Mode {
 fn main() -> anyhow::Result<()> {
     let root = workspace::root()?;
     match Cli::parse().command {
-        Command::Ci => ci::run(&root),
+        Command::Ci { base } => ci::run(&root, base.as_deref()),
         Command::ValidateTask { base } => validate_task::run(&root, &base),
         Command::CheckBoundaries => boundaries::run(&root),
         Command::CheckSpacing => spacing::run(&root),
         Command::CheckTests => test_layout::run(&root),
+        Command::TestBins => test_bins::run(&root),
         Command::Sweep {
             min_age,
             dry_run,

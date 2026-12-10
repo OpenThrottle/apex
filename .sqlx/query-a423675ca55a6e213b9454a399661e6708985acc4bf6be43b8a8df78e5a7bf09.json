@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE jobs SET status = 'COMPLETED', last_error = NULL, updated_at = ?2\n                 WHERE id = ?1 AND status = 'QUEUED'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "a423675ca55a6e213b9454a399661e6708985acc4bf6be43b8a8df78e5a7bf09"
+}

@@ -9,8 +9,7 @@
 //! so there is no `sqlx-cli` to install.
 
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::path::Path;
 
 use anyhow::{Context, bail};
 use sqlx::Connection;
@@ -41,13 +40,20 @@ pub(crate) fn run(root: &Path, mode: Mode) -> anyhow::Result<()> {
     fs::create_dir_all(&out)?;
 
     let crates = sqlx_crates(root)?;
-    // The macros only run when their crate recompiles; touching each one forces it.
-    for (_, lib) in &crates {
-        fs::File::options()
-            .write(true)
-            .open(lib)?
-            .set_modified(SystemTime::now())?;
+    // Its own target dir, so the online build never shares artifacts with offline ones.
+    let own_target = target_dir(root)?.join("sqlx-prepare");
+    // The macros only run when their crate recompiles. Cleaning those crates out of this
+    // command's own target dir forces it without touching a source file, which would leave
+    // every other build of the worktree stale too (it recompiled 11 crates after each check).
+    let mut clean = workspace::cargo();
+    clean
+        .current_dir(root)
+        .arg("clean")
+        .env("CARGO_TARGET_DIR", &own_target);
+    for name in crates.iter().map(String::as_str) {
+        clean.args(["--package", name]);
     }
+    workspace::run(&mut clean)?;
     let mut check = workspace::cargo();
     check
         .current_dir(root)
@@ -55,9 +61,8 @@ pub(crate) fn run(root: &Path, mode: Mode) -> anyhow::Result<()> {
         .env("DATABASE_URL", format!("sqlite:{}", db.display()))
         .env("SQLX_OFFLINE", "false")
         .env("SQLX_OFFLINE_DIR", &out)
-        // Its own target dir, so the online build never shares artifacts with offline ones.
-        .env("CARGO_TARGET_DIR", target_dir(root)?.join("sqlx-prepare"));
-    for (name, _) in &crates {
+        .env("CARGO_TARGET_DIR", &own_target);
+    for name in &crates {
         check.args(["--package", name]);
     }
     workspace::run(&mut check)?;
@@ -105,8 +110,9 @@ fn migrate(root: &Path, db: &Path) -> anyhow::Result<()> {
     })
 }
 
-/// Workspace crates that depend on sqlx directly, with their library's root file.
-fn sqlx_crates(root: &Path) -> anyhow::Result<Vec<(String, PathBuf)>> {
+/// Workspace crates that depend on sqlx directly. Each must have a library, the target the query
+/// macros are checked through.
+fn sqlx_crates(root: &Path) -> anyhow::Result<Vec<String>> {
     let metadata = workspace::metadata_no_deps(root)?;
     let mut crates = Vec::new();
     for package in metadata.workspace_packages() {
@@ -115,15 +121,10 @@ fn sqlx_crates(root: &Path) -> anyhow::Result<Vec<(String, PathBuf)>> {
         {
             continue;
         }
-        let lib = package
-            .targets
-            .iter()
-            .find(|t| t.is_lib())
-            .with_context(|| format!("{} uses sqlx but has no library", package.name))?;
-        crates.push((
-            package.name.to_string(),
-            lib.src_path.clone().into_std_path_buf(),
-        ));
+        if !package.targets.iter().any(|t| t.is_lib()) {
+            bail!("{} uses sqlx but has no library", package.name);
+        }
+        crates.push(package.name.to_string());
     }
     Ok(crates)
 }

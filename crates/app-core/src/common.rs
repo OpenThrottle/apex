@@ -335,7 +335,8 @@ fn loop_sentence(refusal: &ot_client::domain::LoopRefusal) -> String {
         } => format!("That plan is already waiting, running or failed in the chain \"{name}\"."),
         LoopRefusal::IllegalTransition { .. }
         | LoopRefusal::TooDeep { .. }
-        | LoopRefusal::TooManyChildren { .. } => refusal.to_string(),
+        | LoopRefusal::TooManyChildren { .. }
+        | LoopRefusal::WorktreeRefused { .. } => refusal.to_string(),
     }
 }
 

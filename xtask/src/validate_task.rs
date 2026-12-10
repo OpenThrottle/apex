@@ -134,7 +134,15 @@ fn nextest_filter(affected: &BTreeSet<String>) -> Option<String> {
 pub(crate) fn run(root: &Path, base: &str) -> anyhow::Result<()> {
     let started = Instant::now();
     let scope = affected::scope(root, base)?;
-    let fail = |name: &str| format!("validate-task failed at `{name}`");
+    run_scope(root, &scope, "validate-task")?;
+    println!("── validate-task passed in {:.0?}", started.elapsed());
+    Ok(())
+}
+
+/// fmt, clippy and nextest over `scope`'s affected crates, and the conditional checks its files
+/// call for; `name` heads a failure. Shared with `cargo xtask ci --base`.
+pub(crate) fn run_scope(root: &Path, scope: &affected::Scope, name: &str) -> anyhow::Result<()> {
+    let fail = |step: &str| format!("{name} failed at `{step}`");
 
     println!("── fmt");
     ci::run_command(root, "cargo", &["fmt", "--all", "--check"]).with_context(|| fail("fmt"))?;
@@ -172,7 +180,6 @@ pub(crate) fn run(root: &Path, base: &str) -> anyhow::Result<()> {
     for check in checks_for(&scope.files, uses_sqlx_query) {
         ci::run_step(root, check.name(), &check.step())?;
     }
-    println!("── validate-task passed in {:.0?}", started.elapsed());
     Ok(())
 }
 

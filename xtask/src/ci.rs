@@ -1,8 +1,14 @@
-//! `cargo xtask ci`: the whole local gate, in the order CI runs it, stopping at the first failure.
+//! `cargo xtask ci`: the local gate, in the order CI runs it, stopping at the first failure.
 //!
-//! While CI is paused (see the header of `.github/workflows/ci.yml`) this is the only gate, so run it
-//! before every push. It checks the whole workspace rather than only the affected crates: locally
-//! the cost is seconds, and a stale crate cannot slip through.
+//! While CI is paused (see the header of `.github/workflows/ci.yml`) this is the only gate. With
+//! no argument it checks the whole workspace: every crate's clippy and tests, every drift check,
+//! cargo-deny and, on macOS, the Swift smoke build. That takes 15-25 minutes on a cold worktree,
+//! so a branch is checked with `--base <rev>` instead (the loop's final list, and what a PR's
+//! Testing section names): fmt, then clippy and nextest over the crates the branch's changes
+//! affect and their dependents, the drift checks the changed files call for (the same as
+//! `cargo xtask validate-task`), and the Swift smoke build when `ot-ffi` is affected or `native/`
+//! changed. A change the scope cannot reason about (see [`UNSCOPED`]) runs the whole gate. The
+//! whole gate still runs on `main` (AGENTS.md § Commands).
 //!
 //! Once every step has passed, it sweeps dead build units from this worktree's target dirs
 //! (`cargo xtask sweep`). The sweep never fails the gate: an error is printed as a warning.
@@ -14,9 +20,46 @@ use std::time::Instant;
 use anyhow::Context;
 
 use crate::{
-    Mode, agent_config, boundaries, codegen, spacing, sqlx_prepare, sweep, test_layout, tokens,
-    workspace,
+    Mode, affected, agent_config, boundaries, codegen, spacing, sqlx_prepare, sweep, test_layout,
+    tokens, validate_task, workspace,
 };
+
+/// Files and folders whose change the scoped gate cannot reason about: the toolchain, the
+/// lockfile and the root manifest, workspace-wide lint and build settings, the nextest config,
+/// xtask itself (which runs the gate) and fixtures shared across crates. Any of them changed runs
+/// the whole gate.
+const UNSCOPED: &[&str] = &[
+    "rust-toolchain.toml",
+    "Cargo.lock",
+    "Cargo.toml",
+    "clippy.toml",
+    "rustfmt.toml",
+    "deny.toml",
+    ".cargo/",
+    ".config/",
+    "xtask/",
+    "fixtures/",
+    "tests/support/",
+];
+
+/// The first changed file the scope cannot reason about, if any.
+fn unscoped(files: &[String]) -> Option<&str> {
+    files.iter().map(String::as_str).find(|file| {
+        UNSCOPED.iter().any(|entry| {
+            if entry.ends_with('/') {
+                file.starts_with(entry)
+            } else {
+                file == entry
+            }
+        })
+    })
+}
+
+/// Whether the scoped gate runs the Swift smoke build: the bindings' crate is affected, or the
+/// Swift side changed.
+fn needs_swift_smoke(scope: &affected::Scope) -> bool {
+    scope.affected.contains("ot-ffi") || scope.files.iter().any(|file| file.starts_with("native/"))
+}
 
 /// One step of the gate.
 pub(crate) enum Step {
@@ -103,12 +146,45 @@ fn steps() -> Vec<(&'static str, Step)> {
     steps
 }
 
-pub(crate) fn run(root: &Path) -> anyhow::Result<()> {
+/// The whole gate, or with `base` the gate scoped to what changed since its merge-base.
+pub(crate) fn run(root: &Path, base: Option<&str>) -> anyhow::Result<()> {
     let started = Instant::now();
-    for (name, step) in steps() {
-        run_step(root, name, &step)?;
+    let scoped = match base {
+        Some(base) => {
+            let scope = affected::scope(root, base)?;
+            match unscoped(&scope.files) {
+                Some(file) => {
+                    println!(
+                        "── {file} changed, which the scope cannot reason about: the whole gate"
+                    );
+                    None
+                }
+                None => Some(scope),
+            }
+        }
+        None => None,
+    };
+    match scoped {
+        Some(scope) => {
+            println!(
+                "── scoped to {} changed files and {} affected crates since {}",
+                scope.files.len(),
+                scope.affected.len(),
+                base.unwrap_or_default()
+            );
+            validate_task::run_scope(root, &scope, "local gate")?;
+            if cfg!(target_os = "macos") && needs_swift_smoke(&scope) {
+                run_step(root, "swift-smoke", &Step::Xtask(codegen::swift_smoke))?;
+            }
+            println!("── scoped local gate passed in {:.0?}", started.elapsed());
+        }
+        None => {
+            for (name, step) in steps() {
+                run_step(root, name, &step)?;
+            }
+            println!("── local gate passed in {:.0?}", started.elapsed());
+        }
     }
-    println!("── local gate passed in {:.0?}", started.elapsed());
     // Only after a pass, and never fatal: the sweep is housekeeping, not part of the gate.
     println!("── sweep");
     let options = sweep::Options {
@@ -120,4 +196,68 @@ pub(crate) fn run(root: &Path) -> anyhow::Result<()> {
         eprintln!("sweep failed: {error:#}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    fn files(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn docs_and_crate_sources_can_be_scoped() {
+        assert_eq!(
+            unscoped(&files(&[
+                "AGENTS.md",
+                "skills/ot-plans/SKILL.md",
+                "crates/loop/src/runner.rs",
+                "crates/loop/Cargo.toml",
+                "crates/loop/tests/it/main.rs",
+                "native/apple/App.swift",
+            ])),
+            None
+        );
+    }
+
+    #[test]
+    fn what_the_scope_cannot_reason_about_runs_the_whole_gate() {
+        for file in [
+            "rust-toolchain.toml",
+            "Cargo.lock",
+            "Cargo.toml",
+            "clippy.toml",
+            ".cargo/config.toml",
+            ".config/nextest.toml",
+            "xtask/src/ci.rs",
+            "fixtures/replays/claude/a.jsonl",
+            "tests/support/bins.rs",
+        ] {
+            assert_eq!(unscoped(&files(&["README.md", file])), Some(file), "{file}");
+        }
+    }
+
+    #[test]
+    fn the_swift_smoke_build_runs_when_the_bindings_or_the_swift_side_change() {
+        let scope = |affected: &[&str], changed: &[&str]| affected::Scope {
+            files: files(changed),
+            affected: affected
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect::<BTreeSet<_>>(),
+        };
+        assert!(needs_swift_smoke(&scope(
+            &["ot-domain", "ot-ffi"],
+            &["crates/domain/src/a.rs"]
+        )));
+        assert!(needs_swift_smoke(&scope(&[], &["native/apple/App.swift"])));
+        assert!(!needs_swift_smoke(&scope(
+            &["ot-loop", "ot-service"],
+            &["crates/loop/src/a.rs"]
+        )));
+        assert!(!needs_swift_smoke(&scope(&[], &["AGENTS.md"])));
+    }
 }

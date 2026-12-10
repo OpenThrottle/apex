@@ -27,8 +27,9 @@ Acceptance criteria (from the task's requirements):
 You are working in the apex worktree at <path>. Read AGENTS.md and the AGENTS.md of the folder you
 change before editing. UI is Dioxus only (crates/ui, applications/app); never touch native/apple.
 No unwrap() outside tests; SQL goes through sqlx::query!; every padding, gap and line height is a
-token. Check your work with a compile check of the crates you changed and those crates' tests
-only. Do not run the per-task list or the final list: the caller validates.
+token. Check your work with the tests of the crates you changed only, as
+`cargo nextest run --workspace -E 'package(<crate>)'` (never `-p`, which compiles a second copy of
+their dependencies). Do not run the per-task list or the final list: the caller validates.
 
 Report what you changed and what you could not.
 

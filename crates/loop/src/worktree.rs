@@ -60,6 +60,18 @@ pub(crate) enum Rebased {
     Conflict(String),
 }
 
+/// Where a reused worktree stands against the run's base (see [`Workspace::standing`]).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Standing {
+    /// The branch already descends from the base.
+    OnBase,
+    /// The branch is off the base and the tree is dirty, so aligning would lose work: the
+    /// message the run is refused with.
+    Refused(String),
+    /// The branch is off the base with a clean tree, at `head`: aligning may move it.
+    Movable { head: String },
+}
+
 /// What [`Workspace::align`] did to put a worktree's branch on the run's recorded base.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Aligned {
@@ -235,7 +247,51 @@ pub(crate) struct Placement<'a> {
 /// branch from the base, or the existing branch when an earlier run left it. Returns the path and
 /// whether it was created. Holds the repository's lock ([`lock_repository`]) throughout, so
 /// concurrent loops in one repository take turns at the primary checkout.
+#[cfg(test)]
 pub(crate) async fn prepare(
+    git: &Git,
+    placement: Placement<'_>,
+    cancel: &CancellationToken,
+) -> Result<(PathBuf, bool), GitError> {
+    // Held through the checks too: two loops of one branch must not both see no worktree and
+    // both add one.
+    let _locked = lock_repository(placement.primary, cancel).await?;
+    if let Some(own) = own(git, &placement, cancel).await? {
+        return Ok((own, false));
+    }
+    create(git, placement, cancel).await
+}
+
+/// The first of the placement's `existing` worktrees, or the one at its path, that is still on
+/// its branch. The caller holds the repository's lock.
+pub(crate) async fn own(
+    git: &Git,
+    placement: &Placement<'_>,
+    cancel: &CancellationToken,
+) -> Result<Option<PathBuf>, GitError> {
+    for candidate in placement
+        .existing
+        .iter()
+        .map(PathBuf::as_path)
+        .chain([placement.path])
+    {
+        if candidate.is_dir()
+            && branch_of(git, candidate, cancel).await.as_deref() == Some(placement.branch)
+        {
+            return Ok(Some(candidate.to_path_buf()));
+        }
+    }
+    Ok(None)
+}
+
+/// Add a worktree for the placement's branch: the existing branch when an earlier run left one,
+/// else a new one from the base. Returns the path and `true`. The caller holds the repository's
+/// lock.
+///
+/// A folder at the placement's path that is a worktree on another branch (a kept loop slot that
+/// moved on to another plan, see [`take_over`]) is not touched: the worktree goes at the first
+/// free `<path>-2`, `<path>-3`, ... instead. A folder that is not a worktree is an error.
+pub(crate) async fn create(
     git: &Git,
     placement: Placement<'_>,
     cancel: &CancellationToken,
@@ -243,28 +299,24 @@ pub(crate) async fn prepare(
     let Placement {
         primary,
         path,
-        existing,
         branch,
         base,
         submodules,
+        ..
     } = placement;
-    // Held through the checks too: two loops of one branch must not both see no worktree and
-    // both add one.
-    let _locked = lock_repository(primary, cancel).await?;
-    for candidate in existing.iter().map(PathBuf::as_path).chain([path]) {
-        if candidate.is_dir() {
-            match branch_of(git, candidate, cancel).await {
-                Some(on) if on == branch => return Ok((candidate.to_path_buf(), false)),
-                on if candidate == path => {
-                    return Err(GitError::Failed(format!(
-                        "{} exists but is not a worktree on {branch} (it is on {on:?})",
-                        path.display()
-                    )));
-                }
-                _ => {}
+    let mut target = path.to_path_buf();
+    if path.is_dir() {
+        match branch_of(git, path, cancel).await {
+            Some(_) => target = free_sibling(path)?,
+            None => {
+                return Err(GitError::Failed(format!(
+                    "{} exists but is not a worktree on {branch}",
+                    path.display()
+                )));
             }
         }
     }
+    let path = target.as_path();
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|err| {
             GitError::Failed(format!("could not create {}: {err}", parent.display()))
@@ -287,6 +339,189 @@ pub(crate) async fn prepare(
     }
     init_submodules(git, path, submodules, cancel).await?;
     Ok((path.to_path_buf(), true))
+}
+
+/// `<path>-2`, `<path>-3`, ...: the first that does not exist.
+fn free_sibling(path: &Path) -> Result<PathBuf, GitError> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    (2..100)
+        .map(|n| path.with_file_name(format!("{name}-{n}")))
+        .find(|candidate| !candidate.exists())
+        .ok_or_else(|| {
+            GitError::Failed(format!(
+                "no free folder next to {} for a new worktree",
+                path.display()
+            ))
+        })
+}
+
+/// A worktree another plan's run left behind, offered for a run to take over.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Candidate<'a> {
+    pub(crate) path: &'a Path,
+    /// The head commit of a settled run of it that opened a pull request, when there is one.
+    pub(crate) pr_head: Option<&'a str>,
+}
+
+/// What taking a worktree over needs besides the candidate.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Takeover<'a> {
+    pub(crate) primary: &'a Path,
+    /// The remote the pushed check compares against, and fetches.
+    pub(crate) remote: &'a str,
+    /// The run's branch and the commit it starts from (the recorded base).
+    pub(crate) branch: &'a str,
+    pub(crate) base_sha: &'a str,
+    pub(crate) submodules: Submodules,
+}
+
+/// A worktree taken over.
+#[derive(Debug)]
+pub(crate) struct TakenOver {
+    /// The branch it was on.
+    pub(crate) was: String,
+    /// What `target/` held, in words ("21.3 GB", "size unknown", "none").
+    pub(crate) target: String,
+}
+
+/// Move a finished plan's worktree to this run's branch, keeping its ignored files (`target/`):
+/// `git checkout` of the branch from the recorded base, never a reset. `Ok(Err(why))` says why
+/// the worktree was left alone. It is taken only when all hold: the folder is a worktree on a
+/// branch; nothing is uncommitted or untracked (ignored files and the runner's own settings file
+/// aside); no `ot-loop ` stash of that branch is waiting (the runner stashes an unfinished task
+/// so); and the branch is pushed: its tip is `candidate.pr_head`, or is in
+/// `refs/remotes/<remote>/<branch>` (fetched first, once per `fetched`). The caller holds the
+/// repository's lock and has checked that nothing in the store uses the worktree.
+pub(crate) async fn take_over(
+    git: &Git,
+    candidate: Candidate<'_>,
+    takeover: Takeover<'_>,
+    fetched: &mut bool,
+    cancel: &CancellationToken,
+) -> Result<Result<TakenOver, String>, GitError> {
+    let path = candidate.path;
+    if !path.is_dir() {
+        return Ok(Err("its folder is gone".to_owned()));
+    }
+    let Some(was) = branch_of(git, path, cancel).await else {
+        return Ok(Err("it is not on a branch".to_owned()));
+    };
+    if was == takeover.branch {
+        return Ok(Err("it is already on the run's branch".to_owned()));
+    }
+    let scope = if managed_ignored(git, path, cancel).await? {
+        &SCOPE[..1]
+    } else {
+        SCOPE
+    };
+    let mut status = vec!["status", "--porcelain", "--untracked-files=all", "--"];
+    status.extend_from_slice(scope);
+    if !git.run(path, &status, cancel).await?.trim().is_empty() {
+        return Ok(Err("it has uncommitted or untracked changes".to_owned()));
+    }
+    let stashes = git
+        .run(path, &["stash", "list", "--format=%gs"], cancel)
+        .await?;
+    let on = format!("On {was}");
+    if stashes.lines().any(|line| {
+        line.split_once(": ")
+            .is_some_and(|(head, message)| head == on && message.starts_with("ot-loop "))
+    }) {
+        return Ok(Err("an unfinished task's work is stashed in it".to_owned()));
+    }
+    let tip = git
+        .run(path, &["rev-parse", "HEAD"], cancel)
+        .await?
+        .trim()
+        .to_owned();
+    if candidate.pr_head != Some(tip.as_str()) {
+        if !*fetched {
+            *fetched = true;
+            // Best effort: a repository with no remote, or no network, falls back to the
+            // remote-tracking refs it has.
+            let out = git
+                .output(
+                    takeover.primary,
+                    &["fetch", "--quiet", takeover.remote],
+                    cancel,
+                )
+                .await?;
+            if !out.success {
+                tracing::debug!(remote = takeover.remote, output = %out.combined.trim(), "fetch before taking over a worktree failed");
+            }
+        }
+        let remote_ref = format!("refs/remotes/{}/{was}", takeover.remote);
+        if !(resolves(git, path, &remote_ref, cancel).await
+            && is_ancestor(git, path, &tip, &remote_ref, cancel).await?)
+        {
+            return Ok(Err(format!("{was} has commits that are not pushed")));
+        }
+    }
+    let local = format!("refs/heads/{}", takeover.branch);
+    // A branch an earlier run left keeps its commits: it is checked out as it is, and the
+    // runner aligns it to the base like any reused branch.
+    let args: Vec<&str> = if resolves(git, takeover.primary, &local, cancel).await {
+        vec!["checkout", "-q", takeover.branch]
+    } else {
+        vec!["checkout", "-q", "-B", takeover.branch, takeover.base_sha]
+    };
+    let out = git.output(path, &args, cancel).await?;
+    if !out.success {
+        return Ok(Err(format!(
+            "git could not check out {}: {}",
+            takeover.branch,
+            out.combined.trim()
+        )));
+    }
+    init_submodules(git, path, takeover.submodules, cancel).await?;
+    let target = target_size(path.join("target")).await;
+    Ok(Ok(TakenOver { was, target }))
+}
+
+/// How long measuring a `target/` folder may take before it is reported as unknown.
+const TARGET_WALK: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// What a `target/` folder holds, for a log line: a quick walk that gives up after
+/// [`TARGET_WALK`].
+async fn target_size(target: PathBuf) -> String {
+    tokio::task::spawn_blocking(move || {
+        if !target.is_dir() {
+            return "no target/".to_owned();
+        }
+        let deadline = std::time::Instant::now() + TARGET_WALK;
+        let mut total = 0_u64;
+        let mut pending = vec![target];
+        while let Some(dir) = pending.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                if std::time::Instant::now() > deadline {
+                    return "target/ size unknown".to_owned();
+                }
+                let Ok(meta) = entry.metadata() else { continue };
+                if meta.is_dir() {
+                    pending.push(entry.path());
+                } else {
+                    total += meta.len();
+                }
+            }
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let gb = total as f64 / 1_000_000_000.0;
+        if gb >= 1.0 {
+            format!("target/ {gb:.1} GB")
+        } else {
+            #[allow(clippy::cast_precision_loss)]
+            let mb = total as f64 / 1_000_000.0;
+            format!("target/ {mb:.0} MB")
+        }
+    })
+    .await
+    .unwrap_or_else(|_| "target/ size unknown".to_owned())
 }
 
 /// A commit's short form, for messages.
@@ -500,6 +735,31 @@ impl Workspace {
         )
     }
 
+    /// Where a reused worktree stands against the run's recorded base, read only: nothing is
+    /// fetched, reset, checked out or rebased. [`Self::align`] acts on it at claim time, and
+    /// `loop.start` asks it first so a refusal is heard when the user presses Start.
+    pub(crate) async fn standing(
+        &self,
+        git: &Git,
+        cancel: &CancellationToken,
+    ) -> Result<Standing, GitError> {
+        let head = self.head(git, cancel).await?;
+        if is_ancestor(git, &self.path, &self.base_sha, &head, cancel).await? {
+            return Ok(Standing::OnBase);
+        }
+        if self.dirty(git, cancel).await? {
+            return Ok(Standing::Refused(format!(
+                "the reused worktree {} has uncommitted changes and its branch {} is at {}, not \
+                 on the run's base {}: commit, stash or discard them, then retry",
+                self.path.display(),
+                self.branch,
+                short_sha(&head),
+                short_sha(&self.base_sha)
+            )));
+        }
+        Ok(Standing::Movable { head })
+    }
+
     /// Put a reused branch on the recorded base ([`Self::base_sha`]). A branch that already
     /// descends from it is left alone. Otherwise, with a clean tree: a branch with no commits
     /// beyond the base's history is reset to it, and one with commits has them rebased onto it
@@ -510,20 +770,11 @@ impl Workspace {
         git: &Git,
         cancel: &CancellationToken,
     ) -> Result<Aligned, GitError> {
-        let head = self.head(git, cancel).await?;
-        if is_ancestor(git, &self.path, &self.base_sha, &head, cancel).await? {
-            return Ok(Aligned::OnBase);
-        }
-        if self.dirty(git, cancel).await? {
-            return Err(GitError::Failed(format!(
-                "the reused worktree {} has uncommitted changes and its branch {} is at {}, not \
-                 on the run's base {}: commit, stash or discard them, then retry",
-                self.path.display(),
-                self.branch,
-                short_sha(&head),
-                short_sha(&self.base_sha)
-            )));
-        }
+        let head = match self.standing(git, cancel).await? {
+            Standing::OnBase => return Ok(Aligned::OnBase),
+            Standing::Refused(why) => return Err(GitError::Failed(why)),
+            Standing::Movable { head } => head,
+        };
         let fork = self.merge_base(git, cancel).await?;
         if fork == head {
             git.run(
@@ -1518,5 +1769,171 @@ mod tests {
         assert_eq!(sh(&path, &["symbolic-ref", "--short", "HEAD"])?, "ot/x");
         assert_eq!(std::fs::read_to_string(path.join("a.txt"))?, "first task");
         Ok(())
+    }
+    /// A worktree on `branch` of a finished plan: one commit, pushed to the remote, with a
+    /// `target/` marker (ignored through the repository's exclude file).
+    async fn finished_worktree(f: &Fixture, branch: &'static str) -> anyhow::Result<PathBuf> {
+        let (path, _) = prepare_branch(f, branch).await?;
+        commit(&path, "work.txt", branch)?;
+        sh(&path, &["push", "-q", "origin", branch])?;
+        std::fs::create_dir_all(path.join("target"))?;
+        std::fs::write(path.join("target/marker"), "warm")?;
+        std::fs::write(f.repo.join(".git/info/exclude"), "target/\n")?;
+        Ok(path)
+    }
+
+    /// Take `path` over for `ot/next` from main, or say why not.
+    async fn take(
+        f: &Fixture,
+        path: &Path,
+        pr_head: Option<&str>,
+    ) -> anyhow::Result<Result<TakenOver, String>> {
+        let base_sha = sh(&f.repo, &["rev-parse", "main"])?;
+        Ok(take_over(
+            &Git::new("git"),
+            Candidate { path, pr_head },
+            Takeover {
+                primary: &f.repo,
+                remote: "origin",
+                branch: "ot/next",
+                base_sha: &base_sha,
+                submodules: Submodules::None,
+            },
+            &mut false,
+            &CancellationToken::new(),
+        )
+        .await?)
+    }
+
+    #[tokio::test]
+    async fn a_clean_pushed_worktree_is_taken_over_keeping_target() -> anyhow::Result<()> {
+        let f = fixture()?;
+        let path = finished_worktree(&f, "ot/done").await?;
+        let taken = take(&f, &path, None).await?.map_err(anyhow::Error::msg)?;
+        assert_eq!(taken.was, "ot/done");
+        assert!(taken.target.starts_with("target/"), "{}", taken.target);
+        assert_eq!(sh(&path, &["symbolic-ref", "--short", "HEAD"])?, "ot/next");
+        assert_eq!(
+            sh(&path, &["rev-parse", "HEAD"])?,
+            sh(&f.repo, &["rev-parse", "main"])?
+        );
+        assert_eq!(std::fs::read_to_string(path.join("target/marker"))?, "warm");
+        // The old branch and its commit are untouched.
+        assert!(sh(&f.repo, &["rev-parse", "--verify", "refs/heads/ot/done"]).is_ok());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_existing_run_branch_is_checked_out_not_reset() -> anyhow::Result<()> {
+        let f = fixture()?;
+        let path = finished_worktree(&f, "ot/done").await?;
+        let (other, _) = prepare_branch(&f, "ot/next").await?;
+        let kept = commit(&other, "next.txt", "an earlier run's work")?;
+        sh(
+            &f.repo,
+            &["worktree", "remove", "--force", &other.to_string_lossy()],
+        )?;
+        take(&f, &path, None).await?.map_err(anyhow::Error::msg)?;
+        assert_eq!(sh(&path, &["rev-parse", "HEAD"])?, kept);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_worktree_with_work_in_progress_is_left_alone() -> anyhow::Result<()> {
+        let f = fixture()?;
+        // Uncommitted changes.
+        let path = finished_worktree(&f, "ot/dirty").await?;
+        std::fs::write(path.join("work.txt"), "edited")?;
+        let why = take(&f, &path, None).await?.err().context("taken")?;
+        assert!(why.contains("uncommitted"), "{why}");
+        // An untracked file.
+        let path = finished_worktree(&f, "ot/untracked").await?;
+        std::fs::write(path.join("scratch.txt"), "new")?;
+        let why = take(&f, &path, None).await?.err().context("taken")?;
+        assert!(why.contains("untracked"), "{why}");
+        // A stash of an unfinished task.
+        let path = finished_worktree(&f, "ot/stashed").await?;
+        std::fs::write(path.join("work.txt"), "unfinished")?;
+        sh(&path, &["stash", "push", "-m", "ot-loop 1234 blocked"])?;
+        let why = take(&f, &path, None).await?.err().context("taken")?;
+        assert!(why.contains("stashed"), "{why}");
+        // Someone's own stash does not hold it.
+        let path = finished_worktree(&f, "ot/own-stash").await?;
+        std::fs::write(path.join("work.txt"), "mine")?;
+        sh(&path, &["stash", "push", "-m", "my idea"])?;
+        take(&f, &path, None).await?.map_err(anyhow::Error::msg)?;
+        // `ot/next` is free again for the next one.
+        sh(&path, &["checkout", "-q", "--detach"])?;
+        // Ignored files are not changes, and the runner's settings file is its own.
+        let path = finished_worktree(&f, "ot/ignored").await?;
+        std::fs::create_dir_all(path.join(".claude"))?;
+        std::fs::write(path.join(SETTINGS_FILE), "{}")?;
+        take(&f, &path, None).await?.map_err(anyhow::Error::msg)?;
+        // Nothing moved in the refused ones.
+        assert_eq!(sh(&f.repo, &["branch", "--show-current"])?, "main");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unpushed_commits_and_a_detached_head_are_never_taken() -> anyhow::Result<()> {
+        let f = fixture()?;
+        let path = finished_worktree(&f, "ot/ahead").await?;
+        let tip = commit(&path, "more.txt", "not pushed")?;
+        let why = take(&f, &path, None).await?.err().context("taken")?;
+        assert!(why.contains("not pushed"), "{why}");
+        // A pull request recorded at the tip is as good as a push.
+        take(&f, &path, Some(&tip))
+            .await?
+            .map_err(anyhow::Error::msg)?;
+        // Behind the remote counts as pushed; a detached HEAD never does.
+        let path = finished_worktree(&f, "ot/detached").await?;
+        sh(&path, &["checkout", "-q", "--detach"])?;
+        let why = take(&f, &path, None).await?.err().context("taken")?;
+        assert!(why.contains("not on a branch"), "{why}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_worktree_on_another_branch_at_the_path_gets_a_sibling_folder() -> anyhow::Result<()>
+    {
+        let f = fixture()?;
+        // A kept slot at the layout path of `ot/old`, moved on to another plan's branch.
+        let path = finished_worktree(&f, "ot/old").await?;
+        take(&f, &path, None).await?.map_err(anyhow::Error::msg)?;
+        let (made, created) = prepare_branch_at(&f, "ot/old", &path).await?;
+        assert!(created);
+        assert_eq!(made, f.root.join("wt/ot-old-2"));
+        assert_eq!(sh(&made, &["symbolic-ref", "--short", "HEAD"])?, "ot/old");
+        // The earlier branch's commit is there: the pull request fix continues the branch.
+        assert_eq!(std::fs::read_to_string(made.join("work.txt"))?, "ot/old");
+        // The moved folder is untouched.
+        assert_eq!(sh(&path, &["symbolic-ref", "--short", "HEAD"])?, "ot/next");
+        // A folder that is no worktree at all is still an error.
+        let plain = f.root.join("wt/ot-plain");
+        std::fs::create_dir_all(&plain)?;
+        let err = prepare_branch_at(&f, "ot/plain", &plain).await.err();
+        assert!(err.is_some_and(|e| e.to_string().contains("not a worktree")));
+        Ok(())
+    }
+
+    /// Prepare `branch` with `path` as its layout path.
+    async fn prepare_branch_at(
+        f: &Fixture,
+        branch: &str,
+        path: &Path,
+    ) -> Result<(PathBuf, bool), GitError> {
+        prepare(
+            &Git::new("git"),
+            Placement {
+                primary: &f.repo,
+                path,
+                existing: &[],
+                branch,
+                base: "main",
+                submodules: Submodules::None,
+            },
+            &CancellationToken::new(),
+        )
+        .await
     }
 }

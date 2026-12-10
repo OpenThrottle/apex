@@ -11,10 +11,12 @@ experimental = ["setup-scripts"]
 heavy = { max-threads = 4 }
 
 [scripts.setup.test-bins]
-# ot and otd for the tests that spawn them (tests/support/bins.rs), built before any test starts so
-# a cold build is not paid inside one test while every other heavy test waits on its lock (OT plan
-# 01a241c4). The same command as bins.rs, into the same folder, so its own build is then a no-op.
-command = "sh -c 'cargo build -q --locked -p ot -p otd --bin ot --bin otd --target-dir \"${CARGO_TARGET_DIR:-target}/test-bins\"'"
+# ot and otd for the tests that spawn them (tests/support/bins.rs), ready before any test starts
+# and named to them in OT_TEST_BINS. Copied from this run's own build when it built both (a run of
+# the workspace's tests does), so the daemon's dependency tree compiles once; otherwise built into
+# <target>/test-bins first, so a cold build is not paid inside one test while every other heavy
+# test waits on its lock (OT plan 01a241c4).
+command = "cargo xtask test-bins"
 
 [profile.default]
 # Report a test as slow after a minute, and kill it after five (a TIMEOUT failure). This ceiling is

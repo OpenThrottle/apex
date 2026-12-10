@@ -62,6 +62,10 @@ pub struct RunConfig {
     pub effort: Option<String>,
     /// A model pinned for every task of the plan; it beats the run's own and per-task routing.
     pub model: Option<String>,
+    /// The repository file's `validation.skipBeforeFinal`, set by the runner from the resolved
+    /// lists (never by a plan): the last task skips its per-task validation when a final list
+    /// follows.
+    pub skip_validation_before_final: bool,
 }
 
 impl Default for RunConfig {
@@ -74,6 +78,7 @@ impl Default for RunConfig {
             remote: None,
             effort: None,
             model: None,
+            skip_validation_before_final: false,
         }
     }
 }

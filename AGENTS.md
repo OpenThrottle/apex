@@ -86,15 +86,18 @@ new crate fails the check until it is added there.
 ## Commands
 
 > **CI is paused** (2026-11-30): `.github/workflows/ci.yml` runs only when started by hand, so nothing
-> checks a PR for you. Until it resumes, `cargo xtask ci` is the only gate. Run it, and see it pass,
-> before every push.
+> checks a PR for you. Until it resumes, the local gate is the only gate: run
+> `cargo xtask ci --base origin/main`, and see it pass, before every push. The whole gate runs on
+> `main` every night (see "The nightly full gate" below).
 
 ```bash
+cargo xtask ci --base origin/main        # a branch's gate: only what its changes call for
 cargo xtask ci                           # the whole local gate; stops at the first failure
 cargo check --workspace                  # the fast gate
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo nextest run --workspace            # cargo install cargo-nextest
+cargo nextest run --workspace -E 'package(ot-loop)'  # a narrow check: one crate's tests
 cargo deny check                         # cargo install cargo-deny
 cargo xtask check-boundaries
 cargo xtask check-spacing                # every padding, gap and line height is a token (ADR-26)
@@ -111,10 +114,22 @@ cargo xtask local-signing                # once per Mac: sign local app builds s
 bash skills/ot-skill-sync/scripts/sync.sh  # once per clone: link skills for agents
 ```
 
+For a narrow check of one crate, select it with `-E 'package(<crate>)'` and keep `--workspace`, as
+above, never `-p <crate>`: `-p` resolves dependency features for that crate alone, so after a full
+build `cargo nextest run -p ot-loop` still compiled 14 crates (10 s) where the `--workspace` form
+compiled none (1 s, measured 2026-12-09), and each such selection keeps another copy in `target/`.
+
 `cargo xtask ci` runs, in order: fmt, clippy, nextest, check-boundaries, agent-config `--check`, codegen
 `--check`, tokens `--check`, check-spacing, check-tests, sqlx-prepare `--check`, the skill layout check, cargo-deny,
 and on macOS swift-smoke. Once all of them pass, it sweeps this worktree's `target/` (see below); a
-failed sweep prints `sweep failed: …` and the gate still passes. While CI is paused, run it before every push. Change anything in `crates/ffi`
+failed sweep prints `sweep failed: …` and the gate still passes. With `--base <rev>` it is scoped to
+what changed since the merge-base with `<rev>`: fmt, clippy and nextest over the affected crates and
+their dependents (the output names how many), the drift checks the changed files call for, and
+swift-smoke when `ot-ffi` is affected or `native/` changed. It runs the whole gate instead when the
+toolchain, `Cargo.lock`, a root `Cargo.toml` or lint config, `.cargo/`, `.config/`, `xtask/`,
+`fixtures/` or `tests/support/` changed (`UNSCOPED` in `xtask/src/ci.rs`). The scoped gate does not
+run cargo-deny unless a manifest or `deny.toml` changed, nor the tests of crates the change does not
+reach. Change anything in `crates/ffi`
 and regenerate the bindings with `cargo xtask codegen`, committing the result. Add or change a
 `sqlx::query!` or a migration and run `cargo xtask sqlx-prepare`, committing `.sqlx/`.
 
@@ -132,11 +147,44 @@ A worktree made with the `ot-worktree` skill needs neither once-per-clone comman
 `.worktree/provision.sh` runs the skill sync when it creates one, and `.worktree/heal.sh` reruns it on
 heal. The git hooks already apply, since `core.hooksPath` is shared by every worktree of a clone.
 
+### The nightly full gate
+
+The whole `cargo xtask ci` runs on `main` every night as an apex schedule (made in the app: an
+agent cannot create one without the user's approval):
+
+- **Name** `Nightly full gate`; **driver** Claude Code; **workspace** a new worktree per run of the
+  apex repository, based on `origin/main`; keep 1 worktree.
+- **When** every day at 03:00, the Mac's time zone; misfire: run once when missed. **Timeout** 90 min.
+- **Allowed commands** `cargo xtask ci`.
+- **Prompt:** "Run `cargo xtask ci` from the worktree root, in the background, and wait for it to
+  finish. If it passes, reply with one line: the commit and the time it took. If it fails, create
+  an OpenThrottle plan in this repository titled `Nightly full gate red on <short sha>` whose
+  description names the failing step and quotes the last 60 lines of its output, then reply with
+  the plan's id. Do not change any file."
+
+A red night is that plan in OT, ready for a loop; a run that could not finish notifies on its own.
+
 ## Speed
 
 Keep crates small: the compile loop is the agent loop. Linux links with mold (`.cargo/config.toml`;
-install it). Set `RUSTC_WRAPPER=sccache` locally if you have sccache; CI always does. Prefer
-`cargo check` while iterating.
+install it). Prefer `cargo check` while iterating.
+
+A fresh worktree is the slow case: its first build compiles some 520 third-party crates before the
+workspace. On macOS `.worktree/provision.sh` seeds a new worktree's `target/` with a copy-on-write
+clone of the primary checkout's (`.worktree/seed-target.sh`; `OT_SEED_TARGET=0` turns it off, and
+anything missing just means a build from scratch). Cargo reuses the third-party units and rebuilds
+the workspace crates. Measured on a 10-core Mac (OT plan 01a25cdf), a one-crate
+`cargo xtask validate-task` took 7 min 09 s in a fresh worktree and 4 min 55 s in a seeded one. A
+worktree otd creates for a headless loop does not run `provision.sh`; the loop's setup list in
+`.openthrottle/ot-loop.json` runs the same script there.
+
+sccache is optional. Switch it on per machine, in `~/.cargo/config.toml`
+(`[build] rustc-wrapper = "/opt/homebrew/bin/sccache"`), which also reaches cargo started by `otd`
+without restarting it; `RUSTC_WRAPPER=sccache` does the same for one shell, and an empty
+`RUSTC_WRAPPER=` turns it off. CI always sets it. On the same Mac it made no measurable difference
+to a fresh worktree (66-70 % cache hits, the same wall time with and without): it skips the
+incremental workspace crates, where the time goes. Never put a wrapper in the repo's
+`.cargo/config.toml`: a machine without sccache must still build.
 
 ## Rust conventions
 
@@ -161,7 +209,8 @@ install it). Set `RUSTC_WRAPPER=sccache` locally if you have sccache; CI always 
 - Branch from `main`; never push to `main` directly. PRs open as drafts. Push once per plan: every push
   to a PR branch is a full CI run, and macOS minutes are expensive here (ADR-11).
 - CI is paused for now (see § Commands). A PR shows no checks, so say in its Testing section that
-  `cargo xtask ci` passed on its head commit.
+  `cargo xtask ci --base origin/main` passed on its head commit, and whether it ran scoped or fell
+  back to the whole gate.
 
 ## Agent config
 

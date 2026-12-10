@@ -582,7 +582,11 @@ impl Service {
         };
         let stopped = state == LoopState::Stopped;
         if !run.status.is_settled() {
-            if stopped && run.cancel_requested_at.is_none() {
+            // A queued attempt is asked again even when a cancel was already stamped: another
+            // pass (the periodic watch) may be between stamping it and settling the run, and
+            // `loop.stop` must not return before the run is settled. The call is idempotent, and
+            // heals a run whose stamp was left without the settle.
+            if stopped && (run.cancel_requested_at.is_none() || run.status == RunStatus::Queued) {
                 tracing::info!(%loop_id, %run_id, "the loop was stopped: cancelling its attempt");
                 self.store.request_run_cancel(run_id).await?;
             }

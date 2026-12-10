@@ -140,6 +140,9 @@ impl Scratch {
                 &self.worktrees.to_string_lossy(),
                 "--ot-bin",
                 &ot.to_string_lossy(),
+                // A fixed machine size, so the share a running loop gets does not depend on it.
+                "--loop-cores",
+                "10",
             ],
             &env,
         )
@@ -206,9 +209,19 @@ async fn loop_plan(
     titles: &[&str],
     run_config: Option<Value>,
 ) -> anyhow::Result<(Plan, Vec<Task>)> {
+    loop_plan_titled("Greet the world", client, repository, titles, run_config).await
+}
+
+async fn loop_plan_titled(
+    plan_title: &str,
+    client: &Client,
+    repository: &Repository,
+    titles: &[&str],
+    run_config: Option<Value>,
+) -> anyhow::Result<(Plan, Vec<Task>)> {
     let plan = client
         .plan_create(NewPlan {
-            title: "Greet the world".to_owned(),
+            title: plan_title.to_owned(),
             description: Some("Leave greetings in files.".to_owned()),
             author: "visormatt".to_owned(),
             category: "implementation".to_owned(),
@@ -488,7 +501,7 @@ async fn an_agent_error_blocks_the_task_stashes_its_work_and_fails_the_run() -> 
 }
 
 #[tokio::test]
-async fn a_cancel_request_stops_the_run_at_the_next_task_boundary() -> anyhow::Result<()> {
+async fn a_cancel_request_kills_a_running_validation_and_stashes_the_task() -> anyhow::Result<()> {
     let scratch = Scratch::new()?;
     let claude = scratch.fake_claude(
         r#"printf '%s\n' "$OT_TASK_ID" > "task-$OT_TASK_ID.txt"; cat "$FAKE/success.out""#,
@@ -496,14 +509,14 @@ async fn a_cancel_request_stops_the_run_at_the_next_task_boundary() -> anyhow::R
     let otd = scratch.daemon(&claude).await?;
     let client = otd.unix().await?;
     let repository = register(&client, &scratch.repo).await?;
-    // The agent turn is instant and validation takes a while, so the request lands between turns
-    // (a cancel during a turn kills the agent instead; see the mid-turn test).
+    // The agent turn is instant and validation takes 60 s, so the request lands in the middle of
+    // a validation command: it is killed, not waited for.
     let (plan, tasks) = loop_plan(
         &client,
         &repository,
         &["First", "Second"],
         Some(json!({"run": {"validationCommands": [format!(
-            "touch '{}'; sleep 2",
+            "touch '{}'; sleep 60",
             scratch.fake.join("validating").display()
         )]}})),
     )
@@ -514,26 +527,147 @@ async fn a_cancel_request_stops_the_run_at_the_next_task_boundary() -> anyhow::R
         ensure!(Instant::now() < deadline, "validation never started");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    let requested = Instant::now();
     client.run_request_cancel(run.id).await?;
 
     let run = wait_until_settled(&client, run.id).await?;
+    assert!(
+        requested.elapsed() < Duration::from_secs(30),
+        "the cancel waited for the validation: {:?}",
+        requested.elapsed()
+    );
     assert_eq!(run.status, RunStatus::Cancelled, "{run:?}");
     let after = client.task_list_by_plan(plan.id).await?;
     assert_eq!(
         (after[0].status, after[1].status),
-        (WorkStatus::Completed, WorkStatus::Pending),
-        "the task in hand finished; the next never started"
+        (WorkStatus::Pending, WorkStatus::Pending),
+        "the task in validation went back; the next never started"
+    );
+    assert_eq!(
+        client.plan_get(plan.id).await?.map(|p| p.status),
+        Some(WorkStatus::Pending),
+        "a cancelled run does not leave the plan claiming work is in progress"
     );
     assert_eq!(scratch.calls()?, [tasks[0].id.to_string()]);
     let worktree = PathBuf::from(run.checkout.context("no checkout")?);
-    let message = git(&worktree, &["log", "-1", "--format=%B"])?;
-    assert_eq!(parse_commit_footers(&message).task_ids, [tasks[0].id]);
+    assert_eq!(uncommitted(&worktree)?, "", "no work left behind");
+    let stashes = git(&worktree, &["stash", "list"])?;
+    assert!(
+        stashes.contains(&format!("ot-loop {} cancelled", tasks[0].id)),
+        "{stashes}"
+    );
     assert!(scratch.pull_requests()?.is_empty(), "no pull request");
+    let chunks = output(&client, &plan).await?;
+    assert!(has_line(&chunks, None, "cancel requested"));
+    assert!(has_line(&chunks, Some(&tasks[0]), ": cancelled after "));
+    assert!(has_line(&chunks, None, "[loop] run timing: "));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cancel_after_one_task_puts_the_plan_back_to_pending_keeping_the_done_task()
+-> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let claude = scratch.fake_claude(
+        r#"printf '%s\n' "$OT_TASK_ID" > "task-$OT_TASK_ID.txt"; cat "$FAKE/success.out""#,
+    )?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    // The first validation passes at once; the second one hangs, so the cancel lands in task 2.
+    let first = scratch.fake.join("first-validated");
+    let hanging = scratch.fake.join("validating");
+    let (plan, tasks) = loop_plan(
+        &client,
+        &repository,
+        &["First", "Second"],
+        Some(json!({"run": {"validationCommands": [format!(
+            "if [ -e '{first}' ]; then touch '{hanging}'; sleep 60; else touch '{first}'; fi",
+            first = first.display(),
+            hanging = hanging.display()
+        )]}})),
+    )
+    .await?;
+    let run = start(&client, &plan).await?;
+    let deadline = Instant::now() + common::PATIENCE;
+    while !hanging.is_file() {
+        ensure!(
+            Instant::now() < deadline,
+            "the second validation never started"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        client.plan_get(plan.id).await?.map(|p| p.status),
+        Some(WorkStatus::InProgress),
+        "a task is running, so the plan is in progress"
+    );
+    client.run_request_cancel(run.id).await?;
+    let run = wait_until_settled(&client, run.id).await?;
+    assert_eq!(run.status, RunStatus::Cancelled, "{run:?}");
+    assert_eq!(
+        client.plan_get(plan.id).await?.map(|p| p.status),
+        Some(WorkStatus::Pending)
+    );
+    let after = client.task_list_by_plan(plan.id).await?;
+    assert_eq!(
+        (after[0].status, after[1].status),
+        (WorkStatus::Completed, WorkStatus::Pending),
+        "the finished task is kept: {tasks:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_runs_heartbeat_advances_while_a_validation_command_runs() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let claude = scratch.fake_claude(
+        r#"printf '%s\n' "$OT_TASK_ID" > "task-$OT_TASK_ID.txt"; cat "$FAKE/success.out""#,
+    )?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    let (plan, tasks) = loop_plan(
+        &client,
+        &repository,
+        &["Only"],
+        Some(json!({"run": {"validationCommands": [format!(
+            "touch '{}'; sleep 6",
+            scratch.fake.join("validating").display()
+        )]}})),
+    )
+    .await?;
+    let run = start(&client, &plan).await?;
+    let deadline = Instant::now() + common::PATIENCE;
+    while !scratch.fake.join("validating").is_file() {
+        ensure!(Instant::now() < deadline, "validation never started");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let beat = |run: PlanRun| run.last_heartbeat_at.map(|at| at.0);
+    let first = beat(client.run_get(run.id).await?.context("run gone")?);
+    tokio::time::sleep(Duration::from_millis(3_500)).await;
+    let mid = client.run_get(run.id).await?.context("run gone")?;
+    assert!(
+        !mid.status.is_settled(),
+        "the validation outlives the wait: {mid:?}"
+    );
+    let second = beat(mid);
+    assert!(
+        second > first,
+        "no beat during validation: {first:?} {second:?}"
+    );
+
+    let run = wait_until_settled(&client, run.id).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    // Every stage's closing line carries its duration, and the run ends with its totals.
+    let chunks = output(&client, &plan).await?;
+    assert!(has_line(&chunks, Some(&tasks[0]), ": passed in "));
     assert!(has_line(
-        &output(&client, &plan).await?,
-        None,
-        "cancel requested"
+        &chunks,
+        Some(&tasks[0]),
+        "[loop] task completed: Only (agent "
     ));
+    assert!(has_line(&chunks, None, "[loop] run timing: agent "));
     Ok(())
 }
 
@@ -725,7 +859,128 @@ async fn the_agent_and_validation_get_an_allowlisted_environment() -> anyhow::Re
                 "{what} is missing {wanted}:\n{env}"
             );
         }
+        // A loop on its own is never capped.
+        for unwanted in ["CARGO_BUILD_JOBS=", "NEXTEST_TEST_THREADS="] {
+            assert!(
+                !env.lines().any(|line| line.starts_with(unwanted)),
+                "{what} was capped alone:\n{env}"
+            );
+        }
     }
+    Ok(())
+}
+
+/// Wait for `file` to exist (a fake agent or command wrote it).
+async fn wait_for_file(file: &Path, what: &str) -> anyhow::Result<()> {
+    let deadline = Instant::now() + common::PATIENCE;
+    while !file.is_file() {
+        ensure!(Instant::now() < deadline, "{what} never happened");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    Ok(())
+}
+
+fn env_value(env: &str, name: &str) -> Option<String> {
+    env.lines().find_map(|line| {
+        line.strip_prefix(name)?
+            .strip_prefix('=')
+            .map(str::to_owned)
+    })
+}
+
+#[tokio::test]
+async fn running_loops_share_the_cores_between_their_commands_and_agents() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    // Each agent records its environment, then holds until its own `go` file appears.
+    let claude = scratch.fake_claude(
+        r#"env > "$FAKE/agent.$OT_PLAN_ID"; touch "$FAKE/agent.$OT_PLAN_ID.ready"
+while [ ! -f "$FAKE/go.$OT_PLAN_ID" ]; do sleep 0.05; done
+printf 'x\n' > x.txt; cat "$FAKE/success.out""#,
+    )?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    let validation = format!(
+        "env > '{}/validate.'\"$OT_PLAN_ID\"",
+        scratch.fake.display()
+    );
+    let run_config = json!({"run": {"validationCommands": [validation]}});
+    let (first, _) = loop_plan(&client, &repository, &["Make x"], Some(run_config.clone())).await?;
+    let (second, _) = loop_plan(&client, &repository, &["Make x"], Some(run_config)).await?;
+    let agent = |plan: &Plan| scratch.fake.join(format!("agent.{}", plan.id));
+    let read =
+        |file: PathBuf| std::fs::read_to_string(&file).with_context(|| file.display().to_string());
+
+    // The first loop's agent starts alone: no cap.
+    let one = start(&client, &first).await?;
+    wait_for_file(
+        &scratch.fake.join(format!("agent.{}.ready", first.id)),
+        "the first agent",
+    )
+    .await?;
+    let alone = read(agent(&first))?;
+    for name in ["CARGO_BUILD_JOBS", "NEXTEST_TEST_THREADS"] {
+        assert_eq!(env_value(&alone, name), None, "{name} alone:\n{alone}");
+    }
+
+    // The second starts while the first still holds: it gets half of the 10 cores.
+    let two = start(&client, &second).await?;
+    wait_for_file(
+        &scratch.fake.join(format!("agent.{}.ready", second.id)),
+        "the second agent",
+    )
+    .await?;
+    let shared = read(agent(&second))?;
+    for name in ["CARGO_BUILD_JOBS", "NEXTEST_TEST_THREADS"] {
+        assert_eq!(
+            env_value(&shared, name).as_deref(),
+            Some("5"),
+            "{name}:\n{shared}"
+        );
+    }
+
+    // The first finishes its agent and validates while the second is still holding: its command
+    // now gets a share too, though it started alone.
+    std::fs::write(scratch.fake.join(format!("go.{}", first.id)), "")?;
+    let one = wait_until_settled(&client, one.id).await?;
+    assert_eq!(one.status, RunStatus::Completed, "{one:?}");
+    let validated = read(scratch.fake.join(format!("validate.{}", first.id)))?;
+    for name in ["CARGO_BUILD_JOBS", "NEXTEST_TEST_THREADS"] {
+        assert_eq!(
+            env_value(&validated, name).as_deref(),
+            Some("5"),
+            "{name}:\n{validated}"
+        );
+    }
+    assert!(
+        has_line(
+            &output(&client, &first).await?,
+            None,
+            "[loop] 2 loops running: build jobs and test threads limited to 5 of 10 cores"
+        ),
+        "{:?}",
+        output(&client, &first).await?
+    );
+
+    std::fs::write(scratch.fake.join(format!("go.{}", second.id)), "")?;
+    let two = wait_until_settled(&client, two.id).await?;
+    assert_eq!(two.status, RunStatus::Completed, "{two:?}");
+    // The second one's validation ran with the first one gone: the whole machine again.
+    let alone_again = read(scratch.fake.join(format!("validate.{}", second.id)))?;
+    assert_eq!(
+        env_value(&alone_again, "CARGO_BUILD_JOBS"),
+        None,
+        "{alone_again}"
+    );
+    let chunks = output(&client, &second).await?;
+    assert!(
+        has_line(&chunks, None, "limited to 5 of 10 cores"),
+        "{chunks:?}"
+    );
+    assert!(
+        has_line(&chunks, None, "[loop] running alone"),
+        "{chunks:?}"
+    );
     Ok(())
 }
 
@@ -1474,6 +1729,11 @@ async fn a_red_final_check_blocks_the_plan_and_opens_a_draft_pull_request() -> a
         Some(WorkStatus::Blocked)
     );
 
+    let chunks = output(&client, &plan).await?;
+    assert!(has_line(&chunks, None, "failed (exit 1) in "));
+    assert!(has_line(&chunks, None, "[loop] squashed 2 commits into "));
+    assert!(has_line(&chunks, None, "final gate "));
+
     // The squash stays: the branch is one commit past main.
     let worktree = PathBuf::from(run.checkout.context("no checkout")?);
     let branch = git(&worktree, &["symbolic-ref", "--short", "HEAD"])?;
@@ -1545,9 +1805,16 @@ async fn a_red_setup_fails_the_run_before_any_task() -> anyhow::Result<()> {
         Some(json!({"run": {"setupCommands": ["echo setup-marker >&2; false"]}})),
     )
     .await?;
+    let before = client.plan_get(plan.id).await?.map(|p| p.status);
+    assert_eq!(before, Some(WorkStatus::Pending));
     let run = start(&client, &plan).await?;
     let run = wait_until_settled(&client, run.id).await?;
     assert_eq!(run.status, RunStatus::Failed, "{run:?}");
+    assert_eq!(
+        client.plan_get(plan.id).await?.map(|p| p.status),
+        before,
+        "no task started, so the plan was never marked in progress"
+    );
     let reason = run.settled_reason.clone().unwrap_or_default();
     assert!(
         reason.starts_with("setup failed: `echo setup-marker >&2; false` exited 1"),
@@ -1748,6 +2015,237 @@ cat "$FAKE/success.out""#,
         client.plan_get(plan.id).await?.map(|p| p.status),
         Some(WorkStatus::Blocked)
     );
+    Ok(())
+}
+
+/// A committed file with a logged per-task list and a logged final list (`final_check` runs
+/// after `echo final`), approved, and the fake agent: it writes `fixed.txt` on a fix turn and
+/// keeps the last prompt it saw in `$FAKE/prompt`.
+async fn skip_world(
+    scratch: &Scratch,
+    skip: Option<bool>,
+    final_check: &str,
+) -> anyhow::Result<(Daemon, Client, Repository)> {
+    let log = scratch.fake.join("order");
+    let mut validation = json!({"commands": [format!("echo task >> '{}'", log.display())]});
+    if let Some(skip) = skip {
+        validation["skipBeforeFinal"] = json!(skip);
+    }
+    let file = json!({
+        "validation": validation,
+        "finalValidation": {"commands": [format!(
+            "echo final >> '{}'; {final_check}", log.display()
+        )]},
+    });
+    commit_loop_file(scratch, &file.to_string())?;
+    let claude = scratch.fake_claude(&format!(
+        r##"{RECORD_ARGS}
+printf '%s' "$prompt" > "$FAKE/prompt"
+case "$prompt" in
+  *"validation failed. Fix what"*)
+    printf '%s' "$prompt" > "$FAKE/fix-prompt"; printf 'ok\n' > fixed.txt ;;
+  *) printf '%s\n' "$OT_TASK_ID" > "task-$OT_TASK_ID.txt" ;;
+esac
+cat "$FAKE/success.out""##
+    ))?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    approve_file_lists(&client, &repository).await?;
+    Ok((otd, client, repository))
+}
+
+#[tokio::test]
+async fn skip_before_final_validates_the_last_task_once_through_the_final_gate()
+-> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let (_otd, client, repository) = skip_world(&scratch, Some(true), "true").await?;
+    let (plan, tasks) = loop_plan(&client, &repository, &["First", "Last"], None).await?;
+    let run = start(&client, &plan).await?;
+    let run = wait_until_settled(&client, run.id).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    assert_eq!(
+        lines_of(&scratch.fake.join("order")),
+        ["task", "final"],
+        "the first task is validated, the last one only by the final gate"
+    );
+    let chunks = output(&client, &plan).await?;
+    assert!(has_line(
+        &chunks,
+        Some(&tasks[1]),
+        "[validate] skipped: this is the plan's last task and the final gate runs next \
+         (validation.skipBeforeFinal)"
+    ));
+    assert!(!has_line(&chunks, Some(&tasks[0]), "[validate] skipped"));
+    let prompt = std::fs::read_to_string(scratch.fake.join("prompt"))?;
+    assert!(
+        prompt.contains("This is the plan's last task") && !prompt.contains("After you finish"),
+        "{prompt}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn without_skip_before_final_the_last_task_is_validated_as_before() -> anyhow::Result<()> {
+    for skip in [None, Some(false)] {
+        let scratch = Scratch::new()?;
+        let (_otd, client, repository) = skip_world(&scratch, skip, "true").await?;
+        let (plan, _) = loop_plan(&client, &repository, &["Only"], None).await?;
+        let run = start(&client, &plan).await?;
+        let run = wait_until_settled(&client, run.id).await?;
+        assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+        assert_eq!(lines_of(&scratch.fake.join("order")), ["task", "final"]);
+        assert!(!has_line(&output(&client, &plan).await?, None, "skipped"));
+        let prompt = std::fs::read_to_string(scratch.fake.join("prompt"))?;
+        assert!(prompt.contains("After you finish"), "{prompt}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn skip_before_final_needs_a_final_list_and_a_file_list() -> anyhow::Result<()> {
+    // No final list: nothing follows, so the task is validated.
+    let scratch = Scratch::new()?;
+    let log = scratch.fake.join("order");
+    commit_loop_file(
+        &scratch,
+        &json!({"validation": {
+            "commands": [format!("echo task >> '{}'", log.display())],
+            "skipBeforeFinal": true
+        }})
+        .to_string(),
+    )?;
+    let claude = scratch.fake_claude(
+        r#"printf '%s\n' "$OT_TASK_ID" > "task-$OT_TASK_ID.txt"; cat "$FAKE/success.out""#,
+    )?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    approve_file_lists(&client, &repository).await?;
+    let (plan, _) = loop_plan(&client, &repository, &["Only"], None).await?;
+    let run = wait_until_settled(&client, start(&client, &plan).await?.id).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    assert_eq!(lines_of(&log), ["task"]);
+
+    // A validation list from the plan's run config never skips, whatever the file says.
+    let scratch = Scratch::new()?;
+    let (_otd, client, repository) = skip_world(&scratch, Some(true), "true").await?;
+    let log = scratch.fake.join("order");
+    let (plan, _) = loop_plan(
+        &client,
+        &repository,
+        &["Only"],
+        Some(json!({"run": {"validationCommands": [format!("echo plan >> '{}'", log.display())]}})),
+    )
+    .await?;
+    let run = wait_until_settled(&client, start(&client, &plan).await?.id).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    assert_eq!(lines_of(&log), ["plan", "final"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_red_final_gate_after_a_skipped_validation_gets_one_fix_turn() -> anyhow::Result<()> {
+    for titles in [&["Only"][..], &["First", "Last"][..]] {
+        let scratch = Scratch::new()?;
+        let (_otd, client, repository) = skip_world(
+            &scratch,
+            Some(true),
+            "echo gate-marker >&2; test -f fixed.txt",
+        )
+        .await?;
+        let (plan, tasks) = loop_plan(&client, &repository, titles, None).await?;
+        let run = wait_until_settled(&client, start(&client, &plan).await?.id).await?;
+        assert_eq!(run.status, RunStatus::Completed, "{titles:?}: {run:?}");
+        assert_eq!(
+            run.settled_reason.clone().unwrap_or_default(),
+            "",
+            "{run:?}"
+        );
+        let last = &tasks[tasks.len() - 1];
+        let mut calls: Vec<String> = tasks.iter().map(|t| t.id.to_string()).collect();
+        calls.push(last.id.to_string());
+        assert_eq!(
+            scratch.calls()?,
+            calls,
+            "the last task's agent gets one more turn"
+        );
+        let prompt = std::fs::read_to_string(scratch.fake.join("fix-prompt"))?;
+        assert!(prompt.contains("gate-marker"), "{prompt}");
+        let flags = std::fs::read_to_string(scratch.fake.join("session-flags"))?;
+        assert_eq!(flags.lines().last(), Some("--resume"), "{flags}");
+        let order = lines_of(&scratch.fake.join("order"));
+        let task_runs = titles.len() - 1;
+        assert_eq!(order.iter().filter(|l| *l == "task").count(), task_runs);
+        assert_eq!(
+            order.iter().filter(|l| *l == "final").count(),
+            2,
+            "{order:?}"
+        );
+        let after = client.task_list_by_plan(plan.id).await?;
+        assert_eq!(after.len(), titles.len(), "no blocked task: {after:?}");
+        assert!(after.iter().all(|t| t.status == WorkStatus::Completed));
+        assert_eq!(
+            client.plan_get(plan.id).await?.map(|p| p.status),
+            Some(WorkStatus::Completed)
+        );
+        let worktree = PathBuf::from(run.checkout.context("no checkout")?);
+        let branch = git(&worktree, &["symbolic-ref", "--short", "HEAD"])?;
+        assert_eq!(
+            git(
+                &scratch.repo,
+                &["rev-list", "--count", &format!("main..{branch}")]
+            )?,
+            "1",
+            "the fix is squashed in"
+        );
+        let files = git(&worktree, &["ls-tree", "--name-only", "HEAD"])?;
+        assert!(files.contains("fixed.txt"), "{files}");
+        let body = git(&worktree, &["log", "-1", "--format=%B"])?;
+        let footers = parse_commit_footers(&body);
+        assert_eq!(footers.task_ids.len(), titles.len(), "{body}");
+        assert!(footers.task_ids.contains(&last.id), "{body}");
+        assert_eq!(uncommitted(&worktree)?, "");
+        assert!(has_line(
+            &output(&client, &plan).await?,
+            None,
+            "final gate: validating the fixed head"
+        ));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_final_gate_still_red_after_the_fix_turn_blocks_the_plan_as_before() -> anyhow::Result<()>
+{
+    let scratch = Scratch::new()?;
+    let (_otd, client, repository) =
+        skip_world(&scratch, Some(true), "echo gate-marker; false").await?;
+    let (plan, tasks) = loop_plan(&client, &repository, &["Only"], None).await?;
+    let run = wait_until_settled(&client, start(&client, &plan).await?.id).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    assert!(
+        run.settled_reason
+            .clone()
+            .unwrap_or_default()
+            .contains("final validation failed")
+    );
+    assert_eq!(
+        scratch.calls()?,
+        [tasks[0].id.to_string(), tasks[0].id.to_string()],
+        "exactly one fix turn"
+    );
+    let order = lines_of(&scratch.fake.join("order"));
+    assert_eq!(
+        order,
+        ["final", "final"],
+        "the gate ran twice, the task never"
+    );
+    let after = client.task_list_by_plan(plan.id).await?;
+    assert_eq!(after.len(), 2, "{after:?}");
+    assert_eq!(after[1].title, "Final validation failed");
+    assert_eq!(after[1].status, WorkStatus::Blocked);
+    assert_eq!(scratch.pull_requests()?[0]["draft"], true);
     Ok(())
 }
 
@@ -2278,5 +2776,516 @@ async fn a_plan_with_no_repository_and_no_project_refuses_the_run() -> anyhow::R
     );
     assert_eq!(run.checkout, None);
     assert!(scratch.calls()?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelling_a_queued_run_settles_it_at_once_and_never_takes_a_slot() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    // The first run holds the only slot until it is cancelled.
+    let claude = scratch.fake_claude(r#"touch "$FAKE/holding"; sleep 120"#)?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    client
+        .settings_set(
+            SettingsScope::Global,
+            SettingKey::LoopsMaxConcurrent,
+            json!(1),
+        )
+        .await?;
+    let (first, first_tasks) = loop_plan(&client, &repository, &["Hold"], None).await?;
+    let (second, _) = loop_plan(&client, &repository, &["Wait"], None).await?;
+    let holder = start(&client, &first).await?;
+    let deadline = Instant::now() + common::PATIENCE;
+    while !scratch.fake.join("holding").is_file() {
+        ensure!(Instant::now() < deadline, "the first run never started");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let queued = start(&client, &second).await?;
+    assert_eq!(queued.status, RunStatus::Queued, "{queued:?}");
+    let plan_status = client
+        .plan_get(second.id)
+        .await?
+        .context("plan gone")?
+        .status;
+
+    // The answer to the cancel is the settled run: no waiting for a slot.
+    let cancelled = client.run_request_cancel(queued.id).await?;
+    assert_eq!(cancelled.status, RunStatus::Cancelled, "{cancelled:?}");
+    assert_eq!(cancelled.checkout, None, "no worktree was made");
+    assert_eq!(cancelled.attempts, 0, "no executor ever started it");
+    let plan_after = client.plan_get(second.id).await?.context("plan gone")?;
+    assert_eq!(plan_after.status, plan_status, "the plan was never touched");
+
+    // Free the slot: the cancelled run's job must not be claimed.
+    client.run_request_cancel(holder.id).await?;
+    wait_until_settled(&client, holder.id).await?;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let again = client.run_get(queued.id).await?.context("run gone")?;
+    assert_eq!((again.status, again.attempts), (RunStatus::Cancelled, 0));
+    assert_eq!(scratch.calls()?, [first_tasks[0].id.to_string()]);
+    let chunks = output(&client, &second).await?;
+    assert!(chunks.is_empty(), "nothing ran for it: {chunks:?}");
+    let made: Vec<_> = std::fs::read_dir(&scratch.worktrees)?
+        .filter_map(Result::ok)
+        .collect();
+    assert_eq!(made.len(), 1, "only the first run's worktree: {made:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn stopping_a_loop_cancels_its_queued_attempt_at_once() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let claude = scratch.fake_claude(r#"touch "$FAKE/holding"; sleep 120"#)?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    client
+        .settings_set(
+            SettingsScope::Global,
+            SettingKey::LoopsMaxConcurrent,
+            json!(1),
+        )
+        .await?;
+    let (first, _) = loop_plan(&client, &repository, &["Hold"], None).await?;
+    let (second, _) = loop_plan(&client, &repository, &["Wait"], None).await?;
+    let holder = start(&client, &first).await?;
+    let deadline = Instant::now() + common::PATIENCE;
+    while !scratch.fake.join("holding").is_file() {
+        ensure!(Instant::now() < deadline, "the first run never started");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let started = client
+        .loop_start(second.id, None, None, None, None, None)
+        .await?;
+    assert_eq!(started.run.status, RunStatus::Queued, "{:?}", started.run);
+
+    client.loop_stop(started.looped.id, None).await?;
+    let run = client.run_get(started.run.id).await?.context("run gone")?;
+    assert_eq!(run.status, RunStatus::Cancelled, "{run:?}");
+    assert_eq!((run.attempts, run.checkout), (0, None));
+    client.run_request_cancel(holder.id).await?;
+    wait_until_settled(&client, holder.id).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn loop_start_refuses_a_plan_whose_reused_worktree_the_claim_would_refuse()
+-> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let claude = scratch.fake_claude(
+        r#"printf '%s\n' "$OT_TASK_ID" > "task-$OT_TASK_ID.txt"; cat "$FAKE/success.out""#,
+    )?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    let (plan, _) = loop_plan(&client, &repository, &["First"], None).await?;
+    let run = wait_until_settled(&client, start(&client, &plan).await?.id).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    let worktree = PathBuf::from(run.checkout.context("no checkout")?);
+
+    // The base moves on and the worktree is left dirty: the next run would not be let in.
+    std::fs::write(scratch.repo.join("other.txt"), "main moved on\n")?;
+    git(&scratch.repo, &["add", "other.txt"])?;
+    git(&scratch.repo, &["commit", "-q", "-m", "chore: move main"])?;
+    std::fs::write(worktree.join("scribble.txt"), "unsaved\n")?;
+    add_task(&client, &plan, "Second", "implementation").await?;
+    let runs_before = client.run_list(plan.id).await?.len();
+    let loops_before = client.loop_list_by_plan(plan.id).await?.len();
+
+    let refused = client
+        .loop_start(plan.id, None, None, None, None, None)
+        .await;
+    assert!(
+        common::is_code(&refused, ot_client::codes::LOOP_REFUSED),
+        "{refused:?}"
+    );
+    let text = format!("{refused:?}");
+    assert!(
+        text.contains("has uncommitted changes") && text.contains("not on the run's base"),
+        "{text}"
+    );
+    assert_eq!(client.run_list(plan.id).await?.len(), runs_before, "no run");
+    assert_eq!(
+        client.loop_list_by_plan(plan.id).await?.len(),
+        loops_before,
+        "no new loop"
+    );
+
+    // Commit nothing, discard the scribble: the start goes through again.
+    std::fs::remove_file(worktree.join("scribble.txt"))?;
+    let started = client
+        .loop_start(plan.id, None, None, None, None, None)
+        .await?;
+    wait_until_settled(&client, started.run.id).await?;
+    Ok(())
+}
+
+// ---- Taking over a finished plan's worktree (the loop's warm slots) ----
+
+/// The fake agent the slot tests use: it writes one file per task, and while `$FAKE/hold`
+/// exists it announces itself (`ready.<plan id>`) and waits for `$FAKE/go`.
+fn slot_claude(scratch: &Scratch) -> anyhow::Result<PathBuf> {
+    scratch.fake_claude(
+        r#"if [ -f "$FAKE/hold" ]; then
+  touch "$FAKE/ready.$OT_PLAN_ID"
+  while [ ! -f "$FAKE/go" ]; do sleep 0.05; done
+fi
+printf '%s\n' "$OT_TASK_ID" > "task-$OT_TASK_ID.txt"; cat "$FAKE/success.out""#,
+    )
+}
+
+/// Run a one-task plan to completion. Returns the plan, its run and the run's worktree.
+async fn finish_plan(
+    client: &Client,
+    repository: &Repository,
+) -> anyhow::Result<(Plan, PlanRun, PathBuf)> {
+    let (plan, _) = loop_plan_titled("Slot one", client, repository, &["First"], None).await?;
+    let run = wait_until_settled(client, start(client, &plan).await?.id).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    ensure!(run.pr_number.is_some() && run.head_sha.is_some(), "{run:?}");
+    let worktree = PathBuf::from(run.checkout.clone().context("no checkout")?);
+    Ok((plan, run, worktree))
+}
+
+/// Put a warm `target/` in `worktree` (ignored by the repository, as a real one is).
+fn warm_target(scratch: &Scratch, worktree: &Path) -> anyhow::Result<()> {
+    std::fs::write(scratch.repo.join(".git/info/exclude"), "target/\n")?;
+    std::fs::create_dir_all(worktree.join("target"))?;
+    std::fs::write(worktree.join("target/marker"), "warm")?;
+    Ok(())
+}
+
+fn on_branch(worktree: &Path) -> anyhow::Result<String> {
+    git(worktree, &["symbolic-ref", "--short", "HEAD"])
+}
+
+/// A run of a second plan after `sabotage` spoiled the first plan's worktree: it got a fresh
+/// worktree of its own, and the first one was left as it was.
+async fn second_plan_gets_a_fresh_worktree(
+    sabotage: fn(&Scratch, &Path) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let claude = slot_claude(&scratch)?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    let (_, first, old) = finish_plan(&client, &repository).await?;
+    warm_target(&scratch, &old)?;
+    let was = on_branch(&old)?;
+    sabotage(&scratch, &old)?;
+
+    let (plan, _) = loop_plan_titled("Slot two", &client, &repository, &["Second"], None).await?;
+    let run = wait_until_settled(&client, start(&client, &plan).await?.id).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    let fresh = PathBuf::from(run.checkout.context("no checkout")?);
+    assert_ne!(fresh, old);
+    assert_ne!(run.checkout_id, first.checkout_id);
+    assert!(fresh.starts_with(&scratch.worktrees), "{fresh:?}");
+    assert_eq!(on_branch(&old)?, was, "the first worktree stayed put");
+    assert!(old.join("target/marker").is_file());
+    assert!(
+        !has_line(
+            &output(&client, &plan).await?,
+            None,
+            "[loop] reusing worktree"
+        ),
+        "{:?}",
+        output(&client, &plan).await?
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_takes_a_finished_plans_worktree_and_keeps_its_target() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let claude = slot_claude(&scratch)?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    let (_, first, old) = finish_plan(&client, &repository).await?;
+    warm_target(&scratch, &old)?;
+    let was = on_branch(&old)?;
+
+    let (plan, _) = loop_plan_titled("Slot two", &client, &repository, &["Second"], None).await?;
+    let run = wait_until_settled(&client, start(&client, &plan).await?.id).await?;
+    let chunks = output(&client, &plan).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    // The same folder, now on the second plan's branch, linked to the second run, with `target/`.
+    assert_eq!(run.checkout.as_deref(), old.to_str());
+    assert_eq!(run.checkout_id, first.checkout_id);
+    let branch = on_branch(&old)?;
+    assert_ne!(branch, was);
+    assert_eq!(run.branch.as_deref(), Some(branch.as_str()));
+    assert_eq!(
+        std::fs::read_to_string(old.join("target/marker"))?,
+        "warm",
+        "target/ survived"
+    );
+    assert!(
+        has_line(
+            &chunks,
+            None,
+            &format!("[loop] reusing worktree {} (was {was}, ", old.display())
+        ),
+        "{chunks:?}"
+    );
+    assert!(
+        has_line(&chunks, None, &format!(") for {branch}")),
+        "{chunks:?}"
+    );
+    // One worktree besides the primary checkout; the first plan's branch is intact.
+    let listed = git(&scratch.repo, &["worktree", "list", "--porcelain"])?;
+    assert_eq!(
+        listed
+            .lines()
+            .filter(|l| l.starts_with("worktree "))
+            .count(),
+        2,
+        "{listed}"
+    );
+    assert_eq!(
+        git(&scratch.repo, &["rev-parse", &was])?,
+        first.head_sha.context("no head")?
+    );
+    assert_eq!(uncommitted(&old)?, "");
+    assert_eq!(scratch.pull_requests()?.len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn uncommitted_changes_keep_a_finished_worktree_from_being_taken() -> anyhow::Result<()> {
+    second_plan_gets_a_fresh_worktree(|_, old| {
+        let file = std::fs::read_dir(old)?
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .find(|p| {
+                p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with("task-"))
+            })
+            .context("no task file")?;
+        std::fs::write(file, "edited\n")?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn an_untracked_file_keeps_a_finished_worktree_from_being_taken() -> anyhow::Result<()> {
+    second_plan_gets_a_fresh_worktree(|_, old| {
+        std::fs::write(old.join("scratch.txt"), "mine\n")?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_stashed_unfinished_task_keeps_a_finished_worktree_from_being_taken() -> anyhow::Result<()>
+{
+    second_plan_gets_a_fresh_worktree(|_, old| {
+        std::fs::write(old.join("half.txt"), "half done\n")?;
+        git(
+            old,
+            &[
+                "stash",
+                "push",
+                "--include-untracked",
+                "-m",
+                "ot-loop 1234 blocked",
+            ],
+        )?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn unpushed_commits_keep_a_finished_worktree_from_being_taken() -> anyhow::Result<()> {
+    second_plan_gets_a_fresh_worktree(|_, old| {
+        git(
+            old,
+            &[
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "wip: not on a pull request",
+            ],
+        )?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_worktree_a_chat_uses_is_not_taken() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let claude = slot_claude(&scratch)?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    let (_, first, old) = finish_plan(&client, &repository).await?;
+    let was = on_branch(&old)?;
+    let target = first.checkout_id.context("not registered")?;
+    client
+        .chat_create(None, None, None, None, None, Some(vec![target]))
+        .await?;
+
+    let (plan, _) = loop_plan_titled("Slot two", &client, &repository, &["Second"], None).await?;
+    let run = wait_until_settled(&client, start(&client, &plan).await?.id).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    assert_ne!(run.checkout.as_deref(), old.to_str());
+    assert_eq!(on_branch(&old)?, was);
+    Ok(())
+}
+
+/// A hand-made worktree of the scratch repository on a branch pushed to a bare `origin`,
+/// registered as `managed` or not.
+async fn pushed_hand_worktree(
+    scratch: &Scratch,
+    client: &Client,
+    repository: &Repository,
+    managed: bool,
+) -> anyhow::Result<PathBuf> {
+    let origin = scratch.repo.with_file_name("origin.git");
+    std::fs::create_dir_all(&origin)?;
+    git(&origin, &["init", "-q", "--bare", "-b", "main"])?;
+    git(
+        &scratch.repo,
+        &["remote", "add", "origin", &origin.to_string_lossy()],
+    )?;
+    git(&scratch.repo, &["push", "-q", "origin", "main"])?;
+    let path = scratch.repo.with_file_name("hand");
+    git(
+        &scratch.repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "hand",
+            &path.to_string_lossy(),
+        ],
+    )?;
+    git(&path, &["push", "-q", "origin", "hand"])?;
+    client
+        .checkout_register(NewCheckout {
+            repository_id: repository.id,
+            kind: CheckoutKind::Worktree,
+            path: path.to_string_lossy().into_owned(),
+            branch: Some("hand".to_owned()),
+            display_name: None,
+            foreign_skill_injection_enabled: false,
+            managed,
+        })
+        .await?;
+    Ok(path)
+}
+
+#[tokio::test]
+async fn only_a_managed_worktree_is_taken_and_one_pushed_to_the_remote_is_enough()
+-> anyhow::Result<()> {
+    for managed in [true, false] {
+        let scratch = Scratch::new()?;
+        let claude = slot_claude(&scratch)?;
+        let otd = scratch.daemon(&claude).await?;
+        let client = otd.unix().await?;
+        let repository = register(&client, &scratch.repo).await?;
+        let hand = pushed_hand_worktree(&scratch, &client, &repository, managed).await?;
+
+        let (plan, _) =
+            loop_plan_titled("Slot only", &client, &repository, &["Only"], None).await?;
+        let run = wait_until_settled(&client, start(&client, &plan).await?.id).await?;
+        assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+        // Managed: pushed to origin is as good as a recorded pull request. Not managed (made by a
+        // person or the skill): never touched.
+        assert_eq!(
+            run.checkout.as_deref() == hand.to_str(),
+            managed,
+            "managed = {managed}: {run:?}"
+        );
+        assert_eq!(on_branch(&hand)? == "hand", !managed);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn two_runs_starting_together_never_take_the_same_worktree() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let claude = slot_claude(&scratch)?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    let (_, _, old) = finish_plan(&client, &repository).await?;
+
+    // Both agents hold once they are in their worktrees, so both runs are in flight at once.
+    std::fs::write(scratch.fake.join("hold"), "")?;
+    let (second, _) = loop_plan_titled("Slot two", &client, &repository, &["Second"], None).await?;
+    let (third, _) = loop_plan_titled("Slot three", &client, &repository, &["Third"], None).await?;
+    let (a, b) = tokio::join!(start(&client, &second), start(&client, &third));
+    let (a, b) = (a?, b?);
+    for plan in [&second, &third] {
+        wait_for_file(
+            &scratch.fake.join(format!("ready.{}", plan.id)),
+            "an agent in its worktree",
+        )
+        .await?;
+    }
+    let checkouts = [
+        client.run_get(a.id).await?.context("run gone")?.checkout,
+        client.run_get(b.id).await?.context("run gone")?.checkout,
+    ];
+    assert_ne!(checkouts[0], checkouts[1], "{checkouts:?}");
+    assert_eq!(
+        checkouts
+            .iter()
+            .filter(|c| c.as_deref() == old.to_str())
+            .count(),
+        1,
+        "exactly one took {old:?}: {checkouts:?}"
+    );
+    std::fs::write(scratch.fake.join("go"), "")?;
+    for id in [a.id, b.id] {
+        let run = wait_until_settled(&client, id).await?;
+        assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_plan_run_again_after_its_worktree_moved_on_gets_one_on_its_own_branch()
+-> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let claude = slot_claude(&scratch)?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    let (first, run_one, old) = finish_plan(&client, &repository).await?;
+    let first_branch = on_branch(&old)?;
+
+    // Another plan takes the folder over; it then has work in it, so the first plan's next run
+    // (the fix for a review comment, say) cannot take it back.
+    let (second, _) = loop_plan_titled("Slot two", &client, &repository, &["Second"], None).await?;
+    let run_two = wait_until_settled(&client, start(&client, &second).await?.id).await?;
+    assert_eq!(run_two.checkout.as_deref(), old.to_str(), "{run_two:?}");
+    let second_branch = on_branch(&old)?;
+    std::fs::write(old.join("review.txt"), "in progress\n")?;
+
+    add_task(&client, &first, "Address the review", "implementation").await?;
+    let again = wait_until_settled(&client, start(&client, &first).await?.id).await?;
+    assert_eq!(again.status, RunStatus::Completed, "{again:?}");
+    let fresh = PathBuf::from(again.checkout.context("no checkout")?);
+    assert_ne!(fresh, old);
+    assert!(fresh.starts_with(&scratch.worktrees), "{fresh:?}");
+    // On the plan's own branch, with the first run's commit under the fix; the moved folder is
+    // untouched.
+    assert_eq!(on_branch(&fresh)?, first_branch);
+    assert_eq!(again.branch.as_deref(), Some(first_branch.as_str()));
+    let kept = run_one.head_sha.context("no head")?;
+    git(&fresh, &["merge-base", "--is-ancestor", &kept, "HEAD"]).ok();
+    assert_eq!(on_branch(&old)?, second_branch);
+    assert!(old.join("review.txt").is_file());
+    assert_eq!(uncommitted(&fresh)?, "");
     Ok(())
 }

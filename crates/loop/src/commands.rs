@@ -106,6 +106,9 @@ pub struct ResolvedCommands {
     pub setup: ResolvedList,
     pub validation: ResolvedList,
     pub final_validation: ResolvedList,
+    /// The file's `validation.skipBeforeFinal`, true only when the validation list itself comes
+    /// from the file: a plan's or the setting's list never skips.
+    pub skip_validation_before_final: bool,
 }
 
 impl ResolvedCommands {
@@ -293,6 +296,8 @@ pub async fn resolve_loop_commands(
     };
     Ok(ResolvedCommands {
         setup,
+        skip_validation_before_final: file.skip_validation_before_final
+            && validation.source == ListSource::File,
         validation,
         final_validation,
     })

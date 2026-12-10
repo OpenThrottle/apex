@@ -13,14 +13,16 @@
 //!   │                                 │ first task of an attempt ──▶ setupCommands (red: FAILED)
 //!   │                                 ▼
 //!   │   resumed? already committed ──▶ COMPLETED │ else stash the interrupted attempt
-//!   │   IN_PROGRESS ── session ── claim messages ── agent turn ── validate ── commit
+//!   │   IN_PROGRESS (the plan too, at the run's first task) ── session ── claim messages ── agent turn ── validate ── commit
 //!   │        │ a `/rebase` message ──▶ fetch, rebase onto the base branch's tip, new run base
 //!   │        │                         (a conflict aborts it; the task goes on from the old base)
 //!   │        │ validation red ──▶ one fix turn (same agent session) ──▶ re-validate
 //!   │        │ agent error / validation red twice / commit refused twice ──▶ stash, BLOCKED,
 //!   │        │                                                         settle FAILED
-//!   │        │ usage limit ──▶ stash, back to PENDING, settle FAILED
+//!   │        │ usage limit ──▶ stash, back to PENDING, settle FAILED (the plan stays IN_PROGRESS)
 //!   │        │ cancel requested mid-turn ──▶ agent killed, stash, back to PENDING, settle CANCELLED
+//!   │        │ a run that settles CANCELLED or FAILED with the plan still IN_PROGRESS puts it back
+//!   │        │ to PENDING; one that stops before its first task leaves the plan's status as it was
 //!   └──── COMPLETED (summary = the agent's final answer)
 //! ```
 //!
@@ -31,7 +33,8 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use ot_agents::mcp::{McpContext, PreparedMcp};
 use ot_agents::{
@@ -42,7 +45,7 @@ use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
     BranchNaming, CheckoutKind, DriverCapabilities, LoopListKind, NewCheckout, NewTask, Patch,
     Plan, PlanPatch, PlanRun, Repository, RepositoryId, RunId, RunStatus, SessionId, Task,
-    TaskDraft, TaskId, TaskPatch, WorkStatus, WorktreeSettings, parse_commit_footers,
+    TaskDraft, TaskId, TaskPatch, UnixMillis, WorkStatus, WorktreeSettings, parse_commit_footers,
     unhideable_skills_warning,
 };
 use ot_store::{Refusal, Store, StoreError};
@@ -56,10 +59,13 @@ use crate::commands::{FILE_APPROVAL_PLACE, ResolveError, ResolvedCommands, resol
 use crate::config::{CommandList, RunConfig};
 use crate::forge::{ForgeError, ForgeRegistry, PullRequestRequest, PullRequestState};
 use crate::hooks::{self, HookConfig, LOOP_ID_ENV, RUN_ID_ENV, SOCKET_ENV, shell_quote};
-use crate::output::{Lines, PlanOutput};
+use crate::output::{self, Lines, PlanOutput};
 use crate::prompt::{PromptInput, build_prompt, commit_fix_prompt, tail, validation_fix_prompt};
+use crate::reaper;
 use crate::routing;
+use crate::share;
 use crate::summary;
+use crate::timing::{self, Stage, Timings};
 use crate::worktree::{self, Committed, Workspace};
 use crate::{PLAN_RUN, PlanRunPayload, RunOverrides, STUB_DRIVER, StubPlanRunner};
 use ot_git::loop_config::CONFIG_PATH;
@@ -101,6 +107,9 @@ pub struct RunnerConfig {
     /// Writes the branch name, the squash commit's message and the pull request (plan 01a23a7f);
     /// disabled, or failing, keeps the text derived from the plan.
     pub textgen: TextGen,
+    /// The machine's cores, which running loops split between them (see `share`). Defaults to the
+    /// available parallelism; tests set it so the share does not depend on the machine.
+    pub cores: usize,
 }
 
 impl RunnerConfig {
@@ -116,6 +125,7 @@ impl RunnerConfig {
             cancel_poll: Duration::from_secs(1),
             mcp: McpContext::default(),
             textgen: TextGen::disabled(),
+            cores: std::thread::available_parallelism().map_or(1, usize::from),
         }
     }
 }
@@ -203,6 +213,18 @@ struct Turn {
     model: Option<String>,
     /// The run was asked to cancel while the agent worked; the agent was killed.
     cancelled: bool,
+    /// The turn's cost: the CLI's session total at the result acted on, when it reports one.
+    cost_usd: Option<f64>,
+}
+
+/// The last task's agent, kept when its per-task validation was skipped because the final gate
+/// follows (`validation.skipBeforeFinal`): a red final gate gets one fix turn from it.
+struct SkippedValidation {
+    task: Task,
+    /// The agent session of the task's last turn, resumed for the fix turn.
+    session_id: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
 }
 
 /// Everything one run's steps share.
@@ -216,6 +238,9 @@ struct Ctx<'a> {
     ws: Workspace,
     out: PlanOutput,
     cancel: &'a CancellationToken,
+    /// Set once the run (or an earlier attempt of it) has started a task: only then does a stop
+    /// put the plan's status back, and only then is the plan marked `IN_PROGRESS`.
+    started: &'a AtomicBool,
     /// The run's MCP servers and the env vars their secrets travel in, resolved once per run.
     mcp: PreparedMcp,
     /// The skills the run's driver hides, by name (OT plan 01a23a7f); empty for a driver that
@@ -223,6 +248,22 @@ struct Ctx<'a> {
     hidden_skills: Vec<String>,
     /// What the start asked beyond the run's row (the loop queue's effort, base and draft).
     overrides: RunOverrides,
+    /// How long each stage took, for the plan output.
+    timings: Timings,
+    /// Set when the last task skipped its per-task validation.
+    skipped_validation: Option<SkippedValidation>,
+    /// The share of cores last announced in the plan output (0: none), so a line is written only
+    /// when it changes.
+    announced_share: AtomicUsize,
+}
+
+/// How a command list ended.
+enum ListEnd {
+    Passed,
+    /// A command failed; the reason names it and carries the output tail.
+    Failed(String),
+    /// The run was asked to cancel while a command ran; the command was killed.
+    Cancelled,
 }
 
 fn plan_status(status: WorkStatus) -> PlanPatch {
@@ -230,6 +271,18 @@ fn plan_status(status: WorkStatus) -> PlanPatch {
         status: Some(status),
         ..PlanPatch::default()
     }
+}
+
+/// Put a plan the run left `IN_PROGRESS` back to `PENDING`; any other status stays.
+async fn park_plan(store: &Store, plan_id: ot_store::domain::PlanId) -> Result<(), StoreError> {
+    if let Some(plan) = store.get_plan(plan_id).await?
+        && plan.status == WorkStatus::InProgress
+    {
+        store
+            .update_plan(plan_id, plan_status(WorkStatus::Pending))
+            .await?;
+    }
+    Ok(())
 }
 
 fn summary_patch(status: WorkStatus, summary: &str) -> TaskPatch {
@@ -520,6 +573,24 @@ impl PlanRunner {
     }
 }
 
+impl PlanRunner {
+    /// Why a run of `plan_id` started now would be refused at its claim for its reused worktree
+    /// (`branch` is the branch the start names, if any), read only. `None` when it would not be, or when the check cannot tell.
+    pub async fn worktree_refusal(
+        &self,
+        plan_id: ot_store::domain::PlanId,
+        branch: Option<&str>,
+    ) -> Option<String> {
+        let inner = &self.inner;
+        let plan = inner.store.get_plan(plan_id).await.ok().flatten()?;
+        inner
+            .worktree_refusal(&plan, branch, &CancellationToken::new())
+            .await
+            .ok()
+            .flatten()
+    }
+}
+
 impl Inner {
     /// Run (or resume) the run to a settle.
     async fn execute(
@@ -528,9 +599,37 @@ impl Inner {
         run_id: RunId,
         overrides: RunOverrides,
         cancel: &CancellationToken,
+        started: &AtomicBool,
     ) -> Result<(), Stop> {
         let run = self.store.start_run(run_id).await?;
         if run.status.is_settled() {
+            return Ok(());
+        }
+        // A cancel that landed while the run waited for a slot, or as it was claimed: settle it
+        // before anything prepares or resets a worktree. The plan is untouched.
+        if run.cancel_requested_at.is_some() {
+            self.store
+                .settle_run(
+                    run.id,
+                    RunStatus::Cancelled,
+                    None,
+                    None,
+                    None,
+                    Some("cancelled before it started"),
+                )
+                .await?;
+            if let Err(err) = self
+                .store
+                .append_output(
+                    plan_id,
+                    None,
+                    None,
+                    "[loop] cancel requested before the run started; not starting",
+                )
+                .await
+            {
+                tracing::warn!(%err, "could not append plan output");
+            }
             return Ok(());
         }
         let plan = self
@@ -573,9 +672,13 @@ impl Inner {
         config.setup = commands.setup.command_list();
         config.validation = commands.validation.command_list();
         config.final_validation = commands.final_validation.command_list();
-        self.store
-            .update_plan(plan.id, plan_status(WorkStatus::InProgress))
-            .await?;
+        config.skip_validation_before_final = commands.skip_validation_before_final;
+        // The plan is marked `IN_PROGRESS` when the run starts its first task (`work_task`), so a
+        // run that stops before that leaves the plan's status as it was. A resumed attempt of a
+        // run that worked tasks before finds the plan already `IN_PROGRESS`.
+        if run.attempts > 1 && plan.status == WorkStatus::InProgress {
+            started.store(true, Ordering::Release);
+        }
         for line in commands.describe() {
             out.line(None, &line).await;
         }
@@ -603,9 +706,13 @@ impl Inner {
             ws,
             out,
             cancel,
+            started,
             mcp,
             hidden_skills,
             overrides,
+            timings: Timings::start(),
+            skipped_validation: None,
+            announced_share: AtomicUsize::new(0),
         };
         // Once per attempt of the run, before the first task it works: a resumed attempt
         // starts in a worktree whose setup may be gone or stale, and a command that is already
@@ -623,11 +730,16 @@ impl Inner {
             if !setup_done {
                 setup_done = true;
                 ctx.out.line(None, "[loop] setup").await;
-                if let Some(failure) = self
-                    .run_list(&ctx, &ctx.config.setup, ("setup", "setup"), None, None)
+                match self
+                    .run_list(&ctx, &ctx.config.setup, Stage::Setup, None, None)
                     .await?
                 {
-                    return Err(Stop::Fail(failure));
+                    ListEnd::Passed => {}
+                    ListEnd::Failed(failure) => return Err(Stop::Fail(failure)),
+                    ListEnd::Cancelled => {
+                        self.cancel_run(&ctx).await?;
+                        return Ok(());
+                    }
                 }
             }
             match self.work_task(&mut ctx, &task).await? {
@@ -641,16 +753,13 @@ impl Inner {
                     return Ok(());
                 }
                 TaskEnd::Paused(reason) => {
-                    self.settle(&ctx, RunStatus::Failed, None, None, &reason)
+                    // Resumable: the plan stays `IN_PROGRESS`.
+                    self.settle_run_only(&ctx, RunStatus::Failed, None, None, &reason)
                         .await?;
                     return Ok(());
                 }
                 TaskEnd::Cancelled => {
-                    ctx.out
-                        .line(None, "[loop] cancel requested; stopping")
-                        .await;
-                    self.settle(&ctx, RunStatus::Cancelled, None, None, "cancelled")
-                        .await?;
+                    self.cancel_run(&ctx).await?;
                     return Ok(());
                 }
             }
@@ -723,16 +832,25 @@ impl Inner {
             return Ok(true);
         }
         if run.cancel_requested_at.is_some() {
-            ctx.out
-                .line(None, "[loop] cancel requested; stopping")
-                .await;
-            self.settle(ctx, RunStatus::Cancelled, None, None, "cancelled")
-                .await?;
+            self.cancel_run(ctx).await?;
             return Ok(true);
         }
         Ok(false)
     }
 
+    /// Settle the run `CANCELLED` after a cancel request.
+    async fn cancel_run(&self, ctx: &Ctx<'_>) -> Result<(), StoreError> {
+        ctx.out
+            .line(None, "[loop] cancel requested; stopping")
+            .await;
+        self.settle(ctx, RunStatus::Cancelled, None, None, "cancelled")
+            .await
+    }
+
+    /// Settle the run. A run that started a task and ends `CANCELLED` or `FAILED` with the plan
+    /// still `IN_PROGRESS` puts the plan back to `PENDING` (completed tasks kept); a status the
+    /// run set on purpose (`BLOCKED`, `COMPLETED`) stays. The plan goes back first: whoever waits
+    /// for the run to settle then reads the plan's final status, never the one it is leaving.
     async fn settle(
         &self,
         ctx: &Ctx<'_>,
@@ -741,6 +859,25 @@ impl Inner {
         pr: Option<(i64, Option<&str>)>,
         reason: &str,
     ) -> Result<(), StoreError> {
+        if ctx.started.load(Ordering::Acquire)
+            && matches!(status, RunStatus::Cancelled | RunStatus::Failed)
+        {
+            park_plan(&self.store, ctx.plan.id).await?;
+        }
+        self.settle_run_only(ctx, status, head_sha, pr, reason)
+            .await
+    }
+
+    /// [`Self::settle`] without touching the plan's status.
+    async fn settle_run_only(
+        &self,
+        ctx: &Ctx<'_>,
+        status: RunStatus,
+        head_sha: Option<&str>,
+        pr: Option<(i64, Option<&str>)>,
+        reason: &str,
+    ) -> Result<(), StoreError> {
+        ctx.out.line(None, &ctx.timings.summary_line()).await;
         let reason = (!reason.is_empty()).then_some(reason);
         let (pr_number, pr_url) = pr.map_or((None, None), |(number, url)| (Some(number), url));
         self.store
@@ -789,11 +926,11 @@ impl Inner {
     /// earlier layout or root is still found), and the folder the pre-OT plan 4ae66d2c layout used.
     async fn existing_worktrees(
         &self,
-        run: &PlanRun,
+        recorded: Option<&str>,
         repository: &Repository,
         branch: &str,
     ) -> Result<Vec<PathBuf>, Stop> {
-        let mut found: Vec<PathBuf> = run.checkout.iter().map(PathBuf::from).collect();
+        let mut found: Vec<PathBuf> = recorded.iter().map(PathBuf::from).collect();
         for checkout in self.store.list_checkouts(Some(repository.id)).await? {
             if checkout.kind == CheckoutKind::Worktree && checkout.branch.as_deref() == Some(branch)
             {
@@ -806,6 +943,110 @@ impl Inner {
             slug(branch, 80)
         )));
         Ok(found)
+    }
+
+    /// What `loop.start` asks before it queues a run of `plan`: the read-only part of the
+    /// claim-time worktree check ([`Workspace::standing`]). `Some(message)` when the worktree
+    /// the run would reuse (on `branch`, else the plan's own branch name) has uncommitted changes
+    /// and its branch is off the base, which the claim would refuse with the same message.
+    /// Nothing is fetched, reset or checked out; the base is whatever the local refs say. A plan
+    /// that would get a fresh worktree, a branch name the text generator picks, or anything the
+    /// check cannot read is not refused here: the claim decides those.
+    async fn worktree_refusal(
+        &self,
+        plan: &Plan,
+        branch: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, Stop> {
+        let config = RunConfig::from_plan(plan.run_config.as_ref())
+            .map_err(|err| Stop::Fail(err.to_string()))?;
+        let (repository, primary) = self.repository(plan).await?;
+        let settings = self
+            .store
+            .resolve_worktree_settings(Some(repository.id), &self.config.worktree_defaults)
+            .await?
+            .settings;
+        let explicit = branch.map(str::trim).filter(|b| !b.is_empty());
+        // A generated name is not known until the claim asks for it, and a fresh name is a fresh
+        // worktree. With no text generator the claim falls back to the plan's own name, which is
+        // then the branch to look at.
+        if explicit.is_none()
+            && settings.branch_naming == BranchNaming::Generated
+            && self.config.textgen.generator().is_some()
+        {
+            return Ok(None);
+        }
+        let branch = branch_for(
+            explicit,
+            &plan.title,
+            &plan.id.to_string(),
+            &settings.branch_prefix,
+        );
+        let forge = self
+            .forges
+            .resolve(&repository, config.remote.as_deref())
+            .await
+            .map_err(|err| Stop::Fail(err.to_string()))?;
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let root = match settings.location.as_deref().map(str::trim) {
+            Some(location) if !location.is_empty() => {
+                worktree::expand_home(location, home.as_deref())
+            }
+            _ => self.config.worktrees_root.clone(),
+        };
+        let path = worktree::layout(
+            &root,
+            repository.remote_url.as_deref(),
+            &repository.name,
+            &branch,
+        )?;
+        let existing = self.existing_worktrees(None, &repository, &branch).await?;
+        let mut reused = None;
+        for candidate in existing.iter().chain([&path]) {
+            if candidate.is_dir()
+                && ot_git::branch_of(&self.git, candidate, cancel)
+                    .await
+                    .as_deref()
+                    == Some(branch.as_str())
+            {
+                reused = Some(candidate.clone());
+                break;
+            }
+        }
+        let Some(path) = reused else {
+            return Ok(None);
+        };
+        let default_branch = forge
+            .base
+            .clone()
+            .or_else(|| repository.default_branch.clone())
+            .filter(|b| !b.trim().is_empty());
+        let base = ot_git::base_ref(
+            &self.git,
+            &primary,
+            default_branch.as_deref(),
+            &forge.remote,
+            false,
+            cancel,
+        )
+        .await?;
+        let base_sha = commit_of(&self.git, &primary, &base, cancel).await?;
+        let managed_ignored = worktree::managed_ignored(&self.git, &path, cancel).await?;
+        let ws = Workspace {
+            path,
+            branch,
+            base,
+            base_sha,
+            stacked: None,
+            primary,
+            default_branch,
+            forge,
+            managed_ignored,
+        };
+        Ok(match ws.standing(&self.git, cancel).await? {
+            worktree::Standing::Refused(why) => Some(why),
+            worktree::Standing::OnBase | worktree::Standing::Movable { .. } => None,
+        })
     }
 
     /// The run's worktree: reused when an earlier attempt made it, else created, registered as a
@@ -895,23 +1136,37 @@ impl Inner {
             &repository.name,
             &branch,
         )?;
-        let existing = self.existing_worktrees(run, &repository, &branch).await?;
-        let (path, created) = worktree::prepare(
-            &self.git,
-            worktree::Placement {
-                primary: &primary,
-                path: &path,
-                existing: &existing,
-                branch: &branch,
-                // The recorded commit, not the ref: a stacked-on branch may be gone by a retry.
-                base: &base_sha,
-                submodules: settings.submodules,
+        let existing = self
+            .existing_worktrees(run.checkout.as_deref(), &repository, &branch)
+            .await?;
+        let placement = worktree::Placement {
+            primary: &primary,
+            path: &path,
+            existing: &existing,
+            branch: &branch,
+            // The recorded commit, not the ref: a stacked-on branch may be gone by a retry.
+            base: &base_sha,
+            submodules: settings.submodules,
+        };
+        // The lock covers finding a worktree, taking or creating it and linking it to this run, so
+        // two runs starting together never take the same one: the second finds the first's run
+        // unsettled on it.
+        let locked = ot_git::lock_repository(&primary, cancel).await?;
+        let (path, created, taken) = match worktree::own(&self.git, &placement, cancel).await? {
+            Some(own) => (own, false, None),
+            None => match self
+                .take_over_slot(&repository, &forge.remote, placement, cancel)
+                .await?
+            {
+                Some((taken_path, taken)) => (taken_path, false, Some(taken)),
+                None => {
+                    let (path, created) = worktree::create(&self.git, placement, cancel).await?;
+                    (path, created, None)
+                }
             },
-            cancel,
-        )
-        .await?;
+        };
         let path_text = path.to_string_lossy().into_owned();
-        if created || run.checkout.as_deref() != Some(path_text.as_str()) {
+        if created || taken.is_some() || run.checkout.as_deref() != Some(path_text.as_str()) {
             self.store
                 .register_checkout(NewCheckout {
                     repository_id: repository.id,
@@ -924,6 +1179,18 @@ impl Inner {
                 })
                 .await?;
             self.store.set_run_checkout(run.id, &path_text).await?;
+        }
+        drop(locked);
+        if let Some(taken) = taken {
+            PlanOutput::new(self.store.clone(), run.plan_id)
+                .line(
+                    None,
+                    &format!(
+                        "[loop] reusing worktree {path_text} (was {}, {}) for {branch}",
+                        taken.was, taken.target
+                    ),
+                )
+                .await;
         }
         if run.branch.as_deref().map(str::trim) != Some(branch.as_str()) {
             self.store.set_run_branch(run.id, &branch).await?;
@@ -946,6 +1213,74 @@ impl Inner {
             managed_ignored,
         };
         self.align_to_base(run, ws, cancel).await
+    }
+
+    /// Look for a worktree a finished plan left, to take over for a run whose plan has none
+    /// (see [`worktree::take_over`]): a managed worktree of the repository that no unsettled run
+    /// and no chat uses, most recently used first. The caller holds the repository's lock, and
+    /// links the run to the worktree before releasing it.
+    async fn take_over_slot(
+        &self,
+        repository: &Repository,
+        remote: &str,
+        placement: worktree::Placement<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<Option<(PathBuf, worktree::TakenOver)>, Stop> {
+        let cutoff = UnixMillis::now().plus_millis(-reaper::CHAT_UNDO_MILLIS);
+        let mut candidates = Vec::new();
+        for checkout in self.store.list_checkouts(Some(repository.id)).await? {
+            if checkout.kind != CheckoutKind::Worktree
+                || !checkout.managed
+                || checkout.branch.as_deref() == Some(placement.branch)
+            {
+                continue;
+            }
+            let usage = match self.store.checkout_usage(checkout.id, cutoff).await {
+                Ok(usage) => usage,
+                Err(ot_store::StoreError::NotFound(_)) => continue,
+                Err(err) => return Err(err.into()),
+            };
+            if usage.open_plan_runs > 0 || usage.live_chats > 0 || usage.active_turns > 0 {
+                continue;
+            }
+            let used = [
+                usage.last_run_at.map(|at| at.0),
+                usage.last_turn_at.map(|at| at.0),
+                Some(checkout.created_at.0),
+            ]
+            .into_iter()
+            .flatten()
+            .max()
+            .unwrap_or(checkout.created_at.0);
+            let pr_head = self
+                .store
+                .checkout_slot_state(checkout.id)
+                .await?
+                .pr_head_sha;
+            candidates.push((used, checkout.path, pr_head));
+        }
+        candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
+        let takeover = worktree::Takeover {
+            primary: placement.primary,
+            remote,
+            branch: placement.branch,
+            base_sha: placement.base,
+            submodules: placement.submodules,
+        };
+        let mut fetched = false;
+        for (_, folder, pr_head) in candidates {
+            let candidate = worktree::Candidate {
+                path: Path::new(&folder),
+                pr_head: pr_head.as_deref(),
+            };
+            match worktree::take_over(&self.git, candidate, takeover, &mut fetched, cancel).await? {
+                Ok(taken) => return Ok(Some((PathBuf::from(folder), taken))),
+                Err(why) => {
+                    tracing::debug!(%folder, %why, "worktree not taken over");
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// Put a reused worktree's branch on the run's recorded base (see [`Workspace::align`]) and
@@ -1256,9 +1591,16 @@ impl Inner {
             }
         }
 
+        ctx.timings.begin_task();
         self.store
             .update_task(task.id, TaskPatch::status(WorkStatus::InProgress))
             .await?;
+        // The run's first task: now the plan is in progress.
+        if !ctx.started.swap(true, Ordering::AcqRel) {
+            self.store
+                .update_plan(ctx.plan.id, plan_status(WorkStatus::InProgress))
+                .await?;
+        }
         let Choice {
             model,
             recorded,
@@ -1285,11 +1627,36 @@ impl Inner {
             .into_iter()
             .filter(|t| t.status == WorkStatus::Completed)
             .collect();
+        // The last task: no other task of the plan is still open after this one.
+        let last_task = !self.store.list_tasks(ctx.plan.id).await?.iter().any(|t| {
+            t.id != task.id
+                && matches!(
+                    t.status,
+                    WorkStatus::Pending | WorkStatus::Queued | WorkStatus::InProgress
+                )
+        });
+        let final_validation: &[String] = if last_task {
+            &ctx.config.final_validation.commands
+        } else {
+            &[]
+        };
+        // With the skip on, the per-task list will not run on this task, so the prompt does not
+        // promise it.
+        let skip_expected = last_task
+            && ctx.config.skip_validation_before_final
+            && !ctx.config.final_validation.commands.is_empty();
+        let validation: &[String] = if skip_expected {
+            &[]
+        } else {
+            &ctx.config.validation.commands
+        };
         let prompt = build_prompt(PromptInput {
             plan: &ctx.plan,
             task,
             done: &done,
             messages: &messages,
+            validation,
+            final_validation,
         });
         ctx.out
             .line(
@@ -1336,7 +1703,8 @@ impl Inner {
         }
         let mut fix_used = false;
         let mut validation_fix_used = false;
-        let summary = loop {
+        let mut validation_skipped = false;
+        let (summary, agent_session) = loop {
             if turn.cancelled {
                 return self.cancel_task(ctx, task, session.id).await;
             }
@@ -1355,11 +1723,31 @@ impl Inner {
                     return self.pause(ctx, task, session.id, &reason).await;
                 }
             }
-            let validation = match self.current_list(ctx, LoopListKind::Validation).await? {
-                Ok(list) => list,
-                Err(reason) => return self.block(ctx, task, session.id, &reason).await,
+            let skip = last_task && self.skips_validation(ctx).await?;
+            let reason = if skip {
+                if !validation_skipped {
+                    validation_skipped = true;
+                    ctx.out
+                        .line(
+                            Some(task.id),
+                            "[validate] skipped: this is the plan's last task and the final gate \
+                             runs next (validation.skipBeforeFinal)",
+                        )
+                        .await;
+                }
+                None
+            } else {
+                let validation = match self.current_list(ctx, LoopListKind::Validation).await? {
+                    Ok(list) => list,
+                    Err(reason) => return self.block(ctx, task, session.id, &reason).await,
+                };
+                match self.validate(ctx, &validation, task.id, &start).await? {
+                    ListEnd::Passed => None,
+                    ListEnd::Failed(reason) => Some(reason),
+                    ListEnd::Cancelled => return self.cancel_task(ctx, task, session.id).await,
+                }
             };
-            if let Some(reason) = self.validate(ctx, &validation, task.id, &start).await? {
+            if let Some(reason) = reason {
                 if validation_fix_used {
                     return self.block(ctx, task, session.id, &reason).await;
                 }
@@ -1385,13 +1773,13 @@ impl Inner {
                     ctx.out
                         .line(Some(task.id), &format!("[loop] committed {}", short(&sha)))
                         .await;
-                    break turn.result;
+                    break (turn.result, turn.session_id);
                 }
                 Committed::Nothing => {
                     ctx.out
                         .line(Some(task.id), "[loop] no changes, so no commit")
                         .await;
-                    break turn.result;
+                    break (turn.result, turn.session_id);
                 }
                 Committed::Refused(output) if !fix_used => {
                     fix_used = true;
@@ -1420,6 +1808,14 @@ impl Inner {
         };
 
         self.store.end_session(session.id).await?;
+        if validation_skipped {
+            ctx.skipped_validation = Some(SkippedValidation {
+                task: task.clone(),
+                session_id: agent_session,
+                model: ask.model.map(str::to_owned),
+                effort: ask.effort.map(str::to_owned),
+            });
+        }
         // The summary outlives the worktree, so links into it are made repo-relative.
         let summary = summary.filter(|s| !s.trim().is_empty()).map_or_else(
             || "Done.".to_owned(),
@@ -1431,10 +1827,28 @@ impl Inner {
         ctx.out
             .line(
                 Some(task.id),
-                &format!("[loop] task completed: {}", task.title.trim()),
+                &format!(
+                    "[loop] task completed: {} ({})",
+                    task.title.trim(),
+                    ctx.timings.task_summary()
+                ),
             )
             .await;
         Ok(TaskEnd::Completed)
+    }
+
+    /// Whether the last task's per-task validation is skipped now: the file opted in
+    /// (`validation.skipBeforeFinal`, with the validation list itself from the file) and a
+    /// non-empty, approved final list will run. Read again from the worktree, like the lists.
+    async fn skips_validation(&self, ctx: &Ctx<'_>) -> Result<bool, Stop> {
+        Ok(match self.current_commands(ctx).await? {
+            Ok(commands) => {
+                commands.skip_validation_before_final
+                    && !commands.final_validation.commands.is_empty()
+                    && !commands.final_validation.needs_approval()
+            }
+            Err(_) => false,
+        })
     }
 
     /// The model a task runs on: what the driver is asked for, what the session records, and the
@@ -1598,7 +2012,7 @@ impl Inner {
             .line(
                 Some(task.id),
                 &format!(
-                    "[loop] task cancelled mid-turn{}",
+                    "[loop] task cancelled mid-work{}",
                     if stashed {
                         format!("; its work is stashed as {name:?}")
                     } else {
@@ -1611,7 +2025,7 @@ impl Inner {
     }
 
     /// The variables only this run's processes get, on top of the allowlist.
-    fn run_env(&self, ctx: &Ctx<'_>, task_id: Option<TaskId>) -> Vec<(OsString, OsString)> {
+    async fn run_env(&self, ctx: &Ctx<'_>, task_id: Option<TaskId>) -> Vec<(OsString, OsString)> {
         let mut env: Vec<(OsString, OsString)> = vec![
             (RUN_ID_ENV.into(), ctx.run.id.to_string().into()),
             ("OT_PLAN_ID".into(), ctx.plan.id.to_string().into()),
@@ -1627,7 +2041,40 @@ impl Inner {
         if let Some(hooks) = &self.config.hooks {
             env.push((SOCKET_ENV.into(), hooks.socket.clone().into_os_string()));
         }
+        env.extend(self.core_share_env(ctx).await);
         env
+    }
+
+    /// `CARGO_BUILD_JOBS` and `NEXTEST_TEST_THREADS` while other loops run too: each running loop
+    /// gets its share of the cores, counted now (a loop that started alone is capped once a second
+    /// one runs, and gets the machine back when it ends). Alone, or when the count cannot be read,
+    /// neither is set; a value the child would get anyway stays. A change of share is said once
+    /// in the plan output.
+    async fn core_share_env(&self, ctx: &Ctx<'_>) -> Vec<(OsString, OsString)> {
+        let running = match self.store.running_job_runs().await {
+            Ok(running) => running,
+            Err(err) => {
+                tracing::warn!(%err, "could not count the running loops; no core share this time");
+                return Vec::new();
+            }
+        };
+        let share = share::core_share(self.config.cores, running);
+        let announced = share.unwrap_or(0);
+        if ctx.announced_share.swap(announced, Ordering::Relaxed) != announced {
+            let line = match share {
+                Some(share) => format!(
+                    "[loop] {running} loops running: build jobs and test threads limited to \
+                     {share} of {} cores",
+                    self.config.cores
+                ),
+                None => {
+                    "[loop] running alone: build jobs and test threads are not limited".to_owned()
+                }
+            };
+            ctx.out.line(None, &line).await;
+        }
+        let existing = child_env::current(HostEnv::NONE, &[]).vars;
+        share::share_env(share, &existing)
     }
 
     /// Wait until the run is asked to cancel (`true`) or settled from outside (`false`),
@@ -1718,6 +2165,23 @@ impl Inner {
         prompt: String,
         ask: Ask<'_>,
     ) -> Result<Turn, Stop> {
+        let started = Instant::now();
+        let turn = self.run_turn(ctx, task_id, session, prompt, ask).await;
+        ctx.timings.add_agent(started.elapsed());
+        if let Ok(turn) = &turn {
+            ctx.timings.add_cost(turn.cost_usd);
+        }
+        turn
+    }
+
+    async fn run_turn(
+        &self,
+        ctx: &Ctx<'_>,
+        task_id: TaskId,
+        session: Session,
+        prompt: String,
+        ask: Ask<'_>,
+    ) -> Result<Turn, Stop> {
         let request = RunRequest {
             prompt,
             session,
@@ -1747,10 +2211,11 @@ impl Inner {
                     session_id: None,
                     model: None,
                     cancelled: false,
+                    cost_usd: None,
                 });
             }
         };
-        spec.env.extend(self.run_env(ctx, Some(task_id)));
+        spec.env.extend(self.run_env(ctx, Some(task_id)).await);
         spec.env.extend(ctx.mcp.env_extras());
 
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -1771,9 +2236,15 @@ impl Inner {
                         session_id = Some(id);
                         reported_model = model;
                     }
+                    // The last result wins: the CLI's cost and turn count are session totals, so
+                    // an earlier one is superseded, never added.
                     AgentEvent::Finished {
-                        outcome, result, ..
-                    } => finished = Some((outcome, result)),
+                        outcome,
+                        result,
+                        cost_usd,
+                        turns,
+                        ..
+                    } => finished = Some((outcome, result, cost_usd, turns)),
                     _ => {}
                 }
             }
@@ -1792,17 +2263,20 @@ impl Inner {
                         session_id: None,
                         model: None,
                         cancelled: true,
+                        cost_usd: None,
                     })
                 } else {
                     Err(Stop::LeaseLost)
                 };
             }
         };
-        let (outcome, result) = match (exit, finished) {
+        let (outcome, result, cost_usd, turns) = match (exit, finished) {
             (Err(err), _) => (
                 Outcome::Error {
                     message: err.to_string(),
                 },
+                None,
+                None,
                 None,
             ),
             (Ok(_), Some(finished)) => finished,
@@ -1811,14 +2285,24 @@ impl Inner {
                     message: "the agent ended without a result".to_owned(),
                 },
                 None,
+                None,
+                None,
             ),
         };
+        // The process has exited: this is the result the runner acts on.
+        ctx.out
+            .line(
+                Some(task_id),
+                &output::finished_line(&outcome, turns, cost_usd),
+            )
+            .await;
         Ok(Turn {
             outcome,
             result,
             session_id,
             model,
             cancelled: false,
+            cost_usd,
         })
     }
 
@@ -1830,49 +2314,80 @@ impl Inner {
         list: &CommandList,
         task_id: TaskId,
         start: &str,
-    ) -> Result<Option<String>, Stop> {
-        self.run_list(
-            ctx,
-            list,
-            ("validate", "validation"),
-            Some(task_id),
-            Some(start),
-        )
-        .await
+    ) -> Result<ListEnd, Stop> {
+        self.run_list(ctx, list, Stage::Validation, Some(task_id), Some(start))
+            .await
     }
 
     /// Run a command list in order, with the same allowlisted environment as the agent (minus its
-    /// login). `Some(reason)` when one fails. `label` tags the output lines, `what` names the
-    /// list in the reason. `task_id` tags the output; `None` is a run-level
-    /// list (setup, the final gate). `{taskStartSha}` is replaced, shell-escaped, in the
+    /// login). `Failed(reason)` when one fails. `stage` tags the output lines, names the list in
+    /// the reason and says which total the time goes to. `task_id` tags the output; `None` is a
+    /// run-level list (setup, the final gate). `{taskStartSha}` is replaced, shell-escaped, in the
     /// commands when `start` is given, and left alone otherwise.
+    ///
+    /// While a command runs the run's heartbeat is beaten and a cancel request is watched for
+    /// ([`Self::watch_cancel`], as in a turn): a cancel kills the command (`kill_on_drop`) and
+    /// ends the list as `Cancelled`. Each command's result line carries its duration.
     async fn run_list(
         &self,
         ctx: &Ctx<'_>,
         list: &CommandList,
-        (label, what): (&str, &str),
+        stage: Stage,
         task_id: Option<TaskId>,
         start: Option<&str>,
-    ) -> Result<Option<String>, Stop> {
+    ) -> Result<ListEnd, Stop> {
+        let (label, what) = stage.names();
         for command in &list.commands {
             let command = substitute(command, start);
             ctx.out.line(task_id, &format!("[{label}] {command}")).await;
-            let env = child_env::current(HostEnv::NONE, &self.run_env(ctx, task_id)).vars;
+            let env = child_env::current(HostEnv::NONE, &self.run_env(ctx, task_id).await).vars;
+            let started = Instant::now();
             let failure = tokio::select! {
                 failure = run_command(&command, list.timeout, &ctx.ws.path, env) => failure,
                 () = ctx.cancel.cancelled() => return Err(Stop::LeaseLost),
+                watched = self.watch_cancel(ctx) => {
+                    // Leaving the select drops the command's future, which kills it.
+                    let took = started.elapsed();
+                    ctx.timings.add_stage(stage, took);
+                    return if watched? {
+                        ctx.out
+                            .line(
+                                task_id,
+                                &format!(
+                                    "[{label}] {command}: cancelled after {}",
+                                    timing::format(took)
+                                ),
+                            )
+                            .await;
+                        Ok(ListEnd::Cancelled)
+                    } else {
+                        Err(Stop::LeaseLost)
+                    };
+                }
             };
+            let took = started.elapsed();
+            ctx.timings.add_stage(stage, took);
+            let took = timing::format(took);
             let Some((code, text)) = failure else {
+                ctx.out
+                    .line(task_id, &format!("[{label}] {command}: passed in {took}"))
+                    .await;
                 continue;
             };
+            let code = code.map_or_else(|| "on a signal".to_owned(), |c| c.to_string());
+            ctx.out
+                .line(
+                    task_id,
+                    &format!("[{label}] {command}: failed (exit {code}) in {took}"),
+                )
+                .await;
             let tail = tail(&text, VALIDATION_TAIL);
             ctx.out.line(task_id, &tail).await;
-            let code = code.map_or_else(|| "on a signal".to_owned(), |c| c.to_string());
-            return Ok(Some(format!(
+            return Ok(ListEnd::Failed(format!(
                 "{what} failed: `{command}` exited {code}\n{tail}"
             )));
         }
-        Ok(None)
+        Ok(ListEnd::Passed)
     }
 
     /// Before a stacked run opens its pull request: if the loop it stacked on has had its pull
@@ -2057,10 +2572,11 @@ impl Inner {
         let already = matches!(commits.as_slice(), [only] if only.message.trim() == derived.trim());
         let before = ws.head(git, ctx.cancel).await?;
         let mut message = derived.clone();
-        let head = if already {
+        let mut head = if already {
             before.clone()
         } else {
             let generated = self.generated_squash_message(&ctx.plan, &commits).await;
+            let squashing = Instant::now();
             let head = match generated {
                 Some(generated) => match ws.squash(git, &generated, ctx.cancel).await {
                     Ok(head) => {
@@ -2075,13 +2591,16 @@ impl Inner {
                 },
                 None => ws.squash(git, &derived, ctx.cancel).await?,
             };
+            let took = squashing.elapsed();
+            ctx.timings.add_squash(took);
             ctx.out
                 .line(
                     None,
                     &format!(
-                        "[loop] squashed {} commits into {}",
+                        "[loop] squashed {} commits into {} in {}",
                         commits.len(),
-                        short(&head)
+                        short(&head),
+                        timing::format(took)
                     ),
                 )
                 .await;
@@ -2097,9 +2616,30 @@ impl Inner {
                 ctx.out
                     .line(None, "[loop] final gate: validating the squashed head")
                     .await;
-                final_failure = self
-                    .run_list(ctx, &list, ("validate", "final validation"), None, None)
-                    .await?;
+                match self.run_list(ctx, &list, Stage::Final, None, None).await? {
+                    ListEnd::Passed => {}
+                    ListEnd::Failed(failure) => {
+                        // The last task skipped its own validation: its agent gets one fix turn.
+                        let (end, fixed_head) = self
+                            .fix_after_final(ctx, ws, &list, failure, &message)
+                            .await?;
+                        if let Some(fixed_head) = fixed_head {
+                            head = fixed_head;
+                        }
+                        match end {
+                            ListEnd::Passed => {}
+                            ListEnd::Failed(failure) => final_failure = Some(failure),
+                            ListEnd::Cancelled => {
+                                self.cancel_run(ctx).await?;
+                                return Ok(());
+                            }
+                        }
+                    }
+                    ListEnd::Cancelled => {
+                        self.cancel_run(ctx).await?;
+                        return Ok(());
+                    }
+                }
             }
             Ok(_) => {}
         }
@@ -2188,6 +2728,131 @@ impl Inner {
                 Ok(())
             }
         }
+    }
+
+    /// A red final gate when the last task skipped its per-task validation: the task's agent gets
+    /// one fix turn (resuming its session) with the gate's output, the fix is committed like the
+    /// task's work (same `Plan-Id`/`Task-Id` footers), the branch is squashed again into
+    /// `message`, and the gate runs once more. Returns how the gate ended and the new head when
+    /// one was made. Without a skipped validation, or when the agent cannot fix it (it failed, hit
+    /// a usage limit, changed nothing, rebased, or the commit was refused), `failure` comes back
+    /// as it was, and the caller blocks the plan as it always has.
+    async fn fix_after_final(
+        &self,
+        ctx: &Ctx<'_>,
+        ws: &Workspace,
+        list: &CommandList,
+        failure: String,
+        message: &str,
+    ) -> Result<(ListEnd, Option<String>), Stop> {
+        let Some(skipped) = &ctx.skipped_validation else {
+            return Ok((ListEnd::Failed(failure), None));
+        };
+        let git = &self.git;
+        let task_id = skipped.task.id;
+        ctx.out
+            .line(
+                Some(task_id),
+                "[loop] the final gate failed and the last task's validation was skipped; one fix attempt",
+            )
+            .await;
+        let start = ws.head(git, ctx.cancel).await?;
+        let session = skipped
+            .session_id
+            .clone()
+            .map_or_else(|| Session::New(Uuid::now_v7()), Session::Resume);
+        let ask = Ask {
+            model: skipped.model.as_deref(),
+            effort: skipped.effort.as_deref(),
+        };
+        let turn = self
+            .turn(ctx, task_id, session, validation_fix_prompt(&failure), ask)
+            .await?;
+        if turn.cancelled {
+            return Ok((ListEnd::Cancelled, None));
+        }
+        if !matches!(turn.outcome, Outcome::Success) {
+            ctx.out
+                .line(
+                    Some(task_id),
+                    "[loop] the fix attempt did not finish; the plan is blocked",
+                )
+                .await;
+            self.park(ctx, ws, "fix attempt").await?;
+            return Ok((ListEnd::Failed(failure), None));
+        }
+        match ws.uncommit_since(git, &start, ctx.cancel).await? {
+            worktree::Uncommitted::Nothing => {}
+            worktree::Uncommitted::Undone => {
+                ctx.out
+                    .line(
+                        Some(task_id),
+                        "[loop] the agent committed on its own; its commits were undone (changes kept)",
+                    )
+                    .await;
+            }
+            worktree::Uncommitted::Rebased { .. } => {
+                ctx.out
+                    .line(
+                        Some(task_id),
+                        "[loop] the agent rebased the branch during the fix attempt; the plan is blocked",
+                    )
+                    .await;
+                return Ok((ListEnd::Failed(failure), None));
+            }
+        }
+        match ws
+            .commit(git, &task_message(&ctx.plan, &skipped.task), ctx.cancel)
+            .await?
+        {
+            Committed::Sha(sha) => {
+                ctx.out
+                    .line(
+                        Some(task_id),
+                        &format!("[loop] committed the fix {}", short(&sha)),
+                    )
+                    .await;
+            }
+            Committed::Nothing => {
+                ctx.out
+                    .line(
+                        Some(task_id),
+                        "[loop] the fix attempt changed nothing; the plan is blocked",
+                    )
+                    .await;
+                return Ok((ListEnd::Failed(failure), None));
+            }
+            Committed::Refused(output) => {
+                ctx.out
+                    .line(
+                        Some(task_id),
+                        &format!(
+                            "[loop] the fix's commit was refused; the plan is blocked:\n{}",
+                            tail(&output, 20)
+                        ),
+                    )
+                    .await;
+                self.park(ctx, ws, "refused fix").await?;
+                return Ok((ListEnd::Failed(failure), None));
+            }
+        }
+        let head = ws.squash(git, message, ctx.cancel).await?;
+        ctx.out
+            .line(None, "[loop] final gate: validating the fixed head")
+            .await;
+        let end = self.run_list(ctx, list, Stage::Final, None, None).await?;
+        Ok((end, Some(head)))
+    }
+
+    /// Put an uncommitted leftover of a failed fix attempt aside, so the branch is clean.
+    async fn park(&self, ctx: &Ctx<'_>, ws: &Workspace, what: &str) -> Result<(), Stop> {
+        let name = format!("ot-loop run {} {what}", ctx.run.id);
+        if ws.stash(&self.git, &name, ctx.cancel).await? {
+            ctx.out
+                .line(None, &format!("[loop] stashed the leftovers as {name:?}"))
+                .await;
+        }
+        Ok(())
     }
 
     /// A red final check: add a `BLOCKED` task "Final validation failed" at the end of the plan
@@ -2304,8 +2969,15 @@ impl Handler for PlanRunner {
             return inner.stub.handle(job, cancel).await;
         }
         let last_attempt = job.attempts >= job.max_attempts;
+        let started = AtomicBool::new(false);
         let (reason, retryable) = match inner
-            .execute(payload.plan_id, payload.run_id, payload.overrides, &cancel)
+            .execute(
+                payload.plan_id,
+                payload.run_id,
+                payload.overrides,
+                &cancel,
+                &started,
+            )
             .await
         {
             Ok(()) => return Ok(()),
@@ -2322,7 +2994,13 @@ impl Handler for PlanRunner {
             }
         };
         if !retryable || last_attempt {
-            // No further attempt will settle the run, so do it here.
+            // No further attempt will settle the run, so do it here, after the plan goes back
+            // (see `PlanRunner::settle`).
+            if started.load(Ordering::Acquire)
+                && let Err(err) = park_plan(&inner.store, payload.plan_id).await
+            {
+                tracing::error!(plan_id = %payload.plan_id, %err, "could not put the plan back to pending");
+            }
             if let Err(err) = inner
                 .store
                 .settle_run(

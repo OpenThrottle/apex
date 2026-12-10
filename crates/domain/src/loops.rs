@@ -374,6 +374,11 @@ pub enum LoopRefusal {
     },
     #[error("loop {parent_loop_id} already has {max} children, the most allowed")]
     TooManyChildren { parent_loop_id: LoopId, max: i64 },
+    /// The worktree the plan's run would reuse has uncommitted changes and its branch is off the
+    /// run's base, so the run would be refused when it claimed a slot; `reason` is that refusal's
+    /// own message.
+    #[error("{reason}")]
+    WorktreeRefused { plan_id: PlanId, reason: String },
 }
 
 #[cfg(test)]

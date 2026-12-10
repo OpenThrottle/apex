@@ -13,6 +13,8 @@ pub enum CleanupPolicy {
     Merged,
     /// Nothing touched it for the configured number of days.
     Inactive,
+    /// Not a removal policy: a finished run's worktree is kept, only its `target/` is freed.
+    BuildOutput,
 }
 
 impl CleanupPolicy {
@@ -22,6 +24,7 @@ impl CleanupPolicy {
             Self::Deleted => "deleted",
             Self::Merged => "merged",
             Self::Inactive => "inactive",
+            Self::BuildOutput => "buildOutput",
         }
     }
 }
@@ -36,6 +39,12 @@ pub enum CleanupAction {
     Removed,
     /// A policy picked it, but a guard (or git) refused.
     Refused,
+    /// Build output only (policy `buildOutput`): the worktree's `target/` would be deleted; a
+    /// preview or a dry run stops here.
+    WouldFree,
+    /// Build output only (policy `buildOutput`): the worktree's `target/` was deleted. The
+    /// worktree, its files and its branch are untouched.
+    Freed,
 }
 
 impl CleanupAction {
@@ -46,6 +55,8 @@ impl CleanupAction {
             Self::WouldRemove => "worktree.wouldRemove",
             Self::Removed => "worktree.removed",
             Self::Refused => "worktree.refused",
+            Self::WouldFree => "worktree.wouldFree",
+            Self::Freed => "worktree.freed",
         }
     }
 }
