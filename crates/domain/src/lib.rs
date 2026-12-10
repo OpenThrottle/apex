@@ -131,7 +131,7 @@ pub use mcp::{
     McpServerSpec, McpSkipReason, McpSkipped, McpTokenAuth, McpTransport, McpValue, McpValueError,
     OAUTH_HEADER, OAUTH_REFRESH_MARGIN_MS, POSTGRES_MCP_PACKAGE, check_allowed_tools, check_auth,
     check_url, default_allowed_tools, effective_enabled, mask_secret, mcp_preset, mcp_presets,
-    oauth_needs_refresh, oauth_secret_ref, resolve_instance, secret_ref, secret_var,
+    oauth_needs_refresh, oauth_secret_ref, resolve_instance, same_origin, secret_ref, secret_var,
 };
 pub use mcp_import::{
     McpImportCandidate, McpImportError, McpImportField, McpImportProblem, McpImportSource,

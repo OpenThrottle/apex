@@ -724,9 +724,71 @@ fn transport_summary(transport: &McpTransport) -> String {
         McpTransport::Http { url, .. } => host_of(url).to_owned(),
         McpTransport::Stdio { command, args, .. } => std::iter::once(command.as_str())
             .chain(args.iter().map(String::as_str))
+            .map(quote_word)
             .collect::<Vec<_>>()
             .join(" "),
     }
+}
+
+/// One word of a command line, quoted the way a shell reads it back: bare when it has only safe
+/// characters, otherwise in single quotes (a `'` inside written as `'\''`).
+fn quote_word(word: &str) -> String {
+    let safe = |c: char| c.is_ascii_alphanumeric() || "-_./:=@%+,~^".contains(c);
+    if !word.is_empty() && word.chars().all(safe) {
+        return word.to_owned();
+    }
+    format!("'{}'", word.replace('\'', "'\\''"))
+}
+
+/// A command line split into words the way a shell does, without expanding anything: single
+/// quotes keep everything literal, double quotes keep all but `\"`, `\\`, `\$` and `` \` ``, and a
+/// backslash outside quotes keeps the next character.
+fn split_words(text: &str) -> Result<Vec<String>, String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            c if c.is_whitespace() => words.extend(word.take()),
+            '\'' => {
+                let word = word.get_or_insert_with(String::new);
+                loop {
+                    match chars.next() {
+                        Some('\'') => break,
+                        Some(c) => word.push(c),
+                        None => return Err("Close the single quote.".to_owned()),
+                    }
+                }
+            }
+            '"' => {
+                let word = word.get_or_insert_with(String::new);
+                loop {
+                    match chars.next() {
+                        Some('"') => break,
+                        Some('\\') => match chars.next() {
+                            Some(c @ ('"' | '\\' | '$' | '`')) => word.push(c),
+                            Some('\n') => {}
+                            Some(c) => {
+                                word.push('\\');
+                                word.push(c);
+                            }
+                            None => return Err("Close the double quote.".to_owned()),
+                        },
+                        Some(c) => word.push(c),
+                        None => return Err("Close the double quote.".to_owned()),
+                    }
+                }
+            }
+            '\\' => match chars.next() {
+                Some('\n') => {}
+                Some(c) => word.get_or_insert_with(String::new).push(c),
+                None => return Err("A backslash at the end has nothing to escape.".to_owned()),
+            },
+            c => word.get_or_insert_with(String::new).push(c),
+        }
+    }
+    words.extend(word);
+    Ok(words)
 }
 
 fn auth_label(method: McpAuthMethod) -> &'static str {
@@ -2241,6 +2303,7 @@ fn transport_text(transport: &McpTransport) -> String {
         McpTransport::Http { url, .. } => url.clone(),
         McpTransport::Stdio { command, args, .. } => std::iter::once(command.as_str())
             .chain(args.iter().map(String::as_str))
+            .map(quote_word)
             .collect::<Vec<_>>()
             .join(" "),
     }
@@ -2255,7 +2318,7 @@ fn override_transport(global: &McpTransport, text: &str) -> Result<McpTransport,
             headers: headers.clone(),
         }),
         McpTransport::Stdio { env, .. } => {
-            let mut words = text.split_whitespace().map(str::to_owned);
+            let mut words = split_words(text)?.into_iter();
             let command = words
                 .next()
                 .ok_or_else(|| "Type the command to run.".to_owned())?;
@@ -3583,5 +3646,61 @@ mod tests {
         let row = rig.model.repository_view(rig.apex).skills.rows;
         assert_eq!(row.len(), 1, "apex still says shown");
         assert!(rig.model.repository_view(rig.ot).skills.rows.is_empty());
+    }
+
+    #[test]
+    fn a_command_line_splits_on_quotes_and_backslashes() {
+        let words =
+            split_words(r#"  "/Applications/My App/server" --name 'a b' it\'s "say \"hi\"" '' "#);
+        assert_eq!(
+            words,
+            Ok(vec![
+                "/Applications/My App/server".to_owned(),
+                "--name".to_owned(),
+                "a b".to_owned(),
+                "it's".to_owned(),
+                r#"say "hi""#.to_owned(),
+                String::new(),
+            ])
+        );
+        assert_eq!(
+            split_words("npx 'open"),
+            Err("Close the single quote.".to_owned())
+        );
+        assert_eq!(
+            split_words(r#"npx "open"#),
+            Err("Close the double quote.".to_owned())
+        );
+        assert!(split_words("npx \\").is_err());
+        assert_eq!(split_words("   "), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn a_command_line_round_trips_through_its_text() {
+        let global = McpTransport::Stdio {
+            command: "npx".to_owned(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+        };
+        let transport = McpTransport::Stdio {
+            command: "/Users/me/My Tools/server".to_owned(),
+            args: vec![
+                "--flag=1".to_owned(),
+                "it's here".to_owned(),
+                String::new(),
+                r#"a\b"c"#.to_owned(),
+            ],
+            env: BTreeMap::new(),
+        };
+        let text = transport_text(&transport);
+        assert_eq!(
+            text,
+            r#"'/Users/me/My Tools/server' --flag=1 'it'\''s here' '' 'a\b"c'"#
+        );
+        assert_eq!(override_transport(&global, &text), Ok(transport));
+        assert_eq!(
+            override_transport(&global, "  "),
+            Err("Type the command to run.".to_owned())
+        );
     }
 }
