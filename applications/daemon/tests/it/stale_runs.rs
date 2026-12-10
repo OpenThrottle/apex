@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use crate::common::{Daemon, Timing, is_code, new_task, plan_with_tasks};
 use ot_client::domain::{
-    MessageKind, MessageStatus, Patch, PlanId, PlanRun, RunId, RunStatus, TaskPatch,
+    MessageKind, MessageStatus, NewRepository, Patch, PlanId, PlanPatch, PlanRun, RunId, RunStatus,
+    TaskPatch,
 };
 use ot_client::{Client, OtApiClient, codes};
 
@@ -130,6 +131,24 @@ async fn run_start_records_the_model_branch_and_driver() -> anyhow::Result<()> {
     let (plan, _) = plan_with_tasks(&client, 1).await?;
     let (second, _) = plan_with_tasks(&client, 1).await?;
     let (third, _) = plan_with_tasks(&client, 1).await?;
+    // An agent run is refused before it is queued unless its plan has a repository to run in.
+    let repository = client
+        .repository_register(NewRepository {
+            name: "app".to_owned(),
+            ..NewRepository::default()
+        })
+        .await?;
+    for plan in [&plan, &second, &third] {
+        client
+            .plan_update(
+                plan.id,
+                PlanPatch {
+                    repository_id: Patch::Set(repository.id.to_string()),
+                    ..PlanPatch::default()
+                },
+            )
+            .await?;
+    }
 
     let plain = client.run_start(plan.id, None, None, None).await?;
     // Each start is a loop, and a plan holds one active loop at a time (OT plan 01a25266).

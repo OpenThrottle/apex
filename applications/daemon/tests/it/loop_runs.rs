@@ -18,7 +18,7 @@ use ot_client::domain::{
     OutputChunk, Plan, PlanRun, Repository, RunId, RunStatus, SettingKey, SettingsScope,
     SkillScope, Task, WorkStatus, parse_commit_footers,
 };
-use ot_client::{Client, OtApiClient};
+use ot_client::{Client, ClientError, Conflict, OtApiClient, codes};
 use serde_json::{Value, json};
 
 const FAST: Timing = Timing {
@@ -2720,6 +2720,43 @@ async fn a_plan_without_a_repository_runs_in_its_projects_only_repository() -> a
     Ok(())
 }
 
+/// Start `plan` and expect the start itself to be refused with a run-target conflict: no run, no
+/// loop left behind, and the agent never called.
+async fn refused_start(
+    scratch: &Scratch,
+    client: &Client,
+    plan: &Plan,
+) -> anyhow::Result<Conflict> {
+    let result = client
+        .run_start(
+            plan.id,
+            Some("sonnet".to_owned()),
+            None,
+            Some("claude".to_owned()),
+        )
+        .await;
+    let conflict = match &result {
+        Err(ClientError::Call(err)) => {
+            let conflict =
+                Conflict::from_error(err).with_context(|| format!("no conflict in {err:?}"))?;
+            assert_eq!(err.code(), conflict.code());
+            conflict
+        }
+        other => anyhow::bail!("expected a refused start, got {other:?}"),
+    };
+    assert!(client.run_list(plan.id).await?.is_empty(), "no run row");
+    assert!(
+        client.loop_list_by_plan(plan.id).await?.is_empty(),
+        "no loop left behind"
+    );
+    // The job is written in the run's transaction, so no run means no job; give a stray one a
+    // moment to show itself anyway.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(scratch.calls()?.is_empty(), "the agent never ran");
+    assert!(!scratch.worktrees.exists() || std::fs::read_dir(&scratch.worktrees)?.next().is_none());
+    Ok(conflict)
+}
+
 #[tokio::test]
 async fn a_project_with_several_repositories_refuses_the_run_and_names_them() -> anyhow::Result<()>
 {
@@ -2736,17 +2773,39 @@ async fn a_project_with_several_repositories_refuses_the_run_and_names_them() ->
         .await?;
     let (plan, _) = project_plan(&client, &[&app, &lib]).await?;
 
-    let run = start(&client, &plan).await?;
-    let run = wait_until_settled(&client, run.id).await?;
-    assert_eq!(run.status, RunStatus::Failed, "{run:?}");
-    let reason = run.settled_reason.clone().unwrap_or_default();
-    assert!(
-        reason.contains("2 repositories (app, lib)") && reason.contains("pick one"),
-        "{reason}"
+    let conflict = refused_start(&scratch, &client, &plan).await?;
+    assert_eq!(conflict.code(), codes::RUN_TARGET_AMBIGUOUS);
+    let Conflict::RunTargetAmbiguous { candidates, .. } = conflict else {
+        anyhow::bail!("expected ambiguous, got {conflict:?}");
+    };
+    assert_eq!(
+        candidates
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect::<Vec<_>>(),
+        ["app", "lib"]
     );
-    assert_eq!(run.checkout, None, "no worktree is made");
-    assert!(scratch.calls()?.is_empty(), "the agent never ran");
-    assert!(!scratch.worktrees.exists() || std::fs::read_dir(&scratch.worktrees)?.next().is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_project_with_no_repositories_refuses_the_run() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let claude = scratch.fake_claude(r#"cat "$FAKE/success.out""#)?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let (plan, _) = project_plan(&client, &[]).await?;
+
+    let conflict = refused_start(&scratch, &client, &plan).await?;
+    let Conflict::RunTargetNone {
+        plan_id,
+        project_id,
+    } = conflict
+    else {
+        anyhow::bail!("expected none, got {conflict:?}");
+    };
+    assert_eq!((plan_id, project_id), (plan.id, plan.project_id));
+    assert!(project_id.is_some());
     Ok(())
 }
 
@@ -2766,16 +2825,15 @@ async fn a_plan_with_no_repository_and_no_project_refuses_the_run() -> anyhow::R
         .await?;
     add_task(&client, &plan, "Create alpha.txt", "implementation").await?;
 
-    let run = start(&client, &plan).await?;
-    let run = wait_until_settled(&client, run.id).await?;
-    assert_eq!(run.status, RunStatus::Failed, "{run:?}");
-    let reason = run.settled_reason.clone().unwrap_or_default();
-    assert!(
-        reason.contains("names no repository and has no project"),
-        "{reason}"
+    let conflict = refused_start(&scratch, &client, &plan).await?;
+    assert_eq!(conflict.code(), codes::RUN_TARGET_NONE);
+    assert_eq!(
+        conflict,
+        Conflict::RunTargetNone {
+            plan_id: plan.id,
+            project_id: None,
+        }
     );
-    assert_eq!(run.checkout, None);
-    assert!(scratch.calls()?.is_empty());
     Ok(())
 }
 

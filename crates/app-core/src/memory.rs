@@ -124,6 +124,9 @@ struct State {
     lexical_reason: Option<String>,
     /// Plans whose task list fails, with the message, as a row the daemon cannot decode would.
     refused_task_lists: Vec<(PlanId, String)>,
+    /// `run.start` refused per plan with this conflict, as the daemon does for a plan with no
+    /// repository to run in (`runTargetNone`) or several (`runTargetAmbiguous`).
+    refused_starts: Vec<(PlanId, Conflict)>,
     devices: Vec<Device>,
     /// Phone access, as the daemon would report it; pairing works only while it is listening.
     phone: PhoneAccess,
@@ -410,6 +413,7 @@ impl MemoryDaemon {
                     avatar_fetches: 0,
                     lexical_reason: None,
                     refused_task_lists: Vec::new(),
+                    refused_starts: Vec::new(),
                     devices: Vec::new(),
                     phone: PhoneAccess {
                         enabled: true,
@@ -876,6 +880,12 @@ impl MemoryDaemon {
         self.state()
             .refused_task_lists
             .push((plan_id, message.to_owned()));
+    }
+
+    /// Refuse `run.start` for `plan_id` with `conflict`, writing no run, as the daemon does when
+    /// the plan's run target does not resolve.
+    pub fn refuse_start(&self, plan_id: PlanId, conflict: Conflict) {
+        self.state().refused_starts.push((plan_id, conflict));
     }
 
     /// Answer searches full-text only, for `reason`; `None` for hybrid.
@@ -1612,6 +1622,10 @@ impl AppClient for MemoryDaemon {
             let state = self.state();
             if !state.plans.iter().any(|p| p.id == plan_id) {
                 return Err(ClientFailure::new(FailureKind::NotFound, "plan not found"));
+            }
+            if let Some((_, conflict)) = state.refused_starts.iter().find(|(id, _)| *id == plan_id)
+            {
+                return Err(ClientFailure::conflict(conflict.clone()));
             }
             if state
                 .runs

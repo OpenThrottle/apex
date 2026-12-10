@@ -253,7 +253,8 @@ pub use conversation::{
 };
 pub use detail::{
     PlanDetailView, PlanIssueView, PlanProjectEditView, PlanTaskRowView, ProjectChoiceView,
-    ReferenceKind, ReferenceView, RunConfigView, RunRowView, TaskDetailRowView, TaskGroupView,
+    ReferenceKind, ReferenceView, RunConfigView, RunRowView, StartProblemView, TaskDetailRowView,
+    TaskGroupView,
 };
 pub use dictation::{DictationEngine, DictationPhase, DictationSink, DictationView};
 pub use dictation_model::{
