@@ -1,5 +1,5 @@
 //! Task tools: create_task, create_tasks, get_task, get_tasks_by_plan_id,
-//! get_remaining_tasks_for_plan, list_tasks_by_category, update_task, delete_task,
+//! get_remaining_tasks_for_plan, get_next_task, list_tasks_by_category, update_task, delete_task,
 //! reorder_plan_tasks.
 
 use std::collections::HashSet;
@@ -71,6 +71,16 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             "Fetch remaining tasks for a plan (status PENDING, IN_PROGRESS, BLOCKED). Ordered by \
              sortOrder ASC, then createdAt ASC. Use for \"What tasks remain for this plan?\".",
             get_remaining_tasks_for_plan,
+        ),
+        tool::<PlanArgs, _, _>(
+            "get_next_task",
+            "The one task to work next in a plan: the lowest IN_PROGRESS task, else the lowest \
+             PENDING or QUEUED task (by sortOrder). Returns { task, remaining }: task is null \
+             when nothing is open, remaining is the count of open tasks (PENDING, QUEUED, \
+             IN_PROGRESS). A loop calls this at every task boundary instead of working from a \
+             list it loaded earlier, because tasks can be added or reordered while a run is \
+             going.",
+            get_next_task,
         ),
         tool::<ListByCategory, _, _>(
             "list_tasks_by_category",
@@ -339,6 +349,23 @@ async fn get_remaining_tasks_for_plan(shared: Arc<Shared>, args: PlanArgs) -> To
         )
     });
     task_list(&tasks, "No remaining tasks for this plan.")
+}
+
+async fn get_next_task(shared: Arc<Shared>, args: PlanArgs) -> ToolResult {
+    let plan_id: PlanId = id("planId", &args.plan_id)?;
+    let client = shared.client().await?;
+    if client.plan_get(plan_id).await?.is_none() {
+        return Err(ToolError::new(format!("plan not found: {plan_id}")));
+    }
+    let next = client.task_next(plan_id).await?;
+    let text = match &next.task {
+        Some(task) => format!("Next task ({} open):\n{}", next.open_count, pretty(task)),
+        None => "No open task for this plan.".to_owned(),
+    };
+    Ok(Outcome::new(
+        text,
+        json!({ "task": to_json(&next.task)?, "remaining": next.open_count }),
+    ))
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

@@ -907,3 +907,71 @@ async fn a_cursor_of_another_sort_is_refused() -> anyhow::Result<()> {
     assert!(matches!(result, Err(StoreError::Invalid(_))), "{result:?}");
     Ok(())
 }
+
+async fn status_of(
+    store: &Store,
+    id: ot_api::domain::TaskId,
+    status: WorkStatus,
+) -> anyhow::Result<()> {
+    store.update_task(id, TaskPatch::status(status)).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn next_task_prefers_in_progress_over_a_lower_sort_order() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let plan = store.create_plan(new_plan("next")).await?;
+    let first = store.create_task(new_task(plan.id, "first")).await?;
+    let second = store.create_task(new_task(plan.id, "second")).await?;
+    let third = store.create_task(new_task(plan.id, "third")).await?;
+    assert_eq!(
+        store.next_task(plan.id).await?.task.map(|t| t.id),
+        Some(first.id)
+    );
+
+    status_of(&store, second.id, WorkStatus::InProgress).await?;
+    status_of(&store, third.id, WorkStatus::Queued).await?;
+    let next = store.next_task(plan.id).await?;
+    assert_eq!(next.task.map(|t| t.id), Some(second.id));
+    assert_eq!(next.open_count, 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn next_task_returns_a_task_inserted_between_two_open_ones() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let plan = store.create_plan(new_plan("between")).await?;
+    let first = store.create_task(new_task(plan.id, "first")).await?;
+    let last = store.create_task(new_task(plan.id, "last")).await?;
+    let mut mid = new_task(plan.id, "middle");
+    mid.sort_order = Some(first.sort_order + 1);
+    assert!(first.sort_order + 1 < last.sort_order);
+    let mid = store.create_task(mid).await?;
+
+    assert_eq!(
+        store.next_task(plan.id).await?.task.map(|t| t.id),
+        Some(first.id)
+    );
+    status_of(&store, first.id, WorkStatus::Completed).await?;
+    let next = store.next_task(plan.id).await?;
+    assert_eq!(next.task.map(|t| t.id), Some(mid.id));
+    assert_eq!(next.open_count, 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn next_task_is_none_when_nothing_is_open() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let plan = store.create_plan(new_plan("closed")).await?;
+    let done = store.create_task(new_task(plan.id, "done")).await?;
+    let blocked = store.create_task(new_task(plan.id, "blocked")).await?;
+    let backlog = store.create_task(new_task(plan.id, "backlog")).await?;
+    status_of(&store, done.id, WorkStatus::Completed).await?;
+    status_of(&store, blocked.id, WorkStatus::Blocked).await?;
+    status_of(&store, backlog.id, WorkStatus::Backlog).await?;
+
+    let next = store.next_task(plan.id).await?;
+    assert_eq!(next.task, None);
+    assert_eq!(next.open_count, 0);
+    Ok(())
+}

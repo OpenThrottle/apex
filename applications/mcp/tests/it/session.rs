@@ -67,6 +67,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "get_issue",
     "get_last_activity",
     "get_loop_commands",
+    "get_next_task",
     "get_note",
     "get_plan",
     "get_plan_output",
@@ -625,6 +626,28 @@ async fn every_tool_works_against_a_real_daemon() -> anyhow::Result<()> {
         .filter_map(|task| task["id"].as_str())
         .collect();
     assert_eq!(order, [t4.as_str(), t2.as_str(), t3.as_str(), t1.as_str()]);
+
+    // The in-progress task wins over earlier pending ones; BACKLOG is not open.
+    let next = s.ok("get_next_task", json!({ "planId": plan_id })).await?;
+    assert_eq!(str_at(&next, "/task/id")?, t2);
+    assert_eq!(next["remaining"], json!(3));
+    let empty_plan = s
+        .ok(
+            "create_plan",
+            json!({ "title": "No tasks", "category": "chore", "author": "x" }),
+        )
+        .await?;
+    let empty_id = str_at(&empty_plan, "/plan/id")?.to_owned();
+    let none = s.ok("get_next_task", json!({ "planId": empty_id })).await?;
+    assert!(none["task"].is_null(), "{none}");
+    assert_eq!(none["remaining"], json!(0));
+    let unknown = s
+        .err(
+            "get_next_task",
+            json!({ "planId": "0196a3d4-0000-7000-8000-000000000009" }),
+        )
+        .await?;
+    assert!(unknown.contains("not found"), "{unknown}");
 
     // COMPLETED is refused while a task is unresolved.
     let refused = s

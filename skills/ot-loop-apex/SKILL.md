@@ -28,9 +28,9 @@ validation and teardown steps are apex's.
 
 ## Setup (once, before the loop)
 
-1. **Load the plan and tasks:** `get_plan(planId)` and `get_tasks_by_plan_id(planId)`. Canonical
-   order is `sortOrder ASC, createdAt ASC`; fix a wrong order with `reorder_plan_tasks`, never by
-   deleting and recreating.
+1. **Read the plan and tasks:** `get_plan(planId)` and `get_tasks_by_plan_id(planId)`. The list is
+   for reading (step 2's decision, the order: fix a wrong one with `reorder_plan_tasks`, never by
+   deleting and recreating). It is not the work queue: the loop asks for each task.
 2. **Decide whether the plan ships code.** If no task will change a tracked file (an audit, a
    review, OT-only work), this is a **no-files run**: no worktree, no validation beyond what a task
    asks for, and of [§ Finishing](#finishing) only step 1 and a settle without `headSha` /
@@ -64,8 +64,8 @@ validation and teardown steps are apex's.
 
 ## The loop (one task at a time)
 
-Each iteration works one task. Resume the lowest-`sortOrder` `IN_PROGRESS` task first; otherwise
-take the lowest-`sortOrder` `PENDING` or `QUEUED` one.
+Each iteration works the task `get_next_task(planId)` returns, called at the start of that
+iteration: tasks are added and reordered mid-run, and a run on its setup list skipped two.
 
 > **Invariant: at most ONE task `IN_PROGRESS`, and it is committed before it is `COMPLETED`.**
 > Steps 1→5 are one unit. Fully close a task (commit, then the `COMPLETED` flip) before step 1 of
@@ -103,14 +103,14 @@ take the lowest-`sortOrder` `PENDING` or `QUEUED` one.
    (completing the last open task closes the plan). Already closed: `update_plan` to `PENDING`,
    then `IN_PROGRESS`, then `create_tasks`.
 7. **Repeat:** confirm the task you just finished is committed (or changed nothing) and
-   `COMPLETED`, poll for a cancel, claim the inbox, and take the next task. Stop when no task is
-   `PENDING`, `QUEUED` or `IN_PROGRESS`.
+   `COMPLETED`, poll for a cancel, call `get_next_task(planId)`, and claim the inbox for the task
+   it returns. Stop when it returns no task (`task` is `null`).
 
 **Narrate as you go** with `append_plan_output(planId, …)`, passing the `taskId` the line is about
 (omit it only for plan-level notes).
 
-**Use the wait.** While a long validation or the final list runs in the background, you may
-read ahead for the next task: files only, no status change, no edits.
+**Use the wait.** While a long list runs in the background, you may read ahead for the likely
+next task (the boundary's `get_next_task` decides): files only, no status change, no edits.
 
 ## Validation
 
@@ -159,7 +159,7 @@ the run `STALE` after 15 minutes without a heartbeat. Your duties
 - **At each task boundary, poll for a cancel:** `get_plan_runs(planId)`, and check your run's
   `cancelRequestedAt`. If it is set, stop and settle `CANCELLED`. This is the only way a Kill
   reaches an interactive run.
-- **Then claim the inbox** for the task you are about to start:
+- **Then claim the inbox** for the task `get_next_task` returned:
   `claim_plan_messages({ planId, planRunId, taskId })`, once per boundary. Apply `STEER`s, then
   `QUEUE`s, and acknowledge each in `append_plan_output`.
 - **Claim again mid-task** right before deleting files, a migration, a history rewrite or a push,

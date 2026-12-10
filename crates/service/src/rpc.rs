@@ -42,7 +42,7 @@ use ot_api::{
     McpCatalogEntry, McpImportPick, McpImportScan, McpImported, McpInstancePatch, McpInstanceRef,
     McpInstanceState, McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo,
     ModelFetchEvent, ModelFetchStart, ModelStatus, NewAgentClient, NewMcpInstance, NewWorktree,
-    OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PathInfo, PathUpdate,
+    NextTask, OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PathInfo, PathUpdate,
     PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, PrunedBranch,
     RepositoryActivity, RepositoryOverrides, RepositorySkills, ResolvedItem, RpcResult, RunSettled,
     RunTarget, ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
@@ -1370,6 +1370,10 @@ impl OtApiServer for Service {
 
     async fn task_list_by_plan(&self, plan_id: PlanId) -> RpcResult<Vec<Task>> {
         self.store.list_tasks(plan_id).await.map_err(store_error)
+    }
+
+    async fn task_next(&self, plan_id: PlanId) -> RpcResult<NextTask> {
+        self.store.next_task(plan_id).await.map_err(store_error)
     }
 
     async fn task_update(&self, id: TaskId, patch: TaskPatch) -> RpcResult<Task> {

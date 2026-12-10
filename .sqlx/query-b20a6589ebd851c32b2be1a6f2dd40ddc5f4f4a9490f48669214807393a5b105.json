@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT count(*) FROM tasks\n             WHERE plan_id = ?1 AND status IN ('IN_PROGRESS', 'PENDING', 'QUEUED')",
+  "describe": {
+    "columns": [
+      {
+        "name": "count(*)",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "b20a6589ebd851c32b2be1a6f2dd40ddc5f4f4a9490f48669214807393a5b105"
+}

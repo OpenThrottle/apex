@@ -32,7 +32,7 @@ no loop to interrupt), so the poll is how a Kill reaches you. A missed poll only
 ## Inbox claims at a boundary
 
 Once the cancel poll is clear, call `claim_plan_messages({ planId, planRunId, taskId })` for the task
-you are about to start, before its step 1. Do it once per boundary: claiming is delivery.
+`get_next_task` just returned, before its step 1. Do it once per boundary: claiming is delivery.
 
 - A `STEER` can redirect the run, not just the task: "skip the UI task" means `SKIPPED` plus a note;
   "stop after this one" means finishing the current task and settling `CANCELLED`.

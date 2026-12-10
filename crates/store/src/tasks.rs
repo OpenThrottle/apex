@@ -1,7 +1,7 @@
 //! The `tasks` table.
 
-use ot_api::TaskStatusChanged;
 use ot_api::domain::{NewTask, PlanId, Task, TaskDraft, TaskId, TaskPatch, UnixMillis, WorkStatus};
+use ot_api::{NextTask, TaskStatusChanged};
 use sqlx::SqliteConnection;
 
 use crate::{Store, StoreError};
@@ -285,6 +285,40 @@ impl Store {
     pub async fn list_tasks(&self, plan_id: PlanId) -> Result<Vec<Task>, StoreError> {
         let mut conn = self.pool.acquire().await?;
         list_tasks_in(&mut conn, &plan_id.to_string()).await
+    }
+
+    /// The task a plan loop works on next, and the plan's count of open tasks (`PENDING`,
+    /// `QUEUED`, `IN_PROGRESS`), both read on one connection in one transaction. An `IN_PROGRESS`
+    /// task comes first, then the lowest `sort_order`, ties by creation and id (the order of
+    /// [`Store::list_tasks`]). `BLOCKED`, `BACKLOG` and resolved tasks are never returned.
+    pub async fn next_task(&self, plan_id: PlanId) -> Result<NextTask, StoreError> {
+        let plan_id = plan_id.to_string();
+        let mut tx = self.pool.begin().await?;
+        let row = sqlx::query_as!(
+            TaskRow,
+            "SELECT id, plan_id, title, description, category, status, summary, sort_order,
+                    created_at, updated_at, completed_at, assignee, requirements, wave,
+                    parent_task_id, skill_slug
+             FROM tasks
+             WHERE plan_id = ?1 AND status IN ('IN_PROGRESS', 'PENDING', 'QUEUED')
+             ORDER BY status <> 'IN_PROGRESS', sort_order, created_at, id
+             LIMIT 1",
+            plan_id,
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        let open = sqlx::query_scalar!(
+            "SELECT count(*) FROM tasks
+             WHERE plan_id = ?1 AND status IN ('IN_PROGRESS', 'PENDING', 'QUEUED')",
+            plan_id,
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(NextTask {
+            task: row.map(Task::try_from).transpose()?,
+            open_count: u32::try_from(open).map_err(StoreError::corrupt)?,
+        })
     }
 
     /// Apply a patch. A status in the patch also writes a [`TaskStatusChanged`] event row in the
