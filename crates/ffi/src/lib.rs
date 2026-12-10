@@ -101,13 +101,13 @@ use ot_app_core::{
     SkillSourceView, SkillsCardView, SkillsSummaryView, SlashCommandView, SortOptionView,
     SourceKind, StackAction, StackActionView, StackAddSlotView, StackCountsView, StackGroup,
     StackGroupView, StackNodeKind, StackNodeState, StackNodeView, StackPanelView, StackRowView,
-    StackTreeItemView, StackTreeRowView, StagedIssueView, StepperView, SwatchView, Tab, TabEntry,
-    TargetChoiceView, TargetGroupView, TaskDetailRowView, TaskDetailView, TaskGroupView,
-    TaskMessageView, TaskPanelView, TaskRefView, TaskRowView, TaskTab, TerminalBytes,
-    TerminalCloseConfirmView, TerminalPanelView, TerminalSearchHit, TerminalSearchView,
-    TerminalTabView, TerminalView, TextGenChoiceView, TextGenInput, TextGenRowView,
-    TextGenSettingsView, TextGenTestView, TextScale, ToastActionView, ToastTone, ToastView,
-    TokenRow, Tone, ToolCallView, ToolCategory, ToolbarActionView, ToolbarMenuView,
+    StackTreeItemView, StackTreeRowView, StagedIssueView, StartProblemView, StepperView,
+    SwatchView, Tab, TabEntry, TargetChoiceView, TargetGroupView, TaskDetailRowView,
+    TaskDetailView, TaskGroupView, TaskMessageView, TaskPanelView, TaskRefView, TaskRowView,
+    TaskTab, TerminalBytes, TerminalCloseConfirmView, TerminalPanelView, TerminalSearchHit,
+    TerminalSearchView, TerminalTabView, TerminalView, TextGenChoiceView, TextGenInput,
+    TextGenRowView, TextGenSettingsView, TextGenTestView, TextScale, ToastActionView, ToastTone,
+    ToastView, TokenRow, Tone, ToolCallView, ToolCategory, ToolbarActionView, ToolbarMenuView,
     ToolbarStepperView, TurnAttachmentView, TurnItemView, TurnView, UnderlineTabView, UndoView,
     UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView, UsageChartTooltipView,
     UsageCostLegendView, UsageCostTooltipView, UsageHoverStep, UsageMetric, UsageMetricChoiceView,
@@ -4195,6 +4195,7 @@ pub struct PlanDetailView {
     pub run_config: RunConfigView,
     pub can_start_run: bool,
     pub start_disabled_reason: Option<String>,
+    pub start_problem: Option<StartProblemView>,
     pub can_cancel_run: bool,
     pub cancel_disabled_reason: Option<String>,
     pub loading: bool,
@@ -4249,6 +4250,14 @@ pub struct SegmentView {
     pub tone: Tone,
     pub filled: bool,
     pub label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct StartProblemView {
+    pub title: String,
+    pub message: String,
+    pub tone: Tone,
+    pub action_label: String,
 }
 
 #[uniffi::remote(Record)]

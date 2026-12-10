@@ -500,7 +500,9 @@ pub trait OtApi {
     /// moves task statuses. An agent driver (`claude`, `codex`, …) runs the OT Loop: a worktree of
     /// the plan's repository on `branch` (default `ot/<plan slug>-<id prefix>`), one agent turn,
     /// validation and commit per task, then one squashed commit and a draft pull request. Refused
-    /// like `loop.start` while the plan is held.
+    /// like `loop.start` while the plan is held. An agent driver's start is refused before anything
+    /// is queued when the plan has nowhere to run: `runTargetNone` (-32016) with no repository on
+    /// the plan and none in its project, `runTargetAmbiguous` when its project has several.
     #[method(name = "run.start", param_kind = map)]
     async fn run_start(
         &self,

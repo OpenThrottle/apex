@@ -172,7 +172,9 @@ impl PlanRuns {
     /// Queue a run of `plan_id`: the `plan_runs` row and the job that executes it are written in
     /// one transaction, so there is never a run nobody will execute or a job for a run that
     /// does not exist. A start that names no driver or model takes the ones the plan's run config
-    /// names, so the row says what the run will use.
+    /// names, so the row says what the run will use. An agent driver's start is refused, with
+    /// nothing written, when the plan has no repository to run in or several
+    /// ([`StoreError::Refused`] with `RunTargetNone` or `RunTargetAmbiguous`).
     pub async fn start(
         &self,
         plan_id: PlanId,
@@ -185,6 +187,12 @@ impl PlanRuns {
             .driver
             .or_else(|| configured_driver(plan.run_config.as_ref()))
             .unwrap_or_else(|| DEFAULT_DRIVER.to_owned());
+        // An agent run needs a repository to work in: refuse now, with the typed refusal, rather
+        // than queue a run the runner can only settle FAILED. The runner checks again at claim,
+        // since the target can change in between. The stub driver never touches a repository.
+        if driver != STUB_DRIVER {
+            self.store.resolve_run_target(plan_id).await?;
+        }
         let overrides = RunOverrides {
             effort: options.effort,
             base_branch: options.base_branch,

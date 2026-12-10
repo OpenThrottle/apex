@@ -1,7 +1,10 @@
 //! The plan detail: fields, ordered tasks, its loop and every attempt, start and cancel.
 
 use dioxus::prelude::*;
-use ot_app_core::{Intent, LoopsView, PlanDetailView, PlanProjectEditView, PlanTab, RunConfigView};
+use ot_app_core::{
+    Intent, LoopsView, PlanDetailView, PlanProjectEditView, PlanTab, RunConfigView,
+    StartProblemView,
+};
 
 use crate::badge::{Badge, BadgeSize};
 use crate::common::{ActionButton, Dot, Empty, Field, Pill, date_time, send};
@@ -27,6 +30,9 @@ pub fn DetailScreen(view: PlanDetailView, online: bool, loops: LoopsView) -> Ele
             div { class: "screen plan-detail",
                 ScreenBanner { banner: view.banner.clone(), tone: view.banner_tone }
                 PlanHeader { view: view.clone() }
+                if let Some(problem) = &view.start_problem {
+                    StartProblem { problem: problem.clone() }
+                }
                 UnderlineTabs {
                     label: "Plan sections",
                     tabs: view.tabs.clone(),
@@ -50,6 +56,26 @@ pub fn DetailScreen(view: PlanDetailView, online: bool, loops: LoopsView) -> Ele
                         OutputTab { view: view.clone() }
                     },
                 }
+            }
+        }
+    }
+}
+
+/// Why the last start was refused (the plan has no repository to run in, or several), under the
+/// header where start was pressed, with the button that opens the repository picker.
+#[component]
+fn StartProblem(problem: StartProblemView) -> Element {
+    rsx! {
+        div { class: "run-banner {crate::common::tone(problem.tone)}", role: "alert",
+            Dot { tone: problem.tone, active: false }
+            div { class: "run-banner-text",
+                div { class: "run-banner-title", "{problem.title}" }
+                div { class: "row-sub", "{problem.message}" }
+            }
+            button {
+                class: "btn toolbar-btn",
+                onclick: move |_| send(Intent::ChangePlanProject),
+                "{problem.action_label}"
             }
         }
     }

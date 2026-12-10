@@ -5,7 +5,7 @@ use ot_client::domain::{
     AgentStatus, DriverCapabilities, Plan, PlanId, PlanIssueLink, PlanRun, ProjectId, RepositoryId,
     RunStatus, Task, TaskId, WorkStatus, requirement_text,
 };
-use ot_client::{ResolvedItem, ResolvedKind};
+use ot_client::{Conflict, ResolvedItem, ResolvedKind};
 use ot_markdown::Document;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -15,7 +15,7 @@ use crate::app::Intent;
 use crate::badge::ProjectRefView;
 use crate::catalog::Catalog;
 use crate::client::ClientFailure;
-use crate::common::{OFFLINE_REASON, Tone, progress, run_label, work_label};
+use crate::common::{OFFLINE_REASON, Tone, conflict_message, progress, run_label, work_label};
 use crate::composer::ChoiceView;
 use crate::effect::Effect;
 use crate::plan_layout::{self, PlanTab, RunBannerView, SegmentView};
@@ -122,6 +122,20 @@ pub enum Event {
     RunEffortPicked(Option<String>),
     /// A tab of the detail was picked.
     TabPicked(PlanTab),
+}
+
+/// Why the daemon refused to start a run, shown inline where the user pressed start, with the
+/// way out: the plan has nowhere to run (`runTargetNone`) or could run in several repositories
+/// (`runTargetAmbiguous`). No run was made, so the plan's history stays as it was.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartProblemView {
+    pub title: String,
+    /// The daemon's reason in plain words; the ambiguous case names the candidates.
+    pub message: String,
+    pub tone: Tone,
+    /// The button that fixes it: opens the project and repository picker
+    /// (`Intent::ChangePlanProject`).
+    pub action_label: String,
 }
 
 /// The plan's run configuration: which agent runs it, on which model and effort.
@@ -321,6 +335,9 @@ pub struct PlanDetailView {
     pub can_start_run: bool,
     /// Why starting is disabled; set whenever `can_start_run` is false.
     pub start_disabled_reason: Option<String>,
+    /// The daemon refused the last start because the plan has no repository to run in, or
+    /// several; cleared when the plan's project or repository changes, or on the next start.
+    pub start_problem: Option<StartProblemView>,
     pub can_cancel_run: bool,
     /// Why cancelling is disabled; set whenever `can_cancel_run` is false.
     pub cancel_disabled_reason: Option<String>,
@@ -375,6 +392,8 @@ pub struct PlanDetailScreen {
     from_cache: bool,
     not_found: bool,
     starting: bool,
+    /// The run-target conflict the last start was refused with.
+    start_conflict: Option<Conflict>,
     cancelling: bool,
     online: bool,
     error: Option<String>,
@@ -408,6 +427,7 @@ impl PlanDetailScreen {
             from_cache: false,
             not_found: false,
             starting: false,
+            start_conflict: None,
             cancelling: false,
             online: false,
             error: None,
@@ -433,6 +453,12 @@ impl PlanDetailScreen {
 
     pub(crate) fn set_catalog(&mut self, catalog: &Catalog) {
         self.catalog = catalog.clone();
+    }
+
+    /// Whether the project and repository picker is open.
+    #[must_use]
+    pub(crate) const fn editing_project(&self) -> bool {
+        self.project_edit.is_some()
     }
 
     #[must_use]
@@ -483,6 +509,12 @@ impl PlanDetailScreen {
     }
 
     fn set_plan(&mut self, plan: Plan) {
+        // A new project or repository may give the plan somewhere to run: the refusal is old news.
+        if self.plan.as_ref().is_some_and(|old| {
+            old.project_id != plan.project_id || old.repository_id != plan.repository_id
+        }) {
+            self.start_conflict = None;
+        }
         self.plan_doc = description_doc(plan.description.as_deref());
         self.plan = Some(plan);
     }
@@ -680,16 +712,28 @@ impl PlanDetailScreen {
                     return Vec::new();
                 }
                 self.starting = true;
+                self.start_conflict = None;
                 vec![Effect::StartRun { plan_id }]
             }
             Event::RunStarted { run } if run.plan_id == plan_id => {
                 self.starting = false;
+                self.start_conflict = None;
                 self.runs.retain(|r| r.id != run.id);
                 self.runs.insert(0, run);
                 Vec::new()
             }
             Event::StartFailed { failure } => {
                 self.starting = false;
+                // Nowhere to run is shown where start was pressed, with the fix; no toast.
+                if let Some(conflict) = failure.conflict.as_deref().filter(|c| {
+                    matches!(
+                        c,
+                        Conflict::RunTargetNone { .. } | Conflict::RunTargetAmbiguous { .. }
+                    )
+                }) {
+                    self.start_conflict = Some(conflict.clone());
+                    return Vec::new();
+                }
                 Toast::action_failed_retry(
                     "Could not start the run",
                     &failure,
@@ -1353,6 +1397,7 @@ impl PlanDetailScreen {
             run_config,
             can_start_run: start_disabled_reason.is_none(),
             start_disabled_reason,
+            start_problem: self.start_conflict.as_ref().map(start_problem),
             can_cancel_run: cancel_disabled_reason.is_none(),
             cancel_disabled_reason,
             loading: self.loading,
@@ -1381,6 +1426,16 @@ impl PlanDetailScreen {
 }
 
 /// One run as a row.
+/// The inline notice for a start the daemon refused for want of a single repository.
+fn start_problem(conflict: &Conflict) -> StartProblemView {
+    StartProblemView {
+        title: "The run did not start".to_owned(),
+        message: conflict_message(conflict),
+        tone: Tone::Warning,
+        action_label: "Pick a repository".to_owned(),
+    }
+}
+
 fn run_row(r: &PlanRun) -> RunRowView {
     RunRowView {
         id: r.id.to_string(),
@@ -1719,6 +1774,55 @@ mod tests {
             Some("A run is already in progress")
         );
         assert!(view.can_cancel_run);
+    }
+
+    #[test]
+    fn a_start_refused_for_several_repositories_names_them_until_the_plan_picks_one() {
+        let (mut screen, plan, _) = loaded(&[WorkStatus::Pending], Vec::new());
+        let repository = |name: &str| ot_client::domain::Repository {
+            id: RepositoryId::new_v7(),
+            name: name.to_owned(),
+            remote_url: None,
+            default_branch: None,
+            created_at: UnixMillis(1),
+            updated_at: UnixMillis(1),
+            archived_at: None,
+        };
+        let (apex, web) = (repository("apex"), repository("web"));
+        screen.update(Event::StartTapped);
+        let effects = screen.update(Event::StartFailed {
+            failure: ClientFailure::conflict(Conflict::RunTargetAmbiguous {
+                plan_id: plan.id,
+                project_id: ProjectId::new_v7(),
+                candidates: vec![apex.clone(), web],
+            }),
+        });
+        assert_eq!(effects, [], "no toast: the reason is shown inline");
+        let view = screen.view();
+        let problem = view.start_problem.expect("the refusal");
+        assert_eq!(
+            problem.message,
+            "This plan could run in 2 repositories (apex, web). Pick one on the plan."
+        );
+        assert_eq!(problem.action_label, "Pick a repository");
+        assert!(view.can_start_run && view.runs.is_empty());
+
+        // Picking a repository makes the refusal old news.
+        let mut picked = plan;
+        picked.repository_id = Some(apex.id.to_string());
+        screen.update(Event::PlanUpdated { plan: picked });
+        assert_eq!(screen.view().start_problem, None);
+    }
+
+    #[test]
+    fn another_start_failure_is_still_a_toast() {
+        let (mut screen, _, _) = loaded(&[WorkStatus::Pending], Vec::new());
+        screen.update(Event::StartTapped);
+        let effects = screen.update(Event::StartFailed {
+            failure: ClientFailure::new(crate::client::FailureKind::Other, "disk full"),
+        });
+        assert!(!effects.is_empty());
+        assert_eq!(screen.view().start_problem, None);
     }
 
     #[test]

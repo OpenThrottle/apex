@@ -786,7 +786,12 @@ async fn the_overview_lists_slots_active_paused_recent_and_chains() -> anyhow::R
     let root = parent(&module, json!({ "autoStartChildren": false })).await?;
     let child = delegate(&module, root, plan(&module, "child").await?, json!({})).await?;
     let gone = plan(&module, "gone").await?;
-    let stopped = call(&module, "loop.start", json!({ "planId": gone })).await?;
+    let stopped = call(
+        &module,
+        "loop.start",
+        json!({ "planId": gone, "driver": "stub" }),
+    )
+    .await?;
     call(&module, "loop.stop", json!({ "id": stopped["loop"]["id"] })).await?;
     let queued = chain(&module, "Later", &[plan(&module, "queued").await?]).await?;
 

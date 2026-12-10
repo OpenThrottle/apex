@@ -22354,6 +22354,7 @@ public struct PlanDetailView: Equatable, Hashable {
     public var runConfig: RunConfigView
     public var canStartRun: Bool
     public var startDisabledReason: String?
+    public var startProblem: StartProblemView?
     public var canCancelRun: Bool
     public var cancelDisabledReason: String?
     public var loading: Bool
@@ -22376,7 +22377,7 @@ public struct PlanDetailView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(planId: String, title: String, statusLabel: String, tone: Tone, description: String?, descriptionDoc: Document?, references: [ReferenceView], issues: [PlanIssueView], summary: String?, author: String, category: String, assignee: String?, repository: String?, repositoryId: String?, project: ProjectRefView?, canChangeProject: Bool, changeProjectDisabledReason: String?, projectEdit: PlanProjectEditView?, createdAtMs: Int64, updatedAtMs: Int64, subtitle: String, progress: Float, tasks: [TaskDetailRowView], runs: [RunRowView], activeRunId: String?, runConfig: RunConfigView, canStartRun: Bool, startDisabledReason: String?, canCancelRun: Bool, cancelDisabledReason: String?, loading: Bool, stale: Bool, banner: String?, bannerTone: Tone, inspectorOpen: Bool, dock: DockView, tab: PlanTab, tabs: [UnderlineTabView], pillLabel: String, pillTone: Tone, meta: [String], segments: [SegmentView], progressLabel: String, taskGroups: [TaskGroupView], runBanner: RunBannerView?, latestRun: RunRowView?, runSummary: String) {
+    public init(planId: String, title: String, statusLabel: String, tone: Tone, description: String?, descriptionDoc: Document?, references: [ReferenceView], issues: [PlanIssueView], summary: String?, author: String, category: String, assignee: String?, repository: String?, repositoryId: String?, project: ProjectRefView?, canChangeProject: Bool, changeProjectDisabledReason: String?, projectEdit: PlanProjectEditView?, createdAtMs: Int64, updatedAtMs: Int64, subtitle: String, progress: Float, tasks: [TaskDetailRowView], runs: [RunRowView], activeRunId: String?, runConfig: RunConfigView, canStartRun: Bool, startDisabledReason: String?, startProblem: StartProblemView?, canCancelRun: Bool, cancelDisabledReason: String?, loading: Bool, stale: Bool, banner: String?, bannerTone: Tone, inspectorOpen: Bool, dock: DockView, tab: PlanTab, tabs: [UnderlineTabView], pillLabel: String, pillTone: Tone, meta: [String], segments: [SegmentView], progressLabel: String, taskGroups: [TaskGroupView], runBanner: RunBannerView?, latestRun: RunRowView?, runSummary: String) {
         self.planId = planId
         self.title = title
         self.statusLabel = statusLabel
@@ -22405,6 +22406,7 @@ public struct PlanDetailView: Equatable, Hashable {
         self.runConfig = runConfig
         self.canStartRun = canStartRun
         self.startDisabledReason = startDisabledReason
+        self.startProblem = startProblem
         self.canCancelRun = canCancelRun
         self.cancelDisabledReason = cancelDisabledReason
         self.loading = loading
@@ -22470,6 +22472,7 @@ public struct FfiConverterTypePlanDetailView: FfiConverterRustBuffer {
                 runConfig: FfiConverterTypeRunConfigView.read(from: &buf), 
                 canStartRun: FfiConverterBool.read(from: &buf), 
                 startDisabledReason: FfiConverterOptionString.read(from: &buf), 
+                startProblem: FfiConverterOptionTypeStartProblemView.read(from: &buf), 
                 canCancelRun: FfiConverterBool.read(from: &buf), 
                 cancelDisabledReason: FfiConverterOptionString.read(from: &buf), 
                 loading: FfiConverterBool.read(from: &buf), 
@@ -22521,6 +22524,7 @@ public struct FfiConverterTypePlanDetailView: FfiConverterRustBuffer {
         FfiConverterTypeRunConfigView.write(value.runConfig, into: &buf)
         FfiConverterBool.write(value.canStartRun, into: &buf)
         FfiConverterOptionString.write(value.startDisabledReason, into: &buf)
+        FfiConverterOptionTypeStartProblemView.write(value.startProblem, into: &buf)
         FfiConverterBool.write(value.canCancelRun, into: &buf)
         FfiConverterOptionString.write(value.cancelDisabledReason, into: &buf)
         FfiConverterBool.write(value.loading, into: &buf)
@@ -36714,6 +36718,68 @@ public func FfiConverterTypeStagedIssueView_lift(_ buf: RustBuffer) throws -> St
 #endif
 @Sendable public func FfiConverterTypeStagedIssueView_lower(_ value: StagedIssueView) -> RustBuffer {
     return FfiConverterTypeStagedIssueView.lower(value)
+}
+
+
+public struct StartProblemView: Equatable, Hashable {
+    public var title: String
+    public var message: String
+    public var tone: Tone
+    public var actionLabel: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(title: String, message: String, tone: Tone, actionLabel: String) {
+        self.title = title
+        self.message = message
+        self.tone = tone
+        self.actionLabel = actionLabel
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension StartProblemView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeStartProblemView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StartProblemView {
+        return
+            try StartProblemView(
+                title: FfiConverterString.read(from: &buf), 
+                message: FfiConverterString.read(from: &buf), 
+                tone: FfiConverterTypeTone.read(from: &buf), 
+                actionLabel: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: StartProblemView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterString.write(value.message, into: &buf)
+        FfiConverterTypeTone.write(value.tone, into: &buf)
+        FfiConverterString.write(value.actionLabel, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStartProblemView_lift(_ buf: RustBuffer) throws -> StartProblemView {
+    return try FfiConverterTypeStartProblemView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeStartProblemView_lower(_ value: StartProblemView) -> RustBuffer {
+    return FfiConverterTypeStartProblemView.lower(value)
 }
 
 
@@ -65988,6 +66054,30 @@ fileprivate struct FfiConverterOptionTypeStagedIssueView: FfiConverterRustBuffer
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeStagedIssueView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeStartProblemView: FfiConverterRustBuffer {
+    typealias SwiftType = StartProblemView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeStartProblemView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeStartProblemView.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }

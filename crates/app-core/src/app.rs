@@ -4252,7 +4252,18 @@ impl App {
             Intent::RemoveProjectAvatar => self.editor_intent(project_editor::Event::RemoveAvatar),
             Intent::SaveProject => self.editor_intent(project_editor::Event::SaveTapped),
             Intent::SetPlanTab { tab } => self.detail_intent(detail::Event::TabPicked(tab)),
-            Intent::ChangePlanProject => self.detail_intent(detail::Event::ChangeProjectTapped),
+            Intent::ChangePlanProject => {
+                let mut effects = self.detail_intent(detail::Event::ChangeProjectTapped);
+                // The picker is drawn in the inspector: a closed one opens to show it.
+                let picker_open = self
+                    .detail
+                    .as_ref()
+                    .is_some_and(detail::PlanDetailScreen::editing_project);
+                if picker_open && !self.composer.inspector_open(self.width) {
+                    effects.extend(self.composer.set_inspector_open(self.width, true));
+                }
+                effects
+            }
             Intent::PickPlanProject { project_id } => {
                 match project_id.map(|text| text.parse::<ProjectId>()) {
                     Some(Ok(id)) => self.detail_intent(detail::Event::ProjectPicked(Some(id))),

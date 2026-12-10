@@ -443,4 +443,46 @@ mod tests {
             repositories.to_string()
         );
     }
+
+    /// `run.start` and `delegate_plan` refuse a plan with nowhere to run (plan 01a239ed): the
+    /// agent hears the reason and the fix, and for several repositories which ones to pick from.
+    #[test]
+    fn a_refused_run_target_says_how_to_give_the_plan_a_repository() {
+        use ot_client::domain::{PlanId, ProjectId, Repository, RepositoryId, UnixMillis};
+        let plan_id = PlanId::new_v7();
+        let none = conflict_message(Conflict::RunTargetNone {
+            plan_id,
+            project_id: None,
+        });
+        assert_eq!(
+            none,
+            format!(
+                "plan {plan_id} has no repository to run in: set one on the plan or its project \
+                 (set a repository on the plan or its project)"
+            )
+        );
+        let repository = |name: &str| Repository {
+            id: RepositoryId::new_v7(),
+            name: name.to_owned(),
+            remote_url: None,
+            default_branch: None,
+            created_at: UnixMillis(1),
+            updated_at: UnixMillis(1),
+            archived_at: None,
+        };
+        let (apex, web) = (repository("apex"), repository("web"));
+        let ambiguous = conflict_message(Conflict::RunTargetAmbiguous {
+            plan_id,
+            project_id: ProjectId::new_v7(),
+            candidates: vec![apex.clone(), web.clone()],
+        });
+        assert_eq!(
+            ambiguous,
+            format!(
+                "plan {plan_id} could run in 2 repositories: pick one on the plan \
+                 (set the plan's repository to one of: apex ({}), web ({}))",
+                apex.id, web.id
+            )
+        );
+    }
 }

@@ -1913,3 +1913,61 @@ async fn a_plan_resolves_its_references_in_one_call_and_opens_them() -> anyhow::
         .await?;
     Ok(())
 }
+
+/// A start the daemon refuses because the plan has no repository to run in (plan 01a239ed) is
+/// shown on the detail where start was pressed, not as a toast or a failed run: no run joins the
+/// plan's history, and the notice's button opens the repository picker in the inspector.
+#[tokio::test]
+async fn a_start_with_nowhere_to_run_is_refused_inline_with_the_fix() -> anyhow::Result<()> {
+    let daemon = MemoryDaemon::new(quick_demo());
+    let plan_id = daemon.bench_plan_id();
+    daemon.refuse_start(
+        plan_id,
+        ot_client::Conflict::RunTargetNone {
+            plan_id,
+            project_id: None,
+        },
+    );
+    let (controller, frames) = start(&daemon, options(None));
+    frames.until("online", |v| v.connection.online).await?;
+    controller.intent(Intent::OpenPlan {
+        plan_id: plan_id.to_string(),
+    });
+    let view = frames
+        .until("the plan detail", |v| {
+            detail(v).is_some_and(|d| d.can_start_run && !d.tasks.is_empty())
+        })
+        .await?;
+    let runs_before = detail(&view).map(|d| d.runs.len());
+    controller.intent(Intent::SetInspectorOpen { open: false });
+    controller.intent(Intent::StartRun);
+
+    let view = frames
+        .until("the refusal", |v| {
+            detail(v).is_some_and(|d| d.start_problem.is_some())
+        })
+        .await?;
+    let screen = detail(&view).ok_or_else(|| anyhow::anyhow!("detail"))?;
+    let problem = screen
+        .start_problem
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("start problem"))?;
+    assert_eq!(
+        problem.message,
+        "This plan has no repository to run in. Set one on the plan or its project."
+    );
+    assert_eq!(problem.action_label, "Pick a repository");
+    assert_eq!(screen.runs.len(), runs_before.unwrap_or_default(), "no run");
+    assert!(screen.active_run_id.is_none());
+    assert!(screen.can_start_run, "start can be pressed again");
+    assert!(view.toasts.is_empty(), "shown inline, not as a toast");
+    assert!(run(&view).is_none(), "the detail stays on screen");
+
+    controller.intent(Intent::ChangePlanProject);
+    frames
+        .until("the picker, in an open inspector", |v| {
+            detail(v).is_some_and(|d| d.project_edit.is_some() && d.inspector_open)
+        })
+        .await?;
+    Ok(())
+}
