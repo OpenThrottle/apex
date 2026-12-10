@@ -15,11 +15,11 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use ot_client::domain::{
-    AgentAccountRecord, AgentSession, CHILD_REQUEST_EVENT, Chat, ChatAgentEvent, ChatChild,
-    ChatEvent, ChatId, ChatIssueLink, ChatListItem, ChatRuleId, ChatRunOutcome, ChatTurn,
-    ChatTurnId, ChatTurnKind, ChildRequest, ChildState, PermissionAnswer, PermissionChoice,
-    PermissionResolvedBy, Question, QuestionAnswers, RepositoryId, TurnStatus, Visual,
-    is_visual_tool, mcp_tool_parts,
+    AgentAccountRecord, AgentSession, AttachmentId, CHILD_REQUEST_EVENT, Chat, ChatAgentEvent,
+    ChatChild, ChatEvent, ChatId, ChatIssueLink, ChatListItem, ChatRuleId, ChatRunOutcome,
+    ChatTurn, ChatTurnId, ChatTurnKind, ChildRequest, ChildState, PermissionAnswer,
+    PermissionChoice, PermissionResolvedBy, Question, QuestionAnswers, RepositoryId, TurnStatus,
+    Visual, is_visual_tool, mcp_tool_parts,
 };
 use ot_client::{
     AgentSessionChange, CHILD_STARTED_EVENT, ChatAppResolution, ChatSent, ChatSession,
@@ -49,6 +49,7 @@ mod activity;
 mod apps;
 mod request_card;
 use self::activity::{OpenState, StepBody, StepSource};
+use crate::attachments::TurnAttachmentView;
 use crate::common::{Clock, OFFLINE_REASON, Tone, clip, when_label};
 use crate::composer::ComposerView;
 use crate::composer_editor::{PromptSegment, prompt_segments};
@@ -143,6 +144,12 @@ impl ToolCategory {
 pub enum Event {
     /// The conversation came into view: load it.
     Opened,
+    /// A sent image asked for with [`Effect::LoadAttachment`] is in the image cache (`loaded`), or
+    /// could not be fetched.
+    AttachmentLoaded {
+        id: AttachmentId,
+        loaded: bool,
+    },
     /// Load the newest turns again and follow from there (after a reconnect).
     Refresh,
     LoadEarlier,
@@ -625,6 +632,9 @@ pub struct TurnView {
     pub rewind_disabled_reason: Option<String>,
     /// "Copy": copies `prompt`.
     pub copy_label: String,
+    /// The images the turn sent, in order: thumbnails under the prompt. Draw each from the image
+    /// cache by its `id` once `loaded`.
+    pub attachments: Vec<TurnAttachmentView>,
 }
 
 /// A follow-up waiting behind the running turn.
@@ -1345,6 +1355,9 @@ pub struct ConversationScreen {
     from_cache: bool,
     /// The MCP Apps the thread's tool calls show, and its surfaces' links.
     apps: apps::Apps,
+    /// The sent images asked for (plan b8f7f54e): `None` while fetching, then whether they are in
+    /// the image cache.
+    images: HashMap<AttachmentId, Option<bool>>,
     /// The chat's agent sessions, oldest first: from `chat.turns`, then the stream.
     agent_sessions: Vec<AgentSession>,
     /// A session command is on its way to the daemon.
@@ -1422,6 +1435,7 @@ impl ConversationScreen {
             ticking: false,
             from_cache: false,
             apps: apps::Apps::default(),
+            images: HashMap::new(),
             agent_sessions: Vec::new(),
             session_command: None,
             children: Vec::new(),
@@ -1728,6 +1742,7 @@ impl ConversationScreen {
         let reads_again = matches!(event, Event::Opened | Event::Refresh);
         let mut effects = self.apply(event);
         effects.extend(self.resolve_apps());
+        effects.extend(self.load_images());
         effects.extend(self.update_repositories(&open_before, reads_again));
         effects
     }
@@ -1755,6 +1770,23 @@ impl ConversationScreen {
             // The marker turn is new, and the repositories moved.
             effects.extend(self.load());
             effects.extend(self.changes.update(chat_changes::Event::TurnSettled));
+        }
+        effects
+    }
+
+    /// Ask for the images of the turns that sent some, once each (plan b8f7f54e).
+    fn load_images(&mut self) -> Vec<Effect> {
+        if !self.online {
+            return Vec::new();
+        }
+        let mut effects = Vec::new();
+        for attachment in self.turns.iter().flat_map(|t| &t.turn.attachments) {
+            if let std::collections::hash_map::Entry::Vacant(entry) =
+                self.images.entry(attachment.id)
+            {
+                entry.insert(None);
+                effects.push(Effect::LoadAttachment { id: attachment.id });
+            }
         }
         effects
     }
@@ -1821,6 +1853,12 @@ impl ConversationScreen {
 
     fn apply(&mut self, event: Event) -> Vec<Effect> {
         match event {
+            Event::AttachmentLoaded { id, loaded } => {
+                if self.images.contains_key(&id) {
+                    self.images.insert(id, Some(loaded));
+                }
+                Vec::new()
+            }
             Event::Changes { chat_id, event } => {
                 if self.is_mine(chat_id) {
                     self.changes.update(event)
@@ -2334,6 +2372,8 @@ impl ConversationScreen {
                         plan_id: None,
                         browser: None,
                     },
+                    // An image belongs to the turn that sent it: a retry runs without it.
+                    attachments: Vec::new(),
                 };
                 self.retrying = true;
                 vec![effect]
@@ -3086,6 +3126,20 @@ impl ConversationScreen {
             copy_label: "Copy".to_owned(),
             can_rewind: rewind_block.is_none(),
             rewind_disabled_reason: rewind_block,
+            attachments: turn
+                .attachments
+                .iter()
+                .map(|a| {
+                    let state = self.images.get(&a.id).copied().flatten();
+                    TurnAttachmentView {
+                        id: a.id.to_string(),
+                        file_name: a.file_name.clone(),
+                        mime: a.mime.as_str().to_owned(),
+                        loaded: state == Some(true),
+                        failed: state == Some(false),
+                    }
+                })
+                .collect(),
         }
     }
 
@@ -3468,6 +3522,7 @@ fn app_message(chat_id: ChatId, text: String) -> Effect {
         prompt: text,
         driver: None,
         settings: TurnSettings::default(),
+        attachments: Vec::new(),
     }
 }
 
@@ -3622,6 +3677,7 @@ pub(crate) mod tests {
             cancel_requested_at: None,
             agent_account: None,
             kind: Default::default(),
+            attachments: Vec::new(),
         }
     }
 
@@ -3709,6 +3765,70 @@ pub(crate) mod tests {
     fn started(screen: &mut ConversationScreen) {
         let generation = screen.stream_generation;
         screen.update(Event::StreamStarted { generation });
+    }
+
+    #[test]
+    fn a_turns_images_are_fetched_once_and_show_when_loaded() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let mut t1 = turn(chat.id, 1, TurnStatus::Completed, "look");
+        let image = |name: &str| ot_client::domain::Attachment {
+            id: AttachmentId::new_v7(),
+            mime: ot_client::domain::AttachmentMime::Png,
+            byte_size: 3,
+            file_name: name.to_owned(),
+            created_at: UnixMillis(0),
+            turn_id: Some(t1.id),
+        };
+        let (a, b) = (image("a.png"), image("b.png"));
+        t1.attachments = vec![a.clone(), b.clone()];
+        let effects = open(&mut screen, page(vec![(t1, Vec::new())], None, 1));
+        let asked: Vec<&Effect> = effects
+            .iter()
+            .filter(|e| matches!(e, Effect::LoadAttachment { .. }))
+            .collect();
+        assert_eq!(
+            asked,
+            [
+                &Effect::LoadAttachment { id: a.id },
+                &Effect::LoadAttachment { id: b.id }
+            ]
+        );
+        let shown = |screen: &ConversationScreen| {
+            view(screen).turns[0]
+                .attachments
+                .iter()
+                .map(|t| (t.file_name.clone(), t.loaded, t.failed))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            shown(&screen),
+            [
+                ("a.png".to_owned(), false, false),
+                ("b.png".to_owned(), false, false)
+            ]
+        );
+        let again = screen.update(Event::AttachmentLoaded {
+            id: a.id,
+            loaded: true,
+        });
+        assert!(
+            !again
+                .iter()
+                .any(|e| matches!(e, Effect::LoadAttachment { .. })),
+            "asked once"
+        );
+        screen.update(Event::AttachmentLoaded {
+            id: b.id,
+            loaded: false,
+        });
+        assert_eq!(
+            shown(&screen),
+            [
+                ("a.png".to_owned(), true, false),
+                ("b.png".to_owned(), false, true)
+            ]
+        );
     }
 
     #[test]
@@ -4620,6 +4740,7 @@ pub(crate) mod tests {
                     plan_id: None,
                     browser: None,
                 },
+                attachments: Vec::new(),
             }]
         );
         assert_eq!(

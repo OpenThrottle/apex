@@ -214,7 +214,7 @@ async fn a_subject_is_kept_on_the_turn_and_a_missing_plan_is_refused() -> anyhow
         })
     };
     let missing = client
-        .chat_send(None, "hi".to_owned(), None, about(PlanId::new_v7()))
+        .chat_send(None, "hi".to_owned(), None, about(PlanId::new_v7()), None)
         .await;
     assert!(is_code(&missing, codes::NOT_FOUND));
     assert!(
@@ -226,7 +226,7 @@ async fn a_subject_is_kept_on_the_turn_and_a_missing_plan_is_refused() -> anyhow
     );
 
     let sent = client
-        .chat_send(None, "hi".to_owned(), None, about(plan.id))
+        .chat_send(None, "hi".to_owned(), None, about(plan.id), None)
         .await?;
     assert_eq!(sent.turn.subject.map(|s| s.plan_id), Some(plan.id));
     Ok(())
@@ -256,7 +256,13 @@ async fn a_send_with_no_chat_and_a_plan_creates_the_plans_chat() -> anyhow::Resu
 
     // An unknown plan is NOT_FOUND and nothing is created.
     let missing = client
-        .chat_send(None, "hi".to_owned(), None, for_plan(PlanId::new_v7()))
+        .chat_send(
+            None,
+            "hi".to_owned(),
+            None,
+            for_plan(PlanId::new_v7()),
+            None,
+        )
         .await;
     assert!(is_code(&missing, codes::NOT_FOUND));
     assert!(
@@ -268,7 +274,7 @@ async fn a_send_with_no_chat_and_a_plan_creates_the_plans_chat() -> anyhow::Resu
     );
 
     let sent = client
-        .chat_send(None, "hi".to_owned(), None, for_plan(plan.id))
+        .chat_send(None, "hi".to_owned(), None, for_plan(plan.id), None)
         .await?;
     assert_eq!(sent.chat.plan_id, Some(plan.id));
     assert_eq!(
@@ -293,6 +299,7 @@ async fn a_send_with_no_chat_and_a_plan_creates_the_plans_chat() -> anyhow::Resu
             "more".to_owned(),
             None,
             for_plan(other.id),
+            None,
         )
         .await?;
     assert_eq!(again.chat.plan_id, Some(plan.id));
@@ -324,6 +331,7 @@ async fn send_validates_against_the_driver_and_the_registry() -> anyhow::Result<
                 plan_id: None,
                 browser: None,
             }),
+            None,
         )
     };
     // No target when one is required, an unknown checkout, too many, an unlisted model or effort.
@@ -343,7 +351,7 @@ async fn send_validates_against_the_driver_and_the_registry() -> anyhow::Result<
         codes::INVALID
     ));
     let blank = client
-        .chat_send(None, "  ".to_owned(), None, on(target))
+        .chat_send(None, "  ".to_owned(), None, on(target), None)
         .await;
     assert!(is_code(&blank, codes::INVALID));
 
@@ -366,7 +374,7 @@ async fn the_first_send_creates_and_titles_the_chat_and_later_sends_queue() -> a
     let target = checkout(&client, dir.path()).await?;
 
     let long = format!("explain {}", "the build pipeline ".repeat(10));
-    let first = client.chat_send(None, long, None, on(target)).await?;
+    let first = client.chat_send(None, long, None, on(target), None).await?;
     assert!(!first.queued && first.turn.job_id.is_some());
     assert_eq!(first.turn.seq, 1);
     assert!(first.chat.title.chars().count() <= 80 && first.chat.title.starts_with("explain the"));
@@ -384,6 +392,7 @@ async fn the_first_send_creates_and_titles_the_chat_and_later_sends_queue() -> a
                 access: Some(ChatAccess::AutoAcceptEdits),
                 ..TurnSettings::default()
             }),
+            None,
         )
         .await?;
     assert!(second.queued && second.turn.job_id.is_none());
@@ -446,7 +455,7 @@ async fn cancel_and_send_now() -> anyhow::Result<()> {
     let client = otd.unix().await?;
     let target = checkout(&client, dir.path()).await?;
     let first = client
-        .chat_send(None, "one".to_owned(), None, on(target))
+        .chat_send(None, "one".to_owned(), None, on(target), None)
         .await?;
     let id = first.chat.id;
 
@@ -461,11 +470,11 @@ async fn cancel_and_send_now() -> anyhow::Result<()> {
     // Idle again: the next send runs now; a follow-up queues; send-now takes the job and
     // cancels the one in flight, then runs.
     let two = client
-        .chat_send(Some(id), "two".to_owned(), None, None)
+        .chat_send(Some(id), "two".to_owned(), None, None, None)
         .await?;
     assert!(!two.queued);
     let three = client
-        .chat_send(Some(id), "three".to_owned(), None, None)
+        .chat_send(Some(id), "three".to_owned(), None, None, None)
         .await?;
     assert!(three.queued);
     let now = client.chat_queue_send_now(three.turn.id).await?;
@@ -585,7 +594,7 @@ async fn a_chat_subscription_replays_over_both_transports() -> anyhow::Result<()
     let writer = otd.unix().await?;
     let target = checkout(&writer, dir.path()).await?;
     let first = writer
-        .chat_send(None, "hello".to_owned(), None, on(target))
+        .chat_send(None, "hello".to_owned(), None, on(target), None)
         .await?;
     let id = first.chat.id;
     let missing = writer
@@ -603,7 +612,7 @@ async fn a_chat_subscription_replays_over_both_transports() -> anyhow::Result<()
     assert_eq!(event.kind, "turnAdded");
 
     writer
-        .chat_send(Some(id), "again".to_owned(), None, None)
+        .chat_send(Some(id), "again".to_owned(), None, None, None)
         .await?;
     // The runner's turnUpdated for the first turn may come first; the second turn's turnAdded
     // arrives live, after the replay, exactly once.
@@ -713,6 +722,7 @@ async fn real_chat_resumes(driver: &str, model: &str, effort: Option<&str>) -> a
             "Remember the word ZEPHYR. Reply with only the word OK.".to_owned(),
             Some(driver.to_owned()),
             settings(target),
+            None,
         )
         .await?;
     let id = first.chat.id;
@@ -748,6 +758,7 @@ async fn real_chat_resumes(driver: &str, model: &str, effort: Option<&str>) -> a
             "Which word did I ask you to remember? Reply with only that word.".to_owned(),
             None,
             None,
+            None,
         )
         .await?;
     let two = settled_last_turn(&client, id).await?;
@@ -772,6 +783,7 @@ async fn real_chat_resumes(driver: &str, model: &str, effort: Option<&str>) -> a
         .chat_send(
             Some(id),
             "Say the remembered word once more, only the word.".to_owned(),
+            None,
             None,
             None,
         )
@@ -952,7 +964,7 @@ async fn a_running_chat_can_be_archived_and_unarchived() -> anyhow::Result<()> {
     let mut list = client.chat_subscribe_list(None).await?;
 
     let sent = client
-        .chat_send(None, "first".to_owned(), None, on(target))
+        .chat_send(None, "first".to_owned(), None, on(target), None)
         .await?;
     let id = sent.chat.id;
     wait_for_statuses(&client, id, &[TurnStatus::Running]).await?;
@@ -972,7 +984,7 @@ async fn a_running_chat_can_be_archived_and_unarchived() -> anyhow::Result<()> {
     // A send to an archived chat is refused; unarchiving brings it back.
     assert!(is_code(
         &client
-            .chat_send(Some(id), "more".to_owned(), None, None)
+            .chat_send(Some(id), "more".to_owned(), None, None, None)
             .await,
         codes::CHAT_ARCHIVED
     ));
@@ -994,7 +1006,7 @@ async fn unread_is_set_when_a_turn_settles_and_cleared_by_send_and_mark_read() -
     let mut list = client.chat_subscribe_list(None).await?;
 
     let sent = client
-        .chat_send(None, "go".to_owned(), None, on(target))
+        .chat_send(None, "go".to_owned(), None, on(target), None)
         .await?;
     let id = sent.chat.id;
     assert!(!sent.chat.unread);
@@ -1033,7 +1045,7 @@ async fn unread_is_set_when_a_turn_settles_and_cleared_by_send_and_mark_read() -
 
     // Sending is looking: it clears the flag.
     let again = client
-        .chat_send(Some(id), "again".to_owned(), None, on(target))
+        .chat_send(Some(id), "again".to_owned(), None, on(target), None)
         .await?;
     assert!(!again.chat.unread);
     list_item_where(&mut list, id, |i| !i.chat.unread).await?;
@@ -1129,7 +1141,13 @@ async fn a_fork_copies_the_thread_and_its_first_turn_forks_the_session() -> anyh
     ));
 
     let sent = client
-        .chat_send(None, "Remember the word heron".to_owned(), None, on(target))
+        .chat_send(
+            None,
+            "Remember the word heron".to_owned(),
+            None,
+            on(target),
+            None,
+        )
         .await?;
     let source = sent.chat.id;
     wait_for_statuses(&client, source, &[TurnStatus::Completed]).await?;
@@ -1236,7 +1254,7 @@ async fn a_fork_copies_the_thread_and_its_first_turn_forks_the_session() -> anyh
 
     // The fork's first turn forks the source's session; the CLI reports its own.
     client
-        .chat_send(Some(fork.id), "And now?".to_owned(), None, on(target))
+        .chat_send(Some(fork.id), "And now?".to_owned(), None, on(target), None)
         .await?;
     wait_for_statuses(
         &client,
@@ -1267,7 +1285,13 @@ async fn a_fork_copies_the_thread_and_its_first_turn_forks_the_session() -> anyh
 
     // From then on the fork resumes its own session, with no fork flag.
     client
-        .chat_send(Some(fork.id), "Once more".to_owned(), None, on(target))
+        .chat_send(
+            Some(fork.id),
+            "Once more".to_owned(),
+            None,
+            on(target),
+            None,
+        )
         .await?;
     wait_for_statuses(
         &client,
@@ -1314,7 +1338,13 @@ async fn clear_starts_a_new_session_and_restart_resumes_the_same_one() -> anyhow
     ));
 
     let sent = client
-        .chat_send(None, "Remember the word heron".to_owned(), None, on(target))
+        .chat_send(
+            None,
+            "Remember the word heron".to_owned(),
+            None,
+            on(target),
+            None,
+        )
         .await?;
     let chat = sent.chat.id;
     wait_for_statuses(&client, chat, &[TurnStatus::Completed]).await?;
@@ -1340,6 +1370,7 @@ async fn clear_starts_a_new_session_and_restart_resumes_the_same_one() -> anyhow
             "What was the word?".to_owned(),
             None,
             on(target),
+            None,
         )
         .await?;
     wait_for_statuses(
@@ -1362,7 +1393,7 @@ async fn clear_starts_a_new_session_and_restart_resumes_the_same_one() -> anyhow
     assert_eq!(restarted.ended.end_reason, Some(AgentSessionEnd::Restarted));
     assert_eq!(restarted.started.session_id.as_deref(), Some(PLAIN_SESSION));
     client
-        .chat_send(Some(chat), "And now?".to_owned(), None, on(target))
+        .chat_send(Some(chat), "And now?".to_owned(), None, on(target), None)
         .await?;
     wait_for_statuses(
         &client,

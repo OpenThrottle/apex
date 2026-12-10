@@ -260,6 +260,7 @@ where
                 methods.local.clone()
             };
             let mut service = Server::builder()
+                .set_config(message_limits(ServerConfig::builder()).build())
                 .to_service_builder()
                 .build(chosen, conn_stop);
             match service.call(request).await {
@@ -276,6 +277,15 @@ where
             tracing::debug!(%err, "connection closed");
         }
     });
+}
+
+/// Room for the largest message either way: an attachment upload or read (plan b8f7f54e).
+fn message_limits(
+    builder: jsonrpsee::server::ServerConfigBuilder,
+) -> jsonrpsee::server::ServerConfigBuilder {
+    builder
+        .max_request_body_size(ot_api::MAX_RPC_MESSAGE_BYTES)
+        .max_response_body_size(ot_api::MAX_RPC_MESSAGE_BYTES)
 }
 
 /// The methods of an agent's connection: its client's tier when it presents a token (watching for
@@ -450,7 +460,7 @@ impl TcpRouter {
             }
         };
         let mut service = Server::builder()
-            .set_config(ServerConfig::builder().ws_only().build())
+            .set_config(message_limits(ServerConfig::builder()).ws_only().build())
             .to_service_builder()
             .build(methods, self.conn_stop.clone());
         match service.call(request).await {

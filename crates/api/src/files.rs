@@ -1,5 +1,5 @@
-//! Wire types for `files.search`: the `@` file-mention picker's fuzzy search over the files of
-//! one or more registered checkouts.
+//! Wire types for `files.search`, the `@` file-mention picker's fuzzy search over the files of
+//! one or more registered checkouts, and `checkout.listFiles`, one checkout's whole file list.
 
 use ot_domain::CheckoutId;
 use serde::{Deserialize, Serialize};
@@ -51,6 +51,22 @@ pub struct FileMatch {
     /// The characters of `path` the query matched, as ascending character (not byte) indices,
     /// for highlighting.
     pub match_indices: Vec<u32>,
+}
+
+/// The most paths one `checkout.listFiles` call returns; a larger checkout sets
+/// [`CheckoutFiles::truncated`].
+pub const CHECKOUT_FILES_MAX: usize = 20_000;
+
+/// What `checkout.listFiles` returns.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckoutFiles {
+    /// Tracked files and untracked files git does not ignore, relative to the checkout root with
+    /// `/` separators, sorted, at most [`CHECKOUT_FILES_MAX`].
+    pub paths: Vec<String>,
+    /// The checkout has more than [`CHECKOUT_FILES_MAX`] files; the first ones in sort order are
+    /// listed.
+    pub truncated: bool,
 }
 
 #[cfg(test)]

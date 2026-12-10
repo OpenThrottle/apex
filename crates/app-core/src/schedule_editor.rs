@@ -1645,6 +1645,7 @@ mod tests {
             allowed_commands: true,
             hide_skills: false,
             mcp: false,
+            images: false,
         }
     }
 

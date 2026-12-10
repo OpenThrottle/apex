@@ -43,6 +43,7 @@ async fn turn(store: &Store, chat: ChatId) -> anyhow::Result<ot_api::domain::Cha
             targets: Vec::new(),
             enqueue: false,
             subject: None,
+            attachments: Vec::new(),
         })
         .await?)
 }

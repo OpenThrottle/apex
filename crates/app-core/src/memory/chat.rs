@@ -9,18 +9,19 @@ use std::time::Duration;
 
 use ot_client::domain::{
     AgentAccount, AgentAccountIdentity, AgentInstall, AgentSession, AgentSessionEnd, AgentStatus,
-    Chat, ChatAccess, ChatActivity, ChatAttention, ChatChild, ChatCounts, ChatEvent, ChatGroup,
-    ChatGroupId, ChatId, ChatListFilter, ChatListItem, ChatListView as ChatListKind, ChatPlace,
-    ChatRowDetail, ChatRule, ChatRuleId, ChatSettledBy, ChatSort, ChatState as ChatStateKind,
-    ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, ChildState, CredentialKind,
-    DriverCapabilities, JobId, LoginStatus, ModelOption, PermissionChoice, PlanId, ProjectId,
-    Repository, RepositoryId, RuleSpec, ScheduleId, TokenUsage, TurnEdit, TurnStatus,
-    UnattributedReason, UnixMillis, derive_title,
+    Attachment, AttachmentId, AttachmentMime, Chat, ChatAccess, ChatActivity, ChatAttention,
+    ChatChild, ChatCounts, ChatEvent, ChatGroup, ChatGroupId, ChatId, ChatListFilter, ChatListItem,
+    ChatListView as ChatListKind, ChatPlace, ChatRowDetail, ChatRule, ChatRuleId, ChatSettledBy,
+    ChatSort, ChatState as ChatStateKind, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind,
+    ChildState, CredentialKind, DriverCapabilities, JobId, LoginStatus, ModelOption,
+    PermissionChoice, PlanId, ProjectId, Repository, RepositoryId, RuleSpec, ScheduleId,
+    TokenUsage, TurnEdit, TurnStatus, UnattributedReason, UnixMillis, derive_title,
 };
 use ot_client::{
-    AgentSessionChange, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage,
-    Cursor, Page, SessionActivity, SessionContext, SessionCost, SessionSettings, SessionTarget,
-    SessionToolCall, TurnSettings, chat_page_limit, chat_turns_limit,
+    AgentSessionChange, AttachmentData, Base64Bytes, ChatSent, ChatSession, ChatStreamEvent,
+    ChatTurnEvents, ChatTurnsPage, Cursor, Page, SessionActivity, SessionContext, SessionCost,
+    SessionSettings, SessionTarget, SessionToolCall, TurnSettings, chat_page_limit,
+    chat_turns_limit,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -86,6 +87,8 @@ pub(super) struct ChatState {
     marks: HashMap<(ChatId, CheckoutId, String), String>,
     /// Each chat's "always allow in this thread" rules, oldest first.
     rules: HashMap<ChatId, Vec<ChatRule>>,
+    /// Uploaded images and their bytes (`attachment.upload`).
+    attachments: HashMap<AttachmentId, (Attachment, Vec<u8>)>,
 }
 
 /// An open tool prompt or question of a demo chat's running turn.
@@ -293,6 +296,7 @@ impl ChatState {
             cancel_requested_at: None,
             agent_account: None,
             kind: Default::default(),
+            attachments: Vec::new(),
         };
         self.chats.push(chat.clone());
         self.turns.push(turn.clone());
@@ -449,6 +453,7 @@ impl ChatState {
             finished_at: Some(now),
             cancel_requested_at: None,
             agent_account: None,
+            attachments: Vec::new(),
         };
         self.turns.push(marker.clone());
         self.append(
@@ -521,6 +526,7 @@ impl ChatState {
                 finished_at: Some(at),
                 cancel_requested_at: None,
                 agent_account: Some(super::demo_account()),
+                attachments: Vec::new(),
             };
             self.turns.push(turn.clone());
             self.agent(chat_id, turn.id, "text", json!({"text": "Done."}));
@@ -813,6 +819,7 @@ fn other_capabilities(id: &str, name: &str, models: &[(&str, &str)]) -> DriverCa
         hide_skills: false,
         // Like the real drivers: Codex takes MCP servers, the others not yet.
         mcp: id == "codex",
+        images: false,
     }
 }
 
@@ -853,6 +860,7 @@ fn capabilities() -> DriverCapabilities {
         allowed_commands: false,
         hide_skills: false,
         mcp: true,
+        images: true,
     }
 }
 
@@ -1001,6 +1009,7 @@ impl MemoryDaemon {
                     .then_some(UnixMillis((demo_stamp(now, age) + min).min(now))),
                 cancel_requested_at: None,
                 agent_account: (!waiting).then(super::demo_account),
+                attachments: Vec::new(),
             };
             chat.turns.push(turn.clone());
             turn
@@ -2456,11 +2465,53 @@ impl MemoryDaemon {
         })
     }
 
+    /// `attachment.upload`: keep the image, typed from its bytes as the daemon does.
+    pub(super) fn attachment_upload_now(
+        &self,
+        file_name: &str,
+        data: Vec<u8>,
+    ) -> Fallible<Attachment> {
+        let Some(mime) = AttachmentMime::sniff(&data) else {
+            return Err(ClientFailure::new(
+                FailureKind::Other,
+                "Attach a PNG, JPEG, GIF or WebP image.",
+            ));
+        };
+        let attachment = Attachment {
+            id: AttachmentId::new_v7(),
+            mime,
+            byte_size: data.len() as u64,
+            file_name: ot_client::domain::attachment_name(file_name),
+            created_at: UnixMillis::now(),
+            turn_id: None,
+        };
+        self.state()
+            .chat
+            .attachments
+            .insert(attachment.id, (attachment.clone(), data));
+        Ok(attachment)
+    }
+
+    /// `attachment.get`.
+    pub(super) fn attachment_get_now(&self, id: AttachmentId) -> Fallible<AttachmentData> {
+        let state = self.state();
+        let (attachment, data) = state
+            .chat
+            .attachments
+            .get(&id)
+            .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, "no such attachment"))?;
+        Ok(AttachmentData {
+            attachment: attachment.clone(),
+            data: Base64Bytes(data.clone()),
+        })
+    }
+
     pub(super) fn chat_send_now(
         &self,
         chat_id: Option<ChatId>,
         prompt: &str,
         settings: Option<TurnSettings>,
+        attachments: &[AttachmentId],
     ) -> Fallible<ChatSent> {
         let settings = settings.unwrap_or_default();
         let subject = settings.subject;
@@ -2596,7 +2647,7 @@ impl MemoryDaemon {
             }
             let record = record.clone();
             let queued = chat_state.running(record.id);
-            let turn = ChatTurn {
+            let mut turn = ChatTurn {
                 kind: Default::default(),
                 subject,
                 id: ChatTurnId::new_v7(),
@@ -2620,7 +2671,24 @@ impl MemoryDaemon {
                 finished_at: None,
                 cancel_requested_at: None,
                 agent_account: (!queued).then(super::demo_account),
+                attachments: Vec::new(),
             };
+            for id in attachments {
+                let Some((attachment, _)) = chat_state.attachments.get_mut(id) else {
+                    return Err(ClientFailure::new(
+                        FailureKind::NotFound,
+                        "unknown attachment",
+                    ));
+                };
+                if attachment.turn_id.is_some() {
+                    return Err(ClientFailure::new(
+                        FailureKind::Other,
+                        "attachment already sent",
+                    ));
+                }
+                attachment.turn_id = Some(turn.id);
+                turn.attachments.push(attachment.clone());
+            }
             chat_state.turns.push(turn.clone());
             chat_state.append(
                 record.id,

@@ -110,6 +110,7 @@ async fn send_chat_message(shared: Arc<Shared>, args: Send) -> ToolResult {
                 plan_id: None,
                 browser: None,
             }),
+            None,
         )
         .await?;
     let mut text = format!(

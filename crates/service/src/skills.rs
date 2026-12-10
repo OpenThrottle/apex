@@ -1,18 +1,19 @@
 //! `repository.skills` and `repository.readSkill`: the skills on disk a run in a repository could
-//! load, and one skill's files, read-only.
+//! load, and one skill's files, read-only. And `skills.available`: the skills a chat's driver
+//! loads, for the composer's `/` commands.
 //!
 //! Discovery is pure over a primary checkout and a home folder, so tests use fixtures; the daemon
 //! passes `$HOME`. A skill folder is served only when discovery lists it for the repository.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::str::FromStr as _;
 
 use ot_api::domain::CheckoutKind;
-use ot_api::domain::{RepositoryId, SkillName};
+use ot_api::domain::{CheckoutId, RepositoryId, SkillName};
 use ot_api::{
     ApiError, DiscoveredSkill, RepositorySkills, RpcResult, SKILL_DEPTH_MAX, SKILL_FILE_MAX_BYTES,
-    SKILL_FILES_MAX, SkillFileBody, SkillFileContent, SkillFileEntry, SkillFolder,
+    SKILL_FILES_MAX, SkillEntry, SkillFileBody, SkillFileContent, SkillFileEntry, SkillFolder,
     SkillFrontmatterField, SkillSource,
 };
 
@@ -49,6 +50,33 @@ impl Service {
             .await
             .map_err(|err| ApiError::Internal(err.to_string()))?
             .map_err(Into::into)
+    }
+
+    /// `skills.available`: the skills `driver` loads in `checkout_ids` and the user's home.
+    pub(crate) async fn available_skills(
+        &self,
+        checkout_ids: Vec<CheckoutId>,
+        driver: String,
+    ) -> RpcResult<Vec<SkillEntry>> {
+        let folders = DriverSkillFolders::of(&driver)
+            .ok_or_else(|| ApiError::Invalid(format!("unknown driver `{driver}`")))?;
+        let mut roots: Vec<PathBuf> = Vec::new();
+        for id in checkout_ids {
+            let checkout = self
+                .store
+                .get_checkout(id)
+                .await
+                .map_err(store_error)?
+                .ok_or_else(|| ApiError::NotFound(format!("checkout {id}")))?;
+            let root = PathBuf::from(checkout.path);
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        tokio::task::spawn_blocking(move || driver_skills(folders, &roots, home.as_deref()))
+            .await
+            .map_err(|err| ApiError::Internal(err.to_string()).into())
     }
 
     async fn discover_for(&self, repository_id: RepositoryId) -> RpcResult<Vec<DiscoveredSkill>> {
@@ -108,6 +136,126 @@ pub(crate) fn discover(primary: Option<&Path>, home: Option<&Path>) -> Vec<Disco
         }
     }
     found
+}
+
+/// The skill folders one agent CLI loads, relative to a checkout and to the user's home.
+///
+/// - `claude` (Claude Code): `.claude/skills` in the checkout, `~/.claude/skills`, and the enabled
+///   Claude Code plugins' `skills/` folders (as `plugin:skill`).
+/// - `codex`: `.agents/skills` in the checkout, `~/.agents/skills`, and `~/.codex/skills`
+///   (`$CODEX_HOME/skills`, the older user folder).
+/// - `cursor`: `.cursor/skills`, `.agents/skills` and `.claude/skills` in the checkout, and the same
+///   three under the home.
+/// - `opencode`, and `local` (which runs OpenCode): `.opencode/skills`, `.claude/skills` and
+///   `.agents/skills` in the checkout;
+///   `~/.config/opencode/skills`, `~/.claude/skills` and `~/.agents/skills`.
+/// - `copilot` (GitHub Copilot CLI): `.github/skills`, `.claude/skills` and `.agents/skills` in the
+///   checkout; `~/.copilot/skills`, `~/.claude/skills` and `~/.agents/skills`.
+/// - `antigravity`: `.agent/skills` in the checkout and `~/.gemini/antigravity/skills`.
+/// - `grok`: the shared `.agents/skills` in the checkout and `~/.agents/skills`.
+///
+/// Within a driver, earlier folders win a duplicate slug.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DriverSkillFolders {
+    checkout: &'static [&'static str],
+    home: &'static [&'static str],
+    claude_plugins: bool,
+}
+
+impl DriverSkillFolders {
+    /// The folders of a driver by its id (`ot_agents::Drivers`), or `None` for an unknown one.
+    pub(crate) fn of(driver: &str) -> Option<Self> {
+        let (checkout, home, claude_plugins): (
+            &'static [&'static str],
+            &'static [&'static str],
+            bool,
+        ) = match driver {
+            "claude" => (&[".claude/skills"], &[".claude/skills"], true),
+            "codex" => (
+                &[".agents/skills"],
+                &[".agents/skills", ".codex/skills"],
+                false,
+            ),
+            "cursor" => (
+                &[".cursor/skills", ".agents/skills", ".claude/skills"],
+                &[".cursor/skills", ".agents/skills", ".claude/skills"],
+                false,
+            ),
+            "opencode" | "local" => (
+                &[".opencode/skills", ".claude/skills", ".agents/skills"],
+                &[
+                    ".config/opencode/skills",
+                    ".claude/skills",
+                    ".agents/skills",
+                ],
+                false,
+            ),
+            "copilot" => (
+                &[".github/skills", ".claude/skills", ".agents/skills"],
+                &[".copilot/skills", ".claude/skills", ".agents/skills"],
+                false,
+            ),
+            "antigravity" => (&[".agent/skills"], &[".gemini/antigravity/skills"], false),
+            "grok" => (&[".agents/skills"], &[".agents/skills"], false),
+            _ => return None,
+        };
+        Some(Self {
+            checkout,
+            home,
+            claude_plugins,
+        })
+    }
+}
+
+/// The skills a driver with `folders` loads: every checkout in `checkouts` (in order), then the
+/// home, then (for Claude) its plugins. The first skill with a slug wins; sorted by slug.
+pub(crate) fn driver_skills(
+    folders: DriverSkillFolders,
+    checkouts: &[PathBuf],
+    home: Option<&Path>,
+) -> Vec<SkillEntry> {
+    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    for checkout in checkouts {
+        for dir in folders.checkout {
+            let root = checkout.join(dir);
+            scan(&root, SkillSource::Repository, None, &mut seen, &mut found);
+        }
+    }
+    if let Some(home) = home {
+        for dir in folders.home {
+            scan(
+                &home.join(dir),
+                SkillSource::Mac,
+                None,
+                &mut seen,
+                &mut found,
+            );
+        }
+        if folders.claude_plugins {
+            for (plugin, install) in plugins(checkouts.first().map(PathBuf::as_path), Some(home)) {
+                scan(
+                    &install.join("skills"),
+                    SkillSource::Plugin,
+                    Some(&plugin),
+                    &mut seen,
+                    &mut found,
+                );
+            }
+        }
+    }
+    let mut by_slug: BTreeMap<String, SkillEntry> = BTreeMap::new();
+    for skill in found {
+        if skill.name.is_empty() || skill.name.chars().any(char::is_whitespace) {
+            continue;
+        }
+        by_slug.entry(skill.name.clone()).or_insert(SkillEntry {
+            slug: skill.name,
+            description: skill.description,
+            source: skill.source,
+        });
+    }
+    by_slug.into_values().collect()
 }
 
 /// The installed plugins that apply to `primary`: `(plugin name, install path)`.
@@ -424,6 +572,82 @@ fn list_files(root: &Path) -> (Vec<SkillFileEntry>, bool) {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn every_standard_driver_has_skill_folders() {
+        for driver in ot_agents::Drivers::standard().capabilities() {
+            assert!(
+                DriverSkillFolders::of(&driver.id).is_some(),
+                "no skill folders for driver `{}`",
+                driver.id
+            );
+        }
+        assert!(DriverSkillFolders::of("nope").is_none());
+    }
+
+    #[test]
+    fn driver_skills_reads_the_drivers_folders_and_the_checkout_wins() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (first, second, home) = (
+            dir.path().join("first"),
+            dir.path().join("second"),
+            dir.path().join("home"),
+        );
+        skill(
+            &first.join(".claude/skills"),
+            "review",
+            "---\nname: review\ndescription: Mine\n---\n",
+        );
+        skill(
+            &second.join(".claude/skills"),
+            "review",
+            "---\nname: review\ndescription: Theirs\n---\n",
+        );
+        skill(
+            &second.join(".claude/skills"),
+            "ship",
+            "---\ndescription: Ship it\n---\n",
+        );
+        skill(
+            &first.join(".agents/skills"),
+            "codex-only",
+            "---\nname: codex-only\n---\n",
+        );
+        skill(
+            &home.join(".claude/skills"),
+            "review",
+            "---\nname: review\ndescription: Home\n---\n",
+        );
+        skill(
+            &home.join(".claude/skills"),
+            "bad",
+            "---\nname: two words\n---\n",
+        );
+        skill(
+            &home.join(".codex/skills"),
+            "legacy",
+            "---\nname: legacy\n---\n",
+        );
+
+        let claude = DriverSkillFolders::of("claude").expect("claude");
+        let got = driver_skills(claude, &[first.clone(), second.clone()], Some(&home));
+        let slugs: Vec<_> = got.iter().map(|s| s.slug.as_str()).collect();
+        assert_eq!(slugs, ["review", "ship"]);
+        assert_eq!(got[0].description.as_deref(), Some("Mine"));
+        assert_eq!(got[0].source, SkillSource::Repository);
+        assert_eq!(got[1].description.as_deref(), Some("Ship it"));
+
+        let codex = DriverSkillFolders::of("codex").expect("codex");
+        let got = driver_skills(codex, &[first], Some(&home));
+        let slugs: Vec<_> = got.iter().map(|s| (s.slug.as_str(), s.source)).collect();
+        assert_eq!(
+            slugs,
+            [
+                ("codex-only", SkillSource::Repository),
+                ("legacy", SkillSource::Mac)
+            ]
+        );
+    }
 
     fn skill(dir: &Path, folder: &str, body: &str) {
         let d = dir.join(folder);

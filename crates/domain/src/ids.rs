@@ -155,6 +155,10 @@ id_type!(
     /// A chain's id: a row of `chains` (OT plan 01a25266).
     ChainId
 );
+id_type!(
+    /// A chat image's id: a row of `attachments` and the name of its file.
+    AttachmentId
+);
 
 #[cfg(test)]
 mod tests {

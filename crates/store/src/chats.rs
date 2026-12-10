@@ -234,6 +234,8 @@ impl TryFrom<TurnRow> for ChatTurn {
             // Filled in by `turns_in`, which looks the account up.
             agent_account: None,
             kind: row.kind.parse().map_err(StoreError::corrupt)?,
+            // Filled in by `turns_in`, from the attachments table.
+            attachments: Vec::new(),
             subject: row
                 .subject_plan_id
                 .map(|plan| -> Result<_, StoreError> {
@@ -381,6 +383,8 @@ async fn turns_in(
     rows: Vec<TurnRow>,
 ) -> Result<Vec<ChatTurn>, StoreError> {
     let mut accounts = AccountCache::default();
+    let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
+    let mut attachments = crate::attachments::turn_attachments_in(conn, &ids).await?;
     let mut turns = Vec::with_capacity(rows.len());
     for row in rows {
         let account_id = row.agent_account_id.clone();
@@ -388,6 +392,7 @@ async fn turns_in(
         if let Some(id) = account_id {
             turn.agent_account = accounts.get(conn, &id).await?;
         }
+        turn.attachments = attachments.remove(&turn.id).unwrap_or_default();
         turns.push(turn);
     }
     Ok(turns)
@@ -492,6 +497,7 @@ pub(crate) async fn append_turn_with_job_in(
     .execute(&mut *conn)
     .await
     .map_err(|err| StoreError::or_missing(err, "chat"))?;
+    crate::attachments::attach_to_turn_in(conn, &new.attachments, &id).await?;
     get_turn_in(conn, &id)
         .await?
         .ok_or(StoreError::NotFound("turn"))

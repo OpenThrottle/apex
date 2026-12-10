@@ -169,7 +169,9 @@ async fn ask_agent<C: AppClient>(
     if let Some(chat_id) = chat_id {
         settle(
             out,
-            client.chat_send(Some(chat_id), prompt, None, None).await,
+            client
+                .chat_send(Some(chat_id), prompt, None, None, Vec::new())
+                .await,
         )?;
         return Ok(issues::LinkedChat {
             chat_id,
@@ -187,7 +189,9 @@ async fn ask_agent<C: AppClient>(
     // behind empty.
     let sent = async {
         client.chat_link_issue(chat.id, key).await?;
-        client.chat_send(Some(chat.id), prompt, None, None).await
+        client
+            .chat_send(Some(chat.id), prompt, None, None, Vec::new())
+            .await
     }
     .await;
     match settle(out, sent) {

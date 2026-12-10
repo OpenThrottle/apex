@@ -610,6 +610,7 @@ impl Store {
             targets,
             enqueue: false,
             subject: None,
+            attachments: Vec::new(),
         };
         let turn = append_turn_in(&mut tx, &new_turn, !busy, worktree.as_deref()).await?;
         set_turn_allowed_commands_in(&mut tx, &turn.id.to_string(), &draft.allowed_commands)
@@ -779,6 +780,7 @@ impl Store {
                 targets: turn.targets,
                 enqueue: false,
                 subject: None,
+                attachments: Vec::new(),
             },
             None => NewChatTurn {
                 chat_id: chat.id,
@@ -789,6 +791,7 @@ impl Store {
                 targets: chat.targets.clone(),
                 enqueue: false,
                 subject: None,
+                attachments: Vec::new(),
             },
         };
         let turn =

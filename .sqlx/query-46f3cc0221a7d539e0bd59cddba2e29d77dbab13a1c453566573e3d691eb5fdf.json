@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO attachments (id, mime, byte_size, file_name, path, created_at, turn_id)\n             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "46f3cc0221a7d539e0bd59cddba2e29d77dbab13a1c453566573e3d691eb5fdf"
+}

@@ -359,6 +359,7 @@ mod tests {
                 allowed_commands: false,
                 hide_skills: false,
                 mcp: true,
+                images: false,
             }],
             checkouts,
             repositories: Vec::new(),

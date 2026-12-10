@@ -168,7 +168,7 @@ async fn run(
     let target = checkout(&client, &work).await?;
 
     let sent = client
-        .chat_send(None, PROMPT.to_owned(), None, supervised(target))
+        .chat_send(None, PROMPT.to_owned(), None, supervised(target), None)
         .await?;
     let chat = sent.chat.id;
     let mut sub = client.chat_subscribe(chat, Some(0)).await?;
@@ -307,7 +307,7 @@ async fn a_real_claude_asks_before_a_bash_write_and_runs_it_once_allowed() -> an
     let target = checkout(&client, &work).await?;
 
     let sent = client
-        .chat_send(None, PROMPT.to_owned(), None, supervised(target))
+        .chat_send(None, PROMPT.to_owned(), None, supervised(target), None)
         .await?;
     let chat = sent.chat.id;
     let mut sub = client.chat_subscribe(chat, Some(0)).await?;

@@ -12,8 +12,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    DEFAULT_BROWSER_ROOT, DEFAULT_MAX_CONCURRENT_LOOPS, DEFAULT_REPOSITORIES_ROOT, ForgeKind,
-    IssueTrackerKind, MAX_LOOP_SLOTS, SettingSource, check_location,
+    DEFAULT_ATTACHMENTS_ROOT, DEFAULT_BROWSER_ROOT, DEFAULT_MAX_CONCURRENT_LOOPS,
+    DEFAULT_REPOSITORIES_ROOT, ForgeKind, IssueTrackerKind, MAX_LOOP_SLOTS, SettingSource,
+    check_location,
 };
 
 /// The string forms of the forge kinds a host mapping or `forge.kind` may name: the strings of
@@ -72,6 +73,8 @@ pub enum SettingKey {
     BrowserLocation,
     /// The sites an agent's browser may open (global only). Empty allows any site.
     BrowserAllowedSites,
+    /// Where chat image attachments are stored (global only).
+    AttachmentsLocation,
     /// Where a repository's issues live: `null` follows its forge, else a tracker kind.
     IssuesTracker,
     /// The Linear team (its key, `ENG`) a repository's issues are filed under.
@@ -108,7 +111,7 @@ pub enum SettingError {
 
 impl SettingKey {
     /// Every key, in a stable order.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::ForgeGithubEnabled,
         Self::ForgeGitlabEnabled,
         Self::ForgeBitbucketEnabled,
@@ -122,6 +125,7 @@ impl SettingKey {
         Self::RepositoriesLocation,
         Self::BrowserLocation,
         Self::BrowserAllowedSites,
+        Self::AttachmentsLocation,
         Self::IssuesTracker,
         Self::IssuesLinearTeam,
         Self::IssuesJiraSite,
@@ -148,6 +152,7 @@ impl SettingKey {
             Self::RepositoriesLocation => "repositories.location",
             Self::BrowserLocation => "browser.location",
             Self::BrowserAllowedSites => "browser.allowedSites",
+            Self::AttachmentsLocation => "attachments.location",
             Self::IssuesTracker => "issues.tracker",
             Self::IssuesLinearTeam => "issues.linear.team",
             Self::IssuesJiraSite => "issues.jira.site",
@@ -183,7 +188,9 @@ impl SettingKey {
             | Self::IssuesLinearTeam
             | Self::IssuesJiraSite
             | Self::IssuesJiraProject => SettingType::OptionalString,
-            Self::RepositoriesLocation | Self::BrowserLocation => SettingType::Location,
+            Self::RepositoriesLocation | Self::BrowserLocation | Self::AttachmentsLocation => {
+                SettingType::Location
+            }
             Self::BrowserAllowedSites => SettingType::SiteList,
             Self::IssuesTracker => SettingType::OptionalIssueTracker,
             Self::TerminalShell => SettingType::OptionalExecutable,
@@ -206,6 +213,7 @@ impl SettingKey {
             Self::RepositoriesLocation
                 | Self::BrowserLocation
                 | Self::BrowserAllowedSites
+                | Self::AttachmentsLocation
                 | Self::TerminalShell
                 | Self::TerminalShellArgs
                 | Self::LoopsMaxConcurrent
@@ -228,6 +236,7 @@ impl SettingKey {
             SettingType::Location => Value::String(
                 match self {
                     Self::BrowserLocation => DEFAULT_BROWSER_ROOT,
+                    Self::AttachmentsLocation => DEFAULT_ATTACHMENTS_ROOT,
                     _ => DEFAULT_REPOSITORIES_ROOT,
                 }
                 .to_owned(),
@@ -710,6 +719,20 @@ mod tests {
         assert_eq!(
             key.validate_for(&json!("/srv/b"), false),
             Err(SettingError::GlobalOnly("browser.location"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_attachments_location_is_global_only_and_a_location() -> Result<(), SettingError> {
+        let key = SettingKey::AttachmentsLocation;
+        assert_eq!(key.as_str(), "attachments.location");
+        assert_eq!(key.default_value(), json!("~/.openthrottle/attachments"));
+        assert_eq!(key.validate(&json!(" ~/pics "))?, json!("~/pics"));
+        assert!(key.validate(&json!("relative/dir")).is_err());
+        assert_eq!(
+            key.validate_for(&json!("/srv/a"), false),
+            Err(SettingError::GlobalOnly("attachments.location"))
         );
         Ok(())
     }

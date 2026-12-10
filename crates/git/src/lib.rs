@@ -6,6 +6,7 @@ mod clone;
 mod commit;
 pub mod custom_worktree;
 mod diff;
+mod files;
 mod git;
 mod inspect;
 pub mod loop_config;
@@ -20,6 +21,7 @@ pub use commit::{CommitOutcome, CommitRequest, commit};
 pub use diff::{
     Diff, DiffBase, DiffLine, FileDiff, Hunk, LineKind, MAX_DIFF_LINES, MAX_UNTRACKED_BYTES, diff,
 };
+pub use files::{FileList, list_files};
 pub use git::{Git, GitError, GitOutput};
 pub use inspect::{
     current_branch, default_branch, has_unpushed, is_ancestor, is_dirty, main_checkout, origin_url,

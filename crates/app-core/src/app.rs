@@ -21,6 +21,7 @@ use ot_commander::{Command, EntityKind, RowTarget};
 use crate::actions::{self, Actions, ActionsInput, ActionsSettings};
 use crate::add_repository::{self, AddRepository, AddRepositoryInput};
 use crate::agents;
+use crate::attachments::ImageInput;
 use crate::avatars::{self, AvatarKey};
 use crate::cache::{self, CacheData};
 use crate::catalog::{self, Catalog};
@@ -857,14 +858,31 @@ pub enum Intent {
     SetChatDraft {
         text: String,
     },
+    /// Images picked, pasted or dropped onto the composer (plan b8f7f54e): each becomes a chip that
+    /// uploads. Set `paste_has_text` when they came with a paste that also carried text: the paste
+    /// is then text, and the images are ignored.
+    AttachChatImages {
+        images: Vec<ImageInput>,
+        paste_has_text: bool,
+    },
+    /// Take an image chip (`ComposerAttachmentView::id`) out of the composer's draft.
+    RemoveChatAttachment {
+        attachment_id: String,
+    },
     /// The caret in the composer's draft moved to this UTF-16 offset. Send it after
     /// `SetChatDraft` on every edit and selection change: the `@` menu follows the caret.
     SetChatCaret {
         position: u32,
     },
-    /// A key the composer's open `@` menu takes (see `ComposerView::file_mentions`).
+    /// A key the composer's open `/` or `@` menu takes (see `ComposerView::slash_commands` and
+    /// `ComposerView::file_mentions`). Accept on a session command runs it.
     MentionKey {
         key: composer::MentionKey,
+    },
+    /// An entry of the composer's `/` menu was picked by click or tap: a skill is written into
+    /// the draft as `/slug `, a session command runs.
+    PickSlashCommand {
+        index: u32,
     },
     /// An entry of the composer's `@` menu was picked by click or tap.
     PickMention {
@@ -4699,10 +4717,24 @@ impl App {
             Intent::SetChatDraft { text } => {
                 self.composer.update(composer::Event::DraftChanged(text))
             }
+            Intent::AttachChatImages {
+                images,
+                paste_has_text,
+            } => self.composer.update(composer::Event::ImagesAttached {
+                images,
+                paste_has_text,
+            }),
+            Intent::RemoveChatAttachment { attachment_id } => match attachment_id.parse::<u64>() {
+                Ok(local) => self
+                    .composer
+                    .update(composer::Event::AttachmentRemoved(local)),
+                Err(_) => Vec::new(),
+            },
             Intent::SetChatCaret { position } => {
                 self.composer.update(composer::Event::CaretMoved(position))
             }
-            Intent::MentionKey { key } => self.composer.update(composer::Event::MentionKey(key)),
+            Intent::MentionKey { key } => self.popover_key(key),
+            Intent::PickSlashCommand { index } => self.pick_slash_command(index as usize),
             Intent::PickMention { index } => self
                 .composer
                 .update(composer::Event::MentionPicked(index as usize)),
@@ -5210,8 +5242,27 @@ impl App {
             .and_then(ConversationScreen::chat_id)
     }
 
-    /// Run a session command on the conversation on screen. From the `/` menu (the draft is a
-    /// `/word`) the draft empties; a command that cannot run now says why in the banner.
+    /// A key for the composer's open menu. Accept on a session command of the `/` menu runs it on
+    /// the conversation; anything else is the composer's.
+    fn popover_key(&mut self, key: composer::MentionKey) -> Vec<Effect> {
+        if key == composer::MentionKey::Accept
+            && let Some(command) = self.composer.slash_session_command(None)
+        {
+            return self.session_command(command);
+        }
+        self.composer.update(composer::Event::MentionKey(key))
+    }
+
+    /// `Intent::PickSlashCommand`: run a session command, or write a skill into the draft.
+    fn pick_slash_command(&mut self, index: usize) -> Vec<Effect> {
+        match self.composer.slash_session_command(Some(index)) {
+            Some(command) => self.session_command(command),
+            None => self.composer.update(composer::Event::SlashPicked(index)),
+        }
+    }
+
+    /// Run a session command on the conversation on screen. From the `/` menu, or sent as its
+    /// `/name`, the draft empties; a command that cannot run now says why in the banner.
     fn session_command(&mut self, command: SessionCommand) -> Vec<Effect> {
         let Some(conversation) = self.conversation.as_mut() else {
             return Vec::new();
@@ -5229,7 +5280,8 @@ impl App {
             });
         }
         let mut effects = conversation.update(conversation::Event::SessionCommandTapped(command));
-        if !SessionCommand::matching(self.composer.draft()).is_empty() {
+        let draft = self.composer.draft();
+        if self.composer.slash_offers(command) || SessionCommand::parse(draft) == Some(command) {
             effects.extend(
                 self.composer
                     .update(composer::Event::DraftChanged(String::new())),
@@ -9178,6 +9230,7 @@ mod tests {
                 allowed_commands: false,
                 hide_skills: false,
                 mcp: true,
+                images: false,
             }],
             checkouts,
             repositories: Vec::new(),
@@ -9283,6 +9336,7 @@ mod tests {
                 allowed_commands: false,
                 hide_skills: false,
                 mcp: true,
+                images: false,
             }],
             checkouts: vec![apex_main.clone(), docs_main.clone()],
             repositories: vec![apex.clone(), docs.clone()],

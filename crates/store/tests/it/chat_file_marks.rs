@@ -59,6 +59,7 @@ async fn ended(store: &Store, checkout: CheckoutId, status: TurnStatus) -> anyho
             targets: Vec::new(),
             enqueue: false,
             subject: None,
+            attachments: Vec::new(),
         })
         .await?;
     let turn = store.start_chat_turn(turn.id).await?;

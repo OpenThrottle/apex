@@ -300,6 +300,7 @@ mod tests {
                     targets: Vec::new(),
                     enqueue: true,
                     subject: None,
+                    attachments: Vec::new(),
                 })
                 .await?;
             self.service.store.start_chat_turn(turn.id).await?;

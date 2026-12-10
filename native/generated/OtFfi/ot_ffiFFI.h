@@ -396,6 +396,11 @@ uint64_t uniffi_ot_ffi_fn_constructor_apphandle_demo(uint64_t listener, uint32_t
 uint64_t uniffi_ot_ffi_fn_constructor_apphandle_remote(uint64_t listener, RustBuffer addresses, RustBuffer fingerprint, RustBuffer token, RustBuffer cache_dir, RustBuffer dictation, RustBuffer notifier, RustBuffer platform, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_APPHANDLE_ATTACHMENT_IMAGE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_APPHANDLE_ATTACHMENT_IMAGE
+RustBuffer uniffi_ot_ffi_fn_method_apphandle_attachment_image(uint64_t ptr, RustBuffer key, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_APPHANDLE_AVATAR
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_APPHANDLE_AVATAR
 RustBuffer uniffi_ot_ffi_fn_method_apphandle_avatar(uint64_t ptr, RustBuffer project_id, uint32_t version, RustCallStatus *_Nonnull out_status
@@ -1539,6 +1544,12 @@ uint16_t uniffi_ot_ffi_checksum_func_text_scale_increased(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_UNDERLINE_TAB_STEP
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_UNDERLINE_TAB_STEP
 uint16_t uniffi_ot_ffi_checksum_func_underline_tab_step(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_APPHANDLE_ATTACHMENT_IMAGE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_APPHANDLE_ATTACHMENT_IMAGE
+uint16_t uniffi_ot_ffi_checksum_method_apphandle_attachment_image(void
     
 );
 #endif

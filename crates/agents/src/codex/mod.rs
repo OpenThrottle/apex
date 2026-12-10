@@ -260,6 +260,10 @@ impl CodexDriver {
         if let Some(model) = &request.model {
             args.extend(["--model".to_owned(), model.clone()]);
         }
+        // The turn's images, each its own flag; Codex reads the file and sends it with the prompt.
+        for image in &request.images {
+            args.extend(["--image".to_owned(), image.to_string_lossy().into_owned()]);
+        }
         // `--` ends the options: a prompt starting with `-` is still a prompt.
         args.push("--".to_owned());
         if let Session::Resume(id) = &request.session {
@@ -304,6 +308,7 @@ impl AgentDriver for CodexDriver {
             allowed_commands: false,
             hide_skills: false,
             mcp: true,
+            images: true,
         }
     }
 
@@ -1188,5 +1193,31 @@ mod tests {
             &events[1],
             AgentEvent::ToolResult { is_error: true, .. }
         ));
+    }
+
+    #[test]
+    fn each_image_is_its_own_flag_before_the_prompt() {
+        let images = vec![PathBuf::from("/att/a.png"), PathBuf::from("/att/b b.jpg")];
+        for base in [request(), resumed()] {
+            let args = args(&RunRequest {
+                images: images.clone(),
+                ..base
+            });
+            let flags: Vec<&String> = args
+                .windows(2)
+                .filter(|w| w[0] == "--image")
+                .map(|w| &w[1])
+                .collect();
+            assert_eq!(flags, ["/att/a.png", "/att/b b.jpg"]);
+            let sep = args.iter().position(|a| a == "--").expect("separator");
+            assert!(args[..sep].iter().filter(|a| *a == "--image").count() == 2);
+            // The prompt goes in as typed: Codex sends the images with it.
+            assert_eq!(
+                args.last().map(String::as_str),
+                Some("Reply with exactly: pong")
+            );
+        }
+        assert!(!args(&request()).contains(&"--image".to_owned()));
+        assert!(CodexDriver::default().capabilities().images);
     }
 }

@@ -178,6 +178,9 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "agentClient.setTier",
     "agents.list",
     "agents.refresh",
+    // Chat images are the user's composer's (plan b8f7f54e).
+    "attachment.get",
+    "attachment.upload",
     "browser.clearProfile",
     "browser.open",
     "browser.status",
@@ -252,6 +255,8 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "chat.unsubscribe",
     "chat.unsubscribeList",
     "checkout.deregister",
+    // The composer's `@` mention list (plan b8f7f54e).
+    "checkout.listFiles",
     "checkout.register",
     "device.list",
     "device.revoke",
@@ -367,6 +372,8 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "settings.worktrees.get",
     "settings.worktrees.reset",
     "settings.worktrees.set",
+    // The composer's `/` command list (plan b8f7f54e).
+    "skills.available",
     "skills.list",
     "skills.setHidden",
     "sourceControl.listOwners",

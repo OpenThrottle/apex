@@ -42,6 +42,7 @@ impl ScopedPage {
             SettingKey::RepositoriesLocation
             | SettingKey::BrowserLocation
             | SettingKey::BrowserAllowedSites
+            | SettingKey::AttachmentsLocation
             | SettingKey::TerminalShell
             | SettingKey::TerminalShellArgs
             | SettingKey::LoopsMaxConcurrent => None,

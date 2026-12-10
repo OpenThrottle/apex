@@ -15,9 +15,12 @@ pub const SKILL_FILE_MAX_BYTES: u64 = 512 * 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SkillSource {
-    /// `<primary checkout>/.claude/skills` and `.agents/skills`.
+    /// A checkout's skill folders: for `repository.skills`, the primary checkout's
+    /// `.claude/skills` and `.agents/skills`; for `skills.available`, the driver's folders in each
+    /// of the chat's checkouts.
     Repository,
-    /// `~/.claude/skills` and `~/.agents/skills`.
+    /// The user's home: `~/.claude/skills` and `~/.agents/skills` for `repository.skills`, the
+    /// driver's home folders for `skills.available`.
     Mac,
     /// An installed Claude Code plugin's `skills/` folder.
     Plugin,
@@ -106,4 +109,18 @@ pub struct SkillFolder {
     /// Every frontmatter field of `SKILL.md`.
     pub frontmatter: Vec<SkillFrontmatterField>,
     pub file: SkillFileContent,
+}
+
+/// One skill a chat's agent can run as a `/` command (`skills.available`). The composer sends it
+/// as the literal text `/slug args`; the agent CLI expands it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillEntry {
+    /// The frontmatter `name` (the folder's name without one); a Claude Code plugin's skill is
+    /// `plugin:skill`.
+    pub slug: String,
+    /// The frontmatter `description`, if any.
+    pub description: Option<String>,
+    /// Where it was found: [`SkillSource::Repository`] for one of the chat's checkouts.
+    pub source: SkillSource,
 }

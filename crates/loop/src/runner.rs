@@ -2201,6 +2201,8 @@ impl Inner {
                 .then(|| ctx.mcp.resolution.clone()),
             allowed_commands: Vec::new(),
             hidden_skills: ctx.hidden_skills.clone(),
+            // A plan run's turns send no images.
+            images: Vec::new(),
         };
         let mut spec = match ctx.driver.command(&request) {
             Ok(spec) => spec,

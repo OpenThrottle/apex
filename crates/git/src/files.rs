@@ -1,0 +1,72 @@
+//! `git ls-files -co --exclude-standard -z`: a checkout's files for `@` mentions, tracked plus
+//! untracked-but-not-ignored, relative to the checkout root.
+
+use std::path::Path;
+
+use tokio_util::sync::CancellationToken;
+
+use crate::git::{Git, GitError};
+
+/// A checkout's files, sorted.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileList {
+    /// Paths relative to the checkout root with `/` separators, sorted and unique, at most the
+    /// `limit` asked for.
+    pub paths: Vec<String>,
+    /// There were more than `limit` files; the first ones in sort order are kept.
+    pub truncated: bool,
+}
+
+/// List the files of the checkout at `dir`: tracked files and untracked files git does not
+/// ignore, sorted, at most `limit`. The paths are relative to `dir` and unquoted (`-z`).
+pub async fn list_files(
+    git: &Git,
+    dir: &Path,
+    limit: usize,
+    cancel: &CancellationToken,
+) -> Result<FileList, GitError> {
+    let out = git
+        .run(
+            dir,
+            &[
+                "ls-files",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+                "-z",
+            ],
+            cancel,
+        )
+        .await?;
+    Ok(parse(&out, limit))
+}
+
+fn parse(out: &str, limit: usize) -> FileList {
+    let mut paths: Vec<String> = out
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+        .collect();
+    // A conflicted path is listed once per stage.
+    paths.sort_unstable();
+    paths.dedup();
+    let truncated = paths.len() > limit;
+    paths.truncate(limit);
+    FileList { paths, truncated }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sorts_dedups_and_caps() {
+        let list = parse("b.rs\0a/x.rs\0b.rs\0c d.rs\0", 10);
+        assert_eq!(list.paths, ["a/x.rs", "b.rs", "c d.rs"]);
+        assert!(!list.truncated);
+        let capped = parse("b\0a\0c\0", 2);
+        assert_eq!(capped.paths, ["a", "b"]);
+        assert!(capped.truncated);
+        assert_eq!(parse("", 5), FileList::default());
+    }
+}

@@ -1,6 +1,6 @@
 //! Agent session controls inside one chat (plan 01a2344c): `/clear`, `/compact` and restarting the
-//! agent session, offered in the composer's `/` menu and the chat menu, and the dividers the thread
-//! draws where one session ends and the next begins.
+//! agent session, offered in the composer's `/` menu ([`crate::slash_commands`]) and the chat
+//! menu, and the dividers the thread draws where one session ends and the next begins.
 
 use ot_client::domain::{AgentSession, AgentSessionEnd};
 
@@ -57,43 +57,6 @@ impl SessionCommand {
         Self::ALL
             .into_iter()
             .find(|command| command.slash_name().eq_ignore_ascii_case(name))
-    }
-
-    /// The commands the `/` menu offers for `draft`: every one whose name starts with what follows
-    /// the slash. Empty unless the draft is a slash and one word.
-    #[must_use]
-    pub fn matching(draft: &str) -> Vec<Self> {
-        let Some(typed) = draft.trim_start().strip_prefix('/') else {
-            return Vec::new();
-        };
-        if typed.contains(char::is_whitespace) {
-            return Vec::new();
-        }
-        let typed = typed.to_ascii_lowercase();
-        Self::ALL
-            .into_iter()
-            .filter(|command| command.slash_name().starts_with(&typed))
-            .collect()
-    }
-}
-
-/// One entry of the composer's `/` menu.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SlashCommandView {
-    pub command: SessionCommand,
-    /// `/clear`.
-    pub name: String,
-    pub description: String,
-}
-
-impl SlashCommandView {
-    #[must_use]
-    pub fn of(command: SessionCommand) -> Self {
-        Self {
-            command,
-            name: format!("/{}", command.slash_name()),
-            description: command.description().to_owned(),
-        }
     }
 }
 
@@ -223,13 +186,6 @@ mod tests {
         );
         assert_eq!(SessionCommand::parse("/clear now"), None);
         assert_eq!(SessionCommand::parse("clear"), None);
-        assert_eq!(
-            SessionCommand::matching("/c"),
-            [SessionCommand::Clear, SessionCommand::Compact]
-        );
-        assert_eq!(SessionCommand::matching("/"), SessionCommand::ALL);
-        assert!(SessionCommand::matching("/c x").is_empty());
-        assert!(SessionCommand::matching("hi /c").is_empty());
     }
 
     #[test]

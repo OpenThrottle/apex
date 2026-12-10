@@ -8,32 +8,34 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ot_client::domain::{
-    AddedFolder, AgentAccountId, AgentAccountRecord, AgentSessionEnd, AgentStatus, AvatarMime,
-    Chat, ChatChild, ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatListFilter, ChatListItem,
-    ChatListView as ChatListKind, ChatRuleId, ChatTurn, ChatTurnId, Checkout, CheckoutId,
-    CheckoutKind, CloneStart, CloneStatus, CreatedRepository, Device, DeviceId, DiscoveryReport,
-    DriverCapabilities, ForgeKind, IdQuery, JobId, LoopCommands, LoopCommandsSetting, LoopListKind,
-    MAX_AVATAR_BYTES, McpField, McpScope, NewPlan, NewProject, NewProjectRemote, NewSchedule, Note,
-    NoteId, OutputChunk, Patch, PermissionChoice, Plan, PlanId, PlanIssueLink, PlanLatestRun,
-    PlanListItem, PlanMessage, PlanPatch, PlanRun, PlanSort, Project, ProjectFolder,
-    ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
-    RemoteRepository, Repository, RepositoryId, RepositoryPatch, RunId, RunStatus, ScheduleDraft,
-    ScheduleId, ScheduleRun, ScheduleSpec, SearchHit, SearchMode, SearchResults, SearchSource,
-    SettingsScope, Task, TaskId, TurnEdit, UnixMillis, UsageEntry, UsageRange, WorkStatus,
-    WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeOverrides, WorktreeSettings,
-    WorktreeSettingsPatch, project_color_for, resolve_worktree_settings,
+    AddedFolder, AgentAccountId, AgentAccountRecord, AgentSessionEnd, AgentStatus, Attachment,
+    AttachmentId, AvatarMime, Chat, ChatChild, ChatCounts, ChatGroup, ChatGroupId, ChatId,
+    ChatListFilter, ChatListItem, ChatListView as ChatListKind, ChatRuleId, ChatTurn, ChatTurnId,
+    Checkout, CheckoutId, CheckoutKind, CloneStart, CloneStatus, CreatedRepository, Device,
+    DeviceId, DiscoveryReport, DriverCapabilities, ForgeKind, IdQuery, JobId, LoopCommands,
+    LoopCommandsSetting, LoopListKind, MAX_AVATAR_BYTES, McpField, McpScope, NewPlan, NewProject,
+    NewProjectRemote, NewSchedule, Note, NoteId, OutputChunk, Patch, PermissionChoice, Plan,
+    PlanId, PlanIssueLink, PlanLatestRun, PlanListItem, PlanMessage, PlanPatch, PlanRun, PlanSort,
+    Project, ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository,
+    QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId, RepositoryPatch,
+    RunId, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchHit, SearchMode,
+    SearchResults, SearchSource, SettingsScope, Task, TaskId, TurnEdit, UnixMillis, UsageEntry,
+    UsageRange, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
+    WorktreeOverrides, WorktreeSettings, WorktreeSettingsPatch, project_color_for,
+    resolve_worktree_settings,
 };
 use ot_client::{
-    AgentSessionChange, Base64Bytes, Change, ChangesBase, ChatChanges, ChatSent, ChatSession,
-    ChatTurnsPage, Conflict, Cursor, DirectoryListing, EntityChanged, FileKind, FileMatch,
-    FileSearchParams, FileSearchResult, IdMatch, McpCatalogEntry, McpImportPick, McpImportScan,
-    McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
-    McpSecretSaved, ModelFetchStart, ModelStatus, NewMcpInstance, Page, PhoneAccess,
-    PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, RepoActionResult, ResolvedItem,
-    ResolvedKind, RewindConfirm, RewindPreview, RewindResult, RunSettled, ScheduleListItem,
-    SchedulePreview, ScheduleRunStarted, ShipMessages, TaskStatusChanged, TurnSettings,
-    UsageSummary, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent,
-    WorktreeSettingsState, cleanup_log_limit, id_resolve_limit, plan_page_limit,
+    AgentSessionChange, AttachmentData, Base64Bytes, Change, ChangesBase, ChatChanges, ChatSent,
+    ChatSession, ChatTurnsPage, Conflict, Cursor, DirectoryListing, EntityChanged, FileKind,
+    FileMatch, FileSearchParams, FileSearchResult, IdMatch, McpCatalogEntry, McpImportPick,
+    McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
+    McpOAuthStarted, McpSecretSaved, ModelFetchStart, ModelStatus, NewMcpInstance, Page,
+    PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, RepoActionResult,
+    ResolvedItem, ResolvedKind, RewindConfirm, RewindPreview, RewindResult, RunSettled,
+    ScheduleListItem, SchedulePreview, ScheduleRunStarted, ShipMessages, SkillEntry,
+    TaskStatusChanged, TurnSettings, UsageSummary, WakeSetting, WakeSettingUpdate,
+    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeSettingsState, cleanup_log_limit,
+    id_resolve_limit, plan_page_limit,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -193,6 +195,10 @@ struct Inner {
     files: Mutex<HashMap<CheckoutId, Vec<String>>>,
     /// Every `files.search` answered: the checkouts and the query.
     file_searches: Mutex<Vec<(Vec<CheckoutId>, String)>>,
+    /// The skills `skills.available` serves, for any checkouts and driver.
+    skills: Mutex<Vec<SkillEntry>>,
+    /// Every `skills.available` answered: the checkouts and the driver.
+    skill_lookups: Mutex<Vec<(Vec<CheckoutId>, String)>>,
     demo: Demo,
 }
 
@@ -456,6 +462,8 @@ impl MemoryDaemon {
                 chat_step_ms: AtomicU64::new(40),
                 files: Mutex::new(HashMap::new()),
                 file_searches: Mutex::new(Vec::new()),
+                skills: Mutex::new(Vec::new()),
+                skill_lookups: Mutex::new(Vec::new()),
                 demo: Demo::default(),
             }),
         }
@@ -738,6 +746,78 @@ impl MemoryDaemon {
     pub fn file_searches(&self) -> Vec<(Vec<CheckoutId>, String)> {
         self.inner
             .file_searches
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Serve `skills` from `skills.available`, whatever the checkouts and driver.
+    pub fn set_skills(&self, skills: Vec<SkillEntry>) {
+        *self
+            .inner
+            .skills
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = skills;
+    }
+
+    /// Files in every checkout and a few skills for the composer's `@` and `/` menus: the demo app's
+    /// own data (tests start with none, and set their own).
+    pub fn seed_composer_menus(&self) {
+        const PATHS: &[&str] = &[
+            "src/",
+            "src/lib.rs",
+            "src/main.rs",
+            "src/composer.rs",
+            "src/composer_popover.rs",
+            "src/slash_commands.rs",
+            "assets/app.css",
+            "docs/",
+            "docs/decisions/README.md",
+            "Cargo.toml",
+            "README.md",
+        ];
+        for checkout in self.checkouts_now() {
+            self.set_files(checkout.id, PATHS);
+        }
+        let skill = |slug: &str, description: &str, source| SkillEntry {
+            slug: slug.to_owned(),
+            description: Some(description.to_owned()),
+            source,
+        };
+        self.set_skills(vec![
+            skill(
+                "github-commit",
+                "Stage changes and create a conventional commit from the current diff.",
+                ot_client::SkillSource::Repository,
+            ),
+            skill(
+                "github-pull-request",
+                "Open or update a pull request with a template-compliant title and body.",
+                ot_client::SkillSource::Repository,
+            ),
+            skill(
+                "grilling",
+                "Grill the user relentlessly about a plan, decision, or idea.",
+                ot_client::SkillSource::Mac,
+            ),
+            skill(
+                "ot-plans",
+                "OpenThrottle plans and tasks through the OT MCP server.",
+                ot_client::SkillSource::Repository,
+            ),
+            skill(
+                "review:security",
+                "A security review of the pending changes on the current branch.",
+                ot_client::SkillSource::Plugin,
+            ),
+        ]);
+    }
+
+    /// The `skills.available` calls answered so far, oldest first: the checkouts and the driver.
+    #[must_use]
+    pub fn skill_lookups(&self) -> Vec<(Vec<CheckoutId>, String)> {
+        self.inner
+            .skill_lookups
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -3159,6 +3239,25 @@ impl AppClient for MemoryDaemon {
         self.list_directories_now(path)
     }
 
+    async fn skills_available(
+        &self,
+        checkout_ids: Vec<CheckoutId>,
+        driver: String,
+    ) -> Fallible<Vec<SkillEntry>> {
+        self.reach()?;
+        self.inner
+            .skill_lookups
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((checkout_ids, driver));
+        Ok(self
+            .inner
+            .skills
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone())
+    }
+
     async fn search_files(&self, params: FileSearchParams) -> Fallible<FileSearchResult> {
         self.reach()?;
         self.inner
@@ -3691,14 +3790,25 @@ impl AppClient for MemoryDaemon {
         prompt: String,
         _driver: Option<String>,
         settings: Option<TurnSettings>,
+        attachments: Vec<AttachmentId>,
     ) -> Fallible<ChatSent> {
         self.reach()?;
-        let sent = self.chat_send_now(chat_id, &prompt, settings)?;
+        let sent = self.chat_send_now(chat_id, &prompt, settings, &attachments)?;
         // The demo's turn starts at once and carries the chat's linked issues with it.
         if !sent.queued {
             self.mark_chat_issue_links_sent(sent.chat.id);
         }
         Ok(sent)
+    }
+
+    async fn attachment_upload(&self, file_name: String, data: Vec<u8>) -> Fallible<Attachment> {
+        self.reach()?;
+        self.attachment_upload_now(&file_name, data)
+    }
+
+    async fn attachment_get(&self, id: AttachmentId) -> Fallible<AttachmentData> {
+        self.reach()?;
+        self.attachment_get_now(id)
     }
 
     async fn chat_cancel(&self, chat_id: ChatId) -> Fallible<Option<ChatTurn>> {

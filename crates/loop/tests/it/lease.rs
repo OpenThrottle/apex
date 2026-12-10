@@ -47,6 +47,7 @@ impl AgentDriver for Sleeper {
             allowed_commands: false,
             hide_skills: false,
             mcp: false,
+            images: false,
         }
     }
 

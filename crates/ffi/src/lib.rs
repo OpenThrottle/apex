@@ -35,20 +35,21 @@ use ot_app_core::{
     AddActionView, AddFolderView, AddRepositoryInput, AddRepositoryView, AgentChoiceView,
     AgentClientRowView, AgentClientsInput, AgentClientsSettingsView, AgentInstallView,
     AgentPathNoteView, AgentRowView, AgentSetupView, AgentTestView, AlreadyClonedView, AppAskView,
-    AppDecidedView, AppSurfaceView, AppView, ArchivedBarView, AvatarImage, AvatarRef, AvatarState,
-    BreadcrumbView, BrowserConfirmView, BrowserInput, BrowserSettingsView, BrowserSitesView,
-    BrowserToggleView, ChainCardState, ChainCardView, ChainInput, ChainPanelView, ChainPhase,
-    ChainRowView, ChainSegmentView, ChainSettingsView, ChatDropTarget, ChatGrouping,
-    ChatGroupingOptionView, ChatInlineAction, ChatInlineActionView, ChatListView, ChatPhase,
-    ChatRowState, ChatRowView, ChatSectionKind, ChatSectionView, ChatSortOptionView, ChatTab,
-    ChatView, CheckoutRowView, ChildAgentRowView, ChoiceView, CloneProgressView, CloneView,
-    CloseOutView, CommanderGroupView, CommanderRowKind, CommanderRowView, CommanderView,
-    ComposerView, ConnectionAction, ConnectionBanner, ConnectionStatus, ConnectionView,
-    ContextView, CostView, Credentials, CrumbView, DaemonLifecycle, DeviceRowView,
-    DictationModelStatus, DictationModelView, DictationPhase, DictationSettingsView, DictationView,
-    DrawerView, DriverChoiceView, EnvironmentRow, ExtraPathView, FileMentionKind, FileMentionView,
-    FilterChipView, FolderBrowserView, FolderEntryView, ForgeTabView, GroupTargetKind,
-    GroupTargetView, HighlightRange, InFlightView, InitialiseView, Intent, IntervalUnitChoiceView,
+    AppDecidedView, AppSurfaceView, AppView, ArchivedBarView, AttachmentImage, AttachmentState,
+    AvatarImage, AvatarRef, AvatarState, BreadcrumbView, BrowserConfirmView, BrowserInput,
+    BrowserSettingsView, BrowserSitesView, BrowserToggleView, ChainCardState, ChainCardView,
+    ChainInput, ChainPanelView, ChainPhase, ChainRowView, ChainSegmentView, ChainSettingsView,
+    ChatDropTarget, ChatGrouping, ChatGroupingOptionView, ChatInlineAction, ChatInlineActionView,
+    ChatListView, ChatPhase, ChatRowState, ChatRowView, ChatSectionKind, ChatSectionView,
+    ChatSortOptionView, ChatTab, ChatView, CheckoutRowView, ChildAgentRowView, ChoiceView,
+    CloneProgressView, CloneView, CloseOutView, CommanderGroupView, CommanderRowKind,
+    CommanderRowView, CommanderView, ComposerAttachmentView, ComposerView, ConnectionAction,
+    ConnectionBanner, ConnectionStatus, ConnectionView, ContextView, CostView, Credentials,
+    CrumbView, DaemonLifecycle, DeviceRowView, DictationModelStatus, DictationModelView,
+    DictationPhase, DictationSettingsView, DictationView, DrawerView, DriverChoiceView,
+    EnvironmentRow, ExtraPathView, FileMentionKind, FileMentionView, FilterChipView,
+    FolderBrowserView, FolderEntryView, ForgeTabView, GroupTargetKind, GroupTargetView,
+    HighlightRange, ImageInput, InFlightView, InitialiseView, Intent, IntervalUnitChoiceView,
     IssuedTokenView, LastRunView, LivePlanView, LiveThreadView, LocalChoiceView, LocalModelsInput,
     LocalModelsSettingsView, LocalModelsTestView, LoopActionOptionView, LoopActionView,
     LoopFileView, LoopListView, LoopNodeView, LoopPlanChoiceView, LoopRowView, LoopSettingRowView,
@@ -107,15 +108,16 @@ use ot_app_core::{
     TerminalTabView, TerminalView, TextGenChoiceView, TextGenInput, TextGenRowView,
     TextGenSettingsView, TextGenTestView, TextScale, ToastActionView, ToastTone, ToastView,
     TokenRow, Tone, ToolCallView, ToolCategory, ToolbarActionView, ToolbarMenuView,
-    ToolbarStepperView, TurnItemView, TurnView, UnderlineTabView, UndoView, UsageBreakdown,
-    UsageBreakdownChoiceView, UsageBreakdownRowView, UsageChartTooltipView, UsageCostLegendView,
-    UsageCostTooltipView, UsageHoverStep, UsageMetric, UsageMetricChoiceView, UsageProviderRowView,
-    UsageRangeChoiceView, UsageScreenView, UsageTileView, UsageTooltipRowView, UsageView, WakeView,
-    WeekdayChipView, WidthClass, WorktreeAdvancedView, WorktreeChoiceOptionView,
-    WorktreeChoiceView, WorktreeCleanNowView, WorktreeCleanupLogRowView, WorktreeCleanupLogView,
-    WorktreeField, WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView, WorktreeInput,
-    WorktreePreviewRowView, WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView,
-    WorktreeSettingsView, WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
+    ToolbarStepperView, TurnAttachmentView, TurnItemView, TurnView, UnderlineTabView, UndoView,
+    UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView, UsageChartTooltipView,
+    UsageCostLegendView, UsageCostTooltipView, UsageHoverStep, UsageMetric, UsageMetricChoiceView,
+    UsageProviderRowView, UsageRangeChoiceView, UsageScreenView, UsageTileView,
+    UsageTooltipRowView, UsageView, WakeView, WeekdayChipView, WidthClass, WorktreeAdvancedView,
+    WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeCleanNowView, WorktreeCleanupLogRowView,
+    WorktreeCleanupLogView, WorktreeField, WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView,
+    WorktreeInput, WorktreePreviewRowView, WorktreePreviewView, WorktreeScopeGroupView,
+    WorktreeScopeOptionView, WorktreeSettingsView, WorktreeSourceKind, WorktreeTextView,
+    WorktreeToggleView,
 };
 use ot_app_core::{
     AllowedRuleView, BranchRowView, ChangedFileRowView, ThreadPropertiesView, ThreadStatusView,
@@ -1631,6 +1633,13 @@ pub enum Intent {
     SetChatDraft {
         text: String,
     },
+    AttachChatImages {
+        images: Vec<ImageInput>,
+        paste_has_text: bool,
+    },
+    RemoveChatAttachment {
+        attachment_id: String,
+    },
     SetChatCaret {
         position: u32,
     },
@@ -1638,6 +1647,9 @@ pub enum Intent {
         key: MentionKey,
     },
     PickMention {
+        index: u32,
+    },
+    PickSlashCommand {
         index: u32,
     },
     SetChatDriver {
@@ -3043,6 +3055,7 @@ pub struct TurnView {
     pub created_at_ms: i64,
     pub billed_account: Option<String>,
     pub divider: Option<SessionDividerView>,
+    pub attachments: Vec<TurnAttachmentView>,
 }
 
 #[uniffi::remote(Enum)]
@@ -3115,9 +3128,11 @@ pub struct FileMentionView {
 
 #[uniffi::remote(Record)]
 pub struct SlashCommandView {
-    pub command: SessionCommand,
+    pub command: Option<SessionCommand>,
     pub name: String,
     pub description: String,
+    pub highlights: Vec<HighlightRange>,
+    pub selected: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -3316,10 +3331,16 @@ pub struct ComposerView {
     pub slash_commands: Vec<SlashCommandView>,
     pub file_mentions: Vec<FileMentionView>,
     pub mention_indexing: bool,
+    pub popover_anchor: Option<u32>,
     pub draft_caret: u32,
     pub chat_refs: Vec<ChatRefView>,
     pub live_markdown: bool,
     pub can_link_pasted_issues: bool,
+    pub attachments: Vec<ComposerAttachmentView>,
+    pub attach_visible: bool,
+    pub can_attach: bool,
+    pub attach_disabled_reason: Option<String>,
+    pub attachment_error: Option<String>,
 }
 
 #[uniffi::remote(Record)]
@@ -4003,6 +4024,46 @@ pub struct ProjectRefView {
 pub struct AvatarImage {
     pub mime: String,
     pub bytes: Vec<u8>,
+}
+
+#[uniffi::remote(Record)]
+pub struct AttachmentImage {
+    pub mime: String,
+    pub bytes: Vec<u8>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ImageInput {
+    pub file_name: String,
+    pub mime: String,
+    pub bytes: Vec<u8>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum AttachmentState {
+    Uploading,
+    Ready,
+    Failed,
+}
+
+#[uniffi::remote(Record)]
+pub struct ComposerAttachmentView {
+    pub id: String,
+    pub file_name: String,
+    pub mime: String,
+    pub size_label: String,
+    pub state: AttachmentState,
+    pub error: Option<String>,
+    pub image_key: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct TurnAttachmentView {
+    pub id: String,
+    pub file_name: String,
+    pub mime: String,
+    pub loaded: bool,
+    pub failed: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -9137,6 +9198,13 @@ impl AppHandle {
     /// is drawn. The cache lives beside the offline cache, so an iPhone shows it offline.
     pub fn avatar(&self, project_id: String, version: u32) -> Option<AvatarImage> {
         self.controller.avatar(&project_id, version)
+    }
+
+    /// The image of a composer chip (`ComposerAttachmentView.imageKey`) or of a sent turn's
+    /// attachment (`TurnAttachmentView.id`), or nil while it has not arrived: draw a placeholder
+    /// until then. Cheap: call it as the thumbnail is drawn.
+    pub fn attachment_image(&self, key: String) -> Option<AttachmentImage> {
+        self.controller.attachment_image(&key)
     }
 
     /// Be told when the focused terminal's buffer grew, so its widget pulls `terminalBytes` at

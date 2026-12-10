@@ -7,8 +7,8 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentAccountRecord, ChatGroupId, ChatId, ChatTurnId, CheckoutId, JobId, PlanId, RepositoryId,
-    ScheduleId, TaskId, UnixMillis,
+    AgentAccountRecord, Attachment, AttachmentId, ChatGroupId, ChatId, ChatTurnId, CheckoutId,
+    JobId, PlanId, RepositoryId, ScheduleId, TaskId, UnixMillis,
 };
 
 /// A stored chat value that is not one of the known names.
@@ -298,6 +298,11 @@ pub struct DriverCapabilities {
     /// the browser is an MCP server.
     #[serde(default)]
     pub mcp: bool,
+    /// Whether the driver can hand the agent images sent with a turn (plan b8f7f54e; Claude reads
+    /// staged files, Codex takes `--image`). The composer hides its attach button without it, and
+    /// `chat.send` refuses attachments.
+    #[serde(default)]
+    pub images: bool,
 }
 
 impl DriverCapabilities {
@@ -1053,6 +1058,9 @@ pub struct ChatTurn {
     /// A user's turn, or the marker a rewind added.
     #[serde(default)]
     pub kind: ChatTurnKind,
+    /// The images sent with the turn (plan b8f7f54e), in the order they were sent.
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
 }
 
 /// A turn to append. `enqueue` also writes its `chat_turn` job, in the same transaction; leave it
@@ -1074,6 +1082,10 @@ pub struct NewChatTurn {
     pub enqueue: bool,
     #[serde(default)]
     pub subject: Option<ChatSubject>,
+    /// Uploaded images the turn sends (plan b8f7f54e); each is marked sent by this turn in the
+    /// same transaction. One already sent by another turn is refused.
+    #[serde(default)]
+    pub attachments: Vec<AttachmentId>,
 }
 
 /// A change to a queued turn; absent fields stay as they are. `model` and `effort` replace the

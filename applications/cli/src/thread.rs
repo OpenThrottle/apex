@@ -433,6 +433,7 @@ async fn start(args: StartArgs) -> anyhow::Result<u8> {
                 browser: args.browser.then_some(true),
                 ..TurnSettings::default()
             }),
+            None,
         )
         .await?;
     finish_send(&client, &sent, &args.wait, args.json).await
@@ -453,6 +454,7 @@ async fn send(args: SendArgs) -> anyhow::Result<u8> {
                 access: args.access.map(ChatAccess::from),
                 ..TurnSettings::default()
             }),
+            None,
         )
         .await?;
     finish_send(&client, &sent, &args.wait, args.json).await

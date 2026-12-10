@@ -9,6 +9,7 @@ mod activity;
 mod agent_accounts;
 mod agent_clients;
 mod agent_sessions;
+mod attachments;
 mod chains;
 mod chat_file_marks;
 mod chat_groups;
@@ -68,6 +69,7 @@ use sqlx::SqlitePool;
 use tokio::sync::{Notify, broadcast, watch};
 
 pub use agent_clients::NewAgentClient;
+pub use attachments::StoredAttachment;
 pub use chains::{ChainEntryStart, NewChain};
 pub use chat_hub::{
     BufferedText, ChatJoin, ChatStreamItem, KIND_AGENT_SESSION_STARTED, KIND_TEXT, KIND_TURN_ADDED,

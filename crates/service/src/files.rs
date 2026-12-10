@@ -1,13 +1,19 @@
 //! `files.search`: the `@` file-mention picker's fuzzy search over registered checkouts, served from
-//! the daemon's [`IndexRegistry`] (one lazily built, idle-evicted index per folder).
+//! the daemon's [`IndexRegistry`] (one lazily built, idle-evicted index per folder). And
+//! `checkout.listFiles`: one checkout's whole file list, straight from git.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
 use ot_api::domain::CheckoutId;
-use ot_api::{ApiError, FileKind, FileMatch, FileSearchParams, FileSearchResult, RpcResult};
+use ot_api::{
+    ApiError, CHECKOUT_FILES_MAX, CheckoutFiles, FileKind, FileMatch, FileSearchParams,
+    FileSearchResult, RpcResult,
+};
 use ot_file_index::{FileKind as IndexKind, RegistryError, SearchOutcome};
+use ot_git::{Git, GitError};
 use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
 use crate::Service;
 use crate::rpc::store_error;
@@ -19,6 +25,43 @@ pub(crate) const MAX_LIMIT: usize = 200;
 const SWEEP_EVERY: Duration = Duration::from_secs(60);
 
 impl Service {
+    /// The files of one checkout: tracked plus untracked-but-not-ignored, sorted, capped at
+    /// [`CHECKOUT_FILES_MAX`]. An unknown checkout or a missing folder is `NOT_FOUND`; a folder git
+    /// cannot list is `INVALID`.
+    pub(crate) async fn list_checkout_files(
+        &self,
+        checkout_id: CheckoutId,
+    ) -> RpcResult<CheckoutFiles> {
+        let checkout = self
+            .store
+            .get_checkout(checkout_id)
+            .await
+            .map_err(store_error)?
+            .ok_or_else(|| ApiError::NotFound(format!("checkout {checkout_id}")))?;
+        let root = PathBuf::from(&checkout.path);
+        if !tokio::fs::metadata(&root).await.is_ok_and(|m| m.is_dir()) {
+            return Err(ApiError::NotFound(format!("folder of {checkout_id}")).into());
+        }
+        let list = ot_git::list_files(
+            &Git::new("git"),
+            &root,
+            CHECKOUT_FILES_MAX,
+            &CancellationToken::new(),
+        )
+        .await
+        .map_err(|err| match err {
+            GitError::Failed(message) => ApiError::Invalid(format!(
+                "cannot list the files of {}: {message}",
+                checkout.path
+            )),
+            other => ApiError::Internal(other.to_string()),
+        })?;
+        Ok(CheckoutFiles {
+            paths: list.paths,
+            truncated: list.truncated,
+        })
+    }
+
     /// Searches the files of `params.checkout_ids`, best first across all of them; the first id (the
     /// working directory) wins ties. An unknown or deregistered checkout id is `NOT_FOUND`. A checkout
     /// whose folder is gone or unreadable is skipped (and logged), so the others still answer; only when

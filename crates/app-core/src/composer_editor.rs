@@ -28,7 +28,8 @@
 //! anything ([`paste_action`]).
 //!
 //! The `@` file menu ([`mention_token`], [`mention_insert`]): a token is an `@` at the start of the
-//! draft or after whitespace, up to the caret, outside a code fence and an inline code span.
+//! draft, after whitespace or after an opening delimiter (`(`, `[`, `{`, `<`, a quote or a
+//! backtick), up to the caret, outside a code fence and an inline code span.
 //! Picking a path replaces the whole word with `@path `, quoting a path with whitespace as
 //! `@"a b/c.md" ` (the form Claude Code's own picker inserts and reads back).
 
@@ -382,22 +383,33 @@ pub struct MentionToken {
     pub query: String,
 }
 
-/// The `@` token the caret (UTF-16 offset) is in, if any: the `@` opens the draft or follows
-/// whitespace (so `a@b.com` and mid-word `@` never match), the word has no second `@`, and the
-/// caret is neither in a fenced code block nor in an inline code span.
+/// The characters that may come right before a mention's `@` besides whitespace: an opening
+/// bracket, a quote or a backtick (v1's token boundary).
+const MENTION_OPENERS: &[char] = &['(', '[', '{', '<', '"', '\'', '`'];
+
+/// Whether an `@` preceded by `before` (`None`: the start of the text) opens a mention.
+fn opens_mention(before: Option<char>) -> bool {
+    before.is_none_or(|c| c.is_whitespace() || MENTION_OPENERS.contains(&c))
+}
+
+/// The `@` token the caret (UTF-16 offset) is in, if any: the nearest `@` before the caret in the
+/// same word opens the draft or follows whitespace or an opening delimiter (so `a@b.com` and a
+/// mid-word `@` never match), and the caret is neither in a fenced code block nor in an inline
+/// code span.
 #[must_use]
 pub fn mention_token(text: &str, caret: u32) -> Option<MentionToken> {
     let caret = byte_offset(text, caret);
     let before = &text[..caret];
-    let start = before
+    let word = before
         .char_indices()
         .rev()
         .find(|(_, c)| c.is_whitespace())
         .map_or(0, |(at, c)| at + c.len_utf8());
-    let query = before[start..].strip_prefix('@')?;
-    if query.contains('@') {
+    let start = word + before[word..].rfind('@')?;
+    if !opens_mention(before[..start].chars().next_back()) {
         return None;
     }
+    let query = &before[start + 1..];
     let line_from = line_start(text, start);
     let line = &text[line_from..line_end(text, start)];
     // A fence line (its info string included) and the lines between fences are code.
@@ -416,6 +428,15 @@ pub fn mention_token(text: &str, caret: u32) -> Option<MentionToken> {
         end,
         query: query.to_owned(),
     })
+}
+
+impl MentionToken {
+    /// Where the token's `@` is in `text` (the text it was found in), in UTF-16 code units: what
+    /// the composer's popover is anchored to.
+    #[must_use]
+    pub fn anchor(&self, text: &str) -> u32 {
+        utf16_len(&text[..self.start.min(text.len())])
+    }
 }
 
 /// Whether byte `at` of `line` is inside an inline code span: between a backtick run and the next
@@ -472,6 +493,12 @@ pub fn mention_insert(text: &str, token: &MentionToken, path: &str) -> (String, 
     (out, caret)
 }
 
+/// Sentence and closing punctuation a bare mention's path never ends with (v1's
+/// `TRAILING_PUNCTUATION`), so `(see @src/lib.rs).` mentions `src/lib.rs`.
+const MENTION_CLOSERS: &[char] = &[
+    '.', ',', ';', ':', '!', '?', ')', ']', '}', '>', '\'', '"', '`',
+];
+
 /// A complete `@path` / `@"path"` mention in a text ([`mentions`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MentionSpan {
@@ -482,8 +509,9 @@ pub(crate) struct MentionSpan {
 }
 
 /// Every mention in `text`, in order, with the grammar [`mention_token`] and [`mention_text`]
-/// share: an `@` at the start or after whitespace, then a bare run up to whitespace (no second
-/// `@`) or a quoted `"path"` on one line. A lone `@`, `a@b.com` and an `@` in a fenced code block
+/// share: an `@` at the start or after whitespace or an opening delimiter, then a bare run up to
+/// whitespace (no second `@`, closing punctuation at its end left out, as in `(@src/lib.rs).`) or
+/// a quoted `"path"` on one line. A lone `@`, `a@b.com` and an `@` in a fenced code block
 /// or an inline code span are not mentions.
 ///
 /// With `closed`, a mention counts only once it is finished: a bare one is followed by whitespace,
@@ -510,11 +538,11 @@ pub(crate) fn mentions(text: &str, closed: bool) -> Vec<MentionSpan> {
             }
             None => {}
         }
-        let mut prev_space = true;
+        let mut prev: Option<char> = None;
         let mut skip_to = 0;
         for (i, c) in body.char_indices() {
-            let starts = c == '@' && prev_space && i >= skip_to;
-            prev_space = c.is_whitespace();
+            let starts = c == '@' && opens_mention(prev) && i >= skip_to;
+            prev = Some(c);
             if !starts || in_code_span(body, i) {
                 continue;
             }
@@ -527,8 +555,8 @@ pub(crate) fn mentions(text: &str, closed: bool) -> Vec<MentionSpan> {
                 let len = rest.find(char::is_whitespace).unwrap_or(rest.len());
                 // Past the line's end is a newline, or the end of the text.
                 let ended = len < rest.len() || line.ends_with('\n') || !closed;
-                let path = &rest[..len];
-                (ended && !path.contains('@')).then(|| (path.to_owned(), 1 + len))
+                let path = rest[..len].trim_end_matches(MENTION_CLOSERS);
+                (ended && !path.contains('@')).then(|| (path.to_owned(), 1 + path.len()))
             };
             let Some((path, len)) = parsed else { continue };
             if path.trim().is_empty() {
@@ -1126,6 +1154,24 @@ mod tests {
                 mention("b.ts"),
                 text("\n"),
             ]
+        );
+    }
+
+    #[test]
+    fn prompt_segments_take_mentions_after_delimiters_without_closing_punctuation() {
+        assert_eq!(
+            prompt_segments("see (@src/lib.rs). and [@b.md]"),
+            vec![
+                text("see ("),
+                mention("src/lib.rs"),
+                text("). and ["),
+                mention("b.md"),
+                text("]"),
+            ]
+        );
+        assert_eq!(
+            prompt_segments("open '@databases/migrations/'"),
+            vec![text("open '"), mention("databases/migrations/"), text("'")]
         );
     }
 

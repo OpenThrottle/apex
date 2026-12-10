@@ -4,12 +4,13 @@
 use std::time::Duration;
 
 use ot_client::domain::{
-    ChatGroupId, ChatId, ChatRuleId, ChatTurnId, CheckoutId, DeviceId, ForgeKind, IssueFilter,
-    IssueTrackerKind, JobId, LoopCommandsSetting, LoopListKind, McpField, McpInstanceId, McpScope,
-    McpTransport, NewIssue, NewPlan, NewProjectRemote, PermissionChoice, PlanId, PlanSort,
-    ProjectActionId, ProjectFolderId, ProjectId, QuestionAnswers, RepositoryId, RunId, RunStatus,
-    ScheduleId, ScheduleRunId, ScheduleSpec, SettingKey, SettingsScope, SkillName, SkillScope,
-    TaskId, UsageRange, WorkStatus, WorktreeCommandKind, WorktreeSettingsPatch,
+    AttachmentId, AttachmentMime, ChatGroupId, ChatId, ChatRuleId, ChatTurnId, CheckoutId,
+    DeviceId, ForgeKind, IssueFilter, IssueTrackerKind, JobId, LoopCommandsSetting, LoopListKind,
+    McpField, McpInstanceId, McpScope, McpTransport, NewIssue, NewPlan, NewProjectRemote,
+    PermissionChoice, PlanId, PlanSort, ProjectActionId, ProjectFolderId, ProjectId,
+    QuestionAnswers, RepositoryId, RunId, RunStatus, ScheduleId, ScheduleRunId, ScheduleSpec,
+    SettingKey, SettingsScope, SkillName, SkillScope, TaskId, UsageRange, WorkStatus,
+    WorktreeCommandKind, WorktreeSettingsPatch,
 };
 use ot_client::{
     ChangesBase, Cursor, ForgeCredentialUpdate, IssueCredentialUpdate, McpImportPick,
@@ -991,6 +992,22 @@ pub enum Effect {
         prompt: String,
         driver: Option<String>,
         settings: TurnSettings,
+        /// Uploaded images the turn sends (plan b8f7f54e), in the order they were attached.
+        attachments: Vec<AttachmentId>,
+    },
+    /// Upload a composer image (`attachment.upload`): keep its bytes in the image cache under the
+    /// chip's key first, for the preview, and under its id once stored; reports
+    /// `composer::Event::AttachmentUploaded`.
+    UploadAttachment {
+        local: u64,
+        file_name: String,
+        mime: AttachmentMime,
+        bytes: Vec<u8>,
+    },
+    /// Fetch a sent image into the image cache (`attachment.get`), unless it is there; reports
+    /// `conversation::Event::AttachmentLoaded`.
+    LoadAttachment {
+        id: AttachmentId,
     },
     /// Write the composer's remembered choices (the driver's own: a file next to the cache).
     SaveChatPrefs {
@@ -1046,6 +1063,14 @@ pub enum Effect {
         query: String,
         limit: u32,
         seq: u64,
+    },
+
+    // ----- the composer's `/` menu -----
+    /// `skills.available` for the chat's checkouts and driver; answered with the composer's
+    /// `SkillsLoaded`, which echoes both back.
+    LoadSlashSkills {
+        checkout_ids: Vec<CheckoutId>,
+        driver: String,
     },
 
     // ----- toasts (plan f0d67eeb) -----

@@ -522,6 +522,7 @@ async fn a_recent_chat_turn_counts_as_activity() -> anyhow::Result<()> {
             targets: vec![wt.id],
             enqueue: false,
             subject: None,
+            attachments: Vec::new(),
         })
         .await?;
     fx.store.start_chat_turn(turn.id).await?;
@@ -685,6 +686,7 @@ async fn a_running_chat_turn_refuses_removal() -> anyhow::Result<()> {
             targets: vec![wt.id],
             enqueue: false,
             subject: None,
+            attachments: Vec::new(),
         })
         .await?;
     fx.store.start_chat_turn(turn.id).await?;
@@ -709,6 +711,7 @@ async fn a_running_chat_turn_refuses_removal() -> anyhow::Result<()> {
             targets: vec![wt.id],
             enqueue: false,
             subject: None,
+            attachments: Vec::new(),
         })
         .await?;
     assert_eq!(
@@ -893,6 +896,7 @@ async fn thread(fx: &Fixture) -> anyhow::Result<Thread> {
             targets: Vec::new(),
             enqueue: false,
             subject: None,
+            attachments: Vec::new(),
         })
         .await?;
     let ids: Vec<_> = made.iter().map(|c| c.id).collect();

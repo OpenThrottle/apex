@@ -35,6 +35,7 @@ fn turn(chat_id: ChatId, prompt: &str) -> NewChatTurn {
         targets: Vec::new(),
         enqueue: true,
         subject: None,
+        attachments: Vec::new(),
     }
 }
 

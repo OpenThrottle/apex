@@ -57,6 +57,9 @@
 //!   runs an action (a terminal opens), and `OT_APP_PALETTE=<query>` opens the palette on it (screenshots).
 //! - `OT_APP_CHAT_DRIVER=<driver id>` picks the agent in that chat's composer, such as `local`
 //!   (screenshots).
+//! - `OT_APP_CHAT_IMAGE=<path>` attaches that image to the chat's composer, and
+//!   `OT_APP_CHAT_DRAFT=<text>` types a draft with the caret at its end, such as `@src` or `/` to
+//!   open the composer's `@` or `/` menu (screenshots).
 //! - `OT_APP_DRAWER=1` also opens the session details beside the chat `OT_APP_OPEN_CHAT` opened.
 //! - `OT_APP_REPOSITORY_FLOW`, `OT_APP_STEP_DELAY_MS` and `OT_DEMO_ONBOARDING` stage the Repositories
 //!   screen's Add and Publish sheets (screenshots; see `repository_flow`).
@@ -356,6 +359,27 @@ fn start_intents() -> Vec<Intent> {
     }
     if let Some(driver) = var("OT_APP_CHAT_DRIVER") {
         intents.push(Intent::SetChatDriver { driver });
+    }
+    if let Some(path) = var("OT_APP_CHAT_IMAGE")
+        && let Ok(bytes) = std::fs::read(&path)
+    {
+        let file_name = std::path::Path::new(&path)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        intents.push(Intent::AttachChatImages {
+            images: vec![ot_ui::ImageInput {
+                file_name,
+                mime: String::new(),
+                bytes,
+            }],
+            paste_has_text: false,
+        });
+    }
+    if let Some(text) = var("OT_APP_CHAT_DRAFT") {
+        let position = u32::try_from(text.encode_utf16().count()).unwrap_or(u32::MAX);
+        intents.push(Intent::SetChatDraft { text });
+        intents.push(Intent::SetChatCaret { position });
     }
     if var("OT_APP_DRAWER").is_some() {
         intents.push(Intent::ToggleChatDrawer);

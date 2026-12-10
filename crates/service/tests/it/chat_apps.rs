@@ -224,6 +224,7 @@ impl Rig {
                 targets: vec![checkout.id],
                 enqueue: false,
                 subject: None,
+                attachments: Vec::new(),
             })
             .await?;
         for (kind, payload) in [

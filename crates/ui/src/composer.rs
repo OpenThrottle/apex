@@ -9,16 +9,19 @@
 //! chat links to Rust with the value and selection of that very event (a selection reported
 //! earlier can lag the last keystroke), and keeps the mirror's scroll equal to the textarea's.
 
+use dioxus::html::HasFileData as _;
 use dioxus::prelude::*;
 use ot_app_core::HighlightRange;
 use ot_app_core::composer_editor::{
     self, EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome, PasteAction,
 };
 use ot_app_core::{
-    ChoiceView, ComposerView, DictationModelStatus, DictationPhase, DictationView,
-    DriverChoiceView, FileMentionView, Intent, MentionKey, SetupCellView,
+    AttachmentState, ChoiceView, ComposerAttachmentView, ComposerView, DictationModelStatus,
+    DictationPhase, DictationView, DriverChoiceView, FileIconKind, FileMentionView, Intent,
+    MentionKey, SetupCellView, SlashCommandView,
 };
 
+use crate::attachment::{image_url, pasted_images, read_images};
 use crate::common::{Icon, Switch, send};
 use crate::file_icon::FileIcon;
 use crate::target_picker::Targets;
@@ -33,14 +36,21 @@ const ICON_MIC: &str =
 const ICON_MIC_SETUP: &str = "M10 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3zM17 10v2a7 7 0 0 1-14 0v-2M10 19v3M20 2v6M17 5h6";
 const ICON_WAVE: &str = "M3 12h1M7 8v8M11 5v14M15 8v8M19 10v4";
 const ICON_DISCARD: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM15 9l-6 6M9 9l6 6";
+const ICON_ATTACH: &str = "M21 11.5l-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8l9-9a3.7 3.7 0 0 1 5.2 5.2l-9 9a1.8 1.8 0 0 1-2.6-2.6l8.3-8.3";
+const ICON_REMOVE: &str = "M6 6l12 12M18 6L6 18";
+/// The image types the picker offers; app-core checks the bytes either way.
+const IMAGE_TYPES: &str = "image/png,image/jpeg,image/gif,image/webp";
 
 /// Installed once per textarea: sends the editor's keys as `["key", name, start, end, value]` and
 /// a pasted chat link as `["paste", start, end, text]` (each with its default prevented; Rust
-/// decides what it becomes), and keeps the mirror scrolled with the textarea. While the `@` menu
-/// is open (`data-mentions`), Up, Down, Enter, Tab and Esc go as `["mention", name]` instead (Enter
-/// and Tab only while the field's own text has the caret inside an `@word`), and
+/// decides what it becomes), and keeps the mirror scrolled with the textarea. While the `@` or `/`
+/// menu is open (`data-mentions`), Up, Down, Enter, Tab and Esc go as `["mention", name]` instead
+/// (Enter and Tab only while the field's own text has the caret inside an `@word` or a `/word`
+/// that starts a line), and
 /// the caret (the selection's end, in UTF-16 units) goes as `["caret", offset]` after every
-/// input or selection change, a tick later so the draft it belongs to has been sent first.
+/// input or selection change, a tick later so the draft it belongs to has been sent first. A paste
+/// that carries images and no text, while the driver takes images (`data-attach`), goes as
+/// `["images", [[name, type, base64], …]]`; one with text stays a text paste.
 const FIELD_SCRIPT: &str = r"
 const el = document.getElementById('composer-input');
 const mirror = document.getElementById('composer-mirror');
@@ -55,9 +65,10 @@ if (el) {
     else if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey)) name = 'accept';
     else if (event.key === 'Escape') name = 'dismiss';
     if (name === null) return;
-    // `data-mentions` is the last render's: when the caret has already left the `@` word (a space
-    // typed a moment ago), the key keeps its normal action.
-    if (name === 'accept' && !/(^|\s)@[^\s@]*$/.test(el.value.slice(0, el.selectionEnd))) return;
+    // `data-mentions` is the last render's: when the caret has already left the `@` or `/` word (a
+    // space typed a moment ago), the key keeps its normal action.
+    const before = el.value.slice(0, el.selectionEnd);
+    if (name === 'accept' && !/(^|\s)@[^\s@]*$/.test(before) && !/(^|\n)\/\S*$/.test(before)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     dioxus.send(['mention', name]);
@@ -70,6 +81,19 @@ if (el) {
   };
   document.addEventListener('selectionchange', () => { if (document.activeElement === el) caret(); });
   for (const name of ['input', 'focus', 'keyup', 'mouseup']) el.addEventListener(name, caret);
+  el.addEventListener('paste', (event) => {
+    if (el.dataset.attach !== 'true' || !event.clipboardData) return;
+    const files = Array.from(event.clipboardData.files || []).filter((f) => f.type.startsWith('image/'));
+    if (files.length === 0 || event.clipboardData.getData('text/plain') !== '') return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    Promise.all(files.map((file) => new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve([file.name || '', file.type, String(reader.result).replace(/^[^,]*,/, '')]);
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(file);
+    }))).then((images) => dioxus.send(['images', images.filter((i) => i !== null)]));
+  });
   el.addEventListener('paste', (event) => {
     if (el.dataset.live !== 'true') return;
     const text = event.clipboardData ? event.clipboardData.getData('text/plain') : '';
@@ -116,9 +140,41 @@ fn put_in_field(edit: &EditorEdit) {
 /// Scrolls the menu's selected row into view.
 fn scroll_selected_mention_into_view() {
     document::eval(
-        "const row = document.querySelector('.mention-menu [aria-selected=\"true\"]'); \
+        "const row = document.querySelector('#composer-popover [aria-selected=\"true\"]'); \
          if (row) row.scrollIntoView({ block: 'nearest' });",
     );
+}
+
+/// Places the open menu at the `@` or `/` it belongs to: `anchor` is its UTF-16 offset in the
+/// field's value. A hidden copy of the textarea, with the same box and font, measures where that
+/// character sits; the menu's left edge goes under it (kept inside the field) and its bottom just
+/// above the anchor's line.
+fn place_popover(anchor: u32) {
+    document::eval(&format!(
+        "const el = document.getElementById('composer-input'); \
+         const pop = document.getElementById('composer-popover'); \
+         if (el && pop && el.parentNode) {{ \
+           const field = el.parentNode; const cs = getComputedStyle(el); \
+           const copy = document.createElement('div'); \
+           for (const p of ['boxSizing','width','paddingTop','paddingRight','paddingBottom','paddingLeft', \
+             'borderTopWidth','borderRightWidth','borderBottomWidth','borderLeftWidth','borderStyle', \
+             'fontFamily','fontSize','fontWeight','fontStyle','letterSpacing','lineHeight', \
+             'textTransform','wordSpacing','tabSize','textIndent']) copy.style[p] = cs[p]; \
+           copy.style.position = 'absolute'; copy.style.visibility = 'hidden'; \
+           copy.style.whiteSpace = 'pre-wrap'; copy.style.overflowWrap = 'break-word'; \
+           copy.style.top = '0'; copy.style.left = '0'; \
+           const at = Math.min({anchor}, el.value.length); \
+           copy.textContent = el.value.slice(0, at); \
+           const mark = document.createElement('span'); mark.textContent = el.value.slice(at) || '.'; \
+           copy.appendChild(mark); field.appendChild(copy); \
+           const x = el.offsetLeft + mark.offsetLeft - el.scrollLeft; \
+           const y = el.offsetTop + mark.offsetTop - el.scrollTop; \
+           copy.remove(); \
+           const left = Math.max(0, Math.min(x, field.clientWidth - pop.offsetWidth)); \
+           pop.style.left = left + 'px'; \
+           pop.style.bottom = Math.max(0, field.clientHeight - y) + 'px'; \
+         }}"
+    ));
 }
 
 /// `label` cut into runs, each flagged when it lies in a highlight range (`char` indices, as the
@@ -143,42 +199,98 @@ fn highlight_segments(label: &str, highlights: &[HighlightRange]) -> Vec<(String
     segments
 }
 
-/// The `@` menu: the files and folders the draft's `@word` matches, or an indexing hint while the
-/// checkout's file index is still being built. A click picks a row; the keys are the page script's.
+/// One row of the caret menu, whichever menu it is.
+#[derive(Clone, PartialEq)]
+struct PopoverRow {
+    /// Stable within one list: the path or the command's name.
+    key: String,
+    label: String,
+    highlights: Vec<HighlightRange>,
+    detail: String,
+    icon: Option<FileIconKind>,
+    selected: bool,
+    /// The label in the monospaced face (a `/command`).
+    mono: bool,
+}
+
+impl PopoverRow {
+    fn mention(mention: &FileMentionView) -> Self {
+        Self {
+            key: format!("{}\u{0}{}", mention.detail, mention.label),
+            label: mention.label.clone(),
+            highlights: mention.highlights.clone(),
+            detail: mention.detail.clone(),
+            icon: Some(mention.icon),
+            selected: mention.selected,
+            mono: false,
+        }
+    }
+
+    fn command(command: &SlashCommandView) -> Self {
+        Self {
+            key: command.name.clone(),
+            label: command.name.clone(),
+            highlights: command.highlights.clone(),
+            detail: command.description.clone(),
+            icon: None,
+            selected: command.selected,
+            mono: true,
+        }
+    }
+}
+
+/// The id of row `index` of the caret menu, for `aria-activedescendant`.
+fn option_id(index: usize) -> String {
+    format!("composer-option-{index}")
+}
+
+/// The caret menu shared by `@` (files and folders the draft's `@word` matches, with an indexing
+/// hint while a checkout's index is still being built) and `/` (session commands and skills).
+/// It is a listbox anchored at the word's first character (see [`place_popover`]); the textarea
+/// keeps focus and points at the selected row with `aria-activedescendant`. A click picks a row;
+/// the keys are the page script's.
 #[component]
-fn MentionMenu(
-    mentions: Vec<FileMentionView>,
+fn CaretPopover(
+    label: &'static str,
+    rows: Vec<PopoverRow>,
     indexing: bool,
     onpick: EventHandler<u32>,
 ) -> Element {
     rsx! {
-        div { class: "slash-menu mention-menu", role: "listbox", aria_label: "Files",
-            for (index , mention) in mentions.iter().cloned().enumerate() {
-                button {
-                    key: "{index}",
-                    class: if mention.selected { "selected" } else { "" },
+        div {
+            id: "composer-popover",
+            class: "composer-popover",
+            role: "listbox",
+            aria_label: label,
+            // Keep the textarea focused through a click anywhere in the menu.
+            onmousedown: move |event| event.prevent_default(),
+            for (index , row) in rows.iter().cloned().enumerate() {
+                div {
+                    key: "{row.key}",
+                    id: option_id(index),
+                    class: if row.selected { "composer-option selected" } else { "composer-option" },
                     role: "option",
-                    aria_selected: "{mention.selected}",
-                    // Keep the textarea focused through the click.
-                    onmousedown: move |event| event.prevent_default(),
+                    aria_selected: "{row.selected}",
                     onclick: move |_| onpick.call(u32::try_from(index).unwrap_or(u32::MAX)),
-                    FileIcon { kind: mention.icon, class: "mention-icon" }
-                    span { class: "slash-name mention-label",
-                        for (segment , on) in highlight_segments(&mention.label, &mention.highlights) {
+                    if let Some(kind) = row.icon {
+                        FileIcon { kind, class: "mention-icon" }
+                    }
+                    span { class: if row.mono { "option-label mono" } else { "option-label" },
+                        for (segment , on) in highlight_segments(&row.label, &row.highlights) {
                             if on {
-                                b { class: "mention-match", "{segment}" }
+                                b { class: "option-match", "{segment}" }
                             } else {
                                 "{segment}"
                             }
                         }
                     }
-                    if !mention.detail.is_empty() {
-                        span { class: "slash-description", "{mention.detail}" }
+                    if !row.detail.is_empty() {
+                        span { class: "option-detail", "{row.detail}" }
                     }
                 }
             }
             if indexing {
-                div { class: "mention-hint", role: "status", "Indexing files…" }
+                div { class: "option-hint", role: "status", "Indexing files…" }
             }
         }
     }
@@ -382,13 +494,55 @@ pub fn Composer(
     if *link_issues.peek() != can_link_issues {
         link_issues.set(can_link_issues);
     }
-    let mentions_open = online && !composer.file_mentions.is_empty();
-    let selected_mention = composer.file_mentions.iter().position(|m| m.selected);
+    let slash_open = online && !composer.slash_commands.is_empty();
+    let mentions_open = slash_open || (online && !composer.file_mentions.is_empty());
+    // One caret menu: `/` while the draft's `/word` is open, else `@` (or its indexing hint).
+    let popover: Option<(&'static str, Vec<PopoverRow>, bool)> = if slash_open {
+        Some((
+            "Commands",
+            composer
+                .slash_commands
+                .iter()
+                .map(PopoverRow::command)
+                .collect(),
+            false,
+        ))
+    } else if online && (!composer.file_mentions.is_empty() || composer.mention_indexing) {
+        Some((
+            "Files",
+            composer
+                .file_mentions
+                .iter()
+                .map(PopoverRow::mention)
+                .collect(),
+            composer.mention_indexing,
+        ))
+    } else {
+        None
+    };
+    let popover_open = popover.is_some();
+    let selected_mention = popover
+        .as_ref()
+        .and_then(|(_, rows, _)| rows.iter().position(|row| row.selected));
     use_effect(use_reactive!(|selected_mention| {
         if selected_mention.is_some() {
             scroll_selected_mention_into_view();
         }
     }));
+    // Follow the anchor: the menu moves when it opens, the word's line wraps or the field scrolls.
+    let anchor = composer.popover_anchor.filter(|_| popover_open);
+    let anchored_draft = text.read().clone();
+    let row_count = popover.as_ref().map_or(0, |(_, rows, _)| rows.len());
+    use_effect(use_reactive!(|anchor, anchored_draft, row_count| {
+        let _ = (&anchored_draft, row_count);
+        if let Some(anchor) = anchor {
+            place_popover(anchor);
+        }
+    }));
+    let active_option = selected_mention.map(option_id);
+    let attach_visible = composer.attach_visible && !compact;
+    let can_attach = attach_visible && composer.can_attach && online;
+    let mut dragging = use_signal(|| false);
     let editable = composer.can_edit && online;
     let can_send = composer.can_send && online;
     if *sendable.peek() != can_send {
@@ -425,34 +579,57 @@ pub fn Composer(
             if !compact {
                 DictationStrip { dictation: composer.dictation.clone() }
             }
-            if online && !composer.slash_commands.is_empty() {
-                div { class: "slash-menu", role: "listbox", aria_label: "Commands",
-                    for command in composer.slash_commands.iter().cloned() {
-                        button {
-                            key: "{command.name}",
-                            role: "option",
-                            onclick: move |_| {
-                                send(Intent::RunSessionCommand { command: command.command });
-                                text.set(String::new());
-                            },
-                            span { class: "slash-name", "{command.name}" }
-                            span { class: "slash-description", "{command.description}" }
+            div {
+                class: if dragging() { "composer-box dropping" } else { "composer-box" },
+                ondragover: move |event| {
+                    if can_attach {
+                        event.prevent_default();
+                        if !dragging() {
+                            dragging.set(true);
                         }
+                    }
+                },
+                ondragleave: move |_| dragging.set(false),
+                ondrop: move |event| {
+                    dragging.set(false);
+                    if !can_attach {
+                        return;
+                    }
+                    event.prevent_default();
+                    let files = event.files();
+                    if files.is_empty() {
+                        return;
+                    }
+                    spawn(async move {
+                        let images = read_images(files).await;
+                        if !images.is_empty() {
+                            send(Intent::AttachChatImages { images, paste_has_text: false });
+                        }
+                    });
+                },
+            if attach_visible && !composer.attachments.is_empty() {
+                div { class: "attachment-chips", role: "list", aria_label: "Attached images",
+                    for attachment in composer.attachments.iter().cloned() {
+                        AttachmentChip { key: "{attachment.id}", attachment }
                     }
                 }
             }
-            if online && (!composer.file_mentions.is_empty() || composer.mention_indexing) {
-                MentionMenu {
-                    mentions: composer.file_mentions.clone(),
-                    indexing: composer.mention_indexing,
-                    onpick: move |index| {
-                        picked.set(true);
-                        send(Intent::PickMention { index });
-                    },
-                }
-            }
-            div { class: "composer-box",
             div { class: if live { "composer-field live" } else { "composer-field" },
+                if let Some((label, rows, indexing)) = popover.clone() {
+                    CaretPopover {
+                        label,
+                        rows,
+                        indexing,
+                        onpick: move |index| {
+                            picked.set(true);
+                            if slash_open {
+                                send(Intent::PickSlashCommand { index });
+                            } else {
+                                send(Intent::PickMention { index });
+                            }
+                        },
+                    }
+                }
                 if live {
                     Mirror { runs: composer_editor::highlight(&text.read()) }
                 }
@@ -462,6 +639,11 @@ pub fn Composer(
                     "data-live": "{live}",
                     "data-issues": "{can_link_issues}",
                     "data-mentions": "{mentions_open}",
+                    "data-attach": "{can_attach}",
+                    aria_label: "Message",
+                    aria_autocomplete: "list",
+                    aria_controls: popover_open.then_some("composer-popover"),
+                    aria_activedescendant: active_option.clone(),
                     rows: "{rows}",
                     onmounted: move |event| {
                         field.set(Some(event.data()));
@@ -501,6 +683,12 @@ pub fn Composer(
                                         }
                                     }
                                     Some("caret") => send(Intent::SetChatCaret { position: number(1) }),
+                                    Some("images") => {
+                                        let images = pasted_images(message.get(1));
+                                        if !images.is_empty() {
+                                            send(Intent::AttachChatImages { images, paste_has_text: false });
+                                        }
+                                    }
                                     Some("mention") => {
                                         let key = match message.get(1).and_then(serde_json::Value::as_str) {
                                             Some("up") => MentionKey::Up,
@@ -576,7 +764,47 @@ pub fn Composer(
                     },
                 }
             }
+            if attach_visible && let Some(error) = &composer.attachment_error {
+                div { class: "composer-error", role: "alert", "{error}" }
+            }
             div { class: "composer-bar",
+                if attach_visible {
+                    button {
+                        class: "bar-btn attach-btn",
+                        aria_label: "Attach images",
+                        title: composer
+                            .attach_disabled_reason
+                            .clone()
+                            .unwrap_or_else(|| "Attach images (PNG, JPEG, GIF or WebP)".to_owned()),
+                        disabled: !can_attach,
+                        onclick: move |_| {
+                            document::eval(
+                                "const input = document.getElementById('composer-file'); \
+                                 if (input) { input.value = ''; input.click(); }",
+                            );
+                        },
+                        Icon { d: ICON_ATTACH }
+                    }
+                    input {
+                        id: "composer-file",
+                        hidden: true,
+                        r#type: "file",
+                        accept: IMAGE_TYPES,
+                        multiple: true,
+                        tabindex: "-1",
+                        aria_hidden: "true",
+                        disabled: !can_attach,
+                        onchange: move |event| {
+                            let files = event.files();
+                            spawn(async move {
+                                let images = read_images(files).await;
+                                if !images.is_empty() {
+                                    send(Intent::AttachChatImages { images, paste_has_text: false });
+                                }
+                            });
+                        },
+                    }
+                }
                 if !compact {
                     button {
                         class: "bar-btn mention-btn",
@@ -647,6 +875,62 @@ pub fn Composer(
                 }
             }
         }
+    }
+}
+
+/// One attached image above the draft: its thumbnail, name and size, and while it uploads a
+/// running bar; a failed upload is drawn in the danger tone with why. The remove button takes it
+/// out whatever its state.
+#[component]
+fn AttachmentChip(attachment: ComposerAttachmentView) -> Element {
+    let (class, status) = match attachment.state {
+        AttachmentState::Uploading => ("attachment-chip uploading", "Uploading…".to_owned()),
+        AttachmentState::Ready => ("attachment-chip", attachment.size_label.clone()),
+        AttachmentState::Failed => (
+            "attachment-chip failed",
+            attachment
+                .error
+                .clone()
+                .unwrap_or_else(|| "Upload failed".to_owned()),
+        ),
+    };
+    let name = if attachment.file_name.is_empty() {
+        "Pasted image".to_owned()
+    } else {
+        attachment.file_name.clone()
+    };
+    let id = attachment.id.clone();
+    rsx! {
+        div {
+            class: "{class}",
+            role: "listitem",
+            title: "{name} · {status}",
+            aria_busy: attachment.state == AttachmentState::Uploading,
+            AttachmentThumb { image_key: attachment.image_key.clone(), name: name.clone() }
+            div { class: "attachment-text",
+                span { class: "attachment-name", "{name}" }
+                span { class: "attachment-status", "{status}" }
+            }
+            if attachment.state == AttachmentState::Uploading {
+                div { class: "attachment-progress", role: "progressbar", aria_label: "Uploading {name}" }
+            }
+            button {
+                class: "attachment-remove",
+                aria_label: "Remove {name}",
+                title: "Remove",
+                onclick: move |_| send(Intent::RemoveChatAttachment { attachment_id: id.clone() }),
+                Icon { d: ICON_REMOVE }
+            }
+        }
+    }
+}
+
+/// An image from app-core's cache, or a blank tile of the same size until it is there.
+#[component]
+pub(crate) fn AttachmentThumb(image_key: String, name: String) -> Element {
+    match image_url(&image_key) {
+        Some(src) => rsx! { img { class: "attachment-thumb", src, alt: "{name}" } },
+        None => rsx! { span { class: "attachment-thumb placeholder", aria_hidden: "true" } },
     }
 }
 

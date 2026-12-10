@@ -58,6 +58,10 @@ pub mod codes {
     /// A chain's rules refused the request: `data` is a [`Conflict::Chain`] whose `kind` names
     /// the rule.
     pub const CHAIN_REFUSED: i32 = -32031;
+    /// An uploaded attachment is larger than `MAX_ATTACHMENT_BYTES`.
+    pub const ATTACHMENT_TOO_LARGE: i32 = -32032;
+    /// An uploaded attachment's bytes are not a PNG, JPEG, GIF or WebP image.
+    pub const ATTACHMENT_TYPE: i32 = -32033;
     pub const INVALID: i32 = -32602;
     pub const INTERNAL: i32 = -32603;
 }
@@ -98,6 +102,11 @@ pub enum Conflict {
     AvatarTooLarge { len: u64, max: u64 },
     #[error("unsupported avatar type {mime:?}: use image/png, image/jpeg or image/webp")]
     AvatarType { mime: String },
+    #[error("an attachment is {len} bytes; the most allowed is {max}")]
+    AttachmentTooLarge { len: u64, max: u64 },
+    /// Told from the bytes themselves, never from a name or a claimed type.
+    #[error("unsupported attachment: the bytes are not a PNG, JPEG, GIF or WebP image")]
+    AttachmentType,
     #[error("plan {plan_id} could run in {} repositories: pick one on the plan", candidates.len())]
     #[serde(rename_all = "camelCase")]
     RunTargetAmbiguous {
@@ -263,6 +272,8 @@ impl Conflict {
             Self::RepositoryNotInProject { .. } => codes::REPOSITORY_NOT_IN_PROJECT,
             Self::AvatarTooLarge { .. } => codes::AVATAR_TOO_LARGE,
             Self::AvatarType { .. } => codes::AVATAR_TYPE,
+            Self::AttachmentTooLarge { .. } => codes::ATTACHMENT_TOO_LARGE,
+            Self::AttachmentType => codes::ATTACHMENT_TYPE,
             Self::RunTargetAmbiguous { .. } => codes::RUN_TARGET_AMBIGUOUS,
             Self::RunTargetNone { .. } => codes::RUN_TARGET_NONE,
             Self::PermissionAlreadyAnswered { .. } => codes::PERMISSION_ALREADY_ANSWERED,

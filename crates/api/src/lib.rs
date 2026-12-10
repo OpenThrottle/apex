@@ -9,6 +9,7 @@
 
 mod actions;
 mod agent_client;
+mod attachment;
 mod browser;
 mod chain;
 mod chat;
@@ -41,6 +42,7 @@ mod usage;
 mod wake;
 
 pub use agent_client::{AGENT_TOKEN_ENV, IssuedAgentClient, NewAgentClient};
+pub use attachment::{AttachmentData, MAX_RPC_MESSAGE_BYTES};
 pub use browser::{BrowserEndpoint, BrowserInstall, BrowserLocation, BrowserOpened, BrowserStatus};
 use jsonrpsee::core::SubscriptionResult;
 use jsonrpsee::proc_macros::rpc;
@@ -48,20 +50,20 @@ use jsonrpsee::types::ErrorObjectOwned;
 pub use ot_domain as domain;
 use ot_domain::{
     ActionSuggestion, Activity, AddedFolder, AgentClient, AgentClientId, AgentStatus, AgentTier,
-    ArtifactKind, ChainId, ChainSettings, Chat, ChatAccess, ChatChild, ChatCounts, ChatGroup,
-    ChatGroupId, ChatId, ChatIssueLink, ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSort,
-    ChatState, ChatTurn, ChatTurnId, Checkout, CheckoutId, CloneEvent, CloneStart, CloneStatus,
-    CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities, ForgeKind,
-    HideReason, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel, IssueMilestone,
-    IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType,
-    IssueUser, JiraProject, JobId, LastActivity, LinearTeam, LinkedWork, Loop, LoopCommands,
-    LoopCommandsSetting, LoopId, LoopListKind, McpField, McpScope, McpTransport, MessageKind,
-    MessageStatus, NewCheckout, NewIssue, NewNote, NewPlan, NewProject, NewProjectAction,
-    NewProjectRemote, NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk,
-    PermissionChoice, Plan, PlanDraft, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun,
-    PlanSort, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder,
-    ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
-    RemoteRepository, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout,
+    ArtifactKind, Attachment, AttachmentId, ChainId, ChainSettings, Chat, ChatAccess, ChatChild,
+    ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem, ChatListView,
+    ChatRule, ChatRuleId, ChatSort, ChatState, ChatTurn, ChatTurnId, Checkout, CheckoutId,
+    CloneEvent, CloneStart, CloneStatus, CreatedRepository, Device, DeviceId, DiscoveryReport,
+    DriverCapabilities, ForgeKind, HideReason, Issue, IssueComment, IssueCounts, IssueFilter,
+    IssueLabel, IssueMilestone, IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind,
+    IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity, LinearTeam,
+    LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId, LoopListKind, McpField, McpScope,
+    McpTransport, MessageKind, MessageStatus, NewCheckout, NewIssue, NewNote, NewPlan, NewProject,
+    NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask, Note, NoteId,
+    NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft, PlanId, PlanIssueLink, PlanMessage,
+    PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch,
+    ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers,
+    RemoteOwner, RemoteRepository, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout,
     ResolvedLoopCommands, ResolvedSetting, RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft,
     ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec, SearchResults, SearchSource, SessionId,
     SettingKey, SettingsScope, SkillName, SkillScope, SkillVisibility, Task, TaskDraft, TaskId,
@@ -98,7 +100,9 @@ pub use event::{
     Change, EntityChanged, FEED_PAGE_DEFAULT, FEED_PAGE_MAX, FeedEvent, FeedItem, FeedKind,
     FeedPage, InputKind, TaskStatusChanged, feed_page_limit,
 };
-pub use files::{FileKind, FileMatch, FileSearchParams, FileSearchResult};
+pub use files::{
+    CHECKOUT_FILES_MAX, CheckoutFiles, FileKind, FileMatch, FileSearchParams, FileSearchResult,
+};
 pub use fs::{DirectoryEntry, DirectoryListing, LIST_DIRECTORIES_MAX};
 pub use id::{
     ID_RESOLVE_DEFAULT, ID_RESOLVE_MAX, ITEM_RESOLVE_MAX, IdMatch, ResolvedItem, ResolvedKind,
@@ -151,8 +155,8 @@ pub use settings::{
 };
 pub use skills::{
     DiscoveredSkill, RepositorySkills, SKILL_DEPTH_MAX, SKILL_FILE_MAX_BYTES, SKILL_FILES_MAX,
-    SkillFileBody, SkillFileContent, SkillFileEntry, SkillFolder, SkillFrontmatterField,
-    SkillSource,
+    SkillEntry, SkillFileBody, SkillFileContent, SkillFileEntry, SkillFolder,
+    SkillFrontmatterField, SkillSource,
 };
 pub use source_control::{ForgeAuth, ForgeRow, Resolved, SourceControlStatus, VcsRow, VcsState};
 pub use system::{DaemonInfo, ModelCacheInfo, PairedDevices};
@@ -1177,6 +1181,25 @@ pub trait OtApi {
     #[method(name = "project.avatar", param_kind = map)]
     async fn project_avatar(&self, id: ProjectId) -> RpcResult<Option<ProjectAvatar>>;
 
+    /// Store an image for a chat message (plan b8f7f54e) and return its record. `data` is the
+    /// image as standard base64: the bytes themselves, since a client may be on another machine.
+    /// The type is sniffed from the bytes, whatever `file_name` says: PNG, JPEG, GIF or WebP
+    /// (`ATTACHMENT_TYPE` otherwise), at most 10 MiB decoded (`ATTACHMENT_TOO_LARGE`); empty
+    /// data is `INVALID`. `file_name` is for display only: only its last path component is kept.
+    /// The image stays unreferenced until a turn sends it, and one still unreferenced after 30
+    /// days is deleted.
+    #[method(name = "attachment.upload", param_kind = map)]
+    async fn attachment_upload(
+        &self,
+        file_name: String,
+        data: Base64Bytes,
+    ) -> RpcResult<Attachment>;
+
+    /// An attachment's record and bytes, for rendering a sent turn's images. `NOT_FOUND` when it
+    /// never existed, was cleaned up, or its file is gone.
+    #[method(name = "attachment.get", param_kind = map)]
+    async fn attachment_get(&self, id: AttachmentId) -> RpcResult<AttachmentData>;
+
     /// Register a folder as a checkout (`primary` or `worktree`) of a repository. Registering a
     /// path again updates it; a path that belongs to another repository is refused. `busy` on the
     /// result is derived: an unsettled plan run works in the checkout.
@@ -1198,6 +1221,14 @@ pub trait OtApi {
     /// settled works in it.
     #[method(name = "checkout.deregister", param_kind = map)]
     async fn checkout_deregister(&self, path: String) -> RpcResult<Checkout>;
+
+    /// Every file in a registered checkout, for `@` file mentions: tracked files plus untracked
+    /// files git does not ignore (`git ls-files -co --exclude-standard`), as paths relative to the
+    /// checkout root with `/` separators, sorted. At most 20 000 (`CHECKOUT_FILES_MAX`), then
+    /// `truncated`. An unknown checkout, or one whose folder is gone, is `NOT_FOUND`; a folder git
+    /// cannot list (not a repository) is `INVALID`. Read-only.
+    #[method(name = "checkout.listFiles", param_kind = map)]
+    async fn checkout_list_files(&self, checkout_id: CheckoutId) -> RpcResult<CheckoutFiles>;
 
     /// Record what shipped on the work ledger: a `git_commit` (`sha`, the full 40 or 64 hex
     /// digits) or a `pull_request` (`pr_number`) in a repository, attached to a plan and
@@ -1557,7 +1588,10 @@ pub trait OtApi {
     /// driver's maximum, at least one when it requires one. The chat remembers the settings used.
     /// Clients send checkout ids, never paths: the daemon resolves them. With no `chatId`,
     /// `settings.planId` makes the new chat that plan's chat; an unknown plan is `NOT_FOUND` and
-    /// nothing is created.
+    /// nothing is created. `attachments` are images uploaded with `attachment.upload` that the
+    /// turn sends (at most [`MAX_TURN_ATTACHMENTS`](crate::domain::MAX_TURN_ATTACHMENTS), each
+    /// once, none sent before); the driver must list `images`. The turn keeps them, so it replays
+    /// with them, and they are no longer deleted as unsent.
     #[method(name = "chat.send", param_kind = map)]
     async fn chat_send(
         &self,
@@ -1565,6 +1599,7 @@ pub trait OtApi {
         prompt: String,
         driver: Option<String>,
         settings: Option<TurnSettings>,
+        attachments: Option<Vec<AttachmentId>>,
     ) -> RpcResult<ChatSent>;
 
     /// Delegate to a child chat (plan 01a2344c, the `delegate_chat` and `delegate_task` tools): a new chat whose
@@ -2614,6 +2649,21 @@ pub trait OtApi {
     /// globally and the repositories that override that. A skill not listed is shown everywhere.
     #[method(name = "skills.list")]
     async fn skills_list(&self) -> RpcResult<Vec<SkillVisibility>>;
+
+    /// The skills a chat's agent can run as `/` commands: the `SKILL.md` frontmatter (`name`,
+    /// `description`) of every skill in the folders `driver` loads, first in each of
+    /// `checkout_ids` (in order), then under the user's home (and, for `claude`, its enabled
+    /// plugins as `plugin:skill`). A slug found twice keeps the first, so a checkout's skill wins
+    /// over the home's. Sorted by slug; a name with whitespace is left out, since it cannot be
+    /// typed after `/`. Which folders each driver reads is listed in `crates/service/src/skills.rs`.
+    /// An unknown checkout is `NOT_FOUND`, an unknown driver `INVALID`; a missing folder is
+    /// skipped. Read-only.
+    #[method(name = "skills.available", param_kind = map)]
+    async fn skills_available(
+        &self,
+        checkout_ids: Vec<CheckoutId>,
+        driver: String,
+    ) -> RpcResult<Vec<SkillEntry>>;
 
     /// Hide or show a skill for a scope, and return every skill's visibility. Globally, `hidden:
     /// true` hides it from every run and `false` or `null` shows it again. For a repository,
