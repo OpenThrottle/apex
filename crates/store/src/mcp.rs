@@ -7,7 +7,7 @@
 use ot_api::domain::{
     McpAuth, McpField, McpInstance, McpInstanceId, McpName, McpScope, McpTransport, McpValue,
     RepositoryId, RunId, RunMcpServer, UnixMillis, check_allowed_tools, check_auth,
-    effective_enabled,
+    effective_enabled, same_origin,
 };
 use ot_api::{McpRepositoryOverride, McpRepositoryTransport};
 use sqlx::SqliteConnection;
@@ -137,11 +137,24 @@ fn check_repository_transport(
                 .to_owned(),
         );
     }
-    if instance.auth.oauth().is_some() && !matches!(transport, McpTransport::Http { .. }) {
-        return refuse(format!(
-            "{} signs in with OAuth, so a repository can only point it at another URL",
-            instance.name
-        ));
+    if instance.auth.oauth().is_some() {
+        let (McpTransport::Http { url: own, .. }, McpTransport::Http { url, .. }) =
+            (&instance.transport, transport)
+        else {
+            return refuse(format!(
+                "{} signs in with OAuth, so a repository can only point it at another URL",
+                instance.name
+            ));
+        };
+        // The run sends the instance's access token to this URL: keep it on the origin it was
+        // issued for, so an override cannot hand the token to another host.
+        if !same_origin(own, url) {
+            return refuse(format!(
+                "{} signs in with OAuth to {own}, so a repository can only point it at a URL on \
+                 the same origin (scheme, host and port), not {url}",
+                instance.name
+            ));
+        }
     }
     let own: Vec<McpField> = instance
         .transport
@@ -303,7 +316,8 @@ fn with_instance_hints(instance: &McpInstance, transport: &McpTransport) -> McpT
 /// How an instance runs in a repository with its own transport (OT plan 01a23a7f): the
 /// repository's command and arguments, or its URL, with the instance's environment or headers as
 /// they are now, so a later change to the instance reaches the repository too. An override of the
-/// other kind runs as saved; one an OAuth instance can no longer use (it is not HTTP) is ignored.
+/// other kind runs as saved; one an OAuth instance can no longer use (it is not HTTP, or its URL is
+/// on another origin than the instance's) is ignored.
 fn effective_transport(instance: &McpInstance, own: &McpTransport) -> Option<McpTransport> {
     match (&instance.transport, own) {
         (McpTransport::Stdio { env, .. }, McpTransport::Stdio { command, args, .. }) => {
@@ -312,6 +326,13 @@ fn effective_transport(instance: &McpInstance, own: &McpTransport) -> Option<Mcp
                 args: args.clone(),
                 env: env.clone(),
             })
+        }
+        // An OAuth instance's token goes only to its own origin: an override saved before that
+        // rule, or left behind when the instance moved, is ignored.
+        (McpTransport::Http { url: own, .. }, McpTransport::Http { url, .. })
+            if instance.auth.oauth().is_some() && !same_origin(own, url) =>
+        {
+            None
         }
         (McpTransport::Http { headers, .. }, McpTransport::Http { url, .. }) => {
             Some(McpTransport::Http {

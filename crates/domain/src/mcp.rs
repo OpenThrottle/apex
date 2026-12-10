@@ -902,6 +902,34 @@ pub fn check_url(url: &str) -> Result<(), McpValueError> {
     }
 }
 
+/// The origin of an `http` or `https` URL: its scheme, its host in lower case and its port, the
+/// scheme's default when it names none. `None` when [`check_url`] would refuse it.
+fn url_origin(url: &str) -> Option<(&'static str, String, u16)> {
+    check_url(url).ok()?;
+    let (scheme, rest, default_port) = match url.strip_prefix("https://") {
+        Some(rest) => ("https", rest, 443),
+        None => ("http", url.strip_prefix("http://")?, 80),
+    };
+    let authority = rest.split(['/', '?', '#']).next()?.to_ascii_lowercase();
+    // A bracketed IPv6 host keeps its colons; the port is what follows the closing bracket.
+    let split_at = authority.rfind(']').unwrap_or(0);
+    let (host, port) = match authority[split_at..].rfind(':') {
+        Some(at) => {
+            let (host, port) = authority.split_at(split_at + at);
+            (host.to_owned(), port[1..].parse().ok()?)
+        }
+        None => (authority, default_port),
+    };
+    Some((scheme, host, port))
+}
+
+/// Whether two URLs share an origin (scheme, host and port), so a credential for one may go to
+/// the other. False when either is not a valid URL.
+#[must_use]
+pub fn same_origin(a: &str, b: &str) -> bool {
+    matches!((url_origin(a), url_origin(b)), (Some(a), Some(b)) if a == b)
+}
+
 fn check_env_name(name: &str) -> Result<(), McpValueError> {
     let ok = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
@@ -1182,6 +1210,25 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
+
+    #[test]
+    fn same_origin_compares_scheme_host_and_port() {
+        let base = "https://mcp.linear.app/mcp";
+        assert!(same_origin(base, "https://MCP.linear.app/staging?x=1"));
+        assert!(same_origin(base, "https://mcp.linear.app:443"));
+        assert!(same_origin("http://[::1]:8080/a", "http://[::1]:8080/b"));
+        assert!(same_origin("http://[::1]/a", "http://[::1]:80/b"));
+        assert!(!same_origin(base, "http://mcp.linear.app/mcp"));
+        assert!(!same_origin(base, "https://mcp.linear.app:8443/mcp"));
+        assert!(!same_origin(base, "https://evil.example.com/mcp"));
+        assert!(!same_origin(
+            base,
+            "https://mcp.linear.app.evil.example.com/mcp"
+        ));
+        assert!(!same_origin("http://[::1]:8080/a", "http://[::1]:8081/a"));
+        assert!(!same_origin(base, "not a url"));
+        assert!(!same_origin(base, "https://mcp.linear.app:99999/mcp"));
+    }
 
     #[test]
     fn catalog_keys_are_unique_sorted_and_named_like_instances()

@@ -593,6 +593,69 @@ async fn a_repository_runs_a_global_server_with_its_own_transport() -> anyhow::R
 }
 
 #[tokio::test]
+async fn an_oauth_server_keeps_its_repository_url_on_its_own_origin() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let mine = repository(&store, "mine").await?;
+    let (transport, auth) = mcp_preset("linear")?.template(true)?;
+    assert!(auth.oauth().is_some());
+    let created = store
+        .create_mcp_instance(
+            NewMcpRow {
+                name: name("linear")?,
+                preset_key: Some("linear".to_owned()),
+                transport,
+                auth,
+                allowed_tools: default_allowed_tools(),
+            },
+            true,
+            None,
+        )
+        .await?;
+    let linear = McpLookup::Id(created.id);
+    let McpTransport::Http { url: own, .. } = &created.transport else {
+        anyhow::bail!("the linear preset is HTTP");
+    };
+    let at = |url: &str| McpTransport::Http {
+        url: url.to_owned(),
+        headers: BTreeMap::new(),
+    };
+
+    // Another host, scheme or port would get the instance's access token: refused.
+    for url in [
+        "https://staging.example.com/mcp",
+        &own.replacen("https://", "http://", 1),
+        "https://mcp.linear.app:8443/mcp",
+    ] {
+        let refused = store
+            .set_mcp_repository_transport(&linear, mine.id, Some(at(url)))
+            .await;
+        assert!(
+            matches!(&refused, Err(StoreError::Invalid(why)) if why.contains("same origin")),
+            "{url}: {refused:?}"
+        );
+    }
+    assert!(
+        store
+            .mcp_repository_transport_names(mine.id)
+            .await?
+            .is_empty()
+    );
+
+    // Another path on the same origin is fine.
+    let staging = format!("{own}?env=staging");
+    store
+        .set_mcp_repository_transport(&linear, mine.id, Some(at(&staging)))
+        .await?;
+    let resolved = store.resolve_effective_mcp(Some(mine.id)).await?;
+    let url = resolved.iter().find_map(|i| match &i.transport {
+        McpTransport::Http { url, .. } if i.name.as_str() == "linear" => Some(url.clone()),
+        _ => None,
+    });
+    assert_eq!(url.as_deref(), Some(staging.as_str()));
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_server_can_be_added_for_one_repository_only() -> anyhow::Result<()> {
     let (_dir, store) = store().await?;
     let mine = repository(&store, "mine").await?;

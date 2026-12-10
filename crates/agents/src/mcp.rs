@@ -100,16 +100,30 @@ fn is_executable(path: &Path) -> bool {
     }
 }
 
-/// The runtimes `instance` needs: its preset's, none for a custom instance (its command is checked
-/// itself).
+/// The runtimes `instance` needs: its preset's while it runs the preset's own command, none for a
+/// custom instance or one a repository runs with another command or a URL (OT plan 01a23a7f): its
+/// command is then checked itself.
 #[must_use]
 pub fn runtimes_of(instance: &McpInstance) -> Vec<McpRuntime> {
-    instance
+    let Some(preset) = instance
         .preset_key
         .as_deref()
         .and_then(|key| mcp_preset(key).ok())
-        .map(|preset| preset.runtimes)
-        .unwrap_or_default()
+    else {
+        return Vec::new();
+    };
+    let runs_preset_command = match (&preset.transport, &instance.transport) {
+        (McpTransport::Stdio { command: own, .. }, McpTransport::Stdio { command, .. }) => {
+            own == command
+        }
+        (McpTransport::Http { .. }, McpTransport::Http { .. }) => true,
+        _ => false,
+    };
+    if runs_preset_command {
+        preset.runtimes
+    } else {
+        Vec::new()
+    }
 }
 
 /// The runtimes of `runtimes` this machine lacks.
@@ -609,6 +623,36 @@ mod tests {
         assert_eq!(
             prepared.warnings(),
             ["MCP server `pg` was left out of this run: `uvx` is not installed."]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_repository_command_is_checked_in_place_of_the_presets_runtimes() -> anyhow::Result<()> {
+        let store = MemorySecretStore::new();
+        let mut pg = instance("pg", "postgres")?;
+        assert_eq!(runtimes_of(&pg), [McpRuntime::Uv]);
+        if let McpTransport::Stdio { command, .. } = &mut pg.transport {
+            *command = "/opt/bin/postgres-mcp".to_owned();
+        }
+        assert!(runtimes_of(&pg).is_empty());
+        let without_uvx = |program: &str| program != "uvx";
+        save(
+            &mut pg,
+            &store,
+            &McpField::Env("DATABASE_URI".to_owned()),
+            "postgres://localhost/app",
+        )?;
+        let ok = prepare(std::slice::from_ref(&pg), &store, &without_uvx);
+        assert_eq!(ok.resolution.included.len(), 1);
+        assert!(ok.warnings().is_empty());
+        let gone = prepare(&[pg], &store, &|program| program == "uvx");
+        assert_eq!(
+            gone.warnings(),
+            [
+                "MCP server `pg` was left out of this run: `/opt/bin/postgres-mcp` is not \
+                 installed."
+            ]
         );
         Ok(())
     }
