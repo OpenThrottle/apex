@@ -230,8 +230,9 @@ fn is_attribution(line: &str) -> bool {
 }
 
 /// Whether `header` is a conventional commit header of at most [`MAX_HEADER`] characters:
-/// `type(scope)!: subject`, with a known type. Scopes are the repository's own, so any name is
-/// accepted.
+/// `type(scope)!: subject`, with a known type and a subject that neither starts with a capital nor
+/// ends with a full stop, as `cargo xtask lint-commit` asks. Scopes are the repository's own, so any
+/// name is accepted.
 fn is_conventional_header(header: &str) -> bool {
     if header.chars().count() > MAX_HEADER {
         return false;
@@ -252,7 +253,12 @@ fn is_conventional_header(header: &str) -> bool {
         ),
         None => (prefix, true),
     };
-    COMMIT_TYPES.contains(&kind) && scopes_ok && !subject.trim().is_empty()
+    let subject = subject.trim();
+    COMMIT_TYPES.contains(&kind)
+        && scopes_ok
+        && !subject.is_empty()
+        && !subject.starts_with(char::is_uppercase)
+        && !subject.ends_with('.')
 }
 
 /// Whether a pull request's Markdown body has the `## Summary` heading its instructions ask for.
@@ -414,6 +420,8 @@ mod tests {
             "refactor!: break it",
             "build(api, xtask): bump clap",
             "build(api,xtask): bump clap",
+            "fix: accept a v1.2 OAuth URL",
+            "fix: ⌘K clears the scrollback",
         ] {
             assert_eq!(
                 clean(TextKind::CommitMessage, good).as_deref(),
@@ -440,6 +448,9 @@ mod tests {
             "feat(a: add it",
             "feat: ",
             "feat:add it",
+            "feat: Add it",
+            "feat(textgen)!: Éclair",
+            "feat: add it.",
             long.as_str(),
         ] {
             let text = format!("{bad}\n\n## Summary\n\nWhy.");

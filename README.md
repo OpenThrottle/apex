@@ -86,6 +86,7 @@ Add `--release` for an optimised build.
 cargo build --release -p otd -p ot -p ot-mcp   # the binaries, into target/release/
 cargo xtask package-dioxus --version 0.1.0     # OpenThrottle.app (+ daemon) and DMG in target/package/dioxus-macos/
 cargo xtask package-dioxus-mobile              # iPhone/iPad app in target/package/dioxus-ios/
+cargo xtask package-dioxus-mobile --simulator  # the same for the iOS simulator, in target/package/dioxus-ios-sim/
 cargo xtask package-macos --version 0.1.0      # OpenThrottle Beta.app (SwiftUI, window only) + DMG
 cargo xtask package-ios                        # OpenThrottle Beta for iOS in target/package/ios/
 ```
@@ -95,6 +96,22 @@ distributable. `package-ios` needs `rustup target add aarch64-apple-ios`. Signin
 TestFlight and tagging a release are in [docs/release.md](docs/release.md).
 
 Contributor and agent guidance: [AGENTS.md](AGENTS.md).
+
+## Mobile app
+
+Build, sign and install the app on an iPhone or iPad:
+
+```bash
+IOS_SIGNING_IDENTITY="Apple Development: Your Name (XXXXXXXXXX)" \
+    IOS_PROVISIONING_PROFILE="$HOME/Downloads/OpenThrottle_Dev.mobileprovision" \
+    cargo xtask package-dioxus-mobile
+
+xcrun devicectl list devices
+xcrun devicectl device install app --device <device-id> target/package/dioxus-ios/OpenThrottle.app
+```
+
+The simulator build reads this Mac's daemon directly. To see the pairing flow there, launch the app
+with `OT_SOURCE=remote` set, which overrides the source baked into the build.
 
 ## Licence
 
