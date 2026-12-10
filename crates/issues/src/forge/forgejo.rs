@@ -11,14 +11,21 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use ot_store::domain::{
-    Issue, IssueComment, IssueFilter, IssueLabel, IssueState, IssueStateFilter, IssueSummary,
-    IssueTrackerKind, IssueTransition, IssueUser, NewIssue, normalize_remote_url,
+    Issue, IssueActivity, IssueCapabilities, IssueChange, IssueComment, IssueCount, IssueCounts,
+    IssueFilter, IssueLabel, IssueState, IssueStateFilter, IssueSummary, IssueTrackerKind,
+    IssueTransition, IssueUser, LinkedPullRequest, LinkedPullRequestState, NewIssue,
+    normalize_remote_url,
 };
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::cli::{self, Call, issue_number, parse_json};
 use crate::{BoxFuture, IssueError, IssueTracker, checked_new_issue, comment_body};
+
+/// Timeline events asked for per page: Gitea's and Forgejo's default cap on a page.
+const TIMELINE_LIMIT: usize = 50;
+/// The most timeline pages read for one issue, so a very long history stops at 500 events.
+const TIMELINE_PAGES: usize = 10;
 
 /// One Forgejo or Gitea repository's issues, through `tea api`.
 #[derive(Clone, Debug)]
@@ -65,21 +72,24 @@ impl ForgejoTracker {
         format!("/repos/{}/{}", encode(&self.owner), encode(&self.repo))
     }
 
-    async fn tea(
-        &self,
-        args: &[&str],
-        stdin: Option<&str>,
-        cancel: &CancellationToken,
-    ) -> Result<String, IssueError> {
-        let call = Call {
+    fn call<'a>(&'a self, args: &'a [&'a str], stdin: Option<&'a str>) -> Call<'a> {
+        Call {
             program: &self.tea,
             path: self.path.as_ref(),
             dir: &self.dir,
             args,
             env: &[],
             stdin,
-        };
-        cli::run(&call, cancel).await
+        }
+    }
+
+    async fn tea(
+        &self,
+        args: &[&str],
+        stdin: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> Result<String, IssueError> {
+        cli::run(&self.call(args, stdin), cancel).await
     }
 
     /// The name of the `tea` login for this host (`tea login list --output json`).
@@ -138,6 +148,73 @@ impl ForgejoTracker {
                 IssueError::NotFound(_) => IssueError::NotFound(key.to_owned()),
                 other => other,
             })
+    }
+
+    /// How many issues the list query `query` matches: the `X-Total-Count` header of a one-issue
+    /// page, which `tea api --include` writes to stderr. `None` when the server sent no count.
+    async fn count(
+        &self,
+        login: &str,
+        query: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Option<IssueCount>, IssueError> {
+        let endpoint = format!("{}/issues?type=issues&{query}&limit=1", self.repo_path());
+        let args = ["api", "--login", login, "--include", &endpoint];
+        let (_, headers) = cli::run_with_stderr(&self.call(&args, None), cancel).await?;
+        Ok(total_count(&headers).map(IssueCount::exact))
+    }
+
+    /// Open, closed and assigned from three one-issue pages' total counts; all is open plus
+    /// closed.
+    async fn do_counts(&self, cancel: &CancellationToken) -> Result<IssueCounts, IssueError> {
+        let login = self.login(cancel).await?;
+        let assigned = async {
+            let me = self.me(&login, cancel).await?;
+            let query = format!("state=open&assigned_by={}", encode(&me));
+            self.count(&login, &query, cancel).await
+        };
+        let (open, closed, assigned) = tokio::try_join!(
+            self.count(&login, "state=open", cancel),
+            self.count(&login, "state=closed", cancel),
+            assigned,
+        )?;
+        let all = open
+            .zip(closed)
+            .map(|(open, closed)| IssueCount::exact(open.count + closed.count));
+        Ok(IssueCounts {
+            open,
+            assigned,
+            closed,
+            all,
+        })
+    }
+
+    /// Issue `number`'s timeline, oldest first, up to [`TIMELINE_PAGES`] pages. A server too old
+    /// to have the endpoint (Gitea before 1.15) gives none.
+    async fn timeline(
+        &self,
+        login: &str,
+        number: u64,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Value>, IssueError> {
+        let mut events = Vec::new();
+        for page in 1..=TIMELINE_PAGES {
+            let endpoint = format!(
+                "{}/issues/{number}/timeline?limit={TIMELINE_LIMIT}&page={page}",
+                self.repo_path()
+            );
+            let items = match self.api(login, "GET", &endpoint, None, cancel).await {
+                Ok(Value::Array(items)) => items,
+                Ok(_) | Err(IssueError::NotFound(_)) => break,
+                Err(other) => return Err(other),
+            };
+            let full = items.len() >= TIMELINE_LIMIT;
+            events.extend(items);
+            if !full {
+                break;
+            }
+        }
+        Ok(events)
     }
 
     /// The signed-in account's username.
@@ -205,20 +282,13 @@ impl ForgejoTracker {
         let number = issue_number(key)?;
         let login = self.login(cancel).await?;
         let endpoint = format!("{}/issues/{number}", self.repo_path());
-        let issue = self
-            .api_issue(&login, "GET", &endpoint, None, key, cancel)
-            .await?;
-        let comments = self
-            .api_issue(
-                &login,
-                "GET",
-                &format!("{endpoint}/comments"),
-                None,
-                key,
-                cancel,
-            )
-            .await?;
-        parse_issue(&issue, &comments)
+        let comments = format!("{endpoint}/comments");
+        let (issue, comments, timeline) = tokio::try_join!(
+            self.api_issue(&login, "GET", &endpoint, None, key, cancel),
+            self.api_issue(&login, "GET", &comments, None, key, cancel),
+            self.timeline(&login, number, cancel),
+        )?;
+        parse_issue(&issue, &comments, &timeline)
     }
 
     async fn do_comment(
@@ -327,6 +397,17 @@ impl IssueTracker for ForgejoTracker {
         IssueTrackerKind::Forgejo
     }
 
+    fn capabilities(&self) -> IssueCapabilities {
+        capabilities()
+    }
+
+    fn counts<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<IssueCounts, IssueError>> {
+        Box::pin(self.do_counts(cancel))
+    }
+
     fn list<'a>(
         &'a self,
         filter: &'a IssueFilter,
@@ -376,6 +457,27 @@ impl IssueTracker for ForgejoTracker {
     ) -> BoxFuture<'a, Result<IssueSummary, IssueError>> {
         Box::pin(self.do_create(issue, cancel))
     }
+}
+
+/// Activity from the timeline and exact counts from `X-Total-Count`. Forgejo issues have no
+/// priority, project, cycle, estimate or parent.
+fn capabilities() -> IssueCapabilities {
+    IssueCapabilities {
+        activity: true,
+        counts: true,
+        ..IssueCapabilities::default()
+    }
+}
+
+/// The `X-Total-Count` header among the status line and headers `tea api --include` prints.
+fn total_count(headers: &str) -> Option<u64> {
+    headers.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.trim()
+            .eq_ignore_ascii_case("x-total-count")
+            .then(|| value.trim().parse().ok())
+            .flatten()
+    })
 }
 
 /// The user's `PATH` plus the Homebrew folders a GUI-launched daemon lacks.
@@ -503,20 +605,157 @@ fn parse_comment(value: &Value) -> IssueComment {
     }
 }
 
-/// An issue and its comments (a JSON array, oldest first as Forgejo sends them).
-fn parse_issue(issue: &Value, comments: &Value) -> Result<Issue, IssueError> {
+/// An issue, its comments (a JSON array, oldest first as Forgejo sends them) and its timeline
+/// events, oldest first.
+fn parse_issue(issue: &Value, comments: &Value, timeline: &[Value]) -> Result<Issue, IssueError> {
+    let author = login_of(issue, "user");
+    let created_at = text(issue, "created_at");
+    let mut activity = vec![IssueActivity {
+        actor: author.clone(),
+        at: created_at.clone(),
+        change: IssueChange::Opened,
+    }];
+    activity.extend(timeline.iter().filter_map(timeline_activity));
     Ok(Issue {
         body: text(issue, "body").unwrap_or_default(),
-        author: login_of(issue, "user"),
-        created_at: text(issue, "created_at"),
+        reporter: author.clone(),
+        author,
+        created_at,
         comments: comments
             .as_array()
             .into_iter()
             .flatten()
             .map(parse_comment)
             .collect(),
+        activity,
+        linked_pull_requests: linked_pull_requests(timeline),
+        capabilities: capabilities(),
         ..Issue::new(parse_summary(issue)?)
     })
+}
+
+/// One timeline event as activity; `None` for a plain comment (the issue's comments show it)
+/// and for an event missing what it is about.
+fn timeline_activity(event: &Value) -> Option<IssueActivity> {
+    let kind = text(event, "type")?;
+    let change = match kind.as_str() {
+        "comment" => return None,
+        "close" => IssueChange::StateChanged {
+            from: Some("open".to_owned()),
+            to: "closed".to_owned(),
+        },
+        "reopen" => IssueChange::StateChanged {
+            from: Some("closed".to_owned()),
+            to: "open".to_owned(),
+        },
+        // Forgejo stores "1" as the content of an added label and nothing for a removed one.
+        "label" => {
+            let label = event.get("label").and_then(|label| text(label, "name"))?;
+            if text(event, "body").as_deref() == Some("1") {
+                IssueChange::LabelAdded { label }
+            } else {
+                IssueChange::LabelRemoved { label }
+            }
+        }
+        "assignees" => {
+            let assignee = login_of(event, "assignee")?;
+            if event.get("removed_assignee").and_then(Value::as_bool) == Some(true) {
+                IssueChange::AssigneeRemoved { assignee }
+            } else {
+                IssueChange::AssigneeAdded { assignee }
+            }
+        }
+        other => IssueChange::Other {
+            text: describe_event(event, other),
+        },
+    };
+    Some(IssueActivity {
+        actor: login_of(event, "user"),
+        at: text(event, "created_at"),
+        change,
+    })
+}
+
+/// A timeline event this adapter has no [`IssueChange`] for, in words.
+fn describe_event(event: &Value, kind: &str) -> String {
+    let reference = || {
+        event
+            .get("ref_issue")
+            .and_then(|issue| text(issue, "number"))
+            .map_or_else(String::new, |number| format!(" in #{number}"))
+    };
+    let milestone = |key: &str| {
+        event
+            .get(key)
+            .and_then(|milestone| text(milestone, "title"))
+    };
+    match kind {
+        "issue_ref" | "pull_ref" | "comment_ref" => format!("referenced this issue{}", reference()),
+        "commit_ref" => "referenced this issue in a commit".to_owned(),
+        "milestone" => milestone("milestone").map_or_else(
+            || "removed the milestone".to_owned(),
+            |title| format!("set the milestone to {title}"),
+        ),
+        "change_title" => match (text(event, "old_title"), text(event, "new_title")) {
+            (Some(old), Some(new)) => format!("changed the title from {old:?} to {new:?}"),
+            _ => "changed the title".to_owned(),
+        },
+        "lock" => "locked the conversation".to_owned(),
+        "unlock" => "unlocked the conversation".to_owned(),
+        "pin" => "pinned the issue".to_owned(),
+        "unpin" => "unpinned the issue".to_owned(),
+        "added_deadline" => "set a due date".to_owned(),
+        "modified_deadline" => "changed the due date".to_owned(),
+        "removed_deadline" => "removed the due date".to_owned(),
+        "add_dependency" => "added a dependency".to_owned(),
+        "remove_dependency" => "removed a dependency".to_owned(),
+        other => other.replace('_', " "),
+    }
+}
+
+/// The pull requests the timeline ties to the issue: those that reference it (`pull_ref`) and
+/// those with a comment that does (`comment_ref` on a pull), each once, in timeline order.
+fn linked_pull_requests(timeline: &[Value]) -> Vec<LinkedPullRequest> {
+    let mut linked: Vec<LinkedPullRequest> = Vec::new();
+    for event in timeline {
+        if !matches!(
+            text(event, "type").as_deref(),
+            Some("pull_ref" | "comment_ref")
+        ) {
+            continue;
+        }
+        let Some(pull) = event.get("ref_issue").filter(|issue| !issue.is_null()) else {
+            continue;
+        };
+        let Some(meta) = pull.get("pull_request").filter(|meta| !meta.is_null()) else {
+            continue;
+        };
+        let Some(number) = text(pull, "number") else {
+            continue;
+        };
+        let state = if meta.get("merged").and_then(Value::as_bool) == Some(true) {
+            LinkedPullRequestState::Merged
+        } else if text(pull, "state").is_some_and(|state| state.eq_ignore_ascii_case("closed")) {
+            LinkedPullRequestState::Closed
+        } else {
+            LinkedPullRequestState::Open
+        };
+        let url = text(pull, "html_url").unwrap_or_default();
+        // A pull in another repository can share a number with one here; its URL cannot.
+        if linked
+            .iter()
+            .any(|seen| seen.number == number && seen.url == url)
+        {
+            continue;
+        }
+        linked.push(LinkedPullRequest {
+            number,
+            title: text(pull, "title").unwrap_or_default(),
+            url,
+            state,
+        });
+    }
+    linked
 }
 
 /// The ids of the labels `wanted` names among `known` (the repository's labels, as Forgejo
@@ -549,6 +788,23 @@ mod tests {
     const COMMENTS: &str =
         r#"[{"user":{"login":"bob"},"body":"Me too","created_at":"2026-12-01T09:00:00Z"}]"#;
     const LABELS: &str = r#"[{"id":3,"name":"bug"},{"id":4,"name":"ui"}]"#;
+    /// Every event kind the adapter reads, plus a comment (skipped) and one it has no words for.
+    const TIMELINE: &str = r#"[
+{"type":"comment","user":{"login":"bob"},"body":"Me too","created_at":"2026-12-01T09:00:00Z"},
+{"type":"label","user":{"login":"bob"},"body":"1","label":{"name":"bug"},"created_at":"2026-12-01T09:01:00Z"},
+{"type":"label","user":{"login":"bob"},"body":"","label":{"name":"ui"},"created_at":"2026-12-01T09:02:00Z"},
+{"type":"assignees","user":{"login":"alice"},"assignee":{"login":"matt"},"removed_assignee":false,"created_at":"2026-12-01T09:03:00Z"},
+{"type":"assignees","user":{"login":"alice"},"assignee":{"login":"bob"},"removed_assignee":true,"created_at":"2026-12-01T09:04:00Z"},
+{"type":"pull_ref","user":{"login":"matt"},"ref_issue":{"number":12,"title":"Fix the crash","state":"closed","html_url":"https://git.example.com/o/r/pulls/12","pull_request":{"merged":true}},"created_at":"2026-12-01T09:05:00Z"},
+{"type":"comment_ref","user":{"login":"matt"},"ref_issue":{"number":13,"title":"Try another fix","state":"closed","html_url":"https://git.example.com/o/r/pulls/13","pull_request":{"merged":false}},"created_at":"2026-12-01T09:06:00Z"},
+{"type":"comment_ref","user":{"login":"matt"},"ref_issue":{"number":9,"title":"An issue","state":"open","html_url":"https://git.example.com/o/r/issues/9","pull_request":null},"created_at":"2026-12-01T09:07:00Z"},
+{"type":"pull_ref","user":{"login":"matt"},"ref_issue":{"number":14,"title":"Guard the launch","state":"open","html_url":"https://git.example.com/o/r/pulls/14","pull_request":{"merged":false}},"created_at":"2026-12-01T09:08:00Z"},
+{"type":"pull_ref","user":{"login":"matt"},"ref_issue":{"number":12,"title":"Fix the crash","state":"closed","html_url":"https://git.example.com/o/r/pulls/12","pull_request":{"merged":true}},"created_at":"2026-12-01T09:09:00Z"},
+{"type":"close","user":{"login":"matt"},"created_at":"2026-12-01T09:10:00Z"},
+{"type":"reopen","user":{"login":"alice"},"created_at":"2026-12-01T09:11:00Z"},
+{"type":"milestone","user":{"login":"alice"},"milestone":{"title":"v1"},"created_at":"2026-12-01T09:12:00Z"},
+{"type":"change_target_branch","user":{"login":"alice"},"created_at":"2026-12-01T09:13:00Z"}
+]"#;
 
     fn script() -> String {
         format!(
@@ -559,6 +815,13 @@ login) echo '[{{"name":"other","url":"https://elsewhere.org"}},{{"name":"main","
 esac
 case "$last" in
 /user) echo '{{"login":"matt"}}';;
+*limit=1)
+  case "$last" in
+  *assigned_by=matt*) n=3;; *state=open*) n=12;; *state=closed*) n=30;; *) n=0;;
+  esac
+  printf 'HTTP/1.1 200 OK\nContent-Type: application/json\nX-Total-Count: %s\n\n' "$n" >&2
+  echo '[{ISSUE}]';;
+/repos/o/r/issues/7/timeline*) echo '{TIMELINE}';;
 *issues?type*) echo '[{ISSUE},{{"number":8,"title":"A pull","state":"open","pull_request":{{"merged":false}}}}]';;
 /repos/o/r/issues/7/comments) echo '{COMMENTS}';;
 /repos/o/r/labels*) echo '{LABELS}';;
@@ -622,6 +885,7 @@ esac
         let issue = parse_issue(
             &serde_json::from_str(ISSUE)?,
             &serde_json::from_str(COMMENTS)?,
+            &[],
         )?;
         assert_eq!(issue.summary.key, "7");
         assert_eq!(issue.summary.state, IssueState::open());
@@ -695,14 +959,227 @@ esac
         let bin = Bin::new()?;
         let issue = tracker(&bin)?.get("#7", &CancellationToken::new()).await?;
         assert_eq!(issue.summary.title, "Crash on launch");
+        assert_eq!(issue.comments.len(), 1);
         assert_eq!(issue.comments[0].body, "Me too");
+        assert_eq!(issue.reporter.as_deref(), Some("alice"));
         assert_eq!(
-            bin.calls("tea"),
+            issue.capabilities,
+            ForgejoTracker::for_remote(PathBuf::new(), "https://git.example.com/o/r")
+                .ok_or("remote")?
+                .capabilities()
+        );
+        // The three reads run at once, so only the login call's place is fixed.
+        let mut calls = bin.calls("tea");
+        assert_eq!(
+            calls.remove(0),
+            argv(&["login", "list", "--output", "json"])
+        );
+        calls.sort();
+        assert_eq!(
+            calls,
             vec![
-                argv(&["login", "list", "--output", "json"]),
                 argv(&["api", "--login", "main", "/repos/o/r/issues/7"]),
                 argv(&["api", "--login", "main", "/repos/o/r/issues/7/comments"]),
+                argv(&[
+                    "api",
+                    "--login",
+                    "main",
+                    "/repos/o/r/issues/7/timeline?limit=50&page=1"
+                ]),
             ]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn activity_starts_with_opened_and_follows_the_timeline() -> TestResult {
+        let bin = Bin::new()?;
+        let issue = tracker(&bin)?.get("7", &CancellationToken::new()).await?;
+        let at = |actor: &str, minute: u32, change: IssueChange| IssueActivity {
+            actor: Some(actor.to_owned()),
+            at: Some(format!("2026-12-01T09:{minute:02}:00Z")),
+            change,
+        };
+        let other = |text: &str| IssueChange::Other {
+            text: text.to_owned(),
+        };
+        let mut expected = vec![IssueActivity {
+            actor: Some("alice".to_owned()),
+            at: Some("2026-11-30T09:00:00Z".to_owned()),
+            change: IssueChange::Opened,
+        }];
+        expected.extend([
+            at(
+                "bob",
+                1,
+                IssueChange::LabelAdded {
+                    label: "bug".to_owned(),
+                },
+            ),
+            at(
+                "bob",
+                2,
+                IssueChange::LabelRemoved {
+                    label: "ui".to_owned(),
+                },
+            ),
+            at(
+                "alice",
+                3,
+                IssueChange::AssigneeAdded {
+                    assignee: "matt".to_owned(),
+                },
+            ),
+            at(
+                "alice",
+                4,
+                IssueChange::AssigneeRemoved {
+                    assignee: "bob".to_owned(),
+                },
+            ),
+            at("matt", 5, other("referenced this issue in #12")),
+            at("matt", 6, other("referenced this issue in #13")),
+            at("matt", 7, other("referenced this issue in #9")),
+            at("matt", 8, other("referenced this issue in #14")),
+            at("matt", 9, other("referenced this issue in #12")),
+            at(
+                "matt",
+                10,
+                IssueChange::StateChanged {
+                    from: Some("open".to_owned()),
+                    to: "closed".to_owned(),
+                },
+            ),
+            at(
+                "alice",
+                11,
+                IssueChange::StateChanged {
+                    from: Some("closed".to_owned()),
+                    to: "open".to_owned(),
+                },
+            ),
+            at("alice", 12, other("set the milestone to v1")),
+            at("alice", 13, other("change target branch")),
+        ]);
+        assert_eq!(issue.activity, expected);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn linked_pulls_come_from_references_with_their_state() -> TestResult {
+        let bin = Bin::new()?;
+        let issue = tracker(&bin)?.get("7", &CancellationToken::new()).await?;
+        let linked: Vec<(&str, &str, LinkedPullRequestState)> = issue
+            .linked_pull_requests
+            .iter()
+            .map(|pull| (pull.number.as_str(), pull.title.as_str(), pull.state))
+            .collect();
+        assert_eq!(
+            linked,
+            vec![
+                ("12", "Fix the crash", LinkedPullRequestState::Merged),
+                ("13", "Try another fix", LinkedPullRequestState::Closed),
+                ("14", "Guard the launch", LinkedPullRequestState::Open),
+            ]
+        );
+        assert_eq!(
+            issue.linked_pull_requests[0].url,
+            "https://git.example.com/o/r/pulls/12"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_full_timeline_page_asks_for_the_next() -> TestResult {
+        let bin = Bin::new()?;
+        let script = r#"
+for a in "$@"; do last="$a"; done
+case "$last" in
+*page=1) printf '['; i=1; while [ $i -lt 50 ]; do printf '{"type":"close"},'; i=$((i+1)); done; echo '{"type":"close"}]';;
+*page=2) echo '[{"type":"reopen"}]';;
+*) echo "unexpected $last" >&2; exit 1;;
+esac
+"#;
+        let mut tracker = tracker(&bin)?;
+        tracker.tea = bin.stub("pager", script)?.into_os_string();
+        let events = tracker
+            .timeline("main", 7, &CancellationToken::new())
+            .await?;
+        assert_eq!(events.len(), TIMELINE_LIMIT + 1);
+        assert_eq!(bin.calls("pager").len(), 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_server_without_a_timeline_gives_no_events() -> TestResult {
+        let bin = Bin::new()?;
+        let mut tracker = tracker(&bin)?;
+        tracker.tea = bin
+            .stub("old", "echo '404 Not Found' >&2; exit 1")?
+            .into_os_string();
+        let events = tracker
+            .timeline("main", 7, &CancellationToken::new())
+            .await?;
+        assert!(events.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn counts_are_exact_from_total_count_headers() -> TestResult {
+        let bin = Bin::new()?;
+        let tracker = tracker(&bin)?;
+        assert!(tracker.capabilities().counts);
+        let counts = tracker.counts(&CancellationToken::new()).await?;
+        assert_eq!(
+            counts,
+            IssueCounts {
+                open: Some(IssueCount::exact(12)),
+                assigned: Some(IssueCount::exact(3)),
+                closed: Some(IssueCount::exact(30)),
+                all: Some(IssueCount::exact(42)),
+            }
+        );
+        let mut calls = bin.calls("tea");
+        assert_eq!(
+            calls.remove(0),
+            argv(&["login", "list", "--output", "json"])
+        );
+        calls.sort();
+        let include = |endpoint: &str| argv(&["api", "--login", "main", "--include", endpoint]);
+        assert_eq!(
+            calls,
+            vec![
+                include("/repos/o/r/issues?type=issues&state=closed&limit=1"),
+                include("/repos/o/r/issues?type=issues&state=open&assigned_by=matt&limit=1"),
+                include("/repos/o/r/issues?type=issues&state=open&limit=1"),
+                argv(&["api", "--login", "main", "/user"]),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_total_count_header_is_read_whatever_its_case() {
+        assert_eq!(
+            total_count("HTTP/1.1 200 OK\nx-total-count: 7\nLink: <a>\n\n"),
+            Some(7)
+        );
+        assert_eq!(total_count("HTTP/1.1 200 OK\nContent-Type: json\n\n"), None);
+    }
+
+    #[test]
+    fn capabilities_are_on_for_activity_and_counts_only() -> TestResult {
+        let caps = ForgejoTracker::for_remote(PathBuf::new(), "https://codeberg.org/o/r.git")
+            .ok_or("forgejo remote")?
+            .capabilities();
+        assert!(caps.activity && caps.counts);
+        assert!(
+            !(caps.priority
+                || caps.set_priority
+                || caps.project
+                || caps.cycle
+                || caps.estimate
+                || caps.parent)
         );
         Ok(())
     }
