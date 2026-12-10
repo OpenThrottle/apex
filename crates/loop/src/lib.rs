@@ -30,6 +30,7 @@ use ot_jobs::{Jobs, JobsError};
 use ot_store::domain::{ChatAccess, JobId, LoopId, LoopOrigin, PlanId, PlanRun, RunId, RunStatus};
 use ot_store::{NewRun, Store, StoreError};
 use serde::{Deserialize, Serialize};
+use sqlx::SqliteConnection;
 
 pub use availability::{DriverCheck, RegistryCheck};
 pub use commands::{
@@ -95,8 +96,8 @@ pub(crate) struct RunOverrides {
     pub(crate) base_pr: Option<i64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) draft: bool,
-    /// The loop the run is an attempt of, carried here because the run's row is linked to it only
-    /// after the job is queued. The attempt's processes get it as `OT_LOOP_ID`.
+    /// The loop the run is an attempt of, as on the run's row. The attempt's processes get it as
+    /// `OT_LOOP_ID`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) loop_id: Option<LoopId>,
     /// The most its agents may do (a delegated loop's [`ot_store::domain::Loop::access_cap`]):
@@ -149,11 +150,20 @@ pub struct StartOptions {
     /// Who started the loop the run is an attempt of. A free loop slot goes to a user's run
     /// before an agent's, then to the oldest ([`LoopOrigin::slot_rank`]).
     pub origin: LoopOrigin,
-    /// The loop the run is an attempt of; its processes get it as [`LOOP_ID_ENV`].
+    /// The loop the run is an attempt of, written on the run's row as it is created (the loop
+    /// must exist by then); its processes get it as [`LOOP_ID_ENV`].
     pub loop_id: Option<LoopId>,
     /// The most the run's agents may do: a delegated loop's access cap (OT plan 01a25266). `None`
     /// leaves the plan's run config `permissionMode` as it is.
     pub access_cap: Option<ChatAccess>,
+}
+
+/// A run checked by [`PlanRuns::prepare`], ready for [`PlanRuns::create_in`].
+#[derive(Debug)]
+pub struct PreparedRun {
+    new: NewRun,
+    payload: serde_json::Value,
+    rank: i64,
 }
 
 /// Starting and reading plan runs.
@@ -180,6 +190,22 @@ impl PlanRuns {
         plan_id: PlanId,
         options: StartOptions,
     ) -> Result<PlanRun, LoopError> {
+        let prepared = self.prepare(plan_id, options).await?;
+        let mut tx = self.store.begin().await?;
+        let run = self.create_in(&mut tx, prepared).await?;
+        tx.commit().await.map_err(StoreError::from)?;
+        self.wake();
+        Ok(run)
+    }
+
+    /// The checks and defaults of [`Self::start`], with nothing written: what
+    /// [`Self::create_in`] then writes inside a caller's transaction, such as the one that makes
+    /// a loop run the attempt.
+    pub async fn prepare(
+        &self,
+        plan_id: PlanId,
+        options: StartOptions,
+    ) -> Result<PreparedRun, LoopError> {
         let Some(plan) = self.store.get_plan(plan_id).await? else {
             return Err(LoopError::PlanNotFound);
         };
@@ -211,33 +237,52 @@ impl PlanRuns {
             overrides,
         })
         .map_err(JobsError::from)?;
-        let mut tx = self.store.begin().await?;
+        Ok(PreparedRun {
+            new: NewRun {
+                id: run_id,
+                plan_id,
+                driver,
+                model,
+                branch: options.branch,
+                status: RunStatus::Queued,
+                job_id: None,
+                loop_id: options.loop_id,
+            },
+            payload,
+            rank: options.origin.slot_rank(),
+        })
+    }
+
+    /// Write a [`PreparedRun`]: its job and its `QUEUED` row, carrying its loop, on `conn`, a
+    /// transaction the caller commits. Call [`Self::wake`] after the commit.
+    pub async fn create_in(
+        &self,
+        conn: &mut SqliteConnection,
+        prepared: PreparedRun,
+    ) -> Result<PlanRun, LoopError> {
+        let PreparedRun { new, payload, rank } = prepared;
         let job = self
             .jobs
-            .enqueue_ranked_in(&mut tx, PLAN_RUN, &payload, options.origin.slot_rank())
+            .enqueue_ranked_in(conn, PLAN_RUN, &payload, rank)
             .await?;
-        let run = self
-            .store
+        self.store
             .create_run_in(
-                &mut tx,
+                conn,
                 NewRun {
-                    id: run_id,
-                    plan_id,
-                    driver,
-                    model,
-                    branch: options.branch,
-                    status: RunStatus::Queued,
                     job_id: Some(JobId::from(job.id)),
+                    ..new
                 },
             )
             .await
             .map_err(|err| match err {
                 StoreError::NotFound("plan") => LoopError::PlanNotFound,
                 other => LoopError::Store(other),
-            })?;
-        tx.commit().await.map_err(StoreError::from)?;
+            })
+    }
+
+    /// Wake the job runner's idle workers, after a commit that queued a run.
+    pub fn wake(&self) {
         self.jobs.wake();
-        Ok(run)
     }
 
     pub async fn get(&self, id: RunId) -> Result<Option<PlanRun>, LoopError> {

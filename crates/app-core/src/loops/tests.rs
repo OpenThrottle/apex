@@ -959,6 +959,51 @@ async fn the_memory_daemon_orders_refuses_and_runs_a_chain() {
 }
 
 #[tokio::test]
+async fn a_new_stacks_failure_default_follows_stacking_until_it_is_picked() {
+    let daemon = MemoryDaemon::empty();
+    let skips = |detail: ChainDetail| {
+        let id = detail.chain.id;
+        panel(&with_chain(detail).0, id).settings.skip_on_failure
+    };
+    let created = daemon
+        .chain_create("New".to_owned(), Vec::new())
+        .await
+        .expect("created");
+    let id = created.chain.id;
+    assert!(created.chain.settings.stack);
+    assert!(!skips(created), "a stacked chain stops on failure");
+    let stack = |stack: bool| ChainSettingsPatch {
+        stack: Some(stack),
+        ..ChainSettingsPatch::default()
+    };
+    let unstacked = daemon
+        .chain_update_settings(id, stack(false))
+        .await
+        .expect("unstacked");
+    assert!(skips(unstacked), "an unstacked chain skips by default");
+    let restacked = daemon
+        .chain_update_settings(id, stack(true))
+        .await
+        .expect("stacked");
+    assert!(!skips(restacked));
+    daemon
+        .chain_update_settings(
+            id,
+            ChainSettingsPatch {
+                on_failure: Some(OnFailure::Stop),
+                ..ChainSettingsPatch::default()
+            },
+        )
+        .await
+        .expect("picked");
+    let kept = daemon
+        .chain_update_settings(id, stack(false))
+        .await
+        .expect("unstacked");
+    assert!(!skips(kept), "a picked policy is kept");
+}
+
+#[tokio::test]
 async fn the_memory_daemon_runs_loops_in_slots_and_delegates() {
     let daemon = MemoryDaemon::empty();
     let mut plans = Vec::new();

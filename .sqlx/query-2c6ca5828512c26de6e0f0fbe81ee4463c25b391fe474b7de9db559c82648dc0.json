@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chains\n         SET state = ?2, stop_requested_at = ?3, updated_at = ?4,\n             stop_reason = CASE WHEN ?3 IS NULL THEN NULL ELSE coalesce(stop_reason, ?5) END\n         WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "2c6ca5828512c26de6e0f0fbe81ee4463c25b391fe474b7de9db559c82648dc0"
+}

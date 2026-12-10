@@ -70,7 +70,7 @@ use tokio::sync::{Notify, broadcast, watch};
 
 pub use agent_clients::NewAgentClient;
 pub use attachments::StoredAttachment;
-pub use chains::{ChainEntryStart, NewChain};
+pub use chains::{ChainEntryBegin, ChainEntryStart, NewChain};
 pub use chat_hub::{
     BufferedText, ChatJoin, ChatStreamItem, KIND_AGENT_SESSION_STARTED, KIND_TEXT, KIND_TURN_ADDED,
     KIND_TURN_REMOVED, KIND_TURN_UPDATED,

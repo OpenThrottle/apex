@@ -1146,7 +1146,7 @@ pub(crate) fn LoopRow(
                     Progress { value: progress, tone: Some(row.tone) }
                 }
                 if let Some(reason) = &row.failure {
-                    span { class: "loop-row-note t-danger", "{reason}" }
+                    span { class: "loop-row-note {tone(row.tone)}", "{reason}" }
                 }
                 span { class: "loop-row-settings", "{row.settings_label}" }
             }

@@ -21,8 +21,8 @@ use sqlx::SqliteConnection;
 
 use crate::events::Change;
 use crate::loops::{
-    INTERRUPTED_REASON, LoopInsert, child_count_in, ensure_plan_free_in, insert_loop_in,
-    link_attempt_in, loop_in, parse_id, require_loop_in, set_loop_state_in,
+    INTERRUPTED_REASON, LoopInsert, check_attempt, child_count_in, ensure_plan_free_in,
+    insert_loop_in, link_attempt_in, loop_in, parse_id, require_loop_in, set_loop_state_in,
 };
 use crate::{Store, StoreError};
 
@@ -33,6 +33,7 @@ struct ChainRow {
     state: String,
     stack: i64,
     on_failure: String,
+    on_failure_chosen: i64,
     driver: Option<String>,
     model: Option<String>,
     effort: Option<String>,
@@ -55,6 +56,7 @@ impl TryFrom<ChainRow> for Chain {
             settings: ChainSettings {
                 stack: row.stack != 0,
                 on_failure: row.on_failure.parse().map_err(StoreError::corrupt)?,
+                on_failure_chosen: row.on_failure_chosen != 0,
                 driver: row.driver,
                 model: row.model,
                 effort: row.effort,
@@ -149,8 +151,8 @@ async fn chain_in(conn: &mut SqliteConnection, id: ChainId) -> Result<Option<Cha
     let id = id.to_string();
     sqlx::query_as!(
         ChainRow,
-        "SELECT id, name, state, stack, on_failure, driver, model, effort, origin,
-                parent_loop_id, access_cap, stop_requested_at, created_at, updated_at
+        "SELECT id, name, state, stack, on_failure, on_failure_chosen, driver, model, effort,
+                origin, parent_loop_id, access_cap, stop_requested_at, created_at, updated_at
          FROM chains WHERE id = ?1",
         id,
     )
@@ -339,15 +341,21 @@ async fn set_state_in(
     chain_id: ChainId,
     state: ChainState,
     stop_requested_at: Option<i64>,
+    stop_reason: Option<&str>,
     now: i64,
 ) -> Result<(), StoreError> {
     let (chain, state) = (chain_id.to_string(), state.as_str());
+    // `stop_reason` lives only while a stop is pending, and the first reason given for it stays.
     sqlx::query!(
-        "UPDATE chains SET state = ?2, stop_requested_at = ?3, updated_at = ?4 WHERE id = ?1",
+        "UPDATE chains
+         SET state = ?2, stop_requested_at = ?3, updated_at = ?4,
+             stop_reason = CASE WHEN ?3 IS NULL THEN NULL ELSE coalesce(stop_reason, ?5) END
+         WHERE id = ?1",
         chain,
         state,
         stop_requested_at,
         now,
+        stop_reason,
     )
     .execute(conn)
     .await?;
@@ -363,7 +371,7 @@ async fn settle_stop_in(
 ) -> Result<(), StoreError> {
     let chain = chain_id.to_string();
     sqlx::query!(
-        "UPDATE chains SET stop_requested_at = NULL, updated_at = ?2
+        "UPDATE chains SET stop_requested_at = NULL, stop_reason = NULL, updated_at = ?2
          WHERE id = ?1 AND stop_requested_at IS NOT NULL
            AND NOT EXISTS (SELECT 1 FROM chain_entries
                            WHERE chain_entries.chain_id = chains.id AND state = 'RUNNING')",
@@ -587,6 +595,19 @@ pub struct NewChain {
     pub start: bool,
 }
 
+/// What the runner records when it starts a chain entry whose run
+/// [`Store::begin_chain_entry_with`] creates with the entry's loop.
+#[derive(Clone, Debug)]
+pub struct ChainEntryBegin {
+    /// The id of the loop the entry starts, chosen by the runner so its attempt carries it from
+    /// the moment it is queued.
+    pub loop_id: LoopId,
+    /// The branch the run starts from.
+    pub base_branch: Option<String>,
+    /// The plan whose branch that is, in the same chain; `None` for the default branch.
+    pub base_plan_id: Option<PlanId>,
+}
+
 /// What the runner records when it starts a chain entry.
 #[derive(Clone, Debug)]
 pub struct ChainEntryStart {
@@ -606,11 +627,17 @@ impl Store {
     /// A chain whole: its entries in order with their plan, run, run target and the plan each
     /// stacks on (within this chain only), and the work its entries' loops delegated.
     pub async fn chain(&self, id: ChainId) -> Result<ChainDetail, StoreError> {
+        // One read transaction, so the three reads share a snapshot (WAL). As separate
+        // statements a reader could see the chain row from before a commit and its entries from
+        // after it: an entry already settled while its chain's `stop_requested_at`, cleared in
+        // the same transaction (`finish_chain_entry`), still showed as set.
         let (chain, mut entries, delegated) = {
-            let mut conn = self.pool.acquire().await?;
-            let chain = require_chain_in(&mut conn, id).await?;
-            let entries = items_in(&mut conn, id).await?;
-            (chain, entries, delegated_in(&mut conn, id).await?)
+            let mut tx = self.pool.begin().await?;
+            let chain = require_chain_in(&mut tx, id).await?;
+            let entries = items_in(&mut tx, id).await?;
+            let delegated = delegated_in(&mut tx, id).await?;
+            tx.commit().await?;
+            (chain, entries, delegated)
         };
         for item in &mut entries {
             item.repository_id = self
@@ -737,17 +764,20 @@ impl Store {
         let (id_text, state_text, origin_text) = (id.to_string(), state.as_str(), origin.as_str());
         let stack = i64::from(new.settings.stack);
         let on_failure = new.settings.on_failure.as_str();
+        let on_failure_chosen = i64::from(new.settings.on_failure_is_chosen());
         let parent = new.parent_loop_id.map(|id| id.to_string());
         let access_cap = new.access_cap.map(ChatAccess::as_str);
         sqlx::query!(
-            "INSERT INTO chains (id, name, state, stack, on_failure, driver, model, effort,
-                                 origin, parent_loop_id, created_at, updated_at, access_cap)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12)",
+            "INSERT INTO chains (id, name, state, stack, on_failure, on_failure_chosen, driver,
+                                 model, effort, origin, parent_loop_id, created_at, updated_at,
+                                 access_cap)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13)",
             id_text,
             name,
             state_text,
             stack,
             on_failure,
+            on_failure_chosen,
             new.settings.driver,
             new.settings.model,
             new.settings.effort,
@@ -1086,7 +1116,8 @@ impl Store {
     }
 
     /// Change a chain's name or settings. A blank name, driver, model or effort is refused; clear
-    /// a driver, model or effort with `null`.
+    /// a driver, model or effort with `null`. Switching `stack` moves an `on_failure` nobody
+    /// picked to the default for it ([`ChainSettings::set_stack`]); setting `on_failure` picks it.
     pub async fn update_chain_settings(
         &self,
         id: ChainId,
@@ -1104,18 +1135,26 @@ impl Store {
         }
         let now = UnixMillis::now().0;
         let chain = id.to_string();
-        let stack = patch.stack.map(i64::from);
-        let on_failure = patch.on_failure.map(|value| value.as_str());
         let (set_driver, driver) = patch.driver.into_parts();
         let (set_model, model) = patch.model.into_parts();
         let (set_effort, effort) = patch.effort.into_parts();
         let mut tx = self.begin().await?;
-        require_chain_in(&mut tx, id).await?;
+        let mut settings = require_chain_in(&mut tx, id).await?.settings;
+        if let Some(stack) = patch.stack {
+            settings.set_stack(stack);
+        }
+        if let Some(on_failure) = patch.on_failure {
+            settings.set_on_failure(on_failure);
+        }
+        let stack = i64::from(settings.stack);
+        let on_failure = settings.on_failure.as_str();
+        let on_failure_chosen = i64::from(settings.on_failure_chosen);
         sqlx::query!(
             "UPDATE chains
              SET name = coalesce(?2, name),
-                 stack = coalesce(?3, stack),
-                 on_failure = coalesce(?4, on_failure),
+                 stack = ?3,
+                 on_failure = ?4,
+                 on_failure_chosen = ?12,
                  driver = CASE WHEN ?5 THEN ?6 ELSE driver END,
                  model = CASE WHEN ?7 THEN ?8 ELSE model END,
                  effort = CASE WHEN ?9 THEN ?10 ELSE effort END,
@@ -1132,6 +1171,7 @@ impl Store {
             set_effort,
             effort,
             now,
+            on_failure_chosen,
         )
         .execute(&mut *tx)
         .await?;
@@ -1145,6 +1185,17 @@ impl Store {
         &self,
         id: ChainId,
         command: ChainCommand,
+    ) -> Result<ChainDetail, StoreError> {
+        self.chain_command_why(id, command, None).await
+    }
+
+    /// [`Self::chain_command`], recording `stop_reason` with a stop that waits on running
+    /// entries.
+    async fn chain_command_why(
+        &self,
+        id: ChainId,
+        command: ChainCommand,
+        stop_reason: Option<&str>,
     ) -> Result<ChainDetail, StoreError> {
         let now = UnixMillis::now().0;
         let mut tx = self.begin().await?;
@@ -1182,7 +1233,7 @@ impl Store {
             drop(tx);
             return self.chain(id).await;
         }
-        set_state_in(&mut tx, id, next, stop_requested_at, now).await?;
+        set_state_in(&mut tx, id, next, stop_requested_at, stop_reason, now).await?;
         self.commit_chain(tx, id, &[], now).await
     }
 
@@ -1200,6 +1251,18 @@ impl Store {
     /// the runner cancels every running entry.
     pub async fn stop_chain(&self, id: ChainId) -> Result<ChainDetail, StoreError> {
         self.chain_command(id, ChainCommand::Stop).await
+    }
+
+    /// The runner's stop after an entry failed under `on_failure = STOP`: as [`Self::stop_chain`],
+    /// and `reason` is what each running entry the stop cuts off records when it settles
+    /// cancelled ([`Self::finish_stopped_chain_entry`]): it ends `SKIPPED`, not `FAILED`.
+    pub async fn stop_chain_after(
+        &self,
+        id: ChainId,
+        reason: &str,
+    ) -> Result<ChainDetail, StoreError> {
+        self.chain_command_why(id, ChainCommand::Stop, Some(reason))
+            .await
     }
 
     /// The runner found nothing running while pausing, or nothing it may start while a failure
@@ -1225,19 +1288,72 @@ impl Store {
         plan_id: PlanId,
         start: ChainEntryStart,
     ) -> Result<ChainDetail, StoreError> {
+        let begin = ChainEntryBegin {
+            loop_id: start.loop_id,
+            base_branch: start.base_branch,
+            base_plan_id: start.base_plan_id,
+        };
+        let (run_id, branch, loop_id) = (start.run_id, start.branch, start.loop_id);
+        let (detail, ()) = self
+            .begin_chain_entry_in(id, plan_id, begin, async |conn: &mut SqliteConnection| {
+                link_attempt_in(conn, loop_id, plan_id, run_id).await?;
+                Ok::<_, StoreError>((run_id, branch, ()))
+            })
+            .await?;
+        Ok(detail)
+    }
+
+    /// [`Self::begin_chain_entry`] with the entry's first attempt created by `create` in the same
+    /// transaction as its loop, so no reader (the job runner included) sees the run before its
+    /// loop and entry. `create` must insert a run of `plan_id` whose `loop_id` is
+    /// `begin.loop_id` ([`crate::NewRun::loop_id`]); the entry takes the run's branch.
+    pub async fn begin_chain_entry_with<E, F>(
+        &self,
+        id: ChainId,
+        plan_id: PlanId,
+        begin: ChainEntryBegin,
+        create: F,
+    ) -> Result<(ChainDetail, PlanRun), E>
+    where
+        E: From<StoreError>,
+        F: AsyncFnOnce(&mut SqliteConnection) -> Result<PlanRun, E>,
+    {
+        let loop_id = begin.loop_id;
+        self.begin_chain_entry_in(id, plan_id, begin, async |conn: &mut SqliteConnection| {
+            let run = create(conn).await?;
+            check_attempt(&run, loop_id, plan_id)?;
+            Ok((run.id, run.branch.clone(), run))
+        })
+        .await
+    }
+
+    /// The body of [`Self::begin_chain_entry`]: `attempt` gives the entry's run, and its branch,
+    /// once the loop is written and before the entry is.
+    async fn begin_chain_entry_in<T, E, F>(
+        &self,
+        id: ChainId,
+        plan_id: PlanId,
+        begin: ChainEntryBegin,
+        attempt: F,
+    ) -> Result<(ChainDetail, T), E>
+    where
+        E: From<StoreError>,
+        F: AsyncFnOnce(&mut SqliteConnection) -> Result<(RunId, Option<String>, T), E>,
+    {
         let now = UnixMillis::now().0;
         let mut tx = self.begin().await?;
         let chain = require_chain_in(&mut tx, id).await?;
         if chain.state != ChainState::Running {
-            return Err(ChainRefusal::ChainNotRunning {
+            return Err(StoreError::from(ChainRefusal::ChainNotRunning {
                 chain_id: id,
                 state: chain.state,
-            }
+            })
             .into());
         }
         entry_state_in(&mut tx, id, plan_id)
             .await?
-            .check(id, plan_id, ChainEntryState::Running)?;
+            .check(id, plan_id, ChainEntryState::Running)
+            .map_err(StoreError::from)?;
         let nodes: Vec<ChainNode> = items_in(&mut tx, id)
             .await?
             .iter()
@@ -1246,14 +1362,15 @@ impl Store {
         if !ready_entries(&nodes).contains(&plan_id) {
             return Err(StoreError::Invalid(format!(
                 "plan {plan_id} cannot start in chain {id}: the plan it stacks on is not done"
-            )));
+            ))
+            .into());
         }
         ensure_plan_free_in(&mut tx, plan_id, Some(id)).await?;
         let parent = match chain.parent_loop_id {
             Some(parent_id) => loop_in(&mut tx, parent_id).await?,
             None => None,
         };
-        let loop_id = start.loop_id;
+        let loop_id = begin.loop_id;
         insert_loop_in(
             &mut tx,
             LoopInsert {
@@ -1276,14 +1393,14 @@ impl Store {
             },
         )
         .await?;
-        link_attempt_in(&mut tx, loop_id, plan_id, start.run_id).await?;
+        let (run_id, branch, made) = attempt(&mut *tx).await?;
         let (chain_text, plan, loop_text, run_id) = (
             id.to_string(),
             plan_id.to_string(),
             loop_id.to_string(),
-            start.run_id.to_string(),
+            run_id.to_string(),
         );
-        let base_plan_id = start.base_plan_id.map(|id| id.to_string());
+        let base_plan_id = begin.base_plan_id.map(|id| id.to_string());
         sqlx::query!(
             "UPDATE chain_entries
              SET state = 'RUNNING', loop_id = ?3, run_id = ?4, branch = ?5, base_branch = ?6,
@@ -1294,15 +1411,16 @@ impl Store {
             plan,
             loop_text,
             run_id,
-            start.branch,
-            start.base_branch,
+            branch,
+            begin.base_branch,
             base_plan_id,
             now,
         )
         .execute(&mut *tx)
         .await
         .map_err(|err| StoreError::or_missing(err, "run"))?;
-        self.commit_chain(tx, id, &[loop_id], now).await
+        let detail = self.commit_chain(tx, id, &[loop_id], now).await?;
+        Ok((detail, made))
     }
 
     /// Record the branch and draft pull request the runner made for a running or finished entry.
@@ -1357,41 +1475,33 @@ impl Store {
         }
         let now = UnixMillis::now().0;
         let mut tx = self.begin().await?;
-        entry_state_in(&mut tx, id, plan_id)
-            .await?
-            .check(id, plan_id, state)?;
-        let (chain, plan) = (id.to_string(), plan_id.to_string());
-        let state_text = state.as_str();
-        let loop_id: Option<LoopId> = parse_id(
-            sqlx::query_scalar!(
-                "UPDATE chain_entries
-                 SET state = ?3, failure_reason = ?4, finished_at = ?5, updated_at = ?5
-                 WHERE chain_id = ?1 AND plan_id = ?2
-                 RETURNING loop_id",
-                chain,
-                plan,
-                state_text,
-                reason,
-                now,
-            )
-            .fetch_one(&mut *tx)
-            .await?,
-        )?;
-        let mut moved = Vec::new();
-        if let Some(loop_id) = loop_id
-            && let Some(item) = loop_in(&mut tx, loop_id).await?
-            && item.state == LoopState::Running
-        {
-            let to = if state == ChainEntryState::Done {
-                LoopState::Done
-            } else {
-                LoopState::Failed
-            };
-            item.state.check(loop_id, to)?;
-            set_loop_state_in(&mut tx, loop_id, to, reason, now).await?;
-            moved.push(loop_id);
-        }
-        settle_stop_in(&mut tx, id, now).await?;
+        let moved = finish_entry_in(&mut tx, id, plan_id, state, reason, now).await?;
+        self.commit_chain(tx, id, &moved, now).await
+    }
+
+    /// The runner finishes an entry whose attempt the chain's stop cancelled. When the runner
+    /// stopped the chain because another entry failed ([`Self::stop_chain_after`]), the entry
+    /// did not fail: it ends `SKIPPED` with that stop's reason, its loop `STOPPED` with it.
+    /// Otherwise the user stopped it, and it ends `FAILED` with `stopped_reason`.
+    pub async fn finish_stopped_chain_entry(
+        &self,
+        id: ChainId,
+        plan_id: PlanId,
+        stopped_reason: &str,
+    ) -> Result<ChainDetail, StoreError> {
+        let now = UnixMillis::now().0;
+        let mut tx = self.begin().await?;
+        let chain = id.to_string();
+        let cause: Option<String> =
+            sqlx::query_scalar!("SELECT stop_reason FROM chains WHERE id = ?1", chain)
+                .fetch_optional(&mut *tx)
+                .await?
+                .flatten();
+        let (state, reason) = match cause.as_deref() {
+            Some(cause) => (ChainEntryState::Skipped, cause),
+            None => (ChainEntryState::Failed, stopped_reason),
+        };
+        let moved = finish_entry_in(&mut tx, id, plan_id, state, Some(reason), now).await?;
         self.commit_chain(tx, id, &moved, now).await
     }
 
@@ -1453,9 +1563,60 @@ impl Store {
                 moved.push(loop_id);
             }
         }
-        set_state_in(&mut tx, id, next, None, now).await?;
+        set_state_in(&mut tx, id, next, None, None, now).await?;
         Ok((running, self.commit_chain(tx, id, &moved, now).await?))
     }
+}
+
+/// Finish `plan_id`'s entry as `state` with `reason`, settling its loop if it still runs, and clear
+/// a stop that waited on it. Returns the loops it moved.
+async fn finish_entry_in(
+    conn: &mut SqliteConnection,
+    id: ChainId,
+    plan_id: PlanId,
+    state: ChainEntryState,
+    reason: Option<&str>,
+    now: i64,
+) -> Result<Vec<LoopId>, StoreError> {
+    entry_state_in(conn, id, plan_id)
+        .await?
+        .check(id, plan_id, state)?;
+    let (chain, plan) = (id.to_string(), plan_id.to_string());
+    let state_text = state.as_str();
+    let loop_id: Option<LoopId> = parse_id(
+        sqlx::query_scalar!(
+            "UPDATE chain_entries
+             SET state = ?3, failure_reason = ?4, finished_at = ?5, updated_at = ?5
+             WHERE chain_id = ?1 AND plan_id = ?2
+             RETURNING loop_id",
+            chain,
+            plan,
+            state_text,
+            reason,
+            now,
+        )
+        .fetch_one(&mut *conn)
+        .await?,
+    )?;
+    let mut moved = Vec::new();
+    if let Some(loop_id) = loop_id
+        && let Some(item) = loop_in(conn, loop_id).await?
+        && item.state == LoopState::Running
+    {
+        // A skipped entry's loop did not fail: it was stopped.
+        let to = match state {
+            ChainEntryState::Done => LoopState::Done,
+            ChainEntryState::Skipped => LoopState::Stopped,
+            ChainEntryState::Queued | ChainEntryState::Running | ChainEntryState::Failed => {
+                LoopState::Failed
+            }
+        };
+        item.state.check(loop_id, to)?;
+        set_loop_state_in(conn, loop_id, to, reason, now).await?;
+        moved.push(loop_id);
+    }
+    settle_stop_in(conn, id, now).await?;
+    Ok(moved)
 }
 
 fn blank_setting(value: Option<&str>) -> bool {

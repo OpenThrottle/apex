@@ -235,7 +235,7 @@ pub struct ChainItem {
 pub struct LoopStarted {
     #[serde(rename = "loop")]
     pub looped: Loop,
-    /// Its new attempt, queued for a loop slot.
+    /// Its new attempt as created: `QUEUED` for a loop slot, never re-read.
     pub run: PlanRun,
 }
 

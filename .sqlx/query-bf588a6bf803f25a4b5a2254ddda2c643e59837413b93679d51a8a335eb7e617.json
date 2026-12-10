@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "UPDATE chain_entries\n                 SET state = ?3, failure_reason = ?4, finished_at = ?5, updated_at = ?5\n                 WHERE chain_id = ?1 AND plan_id = ?2\n                 RETURNING loop_id",
+  "query": "UPDATE chain_entries\n             SET state = ?3, failure_reason = ?4, finished_at = ?5, updated_at = ?5\n             WHERE chain_id = ?1 AND plan_id = ?2\n             RETURNING loop_id",
   "describe": {
     "columns": [
       {
@@ -22,5 +22,5 @@
       true
     ]
   },
-  "hash": "c8308f5cbb24813351761b3f118b7dbf26d709e22a345909fbb2aae609f6066a"
+  "hash": "bf588a6bf803f25a4b5a2254ddda2c643e59837413b93679d51a8a335eb7e617"
 }

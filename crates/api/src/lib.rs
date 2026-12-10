@@ -503,6 +503,10 @@ pub trait OtApi {
     /// like `loop.start` while the plan is held. An agent driver's start is refused before anything
     /// is queued when the plan has nowhere to run: `runTargetNone` (-32016) with no repository on
     /// the plan and none in its project, `runTargetAmbiguous` when its project has several.
+    ///
+    /// The reply is the run as created, always `QUEUED` and carrying its `loopId`: never re-read,
+    /// so a loop slot claiming it at once cannot make the reply `IN_PROGRESS`. Read the run again
+    /// (`run.get`) for its current state.
     #[method(name = "run.start", param_kind = map)]
     async fn run_start(
         &self,
@@ -692,7 +696,9 @@ pub trait OtApi {
     /// each plan stacked on the one before; with it off, every plan starts from `main`. `tree`
     /// gives the shape instead: each plan with the plan it stacks on, which must come before it
     /// in the list (`null` starts it from `main`). Give one or the other, not both. `settings`
-    /// defaults to stacking, stop on failure and the plans' own driver, model and effort. With
+    /// defaults to stacking and the plans' own driver, model and effort; its `onFailure`, left
+    /// out, is stop for a stacked chain and skip for an unstacked one, and follows `stack` until
+    /// it is set (`chain.updateSettings`). With
     /// `start`, it runs at once (it needs a plan). Every plan is checked against the plan guard
     /// (`LOOP_REFUSED`, `planBusy`); a plan named twice is refused (`CHAIN_REFUSED`,
     /// `alreadyInChain`).
@@ -709,8 +715,8 @@ pub trait OtApi {
     /// Delegate a chain of plans from loop `parentLoopId`, as `loop.delegate` delegates a loop:
     /// the chain is one child of the parent, whatever its shape, and checked against the same
     /// limits; its loops sit one deeper than the parent. Its plans are `planIds` (a line, as
-    /// `chain.create` reads it) or `tree`. `settings` defaults to stacking, stop on failure and
-    /// the parent's driver, model and effort (each one given here wins). It runs at once unless
+    /// `chain.create` reads it) or `tree`. `settings` defaults to stacking, `onFailure` as for
+    /// `chain.create`, and the parent's driver, model and effort (each one given here wins). It runs at once unless
     /// the parent's auto-start children is off: then it lands `PAUSED`.
     #[method(name = "chain.delegate", param_kind = map)]
     async fn chain_delegate(
@@ -790,6 +796,8 @@ pub trait OtApi {
 
     /// Change a chain's name or settings: stacking, what a failure does, and the driver, model
     /// and effort its loops use. A change applies from the next entry the chain starts.
+    /// Switching `stack` moves an `onFailure` that was never set to the default for it (stop
+    /// when stacked, skip when not); once `onFailure` is set, it is kept.
     #[method(name = "chain.updateSettings", param_kind = map)]
     async fn chain_update_settings(
         &self,
