@@ -41,6 +41,15 @@ impl Call<'_> {
 /// [`IssueError::Unavailable`]; a non-zero exit is [`IssueError::Failed`] with its stderr, or
 /// [`IssueError::NotFound`] when the CLI said the issue does not exist.
 pub(crate) async fn run(call: &Call<'_>, cancel: &CancellationToken) -> Result<String, IssueError> {
+    Ok(run_with_stderr(call, cancel).await?.0)
+}
+
+/// [`run`], with what the program wrote to stderr on success too (`tea api --include` puts the
+/// response's headers there): `(stdout, stderr)`.
+pub(crate) async fn run_with_stderr(
+    call: &Call<'_>,
+    cancel: &CancellationToken,
+) -> Result<(String, String), IssueError> {
     if cancel.is_cancelled() {
         return Err(IssueError::Cancelled);
     }
@@ -104,7 +113,10 @@ pub(crate) async fn run(call: &Call<'_>, cancel: &CancellationToken) -> Result<S
                 .join(" "),
         )));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    Ok((
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    ))
 }
 
 /// Parse a CLI's JSON output, naming the CLI when it is not what was expected.
@@ -148,17 +160,18 @@ pub(crate) mod stub {
         }
 
         /// Install `name` running `script` (POSIX sh). Every call appends its argv, one argument
-        /// per line and a `--` line after them, to `<name>.argv`, and its stdin to `<name>.stdin`.
+        /// per line and a `--` line after them, to `<name>.argv` under a lock, so calls made at
+        /// once do not interleave, and its stdin to `<name>.stdin`.
         pub(crate) fn stub(&self, name: &str, script: &str) -> std::io::Result<PathBuf> {
             let path = self.0.path().join(name);
             let log = self.0.path().join(format!("{name}.argv"));
             let input = self.0.path().join(format!("{name}.stdin"));
+            let lock = self.0.path().join(format!("{name}.lock"));
+            let (log, lock) = (log.display(), lock.display());
             fs::write(
                 &path,
                 format!(
-                    "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> '{}'; done\necho -- >> '{}'\nif [ ! -t 0 ]; then cat >> '{}'; fi\n{script}\n",
-                    log.display(),
-                    log.display(),
+                    "#!/bin/sh\nwhile ! mkdir '{lock}' 2>/dev/null; do sleep 0.01; done\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> '{log}'; done\necho -- >> '{log}'\nrmdir '{lock}'\nif [ ! -t 0 ]; then cat >> '{}'; fi\n{script}\n",
                     input.display()
                 ),
             )?;

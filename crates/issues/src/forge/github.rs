@@ -2992,28 +2992,6 @@ mod tests {
     }
 
     #[test]
-    fn other_forges_report_the_new_capabilities_off() -> TestResult {
-        use crate::{AzureTracker, ForgejoTracker, GlabTracker};
-        let dir = PathBuf::from("/tmp");
-        let off = |caps: IssueCapabilities| {
-            !(caps.priority
-                || caps.set_priority
-                || caps.project
-                || caps.cycle
-                || caps.estimate
-                || caps.parent
-                || caps.activity
-                || caps.counts)
-        };
-        assert!(off(GlabTracker::new(dir.clone(), None).capabilities()));
-        let azure = AzureTracker::for_remote(dir.clone(), "https://dev.azure.com/o/p/_git/r");
-        let forgejo = ForgejoTracker::for_remote(dir, "https://codeberg.org/o/r.git");
-        assert!(off(azure.ok_or("azure remote")?.capabilities()));
-        assert!(off(forgejo.ok_or("forgejo remote")?.capabilities()));
-        Ok(())
-    }
-
-    #[test]
     fn capabilities_are_on_but_for_what_github_lacks() {
         let gh = GhTracker::new(PathBuf::from("/tmp"), None);
         let on = gh.capabilities();

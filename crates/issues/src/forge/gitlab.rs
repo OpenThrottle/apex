@@ -6,8 +6,10 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use ot_store::domain::{
-    Issue, IssueComment, IssueFilter, IssueLabel, IssueState, IssueStateFilter, IssueSummary,
-    IssueTrackerKind, IssueTransition, IssueUser, NewIssue,
+    Issue, IssueActivity, IssueCapabilities, IssueChange, IssueComment, IssueCount, IssueCounts,
+    IssueCycle, IssueEstimate, IssueFilter, IssueLabel, IssueParent, IssueState, IssueStateFilter,
+    IssueSummary, IssueTrackerKind, IssueTransition, IssueUser, LinkedPullRequest,
+    LinkedPullRequestState, NewIssue,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -20,6 +22,8 @@ use crate::{BoxFuture, IssueError, IssueTracker, checked_new_issue, comment_body
 const DEFAULT_HOST: &str = "gitlab.com";
 /// Comments read with an issue.
 const NOTES_PER_PAGE: &str = "100";
+/// State and label events, and linked merge requests, read with an issue.
+const EVENTS_PER_PAGE: &str = "100";
 
 /// One checkout's GitLab issues, through `glab`.
 #[derive(Clone, Debug)]
@@ -163,6 +167,44 @@ impl IssueTracker for GlabTracker {
         IssueTrackerKind::GitLab
     }
 
+    /// Weight as the estimate, iteration as the cycle and epic as the parent (the last two on
+    /// Premium, shown only when set), resource events as activity, and exact counts. GitLab
+    /// issues have no priority.
+    fn capabilities(&self) -> IssueCapabilities {
+        IssueCapabilities {
+            estimate: true,
+            cycle: true,
+            parent: true,
+            activity: true,
+            counts: true,
+            ..IssueCapabilities::default()
+        }
+    }
+
+    /// Open, closed and all from one `issues_statistics` call; assigned from a second, filtered
+    /// to the signed-in account.
+    fn counts<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<IssueCounts, IssueError>> {
+        Box::pin(async move {
+            let assigned = async {
+                let me = self.me(cancel).await?;
+                let endpoint = format!("{STATISTICS}?assignee_username={}", encode(&me));
+                self.get_json(&endpoint, cancel).await
+            };
+            let (every, assigned) = tokio::try_join!(self.get_json(STATISTICS, cancel), assigned)?;
+            let every = parse_statistics(&every)?;
+            let assigned = parse_statistics(&assigned)?;
+            Ok(IssueCounts {
+                open: Some(IssueCount::exact(every.opened)),
+                assigned: Some(IssueCount::exact(assigned.opened)),
+                closed: Some(IssueCount::exact(every.closed)),
+                all: Some(IssueCount::exact(every.all)),
+            })
+        })
+    }
+
     fn list<'a>(
         &'a self,
         filter: &'a IssueFilter,
@@ -186,22 +228,41 @@ impl IssueTracker for GlabTracker {
     ) -> BoxFuture<'a, Result<Issue, IssueError>> {
         Box::pin(async move {
             let number = issue_number(key)?;
-            let text = self.get_json(&issue_path(number), cancel).await?;
+            let path = issue_path(number);
+            let notes = format!("{path}/notes?sort=asc&per_page={NOTES_PER_PAGE}");
+            let states = format!("{path}/resource_state_events?per_page={EVENTS_PER_PAGE}");
+            let labels = format!("{path}/resource_label_events?per_page={EVENTS_PER_PAGE}");
+            let closed_by = format!("{path}/closed_by?per_page={EVENTS_PER_PAGE}");
+            let related = format!("{path}/related_merge_requests?per_page={EVENTS_PER_PAGE}");
+            let (text, notes, states, labels, closed_by, related) = tokio::try_join!(
+                self.get_json(&path, cancel),
+                self.get_json(&notes, cancel),
+                self.get_json(&states, cancel),
+                self.get_json(&labels, cancel),
+                self.get_json(&closed_by, cancel),
+                self.get_json(&related, cancel),
+            )?;
             let (summary, body, author, created_at) = parse_issue(&text)?;
-            let notes = self
-                .get_json(
-                    &format!(
-                        "{}/notes?sort=asc&per_page={NOTES_PER_PAGE}",
-                        issue_path(number)
-                    ),
-                    cancel,
-                )
-                .await?;
+            let notes: Vec<RawNote> = parse_json("glab", &notes)?;
+            let activity = activity(
+                author.clone(),
+                created_at.clone(),
+                parse_json("glab", &states)?,
+                parse_json("glab", &labels)?,
+                &notes,
+            );
             Ok(Issue {
                 body,
+                reporter: author.clone(),
                 author,
                 created_at,
-                comments: parse_notes(&notes)?,
+                activity,
+                comments: comments(notes),
+                linked_pull_requests: linked_merge_requests(
+                    parse_json("glab", &closed_by)?,
+                    parse_json("glab", &related)?,
+                ),
+                capabilities: self.capabilities(),
                 ..Issue::new(summary)
             })
         })
@@ -313,6 +374,9 @@ impl IssueTracker for GlabTracker {
     }
 }
 
+/// The project's issue counts: opened, closed and all in one answer.
+const STATISTICS: &str = "projects/:fullpath/issues_statistics";
+
 /// `projects/:fullpath/issues/<number>`.
 fn issue_path(number: u64) -> String {
     format!("projects/:fullpath/issues/{number}")
@@ -380,6 +444,271 @@ struct RawIssue {
     description: Option<String>,
     author: Option<RawUser>,
     created_at: Option<String>,
+    /// Premium and up; `null` when unset.
+    weight: Option<f64>,
+    /// Premium and up; `null` when unset.
+    iteration: Option<RawIteration>,
+    /// Premium and up; `null` when unset.
+    epic: Option<RawEpic>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawIteration {
+    /// `null` for an iteration a cadence made on its own.
+    title: Option<String>,
+    start_date: Option<String>,
+    /// A date (`2026-03-14`), not a time.
+    due_date: Option<String>,
+}
+
+impl RawIteration {
+    /// The cycle: its title, or its dates where it has none, ending at the close of its due day.
+    fn cycle(&self) -> IssueCycle {
+        let name = match (&self.title, &self.start_date, &self.due_date) {
+            (Some(title), _, _) if !title.trim().is_empty() => title.trim().to_owned(),
+            (_, Some(start), Some(due)) => format!("{start} \u{2013} {due}"),
+            _ => "Iteration".to_owned(),
+        };
+        IssueCycle {
+            name,
+            ends_at: self
+                .due_date
+                .as_deref()
+                .filter(|due| due.len() == 10)
+                .map(|due| format!("{due}T23:59:59Z")),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RawEpic {
+    iid: u64,
+    #[serde(default)]
+    title: String,
+    /// The epic's path on the instance (`/groups/g/-/epics/5`), not a full URL.
+    #[serde(default)]
+    url: String,
+}
+
+impl RawEpic {
+    /// The parent, keyed `&5` as GitLab references an epic; `issue_url` gives the instance.
+    fn parent(&self, issue_url: &str) -> IssueParent {
+        let url = if self.url.starts_with('/') {
+            format!("{}{}", origin(issue_url), self.url)
+        } else {
+            self.url.clone()
+        };
+        IssueParent {
+            key: format!("&{}", self.iid),
+            title: self.title.clone(),
+            url,
+        }
+    }
+}
+
+/// `https://host` of `url`, or nothing when it has no scheme.
+fn origin(url: &str) -> &str {
+    let Some(scheme) = url.find("://") else {
+        return "";
+    };
+    let rest = scheme + 3;
+    url[rest..]
+        .find('/')
+        .map_or(url, |slash| &url[..rest + slash])
+}
+
+/// A state change from `resource_state_events`.
+#[derive(Debug, Deserialize)]
+struct RawStateEvent {
+    #[serde(default)]
+    state: String,
+    user: Option<RawUser>,
+    created_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawLabelRef {
+    name: String,
+}
+
+/// A label added or removed, from `resource_label_events`.
+#[derive(Debug, Deserialize)]
+struct RawLabelEvent {
+    #[serde(default)]
+    action: String,
+    /// `null` once the label is deleted.
+    label: Option<RawLabelRef>,
+    user: Option<RawUser>,
+    created_at: Option<String>,
+}
+
+/// A merge request from `closed_by` or `related_merge_requests`.
+#[derive(Debug, Deserialize)]
+struct RawMergeRequest {
+    iid: u64,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    web_url: String,
+    merged_at: Option<String>,
+}
+
+impl RawMergeRequest {
+    fn into_linked(self) -> LinkedPullRequest {
+        let state = if self.state == "merged" || self.merged_at.is_some() {
+            LinkedPullRequestState::Merged
+        } else if self.state == "closed" {
+            LinkedPullRequestState::Closed
+        } else {
+            LinkedPullRequestState::Open
+        };
+        LinkedPullRequest {
+            number: self.iid.to_string(),
+            title: self.title,
+            url: self.web_url,
+            state,
+        }
+    }
+}
+
+/// The merge requests that close the issue, then the other related ones, each once.
+fn linked_merge_requests(
+    closed_by: Vec<RawMergeRequest>,
+    related: Vec<RawMergeRequest>,
+) -> Vec<LinkedPullRequest> {
+    let mut linked: Vec<LinkedPullRequest> = Vec::new();
+    for request in closed_by.into_iter().chain(related) {
+        let request = request.into_linked();
+        if !linked.iter().any(|seen| seen.number == request.number) {
+            linked.push(request);
+        }
+    }
+    linked
+}
+
+/// `issues_statistics`' counts.
+#[derive(Debug, Deserialize)]
+struct RawCounts {
+    #[serde(default)]
+    all: u64,
+    #[serde(default)]
+    closed: u64,
+    #[serde(default)]
+    opened: u64,
+}
+
+fn parse_statistics(text: &str) -> Result<RawCounts, IssueError> {
+    #[derive(Deserialize)]
+    struct Statistics {
+        statistics: Counts,
+    }
+    #[derive(Deserialize)]
+    struct Counts {
+        counts: RawCounts,
+    }
+    let statistics: Statistics = parse_json("glab", text)?;
+    Ok(statistics.statistics.counts)
+}
+
+/// The issue's history, oldest first: its opening, then state and label events and the
+/// assignee changes GitLab records only as system notes.
+fn activity(
+    author: Option<String>,
+    created_at: Option<String>,
+    states: Vec<RawStateEvent>,
+    labels: Vec<RawLabelEvent>,
+    notes: &[RawNote],
+) -> Vec<IssueActivity> {
+    let username = |user: Option<RawUser>| user.map(|user| user.username);
+    let mut events: Vec<IssueActivity> = Vec::new();
+    for event in states {
+        let change = match event.state.as_str() {
+            "closed" => IssueChange::StateChanged {
+                from: Some("open".to_owned()),
+                to: "closed".to_owned(),
+            },
+            "reopened" | "opened" => IssueChange::StateChanged {
+                from: Some("closed".to_owned()),
+                to: "open".to_owned(),
+            },
+            _ => continue,
+        };
+        events.push(IssueActivity {
+            actor: username(event.user),
+            at: event.created_at,
+            change,
+        });
+    }
+    for event in labels {
+        let Some(label) = event.label.map(|label| label.name) else {
+            continue;
+        };
+        let change = match event.action.as_str() {
+            "add" => IssueChange::LabelAdded { label },
+            "remove" => IssueChange::LabelRemoved { label },
+            _ => continue,
+        };
+        events.push(IssueActivity {
+            actor: username(event.user),
+            at: event.created_at,
+            change,
+        });
+    }
+    for note in notes.iter().filter(|note| note.system) {
+        for change in assignee_changes(&note.body) {
+            events.push(IssueActivity {
+                actor: note.author.as_ref().map(|author| author.username.clone()),
+                at: note.created_at.clone(),
+                change,
+            });
+        }
+    }
+    // GitLab writes every time the same way, so the text sorts in time order; the sort is
+    // stable, so events at the same instant keep the order above.
+    events.sort_by(|a, b| a.at.cmp(&b.at));
+    let mut activity = vec![IssueActivity {
+        actor: author,
+        at: created_at,
+        change: IssueChange::Opened,
+    }];
+    activity.extend(events);
+    activity
+}
+
+/// The assignee changes in a system note: "assigned to @a", "unassigned @b", "assigned to @a,
+/// @b, and @c and unassigned @d". Any other note gives none.
+fn assignee_changes(body: &str) -> Vec<IssueChange> {
+    let mut adding = None;
+    let mut changes = Vec::new();
+    let mut words = body.split_whitespace().peekable();
+    while let Some(word) = words.next() {
+        match word {
+            "assigned" if words.peek() == Some(&"to") => {
+                words.next();
+                adding = Some(true);
+            }
+            "unassigned" => adding = Some(false),
+            "and" => {}
+            _ => match (word.strip_prefix('@'), adding) {
+                (Some(name), Some(add)) => {
+                    let assignee = name.trim_end_matches(',').to_owned();
+                    if assignee.is_empty() {
+                        continue;
+                    }
+                    changes.push(if add {
+                        IssueChange::AssigneeAdded { assignee }
+                    } else {
+                        IssueChange::AssigneeRemoved { assignee }
+                    });
+                }
+                // Anything else is not an assignee note, or not one this reads.
+                _ => return Vec::new(),
+            },
+        }
+    }
+    changes
 }
 
 #[derive(Debug, Deserialize)]
@@ -424,9 +753,12 @@ impl RawIssue {
             updated_at: self.updated_at.clone(),
             priority: None,
             project: None,
-            cycle: None,
-            estimate: None,
-            parent: None,
+            cycle: self.iteration.as_ref().map(RawIteration::cycle),
+            estimate: self.weight.map(|value| IssueEstimate {
+                value,
+                unit: Some("points".to_owned()),
+            }),
+            parent: self.epic.as_ref().map(|epic| epic.parent(&self.web_url)),
         }
     }
 }
@@ -451,13 +783,12 @@ fn parse_issue(
 }
 
 /// An issue's notes as comments, dropping the system ones ("changed the description").
-fn parse_notes(text: &str) -> Result<Vec<IssueComment>, IssueError> {
-    let raw: Vec<RawNote> = parse_json("glab", text)?;
-    Ok(raw
+fn comments(notes: Vec<RawNote>) -> Vec<IssueComment> {
+    notes
         .into_iter()
         .filter(|note| !note.system)
         .map(RawNote::into_comment)
-        .collect())
+        .collect()
 }
 
 /// The id of `username` in a `users?username=` answer.
@@ -547,7 +878,7 @@ mod tests {
 
     #[test]
     fn system_notes_are_dropped() -> TestResult {
-        let comments = parse_notes(NOTES)?;
+        let comments = comments(parse_json("glab", NOTES)?);
         assert_eq!(comments.len(), 1);
         assert_eq!(comments[0].body, "Looking.");
         assert_eq!(comments[0].author.as_deref(), Some("alice"));
@@ -611,27 +942,246 @@ mod tests {
         Ok(())
     }
 
+    const PREMIUM: &str = r#"{"iid":8,"title":"Sync","state":"opened","assignees":[],"labels":[],
+        "web_url":"https://git.example.com/g/p/-/issues/8","weight":3,
+        "iteration":{"id":90,"iid":4,"title":"Sprint 4","start_date":"2026-03-08","due_date":"2026-03-14"},
+        "epic":{"id":42,"iid":5,"title":"Offline mode","url":"/groups/g/-/epics/5","group_id":8}}"#;
+    const ASSIGNEE_NOTES: &str = r#"[
+        {"body":"assigned to @alice","system":true,"author":{"username":"bob"},"created_at":"2026-01-01T02:00:00.000Z"},
+        {"body":"changed the description","system":true,"author":{"username":"bob"},"created_at":"2026-01-01T03:00:00.000Z"},
+        {"body":"Looking.","system":false,"author":{"username":"alice"},"created_at":"2026-01-02T00:00:00.000Z"}]"#;
+    const STATE_EVENTS: &str = r#"[
+        {"id":1,"user":{"username":"alice"},"created_at":"2026-01-03T00:00:00.000Z","state":"closed"},
+        {"id":2,"user":{"username":"bob"},"created_at":"2026-01-04T00:00:00.000Z","state":"reopened"}]"#;
+    const LABEL_EVENTS: &str = r#"[
+        {"id":1,"user":{"username":"bob"},"created_at":"2026-01-01T01:00:00.000Z","action":"add",
+         "label":{"id":73,"name":"bug","description":""}},
+        {"id":2,"user":{"username":"bob"},"created_at":"2026-01-01T04:00:00.000Z","action":"remove","label":null}]"#;
+    const CLOSED_BY: &str = r#"[{"iid":12,"title":"Fix crash","state":"merged",
+        "web_url":"https://gitlab.com/g/p/-/merge_requests/12","merged_at":"2026-01-03T00:00:00Z"}]"#;
+    const RELATED: &str = r#"[
+        {"iid":12,"title":"Fix crash","state":"merged","web_url":"https://gitlab.com/g/p/-/merge_requests/12"},
+        {"iid":13,"title":"Try again","state":"closed","web_url":"https://gitlab.com/g/p/-/merge_requests/13"},
+        {"iid":14,"title":"Guard","state":"opened","web_url":"https://gitlab.com/g/p/-/merge_requests/14"}]"#;
+
+    /// A shell `case` arm answering `pattern` with `json`.
+    fn arm(pattern: &str, json: &str) -> String {
+        format!("*{pattern}*) echo '{}';; ", json.replace('\n', " "))
+    }
+
+    #[test]
+    fn premium_fields_fill_estimate_cycle_and_parent() -> TestResult {
+        let (summary, ..) = parse_issue(PREMIUM)?;
+        assert_eq!(
+            summary.estimate,
+            Some(IssueEstimate {
+                value: 3.0,
+                unit: Some("points".to_owned())
+            })
+        );
+        assert_eq!(
+            summary.cycle,
+            Some(IssueCycle {
+                name: "Sprint 4".to_owned(),
+                ends_at: Some("2026-03-14T23:59:59Z".to_owned())
+            })
+        );
+        assert_eq!(
+            summary.parent,
+            Some(IssueParent {
+                key: "&5".to_owned(),
+                title: "Offline mode".to_owned(),
+                url: "https://git.example.com/groups/g/-/epics/5".to_owned()
+            })
+        );
+        assert_eq!(summary.priority, None);
+        // Without Premium, or with nothing set, they stay empty.
+        let (summary, ..) = parse_issue(ISSUE)?;
+        assert!(summary.estimate.is_none() && summary.cycle.is_none() && summary.parent.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn an_untitled_iteration_is_named_by_its_dates() {
+        let iteration = RawIteration {
+            title: None,
+            start_date: Some("2026-03-08".to_owned()),
+            due_date: Some("2026-03-14".to_owned()),
+        };
+        assert_eq!(iteration.cycle().name, "2026-03-08 \u{2013} 2026-03-14");
+        assert_eq!(
+            origin("https://gitlab.com/g/p/-/issues/7"),
+            "https://gitlab.com"
+        );
+        assert_eq!(origin("nope"), "");
+    }
+
+    #[test]
+    fn assignee_notes_are_read_and_other_notes_are_not() {
+        let added = |name: &str| IssueChange::AssigneeAdded {
+            assignee: name.to_owned(),
+        };
+        let removed = |name: &str| IssueChange::AssigneeRemoved {
+            assignee: name.to_owned(),
+        };
+        assert_eq!(assignee_changes("assigned to @alice"), vec![added("alice")]);
+        assert_eq!(assignee_changes("unassigned @bob"), vec![removed("bob")]);
+        assert_eq!(
+            assignee_changes("assigned to @a, @b, and @c and unassigned @d"),
+            vec![added("a"), added("b"), added("c"), removed("d")]
+        );
+        assert!(assignee_changes("removed assignee").is_empty());
+        assert!(assignee_changes("changed the description").is_empty());
+        assert!(assignee_changes("mentioned in merge request !12").is_empty());
+    }
+
     #[tokio::test]
-    async fn getting_reads_the_issue_and_its_notes() -> TestResult {
+    async fn getting_reads_the_issue_its_notes_events_and_merge_requests() -> TestResult {
+        let bin = Bin::new()?;
+        let script = format!(
+            "case \"$*\" in {}{}{}{}{}*) echo '{}';; esac",
+            arm("notes", ASSIGNEE_NOTES),
+            arm("resource_state_events", STATE_EVENTS),
+            arm("resource_label_events", LABEL_EVENTS),
+            arm("closed_by", CLOSED_BY),
+            arm("related_merge_requests", RELATED),
+            ISSUE.replace('\n', " ")
+        );
+        let tracker = tracker(&bin, &script)?;
+        let issue = tracker.get("#7", &CancellationToken::new()).await?;
+        assert_eq!(issue.body, "It crashes.");
+        assert_eq!(issue.author.as_deref(), Some("bob"));
+        assert_eq!(issue.reporter.as_deref(), Some("bob"));
+        assert_eq!(issue.capabilities, tracker.capabilities());
+        assert_eq!(issue.comments.len(), 1);
+        assert_eq!(issue.comments[0].body, "Looking.");
+
+        let at = |actor: &str, at: &str, change: IssueChange| IssueActivity {
+            actor: Some(actor.to_owned()),
+            at: Some(at.to_owned()),
+            change,
+        };
+        assert_eq!(
+            issue.activity,
+            vec![
+                at("bob", "2026-01-01T00:00:00Z", IssueChange::Opened),
+                at(
+                    "bob",
+                    "2026-01-01T01:00:00.000Z",
+                    IssueChange::LabelAdded {
+                        label: "bug".to_owned()
+                    }
+                ),
+                at(
+                    "bob",
+                    "2026-01-01T02:00:00.000Z",
+                    IssueChange::AssigneeAdded {
+                        assignee: "alice".to_owned()
+                    }
+                ),
+                at(
+                    "alice",
+                    "2026-01-03T00:00:00.000Z",
+                    IssueChange::StateChanged {
+                        from: Some("open".to_owned()),
+                        to: "closed".to_owned()
+                    }
+                ),
+                at(
+                    "bob",
+                    "2026-01-04T00:00:00.000Z",
+                    IssueChange::StateChanged {
+                        from: Some("closed".to_owned()),
+                        to: "open".to_owned()
+                    }
+                ),
+            ]
+        );
+        let linked: Vec<(&str, LinkedPullRequestState)> = issue
+            .linked_pull_requests
+            .iter()
+            .map(|request| (request.number.as_str(), request.state))
+            .collect();
+        assert_eq!(
+            linked,
+            vec![
+                ("12", LinkedPullRequestState::Merged),
+                ("13", LinkedPullRequestState::Closed),
+                ("14", LinkedPullRequestState::Open)
+            ]
+        );
+        assert_eq!(
+            issue.linked_pull_requests[0].url,
+            "https://gitlab.com/g/p/-/merge_requests/12"
+        );
+
+        // The six reads run at once, so they are compared in sorted order.
+        let mut calls = bin.calls("glab");
+        calls.sort();
+        let get = |endpoint: &str| -> Vec<String> {
+            ["api", "--method", "GET", endpoint]
+                .map(str::to_owned)
+                .to_vec()
+        };
+        assert_eq!(
+            calls,
+            vec![
+                get("projects/:fullpath/issues/7"),
+                get("projects/:fullpath/issues/7/closed_by?per_page=100"),
+                get("projects/:fullpath/issues/7/notes?sort=asc&per_page=100"),
+                get("projects/:fullpath/issues/7/related_merge_requests?per_page=100"),
+                get("projects/:fullpath/issues/7/resource_label_events?per_page=100"),
+                get("projects/:fullpath/issues/7/resource_state_events?per_page=100"),
+            ]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn counts_are_exact_from_two_statistics_calls() -> TestResult {
         let bin = Bin::new()?;
         let tracker = tracker(
             &bin,
-            &format!(
-                "case \"$*\" in *notes*) echo '{}';; *) echo '{}';; esac",
-                NOTES.replace('\n', " "),
-                ISSUE.replace('\n', " ")
-            ),
+            r#"case "$*" in
+                *" user") echo '{"username":"me"}';;
+                *assignee_username=me*) echo '{"statistics":{"counts":{"all":4,"closed":1,"opened":3}}}';;
+                *) echo '{"statistics":{"counts":{"all":20,"closed":5,"opened":15}}}';;
+            esac"#,
         )?;
-        let issue = tracker.get("#7", &CancellationToken::new()).await?;
-        assert_eq!(issue.body, "It crashes.");
-        assert_eq!(issue.comments.len(), 1);
-        let calls = bin.calls("glab");
-        assert_eq!(calls[0][3], "projects/:fullpath/issues/7");
+        assert!(tracker.capabilities().counts);
+        let counts = tracker.counts(&CancellationToken::new()).await?;
         assert_eq!(
-            calls[1][3],
-            "projects/:fullpath/issues/7/notes?sort=asc&per_page=100"
+            counts,
+            IssueCounts {
+                open: Some(IssueCount::exact(15)),
+                assigned: Some(IssueCount::exact(3)),
+                closed: Some(IssueCount::exact(5)),
+                all: Some(IssueCount::exact(20)),
+            }
+        );
+        let mut calls = bin.calls("glab");
+        calls.sort();
+        let get = |endpoint: &str| -> Vec<String> {
+            ["api", "--method", "GET", endpoint]
+                .map(str::to_owned)
+                .to_vec()
+        };
+        assert_eq!(
+            calls,
+            vec![
+                get("projects/:fullpath/issues_statistics"),
+                get("projects/:fullpath/issues_statistics?assignee_username=me"),
+                get("user"),
+            ]
         );
         Ok(())
+    }
+
+    #[test]
+    fn capabilities_are_on_for_what_gitlab_has() {
+        let caps = GlabTracker::new(PathBuf::from("/tmp"), None).capabilities();
+        assert!(caps.estimate && caps.cycle && caps.parent && caps.activity && caps.counts);
+        assert!(!caps.priority && !caps.set_priority && !caps.project);
     }
 
     #[tokio::test]

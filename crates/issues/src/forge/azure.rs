@@ -13,8 +13,11 @@ use std::sync::{Mutex, PoisonError};
 
 use ot_loop::AzureRepo;
 use ot_store::domain::{
-    Issue, IssueComment, IssueFilter, IssueLabel, IssueState, IssueStateCategory, IssueStateFilter,
-    IssueSummary, IssueTrackerKind, IssueTransition, IssueUser, NewIssue,
+    Issue, IssueActivity, IssueCapabilities, IssueChange, IssueComment, IssueCount, IssueCounts,
+    IssueCycle, IssueEstimate, IssueFilter, IssueLabel, IssueParent, IssuePriority,
+    IssuePriorityRank, IssueState, IssueStateCategory, IssueStateFilter, IssueSummary,
+    IssueTrackerKind, IssueTransition, IssueUser, LinkedPullRequest, LinkedPullRequestState,
+    NewIssue,
 };
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -30,6 +33,39 @@ const CLOSED_STATES: &str = "'Closed','Done','Removed','Resolved'";
 
 /// The comments API is still a preview on Azure DevOps Services.
 const COMMENTS_API: &str = "7.1-preview";
+
+/// The work item fields a listing reads. `az boards query` fetches only the columns the WIQL
+/// selects. Fields are defined per organization, so selecting `StoryPoints` (Agile), `Effort`
+/// (Scrum) and `Size` (CMMI) works whichever process a project uses; a type without one simply
+/// leaves it out.
+const LIST_COLUMNS: &str = "[System.Id], [System.Title], [System.State], [System.AssignedTo], \
+     [System.Tags], [System.ChangedDate], [System.TeamProject], [System.WorkItemType], \
+     [System.AreaPath], [System.IterationPath], [System.Parent], \
+     [Microsoft.VSTS.Common.Priority], [Microsoft.VSTS.Scheduling.StoryPoints], \
+     [Microsoft.VSTS.Scheduling.Effort], [Microsoft.VSTS.Scheduling.Size]";
+
+/// The priority field: 1 (most urgent) to 4.
+const PRIORITY_FIELD: &str = "Microsoft.VSTS.Common.Priority";
+
+/// The estimate fields, in the order they are tried, with the unit each counts in.
+const ESTIMATE_FIELDS: [(&str, Option<&str>); 3] = [
+    ("Microsoft.VSTS.Scheduling.StoryPoints", Some("points")),
+    ("Microsoft.VSTS.Scheduling.Effort", None),
+    ("Microsoft.VSTS.Scheduling.Size", None),
+];
+
+/// The relation pointing at a work item's parent.
+const PARENT_RELATION: &str = "System.LinkTypes.Hierarchy-Reverse";
+
+/// An artifact link's URL prefix for a pull request: `…/<project id>%2F<repo id>%2F<number>`.
+const PULL_REQUEST_ARTIFACT: &str = "vstfs:///Git/PullRequestId/";
+
+/// Linked pull requests read with a work item, one `az repos pr show` each.
+const LINKED_PULL_REQUEST_CAP: usize = 20;
+
+/// WIQL has no count, so a tab is counted by asking for up to this many ids, and one more to
+/// know whether there are more.
+const COUNT_CAP: usize = 1_000;
 
 /// Work items in one Azure DevOps project, through `az boards`.
 #[derive(Debug)]
@@ -183,32 +219,129 @@ impl AzureTracker {
         let mut issues = Vec::new();
         for item in &items {
             let summary = self.summary_of(item, &states)?;
-            if filter.state.admits(summary.state.category) {
+            let rank = summary
+                .priority
+                .as_ref()
+                .map_or(IssuePriorityRank::None, |priority| priority.rank);
+            if filter.state.admits(summary.state.category)
+                && filter.priority.is_none_or(|wanted| wanted == rank)
+            {
                 issues.push(summary);
             }
         }
         issues.truncate(filter.capped_limit());
+        self.fill_parent_titles(&mut issues, cancel).await?;
         Ok(issues)
     }
 
-    async fn get_issue(&self, key: &str, cancel: &CancellationToken) -> Result<Issue, IssueError> {
-        let id = issue_number(key)?;
-        let item = self.show(id, cancel).await?;
-        let states = self
-            .states_or_empty(&item_type(&item, &self.work_item_type), cancel)
+    /// Fill in the titles of `issues`' parents, which a work item names only by id, with one
+    /// query. A parent that cannot be read keeps an empty title; only cancellation fails.
+    async fn fill_parent_titles(
+        &self,
+        issues: &mut [IssueSummary],
+        cancel: &CancellationToken,
+    ) -> Result<(), IssueError> {
+        let mut ids: Vec<&str> = issues
+            .iter()
+            .filter_map(|issue| issue.parent.as_ref().map(|parent| parent.key.as_str()))
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let wiql = format!(
+            "SELECT [System.Id], [System.Title] FROM WorkItems WHERE [System.Id] IN ({})",
+            ids.join(", ")
+        );
+        let answer = self
+            .az(
+                &[
+                    "boards",
+                    "query",
+                    "--wiql",
+                    &wiql,
+                    "--project",
+                    &self.project,
+                ],
+                cancel,
+            )
+            .await;
+        let items: Vec<Value> = match answer {
+            Ok(out) => parse_json("az", &out).unwrap_or_default(),
+            Err(IssueError::Cancelled) => return Err(IssueError::Cancelled),
+            Err(_) => return Ok(()),
+        };
+        let titles: HashMap<String, String> = items
+            .iter()
+            .filter_map(|item| {
+                let id = item_id(item).ok()?;
+                let title = item.pointer("/fields/System.Title")?.as_str()?;
+                Some((id.to_string(), title.to_owned()))
+            })
+            .collect();
+        for parent in issues.iter_mut().filter_map(|issue| issue.parent.as_mut()) {
+            if let Some(title) = titles.get(&parent.key) {
+                title.clone_into(&mut parent.title);
+            }
+        }
+        Ok(())
+    }
+
+    /// `az devops invoke --area wit …` with `args` after the area; `None` when it failed for any
+    /// reason but cancellation, for the parts of an issue that are worth showing without.
+    async fn invoke_soft(
+        &self,
+        args: &[&str],
+        cancel: &CancellationToken,
+    ) -> Result<Option<Value>, IssueError> {
+        let mut full = vec!["devops", "invoke", "--area", "wit"];
+        full.extend_from_slice(args);
+        match self.az(&full, cancel).await {
+            Ok(out) => Ok(parse_json("az", &out).ok()),
+            Err(IssueError::Cancelled) => Err(IssueError::Cancelled),
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// When the iteration with id `iteration_id` ends, from its classification node.
+    async fn iteration_end(
+        &self,
+        iteration_id: Option<u64>,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, IssueError> {
+        let Some(iteration_id) = iteration_id else {
+            return Ok(None);
+        };
+        let route = format!("project={}", self.project);
+        let ids = format!("ids={iteration_id}");
+        let answer = self
+            .invoke_soft(
+                &[
+                    "--resource",
+                    "classificationNodes",
+                    "--route-parameters",
+                    &route,
+                    "--query-parameters",
+                    &ids,
+                    "--api-version",
+                    "7.1",
+                ],
+                cancel,
+            )
             .await?;
-        let summary = self.summary_of(&item, &states)?;
-        let fields = item.get("fields");
-        let text = |name: &str| {
-            fields
-                .and_then(|f| f.get(name))
+        Ok(answer.and_then(|answer| {
+            answer
+                .pointer("/value/0/attributes/finishDate")
                 .and_then(Value::as_str)
                 .map(str::to_owned)
-        };
-        let project = self.project.clone();
-        let id_text = id.to_string();
-        let route = format!("project={project}");
-        let route_id = format!("workItemId={id_text}");
+        }))
+    }
+
+    /// Work item `id`'s updates, oldest first.
+    async fn updates(&self, id: u64, cancel: &CancellationToken) -> Result<Value, IssueError> {
+        let route = format!("project={}", self.project);
+        let route_id = format!("id={id}");
         let out = self
             .az(
                 &[
@@ -217,23 +350,222 @@ impl AzureTracker {
                     "--area",
                     "wit",
                     "--resource",
-                    "comments",
+                    "updates",
                     "--route-parameters",
                     &route,
                     &route_id,
                     "--api-version",
-                    COMMENTS_API,
+                    "7.1",
                 ],
                 cancel,
             )
             .await?;
+        parse_json("az", &out)
+    }
+
+    /// The pull requests `links` names, each read with `az repos pr show`, all at once. One that
+    /// cannot be read is left out; only cancellation fails.
+    async fn pull_requests(
+        &self,
+        links: Vec<PullRequestLink>,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<LinkedPullRequest>, IssueError> {
+        let mut reads = tokio::task::JoinSet::new();
+        for (index, link) in links.into_iter().enumerate() {
+            let az = self.az.clone();
+            let path = self.path.clone();
+            let dir = self.dir.clone();
+            let org_url = self.org_url.clone();
+            let cancel = cancel.clone();
+            reads.spawn(async move {
+                let number = link.number.to_string();
+                let args = [
+                    "repos", "pr", "show", "--id", &number, "--org", &org_url, "--output", "json",
+                ];
+                let call = Call {
+                    program: &az,
+                    path: path.as_ref(),
+                    dir: &dir,
+                    args: &args,
+                    env: &[],
+                    stdin: None,
+                };
+                let answer = run(&call, &cancel).await;
+                (index, link, answer)
+            });
+        }
+        let mut linked = Vec::new();
+        while let Some(joined) = reads.join_next().await {
+            let Ok((index, link, answer)) = joined else {
+                continue;
+            };
+            match answer {
+                Ok(out) => {
+                    if let Ok(answer) = parse_json::<Value>("az", &out) {
+                        linked.push((index, linked_pull_request(&answer, &link, &self.org_url)));
+                    }
+                }
+                Err(IssueError::Cancelled) => return Err(IssueError::Cancelled),
+                Err(_) => {}
+            }
+        }
+        linked.sort_by_key(|(index, _)| *index);
+        Ok(linked.into_iter().map(|(_, request)| request).collect())
+    }
+
+    /// Set work item `id`'s fields with a JSON patch, read from a temp file.
+    async fn patch_item(
+        &self,
+        id: u64,
+        patch: &Value,
+        cancel: &CancellationToken,
+    ) -> Result<String, IssueError> {
+        let file = TempJson::write(&patch.to_string())?;
+        let route = format!("project={}", self.project);
+        let route_id = format!("id={id}");
+        self.az(
+            &[
+                "devops",
+                "invoke",
+                "--area",
+                "wit",
+                "--resource",
+                "workItems",
+                "--route-parameters",
+                &route,
+                &route_id,
+                "--http-method",
+                "PATCH",
+                "--media-type",
+                "application/json-patch+json",
+                "--api-version",
+                "7.1",
+                "--in-file",
+                &file.path_text(),
+            ],
+            cancel,
+        )
+        .await
+    }
+
+    /// How many work items `filter` matches, up to [`COUNT_CAP`]: WIQL's ids with `$top`.
+    async fn count(
+        &self,
+        filter: &IssueFilter,
+        cancel: &CancellationToken,
+    ) -> Result<IssueCount, IssueError> {
+        let body = serde_json::json!({ "query": build_wiql(&self.work_item_type, filter) });
+        let file = TempJson::write(&body.to_string())?;
+        let route = format!("project={}", self.project);
+        let top = format!("$top={}", COUNT_CAP + 1);
+        let out = self
+            .az(
+                &[
+                    "devops",
+                    "invoke",
+                    "--area",
+                    "wit",
+                    "--resource",
+                    "wiql",
+                    "--route-parameters",
+                    &route,
+                    "--query-parameters",
+                    &top,
+                    "--http-method",
+                    "POST",
+                    "--api-version",
+                    "7.1",
+                    "--in-file",
+                    &file.path_text(),
+                ],
+                cancel,
+            )
+            .await?;
+        let answer: Value = parse_json("az", &out)?;
+        let found = answer
+            .get("workItems")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        Ok(IssueCount {
+            count: found.min(COUNT_CAP) as u64,
+            at_least: found > COUNT_CAP,
+        })
+    }
+
+    async fn get_issue(&self, key: &str, cancel: &CancellationToken) -> Result<Issue, IssueError> {
+        let id = issue_number(key)?;
+        let item = self.show(id, cancel).await?;
+        let states = self
+            .states_or_empty(&item_type(&item, &self.work_item_type), cancel)
+            .await?;
+        let mut summary = self.summary_of(&item, &states)?;
+        let fields = item.get("fields");
+        let text = |name: &str| {
+            fields
+                .and_then(|f| f.get(name))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        };
+        let route = format!("project={}", self.project);
+        let route_id = format!("workItemId={id}");
+        let comments = async {
+            let out = self
+                .az(
+                    &[
+                        "devops",
+                        "invoke",
+                        "--area",
+                        "wit",
+                        "--resource",
+                        "comments",
+                        "--route-parameters",
+                        &route,
+                        &route_id,
+                        "--api-version",
+                        COMMENTS_API,
+                    ],
+                    cancel,
+                )
+                .await?;
+            parse_json::<Value>("az", &out)
+        };
+        // A work item on the project's root iteration is in no cycle, so it is not looked up.
+        let iteration_id = summary
+            .cycle
+            .is_some()
+            .then(|| {
+                fields
+                    .and_then(|f| f.get("System.IterationId"))
+                    .and_then(Value::as_u64)
+            })
+            .flatten();
+        let links: Vec<PullRequestLink> = pull_request_links(&item)
+            .into_iter()
+            .take(LINKED_PULL_REQUEST_CAP)
+            .collect();
+        let (comments, updates, ends_at, linked, ()) = tokio::try_join!(
+            comments,
+            self.updates(id, cancel),
+            self.iteration_end(iteration_id, cancel),
+            self.pull_requests(links, cancel),
+            self.fill_parent_titles(std::slice::from_mut(&mut summary), cancel),
+        )?;
+        if let Some(cycle) = summary.cycle.as_mut() {
+            cycle.ends_at = ends_at;
+        }
+        let author = fields
+            .and_then(|f| f.get("System.CreatedBy"))
+            .and_then(identity);
+        let created_at = text("System.CreatedDate");
         Ok(Issue {
             body: text("System.Description").unwrap_or_default(),
-            author: fields
-                .and_then(|f| f.get("System.CreatedBy"))
-                .and_then(identity),
-            created_at: text("System.CreatedDate"),
-            comments: parse_comments(&parse_json("az", &out)?),
+            reporter: author.clone(),
+            activity: activity_from_updates(author.clone(), created_at.clone(), &updates),
+            author,
+            created_at,
+            comments: parse_comments(&comments),
+            linked_pull_requests: linked,
+            capabilities: CAPABILITIES,
             ..Issue::new(summary)
         })
     }
@@ -360,40 +692,15 @@ impl AzureTracker {
             // The body is set after creation, through a JSON patch read from a file.
             let patch = serde_json::json!([
                 { "op": "add", "path": "/fields/System.Description", "value": issue.body }
-            ])
-            .to_string();
-            let file = TempJson::write(&patch)?;
-            let route = format!("project={}", self.project);
-            let route_id = format!("id={id}");
-            self.az(
-                &[
-                    "devops",
-                    "invoke",
-                    "--area",
-                    "wit",
-                    "--resource",
-                    "workItems",
-                    "--route-parameters",
-                    &route,
-                    &route_id,
-                    "--http-method",
-                    "PATCH",
-                    "--media-type",
-                    "application/json-patch+json",
-                    "--api-version",
-                    "7.1",
-                    "--in-file",
-                    &file.path_text(),
-                ],
-                cancel,
-            )
-            .await
-            .map_err(|err| match err {
-                IssueError::Cancelled => IssueError::Cancelled,
-                other => IssueError::Failed(format!(
-                    "created work item {id} but could not set its description: {other}"
-                )),
-            })?;
+            ]);
+            self.patch_item(id, &patch, cancel)
+                .await
+                .map_err(|err| match err {
+                    IssueError::Cancelled => IssueError::Cancelled,
+                    other => IssueError::Failed(format!(
+                        "created work item {id} but could not set its description: {other}"
+                    )),
+                })?;
         }
         let states = self
             .states_or_empty(&item_type(&created, &self.work_item_type), cancel)
@@ -405,6 +712,68 @@ impl AzureTracker {
 impl IssueTracker for AzureTracker {
     fn kind(&self) -> IssueTrackerKind {
         IssueTrackerKind::AzureDevOps
+    }
+
+    fn capabilities(&self) -> IssueCapabilities {
+        CAPABILITIES
+    }
+
+    fn priorities<'a>(
+        &'a self,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<IssuePriority>, IssueError>> {
+        Box::pin(async move { Ok((1..=4).filter_map(priority_from_number).collect()) })
+    }
+
+    /// A JSON patch on the priority field: `add` sets it, `remove` clears it (a process that
+    /// requires a priority refuses that).
+    fn set_priority<'a>(
+        &'a self,
+        key: &'a str,
+        priority_id: Option<&'a str>,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Issue, IssueError>> {
+        Box::pin(async move {
+            let id = issue_number(key)?;
+            let path = format!("/fields/{PRIORITY_FIELD}");
+            let patch = match priority_id.map(str::trim) {
+                None | Some("") => serde_json::json!([{ "op": "remove", "path": path }]),
+                Some(wanted) => {
+                    let number = wanted
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|number| priority_from_number(*number).is_some())
+                        .ok_or_else(|| {
+                            IssueError::Invalid(format!("Azure DevOps has no priority {wanted:?}"))
+                        })?;
+                    serde_json::json!([{ "op": "add", "path": path, "value": number }])
+                }
+            };
+            self.patch_item(id, &patch, cancel).await?;
+            self.get_issue(key, cancel).await
+        })
+    }
+
+    /// Open and assigned to me, counted by asking WIQL for up to [`COUNT_CAP`] ids each. Closed
+    /// and all could be huge, so they stay unanswered.
+    fn counts<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<IssueCounts, IssueError>> {
+        Box::pin(async move {
+            let open = IssueFilter::default();
+            let assigned = IssueFilter {
+                assignee: Some("@me".to_owned()),
+                ..IssueFilter::default()
+            };
+            let (open, assigned) =
+                tokio::try_join!(self.count(&open, cancel), self.count(&assigned, cancel),)?;
+            Ok(IssueCounts {
+                open: Some(open),
+                assigned: Some(assigned),
+                ..IssueCounts::default()
+            })
+        })
     }
 
     fn list<'a>(
@@ -461,6 +830,32 @@ impl IssueTracker for AzureTracker {
         Box::pin(self.create_issue(issue, cancel))
     }
 }
+
+/// What Azure Boards adds to the basics: priority (settable), area path as the project,
+/// iteration path as the cycle, story points, effort or size as the estimate, the parent work
+/// item, updates as activity, and capped counts.
+const CAPABILITIES: IssueCapabilities = IssueCapabilities {
+    edit_issue: false,
+    edit_comment: false,
+    delete_issue: false,
+    delete_comment: false,
+    pin: false,
+    hide_comment: false,
+    set_assignees: false,
+    multiple_assignees: false,
+    set_labels: false,
+    close_reasons: false,
+    issue_types: false,
+    milestones: false,
+    priority: true,
+    set_priority: true,
+    project: true,
+    cycle: true,
+    estimate: true,
+    parent: true,
+    activity: true,
+    counts: true,
+};
 
 /// A private temp file holding a JSON request body, deleted when dropped.
 struct TempJson(PathBuf);
@@ -550,12 +945,15 @@ fn build_wiql(work_item_type: &str, filter: &IssueFilter) -> String {
             clauses.push(format!("[System.Tags] CONTAINS '{}'", wiql_escape(label)));
         }
     }
+    if let Some(number) = filter.priority.and_then(priority_number) {
+        clauses.push(format!("[{PRIORITY_FIELD}] = {number}"));
+    }
     let query = filter.query.trim();
     if !query.is_empty() {
         clauses.push(format!("[System.Title] CONTAINS '{}'", wiql_escape(query)));
     }
     format!(
-        "SELECT [System.Id] FROM WorkItems WHERE {} ORDER BY [System.ChangedDate] DESC",
+        "SELECT {LIST_COLUMNS} FROM WorkItems WHERE {} ORDER BY [System.ChangedDate] DESC",
         clauses.join(" AND ")
     )
 }
@@ -718,12 +1116,263 @@ fn summary_from_item(
             percent_encode(item_project)
         ),
         updated_at: text("System.ChangedDate").map(str::to_owned),
-        priority: None,
-        project: None,
-        cycle: None,
-        estimate: None,
-        parent: None,
+        priority: fields
+            .get(PRIORITY_FIELD)
+            .and_then(Value::as_u64)
+            .and_then(priority_from_number),
+        project: text("System.AreaPath").and_then(below_root),
+        cycle: text("System.IterationPath")
+            .and_then(below_root)
+            .map(|name| IssueCycle {
+                name,
+                ends_at: None,
+            }),
+        estimate: ESTIMATE_FIELDS.iter().find_map(|(field, unit)| {
+            Some(IssueEstimate {
+                value: fields.get(*field)?.as_f64()?,
+                unit: unit.map(str::to_owned),
+            })
+        }),
+        parent: parent_id(item).map(|parent| IssueParent {
+            key: parent.to_string(),
+            title: String::new(),
+            url: format!(
+                "{}/{}/_workitems/edit/{parent}",
+                org_url.trim_end_matches('/'),
+                percent_encode(item_project)
+            ),
+        }),
     })
+}
+
+/// The priority Azure's number stands for: 1 Urgent, 2 High, 3 Medium, 4 Low.
+fn priority_from_number(number: u64) -> Option<IssuePriority> {
+    let (name, rank) = match number {
+        1 => ("Urgent", IssuePriorityRank::Urgent),
+        2 => ("High", IssuePriorityRank::High),
+        3 => ("Medium", IssuePriorityRank::Medium),
+        4 => ("Low", IssuePriorityRank::Low),
+        _ => return None,
+    };
+    Some(IssuePriority {
+        id: number.to_string(),
+        name: name.to_owned(),
+        rank,
+    })
+}
+
+/// Azure's number for a rank; none for [`IssuePriorityRank::None`].
+const fn priority_number(rank: IssuePriorityRank) -> Option<u8> {
+    match rank {
+        IssuePriorityRank::Urgent => Some(1),
+        IssuePriorityRank::High => Some(2),
+        IssuePriorityRank::Medium => Some(3),
+        IssuePriorityRank::Low => Some(4),
+        IssuePriorityRank::None => None,
+    }
+}
+
+/// The last node of an area or iteration path (`Proj\Web\Checkout` is `Checkout`); none for
+/// the project's root node, which every work item sits under until someone picks another.
+fn below_root(path: &str) -> Option<String> {
+    let (_, leaf) = path.rsplit_once('\\')?;
+    let leaf = leaf.trim();
+    (!leaf.is_empty()).then(|| leaf.to_owned())
+}
+
+/// A work item's relations.
+fn relations(item: &Value) -> &[Value] {
+    item.get("relations")
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
+}
+
+/// The parent's id: `System.Parent`, or the hierarchy relation pointing up.
+fn parent_id(item: &Value) -> Option<u64> {
+    item.pointer("/fields/System.Parent")
+        .and_then(Value::as_u64)
+        .or_else(|| {
+            relations(item)
+                .iter()
+                .find(|relation| {
+                    relation.get("rel").and_then(Value::as_str) == Some(PARENT_RELATION)
+                })
+                .and_then(|relation| relation.get("url")?.as_str())
+                .and_then(|url| url.rsplit('/').next()?.parse().ok())
+        })
+}
+
+/// A pull request a work item links to, from its artifact link.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PullRequestLink {
+    /// The project's id.
+    project: String,
+    /// The repository's id.
+    repository: String,
+    number: u64,
+}
+
+/// The pull requests in a work item's artifact links, each once, in link order.
+fn pull_request_links(item: &Value) -> Vec<PullRequestLink> {
+    let mut links: Vec<PullRequestLink> = Vec::new();
+    for relation in relations(item) {
+        if relation.get("rel").and_then(Value::as_str) != Some("ArtifactLink") {
+            continue;
+        }
+        let Some(url) = relation.get("url").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(rest) = url
+            .get(..PULL_REQUEST_ARTIFACT.len())
+            .filter(|prefix| prefix.eq_ignore_ascii_case(PULL_REQUEST_ARTIFACT))
+            .map(|_| &url[PULL_REQUEST_ARTIFACT.len()..])
+        else {
+            continue;
+        };
+        let decoded = rest.replace("%2F", "/").replace("%2f", "/");
+        let mut parts = decoded.split('/');
+        let (Some(project), Some(repository), Some(number), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let Ok(number) = number.parse() else {
+            continue;
+        };
+        let link = PullRequestLink {
+            project: project.to_owned(),
+            repository: repository.to_owned(),
+            number,
+        };
+        if !links.contains(&link) {
+            links.push(link);
+        }
+    }
+    links
+}
+
+/// A linked pull request from `az repos pr show`'s answer. `status` is `active`, `completed`
+/// (merged) or `abandoned`.
+fn linked_pull_request(answer: &Value, link: &PullRequestLink, org_url: &str) -> LinkedPullRequest {
+    let text = |pointer: &str| {
+        answer
+            .pointer(pointer)
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+    };
+    let state = match text("/status") {
+        Some("completed") => LinkedPullRequestState::Merged,
+        Some("abandoned") => LinkedPullRequestState::Closed,
+        _ => LinkedPullRequestState::Open,
+    };
+    let number = link.number;
+    let url = match (text("/repository/project/name"), text("/repository/name")) {
+        (Some(project), Some(repository)) => format!(
+            "{}/{}/_git/{}/pullrequest/{number}",
+            org_url.trim_end_matches('/'),
+            percent_encode(project),
+            percent_encode(repository)
+        ),
+        // Azure's pages take the ids in place of the names.
+        _ => format!(
+            "{}/{}/_git/{}/pullrequest/{number}",
+            org_url.trim_end_matches('/'),
+            link.project,
+            link.repository
+        ),
+    };
+    LinkedPullRequest {
+        number: number.to_string(),
+        title: text("/title").unwrap_or_default().to_owned(),
+        url,
+        state,
+    }
+}
+
+/// The tags in a `System.Tags` value (`bug; ui`).
+fn tags(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_str)
+        .map(|tags| {
+            tags.split(';')
+                .map(str::trim)
+                .filter(|tag| !tag.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A work item's history, oldest first: its creation, then the state, tag and assignee changes
+/// in its `updates`. The first update is the creation itself, so its values are not changes.
+fn activity_from_updates(
+    author: Option<String>,
+    created_at: Option<String>,
+    updates: &Value,
+) -> Vec<IssueActivity> {
+    let mut activity = vec![IssueActivity {
+        actor: author,
+        at: created_at,
+        change: IssueChange::Opened,
+    }];
+    let mut updates: Vec<&Value> = updates
+        .get("value")
+        .and_then(Value::as_array)
+        .map(|list| list.iter().collect())
+        .unwrap_or_default();
+    updates.sort_by_key(|update| update.get("rev").and_then(Value::as_u64).unwrap_or(0));
+    for update in updates {
+        if update.get("rev").and_then(Value::as_u64).unwrap_or(0) <= 1 {
+            continue;
+        }
+        let Some(fields) = update.get("fields") else {
+            continue;
+        };
+        let change = |name: &str, side: &str| fields.get(name).and_then(|field| field.get(side));
+        let actor = update.get("revisedBy").and_then(identity);
+        // `revisedDate` is when the revision was replaced (9999-01-01 for the latest), so the
+        // time of the change is its `System.ChangedDate`.
+        let at = change("System.ChangedDate", "newValue")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let mut changes = Vec::new();
+        if let Some(to) = change("System.State", "newValue").and_then(Value::as_str) {
+            changes.push(IssueChange::StateChanged {
+                from: change("System.State", "oldValue")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                to: to.to_owned(),
+            });
+        }
+        if fields.get("System.Tags").is_some() {
+            let old = tags(change("System.Tags", "oldValue"));
+            let new = tags(change("System.Tags", "newValue"));
+            for label in new.iter().filter(|tag| !old.contains(tag)) {
+                changes.push(IssueChange::LabelAdded {
+                    label: label.clone(),
+                });
+            }
+            for label in old.iter().filter(|tag| !new.contains(tag)) {
+                changes.push(IssueChange::LabelRemoved {
+                    label: label.clone(),
+                });
+            }
+        }
+        if fields.get("System.AssignedTo").is_some() {
+            if let Some(assignee) = change("System.AssignedTo", "oldValue").and_then(identity) {
+                changes.push(IssueChange::AssigneeRemoved { assignee });
+            }
+            if let Some(assignee) = change("System.AssignedTo", "newValue").and_then(identity) {
+                changes.push(IssueChange::AssigneeAdded { assignee });
+            }
+        }
+        activity.extend(changes.into_iter().map(|change| IssueActivity {
+            actor: actor.clone(),
+            at: at.clone(),
+            change,
+        }));
+    }
+    activity
 }
 
 impl AzureTracker {
@@ -801,9 +1450,7 @@ esac"#
             ..IssueFilter::default()
         };
         let wiql = build_wiql("Issue", &filter);
-        assert!(wiql.starts_with(
-            "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project"
-        ));
+        assert!(wiql.contains("FROM WorkItems WHERE [System.TeamProject] = @project"));
         assert!(wiql.contains("[System.WorkItemType] = 'Issue'"));
         assert!(wiql.contains("[System.State] NOT IN ('Closed','Done','Removed','Resolved')"));
         assert!(wiql.contains("[System.AssignedTo] CONTAINS 'O''Brien'"));
@@ -828,7 +1475,7 @@ esac"#
                 ..IssueFilter::default()
             },
         );
-        assert!(!all.contains("[System.State]"));
+        assert!(!all.contains("[System.State] "), "no state clause");
     }
 
     #[test]
@@ -1056,6 +1703,339 @@ esac"#
                 .await,
             Err(IssueError::Invalid(_))
         ));
+        Ok(())
+    }
+
+    const PLANNED: &str = r#"{"id":7,"fields":{
+        "System.TeamProject":"My Proj","System.Title":"Sync","System.State":"Active",
+        "System.AreaPath":"My Proj\\Web\\Checkout","System.IterationPath":"My Proj\\Release 1\\Sprint 4",
+        "System.IterationId":31,"System.Parent":3,
+        "Microsoft.VSTS.Common.Priority":2,"Microsoft.VSTS.Scheduling.Effort":5.0,
+        "System.CreatedDate":"2026-01-01T00:00:00Z","System.CreatedBy":{"displayName":"Bob"}},
+        "relations":[
+        {"rel":"System.LinkTypes.Hierarchy-Reverse","url":"https://dev.azure.com/acme/_apis/wit/workItems/3","attributes":{"name":"Parent"}},
+        {"rel":"ArtifactLink","url":"vstfs:///Git/PullRequestId/p-guid%2Fr-guid%2F45","attributes":{"name":"Pull Request"}},
+        {"rel":"ArtifactLink","url":"vstfs:///Git/PullRequestId/p-guid%2Fr-guid%2F46","attributes":{"name":"Pull Request"}},
+        {"rel":"ArtifactLink","url":"vstfs:///Git/Commit/p-guid%2Fr-guid%2Fabc","attributes":{"name":"Fixed in Commit"}},
+        {"rel":"ArtifactLink","url":"vstfs:///Git/PullRequestId/p-guid%2Fr-guid%2F45","attributes":{"name":"Pull Request"}}]}"#;
+
+    const UPDATES: &str = r#"{"count":4,"value":[
+        {"id":3,"rev":3,"revisedBy":{"displayName":"Carol"},"revisedDate":"9999-01-01T00:00:00Z",
+         "fields":{"System.State":{"oldValue":"New","newValue":"Active"},
+                   "System.AssignedTo":{"oldValue":{"displayName":"Alice"},"newValue":{"displayName":"Dan"}},
+                   "System.ChangedDate":{"oldValue":"2026-01-02T00:00:00Z","newValue":"2026-01-03T00:00:00Z"}}},
+        {"id":1,"rev":1,"revisedBy":{"displayName":"Bob"},"revisedDate":"2026-01-02T00:00:00Z",
+         "fields":{"System.State":{"newValue":"New"},"System.Tags":{"newValue":"bug"}}},
+        {"id":2,"rev":2,"revisedBy":{"displayName":"Bob"},"revisedDate":"2026-01-03T00:00:00Z",
+         "fields":{"System.Tags":{"oldValue":"bug","newValue":"ui; urgent"},
+                   "System.ChangedDate":{"oldValue":"2026-01-01T00:00:00Z","newValue":"2026-01-02T00:00:00Z"}}},
+        {"id":4,"rev":4,"revisedBy":{"displayName":"Carol"},"relations":{"added":[]}}]}"#;
+
+    #[test]
+    fn planning_fields_are_read_from_the_work_item() -> TestResult {
+        let item: Value = serde_json::from_str(PLANNED)?;
+        let summary = summary_from_item(&item, &[], "https://dev.azure.com/acme/", "x")?;
+        assert_eq!(
+            summary.priority,
+            Some(IssuePriority {
+                id: "2".to_owned(),
+                name: "High".to_owned(),
+                rank: IssuePriorityRank::High
+            })
+        );
+        assert_eq!(summary.project.as_deref(), Some("Checkout"));
+        assert_eq!(
+            summary.cycle,
+            Some(IssueCycle {
+                name: "Sprint 4".to_owned(),
+                ends_at: None
+            })
+        );
+        assert_eq!(
+            summary.estimate,
+            Some(IssueEstimate {
+                value: 5.0,
+                unit: None
+            })
+        );
+        assert_eq!(
+            summary.parent,
+            Some(IssueParent {
+                key: "3".to_owned(),
+                title: String::new(),
+                url: "https://dev.azure.com/acme/My%20Proj/_workitems/edit/3".to_owned()
+            })
+        );
+
+        // Story points win over effort and carry their unit; the root area and iteration are
+        // no project or cycle; the parent can come from the relation alone.
+        let mut item = item;
+        item["fields"]["Microsoft.VSTS.Scheduling.StoryPoints"] = 8.into();
+        item["fields"]["System.AreaPath"] = "My Proj".into();
+        item["fields"]["System.IterationPath"] = "My Proj".into();
+        item["fields"]["System.Parent"] = Value::Null;
+        item["fields"]["Microsoft.VSTS.Common.Priority"] = 9.into();
+        let summary = summary_from_item(&item, &[], "https://dev.azure.com/acme", "x")?;
+        assert_eq!(
+            summary.estimate.map(|e| (e.value, e.unit)),
+            Some((8.0, Some("points".to_owned())))
+        );
+        assert!(summary.project.is_none() && summary.cycle.is_none());
+        assert!(summary.priority.is_none());
+        assert_eq!(summary.parent.map(|p| p.key).as_deref(), Some("3"));
+
+        // A plain item has none of them.
+        let summary = summary_from_item(&serde_json::from_str(ITEM)?, &[], "o", "p")?;
+        assert!(summary.priority.is_none() && summary.estimate.is_none());
+        assert!(summary.parent.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn wiql_selects_the_listed_fields_and_filters_on_priority() {
+        let wiql = build_wiql(
+            "Issue",
+            &IssueFilter {
+                priority: Some(IssuePriorityRank::Urgent),
+                ..IssueFilter::default()
+            },
+        );
+        assert!(wiql.starts_with("SELECT [System.Id], [System.Title], [System.State], "));
+        assert!(wiql.contains("[System.AreaPath], [System.IterationPath], [System.Parent]"));
+        assert!(wiql.contains("[Microsoft.VSTS.Scheduling.StoryPoints]"));
+        assert!(wiql.contains("[Microsoft.VSTS.Common.Priority] = 1"));
+        let unprioritised = build_wiql(
+            "Issue",
+            &IssueFilter {
+                priority: Some(IssuePriorityRank::None),
+                ..IssueFilter::default()
+            },
+        );
+        assert!(!unprioritised.contains("Priority] ="));
+    }
+
+    #[test]
+    fn links_name_each_pull_request_once() -> TestResult {
+        let links = pull_request_links(&serde_json::from_str(PLANNED)?);
+        let numbers: Vec<u64> = links.iter().map(|link| link.number).collect();
+        assert_eq!(numbers, [45, 46]);
+        assert_eq!(links[0].project, "p-guid");
+        assert_eq!(links[0].repository, "r-guid");
+
+        let answer = serde_json::json!({"title":"Fix sync","status":"completed",
+            "repository":{"name":"app","project":{"name":"My Proj"}}});
+        let linked = linked_pull_request(&answer, &links[0], "https://dev.azure.com/acme");
+        assert_eq!(linked.state, LinkedPullRequestState::Merged);
+        assert_eq!(linked.title, "Fix sync");
+        assert_eq!(
+            linked.url,
+            "https://dev.azure.com/acme/My%20Proj/_git/app/pullrequest/45"
+        );
+        let bare = linked_pull_request(
+            &serde_json::json!({"status":"abandoned"}),
+            &links[1],
+            "https://dev.azure.com/acme",
+        );
+        assert_eq!(bare.state, LinkedPullRequestState::Closed);
+        assert_eq!(
+            bare.url,
+            "https://dev.azure.com/acme/p-guid/_git/r-guid/pullrequest/46"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn updates_become_activity() -> TestResult {
+        let activity = activity_from_updates(
+            Some("Bob".to_owned()),
+            Some("2026-01-01T00:00:00Z".to_owned()),
+            &serde_json::from_str(UPDATES)?,
+        );
+        let entry = |actor: &str, at: &str, change: IssueChange| IssueActivity {
+            actor: Some(actor.to_owned()),
+            at: Some(at.to_owned()),
+            change,
+        };
+        let label = |name: &str| name.to_owned();
+        let day2 = "2026-01-02T00:00:00Z";
+        let day3 = "2026-01-03T00:00:00Z";
+        assert_eq!(
+            activity,
+            vec![
+                entry("Bob", "2026-01-01T00:00:00Z", IssueChange::Opened),
+                entry("Bob", day2, IssueChange::LabelAdded { label: label("ui") }),
+                entry(
+                    "Bob",
+                    day2,
+                    IssueChange::LabelAdded {
+                        label: label("urgent")
+                    }
+                ),
+                entry(
+                    "Bob",
+                    day2,
+                    IssueChange::LabelRemoved {
+                        label: label("bug")
+                    }
+                ),
+                entry(
+                    "Carol",
+                    day3,
+                    IssueChange::StateChanged {
+                        from: Some("New".to_owned()),
+                        to: "Active".to_owned()
+                    }
+                ),
+                entry(
+                    "Carol",
+                    day3,
+                    IssueChange::AssigneeRemoved {
+                        assignee: "Alice".to_owned()
+                    }
+                ),
+                entry(
+                    "Carol",
+                    day3,
+                    IssueChange::AssigneeAdded {
+                        assignee: "Dan".to_owned()
+                    }
+                ),
+            ]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn get_reads_cycle_end_parent_activity_and_pull_requests() -> TestResult {
+        let bin = Bin::new()?;
+        let script = answers(&format!(
+            r#"*"work-item show"*) cat <<'EOF'
+{PLANNED}
+EOF
+;;
+*updates*) cat <<'EOF'
+{UPDATES}
+EOF
+;;
+*classificationNodes*) echo '{{"count":1,"value":[{{"id":31,"name":"Sprint 4","attributes":{{"startDate":"2026-03-02T00:00:00Z","finishDate":"2026-03-13T00:00:00Z"}}}}]}}' ;;
+*"boards query"*) echo '[{{"id":3,"fields":{{"System.Id":3,"System.Title":"Offline mode"}}}}]' ;;
+*"pr show --id 45 "*) echo '{{"title":"Fix sync","status":"active","repository":{{"name":"app","project":{{"name":"My Proj"}}}}}}' ;;
+*"pr show --id 46 "*) echo 'TF401180: gone' >&2; exit 1 ;;"#
+        ));
+        let tracker = tracker(&bin, &script)?;
+        let issue = tracker.get("7", &CancellationToken::new()).await?;
+        assert_eq!(issue.capabilities, tracker.capabilities());
+        assert!(issue.capabilities.priority && issue.capabilities.counts);
+        assert_eq!(issue.reporter.as_deref(), Some("Bob"));
+        assert_eq!(
+            issue
+                .summary
+                .cycle
+                .and_then(|cycle| cycle.ends_at)
+                .as_deref(),
+            Some("2026-03-13T00:00:00Z")
+        );
+        assert_eq!(
+            issue.summary.parent.map(|parent| parent.title).as_deref(),
+            Some("Offline mode")
+        );
+        assert_eq!(issue.activity.len(), 7);
+        assert_eq!(
+            issue.linked_pull_requests.len(),
+            1,
+            "the unreadable one is left out"
+        );
+        assert_eq!(issue.linked_pull_requests[0].number, "45");
+        assert_eq!(
+            issue.linked_pull_requests[0].state,
+            LinkedPullRequestState::Open
+        );
+
+        let calls = bin.calls("az");
+        let find = |word: &str| calls.iter().find(|call| call.iter().any(|arg| arg == word));
+        let nodes = find("classificationNodes").ok_or("no node read")?;
+        assert!(has_pair(nodes, "--query-parameters", "ids=31"));
+        let updates = find("updates").ok_or("no updates read")?;
+        assert!(has_pair(updates, "--route-parameters", "project=My Proj"));
+        assert!(updates.iter().any(|arg| arg == "id=7"));
+        let parents = find("query").ok_or("no parent query")?;
+        assert!(
+            parents
+                .iter()
+                .any(|arg| arg.ends_with("WHERE [System.Id] IN (3)"))
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn set_priority_patches_the_field() -> TestResult {
+        let bin = Bin::new()?;
+        let capture = bin.path().join("patch.json");
+        let script = answers(&format!(
+            "*PATCH*) for a in \"$@\"; do if [ \"$prev\" = \"--in-file\" ]; then cat \"$a\" >> '{0}'; echo >> '{0}'; fi; prev=\"$a\"; done\necho '{{}}'\n;;\n*\"work-item show\"*) cat <<'EOF'\n{ITEM}\nEOF\n;;",
+            capture.display(),
+        ));
+        let tracker = tracker(&bin, &script)?;
+        let cancel = CancellationToken::new();
+        let priorities = tracker.priorities(&cancel).await?;
+        let ids: Vec<&str> = priorities.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["1", "2", "3", "4"]);
+        let issue = tracker.set_priority("7", Some("1"), &cancel).await?;
+        assert_eq!(issue.summary.key, "7");
+        tracker.set_priority("7", None, &cancel).await?;
+        let sent: Vec<Value> = std::fs::read_to_string(&capture)?
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<Result<_, _>>()?;
+        assert_eq!(
+            sent,
+            vec![
+                serde_json::json!([{"op":"add","path":"/fields/Microsoft.VSTS.Common.Priority","value":1}]),
+                serde_json::json!([{"op":"remove","path":"/fields/Microsoft.VSTS.Common.Priority"}]),
+            ]
+        );
+        assert!(matches!(
+            tracker.set_priority("7", Some("5"), &cancel).await,
+            Err(IssueError::Invalid(_))
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn counts_ask_wiql_for_capped_ids() -> TestResult {
+        let bin = Bin::new()?;
+        let capture = bin.path().join("wiql.txt");
+        let many: Vec<String> = (1..=1001).map(|id| format!("{{\"id\":{id}}}")).collect();
+        let script = answers(&format!(
+            "*wiql*) for a in \"$@\"; do if [ \"$prev\" = \"--in-file\" ]; then f=\"$a\"; cat \"$a\" >> '{0}'; echo >> '{0}'; fi; prev=\"$a\"; done\nif grep -q '@Me' \"$f\"; then echo '{{\"workItems\":[{1}]}}'; else echo '{{\"workItems\":[{{\"id\":1}},{{\"id\":2}}]}}'; fi\n;;",
+            capture.display(),
+            many.join(",")
+        ));
+        let tracker = tracker(&bin, &script)?;
+        let counts = tracker.counts(&CancellationToken::new()).await?;
+        assert_eq!(counts.open, Some(IssueCount::exact(2)));
+        assert_eq!(
+            counts.assigned,
+            Some(IssueCount {
+                count: 1000,
+                at_least: true
+            })
+        );
+        assert!(counts.closed.is_none() && counts.all.is_none());
+        let call = bin
+            .calls("az")
+            .into_iter()
+            .find(|call| call.iter().any(|arg| arg == "wiql"))
+            .ok_or("no wiql call")?;
+        assert!(has_pair(&call, "--query-parameters", "$top=1001"));
+        assert!(has_pair(&call, "--http-method", "POST"));
+        let bodies = std::fs::read_to_string(&capture)?;
+        assert_eq!(bodies.lines().count(), 2);
+        assert!(
+            bodies
+                .lines()
+                .all(|body| body.contains("[System.State] NOT IN"))
+        );
         Ok(())
     }
 }
