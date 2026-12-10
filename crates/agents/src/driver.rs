@@ -86,6 +86,11 @@ pub struct RunRequest {
     /// [`DriverCapabilities::hide_skills`](ot_api::domain::DriverCapabilities::hide_skills) is
     /// true renders them; an empty list changes nothing.
     pub hidden_skills: Vec<String>,
+    /// Run with no tools, built in or MCP, for a run that only writes text: the servers of
+    /// [`Self::mcp`] and [`Self::allowed_commands`] are then left out. Only a driver whose
+    /// [`DriverCapabilities::no_tools`] is true honours it; the others ignore it and run with
+    /// the tools [`Self::permission`] gives.
+    pub no_tools: bool,
     /// Images sent with the turn (plan b8f7f54e), as absolute paths of the stored files. Only a
     /// driver whose [`DriverCapabilities::images`] is true is handed any; it hands them to the
     /// agent its own way, never by inlining the bytes. Empty changes nothing.
@@ -129,6 +134,7 @@ impl RunRequest {
             mcp: None,
             allowed_commands: Vec::new(),
             hidden_skills: Vec::new(),
+            no_tools: false,
             images: Vec::new(),
         }
     }

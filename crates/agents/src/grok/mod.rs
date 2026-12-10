@@ -65,6 +65,15 @@ const CONTEXT_WINDOW: u64 = 256_000;
 const MAX_TARGETS: u32 = 1;
 /// The built-in tools a supervised run has: reading and searching files.
 const READ_TOOLS: &str = "read_file,list_dir,grep";
+/// The arguments of a run without tools (measured on 1.0.92). An empty `--tools` is ignored and
+/// one that names no tool leaves them all, so it allows one tool, which the denylist (it wins)
+/// takes away again with the two MCP meta-tools that outlive any allowlist.
+const NO_TOOLS: [&str; 4] = [
+    "--tools",
+    "todo_write",
+    "--disallowed-tools",
+    "todo_write,search_tool,use_tool",
+];
 /// The built-in tools an auto-accept-edits run has: reading, searching and editing files.
 const EDIT_TOOLS: &str = "read_file,list_dir,grep,write,search_replace";
 
@@ -96,6 +105,10 @@ impl GrokDriver {
             args.extend(["--cwd".to_owned(), cwd.to_string_lossy().into_owned()]);
         }
         match request.permission {
+            _ if request.no_tools => {
+                args.extend(["--permission-mode", "plan"].map(str::to_owned));
+                args.extend(NO_TOOLS.map(str::to_owned));
+            }
             PermissionMode::Default => {
                 args.extend(["--permission-mode", "plan", "--tools", READ_TOOLS].map(str::to_owned))
             }
@@ -158,6 +171,7 @@ impl AgentDriver for GrokDriver {
             native_compact: false,
             allowed_commands: false,
             hide_skills: false,
+            no_tools: true,
             mcp: false,
             images: false,
         }

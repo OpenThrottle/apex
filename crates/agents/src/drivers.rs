@@ -271,6 +271,17 @@ mod tests {
     }
 
     #[test]
+    fn which_drivers_run_without_tools() {
+        let without: Vec<String> = Drivers::standard()
+            .capabilities()
+            .into_iter()
+            .filter(|caps| caps.no_tools)
+            .map(|caps| caps.id)
+            .collect();
+        assert_eq!(without, ["claude", "copilot", "grok", "local", "opencode"]);
+    }
+
+    #[test]
     fn only_claude_and_codex_take_images() {
         let images: Vec<String> = Drivers::standard()
             .capabilities()

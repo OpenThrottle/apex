@@ -20,9 +20,10 @@ use ot_loop::{
 use ot_store::Store;
 use ot_store::domain::{
     AgentAccount, BranchNaming, CheckoutKind, NewCheckout, NewPlan, NewRepository, NewTask, Patch,
-    PlanId, RunStatus, SettingsScope, UnattributedReason, WorkSession, WorktreeSettingsPatch,
+    PlanId, PlanPatch, RunStatus, SettingsScope, UnattributedReason, WorkSession,
+    WorktreeSettingsPatch,
 };
-use ot_textgen::{FakeGenerator, TextGen, TextKind};
+use ot_textgen::{FakeGenerator, GenError, GenFuture, Generator, Prompt, TextGen, TextKind};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
@@ -68,6 +69,7 @@ impl AgentDriver for Fake {
             native_compact: false,
             allowed_commands: false,
             hide_skills: false,
+            no_tools: false,
             mcp: false,
             images: false,
         }
@@ -588,6 +590,170 @@ async fn generated_text_names_the_branch_the_squash_and_the_pull_request() -> an
     Ok(())
 }
 
+/// What the generator answered for OpenThrottle/apex#137, for a commit and a pull request alike:
+/// it took the plan for a task, saw its empty working directory and asked for the repository.
+/// The header's end past 100 characters was cut off on the pull request, so it is a guess.
+const REFUSAL: &str = "\
+I can't start this yet: the working directory is empty. `openthrottle-textgen/` has no files and no git repository.
+
+I also can't open the design canvas from here. It's private behind a login, and `AGENTS.md` § Links \
+(which describes how to get past that) lives in the repo I don't have.
+
+Before I can do the work, I need:
+
+1. **The repo location.** Either the correct path, or a clone. If it's a clone, I'll need the branch \
+to base the work on.
+2. **Whether you want the implementation or a PR description.** Your message reads like both a plan \
+and a squashed commit message, and the commit list already has a title and Task-Ids.
+3. **Canvas access, or a fallback.** If the canvas can't be opened from here, the layout details for \
+each page will come from your description, not the artboards.";
+
+const VALID_COMMIT: &str = "chore(app): route every request\n\nAdds the routes.";
+const VALID_PULL_REQUEST: &str =
+    "chore(app): send each request to its route\n\n## Summary\n\nRoutes.";
+
+/// A generator that gives one answer for a commit message and one for a pull request, however
+/// often it is asked, and none for anything else.
+#[derive(Debug)]
+struct Scripted {
+    commit: &'static str,
+    pull_request: &'static str,
+    asked: Mutex<Vec<TextKind>>,
+}
+
+impl Generator for Scripted {
+    fn label(&self) -> String {
+        "scripted".to_owned()
+    }
+
+    fn complete<'a>(&'a self, prompt: &'a Prompt) -> GenFuture<'a> {
+        if let Ok(mut asked) = self.asked.lock() {
+            asked.push(prompt.kind);
+        }
+        let answer = match prompt.kind {
+            TextKind::CommitMessage => Ok(self.commit.to_owned()),
+            TextKind::PullRequest => Ok(self.pull_request.to_owned()),
+            _ => Err(GenError::Unavailable("not scripted".to_owned())),
+        };
+        Box::pin(async move { answer })
+    }
+}
+
+/// What a run whose text generator answers `commit` and `pull_request` landed.
+struct Landed {
+    /// The squashed commit's header, and the rest of its message.
+    header: String,
+    message_body: String,
+    title: String,
+    body: String,
+    /// The line the loop signs the pull request's body with.
+    signature: String,
+}
+
+async fn land(commit: &'static str, pull_request: &'static str) -> anyhow::Result<Landed> {
+    let fx = Fixture::new().await?;
+    let plan = fx.plan("chore", None).await?;
+    let run = PlanRuns::new(fx.store.clone(), fx.jobs.clone())
+        .start(
+            plan,
+            StartOptions {
+                driver: Some("codex".to_owned()),
+                ..StartOptions::default()
+            },
+        )
+        .await?;
+    let lease = fx.jobs.claim("test").await?.context("nothing to claim")?;
+    let generator = Arc::new(Scripted {
+        commit,
+        pull_request,
+        asked: Mutex::new(Vec::new()),
+    });
+    let forge = Arc::new(FakeForge::new(None));
+    let runner = PlanRunner::new(
+        fx.store.clone(),
+        RunnerConfig {
+            textgen: TextGen::new(generator.clone()),
+            ..RunnerConfig::new(fx.worktrees())
+        },
+        Drivers::default().with("codex", Fake::new("codex", None)),
+        Arc::new(ForgeRegistry::fake_with(fx.store.clone(), forge.clone())),
+    )
+    .with_account_resolver(AccountResolver::fixed(AgentAccount::unattributed(
+        UnattributedReason::Unsupported,
+    )));
+    runner
+        .handle(lease.job, CancellationToken::new())
+        .await
+        .map_err(|err| anyhow::anyhow!("{err:?}"))?;
+
+    // Both were asked for, so a fallback below is the answer being turned down.
+    let asked = generator
+        .asked
+        .lock()
+        .map(|a| a.clone())
+        .unwrap_or_default();
+    for kind in [TextKind::CommitMessage, TextKind::PullRequest] {
+        ensure!(asked.contains(&kind), "{kind:?} was not asked for");
+    }
+    let opened = forge.opened();
+    let [pr] = opened.as_slice() else {
+        anyhow::bail!("expected one pull request: {opened:?}");
+    };
+    let out = Command::new("git")
+        .args(["log", "-1", "--format=%B"])
+        .current_dir(&pr.request.worktree)
+        .output()?;
+    let message = String::from_utf8(out.stdout)?;
+    let (header, message_body) = message.trim().split_once("\n\n").context("no body")?;
+    Ok(Landed {
+        header: header.to_owned(),
+        message_body: message_body.to_owned(),
+        title: pr.request.title.clone(),
+        body: pr.request.body.clone(),
+        signature: format!("Opened by the OT Loop (run {}).", run.id),
+    })
+}
+
+#[tokio::test]
+async fn a_refusal_from_the_generator_falls_back_to_the_squashed_commit() -> anyhow::Result<()> {
+    for (commit, header, body) in [
+        // Both refused: the loop's own commit message, then that commit's header and body.
+        (REFUSAL, "chore: route", "- chore: do it\n\nPlan-Id: "),
+        // Only the pull request refused: the generated commit still names it.
+        (
+            VALID_COMMIT,
+            "chore(app): route every request",
+            "Adds the routes.\n\nPlan-Id: ",
+        ),
+    ] {
+        let landed = land(commit, REFUSAL).await?;
+        assert_eq!(landed.header, header);
+        assert!(
+            landed.message_body.starts_with(body),
+            "{}",
+            landed.message_body
+        );
+        assert_eq!(landed.title, landed.header);
+        assert_eq!(
+            landed.body,
+            format!("{}\n\n{}", landed.message_body, landed.signature)
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn valid_text_from_the_generator_is_still_used() -> anyhow::Result<()> {
+    let landed = land(VALID_COMMIT, VALID_PULL_REQUEST).await?;
+    assert_eq!(landed.header, "chore(app): route every request");
+    assert_eq!(landed.title, "chore(app): send each request to its route");
+    assert_eq!(
+        landed.body,
+        format!("## Summary\n\nRoutes.\n\n{}", landed.signature)
+    );
+    Ok(())
+}
+
 /// With `staticPrefix` branch naming (OT plan f2995bf7) the generator is never asked for a branch,
 /// and the run takes the static name; the squash and pull request text are still generated.
 #[tokio::test]
@@ -603,6 +769,16 @@ async fn static_branch_naming_never_asks_the_generator_for_a_branch() -> anyhow:
         )
         .await?;
     let plan = fx.plan("chore", None).await?;
+    let description = format!("Build these pages. {}", "x".repeat(20_000));
+    fx.store
+        .update_plan(
+            plan,
+            PlanPatch {
+                description: Patch::Set(description),
+                ..PlanPatch::default()
+            },
+        )
+        .await?;
     let run = PlanRuns::new(fx.store.clone(), fx.jobs.clone())
         .start(
             plan,
@@ -647,6 +823,37 @@ async fn static_branch_naming_never_asks_the_generator_for_a_branch() -> anyhow:
     let kinds: Vec<TextKind> = fake.prompts().iter().map(|p| p.kind).collect();
     assert!(!kinds.contains(&TextKind::BranchName), "{kinds:?}");
     assert!(kinds.contains(&TextKind::CommitMessage), "{kinds:?}");
+    // What landed comes first, whole; the plan's description follows, cut short.
+    let prompts = fake.prompts();
+    for (kind, landed, until) in [
+        (
+            TextKind::CommitMessage,
+            "Route\n\n<material>\nThe commits being squashed:\n- ",
+            "\n\n",
+        ),
+        (
+            TextKind::PullRequest,
+            "Route\n\n<material>\nThe squashed commit:\nchore(app): route every request\n\nAdds the routes.",
+            "Task-Id: ",
+        ),
+    ] {
+        let prompt = prompts
+            .iter()
+            .find(|p| p.kind == kind)
+            .context("no prompt")?;
+        let user = &prompt.user;
+        assert!(user.starts_with(landed), "{user}");
+        let (before, context) = user
+            .split_once("Plan context (what was asked for before the work was done):\n")
+            .context("no plan context")?;
+        assert!(before.contains(until), "{user}");
+        assert!(context.starts_with("Build these pages. xxx"), "{user}");
+        assert_eq!(
+            context.chars().count(),
+            2_000 + "\n</material>".len(),
+            "{user}"
+        );
+    }
     Ok(())
 }
 

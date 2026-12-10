@@ -162,6 +162,7 @@ impl AgentDriver for AntigravityDriver {
             native_compact: false,
             allowed_commands: false,
             hide_skills: false,
+            no_tools: false,
             mcp: false,
             images: false,
         }

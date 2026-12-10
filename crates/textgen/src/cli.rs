@@ -1,8 +1,9 @@
 //! The default generator: the user's signed-in agent CLI, on its cheapest fast model. No API key,
 //! no extra account: it bills the same login a chat would.
 //!
-//! A generation is one non-interactive run with no tools to speak of (default permissions, which a
-//! headless run refuses), no MCP servers, in a scratch directory so no repository's agent files
+//! A generation is one non-interactive run with no tools where the CLI can do that
+//! (`DriverCapabilities::no_tools`; elsewhere default permissions, under which a headless run
+//! refuses all but reading), no MCP servers, in a scratch directory so no repository's agent files
 //! are read, and at the CLI's lowest effort.
 
 use std::path::PathBuf;
@@ -99,6 +100,7 @@ impl CliGenerator {
             cwd: Some(self.scratch.clone()),
             partial: false,
             mcp: Some(McpResolution::default()),
+            no_tools: true,
             ..RunRequest::new(prompt.user.clone(), Uuid::now_v7())
         }
     }
@@ -208,6 +210,7 @@ mod tests {
         assert_eq!(request.permission, PermissionMode::Default);
         assert_eq!(request.mcp, Some(McpResolution::default()));
         assert_eq!(request.cwd.as_ref(), Some(&generator.scratch));
+        assert!(request.no_tools);
         assert!(!request.partial);
         let driver = drivers
             .get("claude")
@@ -221,6 +224,40 @@ mod tests {
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
         assert!(args.windows(2).any(|w| w == ["--model", "haiku"]));
+
+        // Every driver that says it can run without tools is told to, by its own means.
+        for capabilities in drivers.capabilities() {
+            let id = capabilities.id.as_str();
+            // `local` has no endpoint to run on here, and is `opencode` underneath.
+            if id == "local" {
+                continue;
+            }
+            let generator = CliGenerator::new(drivers.clone(), id, None);
+            let driver = drivers
+                .get(id)
+                .ok_or_else(|| anyhow::anyhow!("no {id} driver"))?;
+            let spec = driver
+                .command(&generator.request(&prompt, capabilities.efforts.first().cloned()))
+                .map_err(|err| anyhow::anyhow!(err))?;
+            let args: Vec<_> = spec.args.iter().map(|a| a.to_string_lossy()).collect();
+            let passes = |wanted: &[&str]| args.windows(wanted.len()).any(|w| w == wanted);
+            let told = match id {
+                "claude" => passes(&["--tools", "", "--mcp-config"]),
+                "copilot" => passes(&["--available-tools="]),
+                "grok" => passes(&[
+                    "--tools",
+                    "todo_write",
+                    "--disallowed-tools",
+                    "todo_write,search_tool,use_tool",
+                ]),
+                "opencode" => spec.env.iter().any(|(name, value)| {
+                    name == "OPENCODE_CONFIG_CONTENT"
+                        && value == r#"{"permission":{"*":"deny"},"automations":false}"#
+                }),
+                _ => false,
+            };
+            assert_eq!(told, capabilities.no_tools, "{id}: {args:?}");
+        }
         Ok(())
     }
 

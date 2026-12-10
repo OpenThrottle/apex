@@ -139,7 +139,11 @@ impl CopilotDriver {
             }
             PermissionMode::Bypass => args.push("--allow-all".to_owned()),
         }
-        if let Some(mcp) = request.mcp.as_ref().filter(|mcp| !mcp.included.is_empty()) {
+        if request.no_tools {
+            // An empty allowlist: the model is shown no tool, the user's MCP servers' included
+            // (measured on 1.0.123).
+            args.push("--available-tools=".to_owned());
+        } else if let Some(mcp) = request.mcp.as_ref().filter(|mcp| !mcp.included.is_empty()) {
             args.push(format!("--additional-mcp-config={}", Self::mcp_config(mcp)));
             args.extend(
                 Self::mcp_allow(mcp)
@@ -303,6 +307,7 @@ impl AgentDriver for CopilotDriver {
             native_compact: false,
             allowed_commands: false,
             hide_skills: false,
+            no_tools: true,
             mcp: true,
             images: false,
         }

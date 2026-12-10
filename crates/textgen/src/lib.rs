@@ -358,7 +358,10 @@ mod tests {
         let prompts = fake.prompts();
         assert_eq!(prompts.len(), 1);
         assert_eq!(prompts[0].system, TextKind::Title.instructions());
-        assert_eq!(prompts[0].user, "why won't otd start\n\nIt crashed.");
+        assert_eq!(
+            prompts[0].user,
+            "why won't otd start\n\n<material>\nIt crashed.\n</material>"
+        );
         let recent = textgen.recent();
         assert_eq!(recent.len(), 1);
         assert_eq!(recent[0].generator, "fake");

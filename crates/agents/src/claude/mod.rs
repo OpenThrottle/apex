@@ -104,7 +104,16 @@ impl ClaudeDriver {
                 args.extend(["--add-dir".to_owned(), dir.to_string_lossy().into_owned()]);
             }
         }
-        if let Some(mcp) = &request.mcp {
+        // A run without tools gets no servers either, whatever it asked for: `--tools ""` drops
+        // only the built-in ones.
+        let no_servers = McpResolution::default();
+        let (mcp, allowed_commands) = if request.no_tools {
+            args.extend(["--tools".to_owned(), String::new()]);
+            (Some(&no_servers), [].as_slice())
+        } else {
+            (request.mcp.as_ref(), request.allowed_commands.as_slice())
+        };
+        if let Some(mcp) = mcp {
             // Exactly OT's set: `--strict-mcp-config` drops the user's own servers and the
             // repository's `.mcp.json`. Secrets stay `${VAR}` references, expanded by the CLI from
             // its environment, so no value is ever in the argv.
@@ -114,22 +123,20 @@ impl ClaudeDriver {
                 "--strict-mcp-config".to_owned(),
             ]);
         }
-        let mcp_rules: Vec<String> = request
-            .mcp
+        let mcp_rules: Vec<String> = mcp
             .iter()
             .flat_map(|mcp| mcp.included.iter())
             .flat_map(McpServerSpec::allowed_tool_patterns)
             .collect();
         // One flag, one value per shell rule: a command may hold a space, so the rules are not
         // joined, and nothing here is ever parsed by a shell. The MCP rules stay one joined value.
-        if !mcp_rules.is_empty() || !request.allowed_commands.is_empty() {
+        if !mcp_rules.is_empty() || !allowed_commands.is_empty() {
             let mut values = Vec::new();
             if !mcp_rules.is_empty() {
                 values.push(mcp_rules.join(","));
             }
             values.extend(
-                request
-                    .allowed_commands
+                allowed_commands
                     .iter()
                     .map(|command| format!("Bash({command})")),
             );
@@ -326,6 +333,7 @@ impl AgentDriver for ClaudeDriver {
             native_compact: true,
             allowed_commands: true,
             hide_skills: true,
+            no_tools: true,
             mcp: true,
             images: true,
         }
@@ -901,6 +909,20 @@ mod tests {
         assert_eq!(args[args.len() - 2..], ["--", "hi"]);
         let none = ClaudeDriver::args(&RunRequest::new("hi", Uuid::nil()));
         assert!(!none.contains(&"--disallowedTools".to_owned()));
+    }
+
+    #[test]
+    fn a_run_without_tools_gets_no_servers_or_commands() {
+        let args = args(&RunRequest {
+            no_tools: true,
+            mcp: Some(mcp_set()),
+            allowed_commands: vec!["ls *".to_owned()],
+            ..RunRequest::new("hi", Uuid::nil())
+        });
+        assert_eq!(pairs(&args, "--tools"), [""]);
+        assert_eq!(pairs(&args, "--mcp-config"), [r#"{"mcpServers":{}}"#]);
+        assert!(args.contains(&"--strict-mcp-config".to_owned()));
+        assert!(!args.contains(&"--allowedTools".to_owned()));
     }
 
     #[test]

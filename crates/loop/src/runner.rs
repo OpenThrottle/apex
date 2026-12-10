@@ -429,31 +429,27 @@ fn squash_footers(plan: &Plan, commits: &[worktree::Commit]) -> String {
     message
 }
 
-/// Whether `header` reads as a conventional commit header: `type(scope)!: subject`, with a
-/// lower-case ASCII type and a subject.
-fn conventional(header: &str) -> bool {
-    let Some((kind, subject)) = header.split_once(": ") else {
-        return false;
-    };
-    let kind = kind.strip_suffix('!').unwrap_or(kind);
-    let (kind, scope_ok) = match kind.split_once('(') {
-        Some((kind, scope)) => (
-            kind,
-            scope
-                .strip_suffix(')')
-                .is_some_and(|s| !s.is_empty() && !s.contains(['(', ')', ' '])),
-        ),
-        None => (kind, true),
-    };
-    !kind.is_empty()
-        && kind.chars().all(|c| c.is_ascii_lowercase())
-        && scope_ok
-        && !subject.trim().is_empty()
-}
-
 /// What the plan is about, for a generator: its title, and its description cut to size.
 fn plan_context(plan: &Plan) -> TextContext {
     TextContext::new(plan.title.clone()).with_details(plan.description.clone().unwrap_or_default())
+}
+
+/// The most characters of a plan's description sent along with the work it led to: enough for the
+/// why, without crowding out what landed.
+const MAX_PLAN_CONTEXT: usize = 2_000;
+
+/// What a generator is told of finished work: `landed` (what the commits say) first, since the
+/// generator cuts long details from the end, then the plan's description cut short.
+fn finished_work(plan: &Plan, landed: String) -> String {
+    match plan.description.as_deref().map(str::trim) {
+        Some(description) if !description.is_empty() => {
+            let context: String = description.chars().take(MAX_PLAN_CONTEXT).collect();
+            format!(
+                "{landed}\n\nPlan context (what was asked for before the work was done):\n{context}"
+            )
+        }
+        _ => landed,
+    }
 }
 
 /// Why a run cannot start, in words the run's output and settled reason show the user. The
@@ -1462,17 +1458,17 @@ impl Inner {
     }
 
     /// The squash commit's message from the text generator, with the task commits' footers;
-    /// `None` when nothing usable was generated (or the header is not a conventional one).
+    /// `None` when nothing usable was generated.
     async fn generated_squash_message(
         &self,
         plan: &Plan,
         commits: &[worktree::Commit],
     ) -> Option<String> {
         let subjects: Vec<String> = commits.iter().map(|c| format!("- {}", c.subject)).collect();
-        let mut details = format!("The commits being squashed:\n{}", subjects.join("\n"));
-        if let Some(description) = plan.description.as_deref().filter(|d| !d.trim().is_empty()) {
-            details = format!("{description}\n\n{details}");
-        }
+        let details = finished_work(
+            plan,
+            format!("The commits being squashed:\n{}", subjects.join("\n")),
+        );
         let text = self
             .config
             .textgen
@@ -1481,10 +1477,6 @@ impl Inner {
                 &TextContext::new(plan.title.clone()).with_details(details),
             )
             .await?;
-        let first = text.lines().next().unwrap_or_default();
-        if !conventional(first) || first.chars().count() > MAX_HEADER {
-            return None;
-        }
         // A generated footer would be wrong; only the commits' own are kept.
         let body: Vec<&str> = text
             .lines()
@@ -1498,12 +1490,18 @@ impl Inner {
     }
 
     /// The pull request's title and body from the text generator; `None` when nothing usable
-    /// was generated.
-    async fn generated_pull_request(&self, plan: &Plan, message: &str) -> Option<(String, String)> {
-        let mut details = format!("The squashed commit:\n{message}");
-        if let Some(description) = plan.description.as_deref().filter(|d| !d.trim().is_empty()) {
-            details = format!("{description}\n\n{details}");
+    /// was generated. `testing` says how the final gate went, when it ran.
+    async fn generated_pull_request(
+        &self,
+        plan: &Plan,
+        message: &str,
+        testing: Option<&str>,
+    ) -> Option<(String, String)> {
+        let mut landed = format!("The squashed commit:\n{}", message.trim_end());
+        if let Some(testing) = testing {
+            landed.push_str(&format!("\n\nHow it was tested:\n{testing}"));
         }
+        let details = finished_work(plan, landed);
         let text = self
             .config
             .textgen
@@ -2242,6 +2240,7 @@ impl Inner {
                 .then(|| ctx.mcp.resolution.clone()),
             allowed_commands: Vec::new(),
             hidden_skills: ctx.hidden_skills.clone(),
+            no_tools: false,
             // A plan run's turns send no images.
             images: Vec::new(),
         };
@@ -2652,6 +2651,8 @@ impl Inner {
         // A red final check does not undo the squash: the work is on the branch, a BLOCKED task
         // says what failed, and the pull request opens as a draft for a person to look at.
         let mut final_failure = None;
+        // What the final gate ran and how it ended, for the pull request's text.
+        let mut testing = None;
         // The tasks may have changed the file since the run started: read it again.
         match self.current_list(ctx, LoopListKind::Final).await? {
             Err(reason) => final_failure = Some(reason),
@@ -2683,6 +2684,15 @@ impl Inner {
                         return Ok(());
                     }
                 }
+                testing = Some(format!(
+                    "The final checks {} on the squashed commit:\n{}",
+                    if final_failure.is_some() {
+                        "failed"
+                    } else {
+                        "passed"
+                    },
+                    list.commands.join("\n")
+                ));
             }
             Ok(_) => {}
         }
@@ -2690,7 +2700,10 @@ impl Inner {
             Some(failure) => Some(self.block_on_final(ctx, failure).await?),
             None => None,
         };
-        let (title, body) = match self.generated_pull_request(&ctx.plan, &message).await {
+        let (title, body) = match self
+            .generated_pull_request(&ctx.plan, &message, testing.as_deref())
+            .await
+        {
             Some(generated) => generated,
             None => (
                 message.lines().next().unwrap_or_default().to_owned(),
@@ -3269,26 +3282,5 @@ mod tests {
             "feature/x"
         );
         assert_eq!(branch_for(Some(""), "Add", id, ""), "add-9be2c046");
-    }
-
-    #[test]
-    fn only_a_conventional_header_is_kept_from_a_generator() {
-        for good in [
-            "feat: add it",
-            "fix(loop): mend it",
-            "feat(textgen)!: break it",
-        ] {
-            assert!(conventional(good), "{good}");
-        }
-        for bad in [
-            "Add it",
-            "Feat: add it",
-            "feat(): add it",
-            "feat(a b): add it",
-            "feat: ",
-            "feat:add it",
-        ] {
-            assert!(!conventional(bad), "{bad}");
-        }
     }
 }
