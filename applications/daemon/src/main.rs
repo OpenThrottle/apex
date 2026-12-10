@@ -71,6 +71,13 @@ struct Args {
     /// How often a worktree cleanup pass is queued after that, in milliseconds.
     #[arg(long, default_value_t = 60 * 60 * 1_000)]
     reap_every_ms: u64,
+    /// How often unsent chat attachments are cleaned up, in milliseconds.
+    #[arg(long, default_value_t = 6 * 60 * 60 * 1_000)]
+    attachment_sweep_every_ms: u64,
+    /// How old an unsent attachment gets before it is deleted, in milliseconds (tests shorten
+    /// it).
+    #[arg(long, hide = true, default_value_t = 30 * 24 * 60 * 60 * 1_000)]
+    attachment_max_age_ms: u64,
     /// Where plan runs create their git worktrees. Default: `worktrees` next to the database.
     #[arg(long, env = "OTD_WORKTREES")]
     worktrees: Option<PathBuf>,
@@ -398,6 +405,8 @@ async fn run(
         sweep_every: Duration::from_millis(args.sweep_ms),
         reap_first: Duration::from_millis(args.reap_first_ms),
         reap_every: Duration::from_millis(args.reap_every_ms),
+        attachment_sweep_every: Duration::from_millis(args.attachment_sweep_every_ms),
+        attachment_max_age: Duration::from_millis(args.attachment_max_age_ms),
         worktrees_root: args
             .worktrees
             .clone()

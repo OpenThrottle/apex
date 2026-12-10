@@ -232,7 +232,13 @@ pub(crate) async fn delegate(
         browser: None,
     };
     let sent = remote
-        .chat_send(None, child.prompt.to_owned(), Some(driver), Some(settings))
+        .chat_send(
+            None,
+            child.prompt.to_owned(),
+            Some(driver),
+            Some(settings),
+            None,
+        )
         .await?;
     Ok((remote, sent))
 }

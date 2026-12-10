@@ -67,6 +67,7 @@ impl Rig {
                 targets: Vec::new(),
                 enqueue: false,
                 subject: None,
+                attachments: Vec::new(),
             })
             .await?;
         store.start_chat_turn(turn.id).await?;

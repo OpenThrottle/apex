@@ -1339,6 +1339,7 @@ async fn chats(
                 cancel_requested_at: None,
                 agent_account: account.cloned(),
                 kind: Default::default(),
+                attachments: Vec::new(),
             };
             let at = rows.user.created_at;
             let finished_at = finished.unwrap_or(at);

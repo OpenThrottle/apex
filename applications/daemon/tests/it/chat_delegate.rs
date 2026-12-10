@@ -91,6 +91,7 @@ async fn a_delegated_child_inherits_its_parent_and_never_exceeds_it() -> anyhow:
             "Coordinate the release".to_owned(),
             None,
             settings(Some(ChatAccess::AutoAcceptEdits), Some(vec![target])),
+            None,
         )
         .await?;
     wait_running(&client, parent.chat.id).await?;
@@ -164,6 +165,7 @@ async fn a_delegated_child_inherits_its_parent_and_never_exceeds_it() -> anyhow:
             "and the release notes".to_owned(),
             None,
             settings(Some(ChatAccess::FullAccess), None),
+            None,
         )
         .await;
     assert!(is_code(&typed, codes::INVALID), "{typed:?}");
@@ -220,23 +222,37 @@ async fn a_new_chat_or_a_child_can_start_in_a_new_worktree() -> anyhow::Result<(
     };
     // A new chat: it has no target until its first turn makes the worktree.
     let sent = client
-        .chat_send(None, "Try the refactor".to_owned(), None, worktree(None))
+        .chat_send(
+            None,
+            "Try the refactor".to_owned(),
+            None,
+            worktree(None),
+            None,
+        )
         .await?;
     assert!(sent.chat.targets.is_empty());
 
     // Never on an existing chat, never with targets, never for an unknown repository.
     let again = client
-        .chat_send(Some(sent.chat.id), "more".to_owned(), None, worktree(None))
+        .chat_send(
+            Some(sent.chat.id),
+            "more".to_owned(),
+            None,
+            worktree(None),
+            None,
+        )
         .await;
     assert!(is_code(&again, codes::INVALID));
     let mut both = worktree(None);
     if let Some(s) = both.as_mut() {
         s.targets = Some(vec![target]);
     }
-    let both = client.chat_send(None, "x".to_owned(), None, both).await;
+    let both = client
+        .chat_send(None, "x".to_owned(), None, both, None)
+        .await;
     assert!(is_code(&both, codes::INVALID));
     let blank = client
-        .chat_send(None, "x".to_owned(), None, worktree(Some("  ")))
+        .chat_send(None, "x".to_owned(), None, worktree(Some("  ")), None)
         .await;
     assert!(is_code(&blank, codes::INVALID));
 
@@ -247,6 +263,7 @@ async fn a_new_chat_or_a_child_can_start_in_a_new_worktree() -> anyhow::Result<(
             "Coordinate".to_owned(),
             None,
             settings(None, Some(vec![target])),
+            None,
         )
         .await?;
     let child = client
@@ -295,6 +312,7 @@ async fn stopping_a_parent_stops_its_children_and_a_busy_parent_is_not_archived(
             "Coordinate".to_owned(),
             None,
             settings(None, Some(vec![target])),
+            None,
         )
         .await?;
     let child = client
@@ -328,7 +346,7 @@ async fn stopping_a_parent_stops_its_children_and_a_busy_parent_is_not_archived(
 
     // Archiving with cancelChildren stops a running child first.
     client
-        .chat_send(Some(child.chat.id), "again".to_owned(), None, None)
+        .chat_send(Some(child.chat.id), "again".to_owned(), None, None, None)
         .await?;
     wait_status(&client, child.chat.id, TurnStatus::Running).await?;
     let archived = client.chat_archive(parent.chat.id, Some(true)).await?;
@@ -386,6 +404,7 @@ async fn a_child_bound_to_a_task_starts_it_and_its_subject_is_the_task() -> anyh
             "Coordinate".to_owned(),
             None,
             settings(None, Some(vec![target])),
+            None,
         )
         .await?;
 
@@ -470,6 +489,7 @@ async fn a_child_bound_to_a_task_completes_it_on_a_clean_finish() -> anyhow::Res
             "Coordinate".to_owned(),
             None,
             settings(None, Some(vec![target])),
+            None,
         )
         .await?;
     let child = client

@@ -20,11 +20,11 @@ use ot_agents::{
 use ot_chat::{ChatConfig, ChatRunner, IssueReader};
 use ot_jobs::{Jobs, Worker, WorkerConfig};
 use ot_store::domain::{
-    AgentAccount, AgentAccountIdentity, AgentSessionEnd, Chat, ChatAccess, ChatId, ChatSubject,
-    ChatTurn, ChatTurnId, CheckoutKind, CredentialKind, Issue, IssueState, IssueSummary,
-    IssueTrackerKind, NewChat, NewChatTurn, NewCheckout, NewPlan, NewRepository, NewTask,
-    PermissionAnswer, PermissionResolvedBy, Question, QuestionAnswers, QuestionOption, TurnStatus,
-    UnattributedReason,
+    AgentAccount, AgentAccountIdentity, AgentSessionEnd, Attachment, AttachmentId, AttachmentMime,
+    Chat, ChatAccess, ChatId, ChatSubject, ChatTurn, ChatTurnId, CheckoutKind, CredentialKind,
+    Issue, IssueState, IssueSummary, IssueTrackerKind, NewChat, NewChatTurn, NewCheckout, NewPlan,
+    NewRepository, NewTask, PermissionAnswer, PermissionResolvedBy, Question, QuestionAnswers,
+    QuestionOption, TurnStatus, UnattributedReason, UnixMillis,
 };
 use ot_store::{QUESTION_DECLINED, Store, StoreError};
 use ot_textgen::{FakeGenerator, TextGen, TextKind};
@@ -141,6 +141,7 @@ impl AgentDriver for ReplayDriver {
             allowed_commands: false,
             hide_skills: false,
             mcp: true,
+            images: true,
         }
     }
 
@@ -212,6 +213,7 @@ impl AgentDriver for StubDriver {
             allowed_commands: false,
             hide_skills: false,
             mcp: !self.no_mcp,
+            images: false,
         }
     }
 
@@ -330,6 +332,7 @@ impl AgentDriver for PromptDriver {
             allowed_commands: false,
             hide_skills: false,
             mcp: false,
+            images: false,
         }
     }
 
@@ -623,6 +626,7 @@ impl Harness {
                 targets: chat.targets.clone(),
                 enqueue: false,
                 subject: None,
+                attachments: Vec::new(),
             })
             .await
     }
@@ -1030,6 +1034,7 @@ fn compact_turn(chat: &Chat, prompt: &str) -> NewChatTurn {
         targets: chat.targets.clone(),
         enqueue: true,
         subject: None,
+        attachments: Vec::new(),
     }
 }
 
@@ -1174,6 +1179,7 @@ impl Harness {
                 targets: chat.targets.clone(),
                 enqueue: false,
                 subject: Some(subject),
+                attachments: Vec::new(),
             })
             .await
     }
@@ -2308,6 +2314,109 @@ async fn linked_issues_go_to_the_agent_once_ahead_of_the_prompt() -> anyhow::Res
     assert!(links.iter().all(|link| link.sent));
     let stored = h.store.get_chat_turn(one.id).await?.context("turn gone")?;
     assert!(!stored.prompt.contains("linked-issues"));
+
+    h.stop(worker).await
+}
+
+/// An uploaded image whose file is `name` in the harness's folder.
+async fn upload(h: &Harness, name: &str) -> anyhow::Result<(Attachment, PathBuf)> {
+    let path = h.dir.path().join(name);
+    std::fs::write(&path, b"\x89PNG\r\n\x1a\n")?;
+    let attachment = Attachment {
+        id: AttachmentId::new_v7(),
+        mime: AttachmentMime::Png,
+        byte_size: 8,
+        file_name: name.to_owned(),
+        created_at: UnixMillis::now(),
+        turn_id: None,
+    };
+    h.store
+        .insert_attachment(&attachment, &path.to_string_lossy())
+        .await?;
+    Ok((attachment, path))
+}
+
+/// [`Harness::send`] with images.
+async fn send_with_images(
+    h: &Harness,
+    chat: &Chat,
+    images: &[&Attachment],
+) -> Result<ChatTurn, StoreError> {
+    h.store
+        .send_chat_turn(NewChatTurn {
+            chat_id: chat.id,
+            prompt: "what is in these?".to_owned(),
+            model: chat.model.clone(),
+            effort: chat.effort.clone(),
+            access: chat.access,
+            targets: chat.targets.clone(),
+            enqueue: false,
+            subject: None,
+            attachments: images.iter().map(|image| image.id).collect(),
+        })
+        .await
+}
+
+#[tokio::test]
+async fn a_turns_images_reach_the_drivers_request_as_paths() -> anyhow::Result<()> {
+    let h = Harness::new(
+        vec![Script::scenario("resume.turn-1")?],
+        Duration::from_secs(30),
+    )
+    .await?;
+    let worker = h.start_worker();
+    let (one, one_path) = upload(&h, "one.png").await?;
+    let (two, two_path) = upload(&h, "two.png").await?;
+    let chat = h.chat(ChatAccess::Supervised, Vec::new()).await?;
+
+    let turn = send_with_images(&h, &chat, &[&two, &one]).await?;
+    let sent: Vec<AttachmentId> = turn.attachments.iter().map(|image| image.id).collect();
+    assert_eq!(sent.len(), 2);
+    assert!(sent.contains(&one.id) && sent.contains(&two.id));
+    assert!(
+        turn.attachments
+            .iter()
+            .all(|image| image.turn_id == Some(turn.id))
+    );
+    h.wait_status(turn.id, TurnStatus::Completed).await?;
+
+    let requests = h.driver.requests();
+    assert_eq!(requests.len(), 1);
+    let mut images = requests[0].images.clone();
+    images.sort();
+    assert_eq!(images, [one_path, two_path]);
+    // The prompt as stored stays as typed: the driver decides how it shows the images.
+    assert_eq!(requests[0].prompt, "what is in these?");
+
+    // The turn replays with its images.
+    let stored = h.store.get_chat_turn(turn.id).await?.context("turn gone")?;
+    assert_eq!(stored.attachments, turn.attachments);
+
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn a_driver_without_images_fails_a_turn_that_sent_some() -> anyhow::Result<()> {
+    let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    let worker = h.start_worker();
+    let (image, _) = upload(&h, "shot.png").await?;
+    let chat = h.stub_chat().await?;
+
+    let turn = send_with_images(&h, &chat, &[&image]).await?;
+    let failed = h.wait_status(turn.id, TurnStatus::Failed).await?;
+    assert!(
+        failed
+            .outcome
+            .as_deref()
+            .is_some_and(|outcome| outcome.contains("cannot take images")),
+        "{:?}",
+        failed.outcome
+    );
+    assert!(h.stub.requests.lock().expect("requests").is_empty());
+
+    // An image goes with one turn only.
+    let again = send_with_images(&h, &chat, &[&image]).await;
+    assert!(matches!(again, Err(StoreError::Invalid(_))), "{again:?}");
 
     h.stop(worker).await
 }

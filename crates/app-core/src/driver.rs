@@ -21,6 +21,7 @@ pub use crate::memory::Demo;
 
 use crate::add_repository;
 use crate::app::{App, AppConfig, AppView, ConnectionEvent, Event, Intent};
+use crate::attachments::{AttachmentImage, AttachmentImages};
 use crate::avatars::{self, AvatarCache, AvatarImage};
 use crate::cache;
 use crate::chat_list;
@@ -172,6 +173,7 @@ impl Drop for Alive {
 pub struct Controller {
     events: mpsc::UnboundedSender<Event>,
     avatars: Arc<AvatarCache>,
+    images: Arc<AttachmentImages>,
     terminals: Arc<TerminalBuffers>,
     _alive: Arc<Alive>,
 }
@@ -188,6 +190,14 @@ impl Controller {
     #[must_use]
     pub fn avatar(&self, project_id: &str, version: u32) -> Option<AvatarImage> {
         self.avatars.get(project_id.parse().ok()?, version)
+    }
+
+    /// The image of a composer chip or a sent turn's attachment (their `image_key` or `id`), or
+    /// `None` while it has not arrived: draw a placeholder until then. Cheap; call it as the
+    /// thumbnail is drawn.
+    #[must_use]
+    pub fn attachment_image(&self, key: &str) -> Option<AttachmentImage> {
+        self.images.get(key)
     }
 
     /// The bytes of a terminal after offset `from`, for a view that last drew `epoch` (a
@@ -253,6 +263,7 @@ pub fn spawn(source: Source, options: Options, sink: Arc<dyn ViewSink>) -> Contr
         }
         Source::Demo(demo) => {
             let daemon = MemoryDaemon::new(demo.clone());
+            daemon.seed_composer_menus();
             let config = AppConfig {
                 socket_label: "Demo data (no daemon)".to_owned(),
                 cache_label,
@@ -281,9 +292,11 @@ pub fn spawn_with<K: Connector>(
     let avatars = Arc::new(AvatarCache::new(
         options.cache_dir.as_ref().map(|dir| dir.join("avatars")),
     ));
+    let images = Arc::new(AttachmentImages::default());
     let controller = Controller {
         events: tx.clone(),
         avatars: Arc::clone(&avatars),
+        images: Arc::clone(&images),
         terminals,
         _alive: Arc::new(Alive(Arc::clone(&stop))),
     };
@@ -297,6 +310,7 @@ pub fn spawn_with<K: Connector>(
         stop,
         open_run,
         avatars,
+        images,
     ));
     controller
 }
@@ -324,6 +338,7 @@ struct Shared<K: Connector> {
     options: Options,
     out: Out,
     avatars: Arc<AvatarCache>,
+    images: Arc<AttachmentImages>,
     client: Mutex<Option<Arc<K::Client>>>,
     subscription: Mutex<Option<AbortHandle>>,
     /// The sidebar's stream and the open conversation's.
@@ -988,9 +1003,10 @@ impl<K: Connector> Shared<K> {
                 let Some(client) = self.client() else { return };
                 let out = self.out.clone();
                 let avatars = Arc::clone(&self.avatars);
-                tokio::spawn(
-                    async move { effects::perform(&*client, other, &out, &avatars).await },
-                );
+                let images = Arc::clone(&self.images);
+                tokio::spawn(async move {
+                    effects::perform(&*client, other, &out, &avatars, &images).await;
+                });
             }
         }
     }
@@ -1028,10 +1044,11 @@ async fn send_terminal_input<K: Connector>(
             continue;
         };
         let (out, avatars) = (shared.out.clone(), Arc::clone(&shared.avatars));
+        let images = Arc::clone(&shared.images);
         // Not held across the call: the driver may end while the daemon answers.
         drop(shared);
         let effect = Effect::TerminalInput { terminal_id, data };
-        effects::perform(&*client, effect, &out, &avatars).await;
+        effects::perform(&*client, effect, &out, &avatars, &images).await;
     }
 }
 
@@ -1143,6 +1160,7 @@ async fn run<K: Connector>(
     stop: Arc<Notify>,
     open_run: Option<PlanId>,
     avatars: Arc<AvatarCache>,
+    images: Arc<AttachmentImages>,
 ) {
     let mut config = config;
     config.dictation_available = options.dictation.is_some();
@@ -1168,6 +1186,7 @@ async fn run<K: Connector>(
         options,
         out: Out(tx),
         avatars,
+        images,
         client: Mutex::new(None),
         subscription: Mutex::new(None),
         chat_list_stream: Mutex::new(None),

@@ -74,6 +74,7 @@ pub mod agents;
 pub mod app;
 pub mod appearance;
 pub mod appearance_preview;
+pub mod attachments;
 pub mod avatars;
 pub mod badge;
 pub mod browser_settings;
@@ -89,6 +90,7 @@ pub mod commander_prefs;
 pub mod common;
 pub mod composer;
 pub mod composer_editor;
+pub mod composer_popover;
 pub mod connection;
 pub mod control_tip;
 pub mod conversation;
@@ -156,6 +158,7 @@ mod settings_scope;
 pub mod settings_search;
 pub mod sidebar;
 pub mod skills_settings;
+pub mod slash_commands;
 pub mod source;
 pub mod source_control;
 pub mod stepper;
@@ -197,6 +200,10 @@ pub use appearance::{
     FontChoiceView, FontDesign, FontRowView, PaletteSwatchView, SchemeChoiceView,
 };
 pub use appearance_preview::{AppearancePreviewView, PreviewLanguage, PreviewLanguageChoiceView};
+pub use attachments::{
+    AttachmentImage, AttachmentImages, AttachmentState, ComposerAttachmentView, ImageInput,
+    TurnAttachmentView,
+};
 pub use avatars::{AvatarCache, AvatarImage};
 pub use badge::{AvatarRef, ProjectBadge, ProjectRefView};
 pub use browser_settings::{
@@ -418,7 +425,7 @@ pub use scheduled_worktrees::{
 pub use scoped_chats::ScopedChatsView;
 pub use search::{SearchGroupView, SearchHitView, SearchView, SourceKind};
 pub use session_commands::{
-    SessionActionView, SessionCommand, SessionDividerKind, SessionDividerView, SlashCommandView,
+    SessionActionView, SessionCommand, SessionDividerKind, SessionDividerView,
 };
 pub use settings::{
     DeviceRowView, ExtraPathView, NotificationsView, PairingView, PhoneAccessView, SettingsGroup,
@@ -430,6 +437,7 @@ pub use skills_settings::{
     HiddenSkillRowView, SkillChoiceView, SkillOverrideRowView, SkillsInput, SkillsRepositoryView,
     SkillsView, skill_name_problem,
 };
+pub use slash_commands::SlashCommandView;
 pub use source::{SourceError, TokenStore, source_from_env, source_from_env_with};
 pub use source_control::{
     ForgeChoiceView, ForgeCredentialView, ForgeKindView, ForgeRowView, HostMappingView,

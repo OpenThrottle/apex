@@ -148,6 +148,7 @@ async fn a_chat_turn_gets_its_repositorys_mcp_servers_and_warns_about_skipped_on
                 targets: Some(vec![target]),
                 ..TurnSettings::default()
             }),
+            None,
         )
         .await?;
     wait_settled(&client, sent.chat.id).await?;

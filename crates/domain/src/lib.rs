@@ -6,6 +6,7 @@
 mod activity;
 mod agent;
 mod agent_client;
+mod attachment;
 mod chain;
 mod chat;
 mod chat_rule;
@@ -63,6 +64,11 @@ pub use agent_client::{
     AGENT_CLIENT_IDLE_EXPIRY_MS, AGENT_CLIENT_NAME_MAX, AgentClient, AgentClientKind,
     AgentClientParseError, AgentTier,
 };
+pub use attachment::{
+    ATTACHMENT_MAX_AGE_DAYS, Attachment, AttachmentMime, AttachmentMimeError,
+    DEFAULT_ATTACHMENTS_ROOT, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_NAME_CHARS,
+    MAX_TURN_ATTACHMENTS, TURN_STAGING_PREFIX, attachment_name,
+};
 pub use chain::{
     Chain, ChainCommand, ChainEntry, ChainEntryState, ChainNode, ChainRefusal, ChainSettings,
     ChainState, DelegatedNode, DelegatedProgress, MIGRATED_QUEUE_CHAIN_NAME, OnFailure, StackSlot,
@@ -90,10 +96,10 @@ pub use device::Device;
 pub use forge::{ForgeKind, ForgeKindParseError, forge_kind_for_host};
 pub use id_query::{ID_FRAGMENT_MIN, IdQuery, IdRange, fragment_range};
 pub use ids::{
-    AgentAccountId, AgentClientId, ArtifactId, ChainId, ChatGroupId, ChatId, ChatRuleId,
-    ChatTurnId, CheckoutId, DeviceId, IdParseError, JobId, LoopId, McpInstanceId, MessageId,
-    NoteId, PlanId, ProjectActionId, ProjectFolderId, ProjectId, RepositoryId, RunId, ScheduleId,
-    ScheduleRunId, SessionId, TaskId,
+    AgentAccountId, AgentClientId, ArtifactId, AttachmentId, ChainId, ChatGroupId, ChatId,
+    ChatRuleId, ChatTurnId, CheckoutId, DeviceId, IdParseError, JobId, LoopId, McpInstanceId,
+    MessageId, NoteId, PlanId, ProjectActionId, ProjectFolderId, ProjectId, RepositoryId, RunId,
+    ScheduleId, ScheduleRunId, SessionId, TaskId,
 };
 pub use issue::{
     ChatIssueLink, HideReason, ISSUE_LIST_LIMIT_DEFAULT, ISSUE_LIST_LIMIT_MAX, Issue,

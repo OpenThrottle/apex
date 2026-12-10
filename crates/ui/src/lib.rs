@@ -9,6 +9,7 @@
 mod actions_editor;
 mod agent_clients;
 mod appearance;
+mod attachment;
 mod avatar;
 mod badge;
 mod changes;
@@ -91,7 +92,7 @@ pub use ot_app_core::source::{
 };
 pub use ot_app_core::{
     ActionsInput, AddAction, AddRepositoryInput, ConnectionStatus, Credentials, DaemonLifecycle,
-    DictationEngine, DictationSink, Intent, IssueCredentialInput, IssuePickerKind,
+    DictationEngine, DictationSink, ImageInput, Intent, IssueCredentialInput, IssuePickerKind,
     IssueSettingsInput, IssuesInput, McpImportInput, McpInput, ModelAvailability, ModelSink,
     ProjectDetailInput, ProjectTab, PublishInput, RepositoryDetailInput, RepositorySkillsInput,
     RepositoryTab, RewindInput, SettingsPage, SourceError, Tab, ThreadRepositoriesInput,

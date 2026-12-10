@@ -40,12 +40,29 @@ fn an_at_word_at_the_start_or_after_whitespace_is_a_token() {
 }
 
 #[test]
+fn an_at_after_an_opening_delimiter_is_a_token() {
+    for opener in ["(", "[", "{", "<", "\"", "'", "`"] {
+        let text = format!("see {opener}@src");
+        assert_eq!(query_at_end(&text), Some("src".to_owned()), "{text:?}");
+        let token = at_end(&text).expect("token");
+        // The pick replaces from the `@`, so the delimiter stays.
+        let (out, _) = mention_insert(&text, &token, "src/lib.rs");
+        assert_eq!(out, format!("see {opener}@src/lib.rs "));
+    }
+    assert_eq!(query_at_end("((@x"), Some("x".to_owned()));
+    // The token is anchored at its `@`, in UTF-16 units.
+    let text = "😀 (@sr";
+    assert_eq!(at_end(text).map(|t| t.anchor(text)), Some(4));
+}
+
+#[test]
 fn emails_and_mid_word_ats_are_not_tokens() {
     for text in [
         "a@b.com",
         "mail me at a@b.com",
         "mid@word",
-        "(@src)",
+        "x@(src",
+        "a.@b",
         "word@",
         "@a@b",
         "plain text",

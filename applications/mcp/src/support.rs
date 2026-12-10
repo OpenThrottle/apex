@@ -103,6 +103,8 @@ fn conflict_message(conflict: Conflict) -> String {
         Conflict::RunTargetNone { .. } => "set a repository on the plan or its project",
         Conflict::AvatarTooLarge { .. }
         | Conflict::AvatarType { .. }
+        | Conflict::AttachmentTooLarge { .. }
+        | Conflict::AttachmentType
         | Conflict::PermissionAlreadyAnswered { .. }
         | Conflict::PermissionTurnSettled { .. }
         | Conflict::AppUnavailable { .. }

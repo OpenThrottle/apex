@@ -38,6 +38,7 @@ fn turn(chat_id: ot_api::domain::ChatId, enqueue: bool) -> NewChatTurn {
         targets: Vec::new(),
         enqueue,
         subject: None,
+        attachments: Vec::new(),
     }
 }
 

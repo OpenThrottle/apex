@@ -318,6 +318,7 @@ impl AgentDriver for CursorDriver {
             allowed_commands: false,
             hide_skills: false,
             mcp: true,
+            images: false,
         }
     }
 

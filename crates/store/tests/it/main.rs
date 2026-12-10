@@ -4,6 +4,7 @@ mod activity;
 mod agent_accounts;
 mod agent_clients;
 mod agent_sessions;
+mod attachments;
 mod chat_file_marks;
 mod chat_issue_links;
 mod chat_live;

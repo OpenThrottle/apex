@@ -311,6 +311,7 @@ async fn chat_with_reply(
             targets: Vec::new(),
             enqueue: true,
             subject: None,
+            attachments: Vec::new(),
         })
         .await?;
     fx.store.start_chat_turn(turn.id).await?;

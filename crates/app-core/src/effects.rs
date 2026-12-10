@@ -20,6 +20,7 @@ use crate::add_repository;
 use crate::agent_clients_settings;
 use crate::agents;
 use crate::app::{ConnectionEvent, Event};
+use crate::attachments::{self, AttachmentImage, AttachmentImages};
 use crate::avatars::{self, AvatarCache, AvatarImage};
 use crate::browser_settings;
 use crate::catalog;
@@ -111,6 +112,7 @@ pub(crate) async fn perform<C: AppClient>(
     effect: Effect,
     out: &Out,
     avatars: &AvatarCache,
+    images: &AttachmentImages,
 ) {
     match effect {
         Effect::LoadLivePlans { generation } => {
@@ -567,6 +569,22 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::ChatList(event));
+        }
+        Effect::LoadSlashSkills {
+            checkout_ids,
+            driver,
+        } => {
+            let result = client
+                .skills_available(checkout_ids.clone(), driver.clone())
+                .await;
+            if let Err(failure) = &result {
+                out.failed(failure);
+            }
+            out.send(Event::Composer(composer::Event::SkillsLoaded {
+                checkout_ids,
+                driver,
+                result,
+            }));
         }
         Effect::SearchFiles {
             checkout_ids,
@@ -1920,9 +1938,10 @@ pub(crate) async fn perform<C: AppClient>(
             prompt,
             driver,
             settings,
+            attachments,
         } => {
             let result = client
-                .chat_send(chat_id, prompt, driver, Some(settings))
+                .chat_send(chat_id, prompt, driver, Some(settings), attachments)
                 .await;
             if let Err(failure) = &result {
                 out.failed(failure);
@@ -2191,6 +2210,56 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Detail(event));
+        }
+        Effect::UploadAttachment {
+            local,
+            file_name,
+            mime,
+            bytes,
+        } => {
+            let image = AttachmentImage {
+                mime: mime.as_str().to_owned(),
+                bytes,
+            };
+            images.put(attachments::local_key(local), image.clone());
+            let result = client
+                .attachment_upload(file_name, image.bytes.clone())
+                .await;
+            match &result {
+                Ok(attachment) => images.put(attachment.id.to_string(), image),
+                Err(failure) => out.failed(failure),
+            }
+            out.send(Event::Composer(composer::Event::AttachmentUploaded {
+                local,
+                result,
+            }));
+        }
+        Effect::LoadAttachment { id } => {
+            let key = id.to_string();
+            let loaded = if images.contains(&key) {
+                true
+            } else {
+                match client.attachment_get(id).await {
+                    Ok(fetched) => {
+                        images.put(
+                            key,
+                            AttachmentImage {
+                                mime: fetched.attachment.mime.as_str().to_owned(),
+                                bytes: fetched.data.0,
+                            },
+                        );
+                        true
+                    }
+                    Err(failure) => {
+                        out.failed(&failure);
+                        false
+                    }
+                }
+            };
+            out.send(Event::Conversation(conversation::Event::AttachmentLoaded {
+                id,
+                loaded,
+            }));
         }
         Effect::LoadAvatar {
             project_id,

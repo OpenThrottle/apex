@@ -17,7 +17,7 @@ use self::events::{
 };
 use crate::{
     AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, HostEnv, Install, Open, Outcome,
-    PermissionDecision, PermissionMode, RunRequest, Session, UsageLimit,
+    PermissionDecision, PermissionMode, RunRequest, Session, StagedImages, UsageLimit,
 };
 
 /// The `claude` on PATH, or `$OT_CLAUDE_BIN`.
@@ -95,6 +95,15 @@ impl ClaudeDriver {
         for dir in &request.add_dirs {
             args.extend(["--add-dir".to_owned(), dir.to_string_lossy().into_owned()]);
         }
+        // The images' folder (the turn's staging folder, [`AgentDriver::stage_images`]) is granted,
+        // so the Read tool may open them from outside the working directory.
+        let mut image_dirs: Vec<&std::path::Path> = Vec::new();
+        for dir in request.images.iter().filter_map(|image| image.parent()) {
+            if !image_dirs.contains(&dir) && !request.add_dirs.iter().any(|added| added == dir) {
+                image_dirs.push(dir);
+                args.extend(["--add-dir".to_owned(), dir.to_string_lossy().into_owned()]);
+            }
+        }
         if let Some(mcp) = &request.mcp {
             // Exactly OT's set: `--strict-mcp-config` drops the user's own servers and the
             // repository's `.mcp.json`. Secrets stay `${VAR}` references, expanded by the CLI from
@@ -157,9 +166,27 @@ impl ClaudeDriver {
             );
         } else {
             // `--` ends the options: a prompt starting with `-` is still a prompt.
-            args.extend(["--".to_owned(), request.prompt.clone()]);
+            args.extend(["--".to_owned(), Self::prompt(request)]);
         }
         args
+    }
+
+    /// The prompt the CLI is given: [`RunRequest::prompt`], after an "Attached images" preamble
+    /// listing the images' absolute paths when the turn sent any (as v1 did). The agent opens
+    /// each with its Read tool; the bytes are never inlined.
+    #[must_use]
+    pub fn prompt(request: &RunRequest) -> String {
+        if request.images.is_empty() {
+            return request.prompt.clone();
+        }
+        let mut preamble = "The user attached these images (absolute paths). View each one with \
+                            your Read tool before answering:"
+            .to_owned();
+        for image in &request.images {
+            preamble.push_str("\n- ");
+            preamble.push_str(&image.to_string_lossy());
+        }
+        format!("{preamble}\n\n{}", request.prompt)
     }
 
     /// The `--mcp-config` JSON for `mcp`: `{"mcpServers": {name: server}}`, a stdio server as
@@ -300,6 +327,7 @@ impl AgentDriver for ClaudeDriver {
             allowed_commands: true,
             hide_skills: true,
             mcp: true,
+            images: true,
         }
     }
 
@@ -327,6 +355,18 @@ impl AgentDriver for ClaudeDriver {
         })
     }
 
+    /// Stage the turn's images into a folder of their own, which [`Self::args`] grants with
+    /// `--add-dir`, so the agent can read this turn's images and no other upload.
+    fn stage_images(&self, request: &mut RunRequest) -> Result<Option<StagedImages>, String> {
+        if request.images.is_empty() {
+            return Ok(None);
+        }
+        let (staged, paths) = StagedImages::stage(&request.images)
+            .map_err(|err| format!("could not stage the attached images: {err}"))?;
+        request.images = paths;
+        Ok(Some(staged))
+    }
+
     fn account_source(&self) -> crate::AccountSource {
         crate::AccountSource::ClaudeAuthStatus
     }
@@ -342,7 +382,9 @@ impl AgentDriver for ClaudeDriver {
 
     fn stdin_prelude(&self, request: &RunRequest) -> Vec<String> {
         if request.permission_prompts {
-            vec![Self::user_message(&request.adapted(&self.traits()).prompt)]
+            vec![Self::user_message(&Self::prompt(
+                &request.adapted(&self.traits()),
+            ))]
         } else {
             Vec::new()
         }
@@ -1059,5 +1101,106 @@ mod tests {
         assert_eq!(json["defaultEffort"], "medium");
         assert_eq!(json["accessModes"][2], "fullAccess");
         assert_eq!(json["models"][0]["isDefault"], true);
+    }
+
+    #[test]
+    fn images_are_listed_in_a_preamble_and_their_folder_is_granted() {
+        let request = RunRequest {
+            images: vec![
+                PathBuf::from("/att/.turn-1/a.png"),
+                PathBuf::from("/att/.turn-1/b b.jpg"),
+            ],
+            add_dirs: vec![PathBuf::from("/repo2")],
+            ..RunRequest::new("what is this?", Uuid::nil())
+        };
+        let argv = args(&request);
+        assert_eq!(pairs(&argv, "--add-dir"), ["/repo2", "/att/.turn-1"]);
+        let sep = argv.iter().position(|a| a == "--").expect("separator");
+        assert_eq!(
+            argv[sep + 1..],
+            [
+                "The user attached these images (absolute paths). View each one with your Read \
+              tool before answering:\n- /att/.turn-1/a.png\n- /att/.turn-1/b b.jpg\n\n\
+              what is this?"
+            ]
+        );
+
+        // Without images the prompt is as given and nothing more is granted.
+        let plain = args(&RunRequest::new("what is this?", Uuid::nil()));
+        assert!(!plain.contains(&"--add-dir".to_owned()));
+        assert_eq!(plain[plain.len() - 1], "what is this?");
+    }
+
+    #[test]
+    fn a_prompting_turn_sends_the_preamble_over_stdin() {
+        let request = RunRequest {
+            images: vec![PathBuf::from("/att/.turn-1/a.png")],
+            permission_prompts: true,
+            ..RunRequest::new("hi", Uuid::nil())
+        };
+        let driver = ClaudeDriver::default();
+        let prelude = driver.stdin_prelude(&request);
+        assert_eq!(prelude.len(), 1);
+        let line: Value = serde_json::from_str(&prelude[0]).expect("json");
+        let content = line["message"]["content"].as_str().expect("text");
+        assert!(
+            content.contains("\n- /att/.turn-1/a.png\n\nhi"),
+            "{content}"
+        );
+        assert_eq!(pairs(&args(&request), "--add-dir"), ["/att/.turn-1"]);
+    }
+
+    #[test]
+    fn staging_links_the_images_into_a_turn_folder_removed_after_the_run() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let one = root.path().join("one.png");
+        let two = root.path().join("two.gif");
+        std::fs::write(&one, b"png").expect("write");
+        std::fs::write(&two, b"gif").expect("write");
+        let mut request = RunRequest {
+            images: vec![one.clone(), two, one],
+            ..RunRequest::new("hi", Uuid::nil())
+        };
+        let staged = ClaudeDriver::default()
+            .stage_images(&mut request)
+            .expect("staged")
+            .expect("a folder");
+        let dir = staged.dir().to_owned();
+        assert_eq!(dir.parent(), Some(root.path()));
+        assert!(
+            dir.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(".turn-"))
+        );
+        assert_eq!(request.images, [dir.join("one.png"), dir.join("two.gif")]);
+        assert_eq!(std::fs::read(&request.images[1]).expect("read"), b"gif");
+        assert_eq!(pairs(&args(&request), "--add-dir"), [dir.to_string_lossy()]);
+        drop(staged);
+        assert!(!dir.exists());
+
+        // No images, nothing staged.
+        let mut plain = RunRequest::new("hi", Uuid::nil());
+        assert!(
+            ClaudeDriver::default()
+                .stage_images(&mut plain)
+                .expect("ok")
+                .is_none()
+        );
+        // A missing file fails the run, leaving nothing behind.
+        let mut missing = RunRequest {
+            images: vec![root.path().join("gone.png")],
+            ..RunRequest::new("hi", Uuid::nil())
+        };
+        assert!(ClaudeDriver::default().stage_images(&mut missing).is_err());
+        let left: Vec<_> = std::fs::read_dir(root.path())
+            .expect("list")
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(".turn-"))
+            .collect();
+        assert!(left.is_empty());
+    }
+
+    #[test]
+    fn claude_takes_images() {
+        assert!(ClaudeDriver::default().capabilities().images);
     }
 }

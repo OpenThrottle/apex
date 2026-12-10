@@ -269,4 +269,15 @@ mod tests {
             .map(|(id, mcp)| (id.to_owned(), mcp))
         );
     }
+
+    #[test]
+    fn only_claude_and_codex_take_images() {
+        let images: Vec<String> = Drivers::standard()
+            .capabilities()
+            .into_iter()
+            .filter(|caps| caps.images)
+            .map(|caps| caps.id)
+            .collect();
+        assert_eq!(images, ["claude", "codex"]);
+    }
 }

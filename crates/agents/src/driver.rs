@@ -4,7 +4,8 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use ot_api::domain::{
-    ChatAccess, DriverCapabilities, McpResolution, Question, QuestionAnswers, TokenUsage,
+    ChatAccess, DriverCapabilities, McpResolution, Question, QuestionAnswers, TURN_STAGING_PREFIX,
+    TokenUsage,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -85,6 +86,10 @@ pub struct RunRequest {
     /// [`DriverCapabilities::hide_skills`](ot_api::domain::DriverCapabilities::hide_skills) is
     /// true renders them; an empty list changes nothing.
     pub hidden_skills: Vec<String>,
+    /// Images sent with the turn (plan b8f7f54e), as absolute paths of the stored files. Only a
+    /// driver whose [`DriverCapabilities::images`] is true is handed any; it hands them to the
+    /// agent its own way, never by inlining the bytes. Empty changes nothing.
+    pub images: Vec<PathBuf>,
 }
 
 impl RunRequest {
@@ -124,6 +129,7 @@ impl RunRequest {
             mcp: None,
             allowed_commands: Vec::new(),
             hidden_skills: Vec::new(),
+            images: Vec::new(),
         }
     }
 }
@@ -468,6 +474,13 @@ pub trait AgentDriver: Send + Sync {
     /// The process to start for `request`. Errors when the CLI cannot honour a request field.
     fn command(&self, request: &RunRequest) -> Result<CommandSpec, String>;
 
+    /// Put [`RunRequest::images`] where the CLI may read them, before [`Self::command`], rewriting
+    /// the paths to the staged files. The returned guard removes what was staged when it is
+    /// dropped: keep it until the run ends. Nothing to do, and `None`, by default.
+    fn stage_images(&self, _request: &mut RunRequest) -> Result<Option<StagedImages>, String> {
+        Ok(None)
+    }
+
     /// The host variables the CLI needs to log in, beyond the base keys every child gets. The
     /// process runs with an allowlisted environment ([`crate::child_env`]), never the daemon's own.
     fn host_env(&self) -> HostEnv {
@@ -514,6 +527,65 @@ pub trait AgentDriver: Send + Sync {
                 code.map_or_else(|| "a signal".to_owned(), |c| c.to_string()),
                 stderr.trim()
             ),
+        }
+    }
+}
+
+/// A run's images staged into a folder of their own (plan b8f7f54e, as v1 did): a
+/// [`TURN_STAGING_PREFIX`] folder beside the first image, owner-only, holding a hard link (or a
+/// copy, where a link is impossible) of each. Granting the folder lets the agent read this
+/// turn's images and no other upload, and a link keeps a file readable even if the cleanup pass
+/// deletes the original mid-run. Dropping it removes the folder.
+#[derive(Debug)]
+pub struct StagedImages {
+    dir: PathBuf,
+}
+
+impl StagedImages {
+    /// Stage `images` (duplicates once each); returns the guard and the staged paths, in order.
+    /// A failure removes what was staged.
+    pub fn stage(images: &[PathBuf]) -> std::io::Result<(Self, Vec<PathBuf>)> {
+        let parent = images
+            .first()
+            .and_then(|first| first.parent())
+            .ok_or_else(|| std::io::Error::other("no image to stage"))?;
+        let dir = parent.join(format!("{TURN_STAGING_PREFIX}{}", Uuid::now_v7().simple()));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(&dir)?;
+        // The guard exists from here on, so an early return removes the folder.
+        let staged = Self { dir };
+        let mut paths: Vec<PathBuf> = Vec::with_capacity(images.len());
+        for image in images {
+            let name = image.file_name().ok_or_else(|| {
+                std::io::Error::other(format!("{} has no file name", image.display()))
+            })?;
+            let target = staged.dir.join(name);
+            if paths.contains(&target) {
+                continue;
+            }
+            if std::fs::hard_link(image, &target).is_err() {
+                std::fs::copy(image, &target)?;
+            }
+            paths.push(target);
+        }
+        Ok((staged, paths))
+    }
+
+    /// The folder the images are in.
+    #[must_use]
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+}
+
+impl Drop for StagedImages {
+    fn drop(&mut self) {
+        if let Err(err) = std::fs::remove_dir_all(&self.dir)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(%err, dir = %self.dir.display(), "could not remove a turn's staged images");
         }
     }
 }

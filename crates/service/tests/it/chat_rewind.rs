@@ -211,6 +211,7 @@ impl World {
                 targets: chat.targets.clone(),
                 enqueue: false,
                 subject: None,
+                attachments: Vec::new(),
             })
             .await?;
         let started = store.start_chat_turn(queued.id).await?;
@@ -556,6 +557,7 @@ async fn a_rewind_is_refused_while_a_turn_runs_and_when_blocked() -> anyhow::Res
             targets: chat.targets.clone(),
             enqueue: false,
             subject: None,
+            attachments: Vec::new(),
         })
         .await?;
     let err = w
@@ -578,6 +580,7 @@ async fn a_rewind_is_refused_while_a_turn_runs_and_when_blocked() -> anyhow::Res
             targets: Vec::new(),
             enqueue: false,
             subject: None,
+            attachments: Vec::new(),
         })
         .await?;
     w.service.store().start_chat_turn(bare.id).await?;

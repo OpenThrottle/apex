@@ -159,6 +159,7 @@ impl AgentDriver for GrokDriver {
             allowed_commands: false,
             hide_skills: false,
             mcp: false,
+            images: false,
         }
     }
 

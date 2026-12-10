@@ -10,12 +10,12 @@ use ot_app_core::{
     PermissionOutcome, QuestionCardView, QuestionOutcome, QuestionReply, QuestionView,
     QueuedTurnView, SessionDividerView, Tone, TurnItemView, TurnView,
 };
-use ot_app_core::{PromptSegment, composer_editor::mention_text};
+use ot_app_core::{PromptSegment, TurnAttachmentView, composer_editor::mention_text};
 
 use crate::changes::{ChangesPanel, Review};
 use crate::chat_list::open_chat;
 use crate::common::{Banner, Dot, Empty, Icon, Pill, send, tone as tone_class};
-use crate::composer::Composer;
+use crate::composer::{AttachmentThumb, Composer};
 use crate::file_icon::FileIcon;
 use crate::markdown::Markdown;
 use crate::rewind::{MessageFooter, RewindDialog, RewindMarker};
@@ -312,6 +312,25 @@ pub(crate) fn PromptText(segments: Vec<PromptSegment>) -> Element {
     }
 }
 
+/// The images a sent turn carried, as thumbnails under its prompt: a blank tile until one has
+/// loaded, its name alone when it could not be fetched.
+#[component]
+fn TurnImages(images: Vec<TurnAttachmentView>) -> Element {
+    rsx! {
+        div { class: "turn-images", role: "list", aria_label: "Attached images",
+            for image in images {
+                div { key: "{image.id}", class: "turn-image", role: "listitem", title: "{image.file_name}",
+                    if image.failed {
+                        span { class: "turn-image-missing", "{image.file_name}" }
+                    } else {
+                        AttachmentThumb { image_key: image.id.clone(), name: image.file_name.clone() }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 fn Turn(turn: TurnView) -> Element {
     if turn.is_rewind_marker {
@@ -324,6 +343,9 @@ fn Turn(turn: TurnView) -> Element {
             div { class: "msg",
                 div { class: "bubble-row",
                     PromptBubble { segments: turn.prompt_segments.clone() }
+                }
+                if !turn.attachments.is_empty() {
+                    TurnImages { images: turn.attachments.clone() }
                 }
                 MessageFooter { turn: turn.clone() }
             }

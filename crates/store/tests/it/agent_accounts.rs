@@ -86,6 +86,7 @@ async fn a_started_turn_carries_its_account_and_an_unattributed_one_stays_null()
         targets: Vec::new(),
         enqueue: false,
         subject: None,
+        attachments: Vec::new(),
     };
 
     let billed = store.send_chat_turn(send("one")).await?;
@@ -204,6 +205,7 @@ async fn an_account_attached_after_the_start_stamps_the_turn_and_the_session_onc
             targets: Vec::new(),
             enqueue: false,
             subject: None,
+            attachments: Vec::new(),
         })
         .await?;
     store.start_chat_turn(turn.id).await?;

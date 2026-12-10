@@ -412,6 +412,17 @@ impl ChatRunner {
                 return Ok(());
             }
         }
+        // Images go only to a driver that can hand them on; `chat.send` refuses them for the
+        // rest, so a turn here that has some was sent before its driver changed.
+        if !request.images.is_empty() && !driver.capabilities().images {
+            let message = format!(
+                "{} cannot take images, but this turn attached some",
+                driver.capabilities().name
+            );
+            self.settle(&started, TurnStatus::Failed, Some(&message), None)
+                .await;
+            return Ok(());
+        }
         let repository_id = self.turn_repository(&started).await;
         // Only a driver that takes MCP servers is handed them; the rest would ignore them, so none
         // are prepared and the CLI's own configuration is left alone.
@@ -466,6 +477,15 @@ impl ChatRunner {
                 }
             }
         }
+        // Kept until the run ends: dropping it removes the staged images.
+        let _staged = match driver.stage_images(&mut request) {
+            Ok(staged) => staged,
+            Err(message) => {
+                self.settle(&started, TurnStatus::Failed, Some(&message), None)
+                    .await;
+                return Ok(());
+            }
+        };
         let mut spec = match driver.command(&request) {
             Ok(spec) => spec,
             Err(message) => {
@@ -763,6 +783,16 @@ impl ChatRunner {
             paths.push(PathBuf::from(checkout.path));
         }
         let (cwd, add_dirs) = working_directories(chat.thread_folder.as_deref(), paths);
+        // The images the turn sent, as the stored files' paths (plan b8f7f54e).
+        let ids: Vec<_> = turn.attachments.iter().map(|image| image.id).collect();
+        let images = self
+            .store
+            .get_attachments(&ids)
+            .await
+            .map_err(|err| format!("could not look up the attached images: {err}"))?
+            .into_iter()
+            .map(|stored| PathBuf::from(stored.path))
+            .collect();
         // The first turn opens the CLI's session under the chat's own id. A later turn with no
         // resume id (the first was interrupted before the CLI reported one) starts afresh under a
         // new id: the CLI may already hold a session for the chat id and refuses to reuse it.
@@ -796,6 +826,7 @@ impl ChatRunner {
             allowed_commands: Vec::new(),
             // Set by the caller, from the turn's repository, once the driver is known.
             hidden_skills: Vec::new(),
+            images,
         })
     }
 

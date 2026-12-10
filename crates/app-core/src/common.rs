@@ -259,6 +259,12 @@ pub fn conflict_message(conflict: &ot_client::Conflict) -> String {
             max / 1024
         ),
         Conflict::AvatarType { .. } => "Use a PNG, JPEG or WebP image.".to_owned(),
+        Conflict::AttachmentTooLarge { len, max } => format!(
+            "That image is {} MB; the most allowed is {} MB.",
+            len.div_ceil(1024 * 1024),
+            max / (1024 * 1024)
+        ),
+        Conflict::AttachmentType => "Attach a PNG, JPEG, GIF or WebP image.".to_owned(),
         Conflict::RunTargetAmbiguous { candidates, .. } => {
             let names: Vec<&str> = candidates.iter().map(|r| r.name.as_str()).collect();
             format!(

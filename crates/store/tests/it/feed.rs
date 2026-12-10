@@ -75,6 +75,7 @@ async fn running_turn(store: &Store, chat: ChatId) -> anyhow::Result<ChatTurnId>
             targets: Vec::new(),
             enqueue: false,
             subject: None,
+            attachments: Vec::new(),
         })
         .await?;
     store.start_chat_turn(turn.id).await?;

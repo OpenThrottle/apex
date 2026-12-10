@@ -8,6 +8,7 @@ mod action_suggestions;
 mod actions;
 mod agent;
 mod agent_clients;
+mod attachments;
 mod auto_settle;
 mod browser;
 mod chain_runner;
@@ -167,6 +168,10 @@ pub struct Config {
     pub reap_first: Duration,
     /// How often a worktree cleanup pass is queued after that.
     pub reap_every: Duration,
+    /// How often unsent chat attachments are cleaned up, besides once at startup (plan b8f7f54e).
+    pub attachment_sweep_every: Duration,
+    /// How old an attachment no turn references gets before that cleanup deletes it.
+    pub attachment_max_age: Duration,
     /// Where plan runs create their worktrees.
     pub worktrees_root: PathBuf,
     /// `otd --worktrees` / `OTD_WORKTREES`, when given: it replaces the built-in worktree location
@@ -291,6 +296,10 @@ impl Default for Config {
             auto_settle_pr_every: AUTO_SETTLE_PR_EVERY,
             reap_first: Duration::from_secs(5 * 60),
             reap_every: Duration::from_secs(60 * 60),
+            attachment_sweep_every: Duration::from_secs(6 * 60 * 60),
+            attachment_max_age: Duration::from_secs(
+                u64::from(ot_api::domain::ATTACHMENT_MAX_AGE_DAYS) * 24 * 60 * 60,
+            ),
             worktrees_root: std::env::temp_dir().join("ot-worktrees"),
             worktrees_override: None,
             hooks: None,
@@ -1015,6 +1024,8 @@ impl Service {
         let mut usage_stop_watch = shutdown.clone();
         let chain_shutdown = shutdown.clone();
         let chain_service = self.clone();
+        let attachment_shutdown = shutdown.clone();
+        let attachment_service = self.clone();
         let due_jobs = self.jobs.clone();
         let due_shutdown = shutdown.clone();
         Ok(tokio::spawn(async move {
@@ -1046,6 +1057,7 @@ impl Service {
                 review_service.review_watch_loop(review_shutdown),
                 wake_service.search_wake_loop(wake_shutdown),
                 chain_service.chain_loop(chain_shutdown),
+                attachment_service.attachment_sweep_loop(attachment_shutdown),
                 async move {
                     if scheduler_service.config.run_scheduler {
                         scheduler_service.scheduler_loop(scheduler_shutdown).await;

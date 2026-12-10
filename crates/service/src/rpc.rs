@@ -6,19 +6,20 @@ use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::{SubscriptionResult, async_trait};
 use ot_api::domain::{
     Activity, AddedFolder, AgentClient, AgentClientId, AgentSessionEnd, AgentStatus, AgentTier,
-    ArtifactKind, ChainId, ChainSettings, Chat, ChatAccess, ChatAgentEvent, ChatChild, ChatCounts,
-    ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem, ChatListView, ChatRule,
-    ChatRuleId, ChatSettledBy, ChatSort, ChatState, ChatSubject, ChatTurn, ChatTurnId, Checkout,
-    CheckoutId, CheckoutKind, CloneEvent, CloneStart, CloneStatus, CreatedRepository, Device,
-    DeviceId, DiscoveryReport, DriverCapabilities, ForgeKind, HideReason, IdQuery, Issue,
-    IssueComment, IssueCounts, IssueFilter, IssueLabel, IssueMilestone, IssuePriority,
-    IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser,
-    JiraProject, JobId, LastActivity, LinearTeam, LinkedWork, Loop, LoopCommands,
-    LoopCommandsSetting, LoopId, LoopListKind, LoopOverrides, McpField, McpScope, McpTransport,
-    MessageKind, MessageStatus, NewArtifact, NewChat, NewChatTurn, NewCheckout, NewIssue, NewNote,
-    NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask,
-    Note, NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice, PermissionResolvedBy,
-    Plan, PlanDraft, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag,
+    ArtifactKind, Attachment, AttachmentId, ChainId, ChainSettings, Chat, ChatAccess,
+    ChatAgentEvent, ChatChild, ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatIssueLink,
+    ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSettledBy, ChatSort, ChatState,
+    ChatSubject, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, CloneEvent, CloneStart,
+    CloneStatus, CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities,
+    ForgeKind, HideReason, IdQuery, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel,
+    IssueMilestone, IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind,
+    IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity, LinearTeam,
+    LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId, LoopListKind, LoopOverrides,
+    MAX_TURN_ATTACHMENTS, McpField, McpScope, McpTransport, MessageKind, MessageStatus,
+    NewArtifact, NewChat, NewChatTurn, NewCheckout, NewIssue, NewNote, NewPlan, NewProject,
+    NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask, Note, NoteId,
+    NotePatch, OutputChunk, PermissionAnswer, PermissionChoice, PermissionResolvedBy, Plan,
+    PlanDraft, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag,
     ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId,
     ProjectFolderKind, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
     RemoteRepository, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout,
@@ -31,28 +32,29 @@ use ot_api::domain::{
     describe_in_zone,
 };
 use ot_api::{
-    AgentSessionChange, ApiError, Base64Bytes, BrowserEndpoint, BrowserOpened, BrowserStatus,
-    CHILD_STARTED_EVENT, ChainDetail, ChainPlan, ChainSettingsPatch, Change, ChatAppCall,
-    ChatAppResolution, ChatAppResource, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents,
-    ChatTurnsPage, ChildStarted, Conflict, Cursor, DaemonInfo, DelegateTarget, DirectoryListing,
-    FeedKind, FeedPage, FileSearchParams, FileSearchResult, ForgeCredentialStatus,
-    ForgeCredentialUpdate, IdMatch, IssueCredentialStatus, IssueCredentialUpdate, IssueList,
-    IssuedAgentClient, IssuesStatus, LocalEndpointConfig, LocalEndpointState, LocalEndpointUpdate,
-    LocalModelsTest, LoopChildren, LoopDelegated, LoopSettingsPatch, LoopStarted, LoopsOverview,
-    McpCatalogEntry, McpImportPick, McpImportScan, McpImported, McpInstancePatch, McpInstanceRef,
-    McpInstanceState, McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo,
-    ModelFetchEvent, ModelFetchStart, ModelStatus, NewAgentClient, NewMcpInstance, NewWorktree,
-    NextTask, OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PathInfo, PathUpdate,
-    PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, PrunedBranch,
-    RepositoryActivity, RepositoryOverrides, RepositorySkills, ResolvedItem, RpcResult, RunSettled,
-    RunTarget, ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
-    ScheduledWorktree, ScheduledWorktreeSize, SessionActivity, SessionContext, SessionCost,
-    SessionSettings, SessionTarget, SessionToolCall, SettingEntry, SkillFolder, SkillUsageSummary,
-    SourceControlStatus, TerminalForeground, TerminalId, TerminalScreenText, TerminalSearchResult,
-    TerminalSummary, TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings,
-    UsageSummary, Uuid, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent,
-    WorktreeRemoval, WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit,
-    feed_page_limit, id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
+    AgentSessionChange, ApiError, AttachmentData, Base64Bytes, BrowserEndpoint, BrowserOpened,
+    BrowserStatus, CHILD_STARTED_EVENT, ChainDetail, ChainPlan, ChainSettingsPatch, Change,
+    ChatAppCall, ChatAppResolution, ChatAppResource, ChatSent, ChatSession, ChatStreamEvent,
+    ChatTurnEvents, ChatTurnsPage, CheckoutFiles, ChildStarted, Conflict, Cursor, DaemonInfo,
+    DelegateTarget, DirectoryListing, FeedKind, FeedPage, FileSearchParams, FileSearchResult,
+    ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, IssueCredentialStatus,
+    IssueCredentialUpdate, IssueList, IssuedAgentClient, IssuesStatus, LocalEndpointConfig,
+    LocalEndpointState, LocalEndpointUpdate, LocalModelsTest, LoopChildren, LoopDelegated,
+    LoopSettingsPatch, LoopStarted, LoopsOverview, McpCatalogEntry, McpImportPick, McpImportScan,
+    McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted, McpResolved,
+    McpSecretSaved, ModelCacheInfo, ModelFetchEvent, ModelFetchStart, ModelStatus, NewAgentClient,
+    NewMcpInstance, NewWorktree, NextTask, OtApiServer, Page, PairedDevice, PairedDevices,
+    PairingInvite, PathInfo, PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar,
+    ProjectSummary, PrunedBranch, RepositoryActivity, RepositoryOverrides, RepositorySkills,
+    ResolvedItem, RpcResult, RunSettled, RunTarget, ScheduleListChanged, ScheduleListItem,
+    SchedulePreview, ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, SessionActivity,
+    SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry,
+    SkillFolder, SkillUsageSummary, SourceControlStatus, TerminalForeground, TerminalId,
+    TerminalScreenText, TerminalSearchResult, TerminalSummary, TextGenConfig, TextGenState,
+    TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate,
+    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState,
+    chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit, id_resolve_limit,
+    item_resolve_ids, plan_page_limit, schedule_runs_limit,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
@@ -2339,6 +2341,18 @@ impl OtApiServer for Service {
             }))
     }
 
+    async fn attachment_upload(
+        &self,
+        file_name: String,
+        data: Base64Bytes,
+    ) -> RpcResult<Attachment> {
+        self.attachment_upload_now(&file_name, data).await
+    }
+
+    async fn attachment_get(&self, id: AttachmentId) -> RpcResult<AttachmentData> {
+        self.attachment_get_now(id).await
+    }
+
     async fn checkout_register(&self, checkout: NewCheckout) -> RpcResult<Checkout> {
         self.store
             .register_checkout(checkout)
@@ -2365,6 +2379,10 @@ impl OtApiServer for Service {
             .deregister_checkout(&path)
             .await
             .map_err(store_error)
+    }
+
+    async fn checkout_list_files(&self, checkout_id: CheckoutId) -> RpcResult<CheckoutFiles> {
+        Self::list_checkout_files(self, checkout_id).await
     }
 
     async fn ledger_record_artifact(
@@ -2827,6 +2845,7 @@ impl OtApiServer for Service {
                 targets: chat.targets,
                 enqueue: true,
                 subject: None,
+                attachments: Vec::new(),
             })
             .await
             .map_err(store_error)
@@ -2886,11 +2905,14 @@ impl OtApiServer for Service {
         prompt: String,
         driver: Option<String>,
         settings: Option<TurnSettings>,
+        attachments: Option<Vec<AttachmentId>>,
     ) -> RpcResult<ChatSent> {
         let title = derive_title(&prompt);
         if title.is_empty() {
             return invalid("a prompt needs words");
         }
+        let attachments = attachments.unwrap_or_default();
+        check_turn_attachments(&attachments)?;
         if self.caller.is_agent() {
             agent_send_allowed(chat_id, driver.as_deref(), settings.as_ref())?;
         }
@@ -2949,6 +2971,9 @@ impl OtApiServer for Service {
             Some(chat) => self.chat_driver_caps(chat)?,
             None => self.driver_caps(&driver)?,
         };
+        if !attachments.is_empty() && !caps.images {
+            return invalid(&format!("{} cannot take images", caps.name));
+        }
         let explicit_access = given.access.is_some();
         let given_browser = given.browser;
         let mut settings = self
@@ -3018,6 +3043,7 @@ impl OtApiServer for Service {
             targets: settings.targets,
             enqueue: false,
             subject,
+            attachments,
         };
         let sent = match worktree {
             Some(request) => {
@@ -3233,6 +3259,7 @@ impl OtApiServer for Service {
             targets: settings.targets,
             enqueue: false,
             subject,
+            attachments: Vec::new(),
         };
         let sent = match pending {
             Some(pending) => {
@@ -4424,6 +4451,14 @@ impl OtApiServer for Service {
         Self::mcp_set_repository_transport(self, instance, repository_id, transport).await
     }
 
+    async fn skills_available(
+        &self,
+        checkout_ids: Vec<CheckoutId>,
+        driver: String,
+    ) -> RpcResult<Vec<ot_api::SkillEntry>> {
+        Self::available_skills(self, checkout_ids, driver).await
+    }
+
     async fn skills_list(&self) -> RpcResult<Vec<SkillVisibility>> {
         self.store
             .list_skill_visibility()
@@ -4980,6 +5015,21 @@ async fn require_schedule(
         .map_err(store_error)?
         .filter(|schedule| schedule.deleted_at.is_none())
         .ok_or_else(|| ApiError::NotFound("schedule".to_owned()).into())
+}
+
+/// The images one `chat.send` may carry: at most [`MAX_TURN_ATTACHMENTS`], each once. Whether
+/// each exists and is unsent is checked as the turn is written.
+fn check_turn_attachments(ids: &[AttachmentId]) -> RpcResult<()> {
+    if ids.len() > MAX_TURN_ATTACHMENTS {
+        return invalid(&format!(
+            "a turn can send at most {MAX_TURN_ATTACHMENTS} images"
+        ));
+    }
+    let mut seen = std::collections::HashSet::with_capacity(ids.len());
+    if !ids.iter().all(|id| seen.insert(*id)) {
+        return invalid("an image is attached twice");
+    }
+    Ok(())
 }
 
 /// What an agent may do with `chat.send` (plan 01a23a7f): message a chat that exists, choosing at

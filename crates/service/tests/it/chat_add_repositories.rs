@@ -160,6 +160,7 @@ async fn adding_repositories_queues_the_new_and_skips_the_rest() -> anyhow::Resu
             targets: vec![apex_checkout],
             enqueue: false,
             subject: None,
+            attachments: Vec::new(),
         })
         .await?;
     service.store().start_chat_turn(turn.id).await?;

@@ -731,6 +731,7 @@ impl SourceControl {
             SettingKey::RepositoriesLocation
             | SettingKey::BrowserLocation
             | SettingKey::BrowserAllowedSites
+            | SettingKey::AttachmentsLocation
             | SettingKey::IssuesTracker
             | SettingKey::IssuesLinearTeam
             | SettingKey::IssuesJiraSite

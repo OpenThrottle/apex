@@ -1162,7 +1162,13 @@ async fn an_archived_chats_composer_is_the_archived_bar_and_cannot_send() -> any
     let view = frames.last().ok_or_else(|| anyhow::anyhow!("frame"))?;
     assert_eq!(open_chat(&view).map(|c| c.turns.len()), Some(turns));
     let refused = daemon
-        .chat_send(Some(chat_id_of(&id)?), "late".to_owned(), None, None)
+        .chat_send(
+            Some(chat_id_of(&id)?),
+            "late".to_owned(),
+            None,
+            None,
+            Vec::new(),
+        )
         .await
         .err()
         .ok_or_else(|| anyhow::anyhow!("the send was accepted"))?;

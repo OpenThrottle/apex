@@ -366,6 +366,7 @@ impl AgentDriver for Probe {
             allowed_commands: self.allowed,
             hide_skills: true,
             mcp: false,
+            images: false,
         }
     }
 
@@ -962,6 +963,7 @@ async fn a_chat_started_in_a_new_worktree_works_there() -> anyhow::Result<()> {
                 targets: Vec::new(),
                 enqueue: false,
                 subject: None,
+                attachments: Vec::new(),
             },
             &request,
         )
@@ -1039,6 +1041,7 @@ async fn default_chat_branch(naming: BranchNaming) -> anyhow::Result<()> {
                 targets: Vec::new(),
                 enqueue: false,
                 subject: None,
+                attachments: Vec::new(),
             },
             &request,
         )
@@ -1149,6 +1152,7 @@ impl World {
                     targets: Vec::new(),
                     enqueue: false,
                     subject: None,
+                    attachments: Vec::new(),
                 },
                 request,
             )
@@ -1535,6 +1539,7 @@ async fn follow_up(
             targets,
             enqueue: false,
             subject: None,
+            attachments: Vec::new(),
         })
         .await?)
 }

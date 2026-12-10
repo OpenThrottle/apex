@@ -16,20 +16,20 @@ use ot_client::domain::{
     SkillVisibility, WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
 };
 use ot_client::domain::{
-    AgentClient, AgentClientId, AgentStatus, AgentTier, AvatarMime, ChainId, Chat, ChatChild,
-    ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListFilter, ChatListItem,
-    ChatListView as ChatListKind, ChatRuleId, ChatTurn, ChatTurnId, Checkout, CheckoutId, Device,
-    DeviceId, DriverCapabilities, Loop, LoopId, NewPlan, NewProject, NewSchedule, OutputChunk,
-    PermissionChoice, Plan, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort,
-    ProjectId, ProjectPatch, QuestionAnswers, Repository, RepositoryId, RepositoryPatch, RunId,
-    RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchResults, Task, TaskId,
-    TaskPatch, TurnEdit, UsageRange, WorkStatus,
+    AgentClient, AgentClientId, AgentStatus, AgentTier, Attachment, AttachmentId, AvatarMime,
+    ChainId, Chat, ChatChild, ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatIssueLink,
+    ChatListFilter, ChatListItem, ChatListView as ChatListKind, ChatRuleId, ChatTurn, ChatTurnId,
+    Checkout, CheckoutId, Device, DeviceId, DriverCapabilities, Loop, LoopId, NewPlan, NewProject,
+    NewSchedule, OutputChunk, PermissionChoice, Plan, PlanId, PlanIssueLink, PlanMessage,
+    PlanPatch, PlanRun, PlanSort, ProjectId, ProjectPatch, QuestionAnswers, Repository,
+    RepositoryId, RepositoryPatch, RunId, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun,
+    ScheduleSpec, SearchResults, Task, TaskId, TaskPatch, TurnEdit, UsageRange, WorkStatus,
 };
 use ot_client::domain::{LoopCommands, LoopCommandsSetting, LoopListKind};
 use ot_client::{
-    AgentSessionChange, Base64Bytes, ChainDetail, ChainSettingsPatch, ChangesBase, ChatAppCall,
-    ChatAppResolution, ChatChanges, ChatSent, ChatSession, ChatStreamEvent, ChatTurnsPage,
-    Conflict, Cursor, DirectoryListing, EntityChanged, FieldError, FileSearchParams,
+    AgentSessionChange, AttachmentData, Base64Bytes, ChainDetail, ChainSettingsPatch, ChangesBase,
+    ChatAppCall, ChatAppResolution, ChatChanges, ChatSent, ChatSession, ChatStreamEvent,
+    ChatTurnsPage, Conflict, Cursor, DirectoryListing, EntityChanged, FieldError, FileSearchParams,
     FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, IssueCredentialStatus,
     IssueCredentialUpdate, IssueList, IssuesStatus, LoopDelegated, LoopSettingsPatch, LoopStarted,
     LoopsOverview, McpCatalogEntry, McpImportPick, McpImportScan, McpImported, McpInstancePatch,
@@ -39,9 +39,9 @@ use ot_client::{
     RepoActionResult, RepositoryOverrides, ResolvedItem, RewindConfirm, RewindPreview,
     RewindResult, RunSettled, ScheduleListChanged, ScheduleListItem, SchedulePreview,
     ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, SettingEntry, ShipMessages,
-    SourceControlStatus, TaskStatusChanged, TerminalEvent, TerminalForeground, TerminalId,
-    TerminalOutput, TerminalSearchResult, TerminalSummary, TurnSettings, UsageSummary, WakeSetting,
-    WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
+    SkillEntry, SourceControlStatus, TaskStatusChanged, TerminalEvent, TerminalForeground,
+    TerminalId, TerminalOutput, TerminalSearchResult, TerminalSummary, TurnSettings, UsageSummary,
+    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
     WorktreeSettingsState, codes,
 };
 use tokio::sync::mpsc;
@@ -390,6 +390,13 @@ pub trait AppClient: Send + Sync + 'static {
     ) -> impl Future<Output = Fallible<FileSearchResult>> + Send;
     /// Checkouts with whether each is busy: one repository's, or every registered one (the chat
     /// composer's targets) when `repository_id` is `None`.
+    /// The skills a chat's agent can run as `/` commands (`skills.available`): those of `driver`
+    /// in `checkout_ids` and the user's home, sorted by slug.
+    fn skills_available(
+        &self,
+        checkout_ids: Vec<CheckoutId>,
+        driver: String,
+    ) -> impl Future<Output = Fallible<Vec<SkillEntry>>> + Send;
     fn checkout_list(
         &self,
         repository_id: Option<RepositoryId>,
@@ -1174,7 +1181,19 @@ pub trait AppClient: Send + Sync + 'static {
         prompt: String,
         driver: Option<String>,
         settings: Option<TurnSettings>,
+        attachments: Vec<AttachmentId>,
     ) -> impl Future<Output = Fallible<ChatSent>> + Send;
+    /// Store an image for a chat message (`attachment.upload`); its record, to send by id.
+    fn attachment_upload(
+        &self,
+        file_name: String,
+        data: Vec<u8>,
+    ) -> impl Future<Output = Fallible<Attachment>> + Send;
+    /// A sent image's record and bytes, for a turn's thumbnail.
+    fn attachment_get(
+        &self,
+        id: AttachmentId,
+    ) -> impl Future<Output = Fallible<AttachmentData>> + Send;
     fn chat_cancel(
         &self,
         chat_id: ChatId,
@@ -1890,6 +1909,16 @@ impl AppClient for ot_client::Client {
 
     async fn search_files(&self, params: FileSearchParams) -> Fallible<FileSearchResult> {
         OtApiClient::files_search(self, params)
+            .await
+            .map_err(failure)
+    }
+
+    async fn skills_available(
+        &self,
+        checkout_ids: Vec<CheckoutId>,
+        driver: String,
+    ) -> Fallible<Vec<SkillEntry>> {
+        OtApiClient::skills_available(self, checkout_ids, driver)
             .await
             .map_err(failure)
     }
@@ -3142,10 +3171,22 @@ impl AppClient for ot_client::Client {
         prompt: String,
         driver: Option<String>,
         settings: Option<TurnSettings>,
+        attachments: Vec<AttachmentId>,
     ) -> Fallible<ChatSent> {
-        OtApiClient::chat_send(self, chat_id, prompt, driver, settings)
+        let attachments = (!attachments.is_empty()).then_some(attachments);
+        OtApiClient::chat_send(self, chat_id, prompt, driver, settings, attachments)
             .await
             .map_err(failure)
+    }
+
+    async fn attachment_upload(&self, file_name: String, data: Vec<u8>) -> Fallible<Attachment> {
+        OtApiClient::attachment_upload(self, file_name, Base64Bytes(data))
+            .await
+            .map_err(failure)
+    }
+
+    async fn attachment_get(&self, id: AttachmentId) -> Fallible<AttachmentData> {
+        OtApiClient::attachment_get(self, id).await.map_err(failure)
     }
 
     async fn chat_cancel(&self, chat_id: ChatId) -> Fallible<Option<ChatTurn>> {
