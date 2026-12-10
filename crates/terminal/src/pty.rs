@@ -273,9 +273,11 @@ fn io_err(e: impl fmt::Display) -> TerminalError {
 fn process_name(pid: i32) -> Option<String> {
     #[cfg(target_os = "linux")]
     let raw = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    let raw = mac_process_name(pid)?;
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let raw = {
-        // `ps` prints the executable's path on macOS and its name elsewhere.
+        // `ps` prints the executable's name here; Linux and macOS read it without a fork.
         let out = std::process::Command::new("/bin/ps")
             .args(["-o", "comm=", "-p", &pid.to_string()])
             .output()
@@ -287,6 +289,23 @@ fn process_name(pid: i32) -> Option<String> {
     // A login shell's `argv[0]` is `-zsh`; the program is `zsh`.
     let name = name.trim_start_matches('-');
     (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// The kernel's name for process `pid` (`p_name`, the executable's file name) from libproc, so
+/// reading it forks nothing: `watch_busy` asks on every tick, and `/bin/ps` there cost otd about
+/// 1% of a core with three idle terminals (plan f7745a8b).
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)] // One libproc call into a buffer this function owns.
+fn mac_process_name(pid: i32) -> Option<String> {
+    // `p_name` holds up to 2 * MAXCOMLEN (32) bytes; the rest is room for the NUL.
+    let mut buf = [0u8; 64];
+    let size = u32::try_from(buf.len()).ok()?;
+    // SAFETY: `buf` is writable for `size` bytes, and `proc_name` writes at most that many.
+    let len = unsafe { libc::proc_name(pid, buf.as_mut_ptr().cast(), size) };
+    let len = usize::try_from(len).ok().filter(|&n| n > 0)?;
+    let name = buf.get(..len)?;
+    let name = name.split(|&b| b == 0).next()?;
+    Some(String::from_utf8_lossy(name).into_owned())
 }
 
 /// Orders finishes across terminals, for "oldest finished first".
@@ -525,7 +544,13 @@ impl Terminal {
             Some((cached, name)) if *cached == leader => name.clone(),
             _ => {
                 let name = process_name(leader);
-                *last = Some((leader, name.clone()));
+                // Read between the shell's fork and the job's exec, the name is still the shell's
+                // (or unreadable); caching it would pin that name for the job's whole life. The
+                // shell is asked for its own name rather than trusting its path: macOS's `/bin/sh`
+                // execs `bash`.
+                if name.is_some() && name != process_name(shell) {
+                    *last = Some((leader, name.clone()));
+                }
                 name
             }
         };
@@ -915,6 +940,38 @@ mod tests {
         t.foreground()
     }
 
+    /// A login shell's `argv[0]` is `-zsh`; the name read is still the program's, `zsh`.
+    #[cfg(unix)]
+    #[test]
+    fn process_name_is_the_programs_name_for_a_login_shell() {
+        use std::os::unix::process::CommandExt as _;
+        for (program, arg0) in [("/bin/sleep", "sleep"), ("/bin/sh", "-sh")] {
+            let mut child = std::process::Command::new(program)
+                .arg0(arg0)
+                .args(if program == "/bin/sh" {
+                    &["-c", "sleep 5; true"][..]
+                } else {
+                    &["5"][..]
+                })
+                .spawn()
+                .expect("spawn");
+            let pid = i32::try_from(child.id()).expect("pid");
+            let want = arg0.trim_start_matches('-');
+            // Right after the fork the child still carries the test binary's name until it execs.
+            let mut name = None;
+            for _ in 0..200 {
+                name = process_name(pid);
+                if name.as_deref() == Some(want) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            child.kill().expect("kill");
+            child.wait().expect("wait");
+            assert_eq!(name.as_deref(), Some(want), "{program}");
+        }
+    }
+
     #[tokio::test]
     async fn foreground_follows_the_shells_job() {
         let t = Terminal::spawn("k", shell_spec()).expect("spawn");
@@ -923,7 +980,12 @@ mod tests {
             Foreground::Shell
         );
         t.write(b"sleep 30\n".to_vec()).await.expect("write");
-        let job = wait_for(&t, |f| matches!(f, Foreground::Job { .. })).await;
+        // Between the shell's fork and the job's exec the job still carries the shell's name.
+        let job = wait_for(
+            &t,
+            |f| matches!(f, Foreground::Job { name: Some(n), .. } if n == "sleep"),
+        )
+        .await;
         assert!(
             matches!(&job, Foreground::Job { name: Some(n), .. } if n == "sleep"),
             "{job:?}"

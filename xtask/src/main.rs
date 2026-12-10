@@ -176,9 +176,9 @@ enum Command {
         #[arg(long)]
         keep: bool,
     },
-    /// Median and p95 of the `OTT` lines a terminal widget logs with `OT_TERMINAL_TIMING=1`.
-    /// Re-run a profiling scenario of OT plan f7745a8b against a copy of the database and print
-    /// app CPU, main-thread busy time and otd CPU (`list` lists the scenarios).
+    /// Run a profiling scenario (OT plans f7745a8b, 01a25c16) in the Dioxus app against a copy of
+    /// the database and print app, webview and otd CPU and main-thread busy time (`list` lists the
+    /// scenarios).
     ProfileApp {
         scenario: String,
         /// The database to copy. Default: ~/.openthrottle/apex/otd.db.
@@ -214,10 +214,14 @@ enum Command {
         /// A frame to report the time of (repeat); default: the frames the plan's tasks name.
         #[arg(long = "symbol")]
         symbols: Vec<String>,
+        /// Save a screenshot of the screen as the capture ends, to check what it recorded.
+        #[arg(long)]
+        screenshot: bool,
         /// Leave the app and the daemon running.
         #[arg(long)]
         keep: bool,
     },
+    /// Median and p95 of the `OTT` lines a terminal widget logs with `OT_TERMINAL_TIMING=1`.
     TerminalTiming {
         /// A log file; default: stdin.
         file: Option<PathBuf>,
@@ -330,6 +334,7 @@ fn main() -> anyhow::Result<()> {
             no_settle,
             time_profiler,
             symbols,
+            screenshot,
             keep,
         } => profile_app::run(
             &root,
@@ -346,6 +351,7 @@ fn main() -> anyhow::Result<()> {
                 no_settle,
                 time_profiler,
                 symbols,
+                screenshot,
                 keep,
             },
         ),

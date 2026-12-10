@@ -64,7 +64,7 @@ impl FromStr for SearchSource {
 pub enum SearchMode {
     /// Vector and full-text rankings fused.
     Hybrid,
-    /// Full-text only: the embedding model was not available (see `reason`).
+    /// Full-text only: the embedding model was not available or not loaded yet (see `reason`).
     Lexical,
 }
 
@@ -100,6 +100,10 @@ pub struct SearchResults {
     pub mode: SearchMode,
     /// Why the search was lexical-only, when it was.
     pub reason: Option<String>,
+    /// The search was lexical-only because the embedding model is still loading: the same query
+    /// answers with vectors once it has.
+    #[serde(default)]
+    pub model_loading: bool,
     /// Best first.
     pub hits: Vec<SearchHit>,
 }

@@ -5201,6 +5201,7 @@ pub(crate) mod tests {
         SearchResults {
             mode: ot_client::domain::SearchMode::Hybrid,
             reason: None,
+            model_loading: false,
             hits,
         }
     }

@@ -1,11 +1,12 @@
 //! Indexing and querying over a real store, with no embedding model (the lexical path): the drain,
 //! the backfill and the queue.
 
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use ot_jobs::Jobs;
 use ot_loop::{SEARCH_INDEX, Search, SearchQueue};
-use ot_search::{Index, TEXT_VERSION};
+use ot_search::{DIMS, EmbedError, Encode, Index, LazyEmbedder, MODEL_FILES, TEXT_VERSION};
 use ot_store::Store;
 use ot_store::domain::{
     ChatAccess, NewChat, NewChatTurn, NewNote, NewPlan, NewTask, PlanPatch, SearchMode,
@@ -52,7 +53,7 @@ async fn drain(fx: &Fixture) -> anyhow::Result<usize> {
 }
 
 async fn count(fx: &Fixture, query: &str) -> anyhow::Result<usize> {
-    Ok(fx.search.query(query, 10, &[]).await?.hits.len())
+    Ok(fx.search.query(query, 10, &[], false).await?.hits.len())
 }
 
 #[tokio::test]
@@ -73,7 +74,7 @@ async fn the_drain_indexes_what_is_marked_and_clears_the_marks() -> anyhow::Resu
 
     assert_eq!(drain(&fx).await?, 3);
     assert_eq!(fx.store.search_dirty_count().await?, 0);
-    let results = fx.search.query("pulsars", 10, &[]).await?;
+    let results = fx.search.query("pulsars", 10, &[], false).await?;
     assert_eq!(results.mode, SearchMode::Lexical);
     assert!(results.reason.is_some_and(|r| r.contains("no-model")));
     assert_eq!(results.hits.len(), 1);
@@ -219,7 +220,7 @@ async fn markdown_is_indexed_as_its_words_and_snippets_show_no_syntax() -> anyho
     for query in ["retry", "ot-jobs", "jobs"] {
         let hits = fx
             .search
-            .query(query, 10, &[SearchSource::Task])
+            .query(query, 10, &[SearchSource::Task], false)
             .await?
             .hits;
         assert_eq!(hits.len(), 1, "{query:?} inside bold or code still matches");
@@ -231,7 +232,7 @@ async fn markdown_is_indexed_as_its_words_and_snippets_show_no_syntax() -> anyho
 
     let hits = fx
         .search
-        .query("comet", 10, &[SearchSource::Note])
+        .query("comet", 10, &[SearchSource::Note], false)
         .await?
         .hits;
     assert_eq!(hits.len(), 1);
@@ -342,7 +343,7 @@ async fn a_chat_is_indexed_by_title_and_text_and_leaves_with_its_deletion() -> a
     assert_eq!(drain(&fx).await?, 1);
     let only = [SearchSource::Chat];
     for word in ["orbit", "satellites", "endlessly"] {
-        let results = fx.search.query(word, 10, &only).await?;
+        let results = fx.search.query(word, 10, &only, false).await?;
         assert_eq!(results.hits.len(), 1, "{word}");
         assert_eq!(results.hits[0].source, SearchSource::Chat);
         assert_eq!(results.hits[0].id, chat.id.to_string());
@@ -408,5 +409,63 @@ async fn the_backfill_marks_existing_chats_and_drops_deleted_ones() -> anyhow::R
     drain(&fx).await?;
     assert_eq!(count(&fx, "kingfisher").await?, 0);
     assert_eq!(count(&fx, "kestrel").await?, 1);
+    Ok(())
+}
+
+#[derive(Debug)]
+struct FakeModel;
+
+impl Encode for FakeModel {
+    fn query(&self, _: &str) -> Result<Vec<f32>, EmbedError> {
+        Ok(vec![1.0; DIMS])
+    }
+
+    fn document(&self, _: &str) -> Result<Vec<f32>, EmbedError> {
+        Ok(vec![1.0; DIMS])
+    }
+}
+
+/// A query never waits for a model that is not loaded, and the model it starts loading gives the
+/// next query its vectors.
+#[tokio::test]
+async fn a_query_with_a_cold_model_is_lexical_at_once_then_hybrid() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    fx.store.create_plan(new_plan("Quasar survey")).await?;
+    // Indexed with no model, so the drain loads nothing.
+    drain(&fx).await?;
+
+    let model = tempfile::tempdir()?;
+    for file in MODEL_FILES {
+        let path = model.path().join(file.path);
+        std::fs::create_dir_all(path.parent().expect("a parent"))?;
+        std::fs::write(path, b"fake")?;
+    }
+    // The load blocks until the test lets it go.
+    let (release, held) = mpsc::channel::<()>();
+    let held = std::sync::Mutex::new(held);
+    let embedder = LazyEmbedder::with_loader(model.path(), Duration::from_secs(60), 1, move |_| {
+        held.lock().expect("lock").recv().expect("released");
+        Ok(Arc::new(FakeModel) as Arc<dyn Encode>)
+    });
+    let search = Search::with_embedder(fx.store.clone(), embedder).await?;
+
+    for _ in 0..2 {
+        let cold = search.query("quasar", 10, &[], false).await?;
+        assert_eq!(cold.mode, SearchMode::Lexical);
+        assert!(cold.model_loading);
+        assert_eq!(
+            cold.reason.as_deref(),
+            Some("the embedding model is loading")
+        );
+        assert_eq!(cold.hits.len(), 1, "the keyword hits are all there");
+    }
+    assert!(!search.model_loaded());
+
+    release.send(())?;
+    // Waiting for the model joins the load already under way: the loader is never run again.
+    let waited = search.query("quasar", 10, &[], true).await?;
+    assert_eq!(waited.mode, SearchMode::Hybrid);
+    let warm = search.query("quasar", 10, &[], false).await?;
+    assert_eq!((warm.mode, warm.model_loading), (SearchMode::Hybrid, false));
     Ok(())
 }

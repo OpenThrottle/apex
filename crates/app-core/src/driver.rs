@@ -580,6 +580,13 @@ impl<K: Connector> Shared<K> {
                     handle.abort();
                 }
             }
+            Effect::LivePlansDebounce { delay } => {
+                let out = self.out.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    out.send(Event::LivePlans(crate::sidebar::Event::RefreshDue));
+                });
+            }
             Effect::ScopedChatsDebounce {
                 scope,
                 token,

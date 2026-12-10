@@ -9,7 +9,8 @@
 //!
 //! The model is loaded on first use and dropped after an idle period ([`LazyEmbedder`]). Without
 //! the model files, entities are indexed for full-text search only and queries are answered
-//! lexically, with the reason in the result.
+//! lexically, with the reason in the result. A query that finds the model not loaded is answered
+//! lexically too, at once, and starts the load: the next one gets the hybrid ranking.
 //!
 //! A chat is indexed by its title and its turns' text: each prompt and the agent's reply text (the
 //! `text` events of the turn), oldest first, cut to the most recent 50 000 characters. Archived
@@ -35,6 +36,9 @@ pub const SEARCH_INDEX: &str = "search_index";
 
 /// Inference threads: the knee of v1's throughput measurements.
 const EMBEDDER_THREADS: usize = 4;
+
+/// The reason a search is lexical-only while the model loads.
+const MODEL_LOADING: &str = "the embedding model is loading";
 
 /// How many marked entities one pass reads.
 const BATCH: i64 = 50;
@@ -92,8 +96,13 @@ impl Search {
     /// Open the index tables in the store's database. `model_dir` holds the embedding model (it
     /// need not exist); the model is dropped after `idle` without use.
     pub async fn open(store: Store, model_dir: &Path, idle: Duration) -> Result<Self, SearchError> {
-        let index = Index::open(store.pool().clone()).await?;
         let embedder = LazyEmbedder::new(model_dir, idle, EMBEDDER_THREADS);
+        Self::with_embedder(store, embedder).await
+    }
+
+    /// [`Search::open`] with a given embedder, so tests can use a small fake model.
+    pub async fn with_embedder(store: Store, embedder: LazyEmbedder) -> Result<Self, SearchError> {
+        let index = Index::open(store.pool().clone()).await?;
         Ok(Self {
             store,
             index,
@@ -114,16 +123,23 @@ impl Search {
     }
 
     /// Search `sources` (empty: all) for `text`: v1's hybrid when the model is available, else
-    /// lexical only, with the reason.
+    /// lexical only, with the reason. The model takes seconds to load, so unless `wait_for_model`,
+    /// a query that finds it not loaded is answered lexically while it loads in the background.
     pub async fn query(
         &self,
         text: &str,
         limit: usize,
         sources: &[SearchSource],
+        wait_for_model: bool,
     ) -> Result<SearchResults, SearchError> {
-        let (vector, reason) = match self.embedder.query(text).await {
-            Ok(vector) => (Some(vector), None),
-            Err(why) => (None, Some(why.to_string())),
+        let model_loading = !wait_for_model && self.embedder.ready() == Ok(false);
+        let (vector, reason) = if model_loading {
+            (None, Some(MODEL_LOADING.to_owned()))
+        } else {
+            match self.embedder.query(text).await {
+                Ok(vector) => (Some(vector), None),
+                Err(why) => (None, Some(why.to_string())),
+            }
         };
         if let Some(reason) = &reason {
             tracing::debug!(%reason, "searching without vectors");
@@ -139,6 +155,7 @@ impl Search {
                 SearchMode::Lexical
             },
             reason,
+            model_loading,
             hits: hits.into_iter().map(wire_hit).collect(),
         })
     }

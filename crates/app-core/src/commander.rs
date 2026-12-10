@@ -1422,6 +1422,7 @@ mod tests {
                 results: SearchResults {
                     mode: SearchMode::Lexical,
                     reason: None,
+                    model_loading: false,
                     hits,
                 },
             },
@@ -1557,6 +1558,7 @@ mod tests {
                 results: SearchResults {
                     mode: SearchMode::Lexical,
                     reason: Some("the embedding model is loading".to_owned()),
+                    model_loading: false,
                     hits: Vec::new(),
                 },
             },

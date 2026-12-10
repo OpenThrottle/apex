@@ -79,6 +79,10 @@
 //!   answers keyword-only, and the palette notice and Settings › General › Search offer the download
 //!   (screenshots).
 //! - `OT_DEMO_AUTOSTART`, `OT_DEMO_LINES_PER_SECOND`, `OT_DEMO_START_ON_RUN` shape the demo.
+//! - `OT_APP_SCRIPT=<step>,<step>…` drives the app step by step once it starts (profiling:
+//!   `cargo xtask profile-app`; the steps are in `ot_app_core::script`). Each finished step is
+//!   logged to stderr; a step that cannot find its target ends the app with exit status 3, and a
+//!   step that does not parse stops it from starting (status 2).
 
 #[cfg(all(
     feature = "desktop",
@@ -247,6 +251,20 @@ fn source() -> Source {
         Ok(source) => source,
         Err(err) => {
             eprintln!("ot-app: {err}");
+            std::process::exit(2);
+        }
+    }
+}
+
+/// `OT_APP_SCRIPT`, parsed; a step that does not parse ends the launch rather than running a
+/// different scenario than asked.
+fn script() -> Option<ot_ui::Script> {
+    let text = std::env::var("OT_APP_SCRIPT").ok()?;
+    match ot_ui::Script::parse(&text) {
+        Ok(script) if script.is_empty() => None,
+        Ok(script) => Some(script),
+        Err(err) => {
+            eprintln!("ot-app: OT_APP_SCRIPT: {err}");
             std::process::exit(2);
         }
     }
@@ -640,6 +658,7 @@ fn main() {
             workspace_panel: workspace_panel(),
         },
         changes_open: std::env::var("OT_APP_CHANGES").as_deref() == Ok("open"),
+        script: script(),
         start_intents: start_intents(),
         start_intent_delay: std::env::var("OT_APP_STEP_DELAY_MS")
             .ok()

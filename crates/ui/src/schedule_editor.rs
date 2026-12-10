@@ -201,6 +201,7 @@ fn Basics(view: ScheduleEditorView) -> Element {
         label { class: "form-field",
             span { class: "se-label", "Name" }
             input {
+                id: "schedule-name",
                 class: "field",
                 placeholder: "Morning triage",
                 initial_value: "{view.name}",

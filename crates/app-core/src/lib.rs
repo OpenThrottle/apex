@@ -151,6 +151,7 @@ pub mod schedule_editor;
 pub mod scheduled;
 pub mod scheduled_worktrees;
 pub mod scoped_chats;
+pub mod script;
 pub mod search;
 pub mod session_commands;
 pub mod settings;

@@ -335,6 +335,7 @@ mod tests {
             mode,
             reason: (mode == SearchMode::Lexical)
                 .then(|| "the embedding model is loading".to_owned()),
+            model_loading: false,
             hits,
         }
     }

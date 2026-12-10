@@ -1789,13 +1789,13 @@ impl AppClient for MemoryDaemon {
         Ok(plan_matches.chain(task_matches).take(limit).collect())
     }
 
-    async fn search_chats(&self, query: String) -> Fallible<SearchResults> {
-        let mut results = self.search_query(query).await?;
+    async fn search_chats(&self, query: String, wait_for_model: bool) -> Fallible<SearchResults> {
+        let mut results = self.search_query(query, wait_for_model).await?;
         results.hits.retain(|hit| hit.source == SearchSource::Chat);
         Ok(results)
     }
 
-    async fn search_query(&self, query: String) -> Fallible<SearchResults> {
+    async fn search_query(&self, query: String, _wait_for_model: bool) -> Fallible<SearchResults> {
         self.reach()?;
         let state = self.state();
         let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
@@ -1889,11 +1889,13 @@ impl AppClient for MemoryDaemon {
             Some(reason) => SearchResults {
                 mode: SearchMode::Lexical,
                 reason: Some(reason.clone()),
+                model_loading: false,
                 hits,
             },
             None => SearchResults {
                 mode: SearchMode::Hybrid,
                 reason: None,
+                model_loading: false,
                 hits,
             },
         })

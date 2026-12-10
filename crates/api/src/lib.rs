@@ -1267,7 +1267,10 @@ pub trait OtApi {
     /// rank fusion, k = 60), the full-text half ANDing the query's words after dropping stopwords.
     /// `sources` limits the kinds searched (default all); `limit` defaults to 10 (at most 100).
     /// When the embedding model is not available the search is full-text only: `mode` is
-    /// `lexical` and `reason` says why; that is never an error. Changes are searchable a moment
+    /// `lexical` and `reason` says why; that is never an error. When the model is there but not in
+    /// memory (it is dropped after a while without use), the answer is full-text only too, at
+    /// once and with `modelLoading` set, while the model loads for the next query;
+    /// `wait_for_model` waits for it instead (default false). Changes are searchable a moment
     /// after they are written, once the indexing job has run.
     #[method(name = "search.query", param_kind = map)]
     async fn search_query(
@@ -1275,6 +1278,7 @@ pub trait OtApi {
         query: String,
         limit: Option<u32>,
         sources: Option<Vec<SearchSource>>,
+        wait_for_model: Option<bool>,
     ) -> RpcResult<SearchResults>;
 
     /// Plans and tasks whose id matches `query`, a full or partial id (plan e563d222). The query is read

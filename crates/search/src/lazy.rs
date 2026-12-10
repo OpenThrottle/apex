@@ -252,6 +252,25 @@ impl LazyEmbedder {
         Ok(embedder)
     }
 
+    /// Whether the model is in memory, without waiting for it: when it is not, start loading it in
+    /// the background. Counts as a use, so a loaded model stays for the call that follows.
+    pub fn ready(&self) -> Result<bool, Unavailable> {
+        if self.loaded().is_some() {
+            return Ok(true);
+        }
+        self.check()?;
+        // A load in progress holds the lock, and one is enough.
+        if self.shared.loading.try_lock().is_ok() {
+            let this = self.clone();
+            tokio::spawn(async move {
+                if let Err(why) = this.get().await {
+                    tracing::warn!(%why, "loading the embedding model in the background failed");
+                }
+            });
+        }
+        Ok(false)
+    }
+
     /// Embed a search query.
     pub async fn query(&self, text: &str) -> Result<Vec<f32>, Unavailable> {
         let embedder = self.get().await?;
@@ -381,6 +400,25 @@ mod tests {
         assert_eq!(lazy.query("again").await.expect("query"), vec![1.0]);
         assert!(lazy.is_loaded());
         assert_eq!(loads.load(Ordering::SeqCst), 2, "reloaded on next use");
+    }
+
+    #[tokio::test]
+    async fn ready_answers_at_once_and_loads_the_model_once_in_the_background() {
+        let (_dir, lazy, loads) = fake_model(Duration::from_secs(60));
+        assert_eq!(lazy.ready(), Ok(false));
+        assert_eq!(lazy.ready(), Ok(false));
+        assert!(!lazy.is_loaded(), "nothing has been awaited yet");
+        lazy.get().await.expect("load");
+        assert_eq!(lazy.ready(), Ok(true));
+        assert_eq!(
+            loads.load(Ordering::SeqCst),
+            1,
+            "every caller shares one load"
+        );
+
+        let empty = tempfile::tempdir().expect("tempdir");
+        let missing = LazyEmbedder::new(empty.path(), Duration::from_secs(60), 1);
+        assert!(matches!(missing.ready(), Err(Unavailable::Missing(_))));
     }
 
     #[tokio::test]

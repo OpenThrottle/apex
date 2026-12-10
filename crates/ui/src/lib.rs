@@ -54,6 +54,7 @@ mod sandbox;
 mod schedule_detail;
 mod schedule_editor;
 mod scheduled;
+mod script;
 mod search;
 mod settings;
 mod settings_nav;
@@ -86,6 +87,7 @@ pub use history::{HistoryState, history_back, history_forward, use_history_state
 use ot_app_core::AppView;
 pub use ot_app_core::driver;
 use ot_app_core::driver::{Controller, Options, Source, ViewSink};
+pub use ot_app_core::script::Script;
 /// What a launcher does with [`PairingScreen`]'s credentials: keep them, then connect.
 pub use ot_app_core::source::{
     load_credentials_with, remote_source, save_credentials, save_credentials_with,
@@ -199,6 +201,8 @@ pub struct Launch {
     pub start_intent_delay: std::time::Duration,
     /// Open a conversation's changes panel at once instead of folded (screenshots, demos).
     pub changes_open: bool,
+    /// `OT_APP_SCRIPT`, run once the start intents are sent (profiling: `cargo xtask profile-app`).
+    pub script: Option<Script>,
 }
 
 /// The cloneable, comparable part of the driver's [`Options`] a launcher sets.
@@ -263,6 +267,11 @@ pub fn App(launch: Launch) -> Element {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let (platform_tx, mut platform_rx) = mpsc::unbounded_channel::<PlatformRequest>();
         let (terminal_ready, _) = broadcast::channel(64);
+        // Told of each new view while a script runs, so a waiting step looks again.
+        let view_changed = launch
+            .script
+            .as_ref()
+            .map(|_| Arc::new(tokio::sync::Notify::new()));
         provide_context(terminal::TerminalReady(terminal_ready.clone()));
         let _guard = runtime().enter();
         let controller = driver::spawn(
@@ -313,6 +322,7 @@ pub fn App(launch: Launch) -> Element {
                 }
             }
         });
+        let script_changed = view_changed.clone();
         spawn(async move {
             while let Some(next) = rx.recv().await {
                 if let Some(mut history) = history {
@@ -328,8 +338,14 @@ pub fn App(launch: Launch) -> Element {
                     }
                 }
                 view.set(Some(next));
+                if let Some(changed) = &script_changed {
+                    changed.notify_one();
+                }
             }
         });
+        if let (Some(script), Some(changed)) = (launch.script.clone(), view_changed) {
+            script::start(script, view, controller.clone(), changed);
+        }
         controller
     });
     if let Some(panel) = launch.options.folder_panel.clone() {
