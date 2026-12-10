@@ -478,7 +478,7 @@ impl ChatRunner {
             }
         }
         // Kept until the run ends: dropping it removes the staged images.
-        let _staged = match driver.stage_images(&mut request) {
+        let staged = match driver.stage_images(&mut request) {
             Ok(staged) => staged,
             Err(message) => {
                 self.settle(&started, TurnStatus::Failed, Some(&message), None)
@@ -540,6 +540,8 @@ impl ChatRunner {
                 }
             }
         };
+        // Before the turn settles, so whoever sees it settled finds the images gone.
+        drop(staged);
         // Whatever the agent said before it stopped is kept.
         while let Ok(event) = rx.try_recv() {
             self.record(&started, event, &mut seen).await;

@@ -1,13 +1,16 @@
 //! The sidebar's live plans and live threads: the few plans that are running, blocked or out of contact, listed
 //! under Plans. They are loaded on their own (the daemon's `IN_PROGRESS` and `BLOCKED` plans) so
 //! they do not depend on the Plans list's filter, and the list is kept fresh by the app: it is
-//! read again after connecting and whenever a task moves or a plan's runs change, with reads that
-//! overlap folded into one follow-up.
+//! read again after connecting and whenever a loop or a plan's runs change, with reads that overlap
+//! folded into one follow-up. A task moving within a running plan is applied to its row, which
+//! leaves nothing to ask the daemon at once: one read per [`LIVE_PLANS_PAUSE`] picks up the rest.
 //!
 //! The live threads ([`LiveThreads`]) follow the same pattern under Threads: the threads that need
 //! the user, then the ones working, loaded as `chat.list` reads (one per state) with a generation
 //! counter and folded follow-ups. They also follow the thread list's own feed (`chatChanged`):
 //! each change is applied at once, and a thread entering or leaving the set reads again.
+
+use std::time::Duration;
 
 use ot_client::PlanPage;
 use ot_client::domain::{
@@ -17,7 +20,7 @@ use ot_client::domain::{
 use crate::chat_list::{ChatRowState, row_state, row_summary};
 use crate::common::{Clock, Tone};
 use crate::effect::Effect;
-use crate::plan_state::{PlanGroup, plan_state};
+use crate::plan_state::{PlanGroup, PlanStateKind, plan_state};
 use crate::plans::PlanSnapshot;
 
 /// The most live plans the sidebar lists.
@@ -29,6 +32,9 @@ pub(crate) const LIVE_STATUSES: [WorkStatus; 2] = [WorkStatus::InProgress, WorkS
 /// How many live plans one read asks for: more than are shown, so the ones that need attention
 /// are found among them.
 pub(crate) const LIVE_PAGE: u32 = 20;
+
+/// How long after a task moved the live plans are read again; the moves in between share that read.
+pub(crate) const LIVE_PLANS_PAUSE: Duration = Duration::from_secs(10);
 
 /// The most live threads the sidebar lists.
 pub const LIVE_THREADS_SHOWN: usize = 5;
@@ -75,12 +81,15 @@ pub enum Event {
     Loaded { generation: u64, page: PlanPage },
     /// A read failed; the last list stays.
     LoadFailed { generation: u64 },
-    /// A task moved: the rows show it now, and a read follows.
+    /// A task moved: the rows show it now, and a read follows (at once when the move may have
+    /// changed which plans are live, else after [`LIVE_PLANS_PAUSE`]).
     TaskStatus {
         plan_id: PlanId,
         task_id: TaskId,
         status: WorkStatus,
     },
+    /// [`LIVE_PLANS_PAUSE`] passed since a task moved.
+    RefreshDue,
 }
 
 #[derive(Debug, Default)]
@@ -90,6 +99,8 @@ pub struct LivePlans {
     loading: bool,
     /// Something changed while a read was in flight: read again when it lands.
     dirty: bool,
+    /// A [`Event::RefreshDue`] is on its way.
+    refresh_due: bool,
     online: bool,
 }
 
@@ -144,14 +155,42 @@ impl LivePlans {
                 task_id,
                 status,
             } => {
-                if let Some(row) = self.rows.iter_mut().find(|r| r.plan.id == plan_id)
-                    && let Some((_, current)) = row.tasks.iter_mut().find(|(id, _)| *id == task_id)
-                {
-                    *current = status;
+                let mut effects = if self.move_task(plan_id, task_id, status) {
+                    Vec::new()
+                } else {
+                    self.request()
+                };
+                if self.online && !self.refresh_due {
+                    self.refresh_due = true;
+                    effects.push(Effect::LivePlansDebounce {
+                        delay: LIVE_PLANS_PAUSE,
+                    });
                 }
+                effects
+            }
+            Event::RefreshDue => {
+                self.refresh_due = false;
                 self.request()
             }
         }
+    }
+
+    /// Put a task's new status in its plan's row. Whether that row now says all there is to say:
+    /// the plan was running and has work left, so it is still running. Otherwise (a plan or task
+    /// not held, a task blocked, the last one done, a run out of contact) its plan may have joined
+    /// or left the list, which only the daemon knows.
+    fn move_task(&mut self, plan_id: PlanId, task_id: TaskId, status: WorkStatus) -> bool {
+        let Some(row) = self.rows.iter_mut().find(|r| r.plan.id == plan_id) else {
+            return false;
+        };
+        let running = plan_state(row).kind == PlanStateKind::Running;
+        let Some((_, current)) = row.tasks.iter_mut().find(|(id, _)| *id == task_id) else {
+            return false;
+        };
+        *current = status;
+        running
+            && status != WorkStatus::Blocked
+            && row.tasks.iter().any(|(_, status)| !status.is_resolved())
     }
 
     /// The plans to list: those out of contact or blocked first, then the running ones, each
@@ -174,7 +213,7 @@ impl LivePlans {
             .take(LIVE_PLANS_SHOWN)
             .map(|(row, state)| {
                 let needs_you = state.group == PlanGroup::NeedsYou;
-                let stalled = state.kind == crate::plan_state::PlanStateKind::Stalled;
+                let stalled = state.kind == PlanStateKind::Stalled;
                 let done = row.tasks.iter().filter(|(_, s)| s.is_resolved()).count() as u32;
                 let total = row.tasks.len() as u32;
                 let note = if stalled {
@@ -639,19 +678,61 @@ mod tests {
     }
 
     #[test]
-    fn a_task_moving_updates_the_note_at_once_and_reads_again() {
+    fn tasks_moving_in_a_running_plan_update_the_note_at_once_and_share_one_later_read() {
         let mut live = online();
         let item = snapshot("p", W::InProgress, 1, None, &[W::InProgress, W::Pending]);
-        let (plan_id, task_id) = (item.plan.id, item.tasks[0].0);
-        load(&mut live, vec![item]);
+        let moved = |at: usize, status| Event::TaskStatus {
+            plan_id: item.plan.id,
+            task_id: item.tasks[at].0,
+            status,
+        };
+        load(&mut live, vec![item.clone()]);
         assert_eq!(live.view(None)[0].note, "0/2");
-        let effects = live.update(Event::TaskStatus {
-            plan_id,
-            task_id,
-            status: W::Completed,
-        });
+        let later = [Effect::LivePlansDebounce {
+            delay: LIVE_PLANS_PAUSE,
+        }];
+        assert_eq!(live.update(moved(0, W::Completed)), later);
         assert_eq!(live.view(None)[0].note, "1/2");
-        assert_eq!(effects.len(), 1);
+        assert!(live.update(moved(1, W::InProgress)).is_empty());
+        assert_eq!(live.view(None)[0].status, "Task 2 of 2");
+        assert_eq!(
+            live.update(Event::RefreshDue),
+            [Effect::LoadLivePlans { generation: 2 }]
+        );
+        assert_eq!(live.update(moved(1, W::Pending)), later, "and again");
+    }
+
+    #[test]
+    fn a_task_move_that_may_change_which_plans_are_live_reads_at_once() {
+        let running = || snapshot("p", W::InProgress, 1, None, &[W::InProgress, W::Pending]);
+        let reads = |item: PlanSnapshot, plan_id, task_id, status| {
+            let mut live = online();
+            load(&mut live, vec![item]);
+            live.update(Event::TaskStatus {
+                plan_id,
+                task_id,
+                status,
+            })
+            .contains(&Effect::LoadLivePlans { generation: 2 })
+        };
+        let p = running();
+        let (plan_id, task_id) = (p.plan.id, p.tasks[0].0);
+        assert!(!reads(p.clone(), plan_id, task_id, W::Completed));
+        assert!(reads(p.clone(), plan_id, task_id, W::Blocked));
+        assert!(reads(p.clone(), plan_id, TaskId::new_v7(), W::Completed));
+        assert!(reads(p, PlanId::new_v7(), task_id, W::InProgress));
+        let last = snapshot("p", W::InProgress, 1, None, &[W::Completed, W::InProgress]);
+        let (plan_id, task_id) = (last.plan.id, last.tasks[1].0);
+        assert!(reads(last, plan_id, task_id, W::Completed));
+        let lost = snapshot(
+            "p",
+            W::InProgress,
+            1,
+            Some(RunStatus::Stale),
+            &[W::InProgress, W::Pending],
+        );
+        let (plan_id, task_id) = (lost.plan.id, lost.tasks[0].0);
+        assert!(reads(lost, plan_id, task_id, W::Pending), "a run again?");
     }
 
     #[test]

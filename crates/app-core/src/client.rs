@@ -454,9 +454,19 @@ pub trait AppClient: Send + Sync + 'static {
         id: TaskId,
         status: WorkStatus,
     ) -> impl Future<Output = Fallible<Task>> + Send;
-    fn search_query(&self, query: String) -> impl Future<Output = Fallible<SearchResults>> + Send;
-    /// `search.query` over chats only (the sidebar's filter).
-    fn search_chats(&self, query: String) -> impl Future<Output = Fallible<SearchResults>> + Send;
+    /// `search.query`. Without `wait_for_model`, an embedding model that is not loaded yet means
+    /// a keyword-only answer at once, with `model_loading` set.
+    fn search_query(
+        &self,
+        query: String,
+        wait_for_model: bool,
+    ) -> impl Future<Output = Fallible<SearchResults>> + Send;
+    /// [`Self::search_query`] over chats only (the sidebar's filter).
+    fn search_chats(
+        &self,
+        query: String,
+        wait_for_model: bool,
+    ) -> impl Future<Output = Fallible<SearchResults>> + Send;
     /// Plans and tasks whose id matches `query` (a full or partial id), plans first. A query
     /// that is not an id gives an empty list. `limit` defaults to 8 (at most 50).
     fn resolve_ids(
@@ -2009,16 +2019,22 @@ impl AppClient for ot_client::Client {
             .map_err(failure)
     }
 
-    async fn search_query(&self, query: String) -> Fallible<SearchResults> {
-        OtApiClient::search_query(self, query, None, None)
+    async fn search_query(&self, query: String, wait_for_model: bool) -> Fallible<SearchResults> {
+        OtApiClient::search_query(self, query, None, None, Some(wait_for_model))
             .await
             .map_err(failure)
     }
 
-    async fn search_chats(&self, query: String) -> Fallible<SearchResults> {
-        OtApiClient::search_query(self, query, Some(50), Some(vec![SearchSource::Chat]))
-            .await
-            .map_err(failure)
+    async fn search_chats(&self, query: String, wait_for_model: bool) -> Fallible<SearchResults> {
+        OtApiClient::search_query(
+            self,
+            query,
+            Some(50),
+            Some(vec![SearchSource::Chat]),
+            Some(wait_for_model),
+        )
+        .await
+        .map_err(failure)
     }
 
     async fn resolve_ids(&self, query: String, limit: Option<u32>) -> Fallible<Vec<IdMatch>> {

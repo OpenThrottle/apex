@@ -396,21 +396,25 @@ fn Hotkeys(
 fn ChatsLayout(list: Option<ChatListView>, chat: Option<ChatView>, online: bool) -> Element {
     let wide: Wide = use_context();
     let wide = wide.0();
+    let drawer = chat
+        .as_ref()
+        .filter(|chat| chat.drawer_open)
+        .and_then(|chat| Some((chat.drawer.clone()?, chat.copy_actions.clone())));
     rsx! {
         div { class: if wide { "chats wide" } else { "chats" },
             if let Some(list) = list {
                 ChatListScreen { view: list }
             } else if let Some(view) = chat {
                 div { class: "chat-pane",
-                    ChatScreen { view: view.clone(), online }
+                    ChatScreen { view, online }
                 }
-                if view.drawer_open && let Some(drawer) = view.drawer {
+                if let Some((drawer, copy)) = drawer {
                     if wide {
                         aside { class: "drawer", aria_label: "Session details",
-                            Drawer { view: drawer, sheet: false, copy: view.copy_actions.clone() }
+                            Drawer { view: drawer, sheet: false, copy }
                         }
                     } else {
-                        DrawerSheet { view: drawer, copy: view.copy_actions.clone() }
+                        DrawerSheet { view: drawer, copy }
                     }
                 }
             }

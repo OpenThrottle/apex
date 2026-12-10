@@ -59,7 +59,13 @@ async fn semantic_search(shared: Arc<Shared>, args: Search) -> ToolResult {
     let results = shared
         .client()
         .await?
-        .search_query(args.query, Some(args.limit.unwrap_or(20)), sources)
+        // An agent asks once and reads the answer, so it waits for the ranking by meaning.
+        .search_query(
+            args.query,
+            Some(args.limit.unwrap_or(20)),
+            sources,
+            Some(true),
+        )
         .await?;
     let chunks = results
         .hits

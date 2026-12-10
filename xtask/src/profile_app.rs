@@ -1,19 +1,31 @@
-//! `cargo xtask profile-app <scenario>`: re-run one of the profiling scenarios of OT plan f7745a8b
-//! with one command and print the three numbers every fix there is judged by: the app's CPU
-//! seconds, its main thread's busy milliseconds, and `otd`'s CPU seconds.
+//! `cargo xtask profile-app <scenario>`: re-run one of the profiling scenarios of OT plans f7745a8b
+//! and 01a25c16 with one command and print the numbers every fix there is judged by: the app's CPU
+//! seconds, its webview's (WebKit's content and GPU processes, which draw the Dioxus page), its main
+//! thread's busy milliseconds, and `otd`'s CPU seconds.
 //!
 //! It never touches the real daemon or its data. It copies the database (`sqlite3 .backup`) into
 //! a sandbox under `/tmp`, turns the copy's schedules off, serves it from a second `otd` on its
 //! own socket (no sign-in server, memory secrets, no textgen, the forge faked unless asked for),
-//! launches the SwiftUI app against that socket with the scenario's `OT_APP_SCRIPT`, and records
-//! the app with `sample` (or Instruments' Time Profiler with `--time-profiler`). Both binaries are
-//! built with the `profiling` cargo profile, so every frame has a name.
+//! launches the Dioxus app (`ot-app`; the SwiftUI app is frozen) against that socket with the
+//! scenario's `OT_APP_SCRIPT` (`ot_app_core::script`), and records the app with `sample` (or
+//! Instruments' Time Profiler with `--time-profiler`). Both binaries are built with the `profiling`
+//! cargo profile, so every frame has a name.
+//!
+//! The script logs each step to `app.log` in the sandbox, and a step that cannot find its target
+//! ends the app: the run then fails with that step rather than reporting a capture of the wrong
+//! screen. A script still running when the capture ends fails it too (after printing the numbers).
+//! `--screenshot` saves the screen as the capture ends, to check once what a scenario recorded.
 //!
 //! Before the app launches it waits for the daemon to index whatever the copy has marked for search
 //! (restored chats take minutes), and keeps that indexed copy under `/tmp/ot-profile-copy` for the
 //! next run (`--fresh-copy` copies the database again).
 //!
-//! Captures start at launch, so each includes about 0.6 s of the app's start-up CPU.
+//! A capture starts once the app has drawn its first view, so launch is left out (AppKit loads
+//! WritingTools on the main thread then, for well over a second). The script's first step waits
+//! for a file this writes once `sample` is attached, so every step is inside the capture; then it
+//! opens the scenario's tab, so every scenario's route is drawn inside it too. Every CPU number
+//! is counted from the first view, so launch is left out of those too; a `launch` line reports it
+//! on its own (wall time to the first view, and the app's and webview's CPU by then).
 
 use std::fs;
 use std::os::unix::net::UnixStream;
@@ -24,7 +36,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 
-use crate::apple::{self, BuildProfile, Platform};
+use crate::apple::BuildProfile;
 use crate::codegen::target_dir;
 use crate::workspace;
 
@@ -35,18 +47,25 @@ const SANDBOX: &str = "/tmp/ot-profile";
 const CACHED_COPY: &str = "/tmp/ot-profile-copy";
 /// Frames whose time `--symbol` reports when none is given: the costs the plan's tasks name.
 const DEFAULT_SYMBOLS: &[&str] = &[
-    "FfiConverterTypeAppView.read",
-    "FfiConverterTypeChatView.read",
-    "NSHostingView.minSize",
-    "NSHostingView.layout",
-    "CA::Transaction::commit",
     "ot_app_core::app::App>::view",
+    "VirtualDom>::render_immediate",
+    "VirtualDom>::run_scope",
+    "VirtualDom>::process_events",
+    "send_edits",
+    "evaluateJavaScript",
 ];
+/// The WebKit processes a `WKWebView` starts for its app, by executable name.
+const WEBKIT_CONTENT: &str = "com.apple.WebKit.WebContent";
+const WEBKIT_GPU: &str = "com.apple.WebKit.GPU";
+/// A quiet moment the script starts with once the recorder is attached, as a baseline.
+const LEAD_MS: u32 = 300;
 /// Forty characters, for the typing scenarios.
 const TYPED: &str = "profiling the composer one key at a time";
 
-/// One scenario: where the app starts, what it is scripted to do, and how long it is recorded.
-/// `{chat}` in a script is the thread to open, `{plan}` the plan (see `Options`).
+/// One scenario: the tab its script opens first, what it does then, and how long it is recorded
+/// (plus a second, for [`LEAD_MS`] and the script's own waits).
+/// `{chat}` in a script is the thread to open, `{plan}` the plan (see `Options`). `stream` spends
+/// agent credits: run it only with a go-ahead.
 struct Scenario {
     name: &'static str,
     about: &'static str,
@@ -72,16 +91,17 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "open-thread",
-        about: "open the longest thread",
+        about: "open the longest thread and wait until a turn of it is drawn in view",
         tab: Some("chats"),
-        script: "chat:{chat}",
+        script: "chat:{chat},shown",
         seconds: 8,
     },
     Scenario {
         name: "stream",
         about: "send a message in the longest thread and record the reply streaming (runs its agent)",
         tab: Some("chats"),
-        script: "chat:{chat},send:Explain, in about 600 words, what this thread has covered so far.",
+        // No comma in the message: a comma ends a step.
+        script: "chat:{chat},send:Explain in about 600 words what this thread has covered so far.",
         seconds: 45,
     },
     Scenario {
@@ -121,6 +141,13 @@ const SCENARIOS: &[Scenario] = &[
         tab: Some("plans"),
         script: "plan:{plan}",
         seconds: 6,
+    },
+    Scenario {
+        name: "live-run",
+        about: "start a run of the biggest plan on the stub driver and watch its run screen",
+        tab: Some("plans"),
+        script: "plan:{plan},sleep:1000,startrun",
+        seconds: 26,
     },
     Scenario {
         name: "task-steps",
@@ -177,6 +204,13 @@ const SCENARIOS: &[Scenario] = &[
         seconds: 6,
     },
     Scenario {
+        name: "type-schedule-editor",
+        about: "type 40 characters into the first schedule's name, in its editor",
+        tab: Some("scheduled"),
+        script: "sched,schedit,sleep:1500,schedtype:{typed}",
+        seconds: 9,
+    },
+    Scenario {
         name: "projects",
         about: "open the Projects list",
         tab: Some("projects"),
@@ -228,7 +262,8 @@ pub(crate) struct Options {
     pub(crate) no_build: bool,
     /// Record this many seconds instead of the scenario's own.
     pub(crate) seconds: Option<u32>,
-    /// The thread `{chat}` opens, by title prefix. Default: the copy's thread with the most turns.
+    /// The thread `{chat}` opens, by title prefix. Default: the copy's thread with the most turns,
+    /// by id.
     pub(crate) chat: Option<String>,
     /// The plan `{plan}` opens. Default: the copy's plan with the most tasks.
     pub(crate) plan: Option<String>,
@@ -244,6 +279,8 @@ pub(crate) struct Options {
     pub(crate) time_profiler: bool,
     /// Frames to report the inclusive time of. Default: `DEFAULT_SYMBOLS`.
     pub(crate) symbols: Vec<String>,
+    /// Save a screenshot as the capture ends.
+    pub(crate) screenshot: bool,
     /// Leave the app and the daemon running at the end.
     pub(crate) keep: bool,
 }
@@ -272,21 +309,20 @@ pub(crate) fn run(root: &Path, options: &Options) -> anyhow::Result<()> {
     let otd = target
         .join(BuildProfile::Profiling.target_subdir())
         .join("otd");
-    let bundle = if options.no_build {
-        target
-            .join("apple/macos")
-            .join(format!("{}.app", apple::DISPLAY_NAME))
-    } else {
+    let app = target
+        .join(BuildProfile::Profiling.target_subdir())
+        .join("ot-app");
+    if !options.no_build {
         workspace::run(workspace::cargo().current_dir(root).args([
             "build",
             "--profile",
             "profiling",
             "--package",
             "otd",
+            "--package",
+            "ot-app",
         ]))?;
-        apple::build(root, Platform::Macos, BuildProfile::Profiling)?
-    };
-    let app = bundle.join("Contents/MacOS").join(apple::NAME);
+    }
     for binary in [&otd, &app] {
         if !binary.is_file() {
             bail!("{} is missing; run without --no-build", binary.display());
@@ -320,6 +356,9 @@ pub(crate) fn run(root: &Path, options: &Options) -> anyhow::Result<()> {
     }
 
     let script = fill_script(scenario.script, &db, options)?;
+    if script.contains("startrun") {
+        stub_the_run(&db, &script)?;
+    }
     let seconds = options.seconds.unwrap_or(scenario.seconds);
 
     let socket = sandbox.join("data/otd.sock");
@@ -353,17 +392,36 @@ pub(crate) fn run(root: &Path, options: &Options) -> anyhow::Result<()> {
         Some(ms) => println!("main thread   {ms} ms busy"),
         None => println!("main thread   (see the trace)"),
     }
+    println!(
+        "webview CPU   {:.2} s content, {:.2} s GPU",
+        report.webview_cpu, report.gpu_cpu
+    );
     println!("otd CPU       {:.2} s", report.otd_cpu);
+    println!(
+        "launch        {} ms to the first view (polled every 50 ms), {:.2} s app CPU, {:.2} s \
+         webview CPU by then",
+        report.launch_ms, report.launch_app_cpu, report.launch_webview_cpu
+    );
     for (symbol, ms) in &report.symbols {
         println!("  {ms:>6} ms  {symbol}");
     }
     println!("capture       {}", report.capture.display());
+    if let Some(shot) = &report.screenshot {
+        println!("screenshot    {}", shot.display());
+    }
+    println!("app log       {}", report.app_log.display());
     println!("otd log       {}", daemon_log.display());
     if options.keep {
         println!(
             "left running: app pid {}, otd pid {}",
             report.app_pid,
             daemon.id()
+        );
+    }
+    if let Some(unfinished) = report.unfinished {
+        bail!(
+            "the script was still running when the capture ended (pass a longer --seconds \
+             if it was only slow):\n{unfinished}"
         );
     }
     Ok(())
@@ -427,15 +485,36 @@ fn query(db: &Path, sql: &str) -> anyhow::Result<String> {
         .to_owned())
 }
 
+/// Make the run a script starts free: the plan it opens runs on the `stub` driver, which only
+/// moves task statuses (one a second) and never starts an agent, and every task of it is pending
+/// again so the run has work for the whole capture.
+fn stub_the_run(db: &Path, script: &str) -> anyhow::Result<()> {
+    let Some(plan) = script
+        .split(',')
+        .find_map(|step| step.strip_prefix("plan:"))
+        .filter(|plan| plan.len() == 36 && !plan.contains('\''))
+    else {
+        bail!("a script that starts a run must open its plan first (`plan:<full id>`)");
+    };
+    workspace::run(Command::new("sqlite3").arg(db).arg(format!(
+        "UPDATE plans SET status = 'PENDING', run_config_json = json_set(\
+         COALESCE(run_config_json, '{{}}'), '$.run.driver', 'stub') WHERE id = '{plan}';\
+         UPDATE tasks SET status = 'PENDING' WHERE plan_id = '{plan}';"
+    )))
+}
+
 /// Put the thread, the plan and the typed text into the scenario's script.
 fn fill_script(script: &str, db: &Path, options: &Options) -> anyhow::Result<String> {
     let mut filled = script.to_owned();
     if filled.contains("{chat}") {
+        // `--chat` is a title prefix, which the script finds in the Threads list; the default is
+        // the thread's id, which opens it even when the list does not show it (a plan's chat).
         let chat = match &options.chat {
-            Some(chat) => chat.clone(),
+            // A comma would split the step; the title's prefix up to it is enough to find the row.
+            Some(chat) => chat.split(',').next().unwrap_or_default().to_owned(),
             None => query(
                 db,
-                "SELECT c.title FROM chats c JOIN chat_turns t ON t.chat_id = c.id \
+                "SELECT c.id FROM chats c JOIN chat_turns t ON t.chat_id = c.id \
                  WHERE c.deleted_at IS NULL AND c.archived_at IS NULL \
                  GROUP BY c.id ORDER BY COUNT(*) DESC LIMIT 1;",
             )?,
@@ -443,9 +522,7 @@ fn fill_script(script: &str, db: &Path, options: &Options) -> anyhow::Result<Str
         if chat.is_empty() {
             bail!("the copy has no visible thread to open; pass --chat or --undelete-chats");
         }
-        // A comma would split the step; the title's prefix up to it is enough to find the row.
-        let prefix = chat.split(',').next().unwrap_or_default();
-        filled = filled.replace("{chat}", prefix);
+        filled = filled.replace("{chat}", &chat);
     }
     if filled.contains("{plan}") {
         let plan = match &options.plan {
@@ -507,10 +584,22 @@ fn start_daemon(
 
 struct Report {
     app_cpu: f64,
+    /// WebKit's content processes for the app's page, and its GPU process.
+    webview_cpu: f64,
+    gpu_cpu: f64,
     otd_cpu: f64,
     main_busy_ms: Option<u64>,
     symbols: Vec<(String, u64)>,
     capture: PathBuf,
+    screenshot: Option<PathBuf>,
+    app_log: PathBuf,
+    /// Launch, which the capture leaves out: the wall time from spawn to the first view, and the
+    /// CPU the app and its WebKit content processes spent by then.
+    launch_ms: u128,
+    launch_app_cpu: f64,
+    launch_webview_cpu: f64,
+    /// The script had not finished: the last step it logged.
+    unfinished: Option<String>,
     app_pid: u32,
 }
 
@@ -525,56 +614,131 @@ fn record(
     options: &Options,
     daemon: &Child,
 ) -> anyhow::Result<Report> {
+    // The script waits for this file, which is written once the recorder is attached.
+    let go = sandbox.join("go");
+    let _ = fs::remove_file(&go);
+    let script = lead_script(&go, scenario.tab, script);
     let otd_before = cpu_seconds(daemon.id())?;
+    // WebKit's processes already running belong to other apps: the app's are the ones it adds.
+    let webkit_before = webkit_pids()?;
+    let app_log = sandbox.join("app.log");
+    let log = fs::File::create(&app_log).context("creating the app's log")?;
     let mut launch = Command::new(app);
     launch
         .env("OT_SOURCE", "daemon")
         .env("OTD_SOCKET", socket)
         .env("OT_APP_CACHE_DIR", sandbox.join("app-cache"))
         .env("OT_APP_SCRIPT", script)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    if let Some(tab) = scenario.tab {
-        launch.env("OT_APP_START_TAB", tab);
-    }
+        .env_remove("OT_APP_WINDOW_SIZE")
+        .stdout(log.try_clone()?)
+        .stderr(log);
+    let spawned = Instant::now();
     let mut child = launch.spawn().context("launching the app")?;
     let pid = child.id();
+    wait_for_first_view(&mut child, &app_log)?;
+    let launch_ms = spawned.elapsed().as_millis();
+    let app_before = cpu_seconds(pid)?;
+    // The app's WebKit processes (it has drawn, so they run) and their CPU so far.
+    let mut webkit_start = Vec::new();
+    let mut launch_webview_cpu = 0.0;
+    for (webkit_pid, kind) in webkit_pids()? {
+        if !webkit_before
+            .iter()
+            .any(|(before, _)| *before == webkit_pid)
+        {
+            let cpu = cpu_seconds(webkit_pid).unwrap_or(0.0);
+            if matches!(kind, WebKit::Content) {
+                launch_webview_cpu += cpu;
+            }
+            webkit_start.push((webkit_pid, cpu));
+        }
+    }
+    let seconds = seconds + 1;
     let capture = if options.time_profiler {
         let trace = sandbox.join(format!("{}.trace", scenario.name));
-        workspace::run(
-            Command::new("xcrun")
-                .args([
-                    "xctrace",
-                    "record",
-                    "--template",
-                    "Time Profiler",
-                    "--attach",
-                ])
-                .arg(pid.to_string())
-                .args(["--time-limit", &format!("{seconds}s"), "--output"])
-                .arg(&trace),
-        )?;
+        let mut recorder = Command::new("xcrun")
+            .args([
+                "xctrace",
+                "record",
+                "--template",
+                "Time Profiler",
+                "--attach",
+            ])
+            .arg(pid.to_string())
+            .args(["--time-limit", &format!("{seconds}s"), "--output"])
+            .arg(&trace)
+            .spawn()
+            .context("starting xctrace")?;
+        // xctrace says nothing when it is attached; it takes about this long.
+        sleep(Duration::from_secs(3));
+        fs::write(&go, "").context("starting the script")?;
+        let status = recorder.wait()?;
+        if !status.success() {
+            bail!("xctrace failed ({status})");
+        }
         trace
     } else {
         let file = sandbox.join(format!("{}.sample.txt", scenario.name));
-        workspace::run(
-            Command::new("sample")
-                .arg(pid.to_string())
-                .arg(seconds.to_string())
-                .arg("1")
-                .arg("-mayDie")
-                .arg("-file")
-                .arg(&file)
-                .stdout(Stdio::null()),
-        )?;
+        let sampled = sample(pid, seconds, &file, &go);
+        if let Err(err) = sampled {
+            // An app that ended before `sample` attached (a script that did not parse, say).
+            if let Some(status) = child.try_wait()? {
+                bail!(
+                    "the app exited ({status}) before the capture:\n{}",
+                    script_lines(&app_log, true)
+                );
+            }
+            return Err(err);
+        }
         file
     };
-    let app_cpu = cpu_seconds(pid)?;
+    // A script that failed has ended the app: report the step, not a capture of the wrong screen.
+    if let Some(status) = child.try_wait()? {
+        bail!(
+            "the app exited ({status}) during the capture:\n{}",
+            script_lines(&app_log, true)
+        );
+    }
+    let screenshot = if options.screenshot {
+        // A missing Screen Recording grant is not worth losing the capture over.
+        let shot = sandbox.join(format!("{}.png", scenario.name));
+        match workspace::run(Command::new("screencapture").arg("-x").arg(&shot)) {
+            Ok(()) => Some(shot),
+            Err(err) => {
+                eprintln!("profile-app: no screenshot: {err:#}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let app_cpu = cpu_seconds(pid)? - app_before;
+    let (mut webview_cpu, mut gpu_cpu) = (0.0, 0.0);
+    for (webkit_pid, kind) in webkit_pids()? {
+        if webkit_before
+            .iter()
+            .any(|(before, _)| *before == webkit_pid)
+        {
+            continue;
+        }
+        let start = webkit_start
+            .iter()
+            .find(|(started, _)| *started == webkit_pid)
+            .map_or(0.0, |(_, cpu)| *cpu);
+        let seconds = cpu_seconds(webkit_pid).unwrap_or(start) - start;
+        match kind {
+            WebKit::Content => webview_cpu += seconds,
+            WebKit::Gpu => gpu_cpu += seconds,
+        }
+    }
     let otd_cpu = cpu_seconds(daemon.id())? - otd_before;
     if !options.keep {
         let _ = child.kill();
         let _ = child.wait();
     }
+    // Its last lines say where it got to, and what a stalled step is waiting for.
+    let unfinished =
+        (!script_lines(&app_log, false).contains("done at")).then(|| script_lines(&app_log, true));
     let (main_busy_ms, symbols) = if options.time_profiler {
         (None, Vec::new())
     } else {
@@ -587,20 +751,146 @@ fn record(
         } else {
             options.symbols.iter().map(String::as_str).collect()
         };
+        let capture_ms = u64::from(seconds) * 1000;
+        let per_sample = ms_per_sample(&text, capture_ms).unwrap_or(1.0);
         let symbols = wanted
             .iter()
-            .map(|symbol| ((*symbol).to_owned(), inclusive_ms(&text, symbol)))
+            .map(|symbol| {
+                let samples = inclusive_samples(&text, symbol);
+                ((*symbol).to_owned(), scaled(samples, per_sample))
+            })
             .collect();
-        (main_thread_busy_ms(&text), symbols)
+        (main_thread_busy_ms(&text, capture_ms), symbols)
     };
     Ok(Report {
         app_cpu,
+        webview_cpu,
+        gpu_cpu,
         otd_cpu,
         main_busy_ms,
         symbols,
         capture,
+        screenshot,
+        app_log,
+        launch_ms,
+        launch_app_cpu: app_before,
+        launch_webview_cpu,
+        unfinished,
         app_pid: pid,
     })
+}
+
+/// Record `pid` with `sample` into `file`, writing `go` once it is sampling: `sample` can take
+/// well over a second to attach to the app, and a script that started on a timer could be over
+/// before then.
+fn sample(pid: u32, seconds: u32, file: &Path, go: &Path) -> anyhow::Result<()> {
+    use std::io::{BufRead, BufReader};
+    let mut child = Command::new("sample")
+        .arg(pid.to_string())
+        .arg(seconds.to_string())
+        .arg("1")
+        .arg("-mayDie")
+        .arg("-file")
+        .arg(file)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("starting sample")?;
+    let mut said = Vec::new();
+    if let Some(stderr) = child.stderr.take() {
+        for line in BufReader::new(stderr).lines() {
+            let line = line?;
+            // `Sampling process <pid> for <n> seconds …`: it is recording.
+            if line.starts_with("Sampling process") && !go.exists() {
+                fs::write(go, "").context("starting the script")?;
+            }
+            said.push(line);
+        }
+    }
+    let status = child.wait()?;
+    if !status.success() || !go.exists() {
+        bail!("sample failed ({status}):\n{}", said.join("\n"));
+    }
+    Ok(())
+}
+
+/// The script the app runs: wait for `go`, [`LEAD_MS`], the scenario's tab, then its own steps.
+fn lead_script(go: &Path, tab: Option<&str>, script: &str) -> String {
+    let mut steps = vec![format!("go:{}", go.display()), format!("sleep:{LEAD_MS}")];
+    steps.extend(tab.map(|tab| format!("tab:{tab}")));
+    if !script.is_empty() {
+        steps.push(script.to_owned());
+    }
+    steps.join(",")
+}
+
+/// Wait until the app logs its first view (the script's runner does), so the capture leaves the
+/// launch out.
+fn wait_for_first_view(child: &mut Child, log: &Path) -> anyhow::Result<()> {
+    let started = Instant::now();
+    loop {
+        if fs::read_to_string(log)
+            .unwrap_or_default()
+            .contains("ot-app script: first view")
+        {
+            return Ok(());
+        }
+        if let Some(status) = child.try_wait()? {
+            bail!(
+                "the app exited ({status}) before its first view:\n{}",
+                script_lines(log, true)
+            );
+        }
+        if started.elapsed() > Duration::from_secs(60) {
+            let _ = child.kill();
+            bail!("the app drew no view within 60 s; see {}", log.display());
+        }
+        sleep(Duration::from_millis(50));
+    }
+}
+
+/// The script's lines in the app's log (`ot-app script: …` and `ot-app: …`); with `tail`, only the
+/// last ten.
+fn script_lines(log: &Path, tail: bool) -> String {
+    let text = fs::read_to_string(log).unwrap_or_default();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| line.starts_with("ot-app"))
+        .collect();
+    let from = if tail {
+        lines.len().saturating_sub(10)
+    } else {
+        0
+    };
+    lines[from..].join("\n")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WebKit {
+    Content,
+    Gpu,
+}
+
+/// Every running WebKit content and GPU process, from `ps`.
+fn webkit_pids() -> anyhow::Result<Vec<(u32, WebKit)>> {
+    let out = workspace::output(Command::new("ps").args(["-A", "-o", "pid=,comm="]))?;
+    Ok(parse_webkit(&out))
+}
+
+fn parse_webkit(ps: &str) -> Vec<(u32, WebKit)> {
+    ps.lines()
+        .filter_map(|line| {
+            let (pid, command) = line.trim().split_once(' ')?;
+            let kind = if command.ends_with(WEBKIT_CONTENT) {
+                WebKit::Content
+            } else if command.ends_with(WEBKIT_GPU) {
+                WebKit::Gpu
+            } else {
+                return None;
+            };
+            Some((pid.parse().ok()?, kind))
+        })
+        .collect()
 }
 
 /// Every mangled Rust symbol in `text` (a word starting `_R` or `_ZN`), demangled without its hash.
@@ -678,12 +968,10 @@ fn threads(text: &str) -> Vec<(&str, Vec<&str>)> {
     threads
 }
 
-/// The main thread's busy milliseconds: its samples (one per millisecond) less those waiting in
-/// the run loop (`mach_msg2_trap`, a leaf, so each wait is counted once).
-fn main_thread_busy_ms(text: &str) -> Option<u64> {
-    let (header, lines) = threads(text).into_iter().find(|(header, _)| {
-        header.contains("com.apple.main-thread") || header.contains("Main Thread")
-    })?;
+/// The main thread's busy milliseconds: its samples less those waiting in the run loop
+/// (`mach_msg2_trap`, a leaf, so each wait is counted once), at [`ms_per_sample`].
+fn main_thread_busy_ms(text: &str, capture_ms: u64) -> Option<u64> {
+    let (header, lines) = main_thread(text)?;
     let (_, total, _) = tree_line(header)?;
     let idle: u64 = lines
         .iter()
@@ -693,12 +981,44 @@ fn main_thread_busy_ms(text: &str) -> Option<u64> {
         })
         .map(|(_, count, _)| count)
         .sum();
-    Some(total.saturating_sub(idle))
+    Some(scaled(
+        total.saturating_sub(idle),
+        ms_per_sample(text, capture_ms)?,
+    ))
 }
 
-/// The milliseconds spent in frames whose name contains `symbol`, on every thread: each outermost
+fn main_thread(text: &str) -> Option<(&str, Vec<&str>)> {
+    // The SwiftUI app's main thread is its main dispatch queue's; a Rust binary's is named `main`.
+    threads(text).into_iter().find(|(header, _)| {
+        header.contains("com.apple.main-thread")
+            || header.contains("Main Thread")
+            || header.trim_end().ends_with(": main")
+    })
+}
+
+/// How long one sample stands for. `sample` is asked for one a millisecond but takes them
+/// further apart, by an amount that varies from run to run (0.4 to 3 ms measured, OT plan
+/// 01a25c16), so a count is no time: the main thread, there for the whole capture, gives the
+/// capture's length in samples.
+fn ms_per_sample(text: &str, capture_ms: u64) -> Option<f64> {
+    let (header, _) = main_thread(text)?;
+    let (_, total, _) = tree_line(header)?;
+    #[allow(clippy::cast_precision_loss)]
+    (total > 0).then(|| capture_ms as f64 / total as f64)
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+fn scaled(samples: u64, ms_per_sample: f64) -> u64 {
+    (samples as f64 * ms_per_sample).round() as u64
+}
+
+/// The samples taken in frames whose name contains `symbol`, on every thread: each outermost
 /// occurrence counts once, so recursion and nesting are not counted twice.
-fn inclusive_ms(text: &str, symbol: &str) -> u64 {
+fn inclusive_samples(text: &str, symbol: &str) -> u64 {
     let mut total = 0;
     for (_, lines) in threads(text) {
         let mut inside: Option<usize> = None;
@@ -742,15 +1062,33 @@ Total number in stack (recursive counted multiple times):
 
     #[test]
     fn busy_is_the_main_thread_less_its_run_loop_waits() {
-        assert_eq!(main_thread_busy_ms(SAMPLE), Some(45));
+        assert_eq!(main_thread_busy_ms(SAMPLE, 100), Some(45));
+    }
+
+    #[test]
+    fn samples_taken_further_apart_count_for_more_time() {
+        // 100 samples over a 250 ms capture: each stands for 2.5 ms.
+        assert_eq!(main_thread_busy_ms(SAMPLE, 250), Some(113));
+    }
+
+    #[test]
+    fn a_rust_main_thread_is_found_by_its_name() {
+        let sample = SAMPLE.replace(
+            "Thread_1   DispatchQueue_1: com.apple.main-thread  (serial)",
+            "Thread_1: main",
+        );
+        assert_eq!(main_thread_busy_ms(&sample, 100), Some(45));
     }
 
     #[test]
     fn inclusive_time_counts_nested_frames_once_on_every_thread() {
-        assert_eq!(inclusive_ms(SAMPLE, "NSHostingView.layout"), 10);
-        assert_eq!(inclusive_ms(SAMPLE, "NSHostingView.minSize"), 30);
-        assert_eq!(inclusive_ms(SAMPLE, "FfiConverterTypeAppView.read"), 12);
-        assert_eq!(inclusive_ms(SAMPLE, "not there"), 0);
+        assert_eq!(inclusive_samples(SAMPLE, "NSHostingView.layout"), 10);
+        assert_eq!(inclusive_samples(SAMPLE, "NSHostingView.minSize"), 30);
+        assert_eq!(
+            inclusive_samples(SAMPLE, "FfiConverterTypeAppView.read"),
+            12
+        );
+        assert_eq!(inclusive_samples(SAMPLE, "not there"), 0);
     }
 
     #[test]
@@ -768,6 +1106,29 @@ Total number in stack (recursive counted multiple times):
         assert_eq!(parse_cputime("3:18.39"), Some(198.39));
         assert_eq!(parse_cputime("1:00:00.00"), Some(3600.0));
         assert_eq!(parse_cputime("x"), None);
+    }
+
+    #[test]
+    fn a_script_waits_then_opens_its_tab() {
+        let go = Path::new("/tmp/go");
+        assert_eq!(lead_script(go, None, ""), "go:/tmp/go,sleep:300");
+        assert_eq!(
+            lead_script(go, Some("chats"), "chat:Fix"),
+            "go:/tmp/go,sleep:300,tab:chats,chat:Fix"
+        );
+    }
+
+    #[test]
+    fn webkit_processes_are_found_by_their_executable() {
+        let ps = "  101 /sbin/launchd
+  202 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent
+  303 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU
+  404 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking
+";
+        assert_eq!(
+            parse_webkit(ps),
+            [(202, WebKit::Content), (303, WebKit::Gpu)]
+        );
     }
 
     #[test]

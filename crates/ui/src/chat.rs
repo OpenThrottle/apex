@@ -71,6 +71,15 @@ pub fn ChatScreen(view: ChatView, online: bool) -> Element {
             }
         };
     }
+    // Only the thread draws the turns, and a long one's take milliseconds to copy: everything else
+    // gets the view with just the newest, which is all the phase strip reads.
+    let mut view = view;
+    let turns = std::mem::take(&mut view.turns);
+    view.turns = turns.last().cloned().into_iter().collect();
+    let thread = ChatView {
+        turns,
+        ..view.clone()
+    };
     rsx! {
         div { class: if reviewing { "chat reviewing" } else { "chat" },
             if view.strip_visible {
@@ -80,13 +89,13 @@ pub fn ChatScreen(view: ChatView, online: bool) -> Element {
             if reviewing {
                 div { class: "review",
                     section { class: "review-convo", aria_label: "Conversation",
-                        Thread { view: view.clone() }
+                        Thread { view: thread }
                         ThreadFoot { view: view.clone(), online, key_: key.clone(), compact: true }
                     }
                     Review { view: view.changes.clone() }
                 }
             } else {
-                Thread { view: view.clone() }
+                Thread { view: thread }
                 if view.changes.visible {
                     ChangesPanel { view: view.changes.clone() }
                 }
@@ -207,8 +216,56 @@ fn LinkedIssues(chips: Vec<LinkedIssueChipView>, hint: Option<String>) -> Elemen
     }
 }
 
+/// How many turns a thread opens with: enough to fill the view in nearly every thread. The rest
+/// follow once these are painted, since drawing a whole page of long turns takes several times as
+/// long as drawing the ones in view (plan 01a25c16).
+const FIRST_TURNS: usize = 2;
+
+/// Answers once the page has painted what it was last sent. A page that draws no frames (a hidden
+/// window) answers a moment later instead.
+const AFTER_PAINT: &str = r"
+let told = false;
+const tell = () => { if (!told) { told = true; dioxus.send(true); } };
+requestAnimationFrame(() => setTimeout(tell, 0));
+setTimeout(tell, 250);
+";
+
+/// How many of a thread's oldest turns wait until its newest are painted: none once `drawn`.
+fn held_back(turns: usize, drawn: bool) -> usize {
+    if drawn {
+        0
+    } else {
+        turns.saturating_sub(FIRST_TURNS)
+    }
+}
+
 #[component]
 pub(crate) fn Thread(view: ChatView) -> Element {
+    // The chat whose turns are all drawn, and the wait for the first paint of one that is not.
+    let mut drawn = use_signal(|| None::<String>);
+    let mut waiting = use_signal(|| None::<dioxus::core::Task>);
+    let chat_id = view.chat_id.clone();
+    let held = held_back(view.turns.len(), *drawn.read() == chat_id);
+    let holding = held > 0;
+    let has_turns = !view.turns.is_empty();
+    use_effect(use_reactive!(|(chat_id, has_turns, holding)| {
+        if let Some(wait) = waiting.take() {
+            wait.cancel();
+        }
+        if !has_turns || *drawn.peek() == chat_id {
+            return;
+        }
+        if !holding {
+            drawn.set(chat_id);
+            return;
+        }
+        waiting.set(Some(spawn(async move {
+            let mut painted = document::eval(AFTER_PAINT);
+            // Whatever it says: a page that cannot tell still gets its turns.
+            let _ = painted.recv::<bool>().await;
+            drawn.set(chat_id);
+        })));
+    }));
     rsx! {
         // column-reverse keeps the newest content in view without any scrolling code.
         div { class: "thread",
@@ -218,7 +275,7 @@ pub(crate) fn Thread(view: ChatView) -> Element {
                 }
                 if view.loading_earlier {
                     div { class: "list-footer", span { class: "spinner", "Loading earlier…" } }
-                } else if view.can_load_earlier {
+                } else if view.can_load_earlier && !holding {
                     div { class: "list-footer",
                         button { class: "btn", onclick: move |_| send(Intent::LoadEarlierTurns), "Load earlier" }
                     }
@@ -234,7 +291,7 @@ pub(crate) fn Thread(view: ChatView) -> Element {
                         }
                     }
                 }
-                for turn in view.turns.iter() {
+                for turn in view.turns.iter().skip(held) {
                     Fragment { key: "{turn.id}",
                         if let Some(divider) = &turn.divider {
                             SessionDivider { divider: divider.clone() }
@@ -1419,5 +1476,13 @@ mod tests {
         }
         let mut dom = VirtualDom::new(root);
         dom.rebuild_in_place();
+    }
+
+    #[test]
+    fn a_thread_opens_with_its_newest_turns_and_then_shows_them_all() {
+        assert_eq!(held_back(20, false), 20 - FIRST_TURNS);
+        assert_eq!(held_back(FIRST_TURNS, false), 0);
+        assert_eq!(held_back(0, false), 0);
+        assert_eq!(held_back(20, true), 0);
     }
 }

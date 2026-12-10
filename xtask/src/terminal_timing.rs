@@ -4,7 +4,7 @@
 //!
 //! Echo is `keydown` to the next `fed` (the bytes are in the widget) and the next `painted`; an
 //! open or a tab switch is the ask (`open.asked`, `switch.asked`) to the first occurrence of each
-//! hop after it.
+//! hop after it; `pane.shown` is every time a terminal comes into view, however it was asked.
 
 use std::collections::BTreeMap;
 use std::io::Read as _;
@@ -65,7 +65,7 @@ fn report(app: &str, events: &[&Event]) {
             .collect();
         print_row(&format!("echo: keydown -> {target}"), echo);
     }
-    for ask in ["open.asked", "switch.asked"] {
+    for ask in ["open.asked", "switch.asked", "pane.shown"] {
         let starts: Vec<usize> = events
             .iter()
             .enumerate()

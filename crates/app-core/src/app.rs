@@ -3190,8 +3190,13 @@ impl App {
             task_id: change.task_id,
             status: change.status,
         });
-        // The Loops view's running loops and chain entries show their task position.
-        let queue_effects = self.loops.update(loops::Event::RunMoved);
+        // The Loops view's running loops and chain entries show their task position. No other
+        // screen does, and opening Loops reads it again.
+        let queue_effects = if self.stack.last() == Some(&Route::Loops) {
+            self.loops.update(loops::Event::RunMoved)
+        } else {
+            Vec::new()
+        };
         // The sidebar's live plans follow every task, whichever screen is open.
         let mut effects = self.live_plans.update(sidebar::Event::TaskStatus {
             plan_id: change.plan_id,
@@ -3366,6 +3371,10 @@ impl App {
             Change::ChainChanged(_) | Change::LoopChanged(_)
         ) {
             let mut effects = self.loops.update(loops::Event::Refresh);
+            // A loop starting or ending moves its plan in or out of the sidebar's live list.
+            if let Change::LoopChanged(_) = event.change {
+                effects.extend(self.live_plans.update(sidebar::Event::Refresh));
+            }
             effects.push(Effect::Persist);
             return effects;
         }
@@ -7611,7 +7620,7 @@ mod tests {
         let view = app.view();
         assert_eq!(view.sidebar_tab, Tab::Usage);
         assert!(!view.live_plans[0].selected);
-        // A task finishing on the stream updates the row and reads the list again.
+        // A task finishing on the stream updates the row and leaves the read for later.
         let effects = app.update(Event::StatusChanged(TaskStatusChanged {
             event_id: 1,
             plan_id,
@@ -7619,19 +7628,105 @@ mod tests {
             status: WorkStatus::Completed,
             at: ot_client::domain::UnixMillis(0),
         }));
-        assert!(effects.contains(&Effect::LoadLivePlans { generation: 2 }));
+        assert!(!effects.contains(&Effect::LoadLivePlans { generation: 2 }));
+        assert!(effects.contains(&Effect::LivePlansDebounce {
+            delay: sidebar::LIVE_PLANS_PAUSE,
+        }));
         assert_eq!(app.view().live_plans[0].note, "1/2");
-        // A plan's runs changing (a run went stale) reads it again too, once the read lands.
-        assert!(
+        // A loop starting or ending reads it again at once; a plan's runs changing meanwhile (a
+        // run went stale) folds into that read.
+        let mut changed = |event_id, change| {
             app.update(Event::EntityChanged(EntityChanged {
-                event_id: 2,
-                change: Change::PlanRunsChanged(plan_id),
+                event_id,
+                change,
                 at: ot_client::domain::UnixMillis(0),
             }))
-            .iter()
-            .all(|e| *e != Effect::LoadLivePlans { generation: 3 }),
+        };
+        let loop_id = ot_client::domain::LoopId::new_v7();
+        assert!(
+            changed(2, Change::LoopChanged(loop_id))
+                .contains(&Effect::LoadLivePlans { generation: 2 })
+        );
+        assert!(
+            changed(3, Change::PlanRunsChanged(plan_id))
+                .iter()
+                .all(|e| *e != Effect::LoadLivePlans { generation: 3 }),
             "folded into the read in flight"
         );
+    }
+
+    #[test]
+    fn a_task_moving_reads_the_loops_only_while_they_are_on_screen() {
+        use ot_client::domain::{
+            Loop, LoopId, LoopOrigin, LoopSettings, LoopState, TaskId, UnixMillis,
+        };
+
+        let mut app = App::new(AppConfig::default(), None, 0);
+        app.update(Event::Connection(ConnectionEvent::Connected));
+        let loaded = |app: &mut App, effects: Vec<Effect>, plan_id| {
+            let generation = effects
+                .iter()
+                .find_map(|e| match e {
+                    Effect::LoadLoops { generation } => Some(*generation),
+                    _ => None,
+                })
+                .expect("a read of the loops");
+            app.update(Event::Loops(loops::Event::Loaded {
+                generation,
+                overview: ot_client::LoopsOverview {
+                    max_concurrent: 1,
+                    active: vec![ot_client::LoopItem {
+                        looped: Loop {
+                            id: LoopId::new_v7(),
+                            plan_id,
+                            state: LoopState::Running,
+                            origin: LoopOrigin::User,
+                            parent_loop_id: None,
+                            depth: 0,
+                            access_cap: None,
+                            settings: LoopSettings::default(),
+                            failure_reason: None,
+                            created_at: UnixMillis(0),
+                            updated_at: UnixMillis(0),
+                            started_at: None,
+                            finished_at: None,
+                        },
+                        title: "p".to_owned(),
+                        tasks_done: 0,
+                        tasks_total: 1,
+                        attempts: 1,
+                        run_id: None,
+                        run_status: None,
+                        chain_id: None,
+                    }],
+                    paused: Vec::new(),
+                    recent: Vec::new(),
+                    chains: Vec::new(),
+                },
+            }));
+        };
+        let plan_id = ot_client::domain::PlanId::new_v7();
+        let moved = |app: &mut App| {
+            app.update(Event::StatusChanged(TaskStatusChanged {
+                event_id: 1,
+                plan_id,
+                task_id: TaskId::new_v7(),
+                status: WorkStatus::Completed,
+                at: UnixMillis(0),
+            }))
+        };
+        let reads = |effects: &[Effect]| {
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::LoadLoops { .. }))
+        };
+        let effects = app.update(Event::StatusSubscribed);
+        loaded(&mut app, effects, plan_id);
+        assert!(!reads(&moved(&mut app)), "Plans is on screen");
+        // Opening Loops reads what was skipped.
+        let effects = app.update(Event::Intent(Intent::OpenTab { tab: Tab::Loops }));
+        loaded(&mut app, effects, plan_id);
+        assert!(reads(&moved(&mut app)));
     }
 
     #[test]

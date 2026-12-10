@@ -7,7 +7,7 @@ mod multi_repo;
 use std::time::Instant;
 
 use ot_client::domain::{
-    Patch, PlanId, PlanPatch, ProjectPatch, Repository, SettingKey, SettingsScope,
+    Patch, PlanId, PlanPatch, ProjectPatch, Repository, SearchResults, SettingKey, SettingsScope,
 };
 use ot_client::{McpInstanceRef, PathUpdate, ProjectSummary, WakeSettingUpdate};
 
@@ -498,14 +498,15 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::Run(event));
         }
         Effect::Search { query } => {
-            let event = match client.search_query(query.clone()).await {
-                Ok(results) => search::Event::Results { query, results },
-                Err(failure) => {
-                    out.failed(&failure);
-                    search::Event::Failed { query, failure }
-                }
-            };
-            out.send(Event::Search(event));
+            let search = |wait| client.search_query(query.clone(), wait);
+            search_then_refine(search, out, |answer| {
+                let query = query.clone();
+                Event::Search(match answer {
+                    Ok(results) => search::Event::Results { query, results },
+                    Err(failure) => search::Event::Failed { query, failure },
+                })
+            })
+            .await;
         }
         Effect::LoadUsage {
             range,
@@ -544,31 +545,32 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::Commander(event));
         }
         Effect::CommanderSearch { query, generation } => {
-            let event = match client.search_query(query).await {
-                Ok(results) => commander::Event::SearchAnswered {
-                    generation,
-                    results,
-                },
-                Err(failure) => {
-                    out.failed(&failure);
-                    commander::Event::SearchFailed { generation }
-                }
-            };
-            out.send(Event::Commander(event));
+            let search = |wait| client.search_query(query.clone(), wait);
+            search_then_refine(search, out, |answer| {
+                Event::Commander(match answer {
+                    Ok(results) => commander::Event::SearchAnswered {
+                        generation,
+                        results,
+                    },
+                    Err(_) => commander::Event::SearchFailed { generation },
+                })
+            })
+            .await;
         }
         Effect::SearchChats { query, generation } => {
-            let event = match client.search_chats(query.clone()).await {
-                Ok(results) => chat_list::Event::FilterAnswered {
-                    generation,
-                    query,
-                    results,
-                },
-                Err(failure) => {
-                    out.failed(&failure);
-                    chat_list::Event::FilterFailed { generation, query }
-                }
-            };
-            out.send(Event::ChatList(event));
+            let search = |wait| client.search_chats(query.clone(), wait);
+            search_then_refine(search, out, |answer| {
+                let query = query.clone();
+                Event::ChatList(match answer {
+                    Ok(results) => chat_list::Event::FilterAnswered {
+                        generation,
+                        query,
+                        results,
+                    },
+                    Err(_) => chat_list::Event::FilterFailed { generation, query },
+                })
+            })
+            .await;
         }
         Effect::LoadSlashSkills {
             checkout_ids,
@@ -1645,13 +1647,13 @@ pub(crate) async fn perform<C: AppClient>(
             generation,
         } => {
             let loaded = async {
-                let chat = if before.is_none() {
-                    client.chat_get(chat_id).await?
-                } else {
-                    None
+                let row = async {
+                    match before {
+                        None => client.chat_get(chat_id).await,
+                        Some(_) => Ok(None),
+                    }
                 };
-                let page = client.chat_turns(chat_id, before, None).await?;
-                Ok::<_, ClientFailure>((chat, page))
+                tokio::try_join!(row, client.chat_turns(chat_id, before, None))
             }
             .await;
             let event = match loaded {
@@ -2663,6 +2665,7 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::PrepareNotifications
         | Effect::CommanderDebounce { .. }
         | Effect::ChatFilterDebounce { .. }
+        | Effect::LivePlansDebounce { .. }
         | Effect::ScopedChatsDebounce { .. }
         | Effect::FileMentionDebounce { .. }
         | Effect::TerminalSearchDebounce { .. }
@@ -2850,6 +2853,29 @@ async fn save_project<C: AppClient>(
     Ok((summary, avatar_failure))
 }
 
+/// Search and send the answer. When it is keyword-only because the embedding model is still
+/// loading, ask again, waiting for the model, and send that answer too: the screens drop it if the
+/// query has changed since. If asking again fails, the keyword answer stands.
+async fn search_then_refine<F: Future<Output = Fallible<SearchResults>>>(
+    search: impl Fn(bool) -> F,
+    out: &Out,
+    event: impl Fn(Fallible<SearchResults>) -> Event,
+) {
+    let answer = search(false).await;
+    if let Err(failure) = &answer {
+        out.failed(failure);
+    }
+    let loading = matches!(&answer, Ok(results) if results.model_loading);
+    out.send(event(answer));
+    if !loading {
+        return;
+    }
+    match search(true).await {
+        Ok(results) => out.send(event(Ok(results))),
+        Err(failure) => out.failed(&failure),
+    }
+}
+
 async fn load_usage<C: AppClient>(
     client: &C,
     range: ot_client::domain::UsageRange,
@@ -2871,4 +2897,86 @@ async fn load_usage<C: AppClient>(
         }
     };
     out.send(Event::Usage(event));
+}
+
+#[cfg(test)]
+mod search_tests {
+    use std::cell::RefCell;
+
+    use ot_client::domain::SearchMode;
+
+    use super::*;
+
+    fn results(mode: SearchMode, model_loading: bool) -> SearchResults {
+        SearchResults {
+            mode,
+            reason: None,
+            model_loading,
+            hits: Vec::new(),
+        }
+    }
+
+    /// The modes sent to the screen and the `wait` of each call made.
+    async fn run(
+        mode: SearchMode,
+        model_loading: bool,
+        refined: Fallible<SearchResults>,
+    ) -> (Vec<SearchMode>, Vec<bool>) {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let calls = RefCell::new(Vec::new());
+        let search = |wait| {
+            calls.borrow_mut().push(wait);
+            let answer = if wait {
+                refined.clone()
+            } else {
+                Ok(results(mode, model_loading))
+            };
+            async move { answer }
+        };
+        search_then_refine(search, &Out(tx), |answer| {
+            Event::Search(search::Event::Results {
+                query: "q".to_owned(),
+                results: answer.expect("only successes are sent"),
+            })
+        })
+        .await;
+        let mut sent = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            if let Event::Search(search::Event::Results { results, .. }) = event {
+                sent.push(results.mode);
+            }
+        }
+        (sent, calls.into_inner())
+    }
+
+    #[tokio::test]
+    async fn a_keyword_answer_while_the_model_loads_is_followed_by_the_full_one() {
+        use SearchMode::{Hybrid, Lexical};
+        let hybrid = || Ok(results(Hybrid, false));
+        assert_eq!(
+            run(Lexical, true, hybrid()).await,
+            (vec![Lexical, Hybrid], vec![false, true])
+        );
+        assert_eq!(
+            run(Hybrid, false, hybrid()).await,
+            (vec![Hybrid], vec![false]),
+            "nothing to refine"
+        );
+        assert_eq!(
+            run(Lexical, false, hybrid()).await,
+            (vec![Lexical], vec![false]),
+            "no model to wait for"
+        );
+        let failed = Err(ClientFailure {
+            kind: FailureKind::Other,
+            message: "broken".to_owned(),
+            field: None,
+            conflict: None,
+        });
+        assert_eq!(
+            run(Lexical, true, failed).await,
+            (vec![Lexical], vec![false, true]),
+            "the keyword answer stands"
+        );
+    }
 }

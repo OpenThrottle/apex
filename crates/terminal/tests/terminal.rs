@@ -490,7 +490,10 @@ async fn a_shell_reports_its_title_and_foreground_program() {
         .await
         .expect("write");
     let wait = async {
-        while t.title().as_deref() != Some("hello") || t.foreground_program().is_none() {
+        // Between the shell's fork and the job's exec the job still carries the shell's name.
+        while t.title().as_deref() != Some("hello")
+            || t.foreground_program().as_deref() != Some("sleep")
+        {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };

@@ -1,0 +1,903 @@
+//! `OT_APP_SCRIPT`: a scripted run of the app, for profiling (`cargo xtask profile-app`, OT plan
+//! 01a25c16). A script is comma-separated steps; each waits for its target to be on screen, acts,
+//! and then waits for what it did to show, so a capture records what the scenario says it does.
+//! A step that cannot find its target, or whose effect never shows, fails the run within
+//! [`STEP_TIMEOUT`] with what it was waiting for: the SwiftUI driver this replaces failed silently.
+//!
+//! This decides; a UI runs it. It asks [`Script::next`] with each new view, sends the intents it
+//! gets, does the page steps ([`PageStep`]: typing into a field, scrolling the transcript,
+//! resizing the terminal panel), which only the page can, and reports them with
+//! [`Script::page_done`].
+//!
+//! Steps: `go:<path>` waits until that file exists (`profile-app` creates it once its recorder
+//! is attached, so the capture holds every step after it); `sleep:<ms>`;
+//! `tab:<plans|loops|chats|scheduled|projects|repositories|issues|search|usage|settings>`;
+//! `chat:<title prefix>` opens a thread from the Threads list, `chat:<full id>` any thread;
+//! `send:<text>` sends a message once the composer can; `type:<text>`, `filtertype:<text>`,
+//! `palettetype:<text>` and `schedtype:<text>` type into the composer, the Plans title filter, the
+//! ⌘K palette (opening it) or the schedule editor's Name one character at a time, [`KEYSTROKE`]
+//! apart, as input events on the page's field; `earlier` loads earlier turns; `scroll:top|bottom`
+//! jumps the transcript; `shown` waits until a turn of it is drawn in view; `plan:<id>` opens a
+//! plan; `task:<n>` its n-th task; `tasknext` steps to the next task (J); `newterm` opens a
+//! terminal, `termnext` focuses the next tab, `termsend:<text>` types into the focused one (`\n`
+//! is Return) and `panel:<px>` sets the terminal panel's height; `query:<text>` searches; `sched`
+//! opens the first schedule and `schedit` its editor; `startrun` starts a run of the open plan
+//! and waits for its run screen (`profile-app` sets that plan's driver to `stub` first);
+//! `provider:<id>` filters Usage to one provider.
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+use crate::app::{AppView, Intent, ScreenView, Tab};
+use crate::chat_list::ChatListView;
+use crate::conversation::ChatView;
+use crate::stepper::StepDirection;
+
+/// How long a step may wait for its target or its effect before the run fails.
+pub const STEP_TIMEOUT: Duration = Duration::from_secs(20);
+/// The gap between two typed characters: faster than a person, slower than a frame.
+pub const KEYSTROKE: Duration = Duration::from_millis(120);
+/// How long a step waits before the run's log says what it waits for.
+pub const STALL_NOTE: Duration = Duration::from_secs(2);
+/// How often `go:` looks for its file.
+const GO_POLL: Duration = Duration::from_millis(50);
+/// How soon a page step that found nothing is tried again.
+const PAGE_RETRY: Duration = Duration::from_millis(100);
+
+/// A field the page types into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    Composer,
+    PlansFilter,
+    Commander,
+    ScheduleName,
+}
+
+impl Field {
+    /// The field's CSS selector on the page.
+    pub fn selector(self) -> &'static str {
+        match self {
+            Self::Composer => "#composer-input",
+            Self::PlansFilter => "#plans-filter",
+            Self::Commander => ".cmd-input",
+            Self::ScheduleName => "#schedule-name",
+        }
+    }
+}
+
+/// Which end of the transcript to jump to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge {
+    Top,
+    Bottom,
+}
+
+/// A step only the page can do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PageStep {
+    /// Set the field's value to `text` and fire an input event, as a keystroke does.
+    Type { field: Field, text: String },
+    /// Jump the open transcript to one end.
+    Scroll(Edge),
+    /// Set the terminal panel's height, as a drag of its edge does.
+    PanelHeight(u32),
+    /// Done once a turn of the open transcript is drawn inside its visible area: the check for a
+    /// conversation that opens blank until it is scrolled.
+    TranscriptShown,
+}
+
+/// What a UI does next.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Next {
+    /// Send these, then ask again.
+    Send(Vec<Intent>),
+    /// Do this in the page, then report it with [`Script::page_done`] and ask again.
+    Page(PageStep),
+    /// Wait this long, then ask again.
+    Sleep(Duration),
+    /// Ask again with the next view, or at `until` if none comes first.
+    Wait { until: Instant },
+    /// The run failed: say so and stop.
+    Failed(String),
+    /// Every step ran.
+    Done,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Step {
+    Go(std::path::PathBuf),
+    Sleep(Duration),
+    Tab(Tab),
+    Chat(String),
+    Send(String),
+    Type(Field, String),
+    OpenCommander,
+    /// The field's text reached the view: the typing really went through.
+    Echo(Field, String),
+    Earlier,
+    Scroll(Edge),
+    Shown,
+    Plan(String),
+    Task(usize),
+    TaskNext,
+    NewTerminal,
+    NextTerminal,
+    TerminalSend(String),
+    Panel(u32),
+    Query(String),
+    Schedule,
+    ScheduleEditor,
+    StartRun,
+    Provider(String),
+}
+
+/// What a sent step waits to see.
+#[derive(Clone, Debug, PartialEq)]
+enum Check {
+    Tab(Tab),
+    ChatOpen(String),
+    CommanderOpen,
+    MoreTurns(usize),
+    PlanOpen(String),
+    TaskOpen(String),
+    TaskOtherThan(String),
+    MoreTerminals(usize),
+    FocusOtherThan(Option<String>),
+    SearchQuery(String),
+    ScheduleOpen(String),
+    ScheduleEditorOpen,
+    RunOpen(String),
+    Provider(String),
+}
+
+/// What a step does on the view it is given.
+enum Act {
+    NotYet(String),
+    /// Not yet, and no view will say when: look again after a moment.
+    Poll(String),
+    Send(Vec<Intent>, Option<Check>),
+    Page(PageStep),
+    Sleep(Duration),
+    Done,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Phase {
+    Acting,
+    Checking(Check),
+    /// The page step ran and found nothing: retry after a moment.
+    PageMissed(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Running {
+    /// 1-based.
+    number: usize,
+    label: String,
+    step: Step,
+    started: Instant,
+    phase: Phase,
+    why: String,
+    /// [`Script::take_stall`] has reported this step.
+    stall_noted: bool,
+}
+
+/// A parsed `OT_APP_SCRIPT` and where its run is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Script {
+    steps: VecDeque<(String, Step)>,
+    total: usize,
+    running: Option<Running>,
+    /// The steps that finished since [`Script::take_finished`] last ran, for the run's log.
+    finished: Vec<String>,
+}
+
+impl Script {
+    /// Parse a script; an unknown or malformed step is an error naming it.
+    pub fn parse(script: &str) -> Result<Self, String> {
+        let mut steps = VecDeque::new();
+        for raw in script.split(',').filter(|step| !step.trim().is_empty()) {
+            for step in expand(raw)? {
+                steps.push_back(step);
+            }
+        }
+        let total = steps.len();
+        Ok(Self {
+            steps,
+            total,
+            running: None,
+            finished: Vec::new(),
+        })
+    }
+
+    /// The script has no steps.
+    pub fn is_empty(&self) -> bool {
+        self.total == 0
+    }
+
+    /// The steps that finished since the last call, oldest first, each as `n/total label`, for
+    /// the run's log. A step that is a [`Next::Sleep`] is last, and finished once the sleep is.
+    pub fn take_finished(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.finished)
+    }
+
+    /// Once per step, when it has waited [`STALL_NOTE`] or longer (`go:` aside): what it waits
+    /// for, for the run's log, so a capture that ends first still says why.
+    pub fn take_stall(&mut self, now: Instant) -> Option<String> {
+        let running = self.running.as_mut()?;
+        if running.stall_noted
+            || matches!(running.step, Step::Go(_))
+            || now.duration_since(running.started) < STALL_NOTE
+        {
+            return None;
+        }
+        running.stall_noted = true;
+        Some(format!(
+            "step {} `{}` still waiting: {}",
+            running.number, running.label, running.why
+        ))
+    }
+
+    /// What to do now, on `view` (the latest; `None` before the first).
+    pub fn next(&mut self, view: Option<&AppView>, now: Instant) -> Next {
+        loop {
+            if self.running.is_none() {
+                let Some((label, step)) = self.steps.pop_front() else {
+                    return Next::Done;
+                };
+                self.running = Some(Running {
+                    number: self.total - self.steps.len(),
+                    label,
+                    step,
+                    started: now,
+                    phase: Phase::Acting,
+                    why: "the first view".to_owned(),
+                    stall_noted: false,
+                });
+            }
+            let Some(running) = self.running.as_mut() else {
+                return Next::Done;
+            };
+            let deadline = running.started + STEP_TIMEOUT;
+            let Some(view) = view else {
+                return wait_or_fail(running, deadline, now);
+            };
+            match running.phase.clone() {
+                Phase::Checking(check) => match check.unmet(view) {
+                    None => self.finish(),
+                    Some(why) => {
+                        running.why = why;
+                        return wait_or_fail(running, deadline, now);
+                    }
+                },
+                Phase::PageMissed(why) => {
+                    running.why = why;
+                    if now >= deadline {
+                        return wait_or_fail(running, deadline, now);
+                    }
+                    running.phase = Phase::Acting;
+                    return Next::Wait {
+                        until: (now + PAGE_RETRY).min(deadline),
+                    };
+                }
+                Phase::Acting => match running.step.act(view) {
+                    Act::NotYet(why) => {
+                        running.why = why;
+                        return wait_or_fail(running, deadline, now);
+                    }
+                    Act::Poll(why) => {
+                        running.why = why;
+                        if now >= deadline {
+                            return wait_or_fail(running, deadline, now);
+                        }
+                        return Next::Wait {
+                            until: (now + GO_POLL).min(deadline),
+                        };
+                    }
+                    Act::Send(intents, check) => {
+                        match check {
+                            Some(check) => running.phase = Phase::Checking(check),
+                            None => self.finish(),
+                        }
+                        return Next::Send(intents);
+                    }
+                    Act::Page(step) => return Next::Page(step),
+                    Act::Sleep(pause) => {
+                        self.finish();
+                        return Next::Sleep(pause);
+                    }
+                    Act::Done => self.finish(),
+                },
+            }
+        }
+    }
+
+    /// The page step [`Script::next`] asked for ran: `Ok`, or `Err` with what it did not find
+    /// (tried again until the step times out).
+    pub fn page_done(&mut self, result: Result<(), String>) {
+        match result {
+            Ok(()) => self.finish(),
+            Err(why) => {
+                if let Some(running) = self.running.as_mut() {
+                    running.why.clone_from(&why);
+                    running.phase = Phase::PageMissed(why);
+                }
+            }
+        }
+    }
+
+    fn finish(&mut self) {
+        if let Some(running) = self.running.take() {
+            self.finished.push(format!(
+                "{}/{} {}",
+                running.number, self.total, running.label
+            ));
+        }
+    }
+}
+
+fn wait_or_fail(running: &Running, deadline: Instant, now: Instant) -> Next {
+    if now >= deadline {
+        Next::Failed(format!(
+            "step {} `{}` gave up after {} s: {}",
+            running.number,
+            running.label,
+            STEP_TIMEOUT.as_secs(),
+            running.why
+        ))
+    } else if running.stall_noted || matches!(running.step, Step::Go(_)) {
+        Next::Wait { until: deadline }
+    } else {
+        // Also wake when the step has waited long enough to log what for.
+        Next::Wait {
+            until: deadline.min(running.started + STALL_NOTE),
+        }
+    }
+}
+
+/// One written step as the steps it runs: a typing step is one per keystroke.
+fn expand(raw: &str) -> Result<Vec<(String, Step)>, String> {
+    let (verb, arg) = raw.split_once(':').unwrap_or((raw, ""));
+    let one = |step| Ok(vec![(raw.to_owned(), step)]);
+    let typing = |field: Field, first: Vec<(String, Step)>| {
+        let mut out = first;
+        let chars: Vec<char> = arg.chars().collect();
+        if chars.is_empty() {
+            return Err(format!("`{raw}` types nothing"));
+        }
+        for end in 1..=chars.len() {
+            if end > 1 {
+                out.push((format!("{verb} (pause)"), Step::Sleep(KEYSTROKE)));
+            }
+            let text: String = chars[..end].iter().collect();
+            out.push((format!("{verb}:{text}"), Step::Type(field, text)));
+        }
+        if field != Field::Composer {
+            out.push((format!("{verb} (echo)"), Step::Echo(field, arg.to_owned())));
+        }
+        Ok(out)
+    };
+    match verb {
+        "go" if !arg.is_empty() => one(Step::Go(arg.into())),
+        "sleep" => arg
+            .parse()
+            .map(|ms| vec![(raw.to_owned(), Step::Sleep(Duration::from_millis(ms)))])
+            .map_err(|_| format!("`{raw}`: sleep takes milliseconds")),
+        "tab" => one(Step::Tab(
+            tab_named(arg).ok_or_else(|| format!("`{raw}`: no tab `{arg}`"))?,
+        )),
+        "chat" if !arg.is_empty() => one(Step::Chat(arg.to_owned())),
+        "send" if !arg.is_empty() => one(Step::Send(arg.to_owned())),
+        "type" => typing(Field::Composer, Vec::new()),
+        "filtertype" => typing(Field::PlansFilter, Vec::new()),
+        "schedtype" => typing(Field::ScheduleName, Vec::new()),
+        "palettetype" => typing(
+            Field::Commander,
+            vec![
+                ("opencommander".to_owned(), Step::OpenCommander),
+                ("opencommander (pause)".to_owned(), Step::Sleep(KEYSTROKE)),
+            ],
+        ),
+        "earlier" => one(Step::Earlier),
+        "scroll" => match arg {
+            "top" => one(Step::Scroll(Edge::Top)),
+            "bottom" => one(Step::Scroll(Edge::Bottom)),
+            _ => Err(format!("`{raw}`: scroll to `top` or `bottom`")),
+        },
+        "shown" => one(Step::Shown),
+        "plan" if !arg.is_empty() => one(Step::Plan(arg.to_owned())),
+        "task" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Task(n)),
+            _ => Err(format!("`{raw}`: task takes a number from 1")),
+        },
+        "tasknext" => one(Step::TaskNext),
+        "newterm" => one(Step::NewTerminal),
+        "termnext" => one(Step::NextTerminal),
+        "termsend" if !arg.is_empty() => one(Step::TerminalSend(arg.replace("\\n", "\n"))),
+        "panel" => arg
+            .parse()
+            .map(|px| vec![(raw.to_owned(), Step::Panel(px))])
+            .map_err(|_| format!("`{raw}`: panel takes a height in pixels")),
+        "query" if !arg.is_empty() => one(Step::Query(arg.to_owned())),
+        "sched" => one(Step::Schedule),
+        "schedit" => one(Step::ScheduleEditor),
+        "startrun" => one(Step::StartRun),
+        "provider" if !arg.is_empty() => one(Step::Provider(arg.to_owned())),
+        _ => Err(format!("unknown script step `{raw}`")),
+    }
+}
+
+fn tab_named(name: &str) -> Option<Tab> {
+    Some(match name {
+        "plans" => Tab::Plans,
+        "loops" => Tab::Loops,
+        "chats" | "threads" => Tab::Chats,
+        "scheduled" => Tab::Scheduled,
+        "projects" => Tab::Projects,
+        "repositories" => Tab::Repositories,
+        "issues" => Tab::Issues,
+        "search" => Tab::Search,
+        "usage" => Tab::Usage,
+        "settings" => Tab::Settings,
+        _ => return None,
+    })
+}
+
+/// The conversation on screen, beside the list or on its own.
+fn open_chat(view: &AppView) -> Option<&ChatView> {
+    match &view.screen {
+        ScreenView::ChatList {
+            selected: Some(chat),
+            ..
+        }
+        | ScreenView::Chat { view: chat, .. } => Some(chat),
+        _ => None,
+    }
+}
+
+fn chat_list(view: &AppView) -> Option<&ChatListView> {
+    match &view.screen {
+        ScreenView::ChatList { view, .. } | ScreenView::Chat { list: view, .. } => Some(view),
+        _ => None,
+    }
+}
+
+/// A full UUID, as ids are written.
+fn is_id(text: &str) -> bool {
+    text.len() == 36
+        && text.char_indices().all(|(i, c)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                c == '-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        })
+}
+
+const NO_CHAT: &str = "no conversation on screen";
+
+impl Step {
+    fn act(&self, view: &AppView) -> Act {
+        let not_yet = |why: &str| Act::NotYet(why.to_owned());
+        match self {
+            Self::Go(path) => {
+                if path.exists() {
+                    Act::Done
+                } else {
+                    Act::Poll(format!("no {} yet", path.display()))
+                }
+            }
+            Self::Sleep(pause) => Act::Sleep(*pause),
+            Self::Tab(tab) => {
+                Act::Send(vec![Intent::OpenTab { tab: *tab }], Some(Check::Tab(*tab)))
+            }
+            // A full id opens the thread wherever it is, listed or not (a plan's chat, a settled one).
+            Self::Chat(id) if is_id(id) => Act::Send(
+                vec![Intent::OpenChat {
+                    chat_id: Some(id.clone()),
+                }],
+                Some(Check::ChatOpen(id.clone())),
+            ),
+            Self::Chat(prefix) => {
+                let Some(list) = chat_list(view) else {
+                    return not_yet("the Threads list is not on screen");
+                };
+                let row = list
+                    .sections
+                    .iter()
+                    .flat_map(|section| &section.rows)
+                    .find(|row| row.title.starts_with(prefix.as_str()));
+                match row {
+                    Some(row) => Act::Send(
+                        vec![Intent::OpenChat {
+                            chat_id: Some(row.id.clone()),
+                        }],
+                        Some(Check::ChatOpen(row.id.clone())),
+                    ),
+                    None => Act::NotYet(format!(
+                        "no thread titled `{prefix}…` in the loaded Threads list"
+                    )),
+                }
+            }
+            Self::Send(text) => match open_chat(view) {
+                Some(chat) if chat.composer.ready && chat.composer.can_edit => Act::Send(
+                    vec![
+                        Intent::SetChatDraft { text: text.clone() },
+                        Intent::SendChat,
+                    ],
+                    None,
+                ),
+                Some(_) => not_yet("the composer cannot send yet"),
+                None => not_yet(NO_CHAT),
+            },
+            Self::Type(field, text) => {
+                let ready = match field {
+                    Field::Composer => open_chat(view).is_some(),
+                    Field::PlansFilter => matches!(view.screen, ScreenView::Plans { .. }),
+                    Field::Commander => view.commander.is_some(),
+                    Field::ScheduleName => {
+                        matches!(view.screen, ScreenView::ScheduleEditor { .. })
+                    }
+                };
+                if ready {
+                    Act::Page(PageStep::Type {
+                        field: *field,
+                        text: text.clone(),
+                    })
+                } else {
+                    Act::NotYet(format!("{} is not on screen", field.selector()))
+                }
+            }
+            Self::Echo(field, text) => {
+                let shown = match (field, &view.screen) {
+                    (Field::PlansFilter, ScreenView::Plans { view }) => Some(&view.title),
+                    (Field::Commander, _) => view.commander.as_ref().map(|c| &c.query),
+                    (Field::ScheduleName, ScreenView::ScheduleEditor { view, .. }) => {
+                        Some(&view.name)
+                    }
+                    _ => None,
+                };
+                if shown == Some(text) {
+                    Act::Done
+                } else {
+                    Act::NotYet(format!(
+                        "the typed `{text}` did not reach the view (it shows {shown:?})"
+                    ))
+                }
+            }
+            Self::OpenCommander => {
+                Act::Send(vec![Intent::OpenCommander], Some(Check::CommanderOpen))
+            }
+            Self::Earlier => match open_chat(view) {
+                Some(chat) if chat.can_load_earlier && !chat.loading_earlier => Act::Send(
+                    vec![Intent::LoadEarlierTurns],
+                    Some(Check::MoreTurns(chat.turns.len())),
+                ),
+                Some(_) => not_yet("the thread has no earlier turns to load"),
+                None => not_yet(NO_CHAT),
+            },
+            Self::Scroll(edge) => match open_chat(view) {
+                Some(chat) if !chat.turns.is_empty() => Act::Page(PageStep::Scroll(*edge)),
+                Some(_) => not_yet("the conversation has no turns to scroll"),
+                None => not_yet(NO_CHAT),
+            },
+            Self::Shown => match open_chat(view) {
+                Some(chat) if !chat.turns.is_empty() => Act::Page(PageStep::TranscriptShown),
+                Some(_) => not_yet("the conversation has no turns to show"),
+                None => not_yet(NO_CHAT),
+            },
+            Self::Plan(id) => Act::Send(
+                vec![Intent::OpenPlan {
+                    plan_id: id.clone(),
+                }],
+                Some(Check::PlanOpen(id.clone())),
+            ),
+            Self::Task(n) => match &view.screen {
+                ScreenView::PlanDetail { view: plan } => match plan.tasks.get(n - 1) {
+                    Some(task) => Act::Send(
+                        vec![Intent::OpenTask {
+                            plan_id: plan.plan_id.clone(),
+                            task_id: task.id.clone(),
+                        }],
+                        Some(Check::TaskOpen(task.id.clone())),
+                    ),
+                    None => Act::NotYet(format!(
+                        "the plan shows {} tasks, not {n}",
+                        plan.tasks.len()
+                    )),
+                },
+                _ => not_yet("no plan on screen"),
+            },
+            Self::TaskNext => match &view.screen {
+                ScreenView::TaskDetail { view: task } => Act::Send(
+                    vec![Intent::StepTask {
+                        direction: StepDirection::Next,
+                    }],
+                    Some(Check::TaskOtherThan(task.task_id.clone())),
+                ),
+                _ => not_yet("no task on screen"),
+            },
+            Self::NewTerminal => {
+                let panel = &view.terminal_panel;
+                if panel.can_new_terminal {
+                    Act::Send(
+                        vec![Intent::NewTerminal],
+                        Some(Check::MoreTerminals(panel.tabs.len())),
+                    )
+                } else {
+                    Act::NotYet(
+                        panel
+                            .new_terminal_disabled_reason
+                            .clone()
+                            .unwrap_or_else(|| "a new terminal is not allowed".to_owned()),
+                    )
+                }
+            }
+            Self::NextTerminal => {
+                let panel = &view.terminal_panel;
+                if panel.tabs.len() < 2 {
+                    not_yet("fewer than two terminals to switch between")
+                } else {
+                    Act::Send(
+                        vec![Intent::StepTerminal {
+                            direction: StepDirection::Next,
+                        }],
+                        Some(Check::FocusOtherThan(panel.focused.clone())),
+                    )
+                }
+            }
+            Self::TerminalSend(text) => match &view.terminal_panel.focused {
+                Some(id) => Act::Send(
+                    vec![Intent::TerminalInput {
+                        terminal_id: id.clone(),
+                        data: text.as_bytes().to_vec(),
+                    }],
+                    None,
+                ),
+                None => not_yet("no terminal has the focus"),
+            },
+            Self::Panel(px) => {
+                if view.terminal_panel.open {
+                    Act::Page(PageStep::PanelHeight(*px))
+                } else {
+                    not_yet("the terminal panel is closed")
+                }
+            }
+            Self::Query(text) => match &view.screen {
+                ScreenView::Search { .. } => Act::Send(
+                    vec![
+                        Intent::SetQuery {
+                            query: text.clone(),
+                        },
+                        Intent::SubmitQuery,
+                    ],
+                    Some(Check::SearchQuery(text.clone())),
+                ),
+                _ => not_yet("Search is not on screen"),
+            },
+            Self::Schedule => match &view.screen {
+                ScreenView::Scheduled { view: list } => match list.rows.first() {
+                    Some(row) => Act::Send(
+                        vec![Intent::OpenSchedule {
+                            schedule_id: row.id.clone(),
+                        }],
+                        Some(Check::ScheduleOpen(row.id.clone())),
+                    ),
+                    None => not_yet("the Scheduled list is empty"),
+                },
+                _ => not_yet("the Scheduled list is not on screen"),
+            },
+            Self::StartRun => match &view.screen {
+                ScreenView::PlanDetail { view: plan } => Act::Send(
+                    vec![Intent::StartRun],
+                    Some(Check::RunOpen(plan.plan_id.clone())),
+                ),
+                _ => not_yet("no plan is open to start a run of"),
+            },
+            Self::ScheduleEditor => match &view.screen {
+                ScreenView::ScheduleDetail { view: detail, .. } => Act::Send(
+                    vec![Intent::OpenScheduleEditor {
+                        schedule_id: Some(detail.schedule_id.clone()),
+                    }],
+                    Some(Check::ScheduleEditorOpen),
+                ),
+                _ => not_yet("no schedule on screen"),
+            },
+            Self::Provider(provider) => match &view.screen {
+                ScreenView::Usage { .. } => Act::Send(
+                    vec![Intent::SetUsageProvider {
+                        provider: Some(provider.clone()),
+                    }],
+                    Some(Check::Provider(provider.clone())),
+                ),
+                _ => not_yet("Usage is not on screen"),
+            },
+        }
+    }
+}
+
+impl Check {
+    /// `None` once the view shows it, else what is still missing.
+    fn unmet(&self, view: &AppView) -> Option<String> {
+        let met = match self {
+            Self::Tab(tab) => view.tab == *tab,
+            Self::ChatOpen(id) => open_chat(view)
+                .is_some_and(|chat| chat.chat_id.as_deref() == Some(id) && !chat.loading),
+            Self::CommanderOpen => view.commander.is_some(),
+            Self::MoreTurns(before) => {
+                open_chat(view).is_some_and(|chat| chat.turns.len() > *before)
+            }
+            Self::PlanOpen(id) => {
+                matches!(&view.screen, ScreenView::PlanDetail { view } if view.plan_id == *id)
+            }
+            Self::TaskOpen(id) => {
+                matches!(&view.screen, ScreenView::TaskDetail { view } if view.task_id == *id)
+            }
+            Self::TaskOtherThan(id) => {
+                matches!(&view.screen, ScreenView::TaskDetail { view } if view.task_id != *id)
+            }
+            Self::MoreTerminals(before) => view.terminal_panel.tabs.len() > *before,
+            Self::FocusOtherThan(before) => view.terminal_panel.focused != *before,
+            Self::SearchQuery(query) => {
+                matches!(&view.screen, ScreenView::Search { view } if view.query == *query)
+            }
+            Self::ScheduleOpen(id) => matches!(
+                &view.screen,
+                ScreenView::ScheduleDetail { view, .. } if view.schedule_id == *id
+            ),
+            Self::ScheduleEditorOpen => matches!(view.screen, ScreenView::ScheduleEditor { .. }),
+            Self::RunOpen(id) => matches!(
+                &view.screen,
+                ScreenView::Run { view } if view.plan_id == *id && view.run_id.is_some()
+            ),
+            Self::Provider(provider) => matches!(
+                &view.screen,
+                ScreenView::Usage { view } if view.provider.as_deref() == Some(provider)
+            ),
+        };
+        (!met).then(|| format!("waiting to see {self:?}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typing_expands_to_one_step_per_keystroke_with_pauses_and_an_echo() {
+        let script = Script::parse("filtertype:abc").unwrap_or_else(|err| panic!("{err}"));
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        assert_eq!(
+            steps,
+            [
+                &Step::Type(Field::PlansFilter, "a".to_owned()),
+                &Step::Sleep(KEYSTROKE),
+                &Step::Type(Field::PlansFilter, "ab".to_owned()),
+                &Step::Sleep(KEYSTROKE),
+                &Step::Type(Field::PlansFilter, "abc".to_owned()),
+                &Step::Echo(Field::PlansFilter, "abc".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_schedule_name_is_typed_into_and_echoed() {
+        let script = Script::parse("schedtype:ab").unwrap_or_else(|err| panic!("{err}"));
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        assert_eq!(
+            steps,
+            [
+                &Step::Type(Field::ScheduleName, "a".to_owned()),
+                &Step::Sleep(KEYSTROKE),
+                &Step::Type(Field::ScheduleName, "ab".to_owned()),
+                &Step::Echo(Field::ScheduleName, "ab".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn shown_and_startrun_are_steps_of_their_own() {
+        let script = Script::parse("shown,startrun").unwrap_or_else(|err| panic!("{err}"));
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        assert_eq!(steps, [&Step::Shown, &Step::StartRun]);
+    }
+
+    #[test]
+    fn the_palette_opens_before_it_is_typed_into() {
+        let script = Script::parse("palettetype:x").unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(script.steps[0].1, Step::OpenCommander);
+        assert_eq!(
+            script.steps[2].1,
+            Step::Type(Field::Commander, "x".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_bad_step_is_an_error_naming_it() {
+        assert_eq!(
+            Script::parse("sleep:1,frobnicate"),
+            Err("unknown script step `frobnicate`".to_owned())
+        );
+        assert!(Script::parse("scroll:middle").is_err());
+        assert!(Script::parse("task:0").is_err());
+        assert!(Script::parse("tab:nowhere").is_err());
+    }
+
+    #[test]
+    fn terminal_text_turns_backslash_n_into_return() {
+        let script = Script::parse("termsend:ls\\n").unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(script.steps[0].1, Step::TerminalSend("ls\n".to_owned()));
+    }
+
+    #[test]
+    fn a_step_whose_target_never_shows_fails_after_the_timeout() {
+        let mut script = Script::parse("sleep:5,sched").unwrap_or_else(|err| panic!("{err}"));
+        let start = Instant::now();
+        assert_eq!(
+            script.next(None, start),
+            Next::Wait {
+                until: start + STALL_NOTE
+            }
+        );
+        assert_eq!(script.take_stall(start), None);
+        let stalled = script.take_stall(start + STALL_NOTE);
+        assert!(
+            stalled
+                .as_deref()
+                .is_some_and(|note| note.contains("the first view")),
+            "{stalled:?}"
+        );
+        assert_eq!(script.take_stall(start + STALL_NOTE), None);
+        match script.next(None, start + STEP_TIMEOUT) {
+            Next::Failed(why) => assert!(why.contains("step 1 `sleep:5`"), "{why}"),
+            other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_chat_step_takes_an_id_or_a_title() {
+        assert!(is_id("01a25b98-1996-7013-98b1-df2577c0af26"));
+        assert!(!is_id("Fix the flaky test in the loop crate"));
+        assert!(!is_id("01a25b98-1996-7013-98b1-df2577c0af2g"));
+    }
+
+    #[test]
+    fn every_finished_step_is_reported_in_order() {
+        let mut script = Script::parse("go:/,sleep:5").unwrap_or_else(|err| panic!("{err}"));
+        let view = crate::App::new(crate::AppConfig::default(), None, 0).view();
+        assert_eq!(
+            script.next(Some(&view), Instant::now()),
+            Next::Sleep(Duration::from_millis(5))
+        );
+        assert_eq!(script.take_finished(), ["1/2 go:/", "2/2 sleep:5"]);
+        assert!(script.take_finished().is_empty());
+    }
+
+    #[test]
+    fn an_empty_script_is_done_at_once() {
+        let mut script = Script::parse("").unwrap_or_else(|err| panic!("{err}"));
+        assert!(script.is_empty());
+        assert_eq!(script.next(None, Instant::now()), Next::Done);
+    }
+
+    #[test]
+    fn a_missed_page_step_is_retried_then_fails() {
+        let mut script = Script::parse("panel:300").unwrap_or_else(|err| panic!("{err}"));
+        script.running = Some(Running {
+            number: 1,
+            label: "panel:300".to_owned(),
+            step: Step::Panel(300),
+            started: Instant::now(),
+            phase: Phase::Acting,
+            why: String::new(),
+            stall_noted: false,
+        });
+        script.steps.clear();
+        script.page_done(Err("no terminal panel on the page".to_owned()));
+        let later = Instant::now() + STEP_TIMEOUT;
+        match script.next(None, later) {
+            Next::Failed(why) => assert!(why.contains("no terminal panel"), "{why}"),
+            other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+}

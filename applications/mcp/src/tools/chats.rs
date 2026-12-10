@@ -171,6 +171,7 @@ async fn list_chats(shared: Arc<Shared>, args: List) -> ToolResult {
                 query.to_owned(),
                 Some(limit),
                 Some(vec![SearchSource::Chat]),
+                Some(true),
             )
             .await?;
         let mut chats = Vec::new();

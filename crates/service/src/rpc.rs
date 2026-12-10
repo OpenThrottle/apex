@@ -2493,6 +2493,7 @@ impl OtApiServer for Service {
         query: String,
         limit: Option<u32>,
         sources: Option<Vec<SearchSource>>,
+        wait_for_model: Option<bool>,
     ) -> RpcResult<SearchResults> {
         if blank(&query) {
             return invalid("a search needs a query");
@@ -2500,7 +2501,12 @@ impl OtApiServer for Service {
         let limit = limit.unwrap_or(SEARCH_LIMIT).clamp(1, SEARCH_LIMIT_MAX);
         let limit = usize::try_from(limit).unwrap_or(usize::MAX);
         self.search
-            .query(query.trim(), limit, &sources.unwrap_or_default())
+            .query(
+                query.trim(),
+                limit,
+                &sources.unwrap_or_default(),
+                wait_for_model.unwrap_or(false),
+            )
             .await
             .map_err(search_error)
     }

@@ -1485,7 +1485,11 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .term-find-case.pressed { color: var(--ot-color-text); background: var(--ot-color-surface-raised); border-color: var(--ot-color-tone-active); }
 .term-find .icon-btn .icon { width: calc(14px * var(--ot-text-scale)); height: calc(14px * var(--ot-text-scale)); }
 .term-find-close { margin-left: auto; }
-.term-body { flex: 1; min-height: 0; position: relative; background: var(--ot-color-log-background); padding: var(--ot-space-xs) 0 0 var(--ot-space-sm); }
+/* Every terminal's widget, one over the other with only the focused one visible. Not `display: none`:
+   xterm.js stops drawing then, and waits for the page to say it is back on screen. */
+.term-bodies { flex: 1; min-height: 0; position: relative; }
+.term-body { position: absolute; inset: 0; background: var(--ot-color-log-background); padding: var(--ot-space-xs) 0 0 var(--ot-space-sm); }
+.term-body.hidden { visibility: hidden; }
 .term-host { height: 100%; width: 100%; overflow: hidden; }
 .term-note { position: absolute; top: var(--ot-space-sm); right: var(--ot-space-md); z-index: 2; color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
 .term-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--ot-space-md); color: var(--ot-color-text-muted); }

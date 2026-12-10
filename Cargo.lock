@@ -4935,6 +4935,7 @@ name = "ot-terminal"
 version = "0.0.0"
 dependencies = [
  "alacritty_terminal",
+ "libc",
  "nix 0.31.4",
  "portable-pty",
  "thiserror 2.0.21",

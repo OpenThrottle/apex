@@ -11,9 +11,12 @@
 //! drawn with `Controller::terminal_bytes` and feeds them to the widget over the JS bridge, when
 //! the driver says the buffer grew ([`TerminalReady`], with no view rendered) and when a view
 //! changes, both through one `(epoch, end)` cursor; and
-//! the widget sends back keystrokes (`TerminalInput`) and its grid size (`ResizeTerminal`). Only
-//! the focused terminal has a widget: a tab switch draws the new one from the newest lines of its
-//! buffer.
+//! the widget sends back keystrokes (`TerminalInput`) and its grid size (`ResizeTerminal`).
+//!
+//! A terminal's widget is made the first time its tab is shown and then kept ([`LivePanes`], plan
+//! 01a25c16): a tab switch only changes which one is displayed, and the one shown draws what it
+//! missed. A hidden widget costs memory and a WebGL context, so only the [`LIVE_PANES`] shown most
+//! recently are kept; an older one is made again, from the newest lines of its buffer.
 //! Hiding the panel only hides it (CSS); the widget and the terminals keep running.
 //!
 //! The find bar ([`SearchBar`], plan 01a2445b) draws app-core's `TerminalSearchView` under the
@@ -48,6 +51,10 @@ const WEBGL_JS: &str = include_str!("../assets/vendor/xterm/addon-webgl.js");
 /// a context for the pane to listen on (plan a80e5bd0).
 #[derive(Clone)]
 pub(crate) struct TerminalReady(pub(crate) tokio::sync::broadcast::Sender<String>);
+
+/// How many terminals keep their widget: the focused one and those shown most recently before it.
+/// `WebKit` keeps 16 WebGL contexts in a page and takes the oldest away past that.
+const LIVE_PANES: usize = 6;
 
 /// The bytes sent to the page per message, so a full 8 MiB buffer is not one IPC message.
 const CHUNK: usize = 256 * 1024;
@@ -148,6 +155,7 @@ if (!window.otTerminalResizer) {
 
 /// One terminal widget. `__ID__` is its element's id and `__LOOK__` its first look ([`look`]).
 /// Rust sends `{k: 'write', reset, d}` (base64 bytes), `{k: 'input', on}`, `{k: 'focus'}`,
+/// `{k: 'show'}` and `{k: 'hide'}` (its tab took or lost the focus; the CSS does the hiding),
 /// `{k: 'find', hit}` (the find bar's current match as [`find_message`] words it, or `null` to
 /// drop the highlight) and
 /// `{k: 'look', ...}` when the terminal's font, size or theme changes; the widget sends
@@ -201,7 +209,13 @@ tlog('pane.term_open');
 // WebGL2 when the page has it; xterm's DOM renderer when it does not, or once the GPU context is
 // lost (disposing the addon hands drawing back to the DOM renderer).
 let webgl = null;
-if (window.WebglAddon && document.createElement('canvas').getContext('webgl2')) {
+// Asked once per page, and the asking's own context given back: a page has only so many.
+if (window.otWebgl2 === undefined) {
+  const probe = document.createElement('canvas').getContext('webgl2');
+  window.otWebgl2 = !!probe;
+  probe?.getExtension('WEBGL_lose_context')?.loseContext();
+}
+if (window.WebglAddon && window.otWebgl2) {
   try {
     webgl = new window.WebglAddon.WebglAddon();
     webgl.onContextLoss(() => { webgl.dispose(); webgl = null; });
@@ -276,8 +290,9 @@ term.onBinary((text) => {
   dioxus.send({ k: 'data', d: btoa(binary) });
 });
 let size = '';
+const sized = () => host.isConnected && host.clientWidth >= 8 && host.clientHeight >= 8;
 const measure = () => {
-  if (!host.isConnected || host.clientWidth < 8 || host.clientHeight < 8) return;
+  if (!sized()) return;
   fit.fit();
   const now = term.rows + 'x' + term.cols;
   if (now !== size) {
@@ -285,11 +300,28 @@ const measure = () => {
     dioxus.send({ k: 'size', rows: term.rows, cols: term.cols });
   }
 };
+// Whether this terminal's tab is the focused one. The others stay laid out but invisible, and are
+// fitted only when they are shown again: not once each per frame of a panel drag.
+let active = true;
+// A hidden element cannot take the keyboard, so a focus asked of one waits until it is drawn.
+let wantFocus = false;
+const tryFocus = () => {
+  // No size: the panel is hidden, and the resize observer tries again when it is shown.
+  if (!wantFocus || !sized()) return;
+  if (getComputedStyle(host).visibility === 'hidden') {
+    requestAnimationFrame(tryFocus);
+    return;
+  }
+  wantFocus = false;
+  term.focus();
+};
+const focus = () => { wantFocus = true; tryFocus(); };
 let queued = false;
 const observer = new ResizeObserver(() => {
-  if (queued) return;
+  tryFocus();
+  if (!active || queued) return;
   queued = true;
-  requestAnimationFrame(() => { queued = false; measure(); });
+  requestAnimationFrame(() => { queued = false; if (active) measure(); });
 });
 observer.observe(host);
 // Follow the look, and the system's light or dark scheme when the app follows it.
@@ -298,7 +330,7 @@ const retheme = () => {
   term.options.theme = theme(v);
   term.options.fontSize = v.fontSize;
   term.options.fontFamily = v.fontStack;
-  measure();
+  if (active) measure();
 };
 scheme.addEventListener('change', retheme);
 // ⌘K while this terminal has the keyboard (the commander's key handler and the menu call it): ask
@@ -307,14 +339,18 @@ scheme.addEventListener('change', retheme);
 // every widget on the terminal redraws from (an exited terminal, or vim on the alternate screen,
 // stays as it is).
 const clearScreen = () => { term.clearSelection(); dioxus.send({ k: 'clear' }); };
-window.__otTerminalClear = clearScreen;
 const watch = setInterval(() => {
   if (host.isConnected) return;
   clearInterval(watch);
   if (window.__otTerminalClear === clearScreen) delete window.__otTerminalClear;
   observer.disconnect();
   scheme.removeEventListener('change', retheme);
+  // Give the GPU context back now, not when the garbage collector gets to it: a page out of contexts
+  // takes one from a widget that is still drawing.
+  const contexts = webgl
+    ? Array.from(host.querySelectorAll('canvas'), (canvas) => canvas.getContext('webgl2')) : [];
   term.dispose();
+  for (const gl of contexts) gl?.getExtension('WEBGL_lose_context')?.loseContext();
 }, 1000);
 measure();
 while (true) {
@@ -337,8 +373,22 @@ while (true) {
     inputKnown = true;
     term.options.disableStdin = !message.on;
     showCursor(message.on);
+  } else if (message.k === 'show') {
+    active = true;
+    // ⌘K clears the terminal that is shown.
+    window.__otTerminalClear = clearScreen;
+    unpainted = true;
+    measure();
+    term.refresh(0, term.rows - 1);
+    focus();
+  } else if (message.k === 'hide') {
+    active = false;
+    wantFocus = false;
+    term.blur();
+    // Say the size again when it is next shown: the app forgets it when it reconnects.
+    size = '';
   } else if (message.k === 'focus') {
-    term.focus();
+    focus();
   } else if (message.k === 'find') {
     // Rows count up from the last row, which is the daemon's last screen row too.
     const hit = message.hit;
@@ -466,6 +516,56 @@ fn heard(message: &serde_json::Value) -> Option<Heard> {
     }
 }
 
+/// A terminal with a widget on the page.
+struct LivePane {
+    /// As the panel last had it in focus: the view carries no other terminal's state.
+    view: TerminalView,
+    /// When it was last shown, by [`LivePanes::clock`].
+    shown_at: u64,
+}
+
+/// The terminals whose widgets the page keeps, in the order they were made: that order never
+/// changes, so a tab switch moves no element.
+#[derive(Default)]
+struct LivePanes {
+    panes: Vec<LivePane>,
+    clock: u64,
+}
+
+impl LivePanes {
+    /// Bring the panes up to date with the panel: `focused` has one, a terminal that is not among
+    /// the `open` ones has none, and no more than [`LIVE_PANES`] stay. The same call again changes
+    /// nothing.
+    fn update(&mut self, open: &[&str], focused: Option<&TerminalView>) {
+        self.panes
+            .retain(|pane| open.contains(&pane.view.terminal_id.as_str()));
+        let Some(view) = focused else { return };
+        self.clock += 1;
+        let shown_at = self.clock;
+        if let Some(pane) = self
+            .panes
+            .iter_mut()
+            .find(|pane| pane.view.terminal_id == view.terminal_id)
+        {
+            pane.view.clone_from(view);
+            pane.shown_at = shown_at;
+        } else {
+            self.panes.push(LivePane {
+                view: view.clone(),
+                shown_at,
+            });
+        }
+        if self.panes.len() > LIVE_PANES {
+            let oldest = self.panes.iter().map(|pane| pane.shown_at).min();
+            self.panes.retain(|pane| Some(pane.shown_at) != oldest);
+        }
+    }
+
+    fn views(&self) -> Vec<TerminalView> {
+        self.panes.iter().map(|pane| pane.view.clone()).collect()
+    }
+}
+
 /// The panel under the page: tabs, the focused terminal's controls and its widget. Draws nothing
 /// until there is a terminal or the panel is opened.
 #[component]
@@ -473,6 +573,10 @@ pub fn TerminalPanel(panel: TerminalPanelView) -> Element {
     use_hook(|| {
         document::eval(RESIZER);
     });
+    let live = use_hook(|| Rc::new(RefCell::new(LivePanes::default())));
+    let open: Vec<&str> = panel.tabs.iter().map(|t| t.terminal_id.as_str()).collect();
+    live.borrow_mut().update(&open, panel.terminal.as_ref());
+    let panes = live.borrow().views();
     if !panel.open && panel.tabs.is_empty() {
         return rsx! {};
     }
@@ -538,12 +642,20 @@ pub fn TerminalPanel(panel: TerminalPanelView) -> Element {
             }
             match &panel.terminal {
                 Some(terminal) => rsx! {
-                    TerminalPane {
-                        key: "{terminal.terminal_id}",
-                        view: terminal.clone(),
-                        hit: panel.search.as_ref().and_then(|s| s.current.clone()),
-                        finding: panel.search.is_some(),
-                        confirming: panel.close_confirm.is_some(),
+                    div { class: "term-bodies",
+                        for (view, shown) in panes.into_iter().map(|view| {
+                            let shown = view.terminal_id == terminal.terminal_id;
+                            (view, shown)
+                        }) {
+                            TerminalPane {
+                                key: "{view.terminal_id}",
+                                view,
+                                shown,
+                                hit: panel.search.as_ref().filter(|_| shown).and_then(|s| s.current.clone()),
+                                finding: shown && panel.search.is_some(),
+                                confirming: shown && panel.close_confirm.is_some(),
+                            }
+                        }
                     }
                     if let (false, Some(exit)) = (terminal.running, &terminal.exit_label) {
                         Ended { terminal: terminal.clone(), exit: exit.clone() }
@@ -842,12 +954,13 @@ fn feed(controller: &Controller, id: &str, drawn: &Cell<(u64, u64)>, widget: doc
     drawn.set((bytes.epoch, bytes.end));
 }
 
-/// One xterm widget for `view.terminal_id` (keyed by the parent, so a switch remounts it). `hit`
-/// is the find bar's current match, `finding` whether the bar is open and `confirming` whether
-/// the close confirm is.
+/// One xterm widget for `view.terminal_id` (keyed by the parent). `shown` is whether its tab is the
+/// focused one: the others stay mounted, hidden. `hit` is the find bar's current match, `finding`
+/// whether the bar is open and `confirming` whether the close confirm is.
 #[component]
 fn TerminalPane(
     view: TerminalView,
+    shown: bool,
     hit: Option<TerminalSearchHit>,
     finding: bool,
     confirming: bool,
@@ -952,18 +1065,24 @@ fn TerminalPane(
             let _ = widget.send(serde_json::json!({ "k": "input", "on": on }));
         }));
     }
-    use_hook(move || {
-        let _ = widget.send(serde_json::json!({ "k": "focus" }));
-    });
+    // Showing it gives it the keyboard.
+    let was_shown = use_hook(|| Rc::new(Cell::new(false)));
+    if shown && !was_shown.get() {
+        timing_log("pane.shown", 0);
+    }
+    was_shown.set(shown);
+    use_effect(use_reactive!(|shown| {
+        let _ = widget.send(serde_json::json!({ "k": if shown { "show" } else { "hide" } }));
+    }));
     {
         // The highlight follows the current match (a new `seq` shows it again); closing the bar
         // drops it and gives the keyboard back to the terminal.
         let was_finding = use_hook(|| Rc::new(Cell::new(false)));
-        use_effect(use_reactive!(|hit, finding| {
+        use_effect(use_reactive!(|hit, finding, shown| {
             if hit.is_some() || was_finding.get() {
                 let _ = widget.send(find_message(hit.as_ref()));
             }
-            if was_finding.get() && !finding {
+            if was_finding.get() && !finding && shown {
                 let _ = widget.send(serde_json::json!({ "k": "focus" }));
             }
             was_finding.set(finding);
@@ -972,15 +1091,15 @@ fn TerminalPane(
     {
         // Cancel in the close confirm gives the keyboard back to the shell it kept.
         let was_confirming = use_hook(|| Rc::new(Cell::new(false)));
-        use_effect(use_reactive!(|confirming| {
-            if was_confirming.get() && !confirming {
+        use_effect(use_reactive!(|confirming, shown| {
+            if was_confirming.get() && !confirming && shown {
                 let _ = widget.send(serde_json::json!({ "k": "focus" }));
             }
             was_confirming.set(confirming);
         }));
     }
     rsx! {
-        div { class: "term-body",
+        div { class: if shown { "term-body" } else { "term-body hidden" },
             if view.loading {
                 div { class: "term-note", "Connecting…" }
             }
@@ -995,6 +1114,81 @@ fn TerminalPane(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn terminal(id: &str) -> TerminalView {
+        TerminalView {
+            terminal_id: id.to_owned(),
+            title: String::new(),
+            subtitle: None,
+            command: String::new(),
+            cwd: String::new(),
+            running: true,
+            busy: false,
+            is_shell: true,
+            stopping: false,
+            status_label: String::new(),
+            tone: ot_app_core::Tone::Neutral,
+            exit_label: None,
+            exit_code: None,
+            loading: false,
+            error: None,
+            epoch: 1,
+            start_offset: 0,
+            end_offset: 0,
+            can_input: true,
+            input_disabled_reason: None,
+            can_stop: true,
+            stop_disabled_reason: None,
+            can_restart: true,
+            restart_disabled_reason: None,
+            stale: false,
+        }
+    }
+
+    fn ids(live: &LivePanes) -> Vec<String> {
+        live.views().into_iter().map(|v| v.terminal_id).collect()
+    }
+
+    #[test]
+    fn a_terminal_keeps_its_widget_and_its_place_when_another_is_shown() {
+        let mut live = LivePanes::default();
+        for id in ["a", "b", "a", "b", "b"] {
+            live.update(&["a", "b", "c"], Some(&terminal(id)));
+        }
+        // `c` was never shown.
+        assert_eq!(ids(&live), ["a", "b"]);
+        // A shown terminal's newest state is the one drawn.
+        let mut ended = terminal("a");
+        ended.running = false;
+        live.update(&["a", "b", "c"], Some(&ended));
+        assert!(!live.views()[0].running);
+        assert_eq!(ids(&live), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_closed_terminal_loses_its_widget() {
+        let mut live = LivePanes::default();
+        for id in ["a", "b"] {
+            live.update(&["a", "b"], Some(&terminal(id)));
+        }
+        live.update(&["a"], Some(&terminal("a")));
+        assert_eq!(ids(&live), ["a"]);
+        live.update(&[], None);
+        assert!(ids(&live).is_empty());
+    }
+
+    #[test]
+    fn only_the_terminals_shown_last_keep_a_widget() {
+        let open = ["0", "1", "2", "3", "4", "5", "6"];
+        let mut live = LivePanes::default();
+        for id in &open[..LIVE_PANES] {
+            live.update(&open, Some(&terminal(id)));
+        }
+        // "0" is shown again, so "1" is now the one unseen the longest.
+        live.update(&open, Some(&terminal("0")));
+        live.update(&open, Some(&terminal("6")));
+        assert_eq!(ids(&live), ["0", "2", "3", "4", "5", "6"]);
+    }
 
     #[test]
     fn keystrokes_arrive_as_bytes() {

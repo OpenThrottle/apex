@@ -117,6 +117,10 @@ pub enum Effect {
         owner: Option<String>,
         query: Option<String>,
     },
+    /// After `delay`, report the sidebar's live plans' `RefreshDue`.
+    LivePlansDebounce {
+        delay: Duration,
+    },
     /// After `delay`, report the plans list's `TitleDebounced { token }`.
     PlansTitleDebounce {
         token: u64,
