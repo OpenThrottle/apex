@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT skill AS \"skill!: String\", agent AS \"agent!: String\",\n                  COUNT(*) AS \"calls!: i64\",\n                  COALESCE(SUM(outcome = 'success'), 0) AS \"success!: i64\",\n                  COALESCE(SUM(outcome = 'error'), 0) AS \"error!: i64\",\n                  COALESCE(SUM(outcome = 'abandoned'), 0) AS \"abandoned!: i64\",\n                  COALESCE(SUM(outcome IS NULL), 0) AS \"none!: i64\",\n                  COALESCE(SUM(call_path = 'tool'), 0) AS \"tool!: i64\",\n                  COALESCE(SUM(call_path = 'command'), 0) AS \"command!: i64\",\n                  COALESCE(SUM(call_path = 'subagent'), 0) AS \"subagent!: i64\",\n                  COUNT(DISTINCT session_id) AS \"sessions!: i64\",\n                  MAX(called_at) AS \"last!: i64\"\n           FROM skill_calls\n           WHERE called_at >= ?1 AND called_at < ?2 AND (?3 IS NULL OR agent = ?3)\n             AND (?4 IS NULL OR skill = ?4)\n           GROUP BY skill, agent\n           ORDER BY skill, COUNT(*) DESC, agent",
+  "query": "SELECT skill AS \"skill!: String\", agent AS \"agent!: String\",\n                  COUNT(*) AS \"calls!: i64\",\n                  COALESCE(SUM(outcome = 'success'), 0) AS \"success!: i64\",\n                  COALESCE(SUM(outcome = 'error'), 0) AS \"error!: i64\",\n                  COALESCE(SUM(outcome = 'abandoned'), 0) AS \"abandoned!: i64\",\n                  COALESCE(SUM(outcome IS NULL), 0) AS \"none!: i64\",\n                  COALESCE(SUM(call_path = 'tool'), 0) AS \"tool!: i64\",\n                  COALESCE(SUM(call_path = 'command'), 0) AS \"command!: i64\",\n                  COALESCE(SUM(call_path = 'subagent'), 0) AS \"subagent!: i64\",\n                  COUNT(DISTINCT session_id) AS \"sessions!: i64\",\n                  MAX(called_at) AS \"last!: i64\"\n           FROM skill_calls\n           WHERE called_at >= ?1 AND called_at < ?2 AND (?3 IS NULL OR agent = ?3)\n             AND (?4 IS NULL OR skill = ?4)\n             AND (?5 IS NULL OR remote = (SELECT remote_url FROM repositories WHERE id = ?5))\n             AND (?6 IS NULL OR call_path = ?6)\n           GROUP BY skill, agent\n           ORDER BY skill, COUNT(*) DESC, agent",
   "describe": {
     "columns": [
       {
@@ -87,7 +87,7 @@
       }
     ],
     "parameters": {
-      "Right": 4
+      "Right": 6
     },
     "nullable": [
       true,
@@ -104,5 +104,5 @@
       false
     ]
   },
-  "hash": "be14c415039618aafa6cfee1e86f3a093bd16042b3d6421bde3ec628feeb302f"
+  "hash": "52a0a5b31224c43ce74518627880b260e6c6c45e44e32f65129f7ef84d45e0b1"
 }

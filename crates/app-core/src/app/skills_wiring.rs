@@ -1,6 +1,8 @@
 //! The app's wiring of the Skills list and a skill's page (plan 01a256a6): what reaches the model
 //! ([`crate::skill_library`]), and the navigation between the two.
 
+use ot_client::domain::RepositoryId;
+
 use super::{App, Route};
 use crate::client::ClientFailure;
 use crate::effect::Effect;
@@ -14,8 +16,32 @@ impl App {
     }
 
     pub(super) fn skill_page_view(&self, name: &str) -> SkillPageView {
-        self.skill_library
-            .page_view(name, &self.catalog, self.config.clock.now_ms())
+        self.skill_library.page_view(
+            name,
+            &self.catalog,
+            &self.skill_thread_repository(name),
+            self.config.clock.now_ms(),
+        )
+    }
+
+    /// The repository a thread with the skill starts in, or why none can: one that carries it,
+    /// else the one the composer works in, which is the last one used before a thread is open.
+    fn skill_thread_repository(&self, name: &str) -> Result<RepositoryId, String> {
+        self.skill_library.thread_repository(
+            name,
+            &self.catalog,
+            self.composer.start_repository(),
+            |id| self.composer.can_start_in(id),
+        )
+    }
+
+    fn start_skill_thread(&mut self, name: &str) -> Vec<Effect> {
+        let Ok(repository) = self.skill_thread_repository(name) else {
+            return Vec::new();
+        };
+        let mut effects = self.open_chat_focused(None, true);
+        effects.extend(self.composer.start_with_command(name, repository));
+        effects
     }
 
     /// An intent for the Skills list or a skill's page.
@@ -46,6 +72,10 @@ impl App {
                 }
                 self.enter()
             }
+            (
+                Some(Route::Skills | Route::SkillPage(_)),
+                SkillLibraryInput::StartThread { name },
+            ) => self.start_skill_thread(&name),
             (Some(Route::Skills | Route::SkillPage(_)), input) => {
                 self.skill_library_event(skill_library::Event::Input(input))
             }

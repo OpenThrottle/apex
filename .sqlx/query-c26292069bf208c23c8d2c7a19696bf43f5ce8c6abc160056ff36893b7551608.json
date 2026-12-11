@@ -1,0 +1,73 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT r.id AS \"id?: String\", r.name AS \"name?: String\",\n                  COUNT(*) AS \"calls!: i64\",\n                  COALESCE(SUM(c.outcome = 'success'), 0) AS \"success!: i64\",\n                  COALESCE(SUM(c.outcome = 'error'), 0) AS \"error!: i64\",\n                  COALESCE(SUM(c.outcome = 'abandoned'), 0) AS \"abandoned!: i64\",\n                  COALESCE(SUM(c.outcome IS NULL), 0) AS \"none!: i64\"\n           FROM skill_calls c\n           LEFT JOIN repositories r ON r.remote_url = c.remote\n           WHERE c.skill = ?1 AND c.called_at >= ?2 AND c.called_at < ?3\n             AND (?4 IS NULL OR c.agent = ?4)\n           GROUP BY r.id\n           ORDER BY r.id IS NULL, COUNT(*) DESC, r.name, r.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id?: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repositories",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "name?: String",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repositories",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "calls!: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "success!: i64",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "error!: i64",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "abandoned!: i64",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "none!: i64",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "c26292069bf208c23c8d2c7a19696bf43f5ce8c6abc160056ff36893b7551608"
+}

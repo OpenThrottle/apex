@@ -98,17 +98,19 @@ use ot_app_core::{
     SessionDividerView, SessionView, SettingsGroup, SettingsGroupEntry, SettingsPage,
     SettingsPageEntry, SettingsReveal, SettingsView, SetupCell, SetupCellView, SkillActivityView,
     SkillAgentBadgeView, SkillAgentCountView, SkillAgentUsageView, SkillAttentionView,
-    SkillCallRowView, SkillCallsView, SkillChartView, SkillChoiceBlockView, SkillContentKind,
-    SkillContentView, SkillCountView, SkillDayBarView, SkillDaySegmentView, SkillFieldView,
-    SkillFileRowView, SkillFileView, SkillFlagView, SkillGroupKind, SkillGroupView,
-    SkillLegendView, SkillLibraryGroupBy, SkillLibraryGroupChoiceView, SkillLibraryGroupView,
-    SkillLibraryInput, SkillLibraryInspectorView, SkillLibraryRowView, SkillLibrarySort,
-    SkillLibrarySortChoiceView, SkillLibraryTab, SkillLibraryTabView, SkillLibraryView,
-    SkillLocationView, SkillModeChoiceView, SkillOutcomeRowView, SkillPageInspectorView,
-    SkillPageMetaView, SkillPageTab, SkillPageTabView, SkillPageView, SkillRange,
-    SkillRangeChoiceView, SkillReaderView, SkillRowView, SkillSourceLineView, SkillSourceView,
-    SkillTileView, SkillsCardView, SkillsSummaryView, SlashCommandView, SortOptionView, SourceKind,
-    StackAction, StackActionView, StackAddSlotView, StackCountsView, StackFilterState, StackGroup,
+    SkillCallRowView, SkillCallsTabView, SkillCallsView, SkillChartView, SkillChip,
+    SkillChipChoiceView, SkillChipView, SkillChoiceBlockView, SkillCompareView,
+    SkillComparedFileView, SkillContentKind, SkillContentView, SkillCopyDifferenceView,
+    SkillCountView, SkillDayBarView, SkillDaySegmentView, SkillFieldView, SkillFileRowView,
+    SkillFileView, SkillFlagView, SkillGroupKind, SkillGroupView, SkillLegendView,
+    SkillLibraryGroupBy, SkillLibraryGroupChoiceView, SkillLibraryGroupView, SkillLibraryInput,
+    SkillLibraryInspectorView, SkillLibraryRowView, SkillLibrarySort, SkillLibrarySortChoiceView,
+    SkillLibraryTab, SkillLibraryTabView, SkillLibraryView, SkillLocationView, SkillModeChoiceView,
+    SkillOutcomeRowView, SkillPageInspectorView, SkillPageMetaView, SkillPageTab, SkillPageTabView,
+    SkillPageView, SkillRange, SkillRangeChoiceView, SkillReaderView, SkillRepositoriesView,
+    SkillRepositoryRowView, SkillRowView, SkillSourceLineView, SkillSourceView, SkillTileView,
+    SkillsCardView, SkillsSummaryView, SlashCommandView, SortOptionView, SourceKind, StackAction,
+    StackActionView, StackAddSlotView, StackCountsView, StackFilterState, StackGroup,
     StackGroupView, StackNodeKind, StackNodeState, StackNodeView, StackPanelView, StackRowView,
     StackStatView, StackTreeItemView, StackTreeRowView, StagedIssueView, StartProblemView,
     StepperView, SwatchView, Tab, TabEntry, TargetChoiceView, TargetGroupView, TaskChangesInput,
@@ -6292,19 +6294,93 @@ pub struct SkillRangeChoiceView {
 
 #[uniffi::remote(Enum)]
 pub enum SkillLibraryInput {
-    SetRange { range: SkillRange },
-    SetTab { tab: SkillLibraryTab },
-    SetFilter { text: String },
-    SetGroupBy { group_by: SkillLibraryGroupBy },
-    SetSort { sort: SkillLibrarySort },
-    Open { name: String },
-    Step { direction: StepDirection },
-    SetHidden { name: String, hidden: bool },
-    RevealInFinder { name: String },
-    OpenInEditor { name: String },
-    SetPageTab { tab: SkillPageTab },
-    SelectFile { path: String },
-    SetRendered { rendered: bool },
+    SetRange {
+        range: SkillRange,
+    },
+    SetTab {
+        tab: SkillLibraryTab,
+    },
+    SetFilter {
+        text: String,
+    },
+    SetChip {
+        chip: SkillChip,
+        key: Option<String>,
+    },
+    SetGroupBy {
+        group_by: SkillLibraryGroupBy,
+    },
+    SetSort {
+        sort: SkillLibrarySort,
+    },
+    Open {
+        name: String,
+    },
+    Step {
+        direction: StepDirection,
+    },
+    SetHidden {
+        name: String,
+        hidden: bool,
+    },
+    RevealInFinder {
+        name: String,
+    },
+    OpenInEditor {
+        name: String,
+    },
+    SetPageTab {
+        tab: SkillPageTab,
+    },
+    ShowMoreCalls,
+    SetHiddenIn {
+        repository_id: String,
+        hidden: bool,
+    },
+    RevealCopy {
+        path: String,
+    },
+    OpenCopyInEditor {
+        path: String,
+    },
+    SelectFile {
+        path: String,
+    },
+    SetRendered {
+        rendered: bool,
+    },
+    CompareCopies {
+        path: String,
+    },
+    CompareFile {
+        file: String,
+    },
+    CloseComparison,
+    StartThread {
+        name: String,
+    },
+}
+
+#[uniffi::remote(Enum)]
+pub enum SkillChip {
+    Agent,
+    Repository,
+    Path,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillChipView {
+    pub chip: SkillChip,
+    pub label: String,
+    pub value: Option<String>,
+    pub choices: Vec<SkillChipChoiceView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillChipChoiceView {
+    pub key: Option<String>,
+    pub label: String,
+    pub selected: bool,
 }
 
 #[uniffi::remote(Enum)]
@@ -6388,6 +6464,7 @@ pub struct SkillLibraryRowView {
     pub hidden: bool,
     pub state_label: String,
     pub flag: Option<SkillFlagView>,
+    pub attention_reason: Option<String>,
     pub location: String,
     pub agents: Vec<SkillAgentBadgeView>,
     pub agents_label: String,
@@ -6459,6 +6536,7 @@ pub struct SkillLibraryView {
     pub ranges: Vec<SkillRangeChoiceView>,
     pub tab: SkillLibraryTab,
     pub tabs: Vec<SkillLibraryTabView>,
+    pub chips: Vec<SkillChipView>,
     pub filter: String,
     pub filter_label: String,
     pub filter_placeholder: String,
@@ -6484,6 +6562,8 @@ pub enum SkillPageTab {
     Activity,
     SkillMd,
     Files,
+    Calls,
+    Repositories,
 }
 
 #[uniffi::remote(Record)]
@@ -6548,6 +6628,7 @@ pub struct SkillCallRowView {
     pub outcome_label: String,
     pub outcome_tone: Tone,
     pub title: String,
+    pub note: Option<String>,
     pub open: Option<Intent>,
     pub repository: Option<String>,
     pub agent: SkillAgentBadgeView,
@@ -6562,7 +6643,41 @@ pub struct SkillActivityView {
     pub calls_heading: String,
     pub calls: Vec<SkillCallRowView>,
     pub calls_message: Option<String>,
+    pub all_calls_label: Option<String>,
     pub notes: Vec<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillCallsTabView {
+    pub rows: Vec<SkillCallRowView>,
+    pub message: Option<String>,
+    pub show_more_label: Option<String>,
+    pub can_show_more: bool,
+    pub loading_more: bool,
+    pub error: Option<String>,
+    pub offline_label: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillRepositoryRowView {
+    pub path: String,
+    pub label: String,
+    pub shown: bool,
+    pub state_label: String,
+    pub calls: Option<String>,
+    pub difference: Option<String>,
+    pub difference_tone: Tone,
+    pub can_compare: bool,
+    pub repository_id: Option<String>,
+    pub toggle_label: Option<String>,
+    pub toggle_disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillRepositoriesView {
+    pub rows: Vec<SkillRepositoryRowView>,
+    pub message: Option<String>,
+    pub offline_label: Option<String>,
 }
 
 #[uniffi::remote(Record)]
@@ -6570,6 +6685,33 @@ pub struct SkillLocationView {
     pub label: String,
     pub shown: bool,
     pub state_label: String,
+    pub calls: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillCopyDifferenceView {
+    pub path: String,
+    pub note: String,
+    pub compare_label: String,
+    pub compare_disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillComparedFileView {
+    pub path: String,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillCompareView {
+    pub heading: String,
+    pub files: Vec<SkillComparedFileView>,
+    pub file: String,
+    pub additions: u32,
+    pub deletions: u32,
+    pub hunks: Vec<DiffHunkView>,
+    pub message: Option<String>,
 }
 
 #[uniffi::remote(Record)]
@@ -6596,6 +6738,7 @@ pub struct SkillPageInspectorView {
     pub hide_disabled_reason: Option<String>,
     pub locations: Vec<SkillLocationView>,
     pub differ_note: Option<String>,
+    pub differences: Vec<SkillCopyDifferenceView>,
     pub agents_heading: String,
     pub agents: Vec<SkillAgentUsageView>,
     pub paths_heading: String,
@@ -6619,9 +6762,12 @@ pub struct SkillPageView {
     pub tabs: Vec<SkillPageTabView>,
     pub ranges: Vec<SkillRangeChoiceView>,
     pub activity: SkillActivityView,
+    pub calls: SkillCallsTabView,
+    pub repositories: SkillRepositoriesView,
     pub reader: Option<SkillReaderView>,
     pub reader_message: Option<String>,
     pub inspector: SkillPageInspectorView,
+    pub compare: Option<SkillCompareView>,
     pub stepper: Option<StepperView>,
     pub toolbar: RouteToolbarView,
     pub stale: bool,

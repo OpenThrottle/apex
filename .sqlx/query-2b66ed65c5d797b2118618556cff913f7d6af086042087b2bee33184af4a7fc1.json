@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) AS \"sessions!: i64\" FROM (\n                   SELECT DISTINCT agent, session_id FROM skill_calls\n                   WHERE called_at >= ?1 AND called_at < ?2 AND (?3 IS NULL OR agent = ?3)\n                     AND (?4 IS NULL\n                          OR remote = (SELECT remote_url FROM repositories WHERE id = ?4))\n                     AND (?5 IS NULL OR call_path = ?5))",
+  "describe": {
+    "columns": [
+      {
+        "name": "sessions!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "2b66ed65c5d797b2118618556cff913f7d6af086042087b2bee33184af4a7fc1"
+}

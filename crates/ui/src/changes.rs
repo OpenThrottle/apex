@@ -375,7 +375,7 @@ fn File(group_key: String, file: ChangedFileView) -> Element {
 /// One `@@` block. `on` takes the review's inputs (the chat's or a task's) and is absent where
 /// lines cannot be picked.
 #[component]
-fn Hunk(
+pub(crate) fn Hunk(
     hunk: DiffHunkView,
     index: usize,
     on: Option<Callback<ChangesInput>>,

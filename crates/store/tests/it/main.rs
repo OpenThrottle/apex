@@ -48,6 +48,7 @@ mod projects;
 mod schedules;
 mod search_marks;
 mod settings;
+mod skill_usage;
 mod skills;
 mod stale_runs;
 mod task_reviews;

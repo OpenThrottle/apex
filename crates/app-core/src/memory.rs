@@ -2577,6 +2577,17 @@ impl AppClient for MemoryDaemon {
         Ok(self.skill_catalog_now())
     }
 
+    async fn skills_compare_copies(
+        &self,
+        name: String,
+        from: String,
+        to: String,
+        file: String,
+    ) -> Fallible<ot_client::SkillFileComparison> {
+        self.reach()?;
+        skills::compare_copies(name, from, to, file)
+    }
+
     async fn skills_set_hidden(
         &self,
         name: ot_client::domain::SkillName,
@@ -3518,29 +3529,29 @@ impl AppClient for MemoryDaemon {
 
     async fn usage_skills(
         &self,
-        start: UnixMillis,
-        end: UnixMillis,
+        days: u32,
         agent: Option<String>,
+        repository: Option<RepositoryId>,
+        path: Option<ot_client::domain::SkillCallPath>,
     ) -> Fallible<SkillUsageSummary> {
         self.reach()?;
         let state = self.state();
+        let (start, end) = usage::last_days(days, UnixMillis::now());
         Ok(usage::summarize_skills(
             &state.skill_calls,
             start,
             end,
             agent,
+            repository,
+            path,
             state.usage_scanned_at,
         ))
     }
 
-    async fn usage_skill(
-        &self,
-        skill: String,
-        start: UnixMillis,
-        end: UnixMillis,
-    ) -> Fallible<ot_client::SkillUsageDetail> {
+    async fn usage_skill(&self, skill: String, days: u32) -> Fallible<ot_client::SkillUsageDetail> {
         self.reach()?;
         let state = self.state();
+        let (start, end) = usage::last_days(days, UnixMillis::now());
         Ok(usage::skill_detail(
             &state.skill_calls,
             skill,
@@ -3553,15 +3564,19 @@ impl AppClient for MemoryDaemon {
     async fn usage_skill_calls(
         &self,
         skill: String,
-        start: UnixMillis,
-        end: UnixMillis,
+        days: u32,
+        after: Option<Cursor>,
     ) -> Fallible<Page<ot_client::domain::SkillCallEntry>> {
         self.reach()?;
         let state = self.state();
-        Ok(Page {
-            items: usage::recent_calls(&state.skill_calls, &skill, start, end),
-            next: None,
-        })
+        let (start, end) = usage::last_days(days, UnixMillis::now());
+        Ok(usage::calls_page(
+            &state.skill_calls,
+            &skill,
+            start,
+            end,
+            after.as_ref(),
+        ))
     }
 
     async fn usage_refresh(&self) -> Fallible<bool> {

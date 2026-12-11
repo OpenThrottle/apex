@@ -72,10 +72,10 @@ use ot_domain::{
     PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId,
     RepositoryPatch, ResolvedCheckout, ResolvedLoopCommands, ResolvedSetting, RunId, RunMcpServer,
     RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec,
-    SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, SkillCallEntry, SkillName,
-    SkillScope, SkillVisibility, Task, TaskDraft, TaskId, TaskPatch, TaskReviewComment,
-    TaskReviewCommentId, TaskReviewRound, TurnEdit, UnixMillis, UsageRange, WorkArtifact,
-    WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
+    SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, SkillCallEntry,
+    SkillCallPath, SkillName, SkillScope, SkillVisibility, Task, TaskDraft, TaskId, TaskPatch,
+    TaskReviewComment, TaskReviewCommentId, TaskReviewRound, TurnEdit, UnixMillis, UsageRange,
+    WorkArtifact, WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
     WorktreeSettingsPatch,
 };
 
@@ -164,8 +164,10 @@ pub use settings::{
 };
 pub use skills::{
     CatalogSkill, DiscoveredSkill, RepositorySkills, SKILL_DEPTH_MAX, SKILL_FILE_MAX_BYTES,
-    SKILL_FILES_MAX, SkillCatalog, SkillCopy, SkillEntry, SkillFileBody, SkillFileContent,
-    SkillFileEntry, SkillFolder, SkillFrontmatterField, SkillSource,
+    SKILL_FILES_MAX, SKILL_OLDER_HOURS, SkillCatalog, SkillCopy, SkillCopyDifference,
+    SkillDifferences, SkillEntry, SkillFileBody, SkillFileComparison, SkillFileContent,
+    SkillFileDifference, SkillFileEntry, SkillFolder, SkillFrontmatterField, SkillLineDifference,
+    SkillSource,
 };
 pub use source_control::{ForgeAuth, ForgeRow, Resolved, SourceControlStatus, VcsRow, VcsState};
 pub use system::{DaemonInfo, ModelCacheInfo, PairedDevices};
@@ -2097,19 +2099,26 @@ pub trait OtApi {
 
     /// Skill calls per skill (plan 01a25698), read from the Claude Code and Codex transcripts:
     /// how many, how they ended (`none` for a call that reported no outcome) and how they were
-    /// made (the agent's tool, a typed command, a subagent). The window is `[start, end)`; `end`
-    /// defaults to now and `start` to 30 days before `end`. With `agent` (`claude` or `codex`),
-    /// that agent's calls only. A start at or after the end is `INVALID`.
+    /// made (the agent's tool, a typed command, a subagent). The window is the last `days`
+    /// calendar days in the daemon's time zone, today included, or `[start, end)`, where `end`
+    /// defaults to now and `start` to 30 days before `end`; with none of the three, the last 30
+    /// days. `agent` (`claude` or `codex`), `repository` (a registered one, by the session's
+    /// remote) and `path` each narrow the calls counted, and combine. `days` with `start` or
+    /// `end`, or outside `1..=`[`SKILL_USAGE_MAX_DAYS`], and a start at or after the end, are
+    /// `INVALID`.
     #[method(name = "usage.skills", param_kind = map)]
     async fn usage_skills(
         &self,
         start: Option<UnixMillis>,
         end: Option<UnixMillis>,
         agent: Option<String>,
+        days: Option<u32>,
+        repository: Option<RepositoryId>,
+        path: Option<SkillCallPath>,
     ) -> RpcResult<SkillUsageSummary>;
 
-    /// One skill's calls over a window: what `usage.skills` says of it, and its calls per day by
-    /// outcome. `skill` is the name `usage.skills` lists; one never called is no error. The window
+    /// One skill's calls over a window: what `usage.skills` says of it, its calls per day and per
+    /// repository by outcome, and how many the window before had. `skill` is the name `usage.skills` lists; one never called is no error. The window
     /// and `agent` are as for `usage.skills`, and one longer than [`SKILL_USAGE_MAX_DAYS`] days is
     /// `INVALID`.
     #[method(name = "usage.skill", param_kind = map)]
@@ -2119,11 +2128,12 @@ pub trait OtApi {
         start: Option<UnixMillis>,
         end: Option<UnixMillis>,
         agent: Option<String>,
+        days: Option<u32>,
     ) -> RpcResult<SkillUsageDetail>;
 
     /// One page of a skill's calls, newest first, each with its outcome, session and repository,
     /// and the chat or plan run the session belongs to when apex started it. Without `start` or
-    /// `end` that side is open: every stored call. `agent` as for `usage.skills`. Keyset paging as
+    /// `end` that side is open: every stored call. `agent` and `days` as for `usage.skills`. Keyset paging as
     /// `chat.list`: pass a page's `next` as `after`. `limit` defaults to [`SKILL_CALLS_DEFAULT`]
     /// and is clamped to `1..=`[`SKILL_CALLS_MAX`].
     #[method(name = "usage.skillCalls", param_kind = map)]
@@ -2135,6 +2145,7 @@ pub trait OtApi {
         agent: Option<String>,
         after: Option<Cursor>,
         limit: Option<u32>,
+        days: Option<u32>,
     ) -> RpcResult<Page<SkillCallEntry>>;
 
     /// Scan the transcripts for new usage now. Returns `true` once the scan finished, or `false`
@@ -2883,11 +2894,24 @@ pub trait OtApi {
 
     /// Every skill on this Mac, by name, called or not: what `repository.skills` finds for each
     /// repository that is not archived, in one list. Copies of a skill (the same name in several
-    /// repositories, the home or a plugin) are one entry, with a flag when their files differ and
+    /// repositories, the home or a plugin) are one entry, with how their files differ and
     /// whether Settings hides it. A folder reached through two symlinks in one repository is one
     /// copy. Scans the disk on each call; a missing folder is skipped. Read-only.
     #[method(name = "skills.catalog")]
     async fn skills_catalog(&self) -> RpcResult<SkillCatalog>;
+
+    /// One file (`SKILL.md` unless named) compared between two copies of a skill, as the change
+    /// from `from` to `to`. Both are the `path` of a copy `skills.catalog` lists under `name`, else
+    /// `NOT_FOUND`; so is a file neither has. A file outside the skill's folder is `INVALID`.
+    /// Read-only.
+    #[method(name = "skills.compareCopies", param_kind = map)]
+    async fn skills_compare_copies(
+        &self,
+        name: String,
+        from: String,
+        to: String,
+        file: Option<String>,
+    ) -> RpcResult<SkillFileComparison>;
 
     /// The skills a chat's agent can run as `/` commands: the `SKILL.md` frontmatter (`name`,
     /// `description`) of every skill in the folders `driver` loads, first in each of

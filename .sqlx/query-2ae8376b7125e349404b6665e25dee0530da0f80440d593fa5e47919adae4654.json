@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT c.id AS \"id!: i64\", c.called_at AS \"called_at!: i64\",\n                      c.agent AS \"agent!: String\", c.call_path AS \"call_path!: String\",\n                      c.outcome AS \"outcome?: String\", c.session_id AS \"session_id!: String\",\n                      c.remote AS \"remote?: String\", c.branch AS \"branch?: String\",\n                      r.id AS \"repository_id?: String\", r.name AS \"repository_name?: String\",\n                      ch.id AS \"chat_id?: String\", ch.title AS \"chat_title?: String\",\n                      pr.id AS \"run_id?: String\", p.id AS \"plan_id?: String\",\n                      p.title AS \"plan_title?: String\"\n               FROM skill_calls c\n               LEFT JOIN repositories r ON r.remote_url = c.remote\n               LEFT JOIN chats ch ON ch.id = (\n                   SELECT s.chat_id FROM chat_sessions s\n                   JOIN chats live ON live.id = s.chat_id AND live.deleted_at IS NULL\n                   WHERE s.session_id = c.session_id\n                   ORDER BY s.started_at DESC LIMIT 1)\n               LEFT JOIN plan_runs pr ON pr.id = (\n                   SELECT a.run_id FROM run_agent_sessions a\n                   WHERE a.session_id = c.session_id\n                   ORDER BY a.started_at DESC LIMIT 1)\n               LEFT JOIN plans p ON p.id = pr.plan_id\n               WHERE c.skill = ?1 AND c.called_at >= ?2 AND c.called_at < ?3\n                 AND (?4 IS NULL OR c.agent = ?4)\n                 AND (?5 IS NULL OR (c.called_at, c.id) < (?5, ?6))\n               ORDER BY c.called_at DESC, c.id DESC\n               LIMIT ?7",
+  "query": "SELECT c.id AS \"id!: i64\", c.called_at AS \"called_at!: i64\",\n                      c.agent AS \"agent!: String\", c.call_path AS \"call_path!: String\",\n                      c.outcome AS \"outcome?: String\", c.session_id AS \"session_id!: String\",\n                      c.remote AS \"remote?: String\", c.branch AS \"branch?: String\",\n                      r.id AS \"repository_id?: String\", r.name AS \"repository_name?: String\",\n                      ch.id AS \"chat_id?: String\", ch.title AS \"chat_title?: String\",\n                      pr.id AS \"run_id?: String\", p.id AS \"plan_id?: String\",\n                      p.title AS \"plan_title?: String\", pr.status AS \"run_status?: String\",\n                      pr.settled_reason AS \"run_reason?: String\",\n                      -- The run's last skill call: in its last session, with none after it.\n                      NOT EXISTS (\n                          SELECT 1 FROM run_agent_sessions mine\n                          JOIN run_agent_sessions later ON later.run_id = mine.run_id\n                           AND later.started_at > mine.started_at\n                          WHERE mine.run_id = pr.id AND mine.session_id = c.session_id)\n                      AND NOT EXISTS (\n                          SELECT 1 FROM skill_calls n\n                          WHERE n.agent = c.agent AND n.session_id = c.session_id\n                            AND (n.called_at, n.id) > (c.called_at, c.id)) AS \"last!: bool\"\n               FROM skill_calls c\n               LEFT JOIN repositories r ON r.remote_url = c.remote\n               LEFT JOIN chats ch ON ch.id = (\n                   SELECT s.chat_id FROM chat_sessions s\n                   JOIN chats live ON live.id = s.chat_id AND live.deleted_at IS NULL\n                   WHERE s.session_id = c.session_id\n                   ORDER BY s.started_at DESC LIMIT 1)\n               LEFT JOIN plan_runs pr ON pr.id = (\n                   SELECT a.run_id FROM run_agent_sessions a\n                   WHERE a.session_id = c.session_id\n                   ORDER BY a.started_at DESC LIMIT 1)\n               LEFT JOIN plans p ON p.id = pr.plan_id\n               WHERE c.skill = ?1 AND c.called_at >= ?2 AND c.called_at < ?3\n                 AND (?4 IS NULL OR c.agent = ?4)\n                 AND (?5 IS NULL OR (c.called_at, c.id) < (?5, ?6))\n               ORDER BY c.called_at DESC, c.id DESC\n               LIMIT ?7",
   "describe": {
     "columns": [
       {
@@ -167,6 +167,34 @@
             "name": "title"
           }
         }
+      },
+      {
+        "name": "run_status?: String",
+        "ordinal": 15,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "name": "run_reason?: String",
+        "ordinal": 16,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "settled_reason"
+          }
+        }
+      },
+      {
+        "name": "last!: bool",
+        "ordinal": 17,
+        "type_info": "Integer",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -181,14 +209,17 @@
       false,
       true,
       true,
+      false,
+      false,
       true,
       true,
       true,
       true,
       true,
       true,
-      true
+      true,
+      false
     ]
   },
-  "hash": "10e222ef871555cb3db6692b2b6ad77257688c949fec1960a9e2edece44e583b"
+  "hash": "2ae8376b7125e349404b6665e25dee0530da0f80440d593fa5e47919adae4654"
 }

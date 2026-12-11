@@ -162,6 +162,16 @@ pub struct SkillUsageWindow {
     pub agent: Option<String>,
 }
 
+/// Which of a window's calls to count; the default is all of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SkillUsageFilter {
+    /// Calls in the registered repository only: those whose session's remote is its remote. One
+    /// without a remote has none.
+    pub repository: Option<RepositoryId>,
+    /// Calls made this way only.
+    pub path: Option<SkillCallPath>,
+}
+
 /// Calls split by how they ended; `none` is a call that never reported an outcome.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -249,6 +259,24 @@ pub struct SkillCallRepository {
     pub name: Option<String>,
 }
 
+/// A skill's calls in one repository over a window.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillRepositoryUsage {
+    /// `None` for every call outside a registered repository, taken together.
+    pub repository: Option<SkillUsageRepository>,
+    pub calls: u64,
+    pub outcomes: SkillOutcomeCounts,
+}
+
+/// The registered repository of a [`SkillRepositoryUsage`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillUsageRepository {
+    pub id: RepositoryId,
+    pub name: String,
+}
+
 /// The chat a call's session belongs to.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -286,6 +314,10 @@ pub struct SkillCallEntry {
     pub chat: Option<SkillCallChat>,
     /// The plan run that started the session.
     pub run: Option<SkillCallRun>,
+    /// Why the call did not end well, when apex knows: its plan run was stopped or failed with
+    /// this as the run's last call. A transcript gives no reason of its own.
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 #[cfg(test)]

@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use ot_store::Store;
 use ot_store::domain::{
-    SkillOutcomeCounts, SkillPathCounts, SkillUsageStats, SkillUsageWindow, UnixMillis,
+    SkillOutcomeCounts, SkillPathCounts, SkillUsageFilter, SkillUsageStats, SkillUsageWindow,
+    UnixMillis,
 };
 use ot_usage::{ClaudeReader, CodexReader, ScanReport, UsageScanner};
 use tokio_util::sync::CancellationToken;
@@ -69,12 +70,16 @@ impl Rig {
     async fn usage(&self, agent: Option<&str>) -> anyhow::Result<Vec<SkillUsageStats>> {
         Ok(self
             .store
-            .skill_usage(&SkillUsageWindow {
-                start: UnixMillis(0),
-                end: UnixMillis(i64::MAX),
-                agent: agent.map(str::to_owned),
-            })
-            .await?)
+            .skill_usage(
+                &SkillUsageWindow {
+                    start: UnixMillis(0),
+                    end: UnixMillis(i64::MAX),
+                    agent: agent.map(str::to_owned),
+                },
+                &SkillUsageFilter::default(),
+            )
+            .await?
+            .0)
     }
 }
 

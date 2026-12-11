@@ -2766,38 +2766,77 @@ button.loop-row-title:hover:not(:disabled) { color: var(--ot-color-tone-active);
 .skl-day:hover .usage-tip { display: flex; }
 .skl-axis { display: flex; justify-content: space-between; color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
 .skl-calls-list { margin: 0; padding: 0; list-style: none; }
-.skl-call { display: grid; grid-template-columns: calc(92px * var(--ot-text-scale)) minmax(0, 1fr) calc(84px * var(--ot-text-scale)) calc(96px * var(--ot-text-scale)) calc(150px * var(--ot-text-scale)) calc(36px * var(--ot-text-scale)); align-items: center; column-gap: var(--ot-space-md); width: 100%; height: calc(38px * var(--ot-text-scale)); box-sizing: border-box; padding: 0; border: 0; border-top: 1px solid var(--ot-color-border); background: none; color: inherit; font: inherit; text-align: left; }
+.skl-call { display: grid; grid-template-columns: calc(92px * var(--ot-text-scale)) minmax(0, 1fr) calc(150px * var(--ot-text-scale)) calc(96px * var(--ot-text-scale)) calc(150px * var(--ot-text-scale)) calc(36px * var(--ot-text-scale)); align-items: center; column-gap: var(--ot-space-md); width: 100%; height: calc(38px * var(--ot-text-scale)); box-sizing: border-box; padding: 0; border: 0; border-top: 1px solid var(--ot-color-border); background: none; color: inherit; font: inherit; text-align: left; }
 button.skl-call { cursor: pointer; }
 button.skl-call:hover { background: var(--ot-color-surface-raised); }
 .skl-call > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .skl-call-outcome, .skl-call-agent { display: inline-flex; align-items: center; gap: var(--ot-space-sm); }
 .skl-call-muted { color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
-.skl-calls-title { margin: 0; min-height: calc(30px * var(--ot-text-scale)); }
+.skl-call > .skl-call-title { display: flex; align-items: baseline; gap: var(--ot-space-sm); }
+.skl-call-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.skl-call-note { flex: 0 1 auto; max-width: 50%; overflow: hidden; text-overflow: ellipsis; }
+.skl-calls-head { display: flex; align-items: center; justify-content: space-between; gap: var(--ot-space-md); min-height: calc(30px * var(--ot-text-scale)); }
+.skl-calls-head .link, .skl-copy .link, .skl-differs .link { flex: none; padding: 0; cursor: pointer; white-space: nowrap; }
+.skl-calls-head .link:focus-visible, .skl-copy .link:focus-visible, .skl-differs .link:focus-visible, .skl .issues-filter-btn:focus-visible { outline: 2px solid var(--ot-color-tone-active); outline-offset: 1px; }
+.skl .link:disabled { cursor: not-allowed; }
+.skl-more { align-self: flex-start; }
+.skl-error { color: var(--tone); font-size: var(--ot-font-size-caption); }
+/* The filter chips drop under the tabs when the row has no room for both. */
+.skl .issues-tabs { flex-wrap: wrap; }
+.skl .issues-filters { flex-wrap: wrap; padding-block: var(--ot-space-xs); }
+.skl-chip-menu { max-height: calc(320px * var(--ot-text-scale)); overflow-y: auto; white-space: nowrap; }
+.skl-chip-menu button:focus-visible { outline: 2px solid var(--ot-color-tone-active); outline-offset: -2px; }
+/* A copy of the skill on the Repositories tab: two lines. */
+.skl-copy { display: flex; flex-direction: column; gap: var(--ot-space-xs); padding: var(--ot-space-md) 0; border-top: 1px solid var(--ot-color-border); }
+.skl-copy-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ot-space-xs) var(--ot-space-md); min-width: 0; }
+.skl-copy-under { padding-left: var(--ot-space-lg); }
+.skl-tabs + .skl-calls-list > li:first-child > * { border-top: 0; }
+.skl-copy-name { font-weight: 600; }
+.skl-copy-name .pg-title-owner { font-weight: 400; }
+.skl-copy-path { color: var(--ot-color-text-muted); flex-basis: calc(200px * var(--ot-text-scale)); }
+.skl-copy-differs { color: var(--tone); font-size: var(--ot-font-size-caption); }
+.skl-copy-differs.t-neutral, .skl-look-reason.t-neutral { color: var(--ot-color-text-muted); }
+.skl-copy-calls { flex: none; color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.skl-copy-actions { display: flex; flex-wrap: wrap; gap: var(--ot-space-xs) var(--ot-space-md); }
+.skl-differs { display: flex; flex-direction: column; align-items: flex-start; gap: var(--ot-space-xxs); }
+.skl-compare { display: flex; flex-direction: column; gap: var(--ot-space-md); min-width: 0; }
+.skl-compare:focus { outline: none; }
+.skl-compare-stat { display: flex; gap: var(--ot-space-sm); }
+.diff.skl-compare-diff { max-height: none; border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-md); }
 /* The list drops columns from the right, keeping the calls: the last call and the agents, then where a
    skill lives and what it does (its flag stays). */
-@container skl (max-width: 860px) {
+/* In em, so the columns, which grow with the text size, drop out when they stop fitting. */
+@container skl (max-width: 66em) {
   .skl-row, .skl-cols { grid-template-columns: calc(10px * var(--ot-text-scale)) calc(170px * var(--ot-text-scale)) minmax(0, 1fr) calc(110px * var(--ot-text-scale)) calc(156px * var(--ot-text-scale)); }
   .skl-row .skl-last, .skl-cols .skl-last, .skl-row .skl-agents, .skl-cols .skl-agents { display: none; }
 }
-@container skl (max-width: 640px) {
+@container skl (max-width: 49em) {
   .skl-row, .skl-cols { grid-template-columns: calc(10px * var(--ot-text-scale)) minmax(0, 1fr) auto calc(140px * var(--ot-text-scale)); }
   .skl-row .skl-where, .skl-cols .skl-where, .skl-row .skill-desc, .skl-cols .skl-what { display: none; }
   .skl-cols { grid-template-columns: calc(10px * var(--ot-text-scale)) minmax(0, 1fr) calc(140px * var(--ot-text-scale)); }
 }
-@container skl (max-width: 420px) {
+@container skl (max-width: 32em) {
   .skl-row { grid-template-columns: calc(10px * var(--ot-text-scale)) minmax(0, 1fr) calc(110px * var(--ot-text-scale)); height: auto; min-height: calc(44px * var(--ot-text-scale)); padding-block: var(--ot-space-xs); }
   .skl-row .skill-text { grid-column: 2; grid-row: 2; }
   .skl-row .skl-calls { grid-column: 3; grid-row: 1; }
   .skl-cols { grid-template-columns: calc(10px * var(--ot-text-scale)) minmax(0, 1fr) calc(110px * var(--ot-text-scale)); }
 }
-@container sklpage (max-width: 720px) {
-  .skl-call { grid-template-columns: calc(92px * var(--ot-text-scale)) minmax(0, 1fr) calc(96px * var(--ot-text-scale)) calc(36px * var(--ot-text-scale)); }
-  .skl-call-repo, .skl-call-path { display: none; }
+@container sklpage (max-width: 55em) {
+  .skl-tabs .utabs { flex-basis: 100%; }
+  .skl-tabs .segmented { margin-bottom: var(--ot-space-xs); }
+  .skl-call { grid-template-columns: calc(92px * var(--ot-text-scale)) minmax(0, 1fr) calc(150px * var(--ot-text-scale)) calc(96px * var(--ot-text-scale)) calc(36px * var(--ot-text-scale)); }
+  .skl-call-path { display: none; }
 }
-@container sklpage (max-width: 440px) {
+@container sklpage (max-width: 44em) {
+  .skl-call { grid-template-columns: calc(92px * var(--ot-text-scale)) minmax(0, 1fr) calc(96px * var(--ot-text-scale)) calc(36px * var(--ot-text-scale)); }
+  .skl-call-repo { display: none; }
+}
+@container sklpage (max-width: 34em) {
   .skl-call { grid-template-columns: calc(92px * var(--ot-text-scale)) minmax(0, 1fr) calc(36px * var(--ot-text-scale)); }
   .skl-call .skl-call-agent { display: none; }
 }
 @media (max-width: 700px) {
   .skl-page { padding: var(--ot-space-lg); }
+  /* The chips start at the left edge there, so their menus open to the right. */
+  .skl .issue-menu.end .menu { left: 0; right: auto; }
 }

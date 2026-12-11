@@ -2,7 +2,7 @@
 
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan, ZonedDateTime as Zoned};
-use ot_store::domain::{UnixMillis, UsageBucketUnit, UsageRange, UsageWindow};
+use ot_store::domain::{DAY_MILLIS, UnixMillis, UsageBucketUnit, UsageRange, UsageWindow};
 
 /// A range's window, ending with the current bucket, and a label per bucket.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,6 +112,29 @@ pub fn local_days(
     (edges, labels)
 }
 
+/// The last `days` calendar days in `tz`, today included: from midnight to just after `now`, so a
+/// call at `now` counts and [`local_days`] splits it into exactly `days`. A calendar that cannot
+/// hold it gives that many times 24 hours.
+#[must_use]
+pub fn last_local_days(days: u32, now: Timestamp, tz: &TimeZone) -> (UnixMillis, UnixMillis) {
+    let end = now.as_millisecond() + 1;
+    let back = i64::from(days.max(1)) - 1;
+    let start = now
+        .to_zoned_datetime(tz.clone())
+        .checked_sub(back.days())
+        .and_then(|day| day.start_of_day())
+        .map_or(UnixMillis(end - i64::from(days) * DAY_MILLIS), |midnight| {
+            millis(&midnight)
+        });
+    (start, UnixMillis(end))
+}
+
+/// [`last_local_days`] now, in the system's time zone.
+#[must_use]
+pub fn last_local_days_here(days: u32) -> (UnixMillis, UnixMillis) {
+    last_local_days(days, Timestamp::now(), &TimeZone::system())
+}
+
 /// [`local_days`] in the system's time zone.
 #[must_use]
 pub fn local_days_here(start: UnixMillis, end: UnixMillis) -> (Vec<UnixMillis>, Vec<String>) {
@@ -206,6 +229,37 @@ mod tests {
             .collect();
         assert!(lengths.contains(&25));
         assert_eq!(window.labels.len(), 7);
+    }
+
+    #[test]
+    fn the_last_n_days_are_n_days() {
+        let mut zones = vec![TimeZone::UTC, TimeZone::fixed(Offset::constant(-8))];
+        // Clocks go back on 2026-11-01 and forward on 2026-03-08; Santiago's go forward at
+        // midnight, so 2026-09-06 starts at 01:00.
+        for name in ["America/New_York", "America/Santiago"] {
+            zones.extend(TimeZone::get(name));
+        }
+        for tz in &zones {
+            for now in [
+                "2026-12-01T12:34:56.789Z",
+                // Midnight, at UTC-8 and at UTC.
+                "2026-12-01T08:00:00Z",
+                "2026-12-01T00:00:00Z",
+                "2026-11-03T04:30:00Z",
+                "2026-03-10T23:59:59Z",
+                "2026-09-08T12:00:00Z",
+            ] {
+                for days in [1, 7, 30, 90] {
+                    let (start, end) = last_local_days(days, at(now), tz);
+                    let (edges, labels) = local_days(start, end, tz);
+                    let expected = usize::try_from(days).unwrap_or(0);
+                    assert_eq!(labels.len(), expected, "{days} days to {now} in {tz:?}");
+                    assert_eq!(edges.len(), expected + 1);
+                    assert!(edges.windows(2).all(|pair| pair[0] < pair[1]));
+                    assert!(end.0 > at(now).as_millisecond());
+                }
+            }
+        }
     }
 
     #[test]

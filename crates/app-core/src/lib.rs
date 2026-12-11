@@ -455,13 +455,15 @@ pub use settings_search::{SettingsSearchHit, no_settings_match, search_settings,
 pub use sidebar::{LIVE_PLANS_SHOWN, LIVE_THREADS_SHOWN, LivePlanView, LiveThreadView};
 pub use skill_library::{
     SkillActivityView, SkillAgentBadgeView, SkillAgentCountView, SkillAgentUsageView,
-    SkillAttentionView, SkillCallRowView, SkillCallsView, SkillChartView, SkillCountView,
-    SkillDayBarView, SkillDaySegmentView, SkillFileView, SkillFlagView, SkillLegendView,
-    SkillLibraryGroupBy, SkillLibraryGroupChoiceView, SkillLibraryGroupView, SkillLibraryInput,
-    SkillLibraryInspectorView, SkillLibraryRowView, SkillLibrarySort, SkillLibrarySortChoiceView,
-    SkillLibraryTab, SkillLibraryTabView, SkillLibraryView, SkillLocationView, SkillOutcomeRowView,
-    SkillPageInspectorView, SkillPageMetaView, SkillPageTab, SkillPageTabView, SkillPageView,
-    SkillRange, SkillRangeChoiceView, SkillTileView,
+    SkillAttentionView, SkillCallRowView, SkillCallsTabView, SkillCallsView, SkillChartView,
+    SkillChip, SkillChipChoiceView, SkillChipView, SkillCompareView, SkillComparedFileView,
+    SkillCopyDifferenceView, SkillCountView, SkillDayBarView, SkillDaySegmentView, SkillFileView,
+    SkillFlagView, SkillLegendView, SkillLibraryGroupBy, SkillLibraryGroupChoiceView,
+    SkillLibraryGroupView, SkillLibraryInput, SkillLibraryInspectorView, SkillLibraryRowView,
+    SkillLibrarySort, SkillLibrarySortChoiceView, SkillLibraryTab, SkillLibraryTabView,
+    SkillLibraryView, SkillLocationView, SkillOutcomeRowView, SkillPageInspectorView,
+    SkillPageMetaView, SkillPageTab, SkillPageTabView, SkillPageView, SkillRange,
+    SkillRangeChoiceView, SkillRepositoriesView, SkillRepositoryRowView, SkillTileView,
 };
 pub use skills_settings::{
     HiddenSkillRowView, SkillChoiceView, SkillOverrideRowView, SkillsInput, SkillsRepositoryView,

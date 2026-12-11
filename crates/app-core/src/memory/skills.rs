@@ -7,17 +7,19 @@ use ot_client::domain::{
     RepositoryId, SkillName, SkillRepositoryOverride, SkillVisibility, UnixMillis,
 };
 use ot_client::{
-    CatalogSkill, DiscoveredSkill, RepositorySkills, SkillCatalog, SkillCopy, SkillFileBody,
-    SkillFileContent, SkillFileEntry, SkillFolder, SkillFrontmatterField, SkillSource,
+    CatalogSkill, DiffHunk, DiffLine, DiffLineKind, DiscoveredSkill, RepositorySkills,
+    SkillCatalog, SkillCopy, SkillCopyDifference, SkillDifferences, SkillFileBody,
+    SkillFileComparison, SkillFileContent, SkillFileDifference, SkillFileEntry, SkillFolder,
+    SkillFrontmatterField, SkillLineDifference, SkillSource,
 };
 
 use super::{MemoryDaemon, State, not_found};
 use crate::client::Fallible;
 
 /// The demo repository the repository skills belong to (apex).
-const APEX: u128 = 5_001;
+pub(super) const APEX: u128 = 5_001;
 /// The demo's second repository, whose skills fill the Skills screen.
-const MONOREPO: u128 = 5_002;
+pub(super) const MONOREPO: u128 = 5_002;
 
 const CHECK_SCRIPT: &str = "#!/usr/bin/env bash
 # Fail when a commit message, PR title or PR body carries tool or model attribution.
@@ -62,6 +64,17 @@ const PR_BODY: &str = "# Pull requests
 ```
 gh pr create --draft --title \"$TITLE\" --body-file \"$BODY\"
 ```
+";
+
+/// An older copy of [`PR_BODY`], which only lacks lines of it.
+const OLD_PR_BODY: &str = "# Pull requests
+
+## Steps
+
+1. Read every commit since the merge base and the full diff.
+2. Write the title as a conventional commit: `type(scope): subject`.
+3. Run `scripts/check.sh` on the title and body.
+4. Open the pull request as a draft.
 ";
 
 struct Skill {
@@ -156,7 +169,7 @@ const SKILLS: &[Skill] = &[
         folder: "/Users/demo/code/openthrottle/.claude/skills/github-pull-request",
         name: "github-pull-request",
         description: "Create or update a pull request from the branch commits and diff",
-        body: "# Pull requests\n\nOpen the pull request as a draft.\n",
+        body: OLD_PR_BODY,
         files: &[],
     },
     Skill {
@@ -270,6 +283,152 @@ fn files(skill: &Skill) -> Vec<SkillFileEntry> {
     files
 }
 
+/// How the demo's copies of a skill differ: the first is the reference, and the others are older,
+/// their `SKILL.md` only lacking lines of its.
+fn differences(copies: &[&Skill]) -> Option<SkillDifferences> {
+    let (reference, rest) = copies.split_first()?;
+    if rest.iter().all(|copy| copy.body == reference.body) {
+        return None;
+    }
+    let paths = |skill: &Skill| -> Vec<String> {
+        skill.files.iter().map(|(p, _)| (*p).to_owned()).collect()
+    };
+    let only_in = |a: &Skill, b: &Skill| -> Vec<String> {
+        let other = paths(b);
+        paths(a)
+            .into_iter()
+            .filter(|p| !other.contains(p))
+            .collect()
+    };
+    let lines = |skill: &Skill| line_count(&skill_text(skill));
+    Some(SkillDifferences {
+        reference: reference.folder.to_owned(),
+        copies: rest
+            .iter()
+            .map(|copy| {
+                let differs = copy.body != reference.body;
+                let behind = lines(reference).saturating_sub(lines(copy));
+                SkillCopyDifference {
+                    path: copy.folder.to_owned(),
+                    differing: differs.then(|| "SKILL.md".to_owned()).into_iter().collect(),
+                    missing: only_in(reference, copy),
+                    extra: only_in(copy, reference),
+                    skill_file: differs.then_some(SkillLineDifference {
+                        lines: behind,
+                        only_in_reference: behind,
+                        only_in_copy: 0,
+                    }),
+                    older: differs,
+                }
+            })
+            .collect(),
+    })
+}
+
+/// The lines of `to` against `from`'s, as one hunk: enough for the demo's copies, of which one
+/// only lacks lines of the other.
+fn line_difference(from: &str, to: &str) -> SkillFileDifference {
+    let (old, new): (Vec<&str>, Vec<&str>) = (from.lines().collect(), to.lines().collect());
+    let (mut at_old, mut at_new) = (0, 0);
+    let mut lines = Vec::new();
+    let (mut additions, mut deletions) = (0, 0);
+    while at_old < old.len() || at_new < new.len() {
+        let (kind, text) = match (old.get(at_old), new.get(at_new)) {
+            (Some(a), Some(b)) if a == b => {
+                at_old += 1;
+                at_new += 1;
+                (DiffLineKind::Context, *a)
+            }
+            (a, Some(b)) if a.is_none_or(|a| new[at_new..].contains(a)) => {
+                at_new += 1;
+                additions += 1;
+                (DiffLineKind::Added, *b)
+            }
+            (Some(a), _) => {
+                at_old += 1;
+                deletions += 1;
+                (DiffLineKind::Removed, *a)
+            }
+            (None, _) => break,
+        };
+        lines.push(DiffLine {
+            kind,
+            text: text.to_owned(),
+            no_newline_at_eof: false,
+        });
+    }
+    if additions + deletions == 0 {
+        return SkillFileDifference::Same;
+    }
+    let (old_lines, new_lines) = (line_count(from), line_count(to));
+    let (old_start, new_start) = (old_lines.min(1), new_lines.min(1));
+    SkillFileDifference::Lines {
+        additions,
+        deletions,
+        hunks: vec![DiffHunk {
+            old_start,
+            old_lines,
+            new_start,
+            new_lines,
+            header: format!("@@ -{old_start},{old_lines} +{new_start},{new_lines} @@"),
+            lines,
+        }],
+    }
+}
+
+/// The demo's `skills.compareCopies`.
+pub(super) fn compare_copies(
+    name: String,
+    from: String,
+    to: String,
+    file: String,
+) -> Fallible<SkillFileComparison> {
+    let body = |folder: &str| -> Fallible<Option<SkillFileBody>> {
+        let skill = SKILLS
+            .iter()
+            .find(|s| s.name == name && s.folder == folder)
+            .ok_or_else(|| not_found("skill copy"))?;
+        if file == "SKILL.md" {
+            return Ok(Some(SkillFileBody::Text {
+                text: skill_text(skill),
+            }));
+        }
+        Ok(skill
+            .files
+            .iter()
+            .find(|(path, _)| *path == file)
+            .map(|(_, extra)| match extra {
+                Extra::Text(text) => SkillFileBody::Text {
+                    text: (*text).to_owned(),
+                },
+                Extra::Binary(_) => SkillFileBody::NotPreviewable,
+                Extra::Large(_) => SkillFileBody::TooLarge,
+            }))
+    };
+    let (old, new) = (body(&from)?, body(&to)?);
+    let (in_from, in_to) = (old.is_some(), new.is_some());
+    let text = |body: Option<SkillFileBody>| match body {
+        None => Ok(String::new()),
+        Some(SkillFileBody::Text { text }) => Ok(text),
+        Some(SkillFileBody::TooLarge) => Err(SkillFileDifference::TooLarge),
+        Some(SkillFileBody::NotPreviewable) => Err(SkillFileDifference::NotPreviewable),
+    };
+    let difference = match (text(old), text(new)) {
+        _ if !in_from && !in_to => return Err(not_found("file")),
+        (Ok(old), Ok(new)) => line_difference(&old, &new),
+        (Err(difference), _) | (_, Err(difference)) => difference,
+    };
+    Ok(SkillFileComparison {
+        name,
+        file,
+        from,
+        to,
+        in_from,
+        in_to,
+        difference,
+    })
+}
+
 impl MemoryDaemon {
     /// The demo's `skills.catalog`: every canned skill, one entry per name.
     pub(super) fn skill_catalog_now(&self) -> SkillCatalog {
@@ -286,6 +445,7 @@ impl MemoryDaemon {
                     (s.source == SkillSource::Repository)
                         .then(|| RepositoryId::from(super::id(s.repository)))
                 };
+                let differences = differences(&found);
                 CatalogSkill {
                     name: name.to_owned(),
                     valid_name: name.parse::<SkillName>().is_ok(),
@@ -302,7 +462,8 @@ impl MemoryDaemon {
                         })
                         .collect(),
                     repository_ids: found.iter().filter_map(|s| repository(s)).collect(),
-                    differs: found.windows(2).any(|pair| pair[0].body != pair[1].body),
+                    differs: differences.is_some(),
+                    differences,
                     hidden_globally: setting.is_some_and(|v| v.hidden_globally),
                     repository_overrides: setting
                         .map_or_else(Vec::new, |v| v.repository_overrides.clone()),
@@ -402,5 +563,28 @@ impl MemoryDaemon {
             frontmatter: frontmatter(skill),
             file: content,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_demo_has_a_differing_pair_whose_older_copy_only_lacks_lines() {
+        let copies: Vec<&Skill> = SKILLS
+            .iter()
+            .filter(|s| s.name == "github-pull-request")
+            .collect();
+        let found = differences(&copies).expect("a differing pair");
+        assert_eq!(found.reference, copies[0].folder);
+        let [copy] = found.copies.as_slice() else {
+            panic!("{found:?}");
+        };
+        assert_eq!(copy.differing, ["SKILL.md"]);
+        assert_eq!(copy.missing.len(), 3);
+        assert!(copy.skill_file.is_some_and(|l| l.lines > 0));
+        let mut newer = PR_BODY.lines();
+        assert!(OLD_PR_BODY.lines().all(|old| newer.any(|line| line == old)));
     }
 }

@@ -4,6 +4,8 @@
 use ot_domain::{RepositoryId, SkillRepositoryOverride, UnixMillis};
 use serde::{Deserialize, Serialize};
 
+use crate::chat_changes::DiffHunk;
+
 /// The most files `repository.readSkill` lists for one skill folder.
 pub const SKILL_FILES_MAX: usize = 200;
 /// How deep below the skill folder `repository.readSkill` lists.
@@ -150,6 +152,9 @@ pub struct CatalogSkill {
     pub repository_ids: Vec<RepositoryId>,
     /// Whether the copies' files differ, in their paths or their contents.
     pub differs: bool,
+    /// How they differ. Some exactly when `differs`; none too from a daemon that predates it.
+    #[serde(default)]
+    pub differences: Option<SkillDifferences>,
     /// Whether Settings hides it from every run.
     pub hidden_globally: bool,
     /// The repositories that override `hidden_globally`.
@@ -172,4 +177,88 @@ pub struct SkillCopy {
     pub files: Vec<SkillFileEntry>,
     /// More files exist than `files` lists.
     pub truncated: bool,
+}
+
+/// How a skill's copies differ from one of them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillDifferences {
+    /// The [`SkillCopy::path`] of the copy the others are measured against: the one holding the
+    /// most recently modified file, and the first in [`CatalogSkill::copies`] on a tie.
+    pub reference: String,
+    /// Every other folder, in the order of [`CatalogSkill::copies`]; one that matches the
+    /// reference has empty lists.
+    pub copies: Vec<SkillCopyDifference>,
+}
+
+/// How one copy of a skill differs from the reference. Paths are relative to the skill's folder,
+/// `SKILL.md` first.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillCopyDifference {
+    /// The copy's [`SkillCopy::path`].
+    pub path: String,
+    /// Files both have, with different contents.
+    pub differing: Vec<String>,
+    /// Files only the reference has.
+    pub missing: Vec<String>,
+    /// Files only this copy has.
+    pub extra: Vec<String>,
+    /// How far `SKILL.md` differs. None when it does not, or is not text in both.
+    pub skill_file: Option<SkillLineDifference>,
+    /// Whether this copy may be called "behind" the reference: every file that differs or is
+    /// missing was modified in the reference at least [`SKILL_OLDER_HOURS`] after the last of
+    /// this copy's that differ or are extra. When false the order is not known, and the copies
+    /// only differ. File times are all this knows: git sets them when it writes a file, so a
+    /// fresh clone counts as modified.
+    pub older: bool,
+}
+
+/// How many hours apart files must be for [`SkillCopyDifference::older`].
+pub const SKILL_OLDER_HOURS: u64 = 24;
+
+/// How many lines of a file differ between the reference and another copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillLineDifference {
+    /// The number to show. A changed line counts once: in each block that differs, the larger of
+    /// the two sides' lines.
+    pub lines: u32,
+    pub only_in_reference: u32,
+    pub only_in_copy: u32,
+}
+
+/// What `skills.compareCopies` returns: one file in two copies of a skill.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillFileComparison {
+    /// The skill's name.
+    pub name: String,
+    /// Relative to the skill's folder.
+    pub file: String,
+    /// The two copies' [`SkillCopy::path`]s.
+    pub from: String,
+    pub to: String,
+    /// Whether each copy has the file. At least one does.
+    pub in_from: bool,
+    pub in_to: bool,
+    pub difference: SkillFileDifference,
+}
+
+/// How a file differs between two copies.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SkillFileDifference {
+    /// Both have it, with the same contents.
+    Same,
+    /// The change from `from` to `to`; a copy without the file counts as empty.
+    Lines {
+        additions: u32,
+        deletions: u32,
+        hunks: Vec<DiffHunk>,
+    },
+    /// It differs, and one of them is over [`SKILL_FILE_MAX_BYTES`].
+    TooLarge,
+    /// It differs, and one of them is not UTF-8 text.
+    NotPreviewable,
 }

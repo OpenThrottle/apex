@@ -1,6 +1,7 @@
 //! `repository.skills` and `repository.readSkill`: the skills on disk a run in a repository could
 //! load, and one skill's files, read-only. And `skills.available`: the skills a chat's driver
-//! loads, for the composer's `/` commands. And `skills.catalog`: every skill on this Mac.
+//! loads, for the composer's `/` commands. And `skills.catalog`: every skill on this Mac
+//! (how its copies differ is in [`crate::skill_copies`]).
 //!
 //! Discovery is pure over a primary checkout and a home folder, so tests use fixtures; the daemon
 //! passes `$HOME`. A skill folder is served only when discovery lists it for the repository.
@@ -14,14 +15,16 @@ use ot_api::domain::{CheckoutId, RepositoryId, SkillName, SkillVisibility};
 use ot_api::{
     ApiError, CatalogSkill, DiscoveredSkill, RepositorySkills, RpcResult, SKILL_DEPTH_MAX,
     SKILL_FILE_MAX_BYTES, SKILL_FILES_MAX, SkillCatalog, SkillCopy, SkillEntry, SkillFileBody,
-    SkillFileContent, SkillFileEntry, SkillFolder, SkillFrontmatterField, SkillSource,
+    SkillFileComparison, SkillFileContent, SkillFileEntry, SkillFolder, SkillFrontmatterField,
+    SkillSource,
 };
 use sha2::{Digest as _, Sha256};
 
 use crate::Service;
 use crate::rpc::store_error;
+use crate::skill_copies;
 
-const SKILL_FILE: &str = "SKILL.md";
+pub(crate) const SKILL_FILE: &str = "SKILL.md";
 
 impl Service {
     pub(crate) async fn repository_skills(
@@ -82,21 +85,7 @@ impl Service {
 
     /// `skills.catalog`: every skill of every unarchived repository, the home and the plugins.
     pub(crate) async fn skill_catalog(&self) -> RpcResult<SkillCatalog> {
-        let mut checkouts = self.store.list_checkouts(None).await.map_err(store_error)?;
-        checkouts.retain(|checkout| checkout.kind == CheckoutKind::Primary);
-        let primaries: Vec<(RepositoryId, PathBuf)> = self
-            .store
-            .list_repositories(false)
-            .await
-            .map_err(store_error)?
-            .into_iter()
-            .filter_map(|repository| {
-                let primary = checkouts
-                    .iter()
-                    .find(|c| c.repository_id == repository.id)?;
-                Some((repository.id, PathBuf::from(&primary.path)))
-            })
-            .collect();
+        let primaries = self.primary_checkouts().await?;
         let visibility = self
             .store
             .list_skill_visibility()
@@ -111,6 +100,54 @@ impl Service {
             skills,
             scanned_at: self.now(),
         })
+    }
+
+    /// `skills.compareCopies`: how one file differs between two of a skill's copies.
+    pub(crate) async fn compare_skill_copies(
+        &self,
+        name: String,
+        from: String,
+        to: String,
+        file: Option<String>,
+    ) -> RpcResult<SkillFileComparison> {
+        let primaries = self.primary_checkouts().await?;
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let file = file.unwrap_or_else(|| SKILL_FILE.to_owned());
+        tokio::task::spawn_blocking(move || {
+            let copies = find_copies(&primaries, home.as_deref())
+                .remove(&name)
+                .ok_or_else(|| ApiError::NotFound(format!("skill {name}")))?;
+            for folder in [&from, &to] {
+                if !copies.iter().any(|(_, copy)| copy.path == *folder) {
+                    return Err(ApiError::NotFound(format!(
+                        "{folder} is not a copy of skill {name}"
+                    )));
+                }
+            }
+            skill_copies::compare_file(name, from, to, file)
+        })
+        .await
+        .map_err(|err| ApiError::Internal(err.to_string()))?
+        .map_err(Into::into)
+    }
+
+    /// The primary checkout of every unarchived repository that has one.
+    async fn primary_checkouts(&self) -> RpcResult<Vec<(RepositoryId, PathBuf)>> {
+        let mut checkouts = self.store.list_checkouts(None).await.map_err(store_error)?;
+        checkouts.retain(|checkout| checkout.kind == CheckoutKind::Primary);
+        Ok(self
+            .store
+            .list_repositories(false)
+            .await
+            .map_err(store_error)?
+            .into_iter()
+            .filter_map(|repository| {
+                let primary = checkouts
+                    .iter()
+                    .find(|c| c.repository_id == repository.id)?;
+                Some((repository.id, PathBuf::from(&primary.path)))
+            })
+            .collect())
     }
 
     async fn discover_for(&self, repository_id: RepositoryId) -> RpcResult<Vec<DiscoveredSkill>> {
@@ -185,6 +222,18 @@ pub(crate) fn catalog(
     home: Option<&Path>,
     visibility: &[SkillVisibility],
 ) -> Vec<CatalogSkill> {
+    find_copies(primaries, home)
+        .into_iter()
+        .map(|(name, found)| catalog_skill(name, found, visibility))
+        .collect()
+}
+
+/// Every copy of every skill, by name: repositories' first, then the home's, then plugins'. Each
+/// is with the repository it belongs to.
+fn find_copies(
+    primaries: &[(RepositoryId, PathBuf)],
+    home: Option<&Path>,
+) -> BTreeMap<String, Vec<(Option<RepositoryId>, DiscoveredSkill)>> {
     let mut mac = Vec::new();
     let mut mac_seen = HashSet::new();
     if let Some(home) = home {
@@ -223,9 +272,6 @@ pub(crate) fn catalog(
             .push((id, skill));
     }
     by_name
-        .into_iter()
-        .map(|(name, found)| catalog_skill(name, found, visibility))
-        .collect()
 }
 
 fn catalog_skill(
@@ -257,8 +303,10 @@ fn catalog_skill(
             truncated,
         });
     }
+    let differs = copies_differ(&copies);
     CatalogSkill {
-        differs: copies_differ(&copies),
+        differs,
+        differences: differs.then(|| skill_copies::differences(&copies)),
         name,
         valid_name,
         description,
@@ -600,7 +648,7 @@ fn unquote(value: &str) -> String {
 }
 
 /// UTF-8 text without a NUL byte, or `None`.
-fn as_text(bytes: Vec<u8>) -> Option<String> {
+pub(crate) fn as_text(bytes: Vec<u8>) -> Option<String> {
     if bytes.contains(&0) {
         return None;
     }
@@ -613,6 +661,26 @@ fn count_lines(text: &str) -> u32 {
 
 /// Lists `folder` and reads `file` (relative) from it, refusing a file outside the folder.
 pub(crate) fn read_skill(folder: &Path, file: &str) -> Result<SkillFolder, ApiError> {
+    let (root, target) = resolve_file(folder, file)?;
+    let (files, truncated) = list_files(&root);
+    let content = describe(&target, file.replace('\\', "/"), true)?;
+    let frontmatter = std::fs::read(root.join(SKILL_FILE))
+        .ok()
+        .and_then(as_text)
+        .map(|text| frontmatter(&text))
+        .unwrap_or_default();
+    Ok(SkillFolder {
+        path: folder.to_string_lossy().into_owned(),
+        files,
+        truncated,
+        frontmatter,
+        file: content,
+    })
+}
+
+/// The canonical paths of a skill's `folder` and of `file` (relative) in it, refusing a file
+/// outside the folder.
+pub(crate) fn resolve_file(folder: &Path, file: &str) -> Result<(PathBuf, PathBuf), ApiError> {
     let root = folder
         .canonicalize()
         .map_err(|err| ApiError::NotFound(format!("skill folder {}: {err}", folder.display())))?;
@@ -638,21 +706,7 @@ pub(crate) fn read_skill(folder: &Path, file: &str) -> Result<SkillFolder, ApiEr
     if !target.is_file() {
         return Err(ApiError::NotFound(format!("file {file}")));
     }
-
-    let (files, truncated) = list_files(&root);
-    let content = describe(&target, file.replace('\\', "/"), true)?;
-    let frontmatter = std::fs::read(root.join(SKILL_FILE))
-        .ok()
-        .and_then(as_text)
-        .map(|text| frontmatter(&text))
-        .unwrap_or_default();
-    Ok(SkillFolder {
-        path: folder.to_string_lossy().into_owned(),
-        files,
-        truncated,
-        frontmatter,
-        file: content,
-    })
+    Ok((root, target))
 }
 
 fn describe(path: &Path, rel: String, keep_text: bool) -> Result<SkillFileContent, ApiError> {

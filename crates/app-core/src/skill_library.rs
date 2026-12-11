@@ -3,15 +3,17 @@
 //!
 //! **Where it comes from.** `skills.catalog` lists the skills and `usage.skills` counts their calls
 //! over the range; the two are joined by skill name. A skill's page adds `usage.skill` (calls per
-//! day) and `usage.skillCalls` (its recent calls), and reads the skill's files through the same
-//! model a repository's skill screen uses ([`RepositorySkillsScreen`]). Each of the four loads has
-//! its own generation, so only the newest answer is kept, and its own error, so a usage failure
+//! day) and `usage.skillCalls` (its calls, a page at a time), and reads the skill's files through the same
+//! model a repository's skill screen uses ([`RepositorySkillsScreen`]). Comparing two copies of it
+//! reads `skills.compareCopies`. Each of these loads has its own generation, so only the newest answer is kept, and its own error, so a usage failure
 //! leaves the catalog on screen.
 //!
 //! The list's view is built in `list`, a skill's page in `page`.
 
-use ot_client::domain::{SkillCallEntry, SkillName};
-use ot_client::{SkillCatalog, SkillUsageDetail, SkillUsageSummary};
+use ot_client::domain::{RepositoryId, SkillCallEntry, SkillCallPath, SkillName};
+use ot_client::{
+    Page as CallsPage, SkillCatalog, SkillFileComparison, SkillUsageDetail, SkillUsageSummary,
+};
 
 use crate::catalog::Catalog;
 use crate::client::ClientFailure;
@@ -20,19 +22,23 @@ use crate::effect::Effect;
 use crate::repository_skills::{self, RepositorySkillsScreen, SKILL_FILE};
 use crate::stepper::StepDirection;
 
+mod attention;
 mod list;
 mod page;
 
 pub use list::{
-    SkillAgentBadgeView, SkillAgentCountView, SkillAttentionView, SkillCallsView, SkillCountView,
-    SkillFlagView, SkillLibraryGroupBy, SkillLibraryGroupChoiceView, SkillLibraryGroupView,
-    SkillLibraryInspectorView, SkillLibraryRowView, SkillLibrarySort, SkillLibrarySortChoiceView,
-    SkillLibraryTab, SkillLibraryTabView, SkillLibraryView, SkillOutcomeRowView,
+    SkillAgentBadgeView, SkillAgentCountView, SkillAttentionView, SkillCallsView,
+    SkillChipChoiceView, SkillChipView, SkillCountView, SkillFlagView, SkillLibraryGroupBy,
+    SkillLibraryGroupChoiceView, SkillLibraryGroupView, SkillLibraryInspectorView,
+    SkillLibraryRowView, SkillLibrarySort, SkillLibrarySortChoiceView, SkillLibraryTab,
+    SkillLibraryTabView, SkillLibraryView, SkillOutcomeRowView,
 };
 pub use page::{
-    SkillActivityView, SkillAgentUsageView, SkillCallRowView, SkillChartView, SkillDayBarView,
+    SkillActivityView, SkillAgentUsageView, SkillCallRowView, SkillCallsTabView, SkillChartView,
+    SkillCompareView, SkillComparedFileView, SkillCopyDifferenceView, SkillDayBarView,
     SkillDaySegmentView, SkillFileView, SkillLegendView, SkillLocationView, SkillPageInspectorView,
-    SkillPageMetaView, SkillPageTab, SkillPageTabView, SkillPageView, SkillTileView,
+    SkillPageMetaView, SkillPageTab, SkillPageTabView, SkillPageView, SkillRepositoriesView,
+    SkillRepositoryRowView, SkillTileView,
 };
 
 /// How far back calls are counted.
@@ -67,6 +73,38 @@ pub struct SkillRangeChoiceView {
     pub selected: bool,
 }
 
+/// One of the list's filter chips.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SkillChip {
+    /// The agent that called it.
+    Agent,
+    /// The repository that carries it and that it was called in.
+    Repository,
+    /// How it was called.
+    Path,
+}
+
+/// What the list's filter chips narrow it to; the default narrows nothing. `usage.skills` takes
+/// the same three.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SkillFilter {
+    /// `claude` or `codex`.
+    pub agent: Option<String>,
+    pub repository: Option<RepositoryId>,
+    pub path: Option<SkillCallPath>,
+}
+
+impl SkillFilter {
+    const fn any(&self) -> bool {
+        self.agent.is_some() || self.repository.is_some() || self.path.is_some()
+    }
+
+    /// It is about the calls, so which skills it keeps takes the usage to know.
+    const fn by_calls(&self) -> bool {
+        self.agent.is_some() || self.path.is_some()
+    }
+}
+
 /// What the user can do on the Skills list and on a skill's page. A UI sends these through
 /// `Intent::SkillLibrary`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,6 +118,11 @@ pub enum SkillLibraryInput {
     /// The filter box's text; blank matches every skill.
     SetFilter {
         text: String,
+    },
+    /// Narrow the list by one of its chips; `None`, or a key no choice has, is any.
+    SetChip {
+        chip: SkillChip,
+        key: Option<String>,
     },
     SetGroupBy {
         group_by: SkillLibraryGroupBy,
@@ -111,6 +154,23 @@ pub enum SkillLibraryInput {
     SetPageTab {
         tab: SkillPageTab,
     },
+    /// On a page's Calls tab: the calls after the last one.
+    ShowMoreCalls,
+    /// On a page: hide the skill from one repository's runs, or show it there again.
+    SetHiddenIn {
+        /// [`SkillRepositoryRowView::repository_id`].
+        repository_id: String,
+        hidden: bool,
+    },
+    /// On a page: reveal one copy's `SKILL.md` in the file manager.
+    RevealCopy {
+        /// The copy's folder: [`SkillRepositoryRowView::path`].
+        path: String,
+    },
+    /// On a page: open one copy's `SKILL.md` in the editor.
+    OpenCopyInEditor {
+        path: String,
+    },
     /// On a page's Files tab: show one of the skill's files.
     SelectFile {
         path: String,
@@ -118,6 +178,20 @@ pub enum SkillLibraryInput {
     /// On a page: draw a Markdown file rendered or as source.
     SetRendered {
         rendered: bool,
+    },
+    /// On a page: compare a copy of the skill with the one the others are measured against.
+    CompareCopies {
+        /// The copy's folder: [`SkillCopyDifferenceView::path`].
+        path: String,
+    },
+    /// On an open comparison: show another of the files that differ.
+    CompareFile {
+        file: String,
+    },
+    CloseComparison,
+    /// Open a new thread with the skill's command in the composer. Nothing is sent.
+    StartThread {
+        name: String,
     },
 }
 
@@ -152,7 +226,14 @@ pub enum Event {
     /// `usage.skillCalls` answered.
     Calls {
         generation: u64,
-        outcome: Result<Vec<SkillCallEntry>, ClientFailure>,
+        /// It is the page after the last one, not the first.
+        more: bool,
+        outcome: Result<CallsPage<SkillCallEntry>, ClientFailure>,
+    },
+    /// `skills.compareCopies` answered.
+    Comparison {
+        generation: u64,
+        outcome: Result<SkillFileComparison, ClientFailure>,
     },
     /// `repository.readSkill` answered.
     File(repository_skills::Event),
@@ -230,6 +311,16 @@ struct Page {
     name: String,
     /// Reads its files, once a tab that shows them opened.
     reader: Option<RepositorySkillsScreen>,
+    /// What the open comparison shows.
+    comparing: Option<Comparing>,
+}
+
+/// The copy being compared with the reference, and the file of it on show.
+#[derive(Debug)]
+struct Comparing {
+    /// The copy's folder.
+    copy: String,
+    file: String,
 }
 
 /// What the user picked on the list. It outlives the screen, so a page steps along its order.
@@ -238,8 +329,17 @@ struct Choices {
     range: SkillRange,
     tab: SkillLibraryTab,
     filter: String,
+    narrowed: SkillFilter,
     group_by: SkillLibraryGroupBy,
     sort: SkillLibrarySort,
+}
+
+/// The page of calls after the last one, which is read with the first page's generation.
+#[derive(Debug, Default)]
+struct MoreCalls {
+    loading: bool,
+    /// The last one could not be read.
+    failed: bool,
 }
 
 /// The Skills list and the open skill's page.
@@ -247,12 +347,18 @@ struct Choices {
 pub struct SkillLibraryScreen {
     choices: Choices,
     catalog: Load<SkillCatalog>,
+    /// The calls the chips keep.
     usage: Load<SkillUsageSummary>,
+    /// While a chip narrows `usage`: the last usage of every call, which the badge counts.
+    whole: Option<SkillUsageSummary>,
     page: Option<Page>,
     /// Kept while stepping from skill to skill.
     page_tab: SkillPageTab,
     detail: Load<SkillUsageDetail>,
-    calls: Load<Vec<SkillCallEntry>>,
+    /// Every page read so far, as one.
+    calls: Load<CallsPage<SkillCallEntry>>,
+    more_calls: MoreCalls,
+    comparison: Load<SkillFileComparison>,
     online: bool,
 }
 
@@ -269,6 +375,8 @@ impl SkillLibraryScreen {
             self.usage.loading = false;
             self.detail.loading = false;
             self.calls.loading = false;
+            self.more_calls.loading = false;
+            self.comparison.loading = false;
         }
     }
 
@@ -281,6 +389,7 @@ impl SkillLibraryScreen {
     fn load_usage(&mut self) -> Option<Effect> {
         self.online.then(|| Effect::LoadSkillUsage {
             days: self.choices.range.days(),
+            filter: self.choices.narrowed.clone(),
             generation: self.usage.start(),
         })
     }
@@ -293,6 +402,7 @@ impl SkillLibraryScreen {
             return Vec::new();
         }
         let days = self.choices.range.days();
+        self.more_calls = MoreCalls::default();
         vec![
             Effect::LoadSkillDetail {
                 skill: skill.clone(),
@@ -302,6 +412,7 @@ impl SkillLibraryScreen {
             Effect::LoadSkillCalls {
                 skill,
                 days,
+                after: None,
                 generation: self.calls.start(),
             },
         ]
@@ -345,18 +456,26 @@ impl SkillLibraryScreen {
                 outcome,
             } => {
                 let first = self.catalog.value.is_none();
+                let fresh = generation == self.catalog.generation && outcome.is_ok();
                 self.catalog.answer(generation, outcome);
+                let mut effects = Vec::new();
                 // A page opened before its skill was known can read its files now.
                 if first {
-                    self.read_files(repositories)
-                } else {
-                    Vec::new()
+                    effects.extend(self.read_files(repositories));
                 }
+                // The copies may have changed under an open comparison.
+                if fresh {
+                    effects.extend(self.compare_again());
+                }
+                effects
             }
             Event::Usage {
                 generation,
                 outcome,
             } => {
+                if generation == self.usage.generation && !self.choices.narrowed.any() {
+                    self.whole = None;
+                }
                 self.usage.answer(generation, outcome);
                 Vec::new()
             }
@@ -369,9 +488,25 @@ impl SkillLibraryScreen {
             }
             Event::Calls {
                 generation,
+                more: true,
+                outcome,
+            } => {
+                self.more_calls_answer(generation, outcome);
+                Vec::new()
+            }
+            Event::Calls {
+                generation,
+                more: false,
                 outcome,
             } => {
                 self.calls.answer(generation, outcome);
+                Vec::new()
+            }
+            Event::Comparison {
+                generation,
+                outcome,
+            } => {
+                self.comparison.answer(generation, outcome);
                 Vec::new()
             }
             Event::File(event) => {
@@ -406,6 +541,7 @@ impl SkillLibraryScreen {
                 self.choices.filter = text;
                 Vec::new()
             }
+            SkillLibraryInput::SetChip { chip, key } => self.set_chip(chip, key),
             SkillLibraryInput::SetGroupBy { group_by } => {
                 self.choices.group_by = group_by;
                 Vec::new()
@@ -416,8 +552,20 @@ impl SkillLibraryScreen {
             }
             SkillLibraryInput::SetPageTab { tab } => {
                 self.page_tab = tab;
+                self.close_comparison();
                 self.read_files(repositories)
             }
+            SkillLibraryInput::ShowMoreCalls => self.load_more_calls().into_iter().collect(),
+            SkillLibraryInput::SetHiddenIn {
+                repository_id,
+                hidden,
+            } => self.set_hidden_in(&repository_id, hidden),
+            SkillLibraryInput::RevealCopy { path } => self
+                .copy_file(&path)
+                .map_or_else(Vec::new, |path| vec![Effect::RevealPath { path }]),
+            SkillLibraryInput::OpenCopyInEditor { path } => self
+                .copy_file(&path)
+                .map_or_else(Vec::new, |path| vec![Effect::OpenInEditor { path }]),
             SkillLibraryInput::SelectFile { path } => {
                 let online = self.online;
                 self.reader_mut()
@@ -429,6 +577,16 @@ impl SkillLibraryScreen {
                 }
                 Vec::new()
             }
+            SkillLibraryInput::CompareCopies { path } => {
+                self.open_comparison(path).into_iter().collect()
+            }
+            SkillLibraryInput::CompareFile { file } => {
+                self.compare_file(file).into_iter().collect()
+            }
+            SkillLibraryInput::CloseComparison => {
+                self.close_comparison();
+                Vec::new()
+            }
             SkillLibraryInput::SetHidden { name, hidden } => self.set_hidden(&name, hidden),
             SkillLibraryInput::RevealInFinder { name } => self
                 .skill_file(&name)
@@ -437,8 +595,191 @@ impl SkillLibraryScreen {
                 .skill_file(&name)
                 .map_or_else(Vec::new, |path| vec![Effect::OpenInEditor { path }]),
             // Navigation, which the app handles.
-            SkillLibraryInput::Open { .. } | SkillLibraryInput::Step { .. } => Vec::new(),
+            SkillLibraryInput::Open { .. }
+            | SkillLibraryInput::Step { .. }
+            | SkillLibraryInput::StartThread { .. } => Vec::new(),
         }
+    }
+
+    fn set_chip(&mut self, chip: SkillChip, key: Option<String>) -> Vec<Effect> {
+        let mut narrowed = self.choices.narrowed.clone();
+        match chip {
+            SkillChip::Agent => {
+                narrowed.agent = key.filter(|key| AGENTS.contains(&key.as_str()));
+            }
+            SkillChip::Repository => narrowed.repository = key.and_then(|key| key.parse().ok()),
+            SkillChip::Path => narrowed.path = key.and_then(|key| key.parse().ok()),
+        }
+        if narrowed == self.choices.narrowed {
+            return Vec::new();
+        }
+        if !self.choices.narrowed.any()
+            && let Some(usage) = self.usage.good()
+        {
+            self.whole = Some(usage.clone());
+        }
+        self.choices.narrowed = narrowed;
+        // Never show some calls' numbers as another choice's.
+        self.usage.clear();
+        self.load_usage().into_iter().collect()
+    }
+
+    /// The last usage of every call: what the list reads, unless a chip narrows it.
+    fn whole_usage(&self) -> Option<&SkillUsageSummary> {
+        if self.choices.narrowed.any() {
+            self.whole.as_ref()
+        } else {
+            self.usage.good().or(self.whole.as_ref())
+        }
+    }
+
+    /// How the copy at `path` differs from the reference, for the page's skill.
+    fn difference(
+        &self,
+        path: &str,
+    ) -> Option<(
+        &ot_client::SkillDifferences,
+        &ot_client::SkillCopyDifference,
+    )> {
+        let differences = self
+            .skill(&self.page.as_ref()?.name)?
+            .differences
+            .as_ref()?;
+        let copy = differences.copies.iter().find(|copy| copy.path == path)?;
+        (!compared_files(copy).is_empty()).then_some((differences, copy))
+    }
+
+    fn open_comparison(&mut self, path: String) -> Option<Effect> {
+        if !self.online {
+            return None;
+        }
+        let file = {
+            let (_, copy) = self.difference(&path)?;
+            (*compared_files(copy).first()?).to_owned()
+        };
+        self.comparison.clear();
+        self.page.as_mut()?.comparing = Some(Comparing { copy: path, file });
+        self.load_comparison()
+    }
+
+    fn compare_file(&mut self, file: String) -> Option<Effect> {
+        let comparing = self.page.as_ref()?.comparing.as_ref()?;
+        let (_, copy) = self.difference(&comparing.copy)?;
+        if !self.online || comparing.file == file || !compared_files(copy).contains(&file.as_str())
+        {
+            return None;
+        }
+        self.page.as_mut()?.comparing.as_mut()?.file = file;
+        self.comparison.clear();
+        self.load_comparison()
+    }
+
+    /// Read the open comparison again after the catalog was; it closes once the copies are alike.
+    fn compare_again(&mut self) -> Option<Effect> {
+        let comparing = self.page.as_ref()?.comparing.as_ref()?;
+        let file = self.difference(&comparing.copy).and_then(|(_, copy)| {
+            let files = compared_files(copy);
+            let kept = files.iter().find(|file| **file == comparing.file);
+            kept.or(files.first()).map(|file| (*file).to_owned())
+        });
+        let Some(file) = file else {
+            self.close_comparison();
+            return None;
+        };
+        if comparing.file != file {
+            self.comparison.clear();
+        }
+        self.page.as_mut()?.comparing.as_mut()?.file = file;
+        self.load_comparison()
+    }
+
+    /// The change that would make the copy's file the reference's.
+    fn load_comparison(&mut self) -> Option<Effect> {
+        if !self.online {
+            return None;
+        }
+        let page = self.page.as_ref()?;
+        let comparing = page.comparing.as_ref()?;
+        let (differences, _) = self.difference(&comparing.copy)?;
+        let (skill, to) = (page.name.clone(), differences.reference.clone());
+        let (from, file) = (comparing.copy.clone(), comparing.file.clone());
+        Some(Effect::CompareSkillCopies {
+            skill,
+            from,
+            to,
+            file,
+            generation: self.comparison.start(),
+        })
+    }
+
+    fn close_comparison(&mut self) {
+        if let Some(page) = &mut self.page {
+            page.comparing = None;
+        }
+        self.comparison.clear();
+    }
+
+    fn load_more_calls(&mut self) -> Option<Effect> {
+        if !self.online || self.calls.loading || self.more_calls.loading {
+            return None;
+        }
+        let skill = self.page.as_ref()?.name.clone();
+        let after = self.calls.value.as_ref()?.next.clone()?;
+        self.more_calls = MoreCalls {
+            loading: true,
+            failed: false,
+        };
+        Some(Effect::LoadSkillCalls {
+            skill,
+            days: self.choices.range.days(),
+            after: Some(after),
+            generation: self.calls.generation,
+        })
+    }
+
+    /// The next page of calls arrived: it is added, unless the first was asked for again since.
+    fn more_calls_answer(
+        &mut self,
+        generation: u64,
+        outcome: Result<CallsPage<SkillCallEntry>, ClientFailure>,
+    ) {
+        if generation != self.calls.generation || !self.more_calls.loading {
+            return;
+        }
+        self.more_calls.loading = false;
+        match (outcome, self.calls.value.as_mut()) {
+            (Ok(page), Some(held)) => {
+                held.next = page.next;
+                for call in page.items {
+                    if !held.items.iter().any(|c| c.id == call.id) {
+                        held.items.push(call);
+                    }
+                }
+            }
+            _ => self.more_calls.failed = true,
+        }
+    }
+
+    /// As [`Self::set_hidden`], for the page's skill in one repository that carries it. What the
+    /// other repositories get is written as no setting of its own.
+    fn set_hidden_in(&self, repository_id: &str, hidden: bool) -> Vec<Effect> {
+        let Ok(id) = repository_id.parse::<RepositoryId>() else {
+            return Vec::new();
+        };
+        let skill = self.page.as_ref().and_then(|page| self.skill(&page.name));
+        let Some(skill) = skill
+            .filter(|skill| self.online && skill.valid_name && skill.repository_ids.contains(&id))
+        else {
+            return Vec::new();
+        };
+        let Ok(name) = skill.name.parse::<SkillName>() else {
+            return Vec::new();
+        };
+        vec![Effect::SetSkillHidden {
+            name,
+            scope: ot_client::domain::SkillScope::Repository(id),
+            hidden: (hidden != skill.hidden_globally).then_some(hidden),
+        }]
     }
 
     /// Nothing is applied here: the write changes the daemon's hidden skills, which reads the
@@ -461,7 +802,9 @@ impl SkillLibraryScreen {
             self.page = Some(Page {
                 name: name.to_owned(),
                 reader: None,
+                comparing: None,
             });
+            self.comparison.clear();
             self.detail.clear();
             self.calls.clear();
         }
@@ -480,6 +823,7 @@ impl SkillLibraryScreen {
     /// The list is on top again.
     pub(crate) fn close_page(&mut self) {
         self.page = None;
+        self.comparison.clear();
         self.page_tab = SkillPageTab::default();
     }
 
@@ -489,7 +833,7 @@ impl SkillLibraryScreen {
 
     /// Read what the page's SKILL.md or Files tab shows; nothing on another tab.
     fn read_files(&mut self, repositories: &Catalog) -> Vec<Effect> {
-        if self.page_tab == SkillPageTab::Activity {
+        if !self.page_tab.reads_files() {
             return Vec::new();
         }
         let Some(name) = self.page.as_ref().map(|p| p.name.as_str()) else {
@@ -526,8 +870,14 @@ impl SkillLibraryScreen {
 
     /// Where `SKILL.md` of the skill's first copy is.
     fn skill_file(&self, name: &str) -> Option<String> {
-        let copy = self.skill(name)?.copies.first()?;
-        Some(format!("{}/{SKILL_FILE}", copy.path.trim_end_matches('/')))
+        Some(skill_file_in(&self.skill(name)?.copies.first()?.path))
+    }
+
+    /// Where `SKILL.md` of the page's copy at `path` is.
+    fn copy_file(&self, path: &str) -> Option<String> {
+        let skill = self.skill(&self.page.as_ref()?.name)?;
+        let copy = skill.copies.iter().find(|copy| copy.path == path)?;
+        Some(skill_file_in(&copy.path))
     }
 
     fn skill(&self, name: &str) -> Option<&ot_client::CatalogSkill> {
@@ -544,7 +894,8 @@ impl SkillLibraryScreen {
         self.skill(name).is_some()
     }
 
-    /// "2 to check": how many skills are worth a look; `None` for none, or before both reads.
+    /// "2 to check": how many skills are worth a look, whatever the chips narrow the list to;
+    /// `None` for none, or before both reads.
     pub(crate) fn badge(&self) -> Option<String> {
         let count = list::worth_a_look(self);
         (count > 0).then(|| format!("{count} to check"))
@@ -583,6 +934,23 @@ impl SkillLibraryScreen {
         }
         notes
     }
+}
+
+/// The agents whose calls are counted.
+const AGENTS: [&str; 2] = ["claude", "codex"];
+
+/// The files a comparison of `copy` with the reference can show.
+fn compared_files(copy: &ot_client::SkillCopyDifference) -> Vec<&str> {
+    [&copy.differing, &copy.missing, &copy.extra]
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .collect()
+}
+
+/// The `SKILL.md` of a skill's folder.
+fn skill_file_in(folder: &str) -> String {
+    format!("{}/{SKILL_FILE}", folder.trim_end_matches('/'))
 }
 
 /// "Claude Code" for `claude`; an unknown agent is its id.

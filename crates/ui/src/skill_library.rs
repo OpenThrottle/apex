@@ -4,15 +4,20 @@
 //! and next, Reveal in Finder, Open in editor) is the shell's, from the view's `toolbar`.
 //! Every word and number comes from app-core's [`SkillLibraryView`] and [`SkillPageView`].
 
+use std::rc::Rc;
+
 use dioxus::prelude::*;
 use ot_app_core::charts::{ProportionBar, percent};
 use ot_app_core::{
-    Intent, SkillActivityView, SkillAgentBadgeView, SkillCallRowView, SkillCallsView,
-    SkillChartView, SkillCountView, SkillLegendView, SkillLibraryInput, SkillLibraryInspectorView,
-    SkillLibraryRowView, SkillLibraryTab, SkillLibraryView, SkillPageInspectorView, SkillPageTab,
-    SkillPageView, SkillRangeChoiceView, SkillReaderView, StepDirection, Tone, UnderlineTabView,
+    Intent, SkillActivityView, SkillAgentBadgeView, SkillCallRowView, SkillCallsTabView,
+    SkillCallsView, SkillChartView, SkillChipView, SkillCompareView, SkillCountView,
+    SkillLegendView, SkillLibraryInput, SkillLibraryInspectorView, SkillLibraryRowView,
+    SkillLibraryTab, SkillLibraryView, SkillPageInspectorView, SkillPageTab, SkillPageView,
+    SkillRangeChoiceView, SkillReaderView, SkillRepositoriesView, SkillRepositoryRowView,
+    StepDirection, Tone, UnderlineTabView,
 };
 
+use crate::changes::Hunk;
 use crate::chat_list::ChoiceButton;
 use crate::common::{Dot, Empty, KeyHints, Pill, Wide, send, tone};
 use crate::inspector::DetailLayout;
@@ -138,6 +143,11 @@ pub fn SkillsScreen(view: SkillLibraryView) -> Element {
                         }
                     },
                 }
+                div { class: "issues-filters",
+                    for chip in view.chips.iter() {
+                        FilterChip { key: "{chip.label}", chip: chip.clone() }
+                    }
+                }
             }
             // The inspector is the legend of the rows' bars; on a narrow window it is closed.
             if !wide && !view.inspector.outcomes.is_empty() {
@@ -187,6 +197,109 @@ pub fn SkillsScreen(view: SkillLibraryView) -> Element {
             KeyHints {
                 hints: view.key_hints.iter().map(|h| (h.keys.clone(), h.label.clone())).collect::<Vec<_>>(),
                 end: Some(view.footer.clone()),
+            }
+        }
+    }
+}
+
+/// A filter chip: a dashed button (solid once it narrows the list, with what it narrows it to)
+/// and its menu, whose first choice clears it. The menu opens on the current choice; the arrows,
+/// Home and End move, Escape and Tab close it, and the button gets the keyboard back.
+#[component]
+fn FilterChip(chip: SkillChipView) -> Element {
+    let mut open = use_signal(|| false);
+    let mut button = use_signal(|| None::<Rc<MountedData>>);
+    let mut close = move || {
+        open.set(false);
+        if let Some(button) = button.peek().clone() {
+            spawn(async move {
+                let _ = button.set_focus(true).await;
+            });
+        }
+    };
+    let which = chip.chip;
+    rsx! {
+        div {
+            class: "issue-menu end",
+            onkeydown: move |event| {
+                if !*open.peek() {
+                    if event.key() == Key::ArrowDown {
+                        event.prevent_default();
+                        open.set(true);
+                    }
+                    return;
+                }
+                let focus = match event.key() {
+                    Key::Escape | Key::Tab => {
+                        event.prevent_default();
+                        event.stop_propagation();
+                        close();
+                        return;
+                    }
+                    Key::ArrowDown => "items[(at + 1) % items.length]",
+                    Key::ArrowUp => "items[at < 1 ? items.length - 1 : at - 1]",
+                    Key::Home => "items[0]",
+                    Key::End => "items[items.length - 1]",
+                    _ => return,
+                };
+                event.prevent_default();
+                document::eval(
+                    &format!(
+                        "const items = [...document.querySelectorAll('.skl-chip-menu button')]; const at = items.indexOf(document.activeElement); {focus}?.focus();",
+                    ),
+                );
+            },
+            button {
+                r#type: "button",
+                class: if chip.value.is_some() { "issues-filter-btn active" } else { "issues-filter-btn" },
+                // WebKit only tabs to a button that says so.
+                tabindex: "0",
+                aria_haspopup: "menu",
+                aria_expanded: "{open()}",
+                onmounted: move |event| button.set(Some(event.data())),
+                onclick: move |_| open.toggle(),
+                "{chip.label}"
+                if let Some(value) = &chip.value {
+                    span { class: "issues-filter-value", "{value}" }
+                }
+            }
+            if open() {
+                div { class: "menu-backdrop", onclick: move |_| close() }
+                div {
+                    class: "menu skl-chip-menu",
+                    role: "menu",
+                    aria_label: "{chip.label}",
+                    for (at , choice) in chip.choices.iter().enumerate() {
+                        button {
+                            key: "{at}",
+                            r#type: "button",
+                            role: "menuitemradio",
+                            aria_checked: "{choice.selected}",
+                            onmounted: {
+                                let selected = choice.selected;
+                                move |event: MountedEvent| async move {
+                                    if selected {
+                                        let _ = event.set_focus(true).await;
+                                    }
+                                }
+                            },
+                            onclick: {
+                                let key = choice.key.clone();
+                                move |_| {
+                                    close();
+                                    input(SkillLibraryInput::SetChip {
+                                        chip: which,
+                                        key: key.clone(),
+                                    });
+                                }
+                            },
+                            span { class: "menu-label", "{choice.label}" }
+                            if choice.selected {
+                                span { class: "menu-check", aria_hidden: "true", "\u{2713}" }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -257,7 +370,11 @@ fn SkillRow(row: SkillLibraryRowView) -> Element {
                     span { class: "skill-desc", "{description}" }
                 }
                 if let Some(flag) = &row.flag {
-                    span { class: "skill-note {tone(flag.tone)}", "{flag.label}" }
+                    span {
+                        class: "skill-note {tone(flag.tone)}",
+                        title: row.attention_reason.clone(),
+                        "{flag.label}"
+                    }
                 }
             }
             span { class: "skl-where", title: "{row.location}", "{row.location}" }
@@ -490,6 +607,7 @@ pub fn SkillPageScreen(view: SkillPageView) -> Element {
     let known = view.empty_message.is_none();
     let name = view.name.clone();
     let (hidden, can_hide) = (view.hidden, view.inspector.can_hide);
+    let comparing = view.compare.is_some();
     rsx! {
         div { class: "skill-screen skl", "data-skill-keys": "detail",
             SkillKeys {
@@ -511,6 +629,7 @@ pub fn SkillPageScreen(view: SkillPageView) -> Element {
                     SkillKey::OpenInEditor => input(SkillLibraryInput::OpenInEditor {
                         name: name.clone(),
                     }),
+                    SkillKey::Back if comparing => input(SkillLibraryInput::CloseComparison),
                     SkillKey::Back => send(Intent::Back),
                     SkillKey::Inherit(_) => {}
                 },
@@ -528,6 +647,8 @@ pub fn SkillPageScreen(view: SkillPageView) -> Element {
                             hidden: view.hidden,
                             view: view.inspector.clone(),
                             legend: view.activity.chart.legend.clone(),
+                            // The comparison is in the main column, under the sheet.
+                            oncompare: move |()| sheet_open.set(false),
                         }
                     },
                     PageMain { view: view.clone(), wide, onsheet: move |()| sheet_open.set(true) }
@@ -574,25 +695,42 @@ fn PageMain(view: SkillPageView, wide: bool, onsheet: EventHandler<()>) -> Eleme
                         }
                     },
                 }
-                if view.tab == SkillPageTab::Activity {
+                // What is on these is counted over the range.
+                if matches!(
+                    view.tab,
+                    SkillPageTab::Activity | SkillPageTab::Calls | SkillPageTab::Repositories
+                ) {
                     Ranges { ranges: view.ranges.clone() }
                 }
                 if !wide {
                     DetailsButton { onopen: onsheet }
                 }
             }
-            if view.tab == SkillPageTab::Activity {
-                Activity { view: view.activity.clone() }
+            if let Some(compare) = &view.compare {
+                Compare { view: compare.clone() }
             } else {
-                if let Some(message) = &view.reader_message {
-                    Empty { text: message.clone() }
-                }
-                if let Some(reader) = &view.reader {
-                    Reader {
-                        name: view.name.clone(),
-                        show_files: view.tab == SkillPageTab::Files,
-                        view: reader.clone(),
-                    }
+                match view.tab {
+                    SkillPageTab::Activity => rsx! {
+                        Activity { view: view.activity.clone() }
+                    },
+                    SkillPageTab::Calls => rsx! {
+                        CallsTab { view: view.calls.clone() }
+                    },
+                    SkillPageTab::Repositories => rsx! {
+                        Repositories { view: view.repositories.clone() }
+                    },
+                    SkillPageTab::SkillMd | SkillPageTab::Files => rsx! {
+                        if let Some(message) = &view.reader_message {
+                            Empty { text: message.clone() }
+                        }
+                        if let Some(reader) = &view.reader {
+                            Reader {
+                                name: view.name.clone(),
+                                show_files: view.tab == SkillPageTab::Files,
+                                view: reader.clone(),
+                            }
+                        }
+                    },
                 }
             }
         }
@@ -665,19 +803,217 @@ fn Activity(view: SkillActivityView) -> Element {
         }
         CallsChart { chart: view.chart.clone() }
         section { aria_label: "{view.calls_heading}",
-            h2 { class: "usage-card-title skl-calls-title", "{view.calls_heading}" }
+            div { class: "skl-calls-head",
+                h2 { class: "usage-card-title", "{view.calls_heading}" }
+                if let Some(label) = &view.all_calls_label {
+                    button {
+                        r#type: "button",
+                        class: "link",
+                        onclick: |_| input(SkillLibraryInput::SetPageTab {
+                            tab: SkillPageTab::Calls,
+                        }),
+                        "{label}"
+                    }
+                }
+            }
             if let Some(message) = &view.calls_message {
                 span { class: "pg-muted", "{message}" }
             }
-            ul { class: "skl-calls-list",
-                for call in view.calls.iter() {
-                    li { key: "{call.id}",
-                        CallRow { call: call.clone() }
+            CallRows { calls: view.calls.clone() }
+        }
+        Notes { notes: view.notes.clone() }
+    }
+}
+
+/// Calls, newest first.
+#[component]
+fn CallRows(calls: Vec<SkillCallRowView>) -> Element {
+    rsx! {
+        ul { class: "skl-calls-list",
+            for call in calls.iter() {
+                li { key: "{call.id}",
+                    CallRow { call: call.clone() }
+                }
+            }
+        }
+    }
+}
+
+/// The Calls tab: every call in the range, a page at a time.
+#[component]
+fn CallsTab(view: SkillCallsTabView) -> Element {
+    rsx! {
+        if let Some(label) = &view.offline_label {
+            span { class: "pg-muted", "{label}" }
+        }
+        if let Some(message) = &view.message {
+            Empty { text: message.clone() }
+        }
+        if !view.rows.is_empty() {
+            CallRows { calls: view.rows.clone() }
+        }
+        if let Some(error) = &view.error {
+            span { class: "skl-error t-danger", role: "alert", "{error}" }
+        }
+        if let Some(label) = &view.show_more_label {
+            button {
+                r#type: "button",
+                class: "btn toolbar-btn skl-more",
+                disabled: !view.can_show_more,
+                aria_busy: "{view.loading_more}",
+                onclick: |_| input(SkillLibraryInput::ShowMoreCalls),
+                "{label}"
+                if view.loading_more {
+                    span { class: "spinner", "\u{2026}" }
+                }
+            }
+        }
+    }
+}
+
+/// The Repositories tab: a row per copy of the skill.
+#[component]
+fn Repositories(view: SkillRepositoriesView) -> Element {
+    rsx! {
+        if let Some(label) = &view.offline_label {
+            span { class: "pg-muted", "{label}" }
+        }
+        if let Some(message) = &view.message {
+            span { class: "pg-muted", "{message}" }
+        }
+        ul { class: "skl-calls-list",
+            for row in view.rows.iter() {
+                li { key: "{row.path}",
+                    CopyRow { row: row.clone() }
+                }
+            }
+        }
+    }
+}
+
+/// One copy: where it is, how it compares and its calls, over its folder and what can be done.
+#[component]
+fn CopyRow(row: SkillRepositoryRowView) -> Element {
+    let action = |label: &str, asked: SkillLibraryInput, disabled: Option<String>| {
+        let label = label.to_owned();
+        rsx! {
+            button {
+                r#type: "button",
+                class: "link",
+                disabled: disabled.is_some(),
+                title: disabled,
+                onclick: move |_| input(asked.clone()),
+                "{label}"
+            }
+        }
+    };
+    let path = || row.path.clone();
+    rsx! {
+        div { class: "skl-copy",
+            div { class: "skl-copy-line",
+                StateDot { shown: row.shown, label: row.state_label.clone() }
+                span { class: "skl-card-label skl-copy-name", title: "{row.label}",
+                    PlaceLabel { label: row.label.clone() }
+                }
+                if let Some(difference) = &row.difference {
+                    span { class: "skl-copy-differs {tone(row.difference_tone)}", "{difference}" }
+                }
+                if let Some(calls) = &row.calls {
+                    span { class: "skl-copy-calls", "{calls}" }
+                }
+            }
+            div { class: "skl-copy-line skl-copy-under",
+                span { class: "mono skl-card-label skl-copy-path", title: "{row.path}", "{row.path}" }
+                div { class: "skl-copy-actions",
+                    if row.can_compare {
+                        {action("Compare", SkillLibraryInput::CompareCopies { path: path() }, None)}
+                    }
+                    if let (Some(label), Some(id)) = (&row.toggle_label, &row.repository_id) {
+                        {
+                            action(
+                                label,
+                                SkillLibraryInput::SetHiddenIn {
+                                    repository_id: id.clone(),
+                                    hidden: row.shown,
+                                },
+                                row.toggle_disabled_reason.clone(),
+                            )
+                        }
+                    }
+                    {action("Reveal in Finder", SkillLibraryInput::RevealCopy { path: path() }, None)}
+                    {action("Open in editor", SkillLibraryInput::OpenCopyInEditor { path: path() }, None)}
+                }
+            }
+        }
+    }
+}
+
+/// "OpenThrottle / apex" with its owner muted; any other place as it is.
+#[component]
+fn PlaceLabel(label: String) -> Element {
+    rsx! {
+        if let Some((owner, repository)) = label.split_once(" / ") {
+            span { class: "pg-title-owner", "{owner} / " }
+            "{repository}"
+        } else {
+            "{label}"
+        }
+    }
+}
+
+/// Two copies of the skill compared, in place of the open tab: the files that differ over the
+/// selected one's diff. It takes the keyboard (and the scroll) when it opens.
+#[component]
+fn Compare(view: SkillCompareView) -> Element {
+    rsx! {
+        section {
+            class: "skl-compare",
+            aria_label: "{view.heading}",
+            tabindex: "-1",
+            onmounted: move |event| async move {
+                let _ = event.set_focus(true).await;
+            },
+            div { class: "skl-calls-head",
+                h2 { class: "usage-card-title", "{view.heading}" }
+                button {
+                    r#type: "button",
+                    class: "btn toolbar-btn",
+                    onclick: |_| input(SkillLibraryInput::CloseComparison),
+                    "Close"
+                }
+            }
+            div { role: "group", aria_label: "Files that differ",
+                for file in view.files.iter() {
+                    {
+                        let path = file.path.clone();
+                        rsx! {
+                            button {
+                                key: "{file.path}",
+                                r#type: "button",
+                                class: if file.selected { "skill-file-row selected" } else { "skill-file-row" },
+                                aria_current: if file.selected { "true" },
+                                onclick: move |_| input(SkillLibraryInput::CompareFile { file: path.clone() }),
+                                span { class: "mono skill-file-path", "{file.path}" }
+                                span { class: "pg-muted", "{file.label}" }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(message) = &view.message {
+                span { class: "pg-muted", role: "status", "{message}" }
+            } else {
+                div { class: "skl-compare-stat",
+                    span { class: "diff-add", "+{view.additions}" }
+                    span { class: "diff-del", "\u{2212}{view.deletions}" }
+                }
+                div { class: "diff skl-compare-diff", tabindex: "0", aria_label: "Diff of {view.file}",
+                    for (at , hunk) in view.hunks.iter().enumerate() {
+                        Hunk { key: "{at}", hunk: hunk.clone(), index: at }
                     }
                 }
             }
         }
-        Notes { notes: view.notes.clone() }
     }
 }
 
@@ -738,7 +1074,12 @@ fn CallRow(call: SkillCallRowView) -> Element {
             Dot { tone: call.outcome_tone, active: false }
             "{call.outcome_label}"
         }
-        span { title: "{call.title}", "{call.title}" }
+        span { class: "skl-call-title", title: "{call.title}",
+            span { class: "skl-call-name", "{call.title}" }
+            if let Some(note) = &call.note {
+                span { class: "skl-call-muted skl-call-note", title: "{note}", "{note}" }
+            }
+        }
         span { class: "skl-call-muted skl-call-repo", "{call.repository.clone().unwrap_or_default()}" }
         span { class: "skl-call-muted skl-call-agent",
             AgentSquare { agent: call.agent.clone() }
@@ -770,6 +1111,7 @@ fn PageInspector(
     hidden: bool,
     view: SkillPageInspectorView,
     legend: Vec<SkillLegendView>,
+    oncompare: EventHandler<()>,
 ) -> Element {
     rsx! {
         div { class: "skl-insp",
@@ -809,14 +1151,31 @@ fn PageInspector(
                             div { key: "{place.label}", class: "skl-card-row",
                                 StateDot { shown: place.shown, label: place.state_label.clone() }
                                 span { class: "skl-card-label", title: "{place.label}",
-                                    if let Some((owner, repository)) = place.label.split_once(" / ") {
-                                        span { class: "pg-title-owner", "{owner} / " }
-                                        "{repository}"
-                                    } else {
-                                        "{place.label}"
-                                    }
+                                    PlaceLabel { label: place.label.clone() }
+                                }
+                                if let Some(calls) = &place.calls {
+                                    span { class: "skl-copy-calls", "{calls}" }
                                 }
                             }
+                        }
+                    }
+                }
+                for copy in view.differences.iter() {
+                    div { key: "{copy.path}", class: "skl-differs",
+                        span { class: "pg-muted", "{copy.note}" }
+                        button {
+                            r#type: "button",
+                            class: "link",
+                            disabled: copy.compare_disabled_reason.is_some(),
+                            title: copy.compare_disabled_reason.clone(),
+                            onclick: {
+                                let path = copy.path.clone();
+                                move |_| {
+                                    oncompare.call(());
+                                    input(SkillLibraryInput::CompareCopies { path: path.clone() });
+                                }
+                            },
+                            "{copy.compare_label}"
                         }
                     }
                 }

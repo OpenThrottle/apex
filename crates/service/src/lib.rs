@@ -49,6 +49,7 @@ mod scheduling;
 mod serve;
 mod settings_file;
 mod sign_in;
+mod skill_copies;
 mod skills;
 mod task_review;
 mod textgen;
