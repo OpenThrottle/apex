@@ -509,6 +509,7 @@ impl Store {
                     run_id: parse_id(row.run_id)?,
                     run_status,
                     chain_id: parse_id(row.chain_id)?,
+                    repository_id: None,
                 })
             })
             .collect()
@@ -520,7 +521,8 @@ impl Store {
         &self,
         recent: u32,
     ) -> Result<(Vec<LoopItem>, Vec<LoopItem>, Vec<LoopItem>), StoreError> {
-        let open = self.loop_items(true, -1).await?;
+        let mut open = self.loop_items(true, -1).await?;
+        self.fill_repositories(&mut open).await;
         let (mut active, mut paused): (Vec<_>, Vec<_>) = open
             .into_iter()
             .partition(|item| item.looped.state.is_active());
@@ -532,8 +534,20 @@ impl Store {
             )
         });
         paused.sort_by_key(|item| item.looped.created_at);
-        let recent = self.loop_items(false, i64::from(recent)).await?;
+        let mut recent = self.loop_items(false, i64::from(recent)).await?;
+        self.fill_repositories(&mut recent).await;
         Ok((active, paused, recent))
+    }
+
+    /// Name the repository each loop's plan runs in, where it resolves.
+    async fn fill_repositories(&self, items: &mut [LoopItem]) {
+        for item in items {
+            item.repository_id = self
+                .resolve_run_target(item.looped.plan_id)
+                .await
+                .ok()
+                .map(|target| target.repository.id);
+        }
     }
 
     /// Every loop of `plan_id`, newest first.

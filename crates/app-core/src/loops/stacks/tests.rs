@@ -1,9 +1,11 @@
 use ot_client::domain::{
-    Chain, ChainEntry, ChainSettings, Loop, LoopOrigin, LoopSettings, UnixMillis, WorkStatus,
+    Chain, ChainEntry, ChainSettings, Loop, LoopOrigin, LoopSettings, Repository, RepositoryId,
+    UnixMillis, WorkStatus,
 };
 
 use super::super::{Event, LoopsInput, LoopsView};
 use super::*;
+use crate::catalog::Catalog;
 
 fn entry(
     chain_id: ChainId,
@@ -127,6 +129,7 @@ fn lone(title: &str, state: LoopState) -> LoopItem {
         run_id: None,
         run_status: None,
         chain_id: None,
+        repository_id: None,
     }
 }
 
@@ -158,6 +161,16 @@ fn group_names(view: &LoopsView) -> Vec<(StackGroup, Vec<String>)> {
         .iter()
         .map(|g| (g.group, g.rows.iter().map(|r| r.name.clone()).collect()))
         .collect()
+}
+
+/// The view with the list's first stack open.
+fn opened(m: &mut LoopsModel) -> LoopsView {
+    if m.open_stack.is_none() {
+        let mut built = m.built_stacks();
+        LoopsModel::stack_order(&mut built);
+        m.show_stack(built.first().expect("a stack").key);
+    }
+    m.view()
 }
 
 fn nodes(panel: &StackPanelView) -> Vec<(&str, u32, bool, Vec<bool>, bool)> {
@@ -249,7 +262,7 @@ fn the_tree_flattens_with_connector_flags() {
         .add("D", ChainEntryState::Running, None)
         .delegate("X", 1, DelegatedProgress::Running)
         .done();
-    let view = model(vec![chain], Vec::new()).view();
+    let view = opened(&mut model(vec![chain], Vec::new()));
     let panel = view.panel.expect("the only stack is open");
     assert_eq!(
         nodes(&panel),
@@ -289,6 +302,7 @@ fn plus_opens_a_slot_after_the_plans_children_at_their_indent() {
     let a = chain.entries[0].entry.plan_id.to_string();
     let stack_id = format!("chain:{}", chain.chain.id);
     let mut m = model(vec![chain], Vec::new());
+    opened(&mut m);
     input(
         &mut m,
         LoopsInput::OpenAddSlot {
@@ -296,8 +310,7 @@ fn plus_opens_a_slot_after_the_plans_children_at_their_indent() {
             parent_plan_id: Some(a.clone()),
         },
     );
-    let view = m.view();
-    assert!(view.panel_chosen);
+    let view = opened(&mut m);
     let panel = view.panel.expect("open");
     assert_eq!(
         nodes(&panel),
@@ -317,7 +330,7 @@ fn plus_opens_a_slot_after_the_plans_children_at_their_indent() {
     assert!(slot.open);
 
     input(&mut m, LoopsInput::CloseAddSlot);
-    assert_eq!(m.view().panel.expect("open").rows.len(), 4);
+    assert_eq!(opened(&mut m).panel.expect("open").rows.len(), 4);
 }
 
 #[test]
@@ -328,7 +341,9 @@ fn a_held_plan_says_which_failure_holds_it() {
         .add("Tokens", ChainEntryState::Queued, Some(1))
         .add("Billing", ChainEntryState::Running, None)
         .done();
-    let panel = model(vec![chain], Vec::new()).view().panel.expect("open");
+    let panel = opened(&mut model(vec![chain], Vec::new()))
+        .panel
+        .expect("open");
     let states: Vec<(StackNodeState, String)> = panel
         .rows
         .iter()
@@ -363,7 +378,7 @@ fn counts_and_shape_summarise_the_tree() {
         .add("D", ChainEntryState::Running, None)
         .delegate("X", 1, DelegatedProgress::Running)
         .done();
-    let view = model(vec![chain], Vec::new()).view();
+    let view = opened(&mut model(vec![chain], Vec::new()));
     let panel = view.panel.expect("open");
     let counts = &panel.counts;
     assert_eq!(
@@ -399,7 +414,10 @@ fn counts_and_shape_summarise_the_tree() {
 
 #[test]
 fn a_lone_loop_is_a_stack_of_one() {
-    let view = model(Vec::new(), vec![lone("Solo", LoopState::Running)]).view();
+    let view = opened(&mut model(
+        Vec::new(),
+        vec![lone("Solo", LoopState::Running)],
+    ));
     let row = &view.groups[0].rows[0];
     assert_eq!(row.shape, "1 plan · 1 slot");
     assert!(row.stack_id.starts_with("loop:"));
@@ -410,46 +428,63 @@ fn a_lone_loop_is_a_stack_of_one() {
 }
 
 #[test]
-fn the_first_stack_that_needs_you_opens_by_default() {
+fn no_stack_is_open_until_one_is_chosen_and_its_row_stays_marked() {
     let running = Build::new("Busy", ChainState::Running, 1)
         .add("Search", ChainEntryState::Running, None)
         .done();
     let failing = Build::new("Failing", ChainState::Running, 2)
         .add("Auth", ChainEntryState::Failed, None)
         .done();
-    let busy_id = format!("chain:{}", running.chain.id);
-    let mut m = model(vec![running, failing], Vec::new());
+    let done = Build::new("Shipped", ChainState::Idle, 3)
+        .add("Docs", ChainEntryState::Done, None)
+        .done();
+    let [busy, first, recent] = [&running, &failing, &done].map(|c| StackKey::Chain(c.chain.id));
+    let mut m = model(vec![running, failing, done], Vec::new());
     let view = m.view();
-    assert_eq!(
-        view.panel.as_ref().map(|p| p.name.as_str()),
-        Some("Failing")
+    assert!(view.panel.is_none());
+    assert!(
+        !view
+            .groups
+            .iter()
+            .any(|g| g.rows.iter().any(|r| r.selected))
     );
-    assert!(!view.panel_chosen);
-    assert!(view.groups[0].rows[0].selected);
 
-    input(&mut m, LoopsInput::SelectStack { stack_id: busy_id });
+    m.show_stack(busy);
     let view = m.view();
-    assert_eq!(view.panel.as_ref().map(|p| p.name.as_str()), Some("Busy"));
-    assert!(view.panel_chosen);
+    assert_eq!(view.panel.map(|p| p.name), Some("Busy".to_owned()));
+    assert!(view.groups[1].rows[0].selected);
 
-    // K steps back to the row above.
-    input(&mut m, LoopsInput::StepStack { delta: -1 });
-    assert_eq!(m.view().panel.map(|p| p.name), Some("Failing".to_owned()));
-
-    input(&mut m, LoopsInput::CloseStack);
-    assert!(!m.view().panel_chosen);
+    // The steps follow the list: the one that needs you leads, and a folded Recent is skipped.
+    assert_eq!(m.step_stack(busy, -1), Some(first));
+    assert_eq!(m.step_stack(first, -1), None);
+    assert_eq!(m.step_stack(busy, 1), None);
+    assert_eq!(m.step_stack(recent, -1), Some(busy));
+    input(&mut m, LoopsInput::ToggleRecent);
+    assert_eq!(m.step_stack(busy, 1), Some(recent));
 }
 
 #[test]
-fn with_nothing_needing_you_the_first_row_opens() {
-    let fresh = Build::new("Fresh", ChainState::Idle, 1)
-        .add("Docs", ChainEntryState::Queued, None)
-        .done();
-    let running = Build::new("Busy", ChainState::Running, 2)
-        .add("Search", ChainEntryState::Running, None)
-        .done();
-    let view = model(vec![fresh, running], Vec::new()).view();
-    assert_eq!(view.panel.map(|p| p.name), Some("Busy".to_owned()));
+fn showing_another_stack_closes_the_open_slot() {
+    let chains = ["One", "Two"].map(|name| {
+        Build::new(name, ChainState::Idle, 1)
+            .add("A", ChainEntryState::Queued, None)
+            .done()
+    });
+    let [one, two] = chains.each_ref().map(|c| StackKey::Chain(c.chain.id));
+    let mut m = model(chains.to_vec(), Vec::new());
+    m.show_stack(one);
+    input(
+        &mut m,
+        LoopsInput::OpenAddSlot {
+            stack_id: one.id(),
+            parent_plan_id: None,
+        },
+    );
+    assert!(m.add_slot.is_some());
+    m.show_stack(one);
+    assert!(m.add_slot.is_some(), "the same stack keeps it");
+    m.show_stack(two);
+    assert!(m.add_slot.is_none());
 }
 
 #[test]
@@ -459,7 +494,7 @@ fn the_footer_routes_to_the_chain() {
         .done();
     let id = fresh.chain.id;
     let mut m = model(vec![fresh], Vec::new());
-    let panel = m.view().panel.expect("open");
+    let panel = opened(&mut m).panel.expect("open");
     let start = &panel.actions[0];
     assert_eq!(
         (start.action, start.label.as_str()),
@@ -499,8 +534,8 @@ fn a_queued_card_knows_where_alt_arrows_move_it() {
         .done();
     let id = |i: usize| chain.entries[i].entry.plan_id.to_string();
     let (a, b) = (id(0), id(1));
-    let m = model(vec![chain], Vec::new());
-    let panel = m.view().panel.expect("open");
+    let mut m = model(vec![chain], Vec::new());
+    let panel = opened(&mut m).panel.expect("open");
 
     let first = node(&panel, "A");
     assert!(!first.can_move && first.indent_parent.is_none() && !first.can_outdent);
@@ -561,6 +596,7 @@ fn set_parent_and_add_under_write_the_tree() {
     }
 
     // The slot "+" opened under A adds there, and closes.
+    opened(&mut m);
     input(
         &mut m,
         LoopsInput::OpenAddSlot {
@@ -577,7 +613,7 @@ fn set_parent_and_add_under_write_the_tree() {
         wrote(ChainWrite::AddUnder(vec![fresh], Some(a)))
     );
     assert!(
-        m.view()
+        opened(&mut m)
             .panel
             .expect("open")
             .rows
@@ -587,4 +623,357 @@ fn set_parent_and_add_under_write_the_tree() {
                 StackTreeItemView::Node(_) => true,
             })
     );
+}
+
+#[test]
+fn a_pull_request_with_no_stored_url_links_to_its_page_on_the_forge() {
+    let repository = RepositoryId::new_v7();
+    let mut chain = Build::new("Shipped", ChainState::Idle, 1)
+        .add("Numbered", ChainEntryState::Done, None)
+        .add("Stored", ChainEntryState::Done, None)
+        .done();
+    for item in &mut chain.entries {
+        item.repository_id = Some(repository);
+        item.entry.pr_number = Some(41);
+    }
+    chain.entries[1].entry.pr_url = Some("https://example.com/pr/41".to_owned());
+    let mut catalog = Catalog::default();
+    catalog.put_repository(Repository {
+        id: repository,
+        name: "app".to_owned(),
+        remote_url: Some("https://github.com/acme/app".to_owned()),
+        default_branch: None,
+        created_at: UnixMillis(1),
+        updated_at: UnixMillis(1),
+        archived_at: None,
+    });
+    let mut m = model(vec![chain], Vec::new());
+    m.set_catalog(&catalog);
+
+    let panel = opened(&mut m).panel.expect("the only stack is open");
+    let links: Vec<_> = panel
+        .rows
+        .iter()
+        .filter_map(|row| match &row.item {
+            StackTreeItemView::Node(node) => {
+                Some((node.pr_label.as_deref(), node.pr_url.as_deref()))
+            }
+            StackTreeItemView::AddSlot(_) => None,
+        })
+        .collect();
+    let label = Some("Draft PR #41");
+    assert_eq!(
+        links,
+        [
+            (label, Some("https://github.com/acme/app/pull/41")),
+            (label, Some("https://example.com/pr/41")),
+        ]
+    );
+}
+
+#[test]
+fn copy_id_copies_the_loops_id_on_a_card_and_the_chains_on_its_stack() {
+    let copied = |actions: Vec<CopyActionView>| -> Vec<(String, String, String)> {
+        actions
+            .into_iter()
+            .map(|a| (a.label, a.text, a.toast_label))
+            .collect()
+    };
+    let one = |text: String, what: &str| vec![("Copy id".to_owned(), text, what.to_owned())];
+
+    let mut chain = Build::new("Tree", ChainState::Running, 1)
+        .add("A", ChainEntryState::Running, None)
+        .add("B", ChainEntryState::Queued, Some(0))
+        .done();
+    let loop_id = LoopId::new_v7();
+    chain.entries[0].entry.loop_id = Some(loop_id);
+    chain.entries[1].entry.loop_id = None;
+    let chain_id = chain.chain.id;
+    let panel = opened(&mut model(vec![chain], Vec::new()))
+        .panel
+        .expect("open");
+    assert_eq!(
+        copied(panel.copy_actions()),
+        one(chain_id.to_string(), "stack id")
+    );
+    let a = node(&panel, "A");
+    assert_eq!(
+        copied(a.copy_actions()),
+        one(loop_id.to_string(), "loop id")
+    );
+    // A queued plan has no loop to copy yet.
+    assert!(node(&panel, "B").copy_actions().is_empty());
+    // A delegated chain's card copies that chain's id.
+    let mut delegated = a.clone();
+    delegated.loop_id = None;
+    delegated.open_stack = Some(format!("chain:{chain_id}"));
+    assert_eq!(
+        copied(delegated.copy_actions()),
+        one(chain_id.to_string(), "stack id")
+    );
+
+    // A lone loop's stack copies the loop's id, as its card and its row do.
+    let item = lone("Alone", LoopState::Running);
+    let id = item.looped.id.to_string();
+    let mut m = model(Vec::new(), vec![item.clone()]);
+    let panel = opened(&mut m).panel.expect("open");
+    assert_eq!(copied(panel.copy_actions()), one(id.clone(), "loop id"));
+    assert_eq!(
+        copied(node(&panel, "Alone").copy_actions()),
+        one(id.clone(), "loop id")
+    );
+    assert_eq!(copied(m.loop_row(&item).copy_actions()), one(id, "loop id"));
+}
+
+fn restart_of(panel: &StackPanelView) -> Option<&StackActionView> {
+    panel
+        .actions
+        .iter()
+        .find(|a| a.action == StackAction::Restart)
+}
+
+fn press_restart(m: &mut LoopsModel) -> Vec<Effect> {
+    let stack_id = opened(m).panel.expect("open").stack_id;
+    m.update(Event::Input(LoopsInput::StackAction {
+        stack_id,
+        action: StackAction::Restart,
+    }))
+}
+
+#[test]
+fn restart_starts_failed_plans_and_delegated_loops_again_and_leaves_done_ones() {
+    let chain = Build::new("Tree", ChainState::Stopped, 1)
+        .add("A", ChainEntryState::Done, None)
+        .add("B", ChainEntryState::Failed, Some(0))
+        .add("C", ChainEntryState::Queued, Some(1))
+        .add("D", ChainEntryState::Failed, None)
+        .delegate("Helper", 0, DelegatedProgress::Failed)
+        .delegate("Other", 0, DelegatedProgress::Done)
+        .done();
+    let restart = StackRestart {
+        chains: vec![(
+            chain.chain.id,
+            vec![
+                chain.entries[1].entry.plan_id,
+                chain.entries[3].entry.plan_id,
+            ],
+        )],
+        loops: chain
+            .delegated
+            .iter()
+            .take(1)
+            .filter_map(|d| match d.work {
+                DelegatedWork::Loop { loop_id, .. } => Some(loop_id),
+                DelegatedWork::Chain { .. } => None,
+            })
+            .collect(),
+    };
+    let mut m = model(vec![chain], Vec::new());
+    let panel = opened(&mut m).panel.expect("open");
+    assert!(restart_of(&panel).expect("offered").enabled);
+    let write = LoopsWrite::Restart(restart);
+    assert_eq!(
+        press_restart(&mut m),
+        [Effect::WriteLoops {
+            write: write.clone()
+        }]
+    );
+    // Pressed twice, it writes once.
+    assert!(press_restart(&mut m).is_empty());
+
+    // A refusal is a toast.
+    let effects = m.update(Event::Written {
+        write,
+        outcome: Err(crate::client::ClientFailure::new(
+            crate::client::FailureKind::Conflict,
+            "The plan is busy",
+        )),
+    });
+    assert!(effects.iter().any(|e| matches!(e, Effect::Toast(_))));
+}
+
+#[test]
+fn restart_shows_only_on_a_failed_or_stopped_stack() {
+    let offered = |chains, loops| {
+        let panel = opened(&mut model(chains, loops)).panel.expect("open");
+        restart_of(&panel).map(|a| a.label.clone())
+    };
+    let stack = |state, entry| Build::new("S", state, 1).add("A", entry, None).done();
+    for (state, entry, label) in [
+        (ChainState::Idle, ChainEntryState::Queued, None),
+        (ChainState::Running, ChainEntryState::Running, None),
+        (ChainState::Idle, ChainEntryState::Done, None),
+        (ChainState::Stopped, ChainEntryState::Done, None),
+        (
+            ChainState::Stopped,
+            ChainEntryState::Queued,
+            Some("Restart stack"),
+        ),
+        (
+            ChainState::Idle,
+            ChainEntryState::Failed,
+            Some("Restart stack"),
+        ),
+    ] {
+        assert_eq!(
+            offered(vec![stack(state, entry)], Vec::new()).as_deref(),
+            label,
+            "{state} {entry}"
+        );
+    }
+    for (state, label) in [
+        (LoopState::Running, None),
+        (LoopState::Done, None),
+        (LoopState::Failed, Some("Restart")),
+        (LoopState::Stopped, Some("Restart")),
+    ] {
+        assert_eq!(
+            offered(Vec::new(), vec![lone("Solo", state)]).as_deref(),
+            label
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_restarted_stack_runs_and_a_refused_loop_is_reported() {
+    use crate::client::AppClient;
+    use crate::loops::ChainWrite;
+
+    let daemon = crate::memory::MemoryDaemon::empty();
+    let plans: Vec<PlanId> = ["A", "B"]
+        .into_iter()
+        .map(|title| {
+            let plan = crate::testing::plan(title, WorkStatus::Pending, 1);
+            let id = plan.id;
+            daemon.insert_plan(plan, Vec::new());
+            id
+        })
+        .collect();
+    let id = daemon
+        .chain_create("S".to_owned(), plans.clone())
+        .await
+        .expect("created")
+        .chain
+        .id;
+    for write in [ChainWrite::Start, ChainWrite::Stop] {
+        crate::effects::write_loops(&daemon, &LoopsWrite::Chain(id, write))
+            .await
+            .expect("written");
+    }
+    // The unknown loop is refused; the chain still starts.
+    let write = LoopsWrite::Restart(StackRestart {
+        chains: vec![(id, vec![plans[0]])],
+        loops: vec![LoopId::new_v7()],
+    });
+    assert!(crate::effects::write_loops(&daemon, &write).await.is_err());
+    let overview = daemon.loop_overview().await.expect("read");
+    let chain = overview
+        .chains
+        .iter()
+        .find(|c| c.chain.id == id)
+        .expect("held");
+    assert_eq!(chain.chain.state, ChainState::Running);
+    assert!(
+        chain
+            .entries
+            .iter()
+            .all(|i| i.entry.state != ChainEntryState::Failed)
+    );
+    let view = model(vec![chain.clone()], Vec::new()).view();
+    assert_eq!(view.groups[0].group, StackGroup::Running);
+}
+
+#[test]
+fn the_filters_narrow_the_groups_and_the_stats_count_every_stack() {
+    let mut failing = Build::new("Failing", ChainState::Running, 1)
+        .add("Auth", ChainEntryState::Failed, None)
+        .done();
+    let repository = Repository {
+        id: RepositoryId::new_v7(),
+        name: "apex".to_owned(),
+        remote_url: None,
+        default_branch: None,
+        created_at: UnixMillis(1),
+        updated_at: UnixMillis(1),
+        archived_at: None,
+    };
+    failing.entries[0].repository_id = Some(repository.id);
+    let busy = Build::new("Busy", ChainState::Running, 2)
+        .add("Search", ChainEntryState::Running, None)
+        .done();
+    let finished = Build::new("Finished", ChainState::Idle, 3)
+        .add("Auth docs", ChainEntryState::Done, None)
+        .done();
+    let busy_key = StackKey::Chain(busy.chain.id);
+    let finished_key = StackKey::Chain(finished.chain.id);
+    let mut alone = lone("Alone", LoopState::Done);
+    alone.repository_id = Some(repository.id);
+    let mut m = model(
+        vec![failing, busy, finished],
+        vec![alone, lone("Halted", LoopState::Stopped)],
+    );
+    let names = |view: &LoopsView| -> Vec<String> {
+        view.groups
+            .iter()
+            .flat_map(|g| g.rows.iter().map(|r| r.name.clone()))
+            .collect()
+    };
+    let stats = |view: &LoopsView| -> Vec<(StackFilterState, u32)> {
+        let stats = view.filters.stats.iter();
+        stats.map(|s| (s.state, s.count)).collect()
+    };
+    let counted = [
+        (StackFilterState::Running, 1),
+        (StackFilterState::NeedsYou, 1),
+        (StackFilterState::Failed, 1),
+        (StackFilterState::NotStarted, 0),
+        (StackFilterState::Done, 2),
+    ];
+    assert_eq!(stats(&m.view()), counted);
+    assert!(!m.view().filters.active);
+
+    // By state. Recent opens to show what matches, and the stats still count every stack.
+    let state = |state| LoopsInput::SetFilterState { state };
+    input(&mut m, state(Some(StackFilterState::Done)));
+    let view = m.view();
+    assert_eq!(view.groups.len(), 1);
+    assert!(!view.groups[0].folded && view.filters.active);
+    assert!(!names(&view).contains(&"Halted".to_owned()));
+    assert_eq!(view.groups[0].count, 2);
+    assert_eq!(stats(&view), counted);
+    // J and K walk the rows on show, also from a stack the filter hides.
+    assert!(m.step_stack(busy_key, 1).is_some());
+    assert_ne!(m.step_stack(finished_key, -1), Some(busy_key));
+
+    // By text: a stack's name or a plan's title, whatever the case; with the state too.
+    let text = |text: &str| LoopsInput::SetFilterText {
+        text: text.to_owned(),
+    };
+    input(&mut m, text(" AUTH "));
+    assert_eq!(names(&m.view()), ["Finished"]);
+    input(&mut m, state(None));
+    assert_eq!(names(&m.view()), ["Failing", "Finished"]);
+    input(&mut m, text("nothing"));
+    let view = m.view();
+    assert!(view.groups.is_empty() && view.stacks_empty_hint.is_none());
+    assert!(view.filters.no_match.is_some());
+    input(&mut m, LoopsInput::ClearFilters);
+    assert_eq!(m.view().groups.len(), 3);
+    assert!(m.view().groups[2].folded);
+
+    // By repository, a lone loop's included; one that goes away stops filtering.
+    let mut catalog = Catalog::default();
+    let loaded = |repositories| crate::catalog::Event::Loaded {
+        projects: Vec::new(),
+        repositories,
+    };
+    catalog.update(loaded(vec![repository.clone()]));
+    m.set_catalog(&catalog);
+    let choice = m.view().filters.scopes[1].choices[0].clone();
+    assert_eq!(choice.label, "apex");
+    input(&mut m, LoopsInput::SetFilterScope { id: choice.id });
+    assert_eq!(names(&m.view()), ["Failing", "Alone"]);
+    catalog.update(loaded(Vec::new()));
+    m.set_catalog(&catalog);
+    assert!(!m.view().filters.active);
 }

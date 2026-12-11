@@ -424,7 +424,7 @@ pub fn RepositoryDetailScreen(view: RepositoryDetailView) -> Element {
                     PageKey::Previous => page_input(RepositoryDetailInput::Step {
                         direction: StepDirection::Previous,
                     }),
-                    PageKey::New => {}
+                    PageKey::New | PageKey::Leave => {}
                 },
             }
             ScreenBanner { banner: view.banner.clone(), tone: view.banner_tone }

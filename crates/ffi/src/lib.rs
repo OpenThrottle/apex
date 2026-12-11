@@ -54,25 +54,25 @@ use ot_app_core::{
     LocalModelsSettingsView, LocalModelsTestView, LoopActionOptionView, LoopActionView,
     LoopFileView, LoopListView, LoopNodeView, LoopPlanChoiceView, LoopRowView, LoopSettingRowView,
     LoopSettingView, LoopStateView, LoopStopConfirmView, LoopValidationInput,
-    LoopValidationLabelsView, LoopValidationView, LoopsInput, LoopsView, McpAddByUrlView,
-    MentionKey, MisfireChoiceView, ModelDownloadState, ModelDownloadView, NeedsYouOptionView,
-    NeedsYouPermissionView, NeedsYouQuestionView, NeedsYouReplyView, NeedsYouRequestView,
-    NeedsYouView, NewGroupView, NewProjectView, NewThreadIssueView, NewThreadIssuesView,
-    NewThreadView, OpenLinkView, OwnerChoiceView, PairView, PairingView, PanelNoticeView,
-    PermissionCardView, PermissionOutcome, PhoneAccessView, PlanDetailView, PlanFilter, PlanGroup,
-    PlanGroupView, PlanIssueView, PlanProjectEditView, PlanRowActionKind, PlanRowActionView,
-    PlanRowView, PlanState, PlanStateKind, PlanTab, PlanTaskRowView, PlansView, PreviewFireView,
-    PrimaryActionView, ProjectBadge, ProjectChoice, ProjectChoiceView, ProjectColumnsView,
-    ProjectCompactRowView, ProjectDeleteConfirmView, ProjectDetailInput, ProjectDetailView,
-    ProjectEditorView, ProjectGroupView, ProjectKeyHintView, ProjectMissingFolderView,
-    ProjectOpenWorkView, ProjectPlanGroupView, ProjectPlanProgressView, ProjectPlanRowView,
-    ProjectRefView, ProjectRepositoryRowView, ProjectRowView, ProjectSetupStepKind,
-    ProjectSetupStepView, ProjectSetupView, ProjectTab, ProjectsGroupBy, ProjectsGroupChoiceView,
-    ProjectsInput, ProjectsSort, ProjectsSortChoiceView, ProjectsTab, ProjectsTabView,
-    ProjectsView, PropertyRowView, PublishIncompleteView, PublishInput, PublishView,
-    QuestionCardView, QuestionOptionView, QuestionOutcome, QuestionReply, QuestionView,
-    QueueHeaderView, QueuedTurnView, RecentThreadView, RecentThreadsView, RecoverView,
-    ReferenceKind, ReferenceView, RemoteRepositoryRowView, RepositoriesGroupBy,
+    LoopValidationLabelsView, LoopValidationView, LoopsFilterView, LoopsInput, LoopsScopeGroupView,
+    LoopsView, McpAddByUrlView, MentionKey, MisfireChoiceView, ModelDownloadState,
+    ModelDownloadView, NeedsYouOptionView, NeedsYouPermissionView, NeedsYouQuestionView,
+    NeedsYouReplyView, NeedsYouRequestView, NeedsYouView, NewGroupView, NewProjectView,
+    NewThreadIssueView, NewThreadIssuesView, NewThreadView, OpenLinkView, OwnerChoiceView,
+    PairView, PairingView, PanelNoticeView, PermissionCardView, PermissionOutcome, PhoneAccessView,
+    PlanDetailView, PlanFilter, PlanGroup, PlanGroupView, PlanIssueView, PlanProjectEditView,
+    PlanRowActionKind, PlanRowActionView, PlanRowView, PlanState, PlanStateKind, PlanTab,
+    PlanTaskRowView, PlansView, PreviewFireView, PrimaryActionView, ProjectBadge, ProjectChoice,
+    ProjectChoiceView, ProjectColumnsView, ProjectCompactRowView, ProjectDeleteConfirmView,
+    ProjectDetailInput, ProjectDetailView, ProjectEditorView, ProjectGroupView, ProjectKeyHintView,
+    ProjectMissingFolderView, ProjectOpenWorkView, ProjectPlanGroupView, ProjectPlanProgressView,
+    ProjectPlanRowView, ProjectRefView, ProjectRepositoryRowView, ProjectRowView,
+    ProjectSetupStepKind, ProjectSetupStepView, ProjectSetupView, ProjectTab, ProjectsGroupBy,
+    ProjectsGroupChoiceView, ProjectsInput, ProjectsSort, ProjectsSortChoiceView, ProjectsTab,
+    ProjectsTabView, ProjectsView, PropertyRowView, PublishIncompleteView, PublishInput,
+    PublishView, QuestionCardView, QuestionOptionView, QuestionOutcome, QuestionReply,
+    QuestionView, QueueHeaderView, QueuedTurnView, RecentThreadView, RecentThreadsView,
+    RecoverView, ReferenceKind, ReferenceView, RemoteRepositoryRowView, RepositoriesGroupBy,
     RepositoriesGroupChoiceView, RepositoriesInput, RepositoriesSort, RepositoriesSortChoiceView,
     RepositoriesTab, RepositoriesTabView, RepositoriesView, RepositoryAddToProjectView,
     RepositoryChoiceView, RepositoryColumnsView, RepositoryCompactRowView,
@@ -99,25 +99,25 @@ use ot_app_core::{
     SkillChoiceBlockView, SkillContentKind, SkillContentView, SkillFieldView, SkillFileRowView,
     SkillGroupKind, SkillGroupView, SkillModeChoiceView, SkillRowView, SkillSourceLineView,
     SkillSourceView, SkillsCardView, SkillsSummaryView, SlashCommandView, SortOptionView,
-    SourceKind, StackAction, StackActionView, StackAddSlotView, StackCountsView, StackGroup,
-    StackGroupView, StackNodeKind, StackNodeState, StackNodeView, StackPanelView, StackRowView,
-    StackTreeItemView, StackTreeRowView, StagedIssueView, StartProblemView, StepperView,
-    SwatchView, Tab, TabEntry, TargetChoiceView, TargetGroupView, TaskDetailRowView,
-    TaskDetailView, TaskGroupView, TaskMessageView, TaskPanelView, TaskRefView, TaskRowView,
-    TaskTab, TerminalBytes, TerminalCloseConfirmView, TerminalPanelView, TerminalSearchHit,
-    TerminalSearchView, TerminalTabView, TerminalView, TextGenChoiceView, TextGenInput,
-    TextGenRowView, TextGenSettingsView, TextGenTestView, TextScale, ToastActionView, ToastTone,
-    ToastView, TokenRow, Tone, ToolCallView, ToolCategory, ToolbarActionView, ToolbarMenuView,
-    ToolbarStepperView, TurnAttachmentView, TurnItemView, TurnView, UnderlineTabView, UndoView,
-    UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView, UsageChartTooltipView,
-    UsageCostLegendView, UsageCostTooltipView, UsageHoverStep, UsageMetric, UsageMetricChoiceView,
-    UsageProviderRowView, UsageRangeChoiceView, UsageScreenView, UsageTileView,
-    UsageTooltipRowView, UsageView, WakeView, WeekdayChipView, WidthClass, WorktreeAdvancedView,
-    WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeCleanNowView, WorktreeCleanupLogRowView,
-    WorktreeCleanupLogView, WorktreeField, WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView,
-    WorktreeInput, WorktreePreviewRowView, WorktreePreviewView, WorktreeScopeGroupView,
-    WorktreeScopeOptionView, WorktreeSettingsView, WorktreeSourceKind, WorktreeTextView,
-    WorktreeToggleView,
+    SourceKind, StackAction, StackActionView, StackAddSlotView, StackCountsView, StackFilterState,
+    StackGroup, StackGroupView, StackNodeKind, StackNodeState, StackNodeView, StackPanelView,
+    StackRowView, StackStatView, StackTreeItemView, StackTreeRowView, StagedIssueView,
+    StartProblemView, StepperView, SwatchView, Tab, TabEntry, TargetChoiceView, TargetGroupView,
+    TaskDetailRowView, TaskDetailView, TaskGroupView, TaskMessageView, TaskPanelView, TaskRefView,
+    TaskRowView, TaskTab, TerminalBytes, TerminalCloseConfirmView, TerminalPanelView,
+    TerminalSearchHit, TerminalSearchView, TerminalTabView, TerminalView, TextGenChoiceView,
+    TextGenInput, TextGenRowView, TextGenSettingsView, TextGenTestView, TextScale, ToastActionView,
+    ToastTone, ToastView, TokenRow, Tone, ToolCallView, ToolCategory, ToolbarActionView,
+    ToolbarMenuView, ToolbarStepperView, TurnAttachmentView, TurnItemView, TurnView,
+    UnderlineTabView, UndoView, UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView,
+    UsageChartTooltipView, UsageCostLegendView, UsageCostTooltipView, UsageHoverStep, UsageMetric,
+    UsageMetricChoiceView, UsageProviderRowView, UsageRangeChoiceView, UsageScreenView,
+    UsageTileView, UsageTooltipRowView, UsageView, WakeView, WeekdayChipView, WidthClass,
+    WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeCleanNowView,
+    WorktreeCleanupLogRowView, WorktreeCleanupLogView, WorktreeField, WorktreeFieldInfo,
+    WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,
+    WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView,
+    WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
 };
 use ot_app_core::{
     AllowedRuleView, BranchRowView, ChangedFileRowView, ThreadPropertiesView, ThreadStatusView,
@@ -5197,6 +5197,16 @@ pub enum LoopsInput {
     SetMaxConcurrent {
         slots: u32,
     },
+    SetFilterText {
+        text: String,
+    },
+    SetFilterState {
+        state: Option<StackFilterState>,
+    },
+    SetFilterScope {
+        id: String,
+    },
+    ClearFilters,
     SelectStack {
         stack_id: String,
     },
@@ -5441,10 +5451,43 @@ pub struct LoopsView {
     pub can_create: bool,
     pub plan_choices: Vec<LoopPlanChoiceView>,
     pub groups: Vec<StackGroupView>,
+    pub filters: LoopsFilterView,
     pub stacks_empty_hint: Option<String>,
     pub panel: Option<StackPanelView>,
-    pub panel_chosen: bool,
     pub key_hints: Vec<ProjectKeyHintView>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum StackFilterState {
+    NeedsYou,
+    Running,
+    NotStarted,
+    Failed,
+    Done,
+}
+
+#[uniffi::remote(Record)]
+pub struct StackStatView {
+    pub state: StackFilterState,
+    pub label: String,
+    pub count: u32,
+    pub tone: Tone,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct LoopsScopeGroupView {
+    pub heading: Option<String>,
+    pub choices: Vec<ChoiceView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct LoopsFilterView {
+    pub stats: Vec<StackStatView>,
+    pub text: String,
+    pub scopes: Vec<LoopsScopeGroupView>,
+    pub active: bool,
+    pub no_match: Option<String>,
 }
 
 #[uniffi::remote(Enum)]
@@ -5540,6 +5583,7 @@ pub struct StackCountsView {
 #[uniffi::remote(Enum)]
 pub enum StackAction {
     Start,
+    Restart,
     Pause,
     Stop,
     ClearFinished,
@@ -5596,6 +5640,7 @@ pub struct StackPanelView {
     pub rules: Vec<String>,
     pub settings: Option<ChainSettingsView>,
     pub actions: Vec<StackActionView>,
+    pub key_hints: Vec<ProjectKeyHintView>,
 }
 
 #[uniffi::remote(Record)]
@@ -8542,6 +8587,7 @@ pub enum ScreenView {
         view: UsageScreenView,
     },
     Loops,
+    LoopDetail,
     Settings {
         view: SettingsView,
     },

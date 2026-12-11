@@ -2321,9 +2321,26 @@ button.issue-act:hover .issue-act-text, .issue-pr:hover .issue-act-text { text-d
   .skill-row .seg { justify-self: start; }
 }
 /* The Loops route (OT plan 01a25910), in the shared list chrome (.issues, .issues-head, .pg-row,
-   .issues-keys): the slots meter in the header, one 54px row per stack in groups, and the open
-   stack in a column beside the list (a sheet on a narrow window). */
-.loops-list { container: loopslist / inline-size; }
+   .issues-keys): one 54px row per stack in groups, beside a .pg-rail with the stats and filters. */
+.loops-main { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; container: loopslist / inline-size; }
+.loops-new { display: inline-flex; align-items: center; justify-content: center; gap: var(--ot-space-sm); }
+.loops-stats { display: flex; flex-direction: column; gap: var(--ot-space-xxs); }
+.loops-stat { display: flex; align-items: center; gap: var(--ot-space-sm); width: 100%; min-height: calc(28px * var(--ot-text-scale)); padding: 0 var(--ot-space-sm); border: 0; border-radius: var(--ot-radius-sm); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.loops-stat:hover { background: var(--ot-color-surface-raised); }
+.loops-stat:focus-visible { outline: 2px solid var(--ot-color-tone-active); outline-offset: -2px; }
+.loops-stat.selected { background: color-mix(in srgb, var(--ot-color-tone-active) calc(var(--ot-opacity-selection) * 100%), transparent); }
+.loops-stat .dot { align-self: center; margin: 0; }
+.loops-stat-label { flex: 1; min-width: 0; }
+.loops-stat-count { font-weight: 600; font-variant-numeric: tabular-nums; }
+.loops-clear { font-size: inherit; }
+.loops-rail .loops-meter { flex: none; flex-wrap: wrap; }
+.loops-rail .loops-pips { flex-wrap: wrap; }
+.loops-rail .plans-filter { flex: none; max-width: none; }
+.loops-rail .ws-select, .loops-rail .ws-select select { width: 100%; min-width: 0; text-overflow: ellipsis; }
+@media (max-width: 700px) {
+  .loops-main { flex: none; overflow-y: visible; }
+  .loops-list .loops-rail { order: -1; border-top: 0; border-bottom: 1px solid var(--ot-color-border); }
+}
 .loops-meter { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--ot-space-sm); white-space: nowrap; }
 .loops-pips { display: flex; gap: var(--ot-space-xxs); }
 .loops-pip { width: calc(10px * var(--ot-text-scale)); height: calc(10px * var(--ot-text-scale)); box-sizing: border-box; border-radius: 50%; border: 2px solid var(--ot-color-border); }
@@ -2331,8 +2348,6 @@ button.issue-act:hover .issue-act-text, .issue-pr:hover .issue-act-text { text-d
 .loops-meter-label { font-weight: 600; font-variant-numeric: tabular-nums; }
 .loops-meter-waiting { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
 .loops-meter-change { font-size: var(--ot-font-size-caption); }
-.loops-body { flex: 1; min-height: 0; display: flex; }
-.loops-rows { min-width: 0; }
 .loops-group-toggle { width: 100%; font: inherit; font-size: var(--ot-font-size-caption); background: none; border: 0; text-align: left; cursor: pointer; align-items: center; }
 .loops-group-toggle .disclosure { align-self: center; }
 .loops-row { --note: calc(220px * var(--ot-text-scale)); --strip: calc(96px * var(--ot-text-scale)); grid-template-columns: var(--ot-layout-dot) minmax(0, 1fr) var(--note) var(--strip) calc(16px * var(--ot-text-scale)); height: calc(54px * var(--ot-text-scale)); }
@@ -2361,19 +2376,16 @@ button.issue-act:hover .issue-act-text, .issue-pr:hover .issue-act-text { text-d
   .loops-row { --note: calc(160px * var(--ot-text-scale)); --strip: 0px; }
   .loops-strip { display: none; }
 }
-.loops-panel { flex: none; width: clamp(calc(320px * var(--ot-text-scale)), 34vw, calc(440px * var(--ot-text-scale))); min-height: 0; display: flex; flex-direction: column; border-left: 1px solid var(--ot-color-border); background: var(--ot-color-surface); }
-.drawer.sheet.loops-panel { width: min(calc(440px * var(--ot-text-scale)), 92vw); }
-/* The open stack's panel (plan 01a25910): head, progress, the tree hanging off main (only it
-   scrolls), and a pinned footer. Each tree row is its connector columns (.stack-col, one per
+/* A stack's detail route (plan 01a25910), a .pg-page: head, progress and the tree hanging off main,
+   with the actions and settings in its .pg-rail. Each tree row is its connector columns (.stack-col, one per
    ancestor, then the elbow), then its card or add slot. */
-.loops-panel { --stack-col: calc(20px * var(--ot-text-scale)); --stack-elbow-y: calc(var(--ot-space-xs) + 1px + var(--ot-space-sm) + 11px * var(--ot-text-scale)); --stack-line: var(--ot-color-border); }
-.stack-head { flex: none; display: flex; flex-direction: column; gap: var(--ot-space-xs); padding: var(--ot-space-md) var(--ot-space-lg) var(--ot-space-sm); }
-.stack-head-top { display: flex; align-items: center; gap: var(--ot-space-sm); min-height: calc(28px * var(--ot-text-scale)); }
-.stack-name { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--ot-font-size-body); font-weight: 600; }
+.loop-detail { --stack-col: calc(20px * var(--ot-text-scale)); --stack-elbow-y: calc(var(--ot-space-xs) + 1px + var(--ot-space-sm) + 11px * var(--ot-text-scale)); --stack-line: var(--ot-color-border); }
+.stack-head { flex: none; display: flex; flex-direction: column; gap: var(--ot-space-xs); }
+.stack-name { margin: 0; overflow-wrap: anywhere; }
 .stack-chips { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ot-space-xs); }
 .stack-chip { border-radius: 999px; padding: var(--ot-space-xxs) var(--ot-space-sm); font-size: var(--ot-font-size-caption); color: var(--tone); background: color-mix(in srgb, var(--tone) calc(var(--ot-opacity-selection) * 100%), transparent); white-space: nowrap; }
 .stack-chip.t-neutral { color: var(--ot-color-text-muted); background: var(--ot-color-surface-raised); }
-.stack-progress { flex: none; display: flex; flex-direction: column; gap: var(--ot-space-xs); padding: 0 var(--ot-space-lg) var(--ot-space-md); border-bottom: 1px solid var(--ot-color-border); }
+.stack-progress { flex: none; display: flex; flex-direction: column; gap: var(--ot-space-xs); }
 .stack-progress-text { display: flex; flex-direction: column; gap: var(--ot-space-xxs); font-size: var(--ot-font-size-caption); }
 .stack-progress-note { color: var(--tone); font-weight: 600; }
 .stack-progress-note.t-neutral { color: var(--ot-color-text); }
@@ -2387,8 +2399,7 @@ button.issue-act:hover .issue-act-text, .issue-pr:hover .issue-act-text { text-d
 .stack-strip-cell.paused, .stack-strip-cell.skipped { background: var(--ot-color-tone-warning); }
 .stack-strip-cell.held { background: none; box-shadow: inset 0 0 0 1px var(--ot-color-tone-danger); }
 .stack-strip-cell.stopped { background: var(--ot-color-text-muted); }
-.stack-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: var(--ot-space-md) var(--ot-space-lg); display: flex; flex-direction: column; gap: var(--ot-space-lg); }
-.stack-tree { display: flex; flex-direction: column; }
+.stack-tree { flex: none; display: flex; flex-direction: column; }
 .stack-base { display: flex; align-items: center; gap: var(--ot-space-xs); min-height: calc(24px * var(--ot-text-scale)); color: var(--ot-color-text-muted); font-family: var(--ot-font-mono); font-size: var(--ot-font-size-mono); }
 .stack-root { display: flex; align-items: center; justify-content: center; align-self: stretch; }
 .stack-root-dot { width: calc(10px * var(--ot-text-scale)); height: calc(10px * var(--ot-text-scale)); box-sizing: border-box; border-radius: 50%; border: 2px solid var(--ot-color-text-muted); }
@@ -2444,10 +2455,7 @@ button.stack-card-title:hover { color: var(--ot-color-tone-active); }
 .stack-slot.open .loops-pick-list { max-height: calc(200px * var(--ot-text-scale)); }
 .stack-slot-label { font-weight: 600; }
 .stack-slot-actions { display: flex; justify-content: flex-end; gap: var(--ot-space-xs); }
-.stack-section-title { margin: 0; font-size: var(--ot-font-size-caption); font-weight: 600; color: var(--ot-color-text-muted); }
-.stack-settings { display: flex; flex-direction: column; gap: var(--ot-space-sm); }
 .stack-settings .lq-settings { border-top: 0; padding-top: 0; }
-.stack-foot { flex: none; display: flex; flex-direction: column; gap: var(--ot-space-sm); padding: var(--ot-space-sm) var(--ot-space-lg) var(--ot-space-md); border-top: 1px solid var(--ot-color-border); background: var(--ot-color-surface); }
 .stack-rules { margin: 0; padding: 0 0 0 var(--ot-space-lg); display: flex; flex-direction: column; gap: var(--ot-space-xxs); color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
 .stack-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ot-space-xs); }
 /* The plan page's Loop tab (detail.rs) draws one loop as a .loop-row in a .loops-tree; the open

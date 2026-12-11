@@ -304,6 +304,9 @@ pub struct LoopItem {
     pub run_status: Option<RunStatus>,
     /// The chain whose entry started it; `None` for a loop on its own.
     pub chain_id: Option<ChainId>,
+    /// The repository its plan runs in, as [`ChainItem::repository_id`].
+    #[serde(default)]
+    pub repository_id: Option<RepositoryId>,
 }
 
 /// Every loop and chain the Loops view draws, in one call (`loop.overview`).

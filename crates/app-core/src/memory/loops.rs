@@ -451,6 +451,12 @@ fn item(state: &State, looped: &Loop) -> LoopItem {
             .iter()
             .find(|c| c.entries.iter().any(|e| e.loop_id == Some(looped.id)))
             .map(|c| c.chain.id),
+        repository_id: state
+            .plans
+            .iter()
+            .find(|p| p.id == looped.plan_id)
+            .and_then(|p| p.repository_id.as_deref())
+            .and_then(|id| id.parse().ok()),
     }
 }
 
@@ -1299,7 +1305,7 @@ mod tests {
 
     use super::super::{Demo, MemoryDaemon};
     use crate::loops::{
-        Event, LoopsInput, LoopsModel, StackNodeKind, StackNodeState, StackTreeItemView,
+        Event, LoopsModel, StackKey, StackNodeKind, StackNodeState, StackTreeItemView,
     };
 
     /// `OT_DEMO_LOOPS`'s tree-shaped stack shows every state a node can be in on the board, so
@@ -1323,9 +1329,7 @@ mod tests {
             generation: 1,
             overview,
         });
-        model.update(Event::Input(LoopsInput::SelectStack {
-            stack_id: format!("chain:{id}"),
-        }));
+        model.show_stack(StackKey::Chain(id));
         let panel = model.view().panel.expect("the stack's panel");
         let nodes: Vec<_> = panel
             .rows

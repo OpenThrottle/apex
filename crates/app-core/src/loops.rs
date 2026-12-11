@@ -15,32 +15,39 @@
 //! anything works a task or a run changing reloads it too, so task positions stay fresh (a run
 //! settling emits no loop event of its own).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use ot_client::domain::{
     AgentStatus, ChainEntryState, ChainId, ChainState, DriverCapabilities, LoopId, LoopOrigin,
     LoopState, MAX_CHILDREN_PER_LOOP, MAX_LOOP_DEPTH, MAX_LOOP_SLOTS, OnFailure, Patch, PlanId,
+    RepositoryId,
 };
 use ot_client::{
     ChainDetail, ChainItem, ChainSettingsPatch, LoopItem, LoopSettingsPatch, LoopsOverview,
 };
 
 use crate::agents::{self, DriverChoiceView};
+use crate::catalog::Catalog;
+use crate::chat_ref::CopyActionView;
 use crate::client::ClientFailure;
 use crate::common::{OFFLINE_REASON, Tone};
 use crate::composer::ChoiceView;
 use crate::effect::Effect;
 use crate::plans::{PlanRowView, PlansView};
 use crate::projects::ProjectKeyHintView;
+use crate::remote::pull_request_url;
 use crate::run_config;
 use crate::toasts::Toast;
 
+mod filters;
 mod stacks;
 
+pub use filters::{LoopsFilterView, LoopsScopeGroupView, StackFilterState, StackStatView};
+pub(crate) use stacks::StackKey;
 pub use stacks::{
     StackAction, StackActionView, StackAddSlotView, StackCountsView, StackGroup, StackGroupView,
-    StackNodeKind, StackNodeState, StackNodeView, StackPanelView, StackRowView, StackTreeItemView,
-    StackTreeRowView,
+    StackNodeKind, StackNodeState, StackNodeView, StackPanelView, StackRestart, StackRowView,
+    StackTreeItemView, StackTreeRowView,
 };
 
 // ----- inputs -----
@@ -109,13 +116,26 @@ pub enum LoopsInput {
     SetMaxConcurrent {
         slots: u32,
     },
-    /// Open a stack's panel (a row's id, `chain:<id>` or `loop:<id>`).
+    /// Show only the stacks whose name, or a plan of theirs, has `text` (empty: all).
+    SetFilterText {
+        text: String,
+    },
+    /// Show only the stacks in `state` (`None`: any).
+    SetFilterState {
+        state: Option<StackFilterState>,
+    },
+    /// Show only one project's or repository's stacks: a [`LoopsFilterView::scopes`] choice's id.
+    SetFilterScope {
+        id: String,
+    },
+    ClearFilters,
+    /// Open a stack's detail route (a row's id, `chain:<id>` or `loop:<id>`).
     SelectStack {
         stack_id: String,
     },
-    /// Close the panel the user opened (the sheet, on a narrow window).
+    /// Leave the detail route for the screen it was opened from.
     CloseStack,
-    /// K and J: open the stack `delta` rows away in the list.
+    /// K and J on the detail route: show the stack `delta` rows away in the list instead.
     StepStack {
         delta: i32,
     },
@@ -126,7 +146,7 @@ pub enum LoopsInput {
         parent_plan_id: Option<String>,
     },
     CloseAddSlot,
-    /// A footer button of a stack's panel.
+    /// An action button of a stack's detail route.
     StackAction {
         stack_id: String,
         action: StackAction,
@@ -226,6 +246,8 @@ pub enum ChainWrite {
 pub enum LoopsWrite {
     StartLoop(PlanId),
     ResumeLoop(LoopId),
+    /// Start a stack's failed and stopped loops again.
+    Restart(StackRestart),
     StopLoop {
         id: LoopId,
         stop_children: bool,
@@ -257,6 +279,7 @@ impl LoopsWrite {
         match self {
             Self::StartLoop(_) => "Could not start the loop",
             Self::ResumeLoop(_) => "Could not start the loop again",
+            Self::Restart(_) => "Could not restart every loop",
             Self::StopLoop { .. } => "Could not stop the loop",
             Self::DeleteLoop(_) => "Could not delete the loop",
             Self::LoopSettings(..) => "Could not change the loop's settings",
@@ -375,6 +398,14 @@ pub struct LoopRowView {
     pub delegate: LoopActionView,
 }
 
+impl LoopRowView {
+    /// What its menu copies: the loop's id.
+    #[must_use]
+    pub fn copy_actions(&self) -> Vec<CopyActionView> {
+        vec![stacks::copy_id(&self.loop_id, "loop id")]
+    }
+}
+
 /// One chain, as a node of the tree. Its editor is the [`ChainPanelView`] with the same id.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChainRowView {
@@ -463,8 +494,9 @@ pub struct ChainCardView {
     pub progress: Option<f32>,
     /// Why it failed or was skipped.
     pub failure: Option<String>,
-    /// "Draft PR #12" once the entry's run opened one, and its link when the forge gave an
-    /// address. An entry with a number and no address: draw the label as plain text.
+    /// "Draft PR #12" once the entry's run opened one, and its link: the address
+    /// the forge gave, else one built from the repository's remote. With neither (an unknown
+    /// host): draw the label as plain text.
     pub pr_label: Option<String>,
     pub pr_url: Option<String>,
     /// The run to open ("View run"), once there is one.
@@ -577,12 +609,14 @@ pub struct LoopsView {
     pub plan_choices: Vec<LoopPlanChoiceView>,
     /// The main list: one row per stack, grouped by what the user must do (plan 01a25910).
     pub groups: Vec<StackGroupView>,
-    /// Shown when there are no stacks.
+    /// The list's sidebar: how many stacks are in each state, and the filters on `groups`.
+    pub filters: LoopsFilterView,
+    /// Shown when there are no stacks at all (filtered out is [`LoopsFilterView::no_match`]).
     pub stacks_empty_hint: Option<String>,
-    /// The open stack: the one chosen, else the first that needs the user, else the first.
+    /// The stack last opened: what the detail route shows. `None` while the loops load, and once
+    /// the stack is gone.
     pub panel: Option<StackPanelView>,
-    /// The user opened the panel: on a narrow window, show it as a sheet.
-    pub panel_chosen: bool,
+    /// The list's keys; the detail route's are the panel's.
     pub key_hints: Vec<ProjectKeyHintView>,
 }
 
@@ -733,7 +767,12 @@ fn stack_note(chain: &ChainDetail, item: &ChainItem) -> String {
     }
 }
 
-fn card(chain: &ChainDetail, index: usize, queued: &[PlanId]) -> ChainCardView {
+fn card(
+    chain: &ChainDetail,
+    index: usize,
+    queued: &[PlanId],
+    pr_url: Option<String>,
+) -> ChainCardView {
     let item = &chain.entries[index];
     let state = card_state(item.entry.state);
     let plan_id = item.entry.plan_id;
@@ -773,7 +812,7 @@ fn card(chain: &ChainDetail, index: usize, queued: &[PlanId]) -> ChainCardView {
             (None, Some(_)) => Some("Draft PR".to_owned()),
             (None, None) => None,
         },
-        pr_url: item.entry.pr_url.clone(),
+        pr_url,
         run_id: item.entry.run_id.map(|id| id.to_string()),
         reorderable: is_queued,
         can_move_up: is_queued && at.is_some_and(|i| i > 0),
@@ -861,15 +900,19 @@ pub struct LoopsModel {
     /// lands.
     placing: Option<(ChainId, PlanId, PlanId)>,
     recent_open: bool,
-    /// The stack the user opened; the view falls back to a default when it is gone.
+    /// The stack last opened on the detail route; the list marks its row.
     open_stack: Option<stacks::StackKey>,
-    /// The panel was opened by the user, not by default.
-    stack_chosen: bool,
     /// The add slot "+" opened.
     add_slot: Option<stacks::AddSlot>,
     agents: Vec<AgentStatus>,
     capabilities: Vec<DriverCapabilities>,
     agents_loaded: bool,
+    /// Each repository's remote, to build the address of a pull request that came without one.
+    remotes: HashMap<RepositoryId, String>,
+    /// The list's filters, kept while the app runs.
+    filter: filters::StackFilter,
+    /// What the project and repository filter offers.
+    scopes: filters::Scopes,
 }
 
 impl LoopsModel {
@@ -891,6 +934,26 @@ impl LoopsModel {
         self.agents = agents.to_vec();
         self.capabilities = capabilities.to_vec();
         self.agents_loaded = true;
+    }
+
+    pub(crate) fn set_catalog(&mut self, catalog: &Catalog) {
+        self.remotes = catalog
+            .repositories()
+            .iter()
+            .filter_map(|r| Some((r.id, r.remote_url.clone()?)))
+            .collect();
+        self.set_scopes(catalog);
+    }
+
+    /// An entry's pull request page: the address the run kept, else the one its repository's
+    /// remote gives. A run settled over the API (an agent's, or "Mark recovered") names only the
+    /// number.
+    fn pr_url(&self, item: &ChainItem) -> Option<String> {
+        if let Some(url) = &item.entry.pr_url {
+            return Some(url.clone());
+        }
+        let remote = self.remotes.get(&item.repository_id?)?;
+        pull_request_url(remote, item.entry.pr_number?)
     }
 
     pub(crate) const fn agents_loaded(&self) -> bool {
@@ -1237,15 +1300,32 @@ impl LoopsModel {
                 self.recent_open = !self.recent_open;
                 Vec::new()
             }
-            LoopsInput::SelectStack { stack_id } => self.select_stack(&stack_id),
-            LoopsInput::CloseStack => self.close_stack(),
-            LoopsInput::StepStack { delta } => self.step_stack(delta),
+            // Moves between routes: the app's, which holds them.
+            LoopsInput::SelectStack { .. }
+            | LoopsInput::CloseStack
+            | LoopsInput::StepStack { .. } => Vec::new(),
             LoopsInput::OpenAddSlot {
                 stack_id,
                 parent_plan_id,
             } => self.open_add_slot(&stack_id, parent_plan_id.as_deref()),
             LoopsInput::CloseAddSlot => self.close_add_slot(),
             LoopsInput::StackAction { stack_id, action } => self.stack_action(&stack_id, action),
+            LoopsInput::SetFilterText { text } => {
+                self.filter.set_text(&text);
+                Vec::new()
+            }
+            LoopsInput::SetFilterState { state } => {
+                self.filter.set_state(state);
+                Vec::new()
+            }
+            LoopsInput::SetFilterScope { id } => {
+                self.set_filter_scope(&id);
+                Vec::new()
+            }
+            LoopsInput::ClearFilters => {
+                self.filter.clear();
+                Vec::new()
+            }
             LoopsInput::SetMaxConcurrent { slots } => {
                 let held = self.overview.as_ref().map(|o| o.max_concurrent);
                 let slots = slots.clamp(1, MAX_LOOP_SLOTS as u32);
@@ -1897,7 +1977,7 @@ impl LoopsModel {
     pub fn chain_panel(&self, chain: &ChainDetail) -> ChainPanelView {
         let queued = queued_ids(chain);
         let cards: Vec<ChainCardView> = (0..chain.entries.len())
-            .map(|i| card(chain, i, &queued))
+            .map(|i| card(chain, i, &queued, self.pr_url(&chain.entries[i])))
             .collect();
         let segments: Vec<ChainSegmentView> = chain
             .entries
@@ -2027,9 +2107,9 @@ impl LoopsModel {
                 can_create: false,
                 plan_choices: Vec::new(),
                 groups: Vec::new(),
+                filters: self.filter_view(&[]),
                 stacks_empty_hint: None,
                 panel: None,
-                panel_chosen: false,
                 key_hints: Vec::new(),
             };
         };
@@ -2037,14 +2117,13 @@ impl LoopsModel {
         let waiting = overview.waiting() as u32;
         let tree = self.tree();
         let recent: Vec<LoopRowView> = overview.recent.iter().map(|i| self.loop_row(i)).collect();
-        let (groups, panel) = self.stacks_view();
+        let (groups, filters, panel) = self.stacks_view();
         LoopsView {
-            stacks_empty_hint: groups
-                .is_empty()
+            stacks_empty_hint: (groups.is_empty() && filters.no_match.is_none())
                 .then(|| "No stacks yet. Start a plan, or make a stack of plans.".to_owned()),
             key_hints: self.stack_key_hints(!groups.is_empty()),
-            panel_chosen: self.stack_chosen && panel.is_some(),
             groups,
+            filters,
             panel,
             loaded: true,
             slots_used: used,

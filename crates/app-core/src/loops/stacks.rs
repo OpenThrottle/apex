@@ -1,5 +1,5 @@
 //! The Loops route as stacks (plan 01a25910): a flat list with one row per stack, grouped by what
-//! the user must do (decision 7), and the selected stack's tree for the right-hand panel.
+//! the user must do (decision 7), and the open stack's tree for its detail route.
 //!
 //! A **stack** is a chain: plans that start from `main`, each with plans stacked beneath it. A
 //! loop on its own (not started by a chain, nor delegated by a plan the view shows) is a stack of
@@ -12,14 +12,15 @@ use std::collections::{HashMap, HashSet};
 
 use ot_client::domain::{
     ChainEntryState, ChainId, ChainState, DelegatedProgress, LoopId, LoopState, OnFailure, PlanId,
-    TreeProgress, held_entries,
+    RepositoryId, TreeProgress, held_entries,
 };
 use ot_client::{ChainDetail, ChainItem, DelegatedItem, DelegatedWork, LoopItem, LoopsOverview};
 
 use super::{
-    ChainInput, ChainSettingsView, LoopActionView, LoopsModel, chain_summary, fraction, id,
-    origin_label, plural, task_position,
+    ChainInput, ChainSettingsView, LoopActionView, LoopsFilterView, LoopsModel, LoopsWrite,
+    StackFilterState, chain_summary, fraction, id, origin_label, plural, task_position,
 };
+use crate::chat_ref::CopyActionView;
 use crate::common::Tone;
 use crate::effect::Effect;
 use crate::projects::ProjectKeyHintView;
@@ -105,7 +106,7 @@ pub struct StackNodeView {
     pub relation: String,
     /// Why it failed, was skipped or stopped.
     pub failure: Option<String>,
-    /// "Draft PR #12", and its link when the forge gave one.
+    /// "Draft PR #12", and its link (see [`super::ChainCardView::pr_label`]).
     pub pr_label: Option<String>,
     pub pr_url: Option<String>,
     /// The run to open ("View run").
@@ -127,6 +128,19 @@ pub struct StackNodeView {
     pub can_retry: bool,
     /// A delegated loop's (or a lone loop's) Start, Retry or Start again.
     pub resume: Option<LoopActionView>,
+}
+
+impl StackNodeView {
+    /// What its menu copies: its loop's id, or a delegated chain's. Empty before it has a loop.
+    #[must_use]
+    pub fn copy_actions(&self) -> Vec<CopyActionView> {
+        let chain = self.open_stack.as_deref().and_then(StackKey::parse);
+        match (&self.loop_id, chain) {
+            (Some(loop_id), _) => vec![copy_id(loop_id, "loop id")],
+            (None, Some(key)) => vec![key.copy_id()],
+            (None, None) => Vec::new(),
+        }
+    }
 }
 
 /// A dashed slot that adds a plan: the one at the bottom of the tree (it starts from `main`),
@@ -187,6 +201,8 @@ pub struct StackCountsView {
 pub enum StackAction {
     /// Start, resume, keep going, retry or start again.
     Start,
+    /// Start every failed or stopped loop of the stack again; done ones stay.
+    Restart,
     Pause,
     /// Asks first.
     Stop,
@@ -211,7 +227,7 @@ pub struct StackRowView {
     /// The chain's name, or the lone loop's plan title.
     pub name: String,
     pub group: StackGroup,
-    /// Its panel is the one showing.
+    /// It is the stack last opened.
     pub selected: bool,
     pub plans: u32,
     /// Plans that start from `main`.
@@ -241,7 +257,7 @@ pub struct StackGroupView {
     pub rows: Vec<StackRowView>,
 }
 
-/// The selected stack, for the right-hand panel (a sheet on a narrow window).
+/// The open stack, for its detail route: the tree, and the sidebar's settings and actions.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StackPanelView {
     pub stack_id: String,
@@ -264,6 +280,44 @@ pub struct StackPanelView {
     /// A chain's settings; `None` for a lone loop.
     pub settings: Option<ChainSettingsView>,
     pub actions: Vec<StackActionView>,
+    /// The detail route's keys.
+    pub key_hints: Vec<ProjectKeyHintView>,
+}
+
+impl StackPanelView {
+    /// What the open stack's menu copies: the chain's id, or a lone loop's.
+    #[must_use]
+    pub fn copy_actions(&self) -> Vec<CopyActionView> {
+        StackKey::parse(&self.stack_id)
+            .map(StackKey::copy_id)
+            .into_iter()
+            .collect()
+    }
+}
+
+/// The "Copy id" action; `what` follows "Copied " in the toast.
+pub(super) fn copy_id(id: &str, what: &str) -> CopyActionView {
+    CopyActionView {
+        label: "Copy id".to_owned(),
+        text: id.to_owned(),
+        toast_label: what.to_owned(),
+    }
+}
+
+/// What a Restart starts again. A chain's entry holds its plan, so `loop.resume` refuses that
+/// entry's loop: it is queued again (`chain.retry`), then its chain starts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StackRestart {
+    /// The chains to start, each with its failed plans to queue again, in tree order.
+    pub chains: Vec<(ChainId, Vec<PlanId>)>,
+    /// The loops no chain drives, to resume.
+    pub loops: Vec<LoopId>,
+}
+
+impl StackRestart {
+    fn is_empty(&self) -> bool {
+        self.chains.is_empty() && self.loops.is_empty()
+    }
 }
 
 // ----- which stack -----
@@ -283,7 +337,14 @@ impl StackKey {
         }
     }
 
-    fn parse(text: &str) -> Option<Self> {
+    fn copy_id(self) -> CopyActionView {
+        match self {
+            Self::Chain(id) => copy_id(&id.to_string(), "stack id"),
+            Self::Loop(id) => copy_id(&id.to_string(), "loop id"),
+        }
+    }
+
+    pub(crate) fn parse(text: &str) -> Option<Self> {
         let (kind, rest) = text.split_once(':')?;
         match kind {
             "chain" => id(rest).map(Self::Chain),
@@ -495,7 +556,7 @@ impl Tree {
 }
 
 /// One row's facts before it is drawn: its key, group, sort key and tree.
-struct Built {
+pub(super) struct Built {
     key: StackKey,
     name: String,
     group: StackGroup,
@@ -506,9 +567,35 @@ struct Built {
     /// Oldest first in the live groups; newest first in Recent.
     order: i64,
     tree: Tree,
+    /// It finished, rather than being stopped.
+    done: bool,
+    /// The repositories its plans run in.
+    pub(super) repositories: HashSet<RepositoryId>,
 }
 
 impl Built {
+    /// Whether it is in `state`. A stack can be in several: a failed plan usually needs the user.
+    pub(super) fn is_in(&self, state: StackFilterState) -> bool {
+        match state {
+            StackFilterState::NeedsYou => self.group == StackGroup::NeedsYou,
+            StackFilterState::Running => self.group == StackGroup::Running,
+            StackFilterState::NotStarted => self.group == StackGroup::NotStarted,
+            StackFilterState::Failed => {
+                self.tree.nodes().any(|n| n.state == StackNodeState::Failed)
+            }
+            StackFilterState::Done => self.done,
+        }
+    }
+
+    /// Whether its name or one of its plans' titles has `lower`, a lower-case text.
+    pub(super) fn mentions(&self, lower: &str) -> bool {
+        self.name.to_lowercase().contains(lower)
+            || self
+                .tree
+                .nodes()
+                .any(|n| n.title.to_lowercase().contains(lower))
+    }
+
     fn row(&self, selected: Option<StackKey>) -> StackRowView {
         let counts = self.tree.counts();
         let branches = self.tree.roots();
@@ -596,7 +683,13 @@ impl LoopsModel {
             StackGroup::Running
         } else if state == ChainState::Paused {
             StackGroup::NeedsYou
-        } else if progress == TreeProgress::Running && state != ChainState::Idle {
+        } else if progress == TreeProgress::Running && state != ChainState::Idle
+            || chain
+                .delegated
+                .iter()
+                .any(|d| d.progress == DelegatedProgress::Running)
+        {
+            // An idle chain's delegated loop may run again after a restart.
             StackGroup::Running
         } else if progress == TreeProgress::Held || state == ChainState::Stopped && any_queued {
             StackGroup::NeedsYou
@@ -639,6 +732,12 @@ impl LoopsModel {
                 chain.chain.created_at.0
             },
             tree,
+            done: recent && state != ChainState::Stopped,
+            repositories: chain
+                .entries
+                .iter()
+                .filter_map(|i| i.repository_id)
+                .collect(),
         }
     }
 
@@ -686,6 +785,8 @@ impl LoopsModel {
                 looped.created_at.0
             },
             tree,
+            done: recent && looped.state == LoopState::Done,
+            repositories: item.repository_id.into_iter().collect(),
         }
     }
 
@@ -866,7 +967,7 @@ impl LoopsModel {
             relation,
             failure: entry.failure_reason.clone(),
             pr_label: pr_label(entry.pr_number, entry.pr_url.as_ref()),
-            pr_url: entry.pr_url.clone(),
+            pr_url: self.pr_url(item),
             run_id: entry.run_id.map(|id| id.to_string()),
             open_stack: None,
             can_stack_on: can_add,
@@ -1107,77 +1208,49 @@ impl LoopsModel {
         built.sort_by_key(|b| (StackGroup::ALL.iter().position(|g| *g == b.group), b.order));
     }
 
-    /// The stack the panel shows: the one chosen while it still exists, else the first that
-    /// needs the user, else the first in the list.
-    fn open_key(&self, built: &[Built]) -> Option<StackKey> {
-        if let Some(key) = self.open_stack
-            && self.stack_exists(key)
-        {
-            return Some(key);
-        }
-        built
-            .iter()
-            .find(|b| b.group == StackGroup::NeedsYou)
-            .or_else(|| built.first())
-            .map(|b| b.key)
+    /// Recent's rows are hidden. A filter opens it: what matches must show.
+    fn recent_folded(&self) -> bool {
+        !self.recent_open && !self.filter.active()
     }
 
-    fn stack_exists(&self, key: StackKey) -> bool {
+    /// The stack is still one the view knows of.
+    pub(crate) fn stack_exists(&self, key: StackKey) -> bool {
         match key {
             StackKey::Chain(id) => self.chain(id).is_some(),
             StackKey::Loop(id) => self.loop_item(id).is_some(),
         }
     }
 
-    /// The rows K and J step through: every row but a folded Recent's.
-    fn steppable(&self, built: &[Built]) -> Vec<StackKey> {
-        built
-            .iter()
-            .filter(|b| b.group != StackGroup::Recent || self.recent_open)
-            .map(|b| b.key)
-            .collect()
-    }
-
-    pub(super) fn select_stack(&mut self, stack_id: &str) -> Vec<Effect> {
-        if let Some(key) = StackKey::parse(stack_id)
-            && self.stack_exists(key)
-        {
-            if self.open_stack != Some(key) {
-                self.add_slot = None;
-            }
-            self.open_stack = Some(key);
-            self.stack_chosen = true;
+    /// The stack's name, for the detail route's title.
+    pub(crate) fn stack_title(&self, key: StackKey) -> Option<String> {
+        match key {
+            StackKey::Chain(id) => self.chain(id).map(|c| c.chain.name.clone()),
+            StackKey::Loop(id) => self.loop_item(id).map(|item| item.title.clone()),
         }
-        Vec::new()
     }
 
-    pub(super) fn close_stack(&mut self) -> Vec<Effect> {
-        self.stack_chosen = false;
-        self.add_slot = None;
-        Vec::new()
-    }
-
-    pub(super) fn step_stack(&mut self, delta: i32) -> Vec<Effect> {
-        let mut built = self.built_stacks();
-        Self::stack_order(&mut built);
-        let keys = self.steppable(&built);
-        if keys.is_empty() {
-            return Vec::new();
-        }
-        let at = self
-            .open_key(&built)
-            .and_then(|key| keys.iter().position(|k| *k == key));
-        let next = match at {
-            Some(at) => (at as i64 + i64::from(delta)).clamp(0, keys.len() as i64 - 1) as usize,
-            None => 0,
-        };
-        let key = keys[next];
+    /// The detail route came on top, showing `key`.
+    pub(crate) fn show_stack(&mut self, key: StackKey) {
         if self.open_stack != Some(key) {
             self.add_slot = None;
         }
         self.open_stack = Some(key);
-        self.stack_chosen = true;
-        Vec::new()
+    }
+
+    /// The stack `delta` rows from `from` in the list, or `None` at its ends and for a stack the
+    /// list never shows (a delegated chain). What the list hides is skipped: rows its filters
+    /// leave out and, except from one of them, a folded Recent's.
+    pub(crate) fn step_stack(&self, from: StackKey, delta: i32) -> Option<StackKey> {
+        let mut built = self.built_stacks();
+        Self::stack_order(&mut built);
+        let shown_from = built.iter().find(|b| b.key == from)?;
+        let skip_recent = self.recent_folded() && shown_from.group != StackGroup::Recent;
+        built.retain(|b| {
+            b.key == from || self.filter_shows(b) && !(skip_recent && b.group == StackGroup::Recent)
+        });
+        let at = built.iter().position(|b| b.key == from)?;
+        let next = usize::try_from(i64::try_from(at).ok()? + i64::from(delta)).ok()?;
+        built.get(next).map(|b| b.key)
     }
 
     pub(super) fn open_add_slot(&mut self, stack_id: &str, parent: Option<&str>) -> Vec<Effect> {
@@ -1194,20 +1267,21 @@ impl LoopsModel {
                 None => return Vec::new(),
             },
         };
-        self.open_stack = Some(StackKey::Chain(chain_id));
-        self.stack_chosen = true;
         self.add_slot = Some((chain_id, parent));
         Vec::new()
     }
 
-    pub(super) fn close_add_slot(&mut self) -> Vec<Effect> {
+    pub(crate) fn close_add_slot(&mut self) -> Vec<Effect> {
         self.add_slot = None;
         Vec::new()
     }
 
-    /// What a footer button sends, routed to the chain's or the loop's own input.
+    /// What an action button sends, routed to the chain's or the loop's own input.
     pub(super) fn stack_action(&mut self, stack_id: &str, action: StackAction) -> Vec<Effect> {
         use super::LoopsInput as In;
+        if action == StackAction::Restart {
+            return self.restart_stack(stack_id);
+        }
         let input = match (StackKey::parse(stack_id), action) {
             (Some(StackKey::Chain(id)), StackAction::Start) => In::Chain {
                 chain_id: id.to_string(),
@@ -1241,32 +1315,131 @@ impl LoopsModel {
         self.input(input)
     }
 
+    /// What Restart would start again in `key`'s stack, delegated chains included.
+    fn restart_targets(&self, key: StackKey) -> StackRestart {
+        let mut out = StackRestart::default();
+        self.collect_restart(key, &mut out, &mut HashSet::new());
+        out
+    }
+
+    fn collect_restart(&self, key: StackKey, out: &mut StackRestart, seen: &mut HashSet<StackKey>) {
+        if !seen.insert(key) {
+            return;
+        }
+        let tree = match key {
+            StackKey::Chain(id) => self.chain(id).map(|c| self.chain_tree(c, None)),
+            StackKey::Loop(id) => self.loop_item(id).map(|i| self.loop_tree(i)),
+        };
+        let Some(tree) = tree else {
+            return;
+        };
+        let mut retry = Vec::new();
+        for node in tree.nodes() {
+            if let Some(nested) = node.open_stack.as_deref().and_then(StackKey::parse) {
+                self.collect_restart(nested, out, seen);
+                continue;
+            }
+            if !matches!(node.state, StackNodeState::Failed | StackNodeState::Stopped) {
+                continue;
+            }
+            let plan = node.plan_id.as_deref().and_then(id::<PlanId>);
+            if node.kind == StackNodeKind::Plan && matches!(key, StackKey::Chain(_)) {
+                retry.extend(plan);
+            } else if let Some(loop_id) = node.loop_id.as_deref().and_then(id::<LoopId>) {
+                // A delegated plan a newer loop has taken up since is not run twice.
+                let superseded = node.kind == StackNodeKind::Delegated
+                    && self
+                        .loops()
+                        .any(|i| Some(i.looped.plan_id) == plan && i.looped.id > loop_id);
+                if !superseded && !out.loops.contains(&loop_id) {
+                    out.loops.push(loop_id);
+                }
+            }
+        }
+        if let StackKey::Chain(id) = key
+            && let Some(chain) = self.chain(id)
+            && (!retry.is_empty()
+                || chain.chain.state == ChainState::Stopped && chain.next_queued().is_some())
+        {
+            out.chains.push((id, retry));
+        }
+    }
+
+    /// Why a stack cannot restart now. A plan held elsewhere is the daemon's to refuse: its
+    /// reason shows as a toast.
+    fn restart_block(&self, key: StackKey) -> Option<String> {
+        self.offline().or_else(|| {
+            if self.writing > 0 {
+                return Some("Saving…".to_owned());
+            }
+            let StackKey::Chain(id) = key else {
+                return None;
+            };
+            self.chain(id)?
+                .chain
+                .stop_requested_at
+                .map(|_| "The stack is still stopping. Try again in a moment.".to_owned())
+        })
+    }
+
+    fn restart_stack(&mut self, stack_id: &str) -> Vec<Effect> {
+        let Some(key) = StackKey::parse(stack_id) else {
+            return Vec::new();
+        };
+        let targets = self.restart_targets(key);
+        if targets.is_empty() || self.restart_block(key).is_some() {
+            return Vec::new();
+        }
+        self.write(LoopsWrite::Restart(targets))
+    }
+
+    /// The Restart button, when the stack has something to start again.
+    fn restart_action(
+        &self,
+        key: StackKey,
+        targets: &StackRestart,
+        label: &str,
+    ) -> Option<StackActionView> {
+        if targets.is_empty() {
+            return None;
+        }
+        let reason = self.restart_block(key);
+        Some(StackActionView {
+            action: StackAction::Restart,
+            label: label.to_owned(),
+            enabled: reason.is_none(),
+            reason,
+        })
+    }
+
     // ----- the view -----
 
-    /// The main list's groups and the open stack's panel.
-    pub(super) fn stacks_view(&self) -> (Vec<StackGroupView>, Option<StackPanelView>) {
+    /// The main list's groups, its filters and the open stack.
+    pub(super) fn stacks_view(
+        &self,
+    ) -> (Vec<StackGroupView>, LoopsFilterView, Option<StackPanelView>) {
         let mut built = self.built_stacks();
         Self::stack_order(&mut built);
-        let open = self.open_key(&built);
+        let open = self.open_stack;
         let groups = StackGroup::ALL
             .iter()
             .filter_map(|group| {
                 let rows: Vec<StackRowView> = built
                     .iter()
-                    .filter(|b| b.group == *group)
+                    .filter(|b| b.group == *group && self.filter_shows(b))
                     .map(|b| b.row(open))
                     .collect();
                 (!rows.is_empty()).then(|| StackGroupView {
                     group: *group,
                     label: group.label().to_owned(),
                     count: rows.len() as u32,
-                    folded: *group == StackGroup::Recent && !self.recent_open,
+                    folded: *group == StackGroup::Recent && self.recent_folded(),
                     rows,
                 })
             })
             .collect();
         let panel = open.and_then(|key| self.panel(key, &built));
-        (groups, panel)
+        (groups, self.filter_view(&built), panel)
     }
 
     fn panel(&self, key: StackKey, built: &[Built]) -> Option<StackPanelView> {
@@ -1364,13 +1537,34 @@ impl LoopsModel {
                 .running()
                 .map(|_| "A plan of the stack is running.".to_owned())
         });
-        let actions = vec![
-            action(
+        let restart = self.restart_targets(b.key);
+        let mut actions: Vec<StackActionView> = self
+            .restart_action(
+                b.key,
+                &restart,
+                if working {
+                    "Restart failed plans"
+                } else {
+                    "Restart stack"
+                },
+            )
+            .into_iter()
+            .collect();
+        // With no failed plan to queue again, restarting a stopped stack is all Start would do.
+        let only_starts = chain.chain.state == ChainState::Stopped
+            && restart
+                .chains
+                .iter()
+                .any(|(id, retry)| *id == chain.chain.id && retry.is_empty());
+        if !only_starts {
+            actions.push(action(
                 StackAction::Start,
                 start_label,
                 self.chain_start_block(chain)
                     .map(|r| r.replace("chain", "stack")),
-            ),
+            ));
+        }
+        actions.extend([
             action(
                 StackAction::Pause,
                 "Pause after the running plans",
@@ -1384,7 +1578,7 @@ impl LoopsModel {
             ),
             action(StackAction::ClearFinished, "Clear finished", clear_block),
             action(StackAction::Delete, "Delete stack", delete_block),
-        ];
+        ]);
         StackPanelView {
             stack_id: b.key.id(),
             chain_id: Some(chain.chain.id.to_string()),
@@ -1396,6 +1590,7 @@ impl LoopsModel {
             origin_label: b.origin_label.clone(),
             counts: tree.counts(),
             base_label: "main".to_owned(),
+            key_hints: Self::panel_key_hints(&tree.rows),
             rows: tree.rows,
             rules,
             settings: Some(self.settings_view(chain)),
@@ -1406,8 +1601,21 @@ impl LoopsModel {
     fn loop_panel_view(&self, item: &LoopItem, b: &Built) -> StackPanelView {
         let (status_label, tone) = Self::pill(b, None);
         let row = self.loop_row(item);
-        let mut actions = Vec::new();
-        if let Some(resume) = &row.resume {
+        let finished = matches!(item.looped.state, LoopState::Failed | LoopState::Stopped);
+        let mut actions: Vec<StackActionView> = self
+            .restart_action(
+                b.key,
+                &self.restart_targets(b.key),
+                if finished {
+                    "Restart"
+                } else {
+                    "Restart failed plans"
+                },
+            )
+            .into_iter()
+            .collect();
+        // A failed or stopped loop's Start is the Restart above.
+        if let Some(resume) = row.resume.as_ref().filter(|_| !finished) {
             actions.push(StackActionView {
                 action: StackAction::Start,
                 label: resume.label.clone(),
@@ -1447,6 +1655,7 @@ impl LoopsModel {
             origin_label: b.origin_label.clone(),
             counts: b.tree.counts(),
             base_label: "main".to_owned(),
+            key_hints: Self::panel_key_hints(&b.tree.rows),
             rows: b.tree.rows.clone(),
             rules,
             settings: None,
@@ -1462,9 +1671,32 @@ impl LoopsModel {
             hints.push(ProjectKeyHintView::new("\u{21b5}", "open"));
         }
         hints.push(ProjectKeyHintView::new("N", "new stack"));
-        if self.stack_chosen {
-            hints.push(ProjectKeyHintView::new("Esc", "close"));
+        hints.push(ProjectKeyHintView::new("/", "filter"));
+        hints
+    }
+
+    /// The key hints under the detail route: the ones its tree has a use for.
+    fn panel_key_hints(rows: &[StackTreeRowView]) -> Vec<ProjectKeyHintView> {
+        let any = |test: fn(&StackNodeView) -> bool| {
+            rows.iter().any(|row| match &row.item {
+                StackTreeItemView::Node(node) => test(node),
+                StackTreeItemView::AddSlot(_) => false,
+            })
+        };
+        let mut hints = vec![ProjectKeyHintView::new("J K", "next, previous stack")];
+        if any(|n| n.can_move) {
+            hints.push(ProjectKeyHintView::new(
+                "Alt+\u{2190} \u{2192}",
+                "move a plan",
+            ));
         }
+        if any(|n| n.can_remove) {
+            hints.push(ProjectKeyHintView::new("Del", "remove"));
+        }
+        if any(|n| n.can_stack_on) {
+            hints.push(ProjectKeyHintView::new("+", "stack a plan on it"));
+        }
+        hints.push(ProjectKeyHintView::new("Esc", "back"));
         hints
     }
 }
