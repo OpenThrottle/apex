@@ -15,6 +15,7 @@ use ot_client::{
 };
 
 use crate::agents::{self, DriverChoiceView};
+use crate::app::Intent;
 use crate::attachments::{self, ComposerAttachmentView, DraftAttachment, ImageInput, Upload};
 use crate::catalog::Catalog;
 use crate::chat_prefs::{ChatPrefs, DriverPrefs, WidthClass};
@@ -282,6 +283,37 @@ pub struct TargetGroupView {
     pub selected_count: u32,
     /// Draw the choices (a filter opens every group it leaves).
     pub expanded: bool,
+}
+
+/// Where the composer is drawn, and so which chat Send goes to and how much of it shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ComposerStyle {
+    /// Under a thread, or on the new thread page: everything.
+    #[default]
+    Thread,
+    /// Under a thread beside the changes review: one row.
+    ThreadRow,
+    /// The expanded plan chat dock: everything.
+    Dock,
+    /// The collapsed plan chat dock: one row.
+    DockRow,
+}
+
+impl ComposerStyle {
+    /// One row: the field and Send, without the pickers, remember box, mic and attachments.
+    #[must_use]
+    pub const fn is_row(self) -> bool {
+        matches!(self, Self::ThreadRow | Self::DockRow)
+    }
+
+    /// The intent that sends the draft: the plan chat dock has its own.
+    #[must_use]
+    pub const fn send_intent(self) -> Intent {
+        match self {
+            Self::Thread | Self::ThreadRow => Intent::SendChat,
+            Self::Dock | Self::DockRow => Intent::SendDockChat,
+        }
+    }
 }
 
 /// The composer, ready to draw.
@@ -2713,6 +2745,16 @@ mod tests {
             repositories: vec![apex, other],
         });
         (screen, checkouts)
+    }
+
+    #[test]
+    fn the_docks_composer_sends_to_the_plan_chat() {
+        for style in [ComposerStyle::Dock, ComposerStyle::DockRow] {
+            assert!(matches!(style.send_intent(), Intent::SendDockChat));
+        }
+        for style in [ComposerStyle::Thread, ComposerStyle::ThreadRow] {
+            assert!(matches!(style.send_intent(), Intent::SendChat));
+        }
     }
 
     #[test]

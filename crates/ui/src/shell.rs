@@ -18,6 +18,11 @@ use crate::{
 };
 use ot_app_core::{ChatListView, ChatView};
 
+/// The widest window, in CSS pixels, that is always [`WidthClass::Narrow`]: one pixel more is wide,
+/// except on a touch screen. CSS cannot read it, so `app.css` and `WIDE_LISTENER` repeat the number
+/// and a test below checks that they agree.
+pub const NARROW_MAX_WIDTH: f64 = 700.0;
+
 /// Tells the page's width class to Rust: the opposite of `app.css`'s narrow query (700px or less, or a
 /// touch screen under 1024px, so a phone either way up and an upright iPad are narrow).
 const WIDE_LISTENER: &str = r"
@@ -49,6 +54,8 @@ await new Promise(() => {});
 /// scroll alone while a modal surface is open, when the history cannot move that way, or when
 /// something under the pointer can still scroll in that direction. On touch (iOS) a swipe in from
 /// the left or right edge does the same, committing on release past the same distance.
+/// On the plan and task screens, Esc folds an expanded chat dock, takes the keyboard off a collapsed
+/// one, and outside any field or menu goes back.
 /// In Settings, Esc outside a text field and any open menu goes back to the app.
 const KEY_LISTENER: &str = r"
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -72,11 +79,13 @@ document.addEventListener('keydown', (event) => {
     dioxus.send('inspector');
     return;
   }
-  // Esc in the plan chat dock (or with its sheet open) folds the dock, never leaves the screen.
+  // Esc in the plan chat dock (or with its sheet open) folds the dock; in a collapsed one it only
+  // gives up the keyboard, unless an open menu has it. The next Esc, with no field focused, goes back.
   if (plain && event.key === 'Escape' && !document.querySelector('.cmd-panel')
       && ((event.target.closest && event.target.closest('.dock')) || document.querySelector('.dock.sheet'))) {
     event.preventDefault();
-    dioxus.send('dock');
+    if (document.querySelector('.dock.expanded')) dioxus.send('dock');
+    else if (!event.isComposing && !document.querySelector('.menu-backdrop')) event.target.blur();
     return;
   }
   const task = document.querySelector('[data-task-keys]');
@@ -88,11 +97,14 @@ document.addEventListener('keydown', (event) => {
       dioxus.send(step);
       return;
     }
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      dioxus.send('back');
-      return;
-    }
+  }
+  // Esc on the plan and task screens (the ones with the dock) goes back, unless a field, an open
+  // menu or the palette has it.
+  if (plain && event.key === 'Escape' && document.querySelector('.dock')
+      && !typing(event.target) && !document.querySelector('.cmd-panel, .menu-backdrop')) {
+    event.preventDefault();
+    dioxus.send('back');
+    return;
   }
   // The changes review (wide): K and J step to the previous and next file, unless a field has the
   // keyboard. `data-step-*` say whether there is a file that way.
@@ -296,19 +308,22 @@ struct HotkeyFlags {
     /// The drawer is a sheet over the chat, so Esc closes it instead of stopping the turn.
     sheet_open: bool,
     /// The task screen is showing: ← / → step along its plan (app-core resolves where to, from the
-    /// task on screen) and Esc goes back to the plan.
+    /// task on screen).
     on_task: bool,
+    /// A plan or task screen (the ones with the chat dock) is showing: Esc goes back.
+    on_detail: bool,
     /// Cmd/Ctrl+Shift+M starts or finishes dictation into the composer.
     can_dictate: bool,
     /// The changes review is showing beside the conversation: K and J step through its files and
     /// Esc closes it, before it would stop a running turn (the toolbar's Stop still does).
     review_open: bool,
-    /// The plan chat dock is expanded: Esc in it collapses it.
+    /// The plan chat dock is expanded: Esc in it collapses it (the page blurs a collapsed one's field).
     dock_expanded: bool,
 }
 
 /// Keyboard shortcuts, app-wide: the history keys everywhere, the chat keys on the Chats tab and
-/// the arrows and Esc on the task screen. Draws nothing; the view says whether each applies.
+/// the arrows on the task screen and Esc on the plan and task screens. Draws nothing; the view says
+/// whether each applies.
 #[component]
 fn Hotkeys(
     can_history_back: bool,
@@ -317,6 +332,7 @@ fn Hotkeys(
     can_stop: bool,
     sheet_open: bool,
     on_task: bool,
+    on_detail: bool,
     can_dictate: bool,
     review_open: bool,
     dock_expanded: bool,
@@ -329,6 +345,7 @@ fn Hotkeys(
         can_stop,
         sheet_open,
         on_task,
+        on_detail,
         can_dictate,
         review_open,
         dock_expanded,
@@ -375,7 +392,7 @@ fn Hotkeys(
                     "next" if flags.on_task => send(Intent::StepTask {
                         direction: StepDirection::Next,
                     }),
-                    "back" if flags.on_task => send(Intent::Back),
+                    "back" if flags.on_detail => send(Intent::Back),
                     "inspector" => send(Intent::ToggleInspector),
                     "leave-settings" => send(Intent::LeaveSettings),
                     "dock" if flags.dock_expanded => {
@@ -501,6 +518,7 @@ pub fn Shell(view: AppView) -> Element {
         ScreenView::ChatList { .. } | ScreenView::Chat { .. }
     );
     let on_task = matches!(view.screen, ScreenView::TaskDetail { .. });
+    let on_detail = on_task || matches!(view.screen, ScreenView::PlanDetail { .. });
     let dock_expanded = match &view.screen {
         ScreenView::PlanDetail { view } => view.dock.expanded,
         ScreenView::TaskDetail { view } => view.dock.expanded,
@@ -573,6 +591,7 @@ pub fn Shell(view: AppView) -> Element {
                 can_stop,
                 sheet_open,
                 on_task,
+                on_detail,
                 can_dictate,
                 review_open,
                 dock_expanded,
@@ -1382,5 +1401,26 @@ fn action_label(action: ConnectionAction) -> &'static str {
         ConnectionAction::TryAgain => "Try Again",
         ConnectionAction::OpenLoginItems => "Open Login Items…",
         ConnectionAction::CopyDiagnostics => "Copy Diagnostics",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NARROW_MAX_WIDTH, WIDE_LISTENER};
+    use crate::APP_CSS_INLINE;
+
+    #[test]
+    fn the_narrow_breakpoint_matches_the_page() {
+        let wide_from = NARROW_MAX_WIDTH + 1.0;
+        let wide = format!(
+            "(min-width: 1024px), (min-width: {wide_from}px) and (pointer: fine), \
+             (min-width: {wide_from}px) and (pointer: none)"
+        );
+        let narrow =
+            format!("(max-width: {NARROW_MAX_WIDTH}px), (max-width: 1023px) and (pointer: coarse)");
+
+        assert!(WIDE_LISTENER.contains(&format!("matchMedia('{wide}')")));
+        assert!(APP_CSS_INLINE.contains(&format!("@media {wide} {{")));
+        assert!(APP_CSS_INLINE.contains(&format!("@media {narrow} {{")));
     }
 }

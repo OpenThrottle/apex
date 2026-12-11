@@ -106,6 +106,7 @@ pub use ot_app_core::{
 };
 pub use pair_phone::{PairingScreen, QrScanner};
 pub use repository_sheets::{FolderPanel, PanelFuture, WorkspacePanel};
+pub use shell::NARROW_MAX_WIDTH;
 pub use shortcuts::{
     close_focused_terminal, new_terminal, terminal_close_confirm_open, terminal_has_focus,
     terminal_takes_commander_key, toggle_session_details, toggle_sidebar, toggle_terminal,

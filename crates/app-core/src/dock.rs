@@ -57,6 +57,48 @@ enum Lookup {
     Known(Option<ChatId>),
 }
 
+/// The plan's chat, as far as the dock knows ([`Dock::chat`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlanChat {
+    /// Not looked up yet, or the lookup is on its way.
+    Unknown,
+    /// The plan has no chat yet: the first send makes it.
+    NoChat,
+    Chat(ChatId),
+}
+
+impl PlanChat {
+    /// The chat's id, when the plan is known to have one.
+    pub(crate) const fn id(self) -> Option<ChatId> {
+        match self {
+            Self::Chat(id) => Some(id),
+            Self::Unknown | Self::NoChat => None,
+        }
+    }
+}
+
+/// The Chats tab's conversation while a dock drives the app's one conversation (see
+/// `App::show_dock_thread`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ParkedChat {
+    /// Nothing is set aside: no conversation was open on the Chats tab, or no dock has taken over.
+    #[default]
+    Nothing,
+    /// A new chat, not started yet.
+    NewChat,
+    Chat(ChatId),
+}
+
+impl ParkedChat {
+    /// Set `conversation` aside: a chat's id, or `None` for a new chat.
+    pub(crate) const fn conversation(chat_id: Option<ChatId>) -> Self {
+        match chat_id {
+            Some(id) => Self::Chat(id),
+            None => Self::NewChat,
+        }
+    }
+}
+
 /// The dock of one plan: its chat and the subject the user cleared.
 #[derive(Debug)]
 pub(crate) struct Dock {
@@ -111,11 +153,12 @@ impl Dock {
         }
     }
 
-    /// The plan's chat (`Some(None)`: it has none yet), once known.
-    pub(crate) const fn chat(&self) -> Option<Option<ChatId>> {
+    /// The plan's chat, as far as it is known.
+    pub(crate) const fn chat(&self) -> PlanChat {
         match self.lookup {
-            Lookup::Known(chat) => Some(chat),
-            Lookup::Unknown | Lookup::Finding => None,
+            Lookup::Known(Some(id)) => PlanChat::Chat(id),
+            Lookup::Known(None) => PlanChat::NoChat,
+            Lookup::Unknown | Lookup::Finding => PlanChat::Unknown,
         }
     }
 
@@ -125,8 +168,8 @@ impl Dock {
         self.error = None;
     }
 
-    /// `chat_id` was deleted: when it is the plan's chat, look the plan's chat up again on the
-    /// next visit, so the dock never sends to a deleted chat (and finds it again after an undo).
+    /// `chat_id` was deleted: when it is the plan's chat, the plan's chat is unknown again,
+    /// to be looked up, so the dock never sends to a deleted chat (and finds it again after an undo).
     pub(crate) fn forget(&mut self, chat_id: ChatId) {
         if self.lookup == Lookup::Known(Some(chat_id)) {
             self.lookup = Lookup::Unknown;
@@ -160,7 +203,7 @@ impl Dock {
         expanded: bool,
     ) -> DockView {
         DockView {
-            chat_id: self.chat().flatten().map(|id| id.to_string()),
+            chat_id: self.chat().id().map(|id| id.to_string()),
             finding: self.lookup == Lookup::Finding,
             error: self.error.clone(),
             thread,
@@ -187,7 +230,7 @@ mod tests {
         assert!(dock.find(true).is_empty(), "already on its way");
         assert!(dock.view(None, String::new(), true, false).finding);
         dock.found(&Err(ClientFailure::new(FailureKind::Other, "boom")));
-        assert_eq!(dock.chat(), None);
+        assert_eq!(dock.chat(), PlanChat::Unknown);
         assert!(dock.view(None, String::new(), true, false).error.is_some());
         assert_eq!(dock.find(true), [Effect::LoadPlanChat { plan_id }]);
         let chat = crate::chat_list::tests::chat("Plan chat", 1, false);
@@ -197,7 +240,7 @@ mod tests {
             running: false,
             attention: ChatAttention::Idle,
         })));
-        assert_eq!(dock.chat(), Some(Some(chat.id)));
+        assert_eq!(dock.chat(), PlanChat::Chat(chat.id));
         assert!(dock.find(true).is_empty(), "known");
         let view = dock.view(None, "Plan".to_owned(), true, false);
         assert_eq!(view.chat_id, Some(chat.id.to_string()));

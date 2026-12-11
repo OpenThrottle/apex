@@ -10,7 +10,7 @@ use crate::client::ClientFailure;
 use crate::composer;
 use crate::conversation::ConversationScreen;
 use crate::detail::{self, PlanDetailScreen};
-use crate::dock::{Dock, DockView};
+use crate::dock::{Dock, DockView, ParkedChat, PlanChat};
 use crate::effect::Effect;
 use crate::run_config;
 use crate::session_commands::SessionCommand;
@@ -95,13 +95,17 @@ impl App {
         if self.stack.last().and_then(Route::detail_plan) != Some(plan_id) {
             return Vec::new();
         }
-        let Some(chat_id) = dock.chat() else {
-            return Vec::new();
+        let chat_id = match dock.chat() {
+            PlanChat::Unknown => return Vec::new(),
+            PlanChat::NoChat => None,
+            PlanChat::Chat(id) => Some(id),
         };
         if self.conversation_plan.is_none() {
-            self.parked_chat = self.conversation.as_ref().map(ConversationScreen::chat_id);
+            self.parked_chat = self.conversation.as_ref().map_or(ParkedChat::Nothing, |c| {
+                ParkedChat::conversation(c.chat_id())
+            });
         }
-        self.show_conversation_in(chat_id, Some(plan_id), found)
+        self.switch_conversation(chat_id, Some(plan_id), found)
     }
 
     /// The Chats tab opened: give it back the conversation a dock set aside (or none, when it
@@ -110,9 +114,10 @@ impl App {
         if self.conversation_plan.is_none() {
             return Vec::new();
         }
-        match self.parked_chat.take() {
-            Some(chat_id) => self.show_conversation_in(chat_id, None, None),
-            None => {
+        match std::mem::take(&mut self.parked_chat) {
+            ParkedChat::Chat(id) => self.switch_conversation(Some(id), None, None),
+            ParkedChat::NewChat => self.switch_conversation(None, None, None),
+            ParkedChat::Nothing => {
                 self.remember();
                 self.conversation = None;
                 self.conversation_plan = None;
@@ -146,9 +151,35 @@ impl App {
         }
     }
 
+    /// The list's stream says `chat` was deleted, by this app or another client: the dock of its
+    /// plan forgets it, and looks the plan's chat up again at once when it is on screen. A dock
+    /// conversation showing the deleted chat becomes a new chat for the plan, so no send goes to
+    /// the deleted one.
+    pub(super) fn dock_chat_deleted(&mut self, chat: &Chat) -> Vec<Effect> {
+        let Some(dock) = self
+            .dock
+            .as_mut()
+            .filter(|d| Some(d.plan_id()) == chat.plan_id)
+        else {
+            return Vec::new();
+        };
+        dock.forget(chat.id);
+        let mut effects = self.dock_reload().effects;
+        if self.conversation_plan.is_some() {
+            if self.parked_chat == ParkedChat::Chat(chat.id) {
+                self.parked_chat = ParkedChat::Nothing;
+            }
+            if self.conversation_plan == chat.plan_id && self.selected_chat() == Some(chat.id) {
+                effects.extend(self.switch_conversation(None, chat.plan_id, None));
+                self.cache.conversations.retain(|s| s.chat.id != chat.id);
+            }
+        }
+        effects
+    }
+
     /// The dock chat's open turns, when the app's conversation is that chat.
     pub(super) fn dock_open_turns(&self) -> Vec<ChatTurnId> {
-        let dock_chat = self.dock.as_ref().and_then(Dock::chat).flatten();
+        let dock_chat = self.dock.as_ref().and_then(|dock| dock.chat().id());
         match &self.conversation {
             Some(c) if dock_chat.is_some() && c.chat_id() == dock_chat => c.open_turn_ids(),
             _ => Vec::new(),
@@ -264,7 +295,7 @@ impl App {
 
     /// `Intent::OpenDockChat`: the plan's chat on the Chats tab, as any chat opens there.
     pub(super) fn open_dock_chat(&mut self) -> Vec<Effect> {
-        let chat_id: Option<ChatId> = self.dock.as_ref().and_then(Dock::chat).flatten();
+        let chat_id: Option<ChatId> = self.dock.as_ref().and_then(|dock| dock.chat().id());
         match chat_id {
             Some(chat_id) => {
                 let push = self.width == WidthClass::Narrow;
@@ -315,7 +346,7 @@ mod tests {
 
     use super::super::{AppConfig, ConnectionEvent, Event, Intent, ScreenView, Tab};
     use super::*;
-    use crate::chat_list::tests::chat;
+    use crate::chat_list::{self, tests::chat};
     use crate::chat_prefs::ChatPrefs;
     use crate::conversation;
     use crate::conversation::tests::turn;
@@ -717,6 +748,68 @@ mod tests {
             effects.contains(&Effect::LoadPlanChat { plan_id: p.id }),
             "looked up again: {effects:?}"
         );
+        found(&mut app, p.id, None);
+        let (_, chat_id, plan_id, _) = sent(&send(&mut app, "start over"));
+        assert_eq!((chat_id, plan_id), (None, Some(p.id)), "a new plan chat");
+    }
+
+    /// The chat list's stream says another client deleted `chat`.
+    fn deleted_elsewhere(app: &mut App, chat: &Chat) -> Vec<Effect> {
+        let mut chat = chat.clone();
+        chat.deleted_at = Some(UnixMillis(3));
+        app.update(Event::ChatList(chat_list::Event::Changed {
+            generation: 0,
+            item: ChatListItem {
+                detail: Default::default(),
+                chat,
+                running: false,
+                attention: ChatAttention::Idle,
+            },
+        }))
+    }
+
+    #[test]
+    fn a_plan_chat_deleted_by_another_client_is_looked_up_again_and_the_next_send_makes_a_new_one()
+    {
+        let mut app = online(ChatPrefs::default());
+        let p = plan("Spikes", WorkStatus::InProgress, 1);
+        let mut plan_chat = chat("Iterate", 2, false);
+        plan_chat.plan_id = Some(p.id);
+        open_plan(&mut app, &p, &[]);
+        found(&mut app, p.id, Some(&plan_chat));
+
+        // Another chat's delete is nothing to the dock.
+        deleted_elsewhere(&mut app, &chat("Elsewhere", 1, false));
+        assert_eq!(dock(&app).chat_id, Some(plan_chat.id.to_string()));
+
+        let effects = deleted_elsewhere(&mut app, &plan_chat);
+        assert!(
+            effects.contains(&Effect::LoadPlanChat { plan_id: p.id }),
+            "looked up again at once: {effects:?}"
+        );
+        let view = dock(&app);
+        assert!(view.finding && view.chat_id.is_none());
+
+        // Even before the lookup answers, a send goes to a new chat.
+        let (_, chat_id, plan_id, _) = sent(&send(&mut app, "start over"));
+        assert_eq!((chat_id, plan_id), (None, Some(p.id)), "a new plan chat");
+    }
+
+    #[test]
+    fn a_plan_chat_deleted_by_another_client_off_screen_is_looked_up_on_the_next_visit() {
+        let mut app = online(ChatPrefs::default());
+        let p = plan("Spikes", WorkStatus::InProgress, 1);
+        let mut plan_chat = chat("Iterate", 2, false);
+        plan_chat.plan_id = Some(p.id);
+        open_plan(&mut app, &p, &[]);
+        found(&mut app, p.id, Some(&plan_chat));
+        intent(&mut app, Intent::OpenTab { tab: Tab::Plans });
+
+        let effects = deleted_elsewhere(&mut app, &plan_chat);
+        assert!(!effects.contains(&Effect::LoadPlanChat { plan_id: p.id }));
+
+        let effects = open_plan(&mut app, &p, &[]);
+        assert!(effects.contains(&Effect::LoadPlanChat { plan_id: p.id }));
         found(&mut app, p.id, None);
         let (_, chat_id, plan_id, _) = sent(&send(&mut app, "start over"));
         assert_eq!((chat_id, plan_id), (None, Some(p.id)), "a new plan chat");

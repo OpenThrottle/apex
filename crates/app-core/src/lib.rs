@@ -237,7 +237,7 @@ pub use commander::{
 pub use commander_prefs::CommanderPrefs;
 pub use common::{Clock, OFFLINE_REASON, Tone, conflict_message};
 pub use composer::{
-    AccessChoiceView, BrowserToggleView, ChoiceView, ComposerView, FileMentionKind,
+    AccessChoiceView, BrowserToggleView, ChoiceView, ComposerStyle, ComposerView, FileMentionKind,
     FileMentionView, MentionKey, TargetChoiceView, TargetGroupView, WorktreePickerView,
     WorktreeRepositoryView,
 };

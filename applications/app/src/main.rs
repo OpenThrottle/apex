@@ -125,8 +125,8 @@ use std::path::PathBuf;
 use dioxus::prelude::*;
 use ot_ui::driver::Source;
 use ot_ui::{
-    App, Credentials, Dictation, FolderPanel, Intent, Launch, OptionsSpec, PairingScreen, Tab,
-    WidthClass, WorkspacePanel,
+    App, Credentials, Dictation, FolderPanel, Intent, Launch, NARROW_MAX_WIDTH, OptionsSpec,
+    PairingScreen, Tab, WidthClass, WorkspacePanel,
 };
 
 /// The native folder panel behind Add folder, where the platform has one.
@@ -366,7 +366,7 @@ fn start_intents() -> Vec<Intent> {
             // expanded per width class: say it first, or a narrow window opens collapsed.
             let narrow = var("OT_APP_WINDOW_SIZE")
                 .and_then(|size| size.split_once('x')?.0.parse::<f64>().ok())
-                .is_some_and(|width| width < 700.0);
+                .is_some_and(|width| width <= NARROW_MAX_WIDTH);
             if narrow {
                 intents.push(Intent::SetWidthClass {
                     width: WidthClass::Narrow,

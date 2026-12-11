@@ -884,7 +884,12 @@ impl ChatRunner {
                 Ok(tasks) => tasks
                     .iter()
                     .position(|task| task.id == task_id)
-                    .map(|index| (index + 1, tasks.len(), tasks[index].clone())),
+                    .map(|index| SubjectTask {
+                        position: index + 1,
+                        total: tasks.len(),
+                        id: task_id,
+                        title: tasks[index].title.clone(),
+                    }),
                 Err(err) => {
                     tracing::warn!(%err, turn = %turn.id, "could not read the turn's tasks");
                     None
@@ -892,12 +897,7 @@ impl ChatRunner {
             },
             None => None,
         };
-        Some(subject_system_prompt(
-            plan.id,
-            &plan.title,
-            task.as_ref()
-                .map(|(position, total, task)| (*position, *total, task.id, task.title.as_str())),
-        ))
+        Some(subject_system_prompt(plan.id, &plan.title, task.as_ref()))
     }
 
     /// The MCP servers the turn gets (OT plan c95247a4): its first target's repository's set, or
@@ -1415,18 +1415,28 @@ impl Handler for ChatRunner {
 /// The prompt a compaction turn sends to a driver that cannot compact natively.
 pub const SUMMARY_PROMPT: &str = "Summarise our conversation so far so that a fresh session can carry on from it: the goal, what was decided and done, the files involved, and what is left to do. Reply with the summary only.";
 
-/// What a turn about a plan (and maybe one of its tasks) is told before it starts. `task` is its
-/// 1-based position in run order, how many tasks the plan has, its id and its title.
-fn subject_system_prompt(
-    plan_id: PlanId,
-    plan_title: &str,
-    task: Option<(usize, usize, TaskId, &str)>,
-) -> String {
+/// The task a turn is about.
+struct SubjectTask {
+    /// Its 1-based position in run order.
+    position: usize,
+    /// How many tasks the plan has.
+    total: usize,
+    id: TaskId,
+    title: String,
+}
+
+/// What a turn about a plan (and maybe one of its tasks) is told before it starts.
+fn subject_system_prompt(plan_id: PlanId, plan_title: &str, task: Option<&SubjectTask>) -> String {
     let mut prompt = format!(
         "You are working with the user on an OpenThrottle plan. Plan: {plan_title} (id {plan_id})."
     );
     match task {
-        Some((position, total, id, title)) => prompt.push_str(&format!(
+        Some(SubjectTask {
+            position,
+            total,
+            id,
+            title,
+        }) => prompt.push_str(&format!(
             " The user is looking at task {position} of {total}: {title} (id {id}). When they say \"this plan\" or \"this task\" they mean these."
         )),
         None => prompt.push_str(" When they say \"this plan\" they mean this one."),
