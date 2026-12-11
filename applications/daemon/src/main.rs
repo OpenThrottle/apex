@@ -164,6 +164,28 @@ fn create_private_dir(dir: &Path) -> anyhow::Result<()> {
         .with_context(|| format!("creating {}", dir.display()))
 }
 
+/// Fail when `socket` does not fit a Unix socket address. Asked before anything is opened or
+/// started: the bind that would reject it comes after the job worker has taken its leases.
+fn check_socket_path(socket: &Path) -> anyhow::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::net::SocketAddr as UnixAddr;
+    let Err(err) = UnixAddr::from_pathname(socket) else {
+        return Ok(());
+    };
+    let len = socket.as_os_str().as_bytes().len();
+    // The longest path this system takes (it differs by OS), found by asking it.
+    let limit = (1..len)
+        .take_while(|n| UnixAddr::from_pathname("x".repeat(*n)).is_ok())
+        .count();
+    Err(err).with_context(|| {
+        format!(
+            "cannot listen on the socket path {}: it is {len} bytes long and the limit is {limit}; \
+             pass a shorter --socket (or OTD_SOCKET), or use a data folder nearer the root",
+            socket.display()
+        )
+    })
+}
+
 /// Take an exclusive lock on `otd.lock` beside the database, or fail naming the folder.
 fn lock_data_dir(db: &Path) -> anyhow::Result<File> {
     let dir = db
@@ -397,6 +419,7 @@ async fn run(
     let path_ms = millis(started);
     let socket = args.socket.unwrap_or_else(|| db.with_file_name("otd.sock"));
     let socket = std::path::absolute(&socket).unwrap_or(socket);
+    check_socket_path(&socket)?;
     let config = Config {
         lease: Duration::from_millis(args.lease_ms),
         stub_step: Duration::from_millis(args.stub_step_ms),
