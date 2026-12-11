@@ -7,10 +7,10 @@ use ot_client::domain::{
     AttachmentId, AttachmentMime, ChatGroupId, ChatId, ChatRuleId, ChatTurnId, CheckoutId,
     DeviceId, ForgeKind, IssueFilter, IssueTrackerKind, JobId, LoopCommandsSetting, LoopListKind,
     McpField, McpInstanceId, McpScope, McpTransport, NewIssue, NewPlan, NewProjectRemote,
-    PermissionChoice, PlanId, PlanSort, ProjectActionId, ProjectFolderId, ProjectId,
-    QuestionAnswers, RepositoryId, RunId, RunStatus, ScheduleId, ScheduleRunId, ScheduleSpec,
-    SettingKey, SettingsScope, SkillName, SkillScope, TaskId, UsageRange, WorkStatus,
-    WorktreeCommandKind, WorktreeSettingsPatch,
+    NewTaskReviewComment, PermissionChoice, PlanId, PlanSort, ProjectActionId, ProjectFolderId,
+    ProjectId, QuestionAnswers, RepositoryId, RunId, RunStatus, ScheduleId, ScheduleRunId,
+    ScheduleSpec, SettingKey, SettingsScope, SkillName, SkillScope, TaskId, TaskReviewCommentId,
+    UsageRange, WorkStatus, WorktreeCommandKind, WorktreeSettingsPatch,
 };
 use ot_client::{
     ChangesBase, Cursor, ForgeCredentialUpdate, IssueCredentialUpdate, McpImportPick,
@@ -270,6 +270,37 @@ pub enum Effect {
         plan_id: PlanId,
         task_id: TaskId,
         generation: u64,
+    },
+    /// Read a task's commits with one's diff (`task.changes`; the newest without `sha`) and its
+    /// review comments (`taskReview.get`). Reports `Event::TaskChanges` with `Loaded`.
+    LoadTaskChanges {
+        task_id: TaskId,
+        sha: Option<String>,
+        generation: u64,
+    },
+    /// Write a draft comment on a line (`taskReview.addComment`). Reports `CommentSaved`.
+    AddTaskComment {
+        task_id: TaskId,
+        comment: NewTaskReviewComment,
+    },
+    /// Change a draft (`taskReview.updateComment`). Reports `CommentSaved`.
+    UpdateTaskComment {
+        task_id: TaskId,
+        id: TaskReviewCommentId,
+        body: String,
+    },
+    /// Delete a draft (`taskReview.deleteComment`). Reports `CommentDeleted`.
+    DeleteTaskComment {
+        task_id: TaskId,
+        id: TaskReviewCommentId,
+    },
+    /// Send a task's drafts to its agent (`taskReview.send`). Reports `Sent`.
+    SendTaskReview {
+        task_id: TaskId,
+    },
+    /// Let a task through the review gate (`taskReview.approve`). Reports `Approved`.
+    ApproveTaskReview {
+        task_id: TaskId,
     },
     /// Move one task to `status` (`task.update`). The daemon's status event then reaches every
     /// screen; a refusal reports `Event::TaskPanel` with `StatusFailed`.

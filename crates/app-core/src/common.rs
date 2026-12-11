@@ -82,6 +82,20 @@ pub const fn work_label(status: WorkStatus) -> &'static str {
     }
 }
 
+/// What a task whose work waits for the reviewer is called, whatever its status (plan 01a263bd).
+pub const IN_REVIEW: &str = "In review";
+
+/// The label and tone a task is shown with. `in_review` is what the daemon last said; a task that
+/// has ended since is not.
+#[must_use]
+pub fn task_label(status: WorkStatus, in_review: bool) -> (&'static str, Tone) {
+    if in_review && !status.is_resolved() {
+        (IN_REVIEW, Tone::Warning)
+    } else {
+        (work_label(status), Tone::of_work(status))
+    }
+}
+
 /// The label a run status is shown with.
 #[must_use]
 pub const fn run_label(status: RunStatus) -> &'static str {

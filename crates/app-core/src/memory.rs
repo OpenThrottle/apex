@@ -14,12 +14,13 @@ use ot_client::domain::{
     Checkout, CheckoutId, CheckoutKind, CloneStart, CloneStatus, CreatedRepository, Device,
     DeviceId, DiscoveryReport, DriverCapabilities, ForgeKind, IdQuery, JobId, LoopCommands,
     LoopCommandsSetting, LoopListKind, MAX_AVATAR_BYTES, McpField, McpScope, NewPlan, NewProject,
-    NewProjectRemote, NewSchedule, Note, NoteId, OutputChunk, Patch, PermissionChoice, Plan,
-    PlanId, PlanIssueLink, PlanLatestRun, PlanListItem, PlanMessage, PlanPatch, PlanRun, PlanSort,
-    Project, ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository,
-    QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId, RepositoryPatch,
-    RunId, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchHit, SearchMode,
-    SearchResults, SearchSource, SettingsScope, Task, TaskId, TurnEdit, UnixMillis, UsageEntry,
+    NewProjectRemote, NewSchedule, NewTaskReviewComment, Note, NoteId, OutputChunk, Patch,
+    PermissionChoice, Plan, PlanId, PlanIssueLink, PlanLatestRun, PlanListItem, PlanMessage,
+    PlanPatch, PlanRun, PlanSort, Project, ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch,
+    PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId,
+    RepositoryPatch, RunId, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec,
+    SearchHit, SearchMode, SearchResults, SearchSource, SettingsScope, Task, TaskId,
+    TaskReviewComment, TaskReviewCommentId, TaskReviewRound, TurnEdit, UnixMillis, UsageEntry,
     UsageRange, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
     WorktreeOverrides, WorktreeSettings, WorktreeSettingsPatch, project_color_for,
     resolve_worktree_settings,
@@ -37,6 +38,7 @@ use ot_client::{
     WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeSettingsState,
     cleanup_log_limit, id_resolve_limit, plan_page_limit,
 };
+use ot_client::{TaskChanges, TaskReview};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -61,6 +63,7 @@ pub use onboarding::DemoOnboarding;
 mod scheduling;
 mod skills;
 mod source_control;
+mod task_review;
 mod usage;
 
 /// The simulated run of the demo's benchmark plan.
@@ -99,6 +102,9 @@ struct State {
     runs: Vec<PlanRun>,
     output: Vec<OutputChunk>,
     messages: Vec<PlanMessage>,
+    /// The review comments on tasks' commits.
+    task_comments: Vec<TaskReviewComment>,
+    task_rounds: Vec<TaskReviewRound>,
     notes: Vec<Note>,
     events: Vec<TaskStatusChanged>,
     /// Events up to this id were dropped: a cursor below it is too old.
@@ -397,6 +403,8 @@ impl MemoryDaemon {
                     runs: Vec::new(),
                     output: Vec::new(),
                     messages: Vec::new(),
+                    task_comments: Vec::new(),
+                    task_rounds: Vec::new(),
                     notes: Vec::new(),
                     events: Vec::new(),
                     compacted_through: 0,
@@ -590,6 +598,7 @@ impl MemoryDaemon {
                     wave: Some(order as i64 / 2 + 1),
                     parent_task_id: None,
                     skill_slug: None,
+                    review: None,
                 });
             }
             for (index, (status, reason, pr)) in runs.iter().enumerate() {
@@ -696,6 +705,8 @@ impl MemoryDaemon {
             });
         }
         seed_projects(&mut state, now);
+        drop(state);
+        self.seed_task_comments();
     }
 
     // ----- switches for demos and tests -----
@@ -1526,6 +1537,11 @@ impl AppClient for MemoryDaemon {
                     plan: plan.clone(),
                     tasks: tasks.iter().map(|t| (t.id, t.status)).collect(),
                     task_titles: tasks.iter().map(|t| t.title.clone()).collect(),
+                    in_review: tasks
+                        .iter()
+                        .filter(|t| t.in_review())
+                        .map(|t| t.id)
+                        .collect(),
                     latest_run,
                 }
             })
@@ -1750,6 +1766,79 @@ impl AppClient for MemoryDaemon {
             .filter(|m| m.plan_id == plan_id)
             .cloned()
             .collect())
+    }
+
+    async fn task_changes(&self, id: TaskId, sha: Option<String>) -> Fallible<TaskChanges> {
+        self.reach()?;
+        self.task_changes_now(id, sha)
+    }
+
+    async fn task_review_get(&self, id: TaskId) -> Fallible<TaskReview> {
+        self.reach()?;
+        let state = self.state();
+        let mut comments = state.task_comments.clone();
+        comments.retain(|c| c.task_id == id);
+        Ok(TaskReview {
+            comments,
+            rounds: state
+                .task_rounds
+                .iter()
+                .filter(|round| round.task_id == id)
+                .cloned()
+                .collect(),
+            send_refusal: None,
+        })
+    }
+
+    async fn task_review_add_comment(
+        &self,
+        id: TaskId,
+        comment: NewTaskReviewComment,
+    ) -> Fallible<TaskReviewComment> {
+        self.reach()?;
+        Ok(self.add_task_comment(id, comment))
+    }
+
+    async fn task_review_update_comment(
+        &self,
+        id: TaskReviewCommentId,
+        body: String,
+    ) -> Fallible<TaskReviewComment> {
+        self.reach()?;
+        let mut state = self.state();
+        let comment = state
+            .task_comments
+            .iter_mut()
+            .find(|c| c.id == id)
+            .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, "comment not found"))?;
+        comment.body = body;
+        comment.updated_at = UnixMillis::now();
+        let comment = comment.clone();
+        Self::publish(&mut state, Change::TaskReviewChanged(comment.task_id));
+        Ok(comment)
+    }
+
+    async fn task_review_delete_comment(&self, id: TaskReviewCommentId) -> Fallible<()> {
+        self.reach()?;
+        let mut state = self.state();
+        let at = state
+            .task_comments
+            .iter()
+            .position(|c| c.id == id)
+            .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, "comment not found"))?;
+        let comment = state.task_comments.remove(at);
+        Self::publish(&mut state, Change::TaskReviewChanged(comment.task_id));
+        Ok(())
+    }
+
+    async fn task_review_send(&self, id: TaskId) -> Fallible<TaskReviewRound> {
+        self.reach()?;
+        self.send_task_review(id)
+    }
+
+    async fn task_review_approve(&self, id: TaskId) -> Fallible<Task> {
+        self.reach()?;
+        self.approve_task_review(id)
     }
 
     async fn task_set_status(&self, id: TaskId, status: WorkStatus) -> Fallible<Task> {

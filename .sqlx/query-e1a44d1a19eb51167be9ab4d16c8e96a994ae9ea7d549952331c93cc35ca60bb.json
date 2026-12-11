@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id, plan_id, kind, body, status, delivered_to_run_id, delivered_to_task_id,\n                    created_at, delivered_at\n             FROM plan_messages\n             WHERE plan_id = ?1 AND (?2 IS NULL OR status = ?2)\n             ORDER BY created_at, rowid",
+  "query": "SELECT id, plan_id, kind, body, task_id, status, delivered_to_run_id,\n                    delivered_to_task_id, created_at, delivered_at\n             FROM plan_messages WHERE id = ?1",
   "describe": {
     "columns": [
       {
@@ -48,8 +48,19 @@
         }
       },
       {
-        "name": "status",
+        "name": "task_id",
         "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_messages",
+            "name": "task_id"
+          }
+        }
+      },
+      {
+        "name": "status",
+        "ordinal": 5,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -60,7 +71,7 @@
       },
       {
         "name": "delivered_to_run_id",
-        "ordinal": 5,
+        "ordinal": 6,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -71,7 +82,7 @@
       },
       {
         "name": "delivered_to_task_id",
-        "ordinal": 6,
+        "ordinal": 7,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -82,7 +93,7 @@
       },
       {
         "name": "created_at",
-        "ordinal": 7,
+        "ordinal": 8,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -93,7 +104,7 @@
       },
       {
         "name": "delivered_at",
-        "ordinal": 8,
+        "ordinal": 9,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -104,13 +115,14 @@
       }
     ],
     "parameters": {
-      "Right": 2
+      "Right": 1
     },
     "nullable": [
       false,
       false,
       false,
       false,
+      true,
       false,
       true,
       true,
@@ -118,5 +130,5 @@
       true
     ]
   },
-  "hash": "c3a02937d38fff5b3d86196889d3eff418e1384d45d7e8741fc1fda19fe02ce4"
+  "hash": "e1a44d1a19eb51167be9ab4d16c8e96a994ae9ea7d549952331c93cc35ca60bb"
 }

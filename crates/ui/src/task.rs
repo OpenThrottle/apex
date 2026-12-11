@@ -6,11 +6,12 @@
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    Intent, PanelNoticeView, TaskDetailView, TaskMessageView, TaskPanelView, TaskRefView, TaskTab,
-    Tone,
+    ChangesInput, Intent, PanelNoticeView, TaskChangesInput, TaskChangesView, TaskDetailView,
+    TaskMessageView, TaskPanelView, TaskRefView, TaskReviewBarView, TaskTab, Tone,
 };
 
-use crate::common::{Dot, Progress, Wide, date_time, send, tone};
+use crate::changes::{DraftActions, TaskReview};
+use crate::common::{Banner, Dot, Progress, Wide, date_time, send, tone};
 use crate::dock::Dock;
 use crate::inspector::DetailLayout;
 use crate::markdown::Markdown;
@@ -67,7 +68,7 @@ pub fn TaskScreen(view: TaskDetailView, online: bool) -> Element {
                 Inspector { view: view.clone() }
             },
             div {
-                class: "screen task-screen",
+                class: if view.panel.tab == TaskTab::Changes { "screen task-screen reviewing" } else { "screen task-screen" },
                 "data-task-keys": "",
                 "data-step-previous": "{view.stepper.as_ref().is_some_and(|s| s.prev_id.is_some())}",
                 "data-step-next": "{view.stepper.as_ref().is_some_and(|s| s.next_id.is_some())}",
@@ -141,7 +142,7 @@ fn RefRow(earlier: TaskRefView, onopen: Callback<String>) -> Element {
     }
 }
 
-/// The tabbed Output / Summary / Messages panel.
+/// The tabbed Output / Changes / Summary / Messages panel.
 #[component]
 fn Panel(plan_id: String, panel: TaskPanelView) -> Element {
     rsx! {
@@ -172,12 +173,137 @@ fn Panel(plan_id: String, panel: TaskPanelView) -> Element {
                 TaskTab::Output => rsx! {
                     OutputTab { panel: panel.clone() }
                 },
+                TaskTab::Changes => rsx! {
+                    ChangesTab { changes: panel.changes.clone() }
+                },
                 TaskTab::Summary => rsx! {
                     SummaryTab { summary: panel.summary.clone() }
                 },
                 TaskTab::Messages => rsx! {
                     MessagesTab { messages: panel.messages.clone() }
                 },
+            }
+        }
+    }
+}
+
+fn changes(input: TaskChangesInput) {
+    send(Intent::TaskChanges { input });
+}
+
+/// The task's commits: which one, how many comments wait on them, and its diff.
+#[component]
+fn ChangesTab(changes: TaskChangesView) -> Element {
+    let drafts = DraftActions {
+        edit: use_callback(|id| self::changes(TaskChangesInput::EditComment { id })),
+        delete: use_callback(|id| self::changes(TaskChangesInput::DeleteComment { id })),
+        cancel: use_callback(|()| self::changes(TaskChangesInput::CancelEdit)),
+    };
+    let on = use_callback(|input: ChangesInput| {
+        self::changes(TaskChangesInput::Review { input });
+    });
+    rsx! {
+        div { class: "task-changes",
+            if !changes.commits.is_empty() {
+                div { class: "task-changes-bar",
+                    if changes.commits.len() > 1 {
+                        select {
+                            class: "select task-changes-commit",
+                            aria_label: "Commit",
+                            onchange: move |event| self::changes(TaskChangesInput::SelectCommit {
+                                sha: event.value(),
+                            }),
+                            for commit in changes.commits.iter() {
+                                option {
+                                    key: "{commit.sha}",
+                                    value: "{commit.sha}",
+                                    selected: commit.selected,
+                                    "{commit.label}"
+                                }
+                            }
+                        }
+                    } else if let Some(label) = &changes.commit_label {
+                        span { class: "task-changes-commit", title: "{label}", "{label}" }
+                    }
+                    if changes.loading {
+                        span { class: "spinner", aria_label: "Loading changes" }
+                    }
+                    span { class: "spacer" }
+                    if let Some(bar) = &changes.bar {
+                        ReviewActions { bar: bar.clone() }
+                    }
+                }
+            }
+            if let Some(bar) = &changes.bar {
+                ReviewState { bar: bar.clone() }
+            }
+            if let Some(error) = &changes.error {
+                Banner { text: error.clone(), tone: Tone::Danger }
+            }
+            if let Some(note) = &changes.note {
+                div { class: "caption warn task-changes-note", "{note}" }
+            }
+            if let Some(message) = &changes.empty_message {
+                div { class: "task-panel-empty", "{message}" }
+            }
+            if let Some(review) = changes.review.clone() {
+                TaskReview { review, on, drafts }
+            }
+        }
+    }
+}
+
+/// The review's buttons: send the drafts to the agent, or let the work through the gate.
+#[component]
+fn ReviewActions(bar: TaskReviewBarView) -> Element {
+    rsx! {
+        if bar.show_send {
+            button {
+                class: if bar.show_approve { "btn" } else { "btn primary" },
+                disabled: !bar.can_send,
+                title: bar.send_disabled_reason.clone().unwrap_or_default(),
+                onclick: move |_| changes(TaskChangesInput::Send),
+                "{bar.send_label}"
+            }
+        }
+        if bar.show_approve {
+            button {
+                class: "btn primary",
+                disabled: !bar.can_approve,
+                title: bar.approve_disabled_reason.clone().unwrap_or_default(),
+                onclick: move |_| changes(TaskChangesInput::Approve),
+                "Approve"
+            }
+        }
+    }
+}
+
+/// Where the review stands, why the comments cannot be sent, and the agent's last answer.
+#[component]
+fn ReviewState(bar: TaskReviewBarView) -> Element {
+    let blocked = bar.send_disabled_reason.clone();
+    if bar.state_label.is_none() && bar.reply.is_none() && blocked.is_none() {
+        return rsx! {};
+    }
+    rsx! {
+        div { class: "task-review", role: "status",
+            if let Some(label) = &bar.state_label {
+                div { class: "task-review-line",
+                    Dot { tone: bar.tone, active: false }
+                    span { class: "task-review-label {tone(bar.tone)}", "{label}" }
+                    if let Some(note) = &bar.note {
+                        span { class: "caption", "{note}" }
+                    }
+                }
+            }
+            if let Some(reply) = &bar.reply {
+                div { class: "task-review-reply",
+                    span { class: "caption", "The agent's answer to your last comments" }
+                    p { class: "para pre", "{reply}" }
+                }
+            }
+            if let Some(why) = &blocked {
+                div { class: "caption warn", "{why}" }
             }
         }
     }

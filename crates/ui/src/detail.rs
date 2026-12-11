@@ -535,6 +535,16 @@ fn RunConfig(config: RunConfigView) -> Element {
                     }
                 }
             }
+            label { class: "run-config-review",
+                input {
+                    r#type: "checkbox",
+                    checked: config.review_each_task,
+                    disabled,
+                    onchange: move |event| send(Intent::SetPlanReviewEachTask { on: event.checked() }),
+                }
+                span { "Review each task" }
+                span { class: "caption", "The run waits after each task until you approve it." }
+            }
             if let Some(warning) = &config.driver_warning {
                 div { class: "composer-error", "{warning}" }
             } else if disabled && let Some(reason) = &config.disabled_reason {

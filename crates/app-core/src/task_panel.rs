@@ -1,4 +1,4 @@
-//! The task screen's tabbed panel: Output, Summary and Messages for one task. The plan's detail
+//! The task screen's tabbed panel: Output, Changes, Summary and Messages for one task. The plan's detail
 //! already knows the task and its summary; the output chunks and the plan messages delivered to the
 //! task are read from the daemon when the task opens, and again when its status changes.
 //!
@@ -11,6 +11,7 @@ use crate::common::Tone;
 use crate::effect::Effect;
 use crate::route_toolbar::{ToolbarActionView, UnderlineTabView};
 use crate::run_output::{OutputLineView, line_views};
+use crate::task_changes::{self, TaskChangesInput, TaskChangesModel, TaskChangesView};
 
 /// How many output lines the panel draws; earlier ones are counted, not drawn.
 pub const OUTPUT_WINDOW: usize = 500;
@@ -23,17 +24,19 @@ pub(crate) const CHUNK_LIMIT: i64 = 1000;
 pub enum TaskTab {
     #[default]
     Output,
+    Changes,
     Summary,
     Messages,
 }
 
 impl TaskTab {
-    pub const ALL: [Self; 3] = [Self::Output, Self::Summary, Self::Messages];
+    pub const ALL: [Self; 4] = [Self::Output, Self::Changes, Self::Summary, Self::Messages];
 
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Output => "Output",
+            Self::Changes => "Changes",
             Self::Summary => "Summary",
             Self::Messages => "Messages",
         }
@@ -96,6 +99,7 @@ pub struct TaskPanelView {
     pub output_hidden: u32,
     /// Why the Output tab is empty, when it is.
     pub output_notice: Option<PanelNoticeView>,
+    pub changes: TaskChangesView,
     pub summary: Option<String>,
     pub messages: Vec<TaskMessageView>,
     /// A load failed: the reason, shown over the tab.
@@ -114,6 +118,7 @@ pub struct TaskPanel {
     error: Option<String>,
     status_error: Option<String>,
     generation: u64,
+    changes: TaskChangesModel,
 }
 
 impl TaskPanel {
@@ -124,6 +129,7 @@ impl TaskPanel {
             self.chunks.clear();
             self.messages.clear();
             self.error = None;
+            self.changes.reset(task_id);
         }
         self.rail_open = false;
         self.status_error = None;
@@ -145,11 +151,40 @@ impl TaskPanel {
         };
         self.generation += 1;
         self.loading = true;
-        vec![Effect::LoadTaskPanel {
+        let mut effects = vec![Effect::LoadTaskPanel {
             plan_id,
             task_id,
             generation: self.generation,
-        }]
+        }];
+        effects.extend(self.load_changes());
+        effects
+    }
+
+    /// Read the task's commits, while its Changes tab is the one on show: a diff is not worth
+    /// reading for every task stepped past.
+    fn load_changes(&mut self) -> Vec<Effect> {
+        if self.tab == TaskTab::Changes {
+            self.changes.load()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The daemon says a task's commits or comments changed.
+    pub fn review_changed(&mut self, task_id: TaskId) -> Vec<Effect> {
+        if self.task.is_some_and(|(_, on)| on == task_id) {
+            self.load_changes()
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub fn changes_event(&mut self, event: task_changes::Event) -> Vec<Effect> {
+        self.changes.update(event)
+    }
+
+    pub fn changes_input(&mut self, input: TaskChangesInput) -> Vec<Effect> {
+        self.changes.input(input)
     }
 
     /// The task the panel is for.
@@ -167,8 +202,12 @@ impl TaskPanel {
         self.rail_open = open;
     }
 
-    pub const fn set_tab(&mut self, tab: TaskTab) {
+    pub fn set_tab(&mut self, tab: TaskTab) -> Vec<Effect> {
+        if self.tab == tab {
+            return Vec::new();
+        }
         self.tab = tab;
+        self.load_changes()
     }
 
     /// The last status change's failure, shown as the screen's banner.
@@ -241,11 +280,13 @@ impl TaskPanel {
         let messages = self.delivered();
         let summary = summary.map(str::trim).filter(|s| !s.is_empty());
         let count = |n: usize| u32::try_from(n).ok().filter(|n| *n > 0);
+        let drafts = self.changes.drafts();
         let tabs = TaskTab::ALL
             .into_iter()
             .map(|tab| {
                 let n = match tab {
                     TaskTab::Output => None,
+                    TaskTab::Changes => (drafts > 0).then_some(drafts),
                     TaskTab::Summary => None,
                     TaskTab::Messages => count(messages.len()),
                 };
@@ -263,6 +304,7 @@ impl TaskPanel {
             } else {
                 None
             },
+            changes: self.changes.view(),
             summary: summary.map(str::to_owned),
             messages,
             error: self.error.clone(),
@@ -293,6 +335,7 @@ mod tests {
             plan_id,
             kind: MessageKind::Steer,
             body: body.to_owned(),
+            task_id: None,
             status: if to.is_some() {
                 MessageStatus::Delivered
             } else {
@@ -333,7 +376,7 @@ mod tests {
         assert_eq!(view.summary.as_deref(), Some("Done well"));
         assert_eq!(view.messages.len(), 1);
         assert_eq!(view.messages[0].body, "use tokens");
-        assert_eq!(view.tabs[2].count, Some(1));
+        assert_eq!(view.tabs[3].count, Some(1));
         assert!(view.output_notice.is_none());
     }
 
@@ -401,6 +444,23 @@ mod tests {
         });
         let view = panel.view(None, None);
         assert_eq!((view.output.len(), view.output_hidden), (OUTPUT_WINDOW, 7));
+    }
+
+    #[test]
+    fn the_changes_are_read_only_while_their_tab_is_on_show() {
+        let (plan_id, task_id) = (PlanId::new_v7(), TaskId::new_v7());
+        let mut panel = TaskPanel::default();
+        loaded(&mut panel, plan_id, task_id);
+        assert!(panel.review_changed(task_id).is_empty(), "on Output");
+        assert!(matches!(
+            panel.set_tab(TaskTab::Changes)[..],
+            [Effect::LoadTaskChanges { task_id: asked, .. }] if asked == task_id
+        ));
+        assert!(panel.set_tab(TaskTab::Changes).is_empty());
+        assert_eq!(panel.review_changed(task_id).len(), 1);
+        assert!(panel.review_changed(TaskId::new_v7()).is_empty());
+        // The tab stays on the next task, whose changes are read with its output.
+        assert_eq!(panel.open(plan_id, TaskId::new_v7()).len(), 2);
     }
 
     #[test]

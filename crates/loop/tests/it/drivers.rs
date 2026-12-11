@@ -30,7 +30,7 @@ use tokio_util::sync::CancellationToken;
 
 /// A CLI of the given id that writes a file and reports a model (or none).
 #[derive(Debug)]
-struct Fake {
+pub(crate) struct Fake {
     id: &'static str,
     reported_model: Option<&'static str>,
     /// Whether it takes OpenThrottle's MCP servers.
@@ -52,7 +52,7 @@ impl Fake {
     }
 
     /// A `claude` that takes MCP servers and runs `during` in each turn.
-    fn with_mcp(during: &'static str) -> Arc<Self> {
+    pub(crate) fn with_mcp(during: &'static str) -> Arc<Self> {
         Arc::new(Self {
             id: "claude",
             reported_model: None,
@@ -62,7 +62,7 @@ impl Fake {
         })
     }
 
-    fn requests(&self) -> Vec<RunRequest> {
+    pub(crate) fn requests(&self) -> Vec<RunRequest> {
         self.requests.lock().map(|r| r.clone()).unwrap_or_default()
     }
 }
@@ -258,15 +258,15 @@ fn git(dir: &Path, args: &[&str]) -> anyhow::Result<()> {
     Ok(())
 }
 
-struct Fixture {
+pub(crate) struct Fixture {
     _dir: tempfile::TempDir,
-    root: PathBuf,
-    store: Store,
-    jobs: Jobs,
+    pub(crate) root: PathBuf,
+    pub(crate) store: Store,
+    pub(crate) jobs: Jobs,
 }
 
 impl Fixture {
-    async fn new() -> anyhow::Result<Self> {
+    pub(crate) async fn new() -> anyhow::Result<Self> {
         let dir = tempfile::tempdir()?;
         let root = dir.path().canonicalize()?;
         let repo = root.join("repo");
@@ -304,12 +304,12 @@ impl Fixture {
         })
     }
 
-    fn worktrees(&self) -> PathBuf {
+    pub(crate) fn worktrees(&self) -> PathBuf {
         self.root.join("worktrees")
     }
 
     /// A plan with one task of `category`, on `driver`; `run_config` is the plan's, if any.
-    async fn plan(
+    pub(crate) async fn plan(
         &self,
         category: &str,
         run_config: Option<serde_json::Value>,
@@ -1062,7 +1062,7 @@ impl Generator for Namer {
     }
 }
 
-fn git_out(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
+pub(crate) fn git_out(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
     let out = Command::new("git").arg("-C").arg(dir).args(args).output()?;
     ensure!(
         out.status.success(),
@@ -1588,5 +1588,78 @@ async fn a_run_goes_on_without_a_browser_it_cannot_have_and_says_why() -> anyhow
             .collect();
         assert!(said.len() == 1 && said[0].contains(why), "{why}: {output}");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn each_tasks_commit_is_recorded_and_outlives_the_squash() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let plan = fx.plan("chore", None).await?;
+    fx.store
+        .create_task(NewTask::new(plan, "Then this"))
+        .await?;
+    let (run, result) = fx
+        .run(plan, "claude", Fake::with_mcp("echo x > turn-$$.txt"), None)
+        .await?;
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+
+    let repo = fx.root.join("repo");
+    let branch = run.branch.context("no branch")?;
+    assert_eq!(
+        git_out(&repo, &["rev-list", "--count", &format!("main..{branch}")])?,
+        "1",
+        "the branch is squashed"
+    );
+    for task in fx.store.list_tasks(plan).await? {
+        let commits = fx.store.task_commits(task.id).await?;
+        let [commit] = commits.as_slice() else {
+            anyhow::bail!("expected one commit of {}: {commits:?}", task.title);
+        };
+        let name = format!("refs/openthrottle/tasks/{}/{}", task.id, commit.sha);
+        assert_eq!(git_out(&repo, &["rev-parse", &name])?, commit.sha);
+        let message = git_out(&repo, &["log", "-1", "--format=%B", &commit.sha])?;
+        assert!(
+            message.contains(&format!("Task-Id: {}", task.id)),
+            "{message}"
+        );
+        assert_eq!(
+            git_out(&repo, &["branch", "--contains", &commit.sha])?,
+            "",
+            "only the ref holds it"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_landed_commit_whose_row_is_missing_is_recorded_on_resume() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let plan = fx.plan("chore", None).await?;
+    let first = run_failing_at_the_squash(&fx, plan, StartOptions::default()).await?;
+    let branch = first.branch.context("no branch")?;
+    let task = fx.store.list_tasks(plan).await?.remove(0);
+    let sha = git_out(&fx.root.join("repo"), &["rev-parse", &branch])?;
+    // As if otd died after the commit, before its row and the task's status.
+    sqlx::query("DELETE FROM task_commits")
+        .execute(fx.store.pool())
+        .await?;
+    fx.store
+        .update_task(task.id, TaskPatch::status(WorkStatus::InProgress))
+        .await?;
+
+    let forge = Arc::new(FakeForge::new(None));
+    let second = run_named(
+        &fx,
+        plan,
+        StartOptions::default(),
+        Namer::new("second-name"),
+        forge,
+    )
+    .await?;
+    assert_eq!(second.status, RunStatus::Completed, "{second:?}");
+    let recorded = fx.store.task_commits(task.id).await?;
+    let shas: Vec<&str> = recorded.iter().map(|c| c.sha.as_str()).collect();
+    assert_eq!(shas, [sha.as_str()]);
     Ok(())
 }

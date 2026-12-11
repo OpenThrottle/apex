@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use ot_store::domain::{Submodules, TaskId, parse_commit_footers};
+use ot_store::domain::{Submodules, TaskId, TaskReviewId, parse_commit_footers};
 use tokio_util::sync::CancellationToken;
 
 use crate::forge::ResolvedForge;
@@ -143,6 +143,7 @@ pub(crate) async fn managed_ignored(
 /// One commit on the run's branch.
 #[derive(Clone, Debug)]
 pub(crate) struct Commit {
+    pub(crate) sha: String,
     pub(crate) subject: String,
     pub(crate) message: String,
 }
@@ -837,17 +838,33 @@ impl Workspace {
             .split(RECORD)
             .filter_map(|record| {
                 let mut fields = record.trim_start_matches('\n').splitn(3, FIELD);
-                let (Some(_sha), Some(subject), Some(message)) =
+                let (Some(sha), Some(subject), Some(message)) =
                     (fields.next(), fields.next(), fields.next())
                 else {
                     return None;
                 };
                 Some(Commit {
+                    sha: sha.to_owned(),
                     subject: subject.to_owned(),
                     message: message.trim().to_owned(),
                 })
             })
             .collect())
+    }
+
+    /// Keep `sha` alive as the task's work, whatever becomes of the branch: the squash at the end
+    /// of a run and a rebase both leave it behind.
+    pub(crate) async fn keep_task_commit(
+        &self,
+        git: &Git,
+        task_id: TaskId,
+        sha: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), GitError> {
+        let name = format!("refs/openthrottle/tasks/{task_id}/{sha}");
+        git.run(&self.path, &["update-ref", &name, sha], cancel)
+            .await?;
+        Ok(())
     }
 
     /// Whether a commit on the branch carries `Task-Id: <task_id>`.
@@ -862,6 +879,22 @@ impl Workspace {
                 .task_ids
                 .contains(&task_id)
         }))
+    }
+
+    /// Whether a commit on the branch answers review round `round`: it carries
+    /// `Review-Id: <round>`.
+    pub(crate) async fn has_review_commit(
+        &self,
+        git: &Git,
+        round: TaskReviewId,
+        cancel: &CancellationToken,
+    ) -> Result<bool, GitError> {
+        let footer = format!("Review-Id: {round}");
+        Ok(self
+            .commits(git, cancel)
+            .await?
+            .iter()
+            .any(|commit| commit.message.lines().any(|line| line.trim() == footer)))
     }
 
     /// Undo commits the agent made on its own since `start` (the task's starting HEAD), keeping

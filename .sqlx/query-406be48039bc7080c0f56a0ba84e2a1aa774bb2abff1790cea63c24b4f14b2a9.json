@@ -1,0 +1,146 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!\", task_id AS \"task_id!\", round_id, commit_sha AS \"commit_sha!\",\n                  path AS \"path!\", side AS \"side!\", line AS \"line!\",\n                  line_text AS \"line_text!\", body AS \"body!\", created_at AS \"created_at!\",\n                  updated_at AS \"updated_at!\"\n           FROM task_review_comments WHERE task_id = ?1 ORDER BY created_at, rowid",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_review_comments",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "task_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_review_comments",
+            "name": "task_id"
+          }
+        }
+      },
+      {
+        "name": "round_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_review_comments",
+            "name": "round_id"
+          }
+        }
+      },
+      {
+        "name": "commit_sha!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_review_comments",
+            "name": "commit_sha"
+          }
+        }
+      },
+      {
+        "name": "path!",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_review_comments",
+            "name": "path"
+          }
+        }
+      },
+      {
+        "name": "side!",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_review_comments",
+            "name": "side"
+          }
+        }
+      },
+      {
+        "name": "line!",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "task_review_comments",
+            "name": "line"
+          }
+        }
+      },
+      {
+        "name": "line_text!",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_review_comments",
+            "name": "line_text"
+          }
+        }
+      },
+      {
+        "name": "body!",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_review_comments",
+            "name": "body"
+          }
+        }
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "task_review_comments",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at!",
+        "ordinal": 10,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "task_review_comments",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "406be48039bc7080c0f56a0ba84e2a1aa774bb2abff1790cea63c24b4f14b2a9"
+}

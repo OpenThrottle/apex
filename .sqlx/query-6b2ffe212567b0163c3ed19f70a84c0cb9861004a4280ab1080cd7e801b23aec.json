@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE task_reviews\n         SET state = CASE state WHEN 'AWAITING' THEN 'APPROVED' ELSE 'ADDRESSED' END,\n             resolved_at = ?2\n         WHERE task_id = ?1 AND state IN ('AWAITING', 'CHANGES_REQUESTED')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "6b2ffe212567b0163c3ed19f70a84c0cb9861004a4280ab1080cd7e801b23aec"
+}

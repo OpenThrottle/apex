@@ -86,6 +86,7 @@ use crate::skill_library::{
 use crate::source_control::{self, SourceControlInput};
 use crate::stepper::StepperView;
 use crate::task::{self, StepDirection, TaskDetailView};
+use crate::task_changes::{self, TaskChangesInput};
 use crate::task_panel::{self, TaskPanel, TaskTab};
 use crate::terminal::{self, TerminalBuffers, TerminalPanelView, Terminals};
 use crate::thread_chrome::{self, PlanLink};
@@ -447,6 +448,10 @@ pub enum Intent {
     /// The reasoning effort of every task of the plan; `None` is the driver's own.
     SetPlanRunEffort {
         effort: Option<String>,
+    },
+    /// Whether a run of the plan waits after each task until its work is approved.
+    SetPlanReviewEachTask {
+        on: bool,
     },
     /// On settings: read the agent CLIs again (the daemon may answer from a one-minute cache).
     RefreshAgents,
@@ -1179,9 +1184,13 @@ pub enum Intent {
     SetTaskRailOpen {
         open: bool,
     },
-    /// Pick the task screen's Output, Summary or Messages tab.
+    /// Pick the task screen's Output, Changes, Summary or Messages tab.
     SetTaskTab {
         tab: TaskTab,
+    },
+    /// The task screen's Changes tab.
+    TaskChanges {
+        input: TaskChangesInput,
     },
     /// Move a task to a status by hand. `status` is the wire form (`PENDING`, `IN_PROGRESS`, …),
     /// and only the statuses the task screen's menu offers are taken; anything else is ignored.
@@ -1371,6 +1380,7 @@ pub enum Event {
     Detail(detail::Event),
     Run(run_screen::Event),
     TaskPanel(task_panel::Event),
+    TaskChanges(task_changes::Event),
     Search(search::Event),
     Usage(usage::Event),
     Settings(settings::Event),
@@ -2364,6 +2374,7 @@ impl App {
                 self.task_panel.update(event);
                 Vec::new()
             }
+            Event::TaskChanges(event) => self.task_panel.changes_event(event),
             Event::Actions(event) => self.actions_event(event),
             Event::LoopValidation(event) => self.loop_validation_event(event),
             Event::RepositoryBrowser(event) => self.repository_browser_event(event),
@@ -2914,6 +2925,12 @@ impl App {
         }) {
             effects.extend(run.update(run_screen::Event::Refresh));
         }
+        if in_stack(&self.stack, |r| {
+            matches!(r, Route::Task { task_id, .. }
+                if self.task_panel.task().is_some_and(|(_, on)| on == *task_id))
+        }) {
+            effects.extend(self.task_panel.refresh());
+        }
         effects.push(Effect::LoadCatalog);
         if let Some(repository) = self.repository.as_mut().filter(|r| {
             in_stack(
@@ -3454,6 +3471,31 @@ impl App {
             effects.push(Effect::Persist);
             return effects;
         }
+        // Nor is a task's review: the Changes tab reads it again when that task is on screen. It
+        // may also have moved the task in or out of review, which every list of tasks shows.
+        if let Change::TaskReviewChanged(id) = event.change {
+            let mut effects = self.task_panel.review_changed(id);
+            effects.push(Effect::ReloadPlans);
+            effects.extend(self.live_plans.update(sidebar::Event::Refresh));
+            let mut plan = None;
+            if let Some(detail) = self
+                .detail
+                .as_mut()
+                .filter(|d| d.tasks().iter().any(|t| t.id == id))
+            {
+                plan = Some(detail.plan_id());
+                effects.extend(detail.update(detail::Event::Refresh));
+            }
+            if let Some(run) = self
+                .run
+                .as_mut()
+                .filter(|r| Some(r.plan_id()) == plan || r.has_task(id))
+            {
+                effects.extend(run.update(run_screen::Event::Refresh));
+            }
+            effects.push(Effect::Persist);
+            return effects;
+        }
         // Nor are loops and chains: the Loops view reads them all, so a loop another client (or
         // a delegating agent) started or changed shows here.
         if matches!(
@@ -3491,7 +3533,8 @@ impl App {
             | Change::ProjectActionsChanged(_)
             | Change::PlanRunsChanged(_)
             | Change::LoopChanged(_)
-            | Change::ChainChanged(_) => (None, None),
+            | Change::ChainChanged(_)
+            | Change::TaskReviewChanged(_) => (None, None),
             Change::ScheduleChanged(id)
             | Change::ScheduleDeleted(id)
             | Change::ScheduleRunChanged(id) => {
@@ -4518,10 +4561,8 @@ impl App {
                 self.task_panel.set_rail_open(open);
                 Vec::new()
             }
-            Intent::SetTaskTab { tab } => {
-                self.task_panel.set_tab(tab);
-                Vec::new()
-            }
+            Intent::SetTaskTab { tab } => self.task_panel.set_tab(tab),
+            Intent::TaskChanges { input } => self.task_panel.changes_input(input),
             Intent::SetTaskStatus { task_id, status } => self.set_task_status(&task_id, &status),
             Intent::CopyRunOutput => {
                 let text = self.run_on_top().map(RunScreen::output_text);
@@ -4950,6 +4991,9 @@ impl App {
             }
             Intent::SetPlanRunEffort { effort } => {
                 self.detail_intent(detail::Event::RunEffortPicked(effort))
+            }
+            Intent::SetPlanReviewEachTask { on } => {
+                self.detail_intent(detail::Event::RunReviewPicked(on))
             }
             Intent::RefreshAgents => self.settings.update(settings::Event::RefreshAgentsTapped),
             Intent::SetChatModel { model } => {
@@ -7156,6 +7200,7 @@ mod tests {
             plan: plan("p", WorkStatus::Pending, created),
             tasks: Vec::new(),
             task_titles: Vec::new(),
+            in_review: Vec::new(),
             latest_run: None,
         });
         let next = ot_client::Cursor::new(newer.plan.created_at, newer.plan.id);
@@ -7632,6 +7677,7 @@ mod tests {
             plan: plan("p", status, created),
             tasks: Vec::new(),
             task_titles: Vec::new(),
+            in_review: Vec::new(),
             latest_run: None,
         };
 
@@ -7890,6 +7936,7 @@ mod tests {
             plan: plan("live", WorkStatus::InProgress, 1),
             tasks: Vec::new(),
             task_titles: Vec::new(),
+            in_review: Vec::new(),
             latest_run: None,
         };
         let task_id = TaskId::new_v7();
@@ -8616,6 +8663,7 @@ mod tests {
                 plan: p.clone(),
                 tasks: vec![(t.id, t.status)],
                 task_titles: vec![t.title.clone()],
+                in_review: Vec::new(),
                 latest_run: None,
             }],
             None,
@@ -8646,6 +8694,7 @@ mod tests {
                 plan: p,
                 tasks: Vec::new(),
                 task_titles: Vec::new(),
+                in_review: Vec::new(),
                 latest_run: None,
             }],
             None,

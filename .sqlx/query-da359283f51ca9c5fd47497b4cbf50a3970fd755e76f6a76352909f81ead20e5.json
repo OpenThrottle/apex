@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT plan_id AS \"plan_id!\", id AS \"id!\", status AS \"status!\", title AS \"title!\"\n               FROM tasks\n               WHERE plan_id IN (SELECT value FROM json_each(?1))\n               ORDER BY plan_id, sort_order, created_at, id",
+  "query": "SELECT plan_id AS \"plan_id!\", id AS \"id!\", status AS \"status!\", title AS \"title!\",\n                      EXISTS (SELECT 1 FROM task_reviews r\n                              WHERE r.task_id = tasks.id AND r.state = 'AWAITING')\n                          AS \"in_review!: bool\"\n               FROM tasks\n               WHERE plan_id IN (SELECT value FROM json_each(?1))\n               ORDER BY plan_id, sort_order, created_at, id",
   "describe": {
     "columns": [
       {
@@ -46,6 +46,12 @@
             "name": "title"
           }
         }
+      },
+      {
+        "name": "in_review!: bool",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -55,8 +61,9 @@
       false,
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "4470aa958f3f9de2fceccfee84cc15540042236c271b613dccfb2816f6f0397f"
+  "hash": "da359283f51ca9c5fd47497b4cbf50a3970fd755e76f6a76352909f81ead20e5"
 }

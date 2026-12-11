@@ -890,6 +890,7 @@ fn plan_rows_say_what_holds_them() {
         plan: p,
         tasks: Vec::new(),
         task_titles: Vec::new(),
+        in_review: Vec::new(),
         latest_run: None,
     };
     let catalog = crate::catalog::Catalog::default();

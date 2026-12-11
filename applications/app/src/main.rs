@@ -12,6 +12,7 @@
 //! - `OT_APP_START_TAB=plans|chats|scheduled|projects|repositories|skills|search|usage|settings`, `OT_APP_OPEN_PLAN=<id>` (plus `OT_APP_OPEN_RUN=1`
 //!   for its live run) and `OT_APP_QUERY=<text>` open that first (screenshots, demos).
 //! - `OT_APP_OPEN_TASK=<task id>` (with `OT_APP_OPEN_PLAN`) opens one of the plan's tasks, and
+//!   `OT_APP_TASK_TAB=changes` shows its commits' diff (`…006c` has a draft comment), and
 //!   `OT_APP_DOCK=expanded` expands the plan chat dock (screenshots; the demo's first plan,
 //!   `…0002`, has tasks `00000000-0000-7000-8000-00000000006c` to `…006f`).
 //! - `OT_APP_START_TAB=issues` opens the Issues tab and `OT_APP_OPEN_ISSUE=<key>` also opens that issue
@@ -353,6 +354,11 @@ fn start_intents() -> Vec<Intent> {
             intents.push(Intent::OpenTask {
                 plan_id: plan_id.clone(),
                 task_id,
+            });
+        }
+        if var("OT_APP_TASK_TAB").as_deref() == Some("changes") {
+            intents.push(Intent::SetTaskTab {
+                tab: ot_ui::TaskTab::Changes,
             });
         }
         if var("OT_APP_DOCK").as_deref() == Some("expanded") {

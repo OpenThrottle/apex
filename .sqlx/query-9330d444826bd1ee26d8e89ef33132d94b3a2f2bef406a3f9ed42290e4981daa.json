@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE task_review_comments SET round_id = ?2\n             WHERE task_id = ?1 AND round_id IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "9330d444826bd1ee26d8e89ef33132d94b3a2f2bef406a3f9ed42290e4981daa"
+}

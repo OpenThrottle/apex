@@ -1,10 +1,10 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id, plan_id, title, description, category, status, summary, sort_order,\n                created_at, updated_at, completed_at, assignee, requirements, wave,\n                parent_task_id, skill_slug\n         FROM tasks WHERE plan_id = ?1 ORDER BY sort_order, created_at, id",
+  "query": "INSERT INTO tasks (id, plan_id, title, description, category, status, summary,\n                              sort_order, created_at, updated_at, completed_at, assignee,\n                              requirements, wave, parent_task_id, skill_slug)\n           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,\n                   coalesce(?8, (SELECT coalesce(max(sort_order), 0) + ?9\n                                 FROM tasks WHERE plan_id = ?2)),\n                   ?10, ?10, ?11, ?12, ?13, ?14, ?15, ?16)\n           RETURNING id AS \"id!\", plan_id AS \"plan_id!\", title AS \"title!\", description,\n                     category, status AS \"status!\", summary, sort_order AS \"sort_order!\",\n                     created_at AS \"created_at!\", updated_at AS \"updated_at!\", completed_at,\n                     assignee AS \"assignee?\", requirements AS \"requirements!\", wave AS \"wave?\",\n                     parent_task_id AS \"parent_task_id?\", skill_slug AS \"skill_slug?\",\n                     NULL AS \"review_id?: String\", NULL AS \"review_state?: String\"",
   "describe": {
     "columns": [
       {
-        "name": "id",
+        "name": "id!",
         "ordinal": 0,
         "type_info": "Text",
         "origin": {
@@ -15,7 +15,7 @@
         }
       },
       {
-        "name": "plan_id",
+        "name": "plan_id!",
         "ordinal": 1,
         "type_info": "Text",
         "origin": {
@@ -26,7 +26,7 @@
         }
       },
       {
-        "name": "title",
+        "name": "title!",
         "ordinal": 2,
         "type_info": "Text",
         "origin": {
@@ -59,7 +59,7 @@
         }
       },
       {
-        "name": "status",
+        "name": "status!",
         "ordinal": 5,
         "type_info": "Text",
         "origin": {
@@ -81,7 +81,7 @@
         }
       },
       {
-        "name": "sort_order",
+        "name": "sort_order!",
         "ordinal": 7,
         "type_info": "Integer",
         "origin": {
@@ -92,7 +92,7 @@
         }
       },
       {
-        "name": "created_at",
+        "name": "created_at!",
         "ordinal": 8,
         "type_info": "Integer",
         "origin": {
@@ -103,7 +103,7 @@
         }
       },
       {
-        "name": "updated_at",
+        "name": "updated_at!",
         "ordinal": 9,
         "type_info": "Integer",
         "origin": {
@@ -125,7 +125,7 @@
         }
       },
       {
-        "name": "assignee",
+        "name": "assignee?",
         "ordinal": 11,
         "type_info": "Text",
         "origin": {
@@ -136,7 +136,7 @@
         }
       },
       {
-        "name": "requirements",
+        "name": "requirements!",
         "ordinal": 12,
         "type_info": "Text",
         "origin": {
@@ -147,7 +147,7 @@
         }
       },
       {
-        "name": "wave",
+        "name": "wave?",
         "ordinal": 13,
         "type_info": "Integer",
         "origin": {
@@ -158,7 +158,7 @@
         }
       },
       {
-        "name": "parent_task_id",
+        "name": "parent_task_id?",
         "ordinal": 14,
         "type_info": "Text",
         "origin": {
@@ -169,7 +169,7 @@
         }
       },
       {
-        "name": "skill_slug",
+        "name": "skill_slug?",
         "ordinal": 15,
         "type_info": "Text",
         "origin": {
@@ -178,10 +178,22 @@
             "name": "skill_slug"
           }
         }
+      },
+      {
+        "name": "review_id?: String",
+        "ordinal": 16,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "review_state?: String",
+        "ordinal": 17,
+        "type_info": "Null",
+        "origin": "Expression"
       }
     ],
     "parameters": {
-      "Right": 1
+      "Right": 16
     },
     "nullable": [
       false,
@@ -199,8 +211,10 @@
       false,
       true,
       true,
-      true
+      true,
+      null,
+      null
     ]
   },
-  "hash": "44f05452ddc97000eeb62d34544203ff9d4ebc0384cc2968ad4bd8f0c0e3f88c"
+  "hash": "8805b0dd3a9e20d376f61f4c8d6d3edd823322c47d3aa4a16ced88923d546298"
 }

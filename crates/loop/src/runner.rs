@@ -6,7 +6,7 @@
 //!   ┌──────────────────────── boundary: lease? cancel requested? ── yes ──▶ settle CANCELLED
 //!   │                                 │ no
 //!   │                     next task (IN_PROGRESS first, then PENDING/QUEUED, by sort order)
-//!   │                                 │ none left ──▶ squash ── final gate (finalValidationCommands on
+//!   │                                 │ none left ──▶ stamp the run as finishing ──▶ squash ── final gate (finalValidationCommands on
 //!   │                                 │      the squashed head) ── forge PR ──▶ settle COMPLETED
 //!   │                                 │      gate red ──▶ fix turn ── commit ── squash again ── gate
 //!   │                                 │      again, at most twice (the last task's agent session)
@@ -16,6 +16,7 @@
 //!   │                                 │ first task of an attempt ──▶ worktree.json `setup`, then
 //!   │                                 │      setupCommands (either red: FAILED)
 //!   │                                 ▼
+//!   │   review comments sent? ──▶ the turn below answers them, its commit carrying `Review-Id`
 //!   │   resumed? already committed ──▶ COMPLETED │ else stash the interrupted attempt
 //!   │   IN_PROGRESS (the plan too, at the run's first task) ── session ── claim messages ── agent turn ── validate ── commit
 //!   │        │ a `/rebase` message ──▶ fetch, rebase onto the base branch's tip, new run base
@@ -27,12 +28,16 @@
 //!   │        │ cancel requested mid-turn ──▶ agent killed, stash, back to PENDING, settle CANCELLED
 //!   │        │ a run that settles CANCELLED or FAILED with the plan still IN_PROGRESS puts it back
 //!   │        │ to PENDING; one that stops before its first task leaves the plan's status as it was
+//!   │        │ committed, and the plan's `reviewEachTask` is on ──▶ the review gate: the task stays
+//!   │        │ IN_PROGRESS and the run waits until the user approves it (COMPLETED), sends comments
+//!   │        │ (worked as above) or cancels
 //!   └──── COMPLETED (summary = the agent's final answer)
 //! ```
 //!
 //! Safe to re-run after a crash or a lost lease: completed tasks are skipped, a task whose commit
 //! landed is completed without redoing it, and an interrupted task restarts from a clean tree.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -48,10 +53,11 @@ use ot_agents::{
 };
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
-    BranchNaming, CheckoutKind, DriverCapabilities, LoopListKind, NewCheckout, NewTask, Patch,
-    Plan, PlanPatch, PlanRun, Repository, RepositoryId, RunId, RunStatus, SessionId, Task,
-    TaskDraft, TaskId, TaskPatch, UnixMillis, WorkStatus, WorktreeCommandKind, WorktreeSettings,
-    parse_commit_footers, unhideable_skills_warning,
+    BranchNaming, CheckoutKind, DriverCapabilities, LoopListKind, NewCheckout, NewTask,
+    OpenTaskReview, Patch, Plan, PlanPatch, PlanRun, Repository, RepositoryId, RunId, RunStatus,
+    SessionId, Task, TaskDraft, TaskId, TaskPatch, TaskReviewId, TaskReviewState, UnixMillis,
+    WorkStatus, WorktreeCommandKind, WorktreeSettings, parse_commit_footers,
+    unhideable_skills_warning,
 };
 use ot_store::{Refusal, Store, StoreError};
 use tokio::process::Command;
@@ -201,6 +207,9 @@ impl From<UnshippedError> for Stop {
 /// How a task ended.
 enum TaskEnd {
     Completed,
+    /// Its turn or its wait at the review gate is over and the task is not: the loop looks again
+    /// at what comes next.
+    Open,
     /// `BLOCKED`: the run stops and settles `FAILED` with this reason.
     Blocked(String),
     /// Put back to `PENDING` (a usage limit): the run stops and settles `FAILED`.
@@ -281,6 +290,9 @@ struct Ctx<'a> {
     timings: Timings,
     /// Set as each task completes; `None` while this attempt has worked none.
     last_worked: Option<LastWorked>,
+    /// The agent session of each task this attempt worked: the turn that answers the task's review
+    /// resumes it.
+    sessions: HashMap<TaskId, String>,
     /// The share of cores last announced in the plan output (0: none), so a line is written only
     /// when it changes.
     announced_share: AtomicUsize,
@@ -394,6 +406,19 @@ fn task_message(plan: &Plan, task: &Task) -> String {
     format!(
         "{}\n\nPlan-Id: {}\nTask-Id: {}\n",
         header(commit_type(task.category.as_deref()), &task.title),
+        plan.id,
+        task.id
+    )
+}
+
+/// The message of a commit that answers round `round` of a task's review.
+fn review_message(plan: &Plan, task: &Task, round: TaskReviewId) -> String {
+    format!(
+        "{}\n\nPlan-Id: {}\nTask-Id: {}\nReview-Id: {round}\n",
+        header(
+            "fix",
+            &format!("address review of {}", task.title.trim_start())
+        ),
         plan.id,
         task.id
     )
@@ -858,6 +883,7 @@ impl Inner {
             overrides,
             timings: Timings::start(),
             last_worked: None,
+            sessions: HashMap::new(),
             announced_share: AtomicUsize::new(0),
         };
         // Once per attempt of the run, before the first task it works: a resumed attempt or a
@@ -879,7 +905,12 @@ impl Inner {
             // One read per iteration, never carried to the next: a task added mid-turn is seen.
             let next = self.store.next_task(ctx.plan.id).await?.task;
             let Some(task) = next else {
-                break;
+                // From here a task's review can no longer be sent. One sent just before reopened
+                // its task, which is worked first.
+                if self.store.begin_run_finishing(ctx.run.id).await? {
+                    break;
+                }
+                continue;
             };
             for (stage, list) in std::mem::take(&mut setups) {
                 ctx.out
@@ -895,7 +926,7 @@ impl Inner {
                 }
             }
             match self.work_task(&mut ctx, &task).await? {
-                TaskEnd::Completed => {}
+                TaskEnd::Completed | TaskEnd::Open => {}
                 TaskEnd::Blocked(reason) => {
                     self.store
                         .update_plan(ctx.plan.id, plan_status(WorkStatus::Blocked))
@@ -1920,24 +1951,55 @@ impl Inner {
     async fn work_task(&self, ctx: &mut Ctx<'_>, task: &Task) -> Result<TaskEnd, Stop> {
         let git = &self.git;
         let cancel = ctx.cancel;
+        let gate = ctx.config.review_each_task;
+        // The task's review comes first: a task at the gate, or one whose reviewer sent comments,
+        // has a commit and is still not done.
+        let round = self.store.open_task_review(task.id).await?;
+        if round
+            .as_ref()
+            .is_some_and(|round| round.state == TaskReviewState::Awaiting)
+        {
+            self.start_plan(ctx).await?;
+            return self.wait_at_gate(ctx, task).await;
+        }
+        if let Some(round) = &round
+            && ctx.ws.has_review_commit(git, round.id, cancel).await?
+        {
+            ctx.out
+                .line(
+                    Some(task.id),
+                    "[loop] the review was already answered before the run was interrupted",
+                )
+                .await;
+            self.record_landed(ctx, &ctx.ws).await?;
+            let reply = "Committed before the run was interrupted.";
+            let left = self
+                .store
+                .answer_task_review(task.id, round.id, ctx.run.id, reply, gate)
+                .await?;
+            return self.after_turn(ctx, task, left).await;
+        }
         if task.status == WorkStatus::InProgress {
             // Left by an interrupted attempt. Commit-then-COMPLETED means a landed commit is
-            // finished work: complete it rather than redo it.
-            if ctx.ws.has_task_commit(git, task.id, cancel).await? {
+            // finished work: complete it (or take it to the gate) rather than redo it.
+            if round.is_none() && ctx.ws.has_task_commit(git, task.id, cancel).await? {
                 ctx.out
                     .line(
                         Some(task.id),
                         "[loop] already committed before the run was interrupted; completing it",
                     )
                     .await;
+                self.record_landed(ctx, &ctx.ws).await?;
                 let summary = task
                     .summary
                     .clone()
                     .unwrap_or_else(|| "Committed before the run was interrupted.".to_owned());
-                self.store
-                    .update_task(task.id, summary_patch(WorkStatus::Completed, &summary))
+                let summary = cut(summary.trim(), MAX_SUMMARY);
+                let left = self
+                    .store
+                    .finish_task_turn(task.id, ctx.run.id, &summary, gate)
                     .await?;
-                return Ok(TaskEnd::Completed);
+                return self.after_turn(ctx, task, left).await;
             }
             let name = format!("ot-loop {} interrupted attempt", task.id);
             if ctx.ws.stash(git, &name, cancel).await? {
@@ -1964,12 +2026,7 @@ impl Inner {
         self.store
             .update_task(task.id, TaskPatch::status(WorkStatus::InProgress))
             .await?;
-        // The run's first task: now the plan is in progress.
-        if !ctx.started.swap(true, Ordering::AcqRel) {
-            self.store
-                .update_plan(ctx.plan.id, plan_status(WorkStatus::InProgress))
-                .await?;
-        }
+        self.start_plan(ctx).await?;
         let Choice {
             model,
             recorded,
@@ -1983,12 +2040,20 @@ impl Inner {
             .begin_task_session(ctx.plan.id, task.id, recorded.as_deref())
             .await?;
         self.attach_account(session.id, ctx.run.driver.clone());
-        let (rebase_requests, messages): (Vec<_>, Vec<_>) = self
+        let (rebase_requests, mut messages): (Vec<_>, Vec<_>) = self
             .store
             .claim_messages(ctx.plan.id, Some(ctx.run.id), Some(task.id))
             .await?
             .into_iter()
             .partition(|m| is_rebase_request(&m.body));
+        // A message is delivered once, and the turn that got this one may have died.
+        if let Some(round) = &round
+            && !messages.iter().any(|m| Some(m.id) == round.message_id)
+            && let Some(id) = round.message_id
+            && let Some(message) = self.store.get_message(id).await?
+        {
+            messages.insert(0, message);
+        }
         let done: Vec<Task> = self
             .store
             .list_tasks(ctx.plan.id)
@@ -2026,6 +2091,7 @@ impl Inner {
             messages: &messages,
             validation,
             final_validation,
+            answers_review: round.is_some(),
         });
         ctx.out
             .line(
@@ -2051,8 +2117,18 @@ impl Inner {
             model: model.as_deref(),
             effort: effort.as_deref(),
         };
+        let session_for_review = round
+            .as_ref()
+            .and_then(|_| ctx.sessions.get(&task.id).cloned())
+            .map(Session::Resume);
         let mut turn = self
-            .turn(ctx, task.id, Session::New(Uuid::now_v7()), prompt, ask)
+            .turn(
+                ctx,
+                task.id,
+                session_for_review.unwrap_or_else(|| Session::New(Uuid::now_v7())),
+                prompt,
+                ask,
+            )
             .await?;
         if recorded.is_none()
             && let Some(reported) = turn
@@ -2068,7 +2144,11 @@ impl Inner {
         let mut fix_used = false;
         let mut validation_fix_used = false;
         let mut validation_skipped = false;
-        let (summary, agent_session) = loop {
+        let message = match &round {
+            Some(round) => review_message(&ctx.plan, task, round.id),
+            None => task_message(&ctx.plan, task),
+        };
+        let (summary, agent_session, committed) = loop {
             if turn.cancelled {
                 return self.cancel_task(ctx, task, session.id).await;
             }
@@ -2128,22 +2208,19 @@ impl Inner {
                     .await?;
                 continue;
             }
-            match ctx
-                .ws
-                .commit(git, &task_message(&ctx.plan, task), cancel)
-                .await?
-            {
+            match ctx.ws.commit(git, &message, cancel).await? {
                 Committed::Sha(sha) => {
+                    self.record_commit(ctx, &ctx.ws, task.id, &sha).await?;
                     ctx.out
                         .line(Some(task.id), &format!("[loop] committed {}", short(&sha)))
                         .await;
-                    break (turn.result, turn.session_id);
+                    break (turn.result, turn.session_id, true);
                 }
                 Committed::Nothing => {
                     ctx.out
                         .line(Some(task.id), "[loop] no changes, so no commit")
                         .await;
-                    break (turn.result, turn.session_id);
+                    break (turn.result, turn.session_id, false);
                 }
                 Committed::Refused(output) if !fix_used => {
                     fix_used = true;
@@ -2172,6 +2249,9 @@ impl Inner {
         };
 
         self.store.end_session(session.id).await?;
+        if let Some(id) = &agent_session {
+            ctx.sessions.insert(task.id, id.clone());
+        }
         ctx.last_worked = Some(LastWorked {
             task: task.clone(),
             session_id: agent_session,
@@ -2183,20 +2263,110 @@ impl Inner {
             || "Done.".to_owned(),
             |s| summary::relativize(&s, &ctx.ws.path),
         );
-        self.store
-            .update_task(task.id, summary_patch(WorkStatus::Completed, &summary))
-            .await?;
+        let summary = cut(summary.trim(), MAX_SUMMARY);
+        let left = match &round {
+            Some(round) => {
+                self.store
+                    .answer_task_review(task.id, round.id, ctx.run.id, &summary, gate)
+                    .await?
+            }
+            None => {
+                self.store
+                    .finish_task_turn(task.id, ctx.run.id, &summary, gate && committed)
+                    .await?
+            }
+        };
         ctx.out
             .line(
                 Some(task.id),
                 &format!(
-                    "[loop] task completed: {} ({})",
+                    "[loop] task {}: {} ({})",
+                    if left.is_none() {
+                        "completed"
+                    } else {
+                        "worked"
+                    },
                     task.title.trim(),
                     ctx.timings.task_summary()
                 ),
             )
             .await;
-        Ok(TaskEnd::Completed)
+        self.after_turn(ctx, task, left).await
+    }
+
+    /// The run's first task: now the plan is in progress.
+    async fn start_plan(&self, ctx: &Ctx<'_>) -> Result<(), StoreError> {
+        if !ctx.started.swap(true, Ordering::AcqRel) {
+            self.store
+                .update_plan(ctx.plan.id, plan_status(WorkStatus::InProgress))
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Where a task's turn leaves it: complete, at the gate (wait there), or with comments that
+    /// were sent while it was being worked (the loop picks it up again).
+    async fn after_turn(
+        &self,
+        ctx: &Ctx<'_>,
+        task: &Task,
+        left: Option<OpenTaskReview>,
+    ) -> Result<TaskEnd, Stop> {
+        match left.map(|review| review.state) {
+            None => Ok(TaskEnd::Completed),
+            Some(TaskReviewState::Awaiting) => self.wait_at_gate(ctx, task).await,
+            Some(_) => Ok(TaskEnd::Open),
+        }
+    }
+
+    /// The review gate: wait, as long as it takes, until the user approves the task or sends
+    /// comments on it, or ends it by hand. The run stays open and its heartbeat beats; a cancel
+    /// request ends the wait, and the boundary that follows settles the run. The round is
+    /// durable, so an attempt that resumes waits here again.
+    async fn wait_at_gate(&self, ctx: &Ctx<'_>, task: &Task) -> Result<TaskEnd, Stop> {
+        ctx.out
+            .line(
+                Some(task.id),
+                &format!(
+                    "[loop] waiting for your review of: {} (approve it, or send comments, in its \
+                     Changes tab)",
+                    task.title.trim()
+                ),
+            )
+            .await;
+        loop {
+            let now = self.store.get_task(task.id).await?;
+            let open = now.as_ref().is_some_and(|task| {
+                matches!(
+                    task.status,
+                    WorkStatus::InProgress | WorkStatus::Pending | WorkStatus::Queued
+                )
+            });
+            if !open || !now.as_ref().is_some_and(Task::in_review) {
+                let done = now.is_some_and(|task| task.status == WorkStatus::Completed);
+                let line = if done {
+                    "[loop] review approved"
+                } else if open {
+                    "[loop] review comments sent"
+                } else {
+                    "[loop] the task was taken out of review"
+                };
+                ctx.out.line(Some(task.id), line).await;
+                return Ok(if done {
+                    TaskEnd::Completed
+                } else {
+                    TaskEnd::Open
+                });
+            }
+            let run = self.store.heartbeat_run(ctx.run.id).await?;
+            if run.status.is_settled() || run.cancel_requested_at.is_some() {
+                return Ok(TaskEnd::Open);
+            }
+            tokio::select! {
+                () = ctx.cancel.cancelled() => return Err(Stop::LeaseLost),
+                () = tokio::time::sleep(self.config.cancel_poll) => {}
+            }
+        }
     }
 
     /// Whether the last task's per-task validation is skipped now: the file opted in
@@ -2992,6 +3162,8 @@ impl Inner {
         if commits.is_empty() {
             return self.finish_empty(ctx, ws).await;
         }
+        // The squash leaves the tasks' commits behind: record any a crash kept from its row.
+        self.record_landed(ctx, ws).await?;
         let derived = squash_message(&ctx.plan, &commits);
         let already = matches!(commits.as_slice(), [only] if only.message.trim() == derived.trim());
         let before = ws.head(git, ctx.cancel).await?;
@@ -3303,6 +3475,7 @@ impl Inner {
             .await?
         {
             Committed::Sha(sha) => {
+                self.record_commit(ctx, ws, task.id, &sha).await?;
                 ctx.out
                     .line(
                         task_id,
@@ -3334,6 +3507,63 @@ impl Inner {
                 Ok(false)
             }
         }
+    }
+
+    /// Record `sha` as the task's work, so its diff can be shown after the squash. The commit has
+    /// landed either way: a ref git will not write is only logged.
+    async fn record_commit(
+        &self,
+        ctx: &Ctx<'_>,
+        ws: &Workspace,
+        task_id: TaskId,
+        sha: &str,
+    ) -> Result<(), Stop> {
+        match ws
+            .keep_task_commit(&self.git, task_id, sha, ctx.cancel)
+            .await
+        {
+            Ok(()) => {}
+            Err(GitError::Cancelled) => return Err(GitError::Cancelled.into()),
+            Err(err) => {
+                tracing::warn!(task = %task_id, %sha, %err, "could not keep the task's commit");
+            }
+        }
+        self.store
+            .record_task_commit(ctx.plan.id, task_id, Some(ctx.run.id), ctx.repository, sha)
+            .await?;
+        Ok(())
+    }
+
+    /// Record the branch's task commits that have no row: otd can die between a commit and its
+    /// row. A commit naming several tasks (a squash) is no one task's, and a task with a row for
+    /// every commit it has here is left alone, since a rebase gives its commits new names.
+    async fn record_landed(&self, ctx: &Ctx<'_>, ws: &Workspace) -> Result<(), Stop> {
+        let mut landed: Vec<(TaskId, String)> = Vec::new();
+        for commit in ws.commits(&self.git, ctx.cancel).await? {
+            if let [task_id] = parse_commit_footers(&commit.message).task_ids[..] {
+                landed.push((task_id, commit.sha));
+            }
+        }
+        for task in self.store.list_tasks(ctx.plan.id).await? {
+            let here: Vec<&str> = landed
+                .iter()
+                .filter(|(id, _)| *id == task.id)
+                .map(|(_, sha)| sha.as_str())
+                .collect();
+            if here.is_empty() {
+                continue;
+            }
+            let recorded = self.store.task_commits(task.id).await?;
+            if recorded.len() >= here.len() {
+                continue;
+            }
+            for sha in here {
+                if !recorded.iter().any(|known| known.sha == sha) {
+                    self.record_commit(ctx, ws, task.id, sha).await?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Put an uncommitted leftover of a failed fix attempt aside, so the branch is clean.
@@ -3747,10 +3977,12 @@ mod tests {
         );
         let commits = vec![
             worktree::Commit {
+                sha: String::new(),
                 subject: subject.clone(),
                 message: format!("{subject}\n\nPlan-Id: {}\nTask-Id: {one}\n", plan.id),
             },
             worktree::Commit {
+                sha: String::new(),
                 subject: "feat: a short one".to_owned(),
                 message: format!(
                     "feat: a short one\n\nPlan-Id: {}\nTask-Id: {two}\n",

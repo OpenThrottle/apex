@@ -15,7 +15,9 @@ use crate::app::Intent;
 use crate::badge::ProjectRefView;
 use crate::catalog::Catalog;
 use crate::client::ClientFailure;
-use crate::common::{OFFLINE_REASON, Tone, conflict_message, progress, run_label, work_label};
+use crate::common::{
+    OFFLINE_REASON, Tone, conflict_message, progress, run_label, task_label, work_label,
+};
 use crate::composer::ChoiceView;
 use crate::effect::Effect;
 use crate::plan_layout::{self, PlanTab, RunBannerView, SegmentView};
@@ -120,6 +122,8 @@ pub enum Event {
     RunModelPicked(Option<String>),
     /// An effort for every task; `None` is the driver's own.
     RunEffortPicked(Option<String>),
+    /// Whether the run waits for a review of each task.
+    RunReviewPicked(bool),
     /// A tab of the detail was picked.
     TabPicked(PlanTab),
 }
@@ -150,6 +154,8 @@ pub struct RunConfigView {
     pub models: Vec<ChoiceView>,
     /// "Automatic" (empty id), then the chosen driver's efforts.
     pub efforts: Vec<ChoiceView>,
+    /// The run waits after each task until its work is approved.
+    pub review_each_task: bool,
     pub can_edit: bool,
     pub disabled_reason: Option<String>,
     pub saving: bool,
@@ -881,6 +887,16 @@ impl PlanDetailScreen {
                 };
                 self.save_run_settings(settings)
             }
+            Event::RunReviewPicked(review_each_task) => {
+                if self.run_config_block().is_some() {
+                    return Vec::new();
+                }
+                let settings = RunSettings {
+                    review_each_task,
+                    ..self.run_settings()
+                };
+                self.save_run_settings(settings)
+            }
             Event::TabPicked(tab) => {
                 self.tab = tab;
                 Vec::new()
@@ -959,6 +975,7 @@ impl PlanDetailScreen {
                 settings.effort.as_deref(),
                 "Automatic",
             ),
+            review_each_task: settings.review_each_task,
             can_edit: disabled_reason.is_none(),
             disabled_reason,
             saving: self.run_saving,
@@ -1206,6 +1223,7 @@ impl PlanDetailScreen {
                     .filter_map(|row| {
                         let index = self.tasks.iter().position(|t| t.id.to_string() == row.id)?;
                         let task = self.tasks.get(index)?;
+                        let (label, tone) = task_label(task.status, task.in_review());
                         let stalled = stalled_run && row.status.as_deref() == Some("Stalled");
                         if stalled && stalled_at.is_none() {
                             stalled_at = Some(index + 1);
@@ -1224,10 +1242,12 @@ impl PlanDetailScreen {
                             status_label: if stalled {
                                 "Stalled".to_owned()
                             } else {
-                                work_label(task.status).to_owned()
+                                label.to_owned()
                             },
-                            tone: if stalled { Tone::Warning } else { row.tone },
-                            is_active: task.status == WorkStatus::InProgress && !stalled,
+                            tone: if stalled { Tone::Warning } else { tone },
+                            is_active: task.status == WorkStatus::InProgress
+                                && !stalled
+                                && !task.in_review(),
                             stalled,
                         })
                     })
@@ -1378,9 +1398,9 @@ impl PlanDetailScreen {
                 .map(|(t, parsed)| TaskDetailRowView {
                     id: t.id.to_string(),
                     title: t.title.clone(),
-                    status_label: work_label(t.status).to_owned(),
-                    tone: Tone::of_work(t.status),
-                    is_active: t.status == WorkStatus::InProgress,
+                    status_label: task_label(t.status, t.in_review()).0.to_owned(),
+                    tone: task_label(t.status, t.in_review()).1,
+                    is_active: t.status == WorkStatus::InProgress && !t.in_review(),
                     description: t.description.clone(),
                     description_excerpt: parsed.as_ref().map(|p| p.excerpt.clone()),
                     category: t.category.clone(),

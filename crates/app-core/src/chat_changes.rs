@@ -214,6 +214,19 @@ pub struct DiffLineView {
     pub new_line: Option<u32>,
     /// The line the comment box is about (review only).
     pub picked: bool,
+    /// The comments on the line (a task's review only).
+    pub comments: Vec<LineCommentView>,
+}
+
+/// A comment drawn under its line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineCommentView {
+    pub id: String,
+    pub body: String,
+    /// It is a draft: draw Edit and Delete.
+    pub can_edit: bool,
+    /// The comment box is changing it.
+    pub editing: bool,
 }
 
 /// What a diff line is.
@@ -473,6 +486,8 @@ pub struct ReviewCommentView {
     pub can_submit: bool,
     /// Why it cannot be added yet.
     pub submit_disabled_reason: Option<String>,
+    /// The box is changing a comment already written: draw Cancel (a task's review only).
+    pub editing: bool,
 }
 
 /// The three-pane review beside the conversation (wide windows).
@@ -498,9 +513,92 @@ fn by_directory(paths: &[&str]) -> Vec<(String, Vec<usize>)> {
     dirs
 }
 
+/// The paths of `files` in the order a review lists them: directory by directory.
+pub(crate) fn review_paths(files: &[FileDiff]) -> Vec<String> {
+    let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+    by_directory(&paths)
+        .into_iter()
+        .flat_map(|(_, files)| files)
+        .map(|i| paths[i].to_owned())
+        .collect()
+}
+
+/// A review's file list: `files` of the repository `key` by directory, the one at `shown` selected.
+pub(crate) fn review_dirs(
+    key: &str,
+    files: &[ChangedFileView],
+    shown: Option<&str>,
+) -> Vec<ReviewDirView> {
+    let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+    by_directory(&paths)
+        .into_iter()
+        .map(|(dir, indices)| ReviewDirView {
+            label: if dir.is_empty() {
+                "Repository root".to_owned()
+            } else {
+                dir
+            },
+            files: indices
+                .into_iter()
+                .map(|i| {
+                    let file = &files[i];
+                    ReviewFileView {
+                        key: key.to_owned(),
+                        path: file.path.clone(),
+                        name: file
+                            .path
+                            .rsplit_once('/')
+                            .map_or(file.path.as_str(), |(_, name)| name)
+                            .to_owned(),
+                        kind_label: file.kind_label.clone(),
+                        additions: file.additions,
+                        deletions: file.deletions,
+                        binary: file.binary,
+                        selected: shown == Some(file.path.as_str()),
+                        looked_at: file.looked_at,
+                        check_label: if file.looked_at {
+                            "Looked at"
+                        } else {
+                            "Not looked at"
+                        }
+                        .to_owned(),
+                        can_mark: file.can_mark,
+                    }
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+/// One changed file; its hunks are in the view only while `expanded`.
+pub(crate) fn changed_file_view(
+    file: &FileDiff,
+    expanded: bool,
+    can_mark: bool,
+) -> ChangedFileView {
+    ChangedFileView {
+        path: file.path.clone(),
+        original_path: file.original_path.clone(),
+        kind_label: file_kind_label(file.kind).to_owned(),
+        additions: file.additions,
+        deletions: file.deletions,
+        binary: file.binary,
+        submodule: file.submodule,
+        expanded,
+        has_hunks: !file.hunks.is_empty(),
+        hunks: if expanded {
+            hunk_views(file, None)
+        } else {
+            Vec::new()
+        },
+        looked_at: file.looked_at,
+        can_mark,
+    }
+}
+
 /// The hunks of `file` as lines with their numbers. `picked` is the (hunk, line) the comment box is
 /// about, when it is in this file.
-fn hunk_views(file: &FileDiff, picked: Option<(usize, usize)>) -> Vec<DiffHunkView> {
+pub(crate) fn hunk_views(file: &FileDiff, picked: Option<(usize, usize)>) -> Vec<DiffHunkView> {
     file.hunks
         .iter()
         .enumerate()
@@ -542,6 +640,7 @@ fn hunk_views(file: &FileDiff, picked: Option<(usize, usize)>) -> Vec<DiffHunkVi
                             old_line,
                             new_line,
                             picked: picked == Some((h, l)),
+                            comments: Vec::new(),
                         }
                     })
                     .collect(),
@@ -559,34 +658,7 @@ struct CommentLine {
     line: usize,
 }
 
-/// A comment ready to go in a message: the text, with the file and line it is about quoted above.
-///
-/// ```text
-/// > src/lib.rs:12
-/// > log("started");
-/// What does this log for?
-/// ```
-///
-/// A removed line has the old file's number and "(removed)" after it; with several repositories the
-/// repository's name follows ("(in apex)"), since the same path can be in each.
-#[must_use]
-pub fn comment_block(
-    path: &str,
-    line: u32,
-    removed: bool,
-    repository: Option<&str>,
-    line_text: &str,
-    comment: &str,
-) -> String {
-    let mut place = format!("{path}:{line}");
-    match (removed, repository) {
-        (true, Some(name)) => place.push_str(&format!(" (removed line, in {name})")),
-        (true, None) => place.push_str(" (removed line)"),
-        (false, Some(name)) => place.push_str(&format!(" (in {name})")),
-        (false, None) => {}
-    }
-    format!("> {place}\n> {line_text}\n{}", comment.trim())
-}
+pub use ot_client::domain::comment_block;
 
 /// `block` after what is already written in `draft`, a blank line between, a line break after.
 #[must_use]
@@ -677,7 +749,7 @@ fn result_view(result: &RepoActionResult) -> GroupResultView {
     }
 }
 
-fn file_kind_label(kind: FileChangeKind) -> &'static str {
+pub(crate) fn file_kind_label(kind: FileChangeKind) -> &'static str {
     match kind {
         FileChangeKind::Added => "Added",
         FileChangeKind::Modified => "Modified",
@@ -938,6 +1010,7 @@ impl ChatChangesModel {
             } else {
                 None
             },
+            editing: false,
         }
     }
 
@@ -1439,14 +1512,8 @@ impl ChatChangesModel {
         let mut order = Vec::new();
         for group in self.changes.iter().flat_map(|c| &c.groups) {
             let key = group_key(group);
-            let paths: Vec<&str> = group.diff.files.iter().map(|f| f.path.as_str()).collect();
-            for (_, files) in by_directory(&paths) {
-                order.extend(
-                    files
-                        .into_iter()
-                        .map(|i| (key.clone(), paths[i].to_owned())),
-                );
-            }
+            let paths = review_paths(&group.diff.files);
+            order.extend(paths.into_iter().map(|path| (key.clone(), path)));
         }
         order
     }
@@ -1483,47 +1550,11 @@ impl ChatChangesModel {
         let repositories = groups
             .iter()
             .map(|group| {
-                let paths: Vec<&str> = group.files.iter().map(|f| f.path.as_str()).collect();
-                let dirs = by_directory(&paths)
-                    .into_iter()
-                    .map(|(dir, files)| ReviewDirView {
-                        label: if dir.is_empty() {
-                            "Repository root".to_owned()
-                        } else {
-                            dir
-                        },
-                        files: files
-                            .into_iter()
-                            .map(|i| {
-                                let file = &group.files[i];
-                                ReviewFileView {
-                                    key: group.key.clone(),
-                                    path: file.path.clone(),
-                                    name: file
-                                        .path
-                                        .rsplit_once('/')
-                                        .map_or(file.path.as_str(), |(_, name)| name)
-                                        .to_owned(),
-                                    kind_label: file.kind_label.clone(),
-                                    additions: file.additions,
-                                    deletions: file.deletions,
-                                    binary: file.binary,
-                                    selected: selection
-                                        .as_ref()
-                                        .is_some_and(|(k, p)| *k == group.key && *p == file.path),
-                                    looked_at: file.looked_at,
-                                    check_label: if file.looked_at {
-                                        "Looked at"
-                                    } else {
-                                        "Not looked at"
-                                    }
-                                    .to_owned(),
-                                    can_mark: file.can_mark,
-                                }
-                            })
-                            .collect(),
-                    })
-                    .collect();
+                let shown = selection
+                    .as_ref()
+                    .filter(|(key, _)| *key == group.key)
+                    .map(|(_, path)| path.as_str());
+                let dirs = review_dirs(&group.key, &group.files, shown);
                 ReviewRepositoryView {
                     key: group.key.clone(),
                     name: group.name.clone(),
@@ -1582,24 +1613,7 @@ impl ChatChangesModel {
             .iter()
             .map(|file| {
                 let expanded = self.open_files.contains(&(key.clone(), file.path.clone()));
-                ChangedFileView {
-                    path: file.path.clone(),
-                    original_path: file.original_path.clone(),
-                    kind_label: file_kind_label(file.kind).to_owned(),
-                    additions: file.additions,
-                    deletions: file.deletions,
-                    binary: file.binary,
-                    submodule: file.submodule,
-                    expanded,
-                    has_hunks: !file.hunks.is_empty(),
-                    hunks: if expanded {
-                        hunk_views(file, None)
-                    } else {
-                        Vec::new()
-                    },
-                    looked_at: file.looked_at,
-                    can_mark: self.markable(group, file),
-                }
+                changed_file_view(file, expanded, self.markable(group, file))
             })
             .collect();
         let additions = group.diff.files.iter().map(|f| f.additions).sum();

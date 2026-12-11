@@ -46,6 +46,7 @@ mod skill;
 mod skill_usage;
 mod status;
 mod task;
+mod task_review;
 mod time;
 mod usage;
 mod visual;
@@ -101,7 +102,7 @@ pub use ids::{
     AgentAccountId, AgentClientId, ArtifactId, AttachmentId, ChainId, ChatGroupId, ChatId,
     ChatRuleId, ChatTurnId, CheckoutId, DeviceId, IdParseError, JobId, LoopId, McpInstanceId,
     MessageId, NoteId, PlanId, ProjectActionId, ProjectFolderId, ProjectId, RepositoryId, RunId,
-    ScheduleId, ScheduleRunId, SessionId, TaskId,
+    ScheduleId, ScheduleRunId, SessionId, TaskCommitId, TaskId, TaskReviewCommentId, TaskReviewId,
 };
 pub use issue::{
     ChatIssueLink, HideReason, ISSUE_LIST_LIMIT_DEFAULT, ISSUE_LIST_LIMIT_MAX, Issue,
@@ -198,6 +199,10 @@ pub use skill_usage::{
 };
 pub use status::{StatusParseError, WorkStatus};
 pub use task::{NewTask, Requirement, Task, TaskDraft, TaskPatch, requirement_text};
+pub use task_review::{
+    NewTaskReviewComment, OpenTaskReview, ReviewSide, TaskReviewComment, TaskReviewRound,
+    TaskReviewState, comment_block, review_message,
+};
 pub use time::UnixMillis;
 pub use usage::{
     DAY_MILLIS, HOUR_MILLIS, UsageAggregate, UsageBucket, UsageBucketUnit, UsageCursor, UsageEntry,

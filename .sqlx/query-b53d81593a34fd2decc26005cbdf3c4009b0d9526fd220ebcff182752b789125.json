@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "INSERT INTO events (kind, plan_id, task_id, payload, at)\n               VALUES (?1, ?2, ?3, ?4, ?5)\n               RETURNING id AS \"id!\"",
+  "query": "INSERT INTO events (kind, plan_id, task_id, payload, at)\n           VALUES (?1, ?2, ?3, ?4, ?5)\n           RETURNING id AS \"id!\"",
   "describe": {
     "columns": [
       {
@@ -22,5 +22,5 @@
       null
     ]
   },
-  "hash": "91b4918f73fa9c49a900cabb4a0bb27fb63bc86731d42569e9f6b2b22b29af6f"
+  "hash": "b53d81593a34fd2decc26005cbdf3c4009b0d9526fd220ebcff182752b789125"
 }

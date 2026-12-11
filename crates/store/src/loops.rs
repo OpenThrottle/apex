@@ -787,11 +787,20 @@ impl Store {
     }
 
     /// Whether the daemon has loop work in hand (decision 6): a loop is active (running or
-    /// waiting for a slot) or a chain is `RUNNING`. The Mac is held awake while it does.
+    /// waiting for a slot) or a chain is `RUNNING`. The Mac is held awake while it does. A loop
+    /// whose plan waits at the review gate is not at work (plan 01a263bd), and neither is what may
+    /// be waiting behind it: a loop without a slot, or a chain with nothing else running.
     pub async fn loops_working(&self) -> Result<bool, StoreError> {
         let working = sqlx::query_scalar!(
-            r#"SELECT (EXISTS (SELECT 1 FROM loops WHERE state IN ('WAITING', 'RUNNING'))
-                    OR EXISTS (SELECT 1 FROM chains WHERE state = 'RUNNING')) AS "working!: bool""#,
+            r#"WITH running AS (
+                   SELECT EXISTS (SELECT 1 FROM task_reviews r JOIN tasks t ON t.id = r.task_id
+                                  WHERE r.plan_id = l.plan_id AND r.state = 'AWAITING'
+                                    AND t.status IN ('IN_PROGRESS', 'PENDING', 'QUEUED')) AS gated
+                   FROM loops l WHERE l.state = 'RUNNING')
+               SELECT (EXISTS (SELECT 1 FROM running WHERE NOT gated)
+                    OR ((EXISTS (SELECT 1 FROM loops WHERE state = 'WAITING')
+                         OR EXISTS (SELECT 1 FROM chains WHERE state = 'RUNNING'))
+                        AND NOT EXISTS (SELECT 1 FROM running WHERE gated))) AS "working!: bool""#,
         )
         .fetch_one(&self.pool)
         .await?;

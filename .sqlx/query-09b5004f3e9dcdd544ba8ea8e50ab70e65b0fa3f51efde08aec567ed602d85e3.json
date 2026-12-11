@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT status AS \"status!\", finishing_at, pr_number, pr_url FROM plan_runs\n           WHERE plan_id = ?1 ORDER BY created_at DESC, id DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "status!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "name": "finishing_at",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "finishing_at"
+          }
+        }
+      },
+      {
+        "name": "pr_number",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "pr_number"
+          }
+        }
+      },
+      {
+        "name": "pr_url",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "pr_url"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "09b5004f3e9dcdd544ba8ea8e50ab70e65b0fa3f51efde08aec567ed602d85e3"
+}

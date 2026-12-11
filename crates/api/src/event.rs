@@ -57,6 +57,9 @@ pub enum Change {
     /// A chain was created, deleted, or had an entry added, removed, reordered, started or
     /// finished, or its settings or state moved; refetch the chain.
     ChainChanged(ChainId),
+    /// A task's commits or its review comments changed (plan 01a263bd); refetch `task.changes`
+    /// and `taskReview.get`.
+    TaskReviewChanged(TaskId),
 }
 
 /// A [`Change`] as recorded in the durable `events` table, in the same transaction as the write.

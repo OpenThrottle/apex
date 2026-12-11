@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "UPDATE plan_messages\n               SET status = 'DELIVERED', delivered_at = ?2, delivered_to_run_id = ?3,\n                   delivered_to_task_id = ?4\n               WHERE plan_id = ?1 AND status = 'PENDING'\n               RETURNING id AS \"id!\", plan_id AS \"plan_id!\", kind AS \"kind!\", body AS \"body!\",\n                         status AS \"status!\", delivered_to_run_id AS \"delivered_to_run_id?\",\n                         delivered_to_task_id AS \"delivered_to_task_id?\",\n                         created_at AS \"created_at!\", delivered_at AS \"delivered_at?\",\n                         rowid AS \"seq!: i64\"",
+  "query": "UPDATE plan_messages\n               SET status = 'DELIVERED', delivered_at = ?2, delivered_to_run_id = ?3,\n                   delivered_to_task_id = ?4\n               WHERE plan_id = ?1 AND status = 'PENDING'\n                 AND (task_id IS NULL OR task_id = ?4)\n               RETURNING id AS \"id!\", plan_id AS \"plan_id!\", kind AS \"kind!\", body AS \"body!\",\n                         task_id AS \"target?\", status AS \"status!\",\n                         delivered_to_run_id AS \"delivered_to_run_id?\",\n                         delivered_to_task_id AS \"delivered_to_task_id?\",\n                         created_at AS \"created_at!\", delivered_at AS \"delivered_at?\",\n                         rowid AS \"seq!: i64\"",
   "describe": {
     "columns": [
       {
@@ -48,8 +48,19 @@
         }
       },
       {
-        "name": "status!",
+        "name": "target?",
         "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_messages",
+            "name": "task_id"
+          }
+        }
+      },
+      {
+        "name": "status!",
+        "ordinal": 5,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -60,7 +71,7 @@
       },
       {
         "name": "delivered_to_run_id?",
-        "ordinal": 5,
+        "ordinal": 6,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -71,7 +82,7 @@
       },
       {
         "name": "delivered_to_task_id?",
-        "ordinal": 6,
+        "ordinal": 7,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -82,7 +93,7 @@
       },
       {
         "name": "created_at!",
-        "ordinal": 7,
+        "ordinal": 8,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -93,7 +104,7 @@
       },
       {
         "name": "delivered_at?",
-        "ordinal": 8,
+        "ordinal": 9,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -104,7 +115,7 @@
       },
       {
         "name": "seq!: i64",
-        "ordinal": 9,
+        "ordinal": 10,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -122,6 +133,7 @@
       false,
       false,
       false,
+      true,
       false,
       false,
       false,
@@ -130,5 +142,5 @@
       false
     ]
   },
-  "hash": "bb91f5dfa0712cf868632e77563cebff51ed51bdfee3570e3104a408bfb34e0d"
+  "hash": "e3ed8b6c6cbc813a75c7c76d122c8c6b41991f7b46bba89fed31ac5c4839ddfa"
 }

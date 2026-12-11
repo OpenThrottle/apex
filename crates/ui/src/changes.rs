@@ -6,8 +6,8 @@
 use dioxus::prelude::*;
 use ot_app_core::{
     ChangeGroupView, ChangedFileView, ChangesBaseChoice, ChangesInput, ChangesReviewView,
-    ChangesView, DiffHunkView, DiffLineKindView, Intent, ReviewCommentView, ReviewFileView,
-    ReviewRepositoryView, StepDirection, Tone, UnderlineTabView,
+    ChangesView, DiffHunkView, DiffLineKindView, Intent, LineCommentView, ReviewCommentView,
+    ReviewFileView, ReviewRepositoryView, StepDirection, Tone, UnderlineTabView,
 };
 
 use crate::common::{Banner, Disclosure, Icon, Segmented, Switch, open_url, send};
@@ -364,7 +364,7 @@ fn File(group_key: String, file: ChangedFileView) -> Element {
             if file.expanded {
                 div { class: "diff", tabindex: "0", aria_label: "Diff of {file.path}",
                     for (n, hunk) in file.hunks.iter().enumerate() {
-                        Hunk { key: "{n}", hunk: hunk.clone(), index: n, pick: false }
+                        Hunk { key: "{n}", hunk: hunk.clone(), index: n }
                     }
                 }
             }
@@ -372,8 +372,15 @@ fn File(group_key: String, file: ChangedFileView) -> Element {
     }
 }
 
+/// One `@@` block. `on` takes the review's inputs (the chat's or a task's) and is absent where
+/// lines cannot be picked.
 #[component]
-fn Hunk(hunk: DiffHunkView, index: usize, pick: bool) -> Element {
+fn Hunk(
+    hunk: DiffHunkView,
+    index: usize,
+    on: Option<Callback<ChangesInput>>,
+    drafts: Option<DraftActions>,
+) -> Element {
     rsx! {
         div { class: "diff-hunk", "{hunk.header}" }
         for (n, line) in hunk.lines.iter().enumerate() {
@@ -388,17 +395,55 @@ fn Hunk(hunk: DiffHunkView, index: usize, pick: bool) -> Element {
                 let (hunk_at, line_at) = (u32::try_from(index).unwrap_or(0), u32::try_from(n).unwrap_or(0));
                 rsx! {
                     div { key: "{n}", class: "{class}",
-                        if pick {
+                        if let Some(on) = on {
                             button {
                                 class: "diff-number",
                                 title: "Comment on this line",
                                 aria_label: "Comment on line {number}",
-                                onclick: move |_| changes(ChangesInput::PickCommentLine { hunk: hunk_at, line: line_at }),
+                                onclick: move |_| on.call(ChangesInput::PickCommentLine { hunk: hunk_at, line: line_at }),
                                 "{number}"
                             }
                         }
                         span { class: "diff-marker", "{marker}" }
                         span { class: "diff-text", "{line.text}" }
+                    }
+                    for comment in line.comments.iter().cloned() {
+                        LineComment { key: "{comment.id}", comment, drafts }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What the buttons of a draft comment do, given its id.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct DraftActions {
+    pub edit: Callback<String>,
+    pub delete: Callback<String>,
+    /// Leave the draft in the comment box as it was.
+    pub cancel: Callback<()>,
+}
+
+/// A comment under the line it is about, with Edit and Delete while it is a draft.
+#[component]
+fn LineComment(comment: LineCommentView, drafts: Option<DraftActions>) -> Element {
+    let (edit_id, delete_id) = (comment.id.clone(), comment.id.clone());
+    rsx! {
+        div { class: if comment.editing { "diff-comment editing" } else { "diff-comment" },
+            p { class: "diff-comment-body", "{comment.body}" }
+            if let Some(drafts) = drafts.filter(|_| comment.can_edit) {
+                div { class: "diff-comment-actions",
+                    span { class: "tag", "Draft" }
+                    button {
+                        class: "link",
+                        onclick: move |_| drafts.edit.call(edit_id.clone()),
+                        "Edit"
+                    }
+                    button {
+                        class: "link",
+                        onclick: move |_| drafts.delete.call(delete_id.clone()),
+                        "Delete"
                     }
                 }
             }
@@ -408,7 +453,11 @@ fn Hunk(hunk: DiffHunkView, index: usize, pick: bool) -> Element {
 
 /// The comment box under the diff: the picked line's `file:line`, a field and Add to message.
 #[component]
-fn Comment(comment: ReviewCommentView) -> Element {
+fn Comment(
+    comment: ReviewCommentView,
+    on: Callback<ChangesInput>,
+    drafts: Option<DraftActions>,
+) -> Element {
     rsx! {
         div { class: "review-comment",
             if let Some(target) = &comment.target {
@@ -419,10 +468,10 @@ fn Comment(comment: ReviewCommentView) -> Element {
                 aria_label: "Comment on this line",
                 placeholder: "{comment.placeholder}",
                 value: "{comment.text}",
-                oninput: move |event| changes(ChangesInput::SetCommentText { text: event.value() }),
+                oninput: move |event| on.call(ChangesInput::SetCommentText { text: event.value() }),
                 onkeydown: move |event| {
                     if event.key() == Key::Enter {
-                        changes(ChangesInput::SubmitComment);
+                        on.call(ChangesInput::SubmitComment);
                     }
                 },
             }
@@ -430,8 +479,15 @@ fn Comment(comment: ReviewCommentView) -> Element {
                 class: "btn toolbar-btn",
                 disabled: !comment.can_submit,
                 title: comment.submit_disabled_reason.clone().unwrap_or_default(),
-                onclick: move |_| changes(ChangesInput::SubmitComment),
+                onclick: move |_| on.call(ChangesInput::SubmitComment),
                 "{comment.submit_label}"
+            }
+            if let Some(drafts) = drafts.filter(|_| comment.editing) {
+                button {
+                    class: "btn toolbar-btn",
+                    onclick: move |_| drafts.cancel.call(()),
+                    "Cancel"
+                }
             }
         }
     }
@@ -460,7 +516,33 @@ pub fn Review(view: ChangesView) -> Element {
             "data-step-next": "{can_next}",
             "data-can-mark": "{can_mark}",
             FileList { view: view.clone(), review: review.clone() }
-            Diff { review, groups: view.groups.len() }
+            Diff {
+                review,
+                groups: view.groups.len(),
+                on: Callback::new(changes),
+            }
+        }
+    }
+}
+
+/// A task's review: its files and the selected one's diff, with the drafts under their lines. The
+/// chat review's own panes, without the marks, the tabs and the keys (K and J step tasks there).
+#[component]
+pub(crate) fn TaskReview(
+    review: ChangesReviewView,
+    on: Callback<ChangesInput>,
+    drafts: DraftActions,
+) -> Element {
+    rsx! {
+        div { class: "review-panes",
+            nav { class: "review-files", aria_label: "Changed files",
+                div { class: "review-files-list",
+                    for repository in review.repositories.iter().cloned() {
+                        Repository { key: "{repository.key}", group: None, repository, on }
+                    }
+                }
+            }
+            Diff { review: review.clone(), groups: 1, on, drafts }
         }
     }
 }
@@ -496,6 +578,8 @@ fn FileList(view: ChangesView, review: ChangesReviewView) -> Element {
                         key: "{repository.key}",
                         group: view.groups.iter().find(|g| g.key == repository.key).cloned(),
                         repository,
+                        on: Callback::new(changes),
+                        marks: true,
                     }
                 }
             }
@@ -520,7 +604,12 @@ fn FileList(view: ChangesView, review: ChangesReviewView) -> Element {
 }
 
 #[component]
-fn Repository(repository: ReviewRepositoryView, group: Option<ChangeGroupView>) -> Element {
+fn Repository(
+    repository: ReviewRepositoryView,
+    group: Option<ChangeGroupView>,
+    on: Callback<ChangesInput>,
+    #[props(default)] marks: bool,
+) -> Element {
     rsx! {
         section { class: "review-repo", aria_label: "{repository.name}",
             if repository.show_heading {
@@ -539,7 +628,7 @@ fn Repository(repository: ReviewRepositoryView, group: Option<ChangeGroupView>) 
                 div { key: "{dir.label}", class: "review-dir",
                     div { class: "review-dir-label mono", title: "{dir.label}", "{dir.label}" }
                     for file in dir.files.iter().cloned() {
-                        FileRow { key: "{file.path}", file }
+                        FileRow { key: "{file.path}", file, on, marks }
                     }
                 }
             }
@@ -551,28 +640,30 @@ fn Repository(repository: ReviewRepositoryView, group: Option<ChangeGroupView>) 
 }
 
 #[component]
-fn FileRow(file: ReviewFileView) -> Element {
+fn FileRow(file: ReviewFileView, on: Callback<ChangesInput>, marks: bool) -> Element {
     let (key, path) = (file.key.clone(), file.path.clone());
     let (check_key, check_path) = (file.key.clone(), file.path.clone());
     rsx! {
         div { class: "review-file-row",
-            button {
-                class: if file.looked_at { "review-check looked" } else { "review-check" },
-                role: "checkbox",
-                aria_checked: "{file.looked_at}",
-                aria_label: "{file.check_label}: {file.path}",
-                title: "{file.check_label}",
-                disabled: !file.can_mark,
-                onclick: move |_| changes(ChangesInput::ToggleLookedAt { key: check_key.clone(), path: check_path.clone() }),
-                if file.looked_at {
-                    Icon { d: ICON_TICK }
+            if marks {
+                button {
+                    class: if file.looked_at { "review-check looked" } else { "review-check" },
+                    role: "checkbox",
+                    aria_checked: "{file.looked_at}",
+                    aria_label: "{file.check_label}: {file.path}",
+                    title: "{file.check_label}",
+                    disabled: !file.can_mark,
+                    onclick: move |_| on.call(ChangesInput::ToggleLookedAt { key: check_key.clone(), path: check_path.clone() }),
+                    if file.looked_at {
+                        Icon { d: ICON_TICK }
+                    }
                 }
             }
             button {
                 class: if file.selected { "review-file selected" } else { "review-file" },
                 aria_current: if file.selected { "true" } else { "false" },
                 title: "{file.path} · {file.kind_label}",
-                onclick: move |_| changes(ChangesInput::SelectFile { key: key.clone(), path: path.clone() }),
+                onclick: move |_| on.call(ChangesInput::SelectFile { key: key.clone(), path: path.clone() }),
                 span { class: "mono review-file-name", "{file.name}" }
                 if !file.binary {
                     span { class: "diff-add", "+{file.additions}" }
@@ -584,7 +675,14 @@ fn FileRow(file: ReviewFileView) -> Element {
 }
 
 #[component]
-fn Diff(review: ChangesReviewView, groups: usize) -> Element {
+fn Diff(
+    review: ChangesReviewView,
+    groups: usize,
+    on: Callback<ChangesInput>,
+    drafts: Option<DraftActions>,
+) -> Element {
+    // The chat's review has the marks and the window's keys; a task's has the drafts.
+    let chat = drafts.is_none();
     rsx! {
         main { class: "review-diff", aria_label: "Diff",
             if let Some(file) = &review.selected {
@@ -604,30 +702,32 @@ fn Diff(review: ChangesReviewView, groups: usize) -> Element {
                         span { class: "diff-del", "−{file.deletions}" }
                     }
                     span { class: "spacer" }
-                    button {
-                        class: if file.looked_at { "btn toolbar-btn review-mark looked" } else { "btn toolbar-btn review-mark" },
-                        title: "{file.mark_label} ({file.mark_shortcut})",
-                        disabled: !file.can_mark,
-                        onclick: move |_| changes(ChangesInput::ToggleSelectedLookedAt),
-                        if file.looked_at {
-                            Icon { d: ICON_TICK }
+                    if chat {
+                        button {
+                            class: if file.looked_at { "btn toolbar-btn review-mark looked" } else { "btn toolbar-btn review-mark" },
+                            title: "{file.mark_label} ({file.mark_shortcut})",
+                            disabled: !file.can_mark,
+                            onclick: move |_| on.call(ChangesInput::ToggleSelectedLookedAt),
+                            if file.looked_at {
+                                Icon { d: ICON_TICK }
+                            }
+                            "{file.mark_label}"
                         }
-                        "{file.mark_label}"
                     }
                     button {
                         class: "icon-btn",
-                        title: "Previous file (K)",
+                        title: if chat { "Previous file (K)" } else { "Previous file" },
                         aria_label: "Previous file",
                         disabled: !file.can_previous,
-                        onclick: move |_| changes(ChangesInput::StepFile { direction: StepDirection::Previous }),
+                        onclick: move |_| on.call(ChangesInput::StepFile { direction: StepDirection::Previous }),
                         Icon { d: ICON_UP }
                     }
                     button {
                         class: "icon-btn",
-                        title: "Next file (J)",
+                        title: if chat { "Next file (J)" } else { "Next file" },
                         aria_label: "Next file",
                         disabled: !file.can_next,
-                        onclick: move |_| changes(ChangesInput::StepFile { direction: StepDirection::Next }),
+                        onclick: move |_| on.call(ChangesInput::StepFile { direction: StepDirection::Next }),
                         Icon { d: ICON_DOWN }
                     }
                 }
@@ -648,18 +748,20 @@ fn Diff(review: ChangesReviewView, groups: usize) -> Element {
                             }
                         }
                         for (n, hunk) in file.hunks.iter().enumerate() {
-                            Hunk { key: "{n}", hunk: hunk.clone(), index: n, pick: true }
+                            Hunk { key: "{n}", hunk: hunk.clone(), index: n, on, drafts }
                         }
                     }
                 }
-                Comment { comment: file.comment.clone() }
+                Comment { comment: file.comment.clone(), on, drafts }
             } else {
                 div { class: "caption review-diff-note", "No files to review." }
             }
-            div { class: "review-keys caption",
-                span { "Previous / next file " span { class: "keycap", "K" } " " span { class: "keycap", "J" } }
-                span { "Mark looked at " span { class: "keycap", "V" } }
-                span { "Back to the conversation " span { class: "keycap", "Esc" } }
+            if chat {
+                div { class: "review-keys caption",
+                    span { "Previous / next file " span { class: "keycap", "K" } " " span { class: "keycap", "J" } }
+                    span { "Mark looked at " span { class: "keycap", "V" } }
+                    span { "Back to the conversation " span { class: "keycap", "Esc" } }
+                }
             }
         }
     }

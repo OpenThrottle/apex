@@ -125,7 +125,9 @@ async fn chains_changed(changes: &mut broadcast::Receiver<ot_api::EntityChanged>
             Ok(changed)
                 if matches!(
                     changed.change,
-                    Change::ChainChanged(_) | Change::LoopChanged(_)
+                    // A review holds a loop at the gate or lets it go on, which says whether the Mac
+                    // may sleep.
+                    Change::ChainChanged(_) | Change::LoopChanged(_) | Change::TaskReviewChanged(_)
                 ) =>
             {
                 return;

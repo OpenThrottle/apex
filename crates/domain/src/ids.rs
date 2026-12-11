@@ -156,6 +156,18 @@ id_type!(
     ChainId
 );
 id_type!(
+    /// The id of a commit recorded for a task: a row of `task_commits`.
+    TaskCommitId
+);
+id_type!(
+    /// A round of review of a task: a row of `task_reviews`.
+    TaskReviewId
+);
+id_type!(
+    /// A review comment's id: a row of `task_review_comments`.
+    TaskReviewCommentId
+);
+id_type!(
     /// A chat image's id: a row of `attachments` and the name of its file.
     AttachmentId
 );

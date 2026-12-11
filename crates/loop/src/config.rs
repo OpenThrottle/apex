@@ -3,13 +3,15 @@
 //! ```json
 //! { "run": { "setupCommands": ["npm ci"], "validationCommands": ["cargo test"],
 //!            "finalValidationCommands": ["cargo xtask ci"], "permissionMode": "bypass",
-//!            "remote": "origin", "effort": "high", "model": "opus" } }
+//!            "remote": "origin", "effort": "high", "model": "opus",
+//!            "reviewEachTask": true } }
 //! ```
 //!
 //! Every key is optional and unknown keys are ignored, so a v1 plan's config still reads.
 //! `setupCommands` run once before the first task, `validationCommands` after each task's agent
 //! turn (per task only) and `finalValidationCommands` on the squashed head. A plan cannot set a
-//! timeout: each list carries its own, which other sources may set.
+//! timeout: each list carries its own, which other sources may set. `reviewEachTask` holds the run
+//! after each task that committed something until the user approves it.
 
 use std::time::Duration;
 
@@ -62,6 +64,8 @@ pub struct RunConfig {
     pub effort: Option<String>,
     /// A model pinned for every task of the plan; it beats the run's own and per-task routing.
     pub model: Option<String>,
+    /// Wait for the user's approval after each task that committed something (plan 01a263bd).
+    pub review_each_task: bool,
     /// The repository file's `validation.skipBeforeFinal`, set by the runner from the resolved
     /// lists (never by a plan): the last task skips its per-task validation when a final list
     /// follows.
@@ -78,6 +82,7 @@ impl Default for RunConfig {
             remote: None,
             effort: None,
             model: None,
+            review_each_task: false,
             skip_validation_before_final: false,
         }
     }
@@ -111,6 +116,8 @@ struct Section {
     effort: Option<String>,
     #[serde(default)]
     model: Option<String>,
+    #[serde(default)]
+    review_each_task: Option<bool>,
 }
 
 /// The driver a plan's `run_config` names in `run.driver`, trimmed; `None` when it names none.
@@ -176,6 +183,7 @@ impl RunConfig {
         let Some(section) = file.run else {
             return Ok(config);
         };
+        config.review_each_task = section.review_each_task.unwrap_or_default();
         config.setup.commands = clean(section.setup_commands);
         config.validation.commands = clean(section.validation_commands);
         config.final_validation.commands = clean(section.final_validation_commands);

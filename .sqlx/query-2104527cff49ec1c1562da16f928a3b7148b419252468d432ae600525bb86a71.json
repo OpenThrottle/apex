@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO task_commits\n                 (id, plan_id, task_id, run_id, repository_id, sha, created_at)\n             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)\n             ON CONFLICT (task_id, sha) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "2104527cff49ec1c1562da16f928a3b7148b419252468d432ae600525bb86a71"
+}

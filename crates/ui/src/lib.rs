@@ -99,7 +99,7 @@ pub use ot_app_core::{
     DictationEngine, DictationSink, ImageInput, Intent, IssueCredentialInput, IssuePickerKind,
     IssueSettingsInput, IssuesInput, McpImportInput, McpInput, ModelAvailability, ModelSink,
     ProjectDetailInput, ProjectTab, PublishInput, RepositoryDetailInput, RepositorySkillsInput,
-    RepositoryTab, RewindInput, SettingsPage, SkillLibraryInput, SourceError, Tab,
+    RepositoryTab, RewindInput, SettingsPage, SkillLibraryInput, SourceError, Tab, TaskTab,
     ThreadRepositoriesInput, TokenStore, WidthClass, demo_tracker_intents, source_from_env,
     source_from_env_with,
 };

@@ -36,7 +36,7 @@ impl Store {
     }
 
     /// After one of `chat`'s turns finished cleanly: its bound task becomes `COMPLETED`, unless it
-    /// already is or was canceled or skipped meanwhile. Returns the task when it changed.
+    /// already is, was canceled or skipped meanwhile, or waits for its reviewer. Returns the task when it changed.
     pub async fn complete_chat_task(&self, chat: ChatId) -> Result<Option<Task>, StoreError> {
         let Some(task_id) = self.chat_task(chat).await? else {
             return Ok(None);
@@ -47,7 +47,8 @@ impl Store {
         if matches!(
             task.status,
             WorkStatus::Completed | WorkStatus::Canceled | WorkStatus::Skipped
-        ) {
+        ) || task.in_review()
+        {
             return Ok(None);
         }
         let patch = TaskPatch {

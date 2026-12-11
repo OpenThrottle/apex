@@ -10,7 +10,7 @@ use ot_client::domain::{RunStatus, Task, TaskId, WorkStatus, requirement_text};
 
 use crate::Intent;
 use crate::Tab;
-use crate::common::{OFFLINE_REASON, Tone, progress, work_label};
+use crate::common::{OFFLINE_REASON, Tone, progress, task_label, work_label};
 use crate::detail::PlanDetailScreen;
 use crate::plan_rail::plan_task_rail;
 use crate::properties::PropertyRowView;
@@ -148,7 +148,8 @@ pub fn view(detail: &PlanDetailScreen, task_id: TaskId, panel: &TaskPanel) -> Ta
         .and_then(|t| t.parent_task_id)
         .map(|id| (id, tasks.iter().find(|t| t.id == id)));
     let latest = detail.latest_run_status();
-    let stalled = task.is_some_and(|t| is_stalled(t.status, latest));
+    let in_review = task.is_some_and(|t| t.in_review() && !t.status.is_resolved());
+    let stalled = !in_review && task.is_some_and(|t| is_stalled(t.status, latest));
     let done = tasks.iter().filter(|t| t.status.is_resolved()).count();
     let (progress_label, progress) = progress(done, tasks.len());
     let ids: Vec<String> = tasks.iter().map(|t| t.id.to_string()).collect();
@@ -177,8 +178,8 @@ pub fn view(detail: &PlanDetailScreen, task_id: TaskId, panel: &TaskPanel) -> Ta
                 id: t.id.to_string(),
                 number: u32::try_from(i + 1).unwrap_or(u32::MAX),
                 title: t.title.clone(),
-                status_label: work_label(t.status).to_owned(),
-                tone: Tone::of_work(t.status),
+                status_label: task_label(t.status, t.in_review()).0.to_owned(),
+                tone: task_label(t.status, t.in_review()).1,
             })
             .collect(),
         None => Vec::new(),
@@ -191,13 +192,13 @@ pub fn view(detail: &PlanDetailScreen, task_id: TaskId, panel: &TaskPanel) -> Ta
     let rail_current = task_id.to_string();
     let rail = plan_task_rail(tasks, Some(&rail_current), latest);
     let stale = detail.is_stale();
-    let status_text = task.map(|t| status_text(t.status, stalled));
+    let status_text = task.map(|t| status_text(t, stalled));
     let mut properties: Vec<PropertyRowView> = Vec::new();
     if let (Some(task), Some(text)) = (task, &status_text) {
         let tone = if stalled {
             Tone::Warning
         } else {
-            Tone::of_work(task.status)
+            task_label(task.status, in_review).1
         };
         properties.push(PropertyRowView::new("Status", text.clone()).with_tone(tone));
         properties.push(PropertyRowView::or_none(
@@ -257,9 +258,9 @@ pub fn view(detail: &PlanDetailScreen, task_id: TaskId, panel: &TaskPanel) -> Ta
         tone: if stalled {
             Tone::Warning
         } else {
-            task.map_or(Tone::Neutral, |t| Tone::of_work(t.status))
+            task.map_or(Tone::Neutral, |t| task_label(t.status, in_review).1)
         },
-        is_active: task.is_some_and(|t| t.status == WorkStatus::InProgress),
+        is_active: !in_review && task.is_some_and(|t| t.status == WorkStatus::InProgress),
         position: index.map_or_else(String::new, |i| {
             format!("Task {} of {}", i + 1, tasks.len())
         }),
@@ -313,11 +314,11 @@ const fn is_stalled(status: WorkStatus, latest: Option<RunStatus>) -> bool {
 }
 
 /// "Running, stalled" for a stalled task, else the status's label.
-fn status_text(status: WorkStatus, stalled: bool) -> String {
+fn status_text(task: &Task, stalled: bool) -> String {
     if stalled {
         "Running, stalled".to_owned()
     } else {
-        work_label(status).to_owned()
+        task_label(task.status, task.in_review()).0.to_owned()
     }
 }
 
@@ -439,7 +440,8 @@ pub fn toolbar(detail: &PlanDetailScreen, task_id: TaskId) -> RouteToolbarView {
     let stepper = index
         .and_then(|i| StepperView::around(&ids, i, PREVIOUS_KEY, NEXT_KEY))
         .map(|s| s.toolbar("task", |direction| Intent::StepTask { direction }));
-    let stalled = task.is_some_and(|t| is_stalled(t.status, detail.latest_run_status()));
+    let stalled =
+        task.is_some_and(|t| !t.in_review() && is_stalled(t.status, detail.latest_run_status()));
     let offline = detail.is_stale();
     let menus = task
         .map(|t| {
@@ -451,18 +453,18 @@ pub fn toolbar(detail: &PlanDetailScreen, task_id: TaskId) -> RouteToolbarView {
                 None
             };
             ToolbarMenuView {
-                label: status_text(t.status, stalled),
+                label: status_text(t, stalled),
                 tone: if stalled {
                     Tone::Warning
                 } else {
-                    Tone::of_work(t.status)
+                    task_label(t.status, t.in_review()).1
                 },
                 disabled_reason: reason,
                 entries: status_choices(t.status)
                     .into_iter()
                     .map(|status| {
                         ToolbarActionView::new(
-                            status_text(status, false),
+                            work_label(status),
                             Intent::SetTaskStatus {
                                 task_id: task_id.to_string(),
                                 status: status.as_str().to_owned(),

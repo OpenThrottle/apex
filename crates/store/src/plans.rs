@@ -548,9 +548,12 @@ impl Store {
                 .collect::<Vec<_>>(),
         )
         .to_string();
-        let mut tasks: HashMap<PlanId, Vec<(TaskId, WorkStatus, String)>> = HashMap::new();
+        let mut tasks: HashMap<PlanId, Vec<(TaskId, WorkStatus, String, bool)>> = HashMap::new();
         for row in sqlx::query!(
-            r#"SELECT plan_id AS "plan_id!", id AS "id!", status AS "status!", title AS "title!"
+            r#"SELECT plan_id AS "plan_id!", id AS "id!", status AS "status!", title AS "title!",
+                      EXISTS (SELECT 1 FROM task_reviews r
+                              WHERE r.task_id = tasks.id AND r.state = 'AWAITING')
+                          AS "in_review!: bool"
                FROM tasks
                WHERE plan_id IN (SELECT value FROM json_each(?1))
                ORDER BY plan_id, sort_order, created_at, id"#,
@@ -565,7 +568,7 @@ impl Store {
             tasks
                 .entry(plan_id)
                 .or_default()
-                .push((id, status, row.title));
+                .push((id, status, row.title, row.in_review));
         }
 
         // Oldest first, so the newest run of a plan is the one left in the map.
@@ -619,8 +622,13 @@ impl Store {
             .map(|plan| {
                 let rows = tasks.remove(&plan.id).unwrap_or_default();
                 PlanListItem {
-                    tasks: rows.iter().map(|(id, status, _)| (*id, *status)).collect(),
-                    task_titles: rows.into_iter().map(|(_, _, title)| title).collect(),
+                    tasks: rows.iter().map(|(id, status, ..)| (*id, *status)).collect(),
+                    in_review: rows
+                        .iter()
+                        .filter(|(.., in_review)| *in_review)
+                        .map(|(id, ..)| *id)
+                        .collect(),
+                    task_titles: rows.into_iter().map(|(_, _, title, _)| title).collect(),
                     latest_run: runs.remove(&plan.id),
                     plan,
                 }

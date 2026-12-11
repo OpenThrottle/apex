@@ -82,7 +82,7 @@ const fn file_kind(kind: ChangeKind) -> FileChangeKind {
     }
 }
 
-fn repo_diff(diff: ot_git::Diff) -> RepoDiff {
+pub(crate) fn repo_diff(diff: ot_git::Diff) -> RepoDiff {
     let mut diff = RepoDiff {
         base_ref: diff.base_ref,
         truncated: diff.truncated,

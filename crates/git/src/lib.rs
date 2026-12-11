@@ -11,6 +11,7 @@ mod diff;
 mod files;
 mod git;
 mod inspect;
+mod log;
 pub mod loop_config;
 mod push;
 mod repository_lock;
@@ -22,6 +23,7 @@ pub use clone::{CloneError, CloneProgress, clone, is_ssh_access_failure, parse_p
 pub use commit::{CommitOutcome, CommitRequest, commit};
 pub use diff::{
     Diff, DiffBase, DiffLine, FileDiff, Hunk, LineKind, MAX_DIFF_LINES, MAX_UNTRACKED_BYTES, diff,
+    diff_commit,
 };
 pub use files::{FileList, list_files};
 pub use git::{Git, GitError, GitOutput};
@@ -29,6 +31,7 @@ pub use inspect::{
     current_branch, default_branch, has_unpushed, is_ancestor, is_dirty, main_checkout, origin_url,
     remote_tracking_copies, submodule_paths, toplevel,
 };
+pub use log::{LoggedCommit, commits, commits_naming};
 pub use push::{PushError, PushOutcome, push_upstream, push_with_upstream};
 pub use repository_lock::{RepositoryGuard, lock_repository};
 pub use snapshot::{

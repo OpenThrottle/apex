@@ -48,6 +48,7 @@ mod serve;
 mod settings_file;
 mod sign_in;
 mod skills;
+mod task_review;
 mod textgen;
 mod tls;
 mod usage;

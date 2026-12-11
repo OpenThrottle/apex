@@ -857,6 +857,7 @@ mod tests {
             plan: plan(title, status, created),
             tasks: tasks.iter().map(|s| (TaskId::new_v7(), *s)).collect(),
             task_titles: Vec::new(),
+            in_review: Vec::new(),
             latest_run: None,
         }
     }
