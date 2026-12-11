@@ -56,7 +56,7 @@ How it works: [docs/browser.md](docs/browser.md).
 | `tests/` | Cross-crate integration tests |
 | `fixtures/replays/` | Recorded agent streams, the agent drivers' spec |
 | `xtask/` | Repo automation (`cargo xtask …`) |
-| `skills/` | Agent skills authored or carried here; `ot-skill-sync` links them into `.agents/skills/` and `.claude/skills/` |
+| `skills/` | Agent skills authored or carried here; `ot-skill-sync` links them into `.agents/skills/`, `.claude/skills/` and `.cline/skills/` |
 | `docs/` | The closed set of ADRs (01–25) and other docs |
 
 Package names carry an `ot-` prefix (`crates/store` is `ot-store`); the binaries are `otd`, `ot`,
@@ -227,9 +227,9 @@ incremental workspace crates, where the time goes. Never put a wrapper in the re
 a generated file.
 
 Skills are authored in `skills/`, once. The `ot-skill-sync` skill generates the links:
-`.agents/skills/<name>` → `skills/<name>`, and `.claude/skills/<name>` → `.agents/skills/<name>`. The
-links are gitignored by its managed `.gitignore` block, so never commit them. Third-party skills are the
-exception: they are vendored as real folders in `.agents/skills/` and pinned in `skills-lock.json`.
+`.agents/skills/<name>` → `skills/<name>`, and `.claude/skills/<name>` and `.cline/skills/<name>` →
+`.agents/skills/<name>`. The links are gitignored by its managed `.gitignore` block, so never commit
+them. Third-party skills are the exception: they are vendored as real folders in `.agents/skills/` and pinned in `skills-lock.json`.
 After cloning, or after adding or renaming a skill, run (a new worktree runs the sync itself, from
 its setup list):
 

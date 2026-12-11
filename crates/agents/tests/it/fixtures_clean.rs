@@ -17,6 +17,10 @@ fn every_recording_is_clean_and_loads() -> anyhow::Result<()> {
         "grok",
         "opencode",
         "copilot",
+        "pi",
+        "goose",
+        "cline",
+        "hermes",
         "local",
     ] {
         for entry in std::fs::read_dir(root.join(backend))? {
@@ -34,8 +38,8 @@ fn every_recording_is_clean_and_loads() -> anyhow::Result<()> {
         }
     }
     anyhow::ensure!(
-        count >= 103,
-        "expected 17 + 13 + 13 + 13 + 14 + 15 + 13 + 5 recordings, found {count}"
+        count >= 147,
+        "expected 17 + 13 + 13 + 13 + 14 + 15 + 13 + 14 + 10 + 10 + 10 + 5 recordings, found {count}"
     );
     Ok(())
 }

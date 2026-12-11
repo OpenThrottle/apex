@@ -64,6 +64,13 @@ static CWD_ANY: LazyLock<Regex> = LazyLock::new(|| {
         .expect("cwd pattern")
 });
 
+/// The Pi driver's extension folder (`crate::pi`), whatever its random suffix.
+#[allow(clippy::expect_used)]
+static PI_EXTENSION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:/private)?/var/folders/[^/\s]+/[^/\s]+/T/ot-pi-[A-Za-z0-9]+")
+        .expect("pi extension pattern")
+});
+
 /// Claude Code's per-session scratch folder, named after the cwd with its slashes turned to dashes
 /// (`/private/tmp/claude-501/-private-var-folders-…-ot-record-cwd-XXXX/<session>/scratchpad`).
 #[allow(clippy::expect_used)]
@@ -258,6 +265,7 @@ impl Sanitizer {
     pub fn text(&mut self, text: &str) -> String {
         let out = CLAUDE_TMP.replace_all(text, "<CLAUDE_TMP>");
         let out = CLAUDE_PROJECT.replace_all(&out, "<CLAUDE_PROJECT>");
+        let out = PI_EXTENSION.replace_all(&out, "<OT_PI>");
         let mut out = CWD_ANY.replace_all(&out, "<CWD>").into_owned();
         for entry in &self.paths {
             out = out.replace(&entry.path, entry.token);

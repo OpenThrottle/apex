@@ -44,6 +44,10 @@ pub fn profile(driver_id: &str) -> Option<Profile> {
         "grok" => Some(GROK),
         "opencode" => Some(OPENCODE),
         "copilot" => Some(COPILOT),
+        "pi" => Some(PI),
+        "goose" => Some(GOOSE),
+        "cline" => Some(CLINE),
+        "hermes" => Some(HERMES),
         "local" => Some(LOCAL),
         _ => None,
     }
@@ -295,6 +299,144 @@ const LOCAL: Profile = Profile {
     ..OPENCODE
 };
 
+/// Lines that describe the recording host's Pi setup: the system prompt, which lists the host's
+/// skills and context files, and `agent_end`, which repeats the whole conversation. The decoder
+/// ignores both.
+fn is_pi_host_line(line: &str) -> bool {
+    [
+        r#"{"type":"agent_end""#,
+        r#"{"type":"message_start","message":{"role":"system""#,
+        r#"{"type":"message_end","message":{"role":"system""#,
+    ]
+    .iter()
+    .any(|start| line.starts_with(start))
+}
+
+/// Pi pins its posture in the argv (`--no-approve`, and a `--tools` allowlist outside full access),
+/// so the directory needs nothing. The recordings use a model on the recording machine, through a
+/// `models.json` in the Pi home ($PI_CODING_AGENT_DIR; see the fixtures' README), so they spend
+/// nothing; a local model is slow, so a turn gets longer.
+const PI: Profile = Profile {
+    default_model: Some("ollama/qwen3.5:latest"),
+    setup: |_| Ok(()),
+    redact_keys: &[
+        "account",
+        "account_id",
+        "apiKeySource",
+        "email",
+        "organization",
+        "organizationName",
+        "plugins",
+        "responseId",
+        "user_id",
+    ],
+    config_home: || {
+        let path = std::env::var_os("PI_CODING_AGENT_DIR")
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| home().map(|h| h.join(".pi/agent")))?;
+        Some(PathToken {
+            path: path.to_string_lossy().into_owned(),
+            token: "<PI_HOME>",
+        })
+    },
+    host_only: is_pi_host_line,
+    streaming_marker: "\"text_delta\"",
+    interrupt_after: Duration::from_millis(500),
+    // The recording model has no `max`; Pi would clamp it.
+    top_effort: "high",
+    run_limit: Duration::from_secs(900),
+};
+
+/// Goose pins its posture in its environment (`GOOSE_MODE`), so the directory needs nothing. The
+/// recordings use a model on the recording machine, in a Goose home of their own
+/// ($GOOSE_PATH_ROOT; see the fixtures' README), so they spend nothing; a local model is slow, so
+/// a turn gets longer.
+const GOOSE: Profile = Profile {
+    default_model: Some("ollama/qwen3.5:latest"),
+    setup: |_| Ok(()),
+    redact_keys: &[
+        "account",
+        "account_id",
+        "apiKeySource",
+        "email",
+        "organization",
+        "organizationName",
+        "plugins",
+        "user_id",
+    ],
+    config_home: || {
+        let path = std::env::var_os("GOOSE_PATH_ROOT").filter(|p| !p.is_empty())?;
+        Some(PathToken {
+            path: path.to_string_lossy().into_owned(),
+            token: "<GOOSE_HOME>",
+        })
+    },
+    host_only: no_host_only,
+    streaming_marker: r#""content":[{"type":"text""#,
+    interrupt_after: Duration::from_millis(500),
+    top_effort: "max",
+    run_limit: Duration::from_secs(900),
+};
+
+/// Cline pins its posture in the argv (`--yolo`), so the directory needs nothing. The recordings use
+/// a model on the recording machine, in a Cline home of their own ($CLINE_DATA_DIR; see the
+/// fixtures' README), so they spend nothing; a local model is slow, so a turn gets longer.
+const CLINE: Profile = Profile {
+    default_model: Some("ollama/qwen3.5:latest"),
+    setup: |_| Ok(()),
+    redact_keys: &[
+        "account",
+        "account_id",
+        "accountId",
+        "apiKey",
+        "apiKeySource",
+        "email",
+        "organization",
+        "organizationName",
+        "plugins",
+        "user_id",
+        "userId",
+    ],
+    config_home: || {
+        let path = std::env::var_os("CLINE_DATA_DIR").filter(|p| !p.is_empty())?;
+        Some(PathToken {
+            path: path.to_string_lossy().into_owned(),
+            token: "<CLINE_HOME>",
+        })
+    },
+    host_only: no_host_only,
+    streaming_marker: r#""contentType":"text""#,
+    interrupt_after: Duration::from_millis(500),
+    top_effort: "xhigh",
+    run_limit: Duration::from_secs(900),
+};
+
+/// Hermes pins its posture in the argv (`--yolo`), so the directory needs nothing. The recordings use
+/// the model of the recording machine's own Hermes ($HERMES_HOME; see the fixtures' README), on
+/// Ollama, so they spend nothing; a local model is slow, so a turn gets longer.
+const HERMES: Profile = Profile {
+    default_model: None,
+    setup: |_| Ok(()),
+    redact_keys: &[
+        "account",
+        "account_id",
+        "apiKey",
+        "apiKeySource",
+        "email",
+        "organization",
+        "organizationName",
+        "plugins",
+        "user_id",
+    ],
+    config_home: || None,
+    host_only: no_host_only,
+    streaming_marker: r#""type": "text""#,
+    interrupt_after: Duration::from_millis(500),
+    top_effort: "max",
+    run_limit: Duration::from_secs(900),
+};
+
 /// grok pins its posture in the argv (`--permission-mode`, and a `--tools` allowlist for
 /// accept-edits), so the directory needs nothing. Its `available_commands` events list the host's
 /// own tools, skills and slash commands (`tools`, `commands`), replaced wholesale.
@@ -345,6 +487,10 @@ mod tests {
             "grok",
             "opencode",
             "copilot",
+            "pi",
+            "goose",
+            "cline",
+            "hermes",
             "local",
         ] {
             assert!(profile(id).is_some(), "{id}");
@@ -358,6 +504,10 @@ mod tests {
                 "grok",
                 "opencode",
                 "copilot",
+                "pi",
+                "goose",
+                "cline",
+                "hermes",
             ]
             .iter()
             .all(|id| profile(id).is_some_and(|p| p.redact_keys.contains(k)))

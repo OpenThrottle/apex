@@ -15,6 +15,10 @@ Read off the installed binaries/bundles at the versions shown — the CLIs' own 
 | grok (Grok Build)     | 1.0.5      |        ✅        |        ✅        | `.grok/skills`                       | ✅ stage 1               |
 | antigravity (`agy`)   | 1.1.21     |        ✅        |        —         | — (global `~/.gemini/config/skills`) | ✅ stage 1               |
 | codex                 | 0.145.0    |        —         |        —         | — (global `$CODEX_HOME/skills`)      | ❌ no in-repo dir exists |
+| pi                    | 1.9.1      |        ✅        |        —         | `.pi/skills`                         | ✅ stage 1               |
+| goose                 | 1.63.0     |        ✅        |        ✅        | `.goose/skills`                      | ✅ stage 1               |
+| cline                 | 3.0.76     |        ✅        |        ✅        | `.cline/skills`, `.clinerules/skills` | ✅ stage 1 and fan-out  |
+| hermes                | 1.0.2      |        ✅        |        —         | `.hermes/skills`                     | ✅ stage 1               |
 | opencode              | 1.18.16    |        —         |        —         | `.opencode/skill(s)`                 | ❌ not in the default    |
 
 Notes on the two ❌ rows and the surprises above:
@@ -30,6 +34,10 @@ Notes on the two ❌ rows and the surprises above:
   carries path constants for `.cursor/skills`, `.agents/skills`, `.claude/skills`, `.grok/skills`
   and `.codex/skills` — Cursor scans all five, so naming any one of them as "Cursor's skills dir"
   is the error. Only the cursor row was re-probed; the other rows still stand at 2026-08-26.
+- **pi 1.9.1 reads `.agents/skills` only in a project it trusts** (added 2026-12-11; `.pi/skills` too). OpenThrottle runs it with `--no-approve`, so nothing in the repo's `.pi/` loads, and names `.agents/skills` with `--skill`.
+- **goose 1.63.0 was read from its source** (added 2026-12-11, `crates/goose/src/skills`), and run. It also reads `.agents/plugins/<name>/`, whose hooks run commands when it starts: OpenThrottle turns a repo's plugins off for its runs.
+- **cline 3.0.76 reads all four dirs, so its fan-out is belt and braces** (added 2026-12-11 from its source, `sdk/packages/shared/src/storage/paths.ts`, and `cline config --json`). `.cline/skills` is in the default list for a Cline that reads nothing else. Under `--yolo`, which is how OpenThrottle runs it, Cline has no `skills` tool: a skill loads only as a slash command at the start of the prompt, or when the model opens its file.
+- **hermes 1.0.2 reads `.agents/skills` only in a project it trusts** (added 2026-12-11; `.hermes/skills` too). OpenThrottle names the checkout's and `~/.agents/skills` in its config instead. Hermes also **rewrites** the skills it loads, so OpenThrottle runs it in a macOS sandbox where every skill folder is read-only: a Hermes run cannot edit a skill, by design.
 - **Claude Code 2.1.232 does not read `.agents/skills`.** `.claude/skills` is its only in-repo skills dir, which is exactly why the fan-out exists.
 
 Several CLIs additionally read per-tool **global** dirs (`~/.claude/skills`, `~/.codex/skills`, `~/.grok/skills`, `~/.gemini/config/skills`) that live outside any repo and are not part of this layout.

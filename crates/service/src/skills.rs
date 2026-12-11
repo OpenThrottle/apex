@@ -363,6 +363,13 @@ fn content_hash(copy: &SkillCopy) -> [u8; 32] {
 /// - `copilot` (GitHub Copilot CLI): `.github/skills`, `.claude/skills` and `.agents/skills` in the
 ///   checkout; `~/.copilot/skills`, `~/.claude/skills` and `~/.agents/skills`.
 /// - `antigravity`: `.agent/skills` in the checkout and `~/.gemini/antigravity/skills`.
+/// - `pi`: `.agents/skills` in the checkout (its `.pi/skills` is left out: a run passes
+///   `--no-approve`), and `~/.pi/agent/skills` and `~/.agents/skills`.
+/// - `goose`: `.agents/skills`, `.goose/skills` and `.claude/skills` in the checkout;
+///   `~/.agents/skills`, `~/.config/goose/skills`, `~/.claude/skills` and `~/.config/agents/skills`.
+/// - `cline`: `.clinerules/skills`, `.cline/skills`, `.claude/skills` and `.agents/skills` in the
+///   checkout; `~/.cline/skills` and `~/.agents/skills`.
+/// - `hermes`: `.agents/skills` in the checkout, `~/.agents/skills` and `~/.hermes/skills`.
 /// - `grok`: the shared `.agents/skills` in the checkout and `~/.agents/skills`.
 ///
 /// Within a driver, earlier folders win a duplicate slug.
@@ -407,6 +414,36 @@ impl DriverSkillFolders {
                 false,
             ),
             "antigravity" => (&[".agent/skills"], &[".gemini/antigravity/skills"], false),
+            "pi" => (
+                &[".agents/skills"],
+                &[".pi/agent/skills", ".agents/skills"],
+                false,
+            ),
+            "goose" => (
+                &[".agents/skills", ".goose/skills", ".claude/skills"],
+                &[
+                    ".agents/skills",
+                    ".config/goose/skills",
+                    ".claude/skills",
+                    ".config/agents/skills",
+                ],
+                false,
+            ),
+            "cline" => (
+                &[
+                    ".clinerules/skills",
+                    ".cline/skills",
+                    ".claude/skills",
+                    ".agents/skills",
+                ],
+                &[".cline/skills", ".agents/skills"],
+                false,
+            ),
+            "hermes" => (
+                &[".agents/skills"],
+                &[".agents/skills", ".hermes/skills"],
+                false,
+            ),
             "grok" => (&[".agents/skills"], &[".agents/skills"], false),
             _ => return None,
         };

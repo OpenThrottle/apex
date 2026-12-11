@@ -2972,6 +2972,38 @@ async fn a_real_grok_runs_a_two_task_plan_end_to_end() -> anyhow::Result<()> {
     real_two_task_plan("grok", "grok-4.7").await
 }
 
+/// The same plan on the installed `pi`, on `$OT_PI_TEST_MODEL` (Pi's own default when unset).
+#[tokio::test]
+#[ignore = "runs the real pi CLI (may cost usage); run it by hand"]
+async fn a_real_pi_runs_a_two_task_plan_end_to_end() -> anyhow::Result<()> {
+    let model = std::env::var("OT_PI_TEST_MODEL").unwrap_or_else(|_| "default".to_owned());
+    real_two_task_plan("pi", &model).await
+}
+
+/// The same plan on the installed `goose`, on `$OT_GOOSE_TEST_MODEL` (Goose's own default when unset).
+#[tokio::test]
+#[ignore = "runs the real goose CLI (may cost usage); run it by hand"]
+async fn a_real_goose_runs_a_two_task_plan_end_to_end() -> anyhow::Result<()> {
+    let model = std::env::var("OT_GOOSE_TEST_MODEL").unwrap_or_else(|_| "default".to_owned());
+    real_two_task_plan("goose", &model).await
+}
+
+/// The same plan on the installed `cline`, on `$OT_CLINE_TEST_MODEL` (Cline's own default when unset).
+#[tokio::test]
+#[ignore = "runs the real cline CLI (may cost usage); run it by hand"]
+async fn a_real_cline_runs_a_two_task_plan_end_to_end() -> anyhow::Result<()> {
+    let model = std::env::var("OT_CLINE_TEST_MODEL").unwrap_or_else(|_| "default".to_owned());
+    real_two_task_plan("cline", &model).await
+}
+
+/// The same plan on the installed `hermes`, on `$OT_HERMES_TEST_MODEL` (Hermes' own default when unset).
+#[tokio::test]
+#[ignore = "runs the real hermes CLI (may cost usage); run it by hand"]
+async fn a_real_hermes_runs_a_two_task_plan_end_to_end() -> anyhow::Result<()> {
+    let model = std::env::var("OT_HERMES_TEST_MODEL").unwrap_or_else(|_| "default".to_owned());
+    real_two_task_plan("hermes", &model).await
+}
+
 async fn real_two_task_plan(driver: &str, model: &str) -> anyhow::Result<()> {
     let scratch = Scratch::new()?;
     let otd = scratch.daemon_with(None).await?;

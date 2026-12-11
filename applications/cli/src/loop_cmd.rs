@@ -84,7 +84,7 @@ pub(crate) struct StartArgs {
     /// The plan's full id.
     #[arg(value_parser = parse_plan_id)]
     plan: PlanId,
-    /// The agent driver (claude, codex, antigravity, cursor, opencode, copilot). Default: the
+    /// The agent driver (claude, codex, antigravity, cursor, opencode, copilot, pi, goose, cline, hermes). Default: the
     /// loop's, else the plan's.
     #[arg(long)]
     driver: Option<String>,

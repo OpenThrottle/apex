@@ -485,3 +485,26 @@ async fn why_a_driver_is_unavailable_is_read_fresh_from_a_cached_status() {
             .is_some_and(|fix| fix.ends_with("is unavailable: nothing is listening"))
     );
 }
+
+#[tokio::test]
+async fn a_probe_hands_a_driver_the_models_its_cli_lists() {
+    let driver = crate::pi::PiDriver::default();
+    let host = Stub::default().prints("--version", "1.9.1\n").prints(
+        "--list-models",
+        "provider  model     context  max-out  thinking  images\nollama    qwen:8b   32.8K    16.4K    yes       no\n",
+    );
+    let status = inspect(&host, &driver, Some("/bin/pi".into())).await;
+    assert_eq!(status.version.as_deref(), Some("1.9.1"));
+    assert_eq!(status.unavailable, None);
+    let models: Vec<_> = driver.capabilities().models;
+    assert_eq!(models.last().map(|m| m.id.as_str()), Some("ollama/qwen:8b"));
+
+    // The same probe says why a run cannot start, once Pi says it has no model.
+    let host = Stub::default().prints("--list-models", "No models available. Use /login\n");
+    let status = inspect(&host, &driver, Some("/bin/pi".into())).await;
+    assert!(
+        status
+            .unavailable
+            .is_some_and(|why| why.contains("no model"))
+    );
+}

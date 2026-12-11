@@ -316,6 +316,16 @@ impl DriverCapabilities {
     pub fn preselected_effort(&self) -> Option<String> {
         Some(self.default_effort.clone()).filter(|effort| !effort.is_empty())
     }
+
+    /// The mode the composer falls back to when the chosen one is not offered: the one that
+    /// allows least. That is full access for a driver with nothing less (Goose).
+    #[must_use]
+    pub fn least_access(&self) -> ChatAccess {
+        ChatAccess::ALL
+            .into_iter()
+            .find(|access| self.access_modes.contains(access))
+            .unwrap_or_default()
+    }
 }
 
 /// A pull request a chat opened in one repository (OT plan a2a61f62, decision 12). A chat has at

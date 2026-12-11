@@ -137,7 +137,7 @@ pub(crate) struct StartArgs {
     at: Where,
     /// The first message, which also names the chat; `-` reads it from stdin.
     prompt: String,
-    /// The agent driver (claude, codex, antigravity, cursor, opencode, copilot). Default: claude.
+    /// The agent driver (claude, codex, antigravity, cursor, opencode, copilot, pi, goose, cline, hermes). Default: claude.
     #[arg(long)]
     driver: Option<String>,
     /// The driver's model id. Default: the driver's.

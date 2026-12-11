@@ -247,6 +247,14 @@ pub async fn inspect<H: Host>(
             .and_then(|output| version_line(&output)),
         _ => None,
     };
+    if let Some(path) = &path
+        && !driver.models_command().is_empty()
+        && let Some(output) = host
+            .run(path, driver.models_command(), &env, PROBE_TIMEOUT)
+            .await
+    {
+        driver.models_listed(&output.stdout);
+    }
     let account = if installed {
         account(host, driver, path.as_deref(), &env).await
     } else {
@@ -406,6 +414,11 @@ const IDENTITY_DIRS: &[&str] = &[
     "CLAUDE_CONFIG_DIR",
     "GROK_HOME",
     "COPILOT_HOME",
+    "PI_CODING_AGENT_DIR",
+    "GOOSE_PATH_ROOT",
+    "CLINE_DATA_DIR",
+    "CLINE_DIR",
+    "HERMES_HOME",
 ];
 
 /// Statuses reused for [`TTL`] per (driver, CLI, identity-relevant environment).
