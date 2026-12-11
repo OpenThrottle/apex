@@ -1,6 +1,7 @@
 //! A repository's own worktree layout (OT plan a2a61f62, decisions 14 and 15): the commands in
 //! `<primary checkout>/.openthrottle/worktree.json` that make and remove a worktree in place of
-//! `git worktree add` and `git worktree remove`.
+//! `git worktree add` and `git worktree remove`; and the `setup` and `teardown` command lists that
+//! make a worktree usable and clean up after it.
 //!
 //! This runs shell text that came out of a repository, so it is strict:
 //!
@@ -8,11 +9,15 @@
 //!   ([`decide`]). The file is re-read and re-hashed at the moment of use, and the text that runs
 //!   is the text just read, never one stored earlier. This module knows nothing of where
 //!   approvals live; the caller reads them from the store.
-//! - The file is read from the repository's primary checkout, never from a new worktree, bounded
-//!   to [`MAX_CONFIG_BYTES`], and a symlink that leaves the checkout is refused ([`read_config`]).
-//! - The command runs as `sh -c <command>` in the primary checkout with stdin closed, in its own
-//!   process group (killed whole on a timeout or a cancel), with the `OT_*` variables added to the
-//!   environment the caller supplies ([`run_command`]).
+//!   A list is approved as a whole, by [`list_hash`] ([`decide_list`]).
+//! - `create` and `remove` are read from the repository's primary checkout (no worktree exists when
+//!   `create` runs); `setup` and `teardown` from the worktree's own checkout, so they match the
+//!   scripts beside them. Either way the file is bounded to [`MAX_CONFIG_BYTES`], and a symlink
+//!   that leaves the checkout is refused ([`read_config`]).
+//! - A command runs as `sh -c <command>` with stdin closed, in its own process group (killed whole
+//!   on a timeout or a cancel), with the `OT_*` variables added to the environment the caller
+//!   supplies ([`run_command`]). `create` and `remove` run in the primary checkout, the lists in
+//!   the worktree ([`CommandRunner::run_list`]).
 
 use std::ffi::OsString;
 use std::io::Read as _;
@@ -27,13 +32,15 @@ use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
 use crate::git::{Git, GitError};
+use crate::loop_config::{FileList, block, list_hash};
 use crate::worktree::remove_worktree;
 
 /// The config file, relative to the repository's primary checkout.
 pub const CONFIG_PATH: &str = ".openthrottle/worktree.json";
 /// The most of the config file that is read; a bigger file is refused.
 pub const MAX_CONFIG_BYTES: u64 = 64 * 1024;
-/// How long a command may run (decision 15).
+/// How long a command may run (decision 15), and each command of a list without a
+/// `timeoutMinutes`.
 pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// How much of a command's combined output is kept (the last bytes).
 pub const OUTPUT_TAIL_BYTES: usize = 64 * 1024;
@@ -57,13 +64,47 @@ impl CommandKind {
     }
 }
 
+/// Which command list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ListKind {
+    Setup,
+    Teardown,
+}
+
+impl ListKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Setup => "setup",
+            Self::Teardown => "teardown",
+        }
+    }
+}
+
 /// What the config file holds.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorktreeConfig {
     pub create: Option<String>,
     pub remove: Option<String>,
+    /// `Ok(None)` when there is nothing to run; `Err` says why the block, or the whole file,
+    /// could not be read, so that a caller never mistakes a broken `teardown` for none.
+    pub setup: Result<Option<FileList>, String>,
+    /// As `setup`.
+    pub teardown: Result<Option<FileList>, String>,
     /// What was wrong with the file or one of its values; the command concerned is absent.
     pub warnings: Vec<String>,
+}
+
+impl Default for WorktreeConfig {
+    fn default() -> Self {
+        Self {
+            create: None,
+            remove: None,
+            setup: Ok(None),
+            teardown: Ok(None),
+            warnings: Vec::new(),
+        }
+    }
 }
 
 impl WorktreeConfig {
@@ -72,6 +113,16 @@ impl WorktreeConfig {
         match kind {
             CommandKind::Create => self.create.as_deref(),
             CommandKind::Remove => self.remove.as_deref(),
+        }
+    }
+
+    /// A config for a file that could not be read at all.
+    fn unreadable(why: String) -> Self {
+        Self {
+            setup: Err(why.clone()),
+            teardown: Err(why.clone()),
+            warnings: vec![why],
+            ..Self::default()
         }
     }
 }
@@ -88,54 +139,44 @@ pub fn command_hash(command: &str) -> String {
         })
 }
 
-/// Read `<primary>/.openthrottle/worktree.json` now. A missing file is an empty config without a
-/// warning; anything else wrong is a warning and an empty config (or, for one bad value, only
-/// that command absent). Keys other than `create` and `remove` are ignored.
+/// Read `<checkout>/.openthrottle/worktree.json` now. A missing file is an empty config without a
+/// warning; anything else wrong is a warning and an empty config with both lists `Err` (or, for
+/// one bad value or block, only that one affected). A list without commands is `Ok(None)`. Unknown
+/// keys are ignored.
 #[must_use]
-pub fn read_config(primary: &Path) -> WorktreeConfig {
-    let mut config = WorktreeConfig::default();
-    let path = primary.join(CONFIG_PATH);
+pub fn read_config(checkout: &Path) -> WorktreeConfig {
+    let path = checkout.join(CONFIG_PATH);
     // Resolve every link first: the file must really live inside the checkout.
     let Ok(resolved) = std::fs::canonicalize(&path) else {
-        return config;
+        return WorktreeConfig::default();
     };
-    let root = match std::fs::canonicalize(primary) {
+    let root = match std::fs::canonicalize(checkout) {
         Ok(root) => root,
         Err(err) => {
-            config
-                .warnings
-                .push(format!("{CONFIG_PATH}: the checkout cannot be read: {err}"));
-            return config;
+            return WorktreeConfig::unreadable(format!(
+                "{CONFIG_PATH}: the checkout cannot be read: {err}"
+            ));
         }
     };
     if !resolved.starts_with(&root) {
-        config.warnings.push(format!(
+        return WorktreeConfig::unreadable(format!(
             "{CONFIG_PATH} points outside the repository's checkout and was ignored"
         ));
-        return config;
     }
     let text = match read_bounded(&resolved) {
         Ok(text) => text,
-        Err(why) => {
-            config.warnings.push(format!("{CONFIG_PATH}: {why}"));
-            return config;
-        }
+        Err(why) => return WorktreeConfig::unreadable(format!("{CONFIG_PATH}: {why}")),
     };
     let value: serde_json::Value = match serde_json::from_str(&text) {
         Ok(value) => value,
         Err(err) => {
-            config
-                .warnings
-                .push(format!("{CONFIG_PATH} is not valid JSON: {err}"));
-            return config;
+            return WorktreeConfig::unreadable(format!("{CONFIG_PATH} is not valid JSON: {err}"));
         }
     };
     let Some(object) = value.as_object() else {
-        config
-            .warnings
-            .push(format!("{CONFIG_PATH} must be a JSON object"));
-        return config;
+        return WorktreeConfig::unreadable(format!("{CONFIG_PATH} must be a JSON object"));
     };
+    let mut config = WorktreeConfig::default();
     for kind in [CommandKind::Create, CommandKind::Remove] {
         let Some(found) = object.get(kind.as_str()) else {
             continue;
@@ -149,6 +190,18 @@ pub fn read_config(primary: &Path) -> WorktreeConfig {
                 "{CONFIG_PATH}: \"{}\" must be a non-empty string and was ignored",
                 kind.as_str()
             )),
+        }
+    }
+    for kind in [ListKind::Setup, ListKind::Teardown] {
+        let name = kind.as_str();
+        let list = block(CONFIG_PATH, object.get(name), name)
+            .map(|list| list.filter(|list| !list.commands.is_empty()));
+        if let Err(why) = &list {
+            config.warnings.push(why.clone());
+        }
+        match kind {
+            ListKind::Setup => config.setup = list,
+            ListKind::Teardown => config.teardown = list,
         }
     }
     config
@@ -201,16 +254,61 @@ pub fn decide(config: &WorktreeConfig, kind: CommandKind, approved_hash: Option<
     }
 }
 
+/// What to do about one command list of a worktree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ListDecision {
+    /// The file has no such list: nothing to run.
+    Absent,
+    /// The file or the block could not be read; nothing may run.
+    Malformed { why: String },
+    /// The file has one that no approval covers.
+    Unapproved { hash: String },
+    /// An approval covers exactly these commands, which may run, each for at most `timeout`.
+    Approved {
+        commands: Vec<String>,
+        timeout: Duration,
+    },
+}
+
+/// [`decide`] for a list: [`ListDecision::Approved`] only when the [`list_hash`] of the commands
+/// in `config` equals `approved_hash`. The timeout is not part of the hash.
+#[must_use]
+pub fn decide_list(
+    config: &WorktreeConfig,
+    kind: ListKind,
+    approved_hash: Option<&str>,
+) -> ListDecision {
+    let list = match kind {
+        ListKind::Setup => &config.setup,
+        ListKind::Teardown => &config.teardown,
+    };
+    let list = match list {
+        Ok(Some(list)) => list,
+        Ok(None) => return ListDecision::Absent,
+        Err(why) => return ListDecision::Malformed { why: why.clone() },
+    };
+    let hash = list_hash(&list.commands);
+    match approved_hash {
+        Some(approved) if approved == hash => ListDecision::Approved {
+            commands: list.commands.clone(),
+            timeout: list.timeout_minutes.map_or(COMMAND_TIMEOUT, |minutes| {
+                Duration::from_secs(u64::from(minutes) * 60)
+            }),
+        },
+        _ => ListDecision::Unapproved { hash },
+    }
+}
+
 /// What a command is told about: the four `OT_*` variables.
 #[derive(Clone, Copy, Debug)]
 pub struct CommandContext<'a> {
-    /// `OT_REPO_PATH`: the primary checkout, also the working directory.
+    /// `OT_REPO_PATH`: the primary checkout.
     pub repo: &'a Path,
     /// `OT_WORKTREE_PATH`.
     pub worktree: &'a Path,
     /// `OT_BRANCH`.
     pub branch: &'a str,
-    /// `OT_BASE_REF`; empty at removal.
+    /// `OT_BASE_REF`; empty at removal and for command lists.
     pub base_ref: &'a str,
 }
 
@@ -236,6 +334,14 @@ fn tail(output: &str) -> String {
     }
 }
 
+/// The command of a list that did not succeed; the ones after it were not run.
+#[derive(Debug, thiserror::Error)]
+#[error("`{command}` failed: {error}")]
+pub struct ListError {
+    pub command: String,
+    pub error: CommandError,
+}
+
 /// The last [`OUTPUT_TAIL_BYTES`] bytes written by both streams.
 #[derive(Default)]
 struct Tail(Vec<u8>);
@@ -254,14 +360,16 @@ impl Tail {
     }
 }
 
-/// Run `command` with `sh -c`, working directory `ctx.repo`, stdin closed, `base_env` plus the
+/// Run `command` with `sh -c`, working directory `cwd`, stdin closed, `base_env` plus the
 /// `OT_*` variables as the environment, in a process group of its own that is killed whole when
 /// `timeout` passes or `cancel` fires. Returns its combined output (the last
 /// [`OUTPUT_TAIL_BYTES`]) on a zero exit.
 ///
-/// `command` must be text the caller has just read from the config and checked with [`decide`].
+/// `command` must be text the caller has just read from the config and checked with [`decide`] or
+/// [`decide_list`].
 pub async fn run_command(
     command: &str,
+    cwd: &Path,
     ctx: CommandContext<'_>,
     base_env: &[(OsString, OsString)],
     timeout: Duration,
@@ -271,7 +379,7 @@ pub async fn run_command(
     process
         .arg("-c")
         .arg(command)
-        .current_dir(ctx.repo)
+        .current_dir(cwd)
         .envs(base_env.iter().map(|(name, value)| (name, value)))
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("OT_REPO_PATH", ctx.repo)
@@ -462,14 +570,39 @@ impl CommandRunner {
         self
     }
 
-    /// Run a command that [`decide`] approved.
+    /// Run a command that [`decide`] approved, in the primary checkout.
     pub async fn run(
         &self,
         command: &str,
         ctx: CommandContext<'_>,
         cancel: &CancellationToken,
     ) -> Result<String, CommandError> {
-        run_command(command, ctx, &self.base_env, self.timeout, cancel).await
+        run_command(command, ctx.repo, ctx, &self.base_env, self.timeout, cancel).await
+    }
+
+    /// Run a list that [`decide_list`] approved: its commands in order, in the worktree, each for
+    /// at most `timeout` (the list's own, not the runner's), stopping at the first that fails.
+    pub async fn run_list(
+        &self,
+        commands: &[String],
+        timeout: Duration,
+        ctx: CommandContext<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<(), ListError> {
+        for command in commands {
+            let result = if cancel.is_cancelled() {
+                Err(CommandError::Cancelled)
+            } else {
+                run_command(command, ctx.worktree, ctx, &self.base_env, timeout, cancel).await
+            };
+            if let Err(error) = result {
+                return Err(ListError {
+                    command: command.clone(),
+                    error,
+                });
+            }
+        }
+        Ok(())
     }
 }
 
@@ -481,6 +614,53 @@ pub struct RemoveTarget<'a> {
     pub branch: &'a str,
     /// For the built-in remove only: drop changes too.
     pub force: bool,
+}
+
+/// Run the `teardown` list of the worktree's own `.openthrottle/worktree.json`, which every
+/// removal does first (before [`remove_with_custom`]). `approved_teardown_hash` is the hash of
+/// the repository's approval for the list, if any.
+///
+/// `Ok(true)` when commands ran, so the caller should check again that the worktree may go: they
+/// may take minutes. `Ok(false)` when there was nothing to run, which includes a worktree whose
+/// folder is gone. An error says why the worktree should be kept: the list is not approved, the
+/// file cannot be read, or a command failed or timed out.
+pub async fn tear_down(
+    runner: &CommandRunner,
+    target: RemoveTarget<'_>,
+    approved_teardown_hash: Option<&str>,
+    cancel: &CancellationToken,
+) -> Result<bool, GitError> {
+    let worktree = Path::new(target.path);
+    if !worktree.is_dir() {
+        return Ok(false);
+    }
+    let config = read_config(worktree);
+    match decide_list(&config, ListKind::Teardown, approved_teardown_hash) {
+        ListDecision::Absent => Ok(false),
+        ListDecision::Malformed { why } => Err(GitError::Failed(format!(
+            "the repository's worktree teardown cannot be read: {why}"
+        ))),
+        ListDecision::Unapproved { .. } => Err(GitError::Failed(format!(
+            "{CONFIG_PATH} has a teardown list that is not approved; approve it in the repository's worktree settings"
+        ))),
+        ListDecision::Approved { commands, timeout } => {
+            let ctx = CommandContext {
+                repo: target.primary,
+                worktree,
+                branch: target.branch,
+                base_ref: "",
+            };
+            match runner.run_list(&commands, timeout, ctx, cancel).await {
+                Ok(()) => Ok(true),
+                Err(err) if matches!(err.error, CommandError::Cancelled) => {
+                    Err(GitError::Cancelled)
+                }
+                Err(err) => Err(GitError::Failed(format!(
+                    "the repository's worktree teardown failed: {err}"
+                ))),
+            }
+        }
+    }
 }
 
 /// Remove a worktree, by the repository's own `remove` command when one is approved
@@ -657,6 +837,199 @@ mod tests {
         );
     }
 
+    fn strings(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| (*item).to_owned()).collect()
+    }
+
+    #[test]
+    fn setup_and_teardown_are_read_beside_create_and_remove() {
+        let dir = tempfile::tempdir().expect("dir");
+        config_in(
+            dir.path(),
+            r#"{"create": "make-it",
+                "setup": {"commands": ["a", " ", "b"], "timeoutMinutes": 5},
+                "teardown": {"commands": ["c"]}}"#,
+        );
+        let config = read_config(dir.path());
+        assert_eq!(config.create.as_deref(), Some("make-it"));
+        assert_eq!(
+            config.setup,
+            Ok(Some(FileList {
+                commands: strings(&["a", "b"]),
+                timeout_minutes: Some(5)
+            }))
+        );
+        assert_eq!(
+            config.teardown,
+            Ok(Some(FileList {
+                commands: strings(&["c"]),
+                timeout_minutes: None
+            }))
+        );
+        assert!(config.warnings.is_empty());
+    }
+
+    #[test]
+    fn an_absent_or_empty_block_has_nothing_to_run() {
+        let dir = tempfile::tempdir().expect("dir");
+        for text in [
+            r#"{"create": "x"}"#,
+            r#"{"setup": null, "teardown": {}}"#,
+            r#"{"setup": {"commands": []}, "teardown": {"timeoutMinutes": 3}}"#,
+        ] {
+            config_in(dir.path(), text);
+            let config = read_config(dir.path());
+            for kind in [ListKind::Setup, ListKind::Teardown] {
+                assert_eq!(
+                    decide_list(&config, kind, None),
+                    ListDecision::Absent,
+                    "{text}"
+                );
+            }
+            assert!(config.warnings.is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_block_says_why_and_takes_nothing_else_with_it() {
+        let dir = tempfile::tempdir().expect("dir");
+        config_in(
+            dir.path(),
+            r#"{"remove": "rm-it", "setup": {"commands": "make"}, "teardown": {"commands": ["c"]}}"#,
+        );
+        let config = read_config(dir.path());
+        let why = format!("{CONFIG_PATH}: \"setup.commands\" must be an array of strings");
+        assert_eq!(config.setup, Err(why.clone()));
+        assert_eq!(config.warnings, vec![why.clone()]);
+        assert_eq!(
+            decide_list(&config, ListKind::Setup, None),
+            ListDecision::Malformed { why }
+        );
+        assert_eq!(config.remove.as_deref(), Some("rm-it"));
+        assert!(matches!(config.teardown, Ok(Some(_))));
+    }
+
+    #[test]
+    fn an_unreadable_file_is_not_mistaken_for_one_without_lists() {
+        let dir = tempfile::tempdir().expect("dir");
+        config_in(dir.path(), "{not json");
+        let config = read_config(dir.path());
+        assert!(config.setup.is_err() && config.teardown.is_err());
+        assert_eq!(config.warnings.len(), 1);
+    }
+
+    #[test]
+    fn only_the_exact_approved_list_is_approved_whatever_its_timeout() {
+        let commands = strings(&["a", "b"]);
+        let config = |timeout_minutes| WorktreeConfig {
+            setup: Ok(Some(FileList {
+                commands: strings(&["a", "b"]),
+                timeout_minutes,
+            })),
+            ..WorktreeConfig::default()
+        };
+        let hash = list_hash(&commands);
+        for (minutes, timeout) in [(None, COMMAND_TIMEOUT), (Some(2), Duration::from_secs(120))] {
+            assert_eq!(
+                decide_list(&config(minutes), ListKind::Setup, Some(&hash)),
+                ListDecision::Approved {
+                    commands: commands.clone(),
+                    timeout
+                }
+            );
+        }
+        for other in [Some(list_hash(&strings(&["a"])).as_str()), None] {
+            assert_eq!(
+                decide_list(&config(None), ListKind::Setup, other),
+                ListDecision::Unapproved { hash: hash.clone() }
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_list_runs_in_order_in_the_worktree_with_the_env() {
+        let repo = tempfile::tempdir().expect("repo");
+        let worktree = tempfile::tempdir().expect("worktree");
+        let commands = strings(&[
+            r#"pwd -P > log; cat"#,
+            r#"echo "$OT_REPO_PATH|$OT_WORKTREE_PATH|$OT_BRANCH" >> log"#,
+        ]);
+        runner()
+            .run_list(
+                &commands,
+                Duration::from_secs(20),
+                context(repo.path(), worktree.path()),
+                &CancellationToken::new(),
+            )
+            .await
+            .expect("runs");
+        let log = std::fs::read_to_string(worktree.path().join("log")).expect("log");
+        assert_eq!(
+            log,
+            format!(
+                "{}\n{}|{}|b\n",
+                worktree.path().canonicalize().expect("canon").display(),
+                repo.path().display(),
+                worktree.path().display()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn a_list_stops_at_the_first_failure() {
+        let dir = tempfile::tempdir().expect("dir");
+        let commands = strings(&["touch first", "echo nope >&2; exit 3", "touch third"]);
+        let err = runner()
+            .run_list(
+                &commands,
+                Duration::from_secs(20),
+                context(dir.path(), dir.path()),
+                &CancellationToken::new(),
+            )
+            .await
+            .expect_err("fails");
+        assert_eq!(err.command, commands[1]);
+        assert!(matches!(err.error, CommandError::Failed { .. }), "{err}");
+        assert!(err.to_string().contains("nope"), "{err}");
+        assert!(dir.path().join("first").exists());
+        assert!(!dir.path().join("third").exists());
+    }
+
+    #[tokio::test]
+    async fn each_command_of_a_list_gets_the_lists_timeout() {
+        let dir = tempfile::tempdir().expect("dir");
+        let commands = strings(&["sleep 60", "touch second"]);
+        let err = runner()
+            .run_list(
+                &commands,
+                Duration::from_millis(300),
+                context(dir.path(), dir.path()),
+                &CancellationToken::new(),
+            )
+            .await
+            .expect_err("times out");
+        assert!(matches!(err.error, CommandError::TimedOut { .. }), "{err}");
+        assert!(!dir.path().join("second").exists());
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_list_runs_nothing() {
+        let dir = tempfile::tempdir().expect("dir");
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let err = runner()
+            .run_list(
+                &strings(&["touch ran"]),
+                Duration::from_secs(20),
+                context(dir.path(), dir.path()),
+                &cancel,
+            )
+            .await
+            .expect_err("cancelled");
+        assert!(matches!(err.error, CommandError::Cancelled));
+        assert!(!dir.path().join("ran").exists());
+    }
+
     fn context<'a>(dir: &'a Path, worktree: &'a Path) -> CommandContext<'a> {
         CommandContext {
             repo: dir,
@@ -673,6 +1046,7 @@ mod tests {
         let extra = vec![(OsString::from("OT_TEST_EXTRA"), OsString::from("kept"))];
         let out = run_command(
             r#"pwd; echo "$OT_REPO_PATH|$OT_WORKTREE_PATH|$OT_BRANCH|$OT_BASE_REF|$OT_TEST_EXTRA"; cat; echo err >&2"#,
+            &repo,
             context(&repo, Path::new("/wt")),
             &extra,
             Duration::from_secs(20),
@@ -695,6 +1069,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let err = run_command(
             r#"i=0; while [ $i -lt 20000 ]; do echo "line-$i-padding-padding"; i=$((i+1)); done; echo last-line; exit 7"#,
+            dir.path(),
             context(dir.path(), Path::new("/wt")),
             &[],
             Duration::from_secs(60),
@@ -720,6 +1095,7 @@ mod tests {
         let started = std::time::Instant::now();
         let err = run_command(
             &command,
+            dir.path(),
             context(dir.path(), Path::new("/wt")),
             &[],
             Duration::from_millis(500),
@@ -757,6 +1133,7 @@ mod tests {
         });
         let err = run_command(
             "sleep 60",
+            dir.path(),
             context(dir.path(), Path::new("/wt")),
             &[],
             Duration::from_secs(60),

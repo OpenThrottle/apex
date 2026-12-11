@@ -120,7 +120,16 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   squash, stash, harvest) stay in `loop`. `custom_worktree` (OT plan a2a61f62) reads a repository's
   `.openthrottle/worktree.json` `create`/`remove` commands from its primary checkout and runs one (`sh -c`, 10 minute
   timeout, own process group) only when the caller passes the hash of an approval of that exact text (`decide`);
-  approvals live in `store`, never here.
+  approvals live in `store`, never here. The same file's `setup` and `teardown` lists (the block shape of
+  `loop_config`) are read from the worktree's own checkout, approved by `list_hash` (`decide_list`) and run in the
+  worktree by `CommandRunner::run_list`. A loop run instead runs the approved `setup` list through its own list
+  runner (allowlisted environment, plan output, cancel), before the loop's `setup`, once per attempt.
+  `chat` runs it when it creates a worktree (chats, schedules, added repositories) and on each later turn that
+  reuses one; unapproved is a notice, a failure fails the turn (an added repository: a warning) and rolls back
+  only a worktree that call made. Every removal runs the approved `teardown` list first (`tear_down`): the
+  cleanup reaper in `loop` (before it takes the repository lock), scheduled-run cleanup and rollbacks in `chat`.
+  Unapproved or failing keeps the worktree, except in a rollback, which goes on; after it runs, the guards are
+  checked again.
 - `textgen`: background text generation (plan 01a23a7f): `TextGen::generate(kind, context)` for a chat title,
   a branch slug, a commit message or a pull request's title and body, from whichever `Generator` settings
   chose. It fails soft: no generator, an error, a timeout or an unusable answer is `None`, and the caller

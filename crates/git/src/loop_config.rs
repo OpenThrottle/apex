@@ -93,9 +93,13 @@ pub fn parse(text: &str) -> Result<LoopFile, String> {
         .as_object()
         .ok_or_else(|| format!("{CONFIG_PATH} must be a JSON object"))?;
     Ok(LoopFile {
-        setup: block(object.get("setup"), "setup")?,
-        validation: block(object.get("validation"), "validation")?,
-        final_validation: block(object.get("finalValidation"), "finalValidation")?,
+        setup: block(CONFIG_PATH, object.get("setup"), "setup")?,
+        validation: block(CONFIG_PATH, object.get("validation"), "validation")?,
+        final_validation: block(
+            CONFIG_PATH,
+            object.get("finalValidation"),
+            "finalValidation",
+        )?,
         skip_validation_before_final: skip_before_final(object.get("validation"))?,
     })
 }
@@ -113,16 +117,22 @@ fn skip_before_final(validation: Option<&Value>) -> Result<bool, String> {
     })
 }
 
-fn block(value: Option<&Value>, name: &str) -> Result<Option<FileList>, String> {
+/// One `{ "commands": [..], "timeoutMinutes": n }` block called `name` in `file`, which errors
+/// name. Shared with `worktree.json`.
+pub(crate) fn block(
+    file: &str,
+    value: Option<&Value>,
+    name: &str,
+) -> Result<Option<FileList>, String> {
     let Some(value) = value.filter(|value| !value.is_null()) else {
         return Ok(None);
     };
     let object = value
         .as_object()
-        .ok_or_else(|| format!("{CONFIG_PATH}: \"{name}\" must be an object"))?;
+        .ok_or_else(|| format!("{file}: \"{name}\" must be an object"))?;
     let mut list = FileList::default();
     if let Some(commands) = object.get("commands").filter(|value| !value.is_null()) {
-        let bad = || format!("{CONFIG_PATH}: \"{name}.commands\" must be an array of strings");
+        let bad = || format!("{file}: \"{name}.commands\" must be an array of strings");
         for entry in commands.as_array().ok_or_else(bad)? {
             let text = entry.as_str().ok_or_else(bad)?;
             if !text.trim().is_empty() {
@@ -141,7 +151,7 @@ fn block(value: Option<&Value>, name: &str) -> Result<Option<FileList>, String> 
                 .and_then(|minutes| u32::try_from(minutes).ok())
                 .ok_or_else(|| {
                     format!(
-                        "{CONFIG_PATH}: \"{name}.timeoutMinutes\" must be a whole number of at least 1"
+                        "{file}: \"{name}.timeoutMinutes\" must be a whole number of at least 1"
                     )
                 })?,
         );
@@ -258,11 +268,7 @@ mod tests {
         assert_eq!(
             list(file.setup),
             Some((
-                strings(&[
-                    "bash skills/ot-loop-apex/scripts/check-disk-space.sh",
-                    "bash skills/ot-skill-sync/scripts/sync.sh",
-                    "sh .worktree/seed-target.sh",
-                ]),
+                strings(&["bash skills/ot-loop-apex/scripts/check-disk-space.sh"]),
                 Some(5)
             ))
         );

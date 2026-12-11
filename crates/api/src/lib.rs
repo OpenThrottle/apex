@@ -2013,15 +2013,16 @@ pub trait OtApi {
     ) -> RpcResult<WorktreeSettingsState>;
 
     /// The repository's own worktree commands (OT plan a2a61f62, decision 14): the `create` and
-    /// `remove` commands read now from `.openthrottle/worktree.json` in its primary checkout, each
-    /// with its hash and whether the user has approved exactly that text. An unapproved command
-    /// is never run: the built-in `git worktree` is used instead. A repository that does not
-    /// exist is `NOT_FOUND`.
+    /// `remove` commands and the `setup` and `teardown` lists read now from
+    /// `.openthrottle/worktree.json` in its primary checkout, each with its hash and whether the
+    /// user has approved exactly that text. Nothing unapproved is ever run; for `create` and
+    /// `remove` the built-in `git worktree` is used instead. A repository that does not exist is
+    /// `NOT_FOUND`.
     #[method(name = "worktree.commands", param_kind = map)]
     async fn worktree_commands(&self, repository_id: RepositoryId) -> RpcResult<WorktreeCommands>;
 
-    /// Approve the repository's `kind` command. The file is read again and the approval is
-    /// stored only when the command now in it hashes to `hash` (`INVALID` otherwise: it changed,
+    /// Approve the repository's `kind` command or list. The file is read again and the approval
+    /// is stored only when what is now in it hashes to `hash` (`INVALID` otherwise: it changed,
     /// review it again); a new approval replaces the earlier one of that kind. Local clients only
     /// (never an agent). Returns what `worktree.commands` would and records a change event.
     #[method(name = "worktree.approveCommand", param_kind = map)]
@@ -2032,8 +2033,8 @@ pub trait OtApi {
         hash: String,
     ) -> RpcResult<WorktreeCommands>;
 
-    /// Withdraw the approval of the repository's `kind` command; the built-in `git worktree` is
-    /// used again. Local clients only (never an agent). Returns what `worktree.commands` would and
+    /// Withdraw the approval of the repository's `kind` command or list; it no longer runs (for
+    /// `create` and `remove` the built-in `git worktree` is used again). Local clients only (never an agent). Returns what `worktree.commands` would and
     /// records a change event.
     #[method(name = "worktree.revokeCommand", param_kind = map)]
     async fn worktree_revoke_command(

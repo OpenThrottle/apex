@@ -53,9 +53,29 @@ struct CommandRow {
     repository_id: RepositoryId,
     create: Option<String>,
     remove: Option<String>,
-    approved_create: Option<String>,
-    approved_remove: Option<String>,
+    setup: Option<ListRow>,
+    teardown: Option<ListRow>,
+    /// The approved hash of each kind.
+    approved: HashMap<WorktreeCommandKind, String>,
     warnings: Vec<String>,
+}
+
+/// One command list of the file.
+#[derive(Clone, Debug)]
+struct ListRow {
+    /// One per line.
+    commands: String,
+    timeout_minutes: u32,
+}
+
+impl ListRow {
+    /// `None` when there is nothing to run.
+    fn new(commands: &[&str], timeout_minutes: u32) -> Option<Self> {
+        (!commands.is_empty()).then(|| Self {
+            commands: commands.join("\n"),
+            timeout_minutes,
+        })
+    }
 }
 
 /// A stable stand-in for the command's SHA-256.
@@ -114,8 +134,15 @@ pub(super) fn seed(state: &mut State) {
             repository_id: apex.id,
             create: Some("scripts/new-worktree.sh \"$OT_PATH\" \"$OT_BRANCH\"".to_owned()),
             remove: Some("scripts/remove-worktree.sh \"$OT_PATH\"".to_owned()),
-            approved_create: None,
-            approved_remove: None,
+            setup: ListRow::new(
+                &[
+                    "bash skills/ot-skill-sync/scripts/sync.sh",
+                    "bash scripts/seed-target.sh",
+                ],
+                5,
+            ),
+            teardown: ListRow::new(&["docker compose down", "bash scripts/stop-servers.sh"], 5),
+            approved: HashMap::new(),
             warnings: Vec::new(),
         });
     }
@@ -826,33 +853,32 @@ impl MemoryDaemon {
             .commands
             .iter()
             .find(|r| r.repository_id == repository_id);
-        let command = |kind, text: Option<&String>, approved: Option<&String>| {
+        let command = |kind, text: Option<&String>, timeout_minutes| {
             text.map(|text| {
                 let hash = hash_of(text);
                 WorktreeCommand {
                     kind,
                     command: text.clone(),
-                    approved: approved == Some(&hash),
+                    approved: row.and_then(|r| r.approved.get(&kind)) == Some(&hash),
                     hash,
+                    timeout_minutes,
                 }
             })
         };
+        let list = |kind, list: Option<&ListRow>| {
+            command(
+                kind,
+                list.map(|l| &l.commands),
+                list.map(|l| l.timeout_minutes),
+            )
+        };
         Ok(WorktreeCommands {
             repository_id,
-            create: row.and_then(|r| {
-                command(
-                    WorktreeCommandKind::Create,
-                    r.create.as_ref(),
-                    r.approved_create.as_ref(),
-                )
-            }),
-            remove: row.and_then(|r| {
-                command(
-                    WorktreeCommandKind::Remove,
-                    r.remove.as_ref(),
-                    r.approved_remove.as_ref(),
-                )
-            }),
+            create: row.and_then(|r| command(WorktreeCommandKind::Create, r.create.as_ref(), None)),
+            remove: row.and_then(|r| command(WorktreeCommandKind::Remove, r.remove.as_ref(), None)),
+            setup: row.and_then(|r| list(WorktreeCommandKind::WorktreeSetup, r.setup.as_ref())),
+            teardown: row
+                .and_then(|r| list(WorktreeCommandKind::WorktreeTeardown, r.teardown.as_ref())),
             warnings: row.map(|r| r.warnings.clone()).unwrap_or_default(),
         })
     }
@@ -872,6 +898,8 @@ impl MemoryDaemon {
         let wanted = match kind {
             WorktreeCommandKind::Create => current.create,
             WorktreeCommandKind::Remove => current.remove,
+            WorktreeCommandKind::WorktreeSetup => current.setup,
+            WorktreeCommandKind::WorktreeTeardown => current.teardown,
         };
         if wanted.as_ref().map(|c| c.hash.as_str()) != Some(hash) {
             return Err(invalid(
@@ -884,10 +912,7 @@ impl MemoryDaemon {
             .iter_mut()
             .find(|r| r.repository_id == id)
         {
-            match kind {
-                WorktreeCommandKind::Create => row.approved_create = Some(hash.to_owned()),
-                WorktreeCommandKind::Remove => row.approved_remove = Some(hash.to_owned()),
-            }
+            row.approved.insert(kind, hash.to_owned());
         }
         Self::publish(&mut state, ot_client::Change::RepositoryChanged(id));
         Self::commands_of(&state, id)
@@ -906,10 +931,7 @@ impl MemoryDaemon {
             .iter_mut()
             .find(|r| r.repository_id == id)
         {
-            match kind {
-                WorktreeCommandKind::Create => row.approved_create = None,
-                WorktreeCommandKind::Remove => row.approved_remove = None,
-            }
+            row.approved.remove(&kind);
         }
         Self::publish(&mut state, ot_client::Change::RepositoryChanged(id));
         Self::commands_of(&state, id)
@@ -932,10 +954,41 @@ impl MemoryDaemon {
             repository_id,
             create: create.map(str::to_owned),
             remove: remove.map(str::to_owned),
-            approved_create: None,
-            approved_remove: None,
+            setup: None,
+            teardown: None,
+            approved: HashMap::new(),
             warnings: warnings.iter().map(|w| (*w).to_owned()).collect(),
         });
+    }
+
+    /// Give a repository `setup` and `teardown` lists (an empty one is none), keeping its other
+    /// commands and every approval, as an edit of the file does.
+    pub fn set_worktree_lists(
+        &self,
+        repository_id: RepositoryId,
+        setup: &[&str],
+        teardown: &[&str],
+        timeout_minutes: u32,
+    ) {
+        let mut state = self.state();
+        let commands = &mut state.multi.commands;
+        let index = commands
+            .iter()
+            .position(|r| r.repository_id == repository_id)
+            .unwrap_or_else(|| {
+                commands.push(CommandRow {
+                    repository_id,
+                    create: None,
+                    remove: None,
+                    setup: None,
+                    teardown: None,
+                    approved: HashMap::new(),
+                    warnings: Vec::new(),
+                });
+                commands.len() - 1
+            });
+        commands[index].setup = ListRow::new(setup, timeout_minutes);
+        commands[index].teardown = ListRow::new(teardown, timeout_minutes);
     }
 
     // ----- rewind -----

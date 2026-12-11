@@ -7,6 +7,10 @@
 //! clean, nothing unsettled using it), and every decision, refusals included, is recorded as a
 //! `worktree.removed`, `worktree.refused` or `worktree.wouldRemove` event.
 //!
+//! Before a removal the worktree's approved `teardown` list runs ([`ot_git::custom_worktree`]),
+//! and the guards are checked again after it. A list that is not approved, or that fails, is a
+//! refusal.
+//!
 //! Build output is the one thing freed without removing a worktree: see
 //! [`Reaper::free_build_output`], which runs in the same pass whatever the three policies say.
 //!
@@ -35,7 +39,7 @@ use tokio_util::sync::CancellationToken;
 use crate::forge::{ForgeError, ForgeRegistry, PullRequestState};
 use crate::hooks::MANAGED_EXCLUDE;
 use crate::worktree;
-use ot_git::custom_worktree::{CommandRunner, RemoveTarget, remove_with_custom};
+use ot_git::custom_worktree::{CommandRunner, RemoveTarget, remove_with_custom, tear_down};
 use ot_git::{Git, GitError, delete_branch, is_ancestor, is_dirty};
 
 /// The job kind of a cleanup pass.
@@ -532,8 +536,9 @@ impl Reaper {
     /// Refuses (as an entry, not an error) a checkout that is not a managed worktree, one with
     /// uncommitted changes, one an unsettled plan run uses and one a chat turn is running or
     /// queued in, whatever the settings say. Otherwise, unless `mode` is a preview or the
-    /// repository's dry run is on, it runs `git worktree remove` (never `--force`) from the
-    /// primary checkout, then `git worktree prune`, then deregisters the checkout. The branch is
+    /// repository's dry run is on, it runs the worktree's `teardown` list, checks the guards
+    /// again, runs `git worktree remove` (never `--force`) from the primary checkout, then
+    /// `git worktree prune`, then deregisters the checkout. The branch is
     /// kept unless "also delete merged branches" is on and the branch is proven merged: `proof`,
     /// or found here when the caller has none.
     ///
@@ -695,30 +700,36 @@ impl Reaper {
             }
         };
         // Guards for every worktree before any is touched: one refusal keeps the whole thread.
-        let mut guarded = Vec::with_capacity(members.len());
-        for (member, member_repository) in members {
-            match self.guard(member, now, cancel).await? {
-                Ok(found) => guarded.push(found),
-                Err(why) => return Ok(Outcome::Refused(named(why, member_repository))),
-            }
-            // A thread is merged when every one of its branches is.
-            if several
-                && policy == CleanupPolicy::Merged
-                && member.id != checkout.id
-                && let Some(branch) = member.branch.as_deref()
-                && self
-                    .merge_proof(member_repository, member, branch, cancel)
-                    .await?
-                    .is_none()
-            {
-                return Ok(Outcome::Refused(named(
-                    format!("{branch} is not merged"),
-                    member_repository,
-                )));
-            }
-        }
+        let mut guarded = match self
+            .guard_members(members, policy, Some(checkout.id), now, cancel)
+            .await?
+        {
+            Ok(guarded) => guarded,
+            Err(why) => return Ok(Outcome::Refused(why)),
+        };
         if mode == ReapMode::Preview || settings.dry_run {
             return Ok(Outcome::WouldRemove);
+        }
+
+        // Every teardown before any removal, so one that fails keeps the whole thread. No
+        // repository lock is held: a script may take minutes.
+        let mut torn_down = false;
+        for ((member, member_repository), found) in members.iter().zip(&guarded) {
+            match self.tear_down_member(member, found, cancel).await? {
+                Ok(ran) => torn_down |= ran,
+                Err(why) => return Ok(Outcome::Refused(named(why, member_repository))),
+            }
+        }
+        // Anything may have happened while they ran, new commits included: look again, and
+        // trust no merge proof from before.
+        if torn_down {
+            guarded = match self
+                .guard_members(members, policy, None, now, cancel)
+                .await?
+            {
+                Ok(guarded) => guarded,
+                Err(why) => return Ok(Outcome::Refused(why)),
+            };
         }
 
         let mut notes = Vec::with_capacity(members.len());
@@ -728,7 +739,7 @@ impl Reaper {
             } else {
                 self.settings(member_repository.id).await?
             };
-            let member_proof = if member.id == checkout.id {
+            let member_proof = if member.id == checkout.id && !torn_down {
                 proof
             } else {
                 None
@@ -740,6 +751,7 @@ impl Reaper {
                     member,
                     &found,
                     member_proof,
+                    torn_down.then_some(now),
                     cancel,
                 )
                 .await?
@@ -759,8 +771,83 @@ impl Reaper {
         Ok(Outcome::Removed(notes.join("; ")))
     }
 
+    /// [`Self::guard`] for every one of `members` and, for the merged policy, that each branch
+    /// but `proven`'s is merged (a thread is merged when every one of its branches is).
+    /// `Ok(Err(why))` is a refusal, naming the repository when there are several.
+    async fn guard_members(
+        &self,
+        members: &[(Checkout, Repository)],
+        policy: CleanupPolicy,
+        proven: Option<CheckoutId>,
+        now: UnixMillis,
+        cancel: &CancellationToken,
+    ) -> Result<Result<Vec<Guarded>, String>, ReapError> {
+        let named = |why: String, repository: &Repository| {
+            if members.len() > 1 {
+                format!("{}: {why}", repository.name)
+            } else {
+                why
+            }
+        };
+        let mut guarded = Vec::with_capacity(members.len());
+        for (member, member_repository) in members {
+            match self.guard(member, now, cancel).await? {
+                Ok(found) => guarded.push(found),
+                Err(why) => return Ok(Err(named(why, member_repository))),
+            }
+            if policy == CleanupPolicy::Merged
+                && proven != Some(member.id)
+                && let Some(branch) = member.branch.as_deref()
+                && self
+                    .merge_proof(member_repository, member, branch, cancel)
+                    .await?
+                    .is_none()
+            {
+                return Ok(Err(named(
+                    format!("{branch} is not merged"),
+                    member_repository,
+                )));
+            }
+        }
+        Ok(Ok(guarded))
+    }
+
+    /// Run one guarded worktree's approved `teardown` list: `Ok(Ok(true))` when commands ran,
+    /// `Ok(Err(why))` when the worktree must be kept.
+    async fn tear_down_member(
+        &self,
+        checkout: &Checkout,
+        guarded: &Guarded,
+        cancel: &CancellationToken,
+    ) -> Result<Result<bool, String>, ReapError> {
+        let Some(primary) = &guarded.primary else {
+            return Ok(Ok(false));
+        };
+        let approved = self
+            .store
+            .worktree_command_approved_hash(
+                checkout.repository_id,
+                WorktreeCommandKind::WorktreeTeardown,
+            )
+            .await?;
+        let runner = CommandRunner::new(ot_agents::search_path::host_env());
+        let target = RemoveTarget {
+            primary,
+            path: &checkout.path,
+            branch: checkout.branch.as_deref().unwrap_or_default(),
+            force: false,
+        };
+        match tear_down(&runner, target, approved.as_deref(), cancel).await {
+            Ok(ran) => Ok(Ok(ran)),
+            Err(GitError::Cancelled) => Err(ReapError::Cancelled),
+            Err(err) => Ok(Err(err.to_string())),
+        }
+    }
+
     /// Remove one guarded worktree: `git worktree remove` (never forced), prune, deregister, and
-    /// the branch when the settings and a merge proof allow. `Ok(Err(why))` is a refusal.
+    /// the branch when the settings and a merge proof allow. With `recheck` (a teardown ran) the
+    /// guards are checked once more under the repository lock. `Ok(Err(why))` is a refusal.
+    #[allow(clippy::too_many_arguments)]
     async fn remove_member(
         &self,
         repository: &Repository,
@@ -768,6 +855,7 @@ impl Reaper {
         checkout: &Checkout,
         guarded: &Guarded,
         proof: Option<MergeProof>,
+        recheck: Option<UnixMillis>,
         cancel: &CancellationToken,
     ) -> Result<Result<String, String>, ReapError> {
         let Guarded {
@@ -790,6 +878,11 @@ impl Reaper {
             Some(primary) => Some(ot_git::lock_repository(primary, cancel).await?),
             None => None,
         };
+        if let Some(now) = recheck
+            && let Err(why) = self.guard(checkout, now, cancel).await?
+        {
+            return Ok(Err(why));
+        }
         if *folder_exists && let Some(primary) = primary {
             // The repository's own approved `remove` command runs in place of git when it has
             // one (OT plan a2a61f62, decision 15); one that fails keeps the worktree.

@@ -1829,6 +1829,141 @@ async fn a_red_setup_fails_the_run_before_any_task() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Commit `.openthrottle/worktree.json` with these `setup` commands on `main`.
+fn commit_worktree_setup(scratch: &Scratch, commands: &[String]) -> anyhow::Result<()> {
+    std::fs::create_dir_all(scratch.repo.join(".openthrottle"))?;
+    std::fs::write(
+        scratch.repo.join(".openthrottle/worktree.json"),
+        json!({ "setup": { "commands": commands } }).to_string(),
+    )?;
+    git(&scratch.repo, &["add", ".openthrottle/worktree.json"])?;
+    git(
+        &scratch.repo,
+        &["commit", "-q", "-m", "chore: worktree setup"],
+    )?;
+    Ok(())
+}
+
+/// Approve the committed file's `setup` list, as the settings page does.
+async fn approve_worktree_setup(client: &Client, repository: &Repository) -> anyhow::Result<()> {
+    let setup = client
+        .worktree_commands(repository.id)
+        .await?
+        .setup
+        .context("no setup list")?;
+    client
+        .worktree_approve_command(repository.id, setup.kind, setup.hash)
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn worktree_setup_runs_before_the_loops_own_setup_and_again_in_a_reused_worktree()
+-> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let log = scratch.fake.join("order");
+    commit_worktree_setup(
+        &scratch,
+        &[format!(
+            r#"echo "worktree|$OT_REPO_PATH|$OT_WORKTREE_PATH|$OT_BRANCH|$(pwd -P)" >> '{}'"#,
+            log.display()
+        )],
+    )?;
+    let claude = slot_claude(&scratch)?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    approve_worktree_setup(&client, &repository).await?;
+    let run_config = json!({"run": {
+        "setupCommands": [format!("echo loop >> '{}'", log.display())]
+    }});
+    let mut worktrees = Vec::new();
+    let mut expected = Vec::new();
+    for title in ["Slot one", "Slot two"] {
+        let (plan, _) = loop_plan_titled(
+            title,
+            &client,
+            &repository,
+            &["First", "Second"],
+            Some(run_config.clone()),
+        )
+        .await?;
+        let run = wait_until_settled(&client, start(&client, &plan).await?.id).await?;
+        assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+        let worktree = run.checkout.context("no checkout")?;
+        let branch = run.branch.context("no branch")?;
+        expected.push(format!(
+            "worktree|{}|{worktree}|{branch}|{worktree}",
+            scratch.repo.display()
+        ));
+        expected.push("loop".to_owned());
+        worktrees.push(worktree);
+    }
+    assert_eq!(worktrees[0], worktrees[1], "the second run reused it");
+    // Once per run, not per task, and ahead of the loop's own setup both times.
+    assert_eq!(lines_of(&log), expected);
+    Ok(())
+}
+
+#[tokio::test]
+async fn unapproved_worktree_setup_refuses_the_run_and_leaves_the_plan_alone() -> anyhow::Result<()>
+{
+    let scratch = Scratch::new()?;
+    let ran = scratch.fake.join("ran");
+    commit_worktree_setup(&scratch, &[format!("touch '{}'", ran.display())])?;
+    let claude = scratch.fake_claude(r#"cat "$FAKE/success.out""#)?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    let (plan, _) = loop_plan(&client, &repository, &["Never started"], None).await?;
+    let before = client.plan_get(plan.id).await?.map(|p| p.status);
+    let run = wait_until_settled(&client, start(&client, &plan).await?.id).await?;
+    assert_eq!(run.status, RunStatus::Failed, "{run:?}");
+    let reason = run.settled_reason.clone().unwrap_or_default();
+    assert!(
+        reason.contains("the setup list in .openthrottle/worktree.json has not been approved"),
+        "{reason}"
+    );
+    assert!(!ran.exists(), "nothing ran");
+    assert!(scratch.calls()?.is_empty(), "the agent never ran");
+    assert_eq!(client.plan_get(plan.id).await?.map(|p| p.status), before);
+    let after = client.task_list_by_plan(plan.id).await?;
+    assert_eq!(after[0].status, WorkStatus::Pending);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_red_worktree_setup_fails_the_run_with_its_output() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let ran = scratch.fake.join("ran");
+    commit_worktree_setup(&scratch, &["echo setup-marker >&2; false".to_owned()])?;
+    let claude = scratch.fake_claude(r#"cat "$FAKE/success.out""#)?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    approve_worktree_setup(&client, &repository).await?;
+    let (plan, _) = loop_plan(
+        &client,
+        &repository,
+        &["Never started"],
+        Some(json!({"run": {"setupCommands": [format!("touch '{}'", ran.display())]}})),
+    )
+    .await?;
+    let before = client.plan_get(plan.id).await?.map(|p| p.status);
+    let run = wait_until_settled(&client, start(&client, &plan).await?.id).await?;
+    assert_eq!(run.status, RunStatus::Failed, "{run:?}");
+    let reason = run.settled_reason.clone().unwrap_or_default();
+    assert!(
+        reason.starts_with("worktree setup failed: `echo setup-marker >&2; false` exited 1"),
+        "{reason}"
+    );
+    assert!(reason.contains("setup-marker"), "{reason}");
+    assert!(!ran.exists(), "the loop's own setup never ran");
+    assert!(scratch.calls()?.is_empty(), "the agent never ran");
+    assert_eq!(client.plan_get(plan.id).await?.map(|p| p.status), before);
+    Ok(())
+}
+
 /// Commit `.openthrottle/ot-loop.json` with `text` on the scratch repository's `main`.
 fn commit_loop_file(scratch: &Scratch, text: &str) -> anyhow::Result<()> {
     std::fs::create_dir_all(scratch.repo.join(".openthrottle"))?;
@@ -2430,6 +2565,8 @@ async fn nothing_configured_runs_without_validation_and_says_so_first() -> anyho
         "{:?}",
         chunks[0]
     );
+    // Without a `.openthrottle/worktree.json` there is no worktree setup either.
+    assert!(!has_line(&chunks, None, "worktree setup"), "{chunks:?}");
     Ok(())
 }
 

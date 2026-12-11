@@ -1087,8 +1087,9 @@ fn WorktreesSection(view: WorktreeSettingsView) -> Element {
     }
 }
 
-/// A repository's own worktree commands from `.openthrottle/worktree.json` (OT plan a2a61f62): the
-/// exact text each runs, whether it is approved, and Approve or Revoke. A command never runs until
+/// A repository's own worktree commands and `setup` and `teardown` lists from
+/// `.openthrottle/worktree.json` (OT plan a2a61f62): the exact text each runs, a list's timeout,
+/// whether it is approved, and Approve or Revoke. A command never runs until
 /// the user approved this text; a file that changed since needs approving again.
 #[component]
 fn WorktreeCommands(view: WorktreeCommandsView) -> Element {
@@ -1113,6 +1114,9 @@ fn WorktreeCommands(view: WorktreeCommandsView) -> Element {
                                 }
                                 div { class: "ws-row-desc", "{row.description}" }
                                 pre { class: "code", aria_label: "{row.label}", "{row.command}" }
+                                if let Some(timeout) = &row.timeout_label {
+                                    div { class: "ws-row-desc", "{timeout}" }
+                                }
                             }
                             div { class: "ws-row-control ws-row-actions",
                                 if row.approved {

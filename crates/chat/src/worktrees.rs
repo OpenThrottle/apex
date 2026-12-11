@@ -28,22 +28,31 @@
 //! checkout's `.openthrottle/worktree.json` has a `create` command and the user approved exactly
 //! that text, [`create_repo_worktree`] runs it in place of `git worktree add`, then checks the
 //! result is a git working tree on the branch. Without approval git is used and the turn gets a
-//! notice. A rollback (and every other removal) runs an approved `remove` command the same way.
+//! notice. A rollback (and every other removal) runs an approved `remove` command the same way,
+//! after the worktree's approved `teardown` list; in a rollback that list is best effort.
+//!
+//! **Setup** (decisions 2, 3, 4 and 8 of the worktree setup plan): once the worktree is there,
+//! [`create_repo_worktree`] runs the approved `setup` list from the worktree's own
+//! `.openthrottle/worktree.json`, and a later turn that reuses the worktree runs it again
+//! ([`set_up_reused_worktrees`]). Without approval the worktree is kept and the turn gets a
+//! notice. A command that fails is the error, with its output; a worktree this call made is
+//! rolled back, one that was already there stays.
 
 use std::path::{Path, PathBuf};
 
 use ot_api::domain::{WorktreeSettings, expand_home};
 use ot_git::custom_worktree::{
-    CommandContext, CommandError, CommandKind, CommandRunner, Decision, RemoveTarget,
-    clean_failed_create, decide, read_config, remove_with_custom, verify_worktree,
+    CONFIG_PATH, CommandContext, CommandError, CommandKind, CommandRunner, Decision, ListDecision,
+    ListKind, RemoveTarget, clean_failed_create, decide, decide_list, read_config,
+    remove_with_custom, tear_down, verify_worktree,
 };
 use ot_git::{
     Git, GitError, Placement, base_ref, delete_branch, prepare, resolves, slug, submodule_paths,
     valid_branch,
 };
 use ot_store::domain::{
-    ChatTurnId, Checkout, CheckoutKind, NewCheckout, Repository, RepositoryId, WorktreeCommandKind,
-    WorktreeRequest,
+    ChatTurnId, Checkout, CheckoutId, CheckoutKind, NewCheckout, Repository, RepositoryId,
+    WorktreeCommandKind, WorktreeRequest,
 };
 use ot_store::{Store, StoreError};
 use tokio_util::sync::CancellationToken;
@@ -95,8 +104,9 @@ impl From<StoreError> for WorktreeError {
 }
 
 /// A line for a turn to show as a warning. `unapproved_create` names the repository when the line
-/// is that its own `create` command was not used because it is not approved, so the warning event
-/// carries it as a field instead of leaving clients to read the text (OT plan a2a61f62).
+/// is that its own `create` command or `setup` list was not run because it is not approved, so the
+/// warning event carries it as a field instead of leaving clients to read the text (OT plan
+/// a2a61f62).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notice {
     pub text: String,
@@ -176,7 +186,7 @@ pub struct MadeWorktree {
 /// worktree was made, it is removed again (and the branch, if this call created it).
 ///
 /// The repository's own approved `create` command, if it has one, makes the worktree instead of
-/// git (see the module docs).
+/// git, and its approved `setup` list then runs in it (see the module docs).
 pub async fn create_repo_worktree(
     store: &Store,
     git: &Git,
@@ -275,6 +285,32 @@ pub async fn create_repo_worktree_with(
         }
     };
     let branch_created = created && !existed;
+    match run_setup(store, runner, repository, primary, &path, branch, cancel).await {
+        Ok(more) => {
+            // A file that cannot be read at all warns the same from both checkouts.
+            for notice in more {
+                if !notices.contains(&notice) {
+                    notices.push(notice);
+                }
+            }
+        }
+        Err(err) => {
+            if created {
+                undo_made(
+                    store,
+                    git,
+                    runner,
+                    repository.id,
+                    &path,
+                    primary,
+                    branch,
+                    branch_created,
+                )
+                .await;
+            }
+            return Err(err);
+        }
+    }
     let registered = store
         .register_checkout(NewCheckout {
             repository_id: repository.id,
@@ -297,17 +333,126 @@ pub async fn create_repo_worktree_with(
         }),
         Err(err) => {
             if created {
-                let mut gone = path_only(&path, primary, branch, branch_created);
-                gone.remove_hash = store
-                    .worktree_command_approved_hash(repository.id, WorktreeCommandKind::Remove)
-                    .await
-                    .ok()
-                    .flatten();
-                undo_git(git, runner, &gone).await;
+                undo_made(
+                    store,
+                    git,
+                    runner,
+                    repository.id,
+                    &path,
+                    primary,
+                    branch,
+                    branch_created,
+                )
+                .await;
             }
             Err(err.into())
         }
     }
+}
+
+/// [`undo_git`] for a worktree that has no checkout row yet.
+#[allow(clippy::too_many_arguments)]
+async fn undo_made(
+    store: &Store,
+    git: &Git,
+    runner: &CommandRunner,
+    repository: RepositoryId,
+    path: &Path,
+    primary: &Path,
+    branch: &str,
+    branch_created: bool,
+) {
+    let mut undo = path_only(path, primary, branch, branch_created);
+    undo.read_approvals(store, repository).await;
+    undo_git(git, runner, &undo).await;
+}
+
+/// Run the `setup` list of `worktree`'s own `.openthrottle/worktree.json`, if the user approved
+/// exactly these commands for the repository. A list that is not approved, or a file that cannot
+/// be read, runs nothing and is a notice; a command that fails is the error.
+async fn run_setup(
+    store: &Store,
+    runner: &CommandRunner,
+    repository: &Repository,
+    primary: &Path,
+    worktree: &Path,
+    branch: &str,
+    cancel: &CancellationToken,
+) -> Result<Vec<Notice>, WorktreeError> {
+    let approved = store
+        .worktree_command_approved_hash(repository.id, WorktreeCommandKind::WorktreeSetup)
+        .await?;
+    let config = read_config(worktree);
+    match decide_list(&config, ListKind::Setup, approved.as_deref()) {
+        ListDecision::Absent => Ok(Vec::new()),
+        ListDecision::Malformed { why } => {
+            Ok(vec![Notice::text(format!("{}: {why}", repository.name))])
+        }
+        ListDecision::Unapproved { .. } => Ok(vec![Notice {
+            text: format!(
+                "{}: {CONFIG_PATH} has a setup list that is not approved; it was not run. Approve it in the repository's worktree settings.",
+                repository.name
+            ),
+            unapproved_create: Some(repository.id),
+        }]),
+        ListDecision::Approved { commands, timeout } => {
+            let ctx = CommandContext {
+                repo: primary,
+                worktree,
+                branch,
+                base_ref: "",
+            };
+            match runner.run_list(&commands, timeout, ctx, cancel).await {
+                Ok(()) => Ok(Vec::new()),
+                Err(err) if matches!(err.error, CommandError::Cancelled) => {
+                    Err(WorktreeError::Cancelled)
+                }
+                Err(err) => Err(WorktreeError::Failed(format!(
+                    "the repository's worktree setup failed: {err}"
+                ))),
+            }
+        }
+    }
+}
+
+/// Run setup again in each of a turn's targets that is a worktree the daemon made earlier (see
+/// [`run_setup`]'s rules). Other targets, and ones whose folder is gone, are left alone. Nothing
+/// is removed on a failure.
+pub async fn set_up_reused_worktrees(
+    store: &Store,
+    targets: &[CheckoutId],
+    cancel: &CancellationToken,
+) -> Result<Vec<Notice>, WorktreeError> {
+    let runner = CommandRunner::new(ot_agents::search_path::host_env());
+    let mut notices = Vec::new();
+    for id in targets {
+        let Some(checkout) = store.get_checkout(*id).await? else {
+            continue;
+        };
+        let path = Path::new(&checkout.path);
+        if checkout.kind != CheckoutKind::Worktree || !checkout.managed || !path.is_dir() {
+            continue;
+        }
+        let Some(repository) = store.get_repository(checkout.repository_id).await? else {
+            continue;
+        };
+        let Some(primary) = primary_checkout(store, repository.id).await? else {
+            continue;
+        };
+        let more = run_setup(
+            store,
+            &runner,
+            &repository,
+            Path::new(&primary.path),
+            path,
+            checkout.branch.as_deref().unwrap_or_default(),
+            cancel,
+        )
+        .await
+        .map_err(|err| name_repository(err, targets.len() > 1, &repository.name))?;
+        notices.extend(more);
+    }
+    Ok(notices)
 }
 
 /// Make the worktree with the repository's approved `create` command. Returns the path and
@@ -444,6 +589,23 @@ struct Undo {
     delete_branch: bool,
     /// The hash of the approved `remove` command, if the repository has one.
     remove_hash: Option<String>,
+    /// The hash of the approved `teardown` list, if the repository has one.
+    teardown_hash: Option<String>,
+}
+
+impl Undo {
+    /// Fill in the repository's approvals; one that cannot be read counts as none.
+    async fn read_approvals(&mut self, store: &Store, repository: RepositoryId) {
+        let approved = async |kind| {
+            store
+                .worktree_command_approved_hash(repository, kind)
+                .await
+                .ok()
+                .flatten()
+        };
+        self.remove_hash = approved(WorktreeCommandKind::Remove).await;
+        self.teardown_hash = approved(WorktreeCommandKind::WorktreeTeardown).await;
+    }
 }
 
 fn path_only(path: &Path, primary: &Path, branch: &str, delete_branch: bool) -> Undo {
@@ -453,12 +615,14 @@ fn path_only(path: &Path, primary: &Path, branch: &str, delete_branch: bool) -> 
         branch: branch.to_owned(),
         delete_branch,
         remove_hash: None,
+        teardown_hash: None,
     }
 }
 
 /// Remove a worktree this call made and the branch it created: with the repository's approved
-/// `remove` command when it has one, else git. Best effort: a failure is logged, since the caller
-/// is already returning the error that started the rollback.
+/// `remove` command when it has one, else git, after its approved `teardown` list. Best effort: a
+/// failure is logged and the rollback goes on, since the caller is already returning the error
+/// that started it.
 async fn undo_git(git: &Git, runner: &CommandRunner, undo: &Undo) {
     let cancel = CancellationToken::new();
     let path = undo.path.to_string_lossy();
@@ -468,6 +632,9 @@ async fn undo_git(git: &Git, runner: &CommandRunner, undo: &Undo) {
         branch: &undo.branch,
         force: true,
     };
+    if let Err(err) = tear_down(runner, target, undo.teardown_hash.as_deref(), &cancel).await {
+        tracing::warn!(%err, path = %path, "could not tear down a worktree while rolling back");
+    }
     if let Err(err) =
         remove_with_custom(git, runner, target, undo.remove_hash.as_deref(), &cancel).await
     {
@@ -502,11 +669,7 @@ async fn roll_back(
             one.checkout.branch.as_deref().unwrap_or_default(),
             one.branch_created,
         );
-        undo.remove_hash = store
-            .worktree_command_approved_hash(one.checkout.repository_id, WorktreeCommandKind::Remove)
-            .await
-            .ok()
-            .flatten();
+        undo.read_approvals(store, one.checkout.repository_id).await;
         undo_git(git, runner, &undo).await;
         if let Err(err) = store.deregister_checkout(&one.checkout.path).await {
             tracing::warn!(%err, path = %one.checkout.path, "could not deregister a checkout while rolling back");

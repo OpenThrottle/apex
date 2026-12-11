@@ -1,6 +1,6 @@
 //! The `worktree_command_approvals` table (OT plan a2a61f62, decisions 14 and 15): the user's
-//! approval of a repository's own worktree commands, one current row per (repository, kind),
-//! keyed on the hash of the exact command text.
+//! approval of a repository's own worktree commands and command lists, one current row per
+//! (repository, kind), keyed on the hash of the exact command text.
 //!
 //! The store only keeps what it is told. Whether a file's command matches an approval is decided
 //! by comparing hashes where the command would run.
@@ -31,7 +31,9 @@ impl Store {
             r#"SELECT kind AS "kind!", command_hash AS "command_hash!", command AS "command!",
                       approved_at AS "approved_at!"
                FROM worktree_command_approvals
-               WHERE repository_id = ?1 AND kind IN ('create', 'remove') ORDER BY kind"#,
+               WHERE repository_id = ?1
+                 AND kind IN ('create', 'remove', 'worktreeSetup', 'worktreeTeardown')
+               ORDER BY kind"#,
             key,
         )
         .fetch_all(&self.pool)

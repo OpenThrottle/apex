@@ -154,8 +154,8 @@ pub enum WorktreeInput {
     /// "Show more" under the recent cleanup list.
     LoadMoreCleanupLog,
     /// "Approve" on a worktree command of the shown repository (OT plan a2a61f62): `kind` is
-    /// `create` or `remove` ([`WorktreeCommandRowView::kind`]). The text approved is the text
-    /// shown, so a file that changed since is refused and read again.
+    /// [`WorktreeCommandRowView::kind`]. The text approved is the text shown, so a file that
+    /// changed since is refused and read again.
     ApproveCommand {
         kind: String,
     },
@@ -244,14 +244,18 @@ pub enum Event {
 /// One worktree command of a repository, ready to draw.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorktreeCommandRowView {
-    /// `create` or `remove`: what `ApproveCommand` and `RevokeCommand` take.
+    /// `create`, `remove`, `worktreeSetup` or `worktreeTeardown`: what `ApproveCommand` and
+    /// `RevokeCommand` take.
     pub kind: String,
-    /// "Create command" or "Remove command".
+    /// "Create command", "Setup commands" and so on.
     pub label: String,
     /// What it does: "Runs instead of git worktree add."
     pub description: String,
-    /// The exact text that runs, from `.openthrottle/worktree.json`.
+    /// The exact text that runs, from `.openthrottle/worktree.json`; for a list, each command
+    /// on its own line.
     pub command: String,
+    /// "Times out after 5 minutes", for a list.
+    pub timeout_label: Option<String>,
     pub approved: bool,
     /// "Approved", or "Needs approval".
     pub status_label: String,
@@ -269,7 +273,7 @@ pub struct WorktreeCommandRowView {
 pub struct WorktreeCommandsView {
     pub heading: String,
     pub description: String,
-    /// `create` first, then `remove`: only the ones the file has.
+    /// `create`, `setup`, `teardown`, then `remove`: only the ones the file has.
     pub rows: Vec<WorktreeCommandRowView>,
     /// What is wrong with the file or one of its values.
     pub warnings: Vec<String>,
@@ -842,14 +846,16 @@ impl WorktreesSettings {
                     self.commands = Some(commands);
                 }
                 let what = match kind {
-                    WorktreeCommandKind::Create => "create",
-                    WorktreeCommandKind::Remove => "remove",
+                    WorktreeCommandKind::Create => "create command",
+                    WorktreeCommandKind::Remove => "remove command",
+                    WorktreeCommandKind::WorktreeSetup => "setup commands",
+                    WorktreeCommandKind::WorktreeTeardown => "teardown commands",
                 };
                 vec![Effect::Toast(
                     if approve {
-                        Toast::success(format!("Approved the {what} command"))
+                        Toast::success(format!("Approved the {what}"))
                     } else {
-                        Toast::info(format!("Revoked the {what} command"))
+                        Toast::info(format!("Revoked the {what}"))
                     }
                     .with_key(format!("worktree-command-{repository_id}-{what}")),
                 )]
@@ -1185,6 +1191,8 @@ impl WorktreesSettings {
         match kind {
             WorktreeCommandKind::Create => commands.create.as_ref(),
             WorktreeCommandKind::Remove => commands.remove.as_ref(),
+            WorktreeCommandKind::WorktreeSetup => commands.setup.as_ref(),
+            WorktreeCommandKind::WorktreeTeardown => commands.teardown.as_ref(),
         }
         .map(|c| c.hash.clone())
     }
@@ -1214,6 +1222,14 @@ impl WorktreesSettings {
                     "Remove command",
                     "Runs instead of git worktree remove when a worktree of this repository is removed.",
                 ),
+                WorktreeCommandKind::WorktreeSetup => (
+                    "Setup commands",
+                    "Run in a worktree of this repository to make it usable.",
+                ),
+                WorktreeCommandKind::WorktreeTeardown => (
+                    "Teardown commands",
+                    "Run in a worktree of this repository before it is removed.",
+                ),
             };
             let busy = self.command_busy == Some(command.kind);
             WorktreeCommandRowView {
@@ -1221,6 +1237,10 @@ impl WorktreesSettings {
                 label: label.to_owned(),
                 description: description.to_owned(),
                 command: command.command.clone(),
+                timeout_label: command.timeout_minutes.map(|minutes| {
+                    let unit = if minutes == 1 { "minute" } else { "minutes" };
+                    format!("Times out after {minutes} {unit}")
+                }),
                 approved: command.approved,
                 status_label: if command.approved {
                     "Approved"
@@ -1241,7 +1261,8 @@ impl WorktreesSettings {
         };
         let rows: Vec<WorktreeCommandRowView> = commands
             .into_iter()
-            .flat_map(|c| c.create.iter().chain(c.remove.iter()))
+            .flat_map(|c| [&c.create, &c.setup, &c.teardown, &c.remove])
+            .flatten()
             .map(row)
             .collect();
         Some(WorktreeCommandsView {
@@ -3743,6 +3764,107 @@ mod tests {
         let commands = rig.view().commands.expect("commands");
         assert_eq!(commands.rows[0].command, "pnpm install --force");
         assert!(!commands.rows[0].approved);
+    }
+
+    #[test]
+    fn setup_and_teardown_lists_are_approved_and_revoked_each_on_its_own() {
+        let mut rig = Rig::new();
+        let apex = rig.apex;
+        rig.daemon.set_worktree_commands(apex, None, None, &[]);
+        rig.daemon
+            .set_worktree_lists(apex, &["pnpm install", "pnpm build"], &["pnpm stop"], 5);
+        rig.show(apex);
+        let rows = rig.view().commands.expect("commands").rows;
+        assert_eq!(
+            rows.iter()
+                .map(|r| (
+                    r.kind.as_str(),
+                    r.label.as_str(),
+                    r.command.as_str(),
+                    r.timeout_label.as_deref(),
+                    r.approved,
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "worktreeSetup",
+                    "Setup commands",
+                    "pnpm install\npnpm build",
+                    Some("Times out after 5 minutes"),
+                    false
+                ),
+                (
+                    "worktreeTeardown",
+                    "Teardown commands",
+                    "pnpm stop",
+                    Some("Times out after 5 minutes"),
+                    false
+                ),
+            ]
+        );
+
+        let approved = |rig: &Rig| {
+            rig.view()
+                .commands
+                .expect("commands")
+                .rows
+                .iter()
+                .map(|r| r.approved)
+                .collect::<Vec<_>>()
+        };
+        for (kind, after) in [
+            ("worktreeSetup", [true, false]),
+            ("worktreeTeardown", [true, true]),
+        ] {
+            rig.input(WorktreeInput::ApproveCommand {
+                kind: kind.to_owned(),
+            });
+            assert_eq!(approved(&rig), after);
+        }
+        rig.input(WorktreeInput::RevokeCommand {
+            kind: "worktreeSetup".to_owned(),
+        });
+        assert_eq!(approved(&rig), [false, true]);
+    }
+
+    #[test]
+    fn a_changed_list_needs_approval_again() {
+        let mut rig = Rig::new();
+        let apex = rig.apex;
+        rig.daemon.set_worktree_commands(apex, None, None, &[]);
+        rig.daemon
+            .set_worktree_lists(apex, &["pnpm install"], &[], 5);
+        rig.show(apex);
+        let approve = || WorktreeInput::ApproveCommand {
+            kind: "worktreeSetup".to_owned(),
+        };
+        rig.input(approve());
+        assert!(rig.view().commands.expect("commands").rows[0].approved);
+
+        // A new timeout alone keeps the approval.
+        rig.daemon
+            .set_worktree_lists(apex, &["pnpm install"], &[], 1);
+        rig.event(Event::Opened);
+        let row = &rig.view().commands.expect("commands").rows[0];
+        assert!(row.approved);
+        assert_eq!(
+            row.timeout_label.as_deref(),
+            Some("Times out after 1 minute")
+        );
+
+        // A new command does not.
+        rig.daemon
+            .set_worktree_lists(apex, &["pnpm install", "pnpm build"], &[], 1);
+        rig.event(Event::Opened);
+        let row = &rig.view().commands.expect("commands").rows[0];
+        assert!(!row.approved && row.can_approve);
+
+        // Approving what is on screen after the file changed again is refused and re-read.
+        rig.daemon.set_worktree_lists(apex, &["make"], &[], 1);
+        rig.input(approve());
+        let row = &rig.view().commands.expect("commands").rows[0];
+        assert_eq!(row.command, "make");
+        assert!(!row.approved);
     }
 
     #[test]

@@ -1804,6 +1804,7 @@ mod custom {
     use super::*;
     use ot_chat::worktrees::{RepoWorktree, WorktreeError, create_repo_worktree_with};
     use ot_git::custom_worktree::{CommandRunner, command_hash};
+    use ot_git::loop_config::list_hash;
     use ot_store::domain::WorktreeCommandKind;
 
     /// Makes the worktree with git itself, then leaves marks the tests look for.
@@ -2117,6 +2118,239 @@ mod custom {
                 .all(|c| c.kind == CheckoutKind::Primary)
         );
         assert!(!w.root.join("chat-cross").exists());
+        Ok(())
+    }
+
+    /// Logs each run beside the primary checkout, and fails while the worktree holds `fail`.
+    const SETUP: &str = r#"echo "$OT_BRANCH $(pwd)" >> "$OT_REPO_PATH/../setup-log"; if [ -e fail ]; then echo setup-broke; exit 1; fi"#;
+    /// Fails in a new worktree.
+    const BROKEN_SETUP: &str = "echo setup-broke; exit 1";
+
+    /// Commit a `setup` list, so that new worktrees check it out.
+    fn commit_setup(primary: &Path, command: &str) -> anyhow::Result<()> {
+        let dir = primary.join(".openthrottle");
+        std::fs::create_dir_all(&dir)?;
+        let config = serde_json::json!({ "setup": { "commands": [command] } });
+        std::fs::write(dir.join("worktree.json"), config.to_string())?;
+        git(primary, &["add", "-A"])?;
+        git(primary, &["commit", "-m", "setup"])?;
+        Ok(())
+    }
+
+    async fn approve_setup(w: &World, command: &str) -> anyhow::Result<()> {
+        let hash = list_hash(&[command.to_owned()]);
+        w.store
+            .approve_worktree_command(
+                w.repository,
+                WorktreeCommandKind::WorktreeSetup,
+                &hash,
+                command,
+            )
+            .await?;
+        Ok(())
+    }
+
+    fn setup_runs(w: &World) -> anyhow::Result<Vec<String>> {
+        let log = w.dir.path().canonicalize()?.join("setup-log");
+        Ok(std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect())
+    }
+
+    #[tokio::test]
+    async fn an_approved_setup_list_runs_in_the_new_worktree() -> anyhow::Result<()> {
+        let w = World::new(false).await?;
+        commit_setup(&w.primary, SETUP)?;
+        approve_setup(&w, SETUP).await?;
+        let made = make_one(&w, &runner()).await?;
+        assert!(made.notices.is_empty(), "{:?}", made.notices);
+        assert_eq!(
+            setup_runs(&w)?,
+            vec![format!("chat/custom {}", made.checkout.path)]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_unapproved_setup_list_is_not_run_and_the_turn_is_told() -> anyhow::Result<()> {
+        let w = World::new(false).await?;
+        commit_setup(&w.primary, SETUP)?;
+        let made = make_one(&w, &runner()).await?;
+        assert!(Path::new(&made.checkout.path).is_dir());
+        assert_eq!(made.notices.len(), 1, "{:?}", made.notices);
+        assert!(
+            made.notices[0].contains("setup list that is not approved"),
+            "{:?}",
+            made.notices
+        );
+        assert_eq!(made.notices[0].unapproved_create, Some(w.repository));
+        assert!(setup_runs(&w)?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_failing_setup_is_the_error_and_the_new_worktree_is_rolled_back() -> anyhow::Result<()>
+    {
+        let w = World::new(false).await?;
+        commit_setup(&w.primary, BROKEN_SETUP)?;
+        approve_setup(&w, BROKEN_SETUP).await?;
+        let err = make_one(&w, &runner()).await.err().context("must fail")?;
+        assert!(err.to_string().contains("setup-broke"), "{err}");
+        assert!(!w.root.join("apex-custom").exists());
+        assert_eq!(branches(&w.primary)?, vec!["main".to_owned()]);
+        assert_eq!(registered_worktrees(&w).await?, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_reused_worktree_is_set_up_again_and_survives_a_failure() -> anyhow::Result<()> {
+        let w = World::new(false).await?;
+        commit_setup(&w.primary, SETUP)?;
+        approve_setup(&w, SETUP).await?;
+        let made = make_one(&w, &runner()).await?;
+        let path = PathBuf::from(&made.checkout.path);
+        make_one(&w, &runner()).await?;
+        assert_eq!(setup_runs(&w)?.len(), 2);
+
+        std::fs::write(path.join("fail"), "")?;
+        let err = make_one(&w, &runner()).await.err().context("must fail")?;
+        assert!(err.to_string().contains("setup-broke"), "{err}");
+        assert!(path.join("fail").exists());
+        assert!(branch_exists(&w, "chat/custom")?);
+        assert_eq!(registered_worktrees(&w).await?, 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_later_turn_sets_the_chats_worktree_up_again() -> anyhow::Result<()> {
+        let w = World::new(false).await?;
+        commit_setup(&w.primary, SETUP)?;
+        approve_setup(&w, SETUP).await?;
+        let probe = Arc::new(Probe {
+            requests: Mutex::new(Vec::new()),
+            prompts: false,
+            allowed: false,
+        });
+        let first = w
+            .chat_turn(&set_request(w.repository, &[], "chat/again"))
+            .await?;
+        let first = run_turn(&w, &probe, &first).await?;
+        assert_eq!(recorded(&probe)?.len(), 1, "{:?}", first.outcome);
+        assert_eq!(setup_runs(&w)?.len(), 1);
+
+        let second = follow_up(&w, first.chat_id, "more").await?;
+        let second = run_turn(&w, &probe, &second).await?;
+        assert_eq!(recorded(&probe)?.len(), 2, "{:?}", second.outcome);
+        assert_eq!(setup_runs(&w)?.len(), 2);
+
+        let path = path_of(&w, second.targets[0]).await?;
+        std::fs::write(path.join("fail"), "")?;
+        let third = follow_up(&w, first.chat_id, "again").await?;
+        let third = run_turn(&w, &probe, &third).await?;
+        assert_eq!(third.status, TurnStatus::Failed);
+        assert!(
+            third
+                .outcome
+                .as_deref()
+                .is_some_and(|e| e.contains("setup-broke")),
+            "{:?}",
+            third.outcome
+        );
+        assert!(path.join("fail").exists(), "the worktree stays");
+        assert_eq!(recorded(&probe)?.len(), 2, "the agent did not run");
+        Ok(())
+    }
+
+    /// Commit a `setup` and a `teardown` list, so that new worktrees check them out.
+    fn commit_lists(primary: &Path, setup: Option<&str>, teardown: &str) -> anyhow::Result<()> {
+        let dir = primary.join(".openthrottle");
+        std::fs::create_dir_all(&dir)?;
+        let mut config = serde_json::json!({ "teardown": { "commands": [teardown] } });
+        if let Some(setup) = setup {
+            config["setup"] = serde_json::json!({ "commands": [setup] });
+        }
+        std::fs::write(dir.join("worktree.json"), config.to_string())?;
+        git(primary, &["add", "-A"])?;
+        git(primary, &["commit", "-m", "lists"])?;
+        git(primary, &["push", "origin", "main"])?;
+        Ok(())
+    }
+
+    async fn approve_teardown(w: &World, command: &str) -> anyhow::Result<()> {
+        let hash = list_hash(&[command.to_owned()]);
+        w.store
+            .approve_worktree_command(
+                w.repository,
+                WorktreeCommandKind::WorktreeTeardown,
+                &hash,
+                command,
+            )
+            .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_scheduled_worktree_goes_only_after_its_approved_teardown_succeeds()
+    -> anyhow::Result<()> {
+        let w = World::new(true).await?;
+        let schedule = w.schedule(None).await?;
+        // Fails until the file beside the primary checkout is there.
+        let teardown = r#"if [ ! -e "$OT_REPO_PATH/../ready" ]; then echo not-ready; exit 1; fi; pwd -P > "$OT_REPO_PATH/../torn-down""#;
+        commit_lists(&w.primary, None, teardown)?;
+        let one = settled(&w, &schedule, 1).await?;
+        let path = Path::new(&one.path).canonicalize()?;
+        let base = w.dir.path().canonicalize()?;
+
+        // Unapproved, then failing: kept both times, and the report says why.
+        for why in ["not approved", "not-ready"] {
+            let report = scheduled_worktrees::remove(&w.store, &w.git, &[one.id], false).await?;
+            assert!(report.removed.is_empty());
+            assert_eq!(report.kept.len(), 1, "{:?}", report.kept);
+            assert!(report.kept[0].reason.contains(why), "{:?}", report.kept);
+            assert!(path.is_dir());
+            assert!(w.store.get_checkout(one.id).await?.is_some());
+            approve_teardown(&w, teardown).await?;
+        }
+
+        std::fs::write(base.join("ready"), "")?;
+        let report = scheduled_worktrees::remove(&w.store, &w.git, &[one.id], false).await?;
+        assert_eq!(report.removed.len(), 1, "{:?}", report.kept);
+        let mark = std::fs::read_to_string(base.join("torn-down"))?;
+        assert_eq!(Path::new(mark.trim()), path);
+        assert!(!path.exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_missing_scheduled_worktree_needs_no_teardown() -> anyhow::Result<()> {
+        let w = World::new(true).await?;
+        let schedule = w.schedule(None).await?;
+        commit_lists(&w.primary, None, "exit 1")?;
+        let one = settled(&w, &schedule, 1).await?;
+        std::fs::remove_dir_all(&one.path)?;
+
+        let report = scheduled_worktrees::remove(&w.store, &w.git, &[one.id], false).await?;
+        assert_eq!(report.removed.len(), 1, "{:?}", report.kept);
+        assert_eq!(git(&w.primary, &["worktree", "list"])?.lines().count(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_rollback_tears_down_and_goes_on_when_that_fails() -> anyhow::Result<()> {
+        let w = World::new(true).await?;
+        let teardown = r#"touch "$OT_REPO_PATH/../torn-down"; exit 1"#;
+        commit_lists(&w.primary, Some(BROKEN_SETUP), teardown)?;
+        approve_setup(&w, BROKEN_SETUP).await?;
+        approve_teardown(&w, teardown).await?;
+
+        let err = make_one(&w, &runner()).await.err().context("must fail")?;
+        assert!(err.to_string().contains("setup-broke"), "{err}");
+        assert!(w.dir.path().canonicalize()?.join("torn-down").exists());
+        assert!(!w.root.join("apex-custom").exists());
+        assert_eq!(branches(&w.primary)?, vec!["main".to_owned()]);
+        assert_eq!(registered_worktrees(&w).await?, 0);
         Ok(())
     }
 

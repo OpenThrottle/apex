@@ -14,8 +14,8 @@ set -u
 [ "${OT_SEED_TARGET:-1}" != 0 ] || exit 0
 [ "$(uname -s)" = Darwin ] || exit 0
 
-worktree="${OPENTHROTTLE_WORKTREE_PATH:-$PWD}"
-source="${OPENTHROTTLE_SOURCE_REPO:-}"
+worktree="${OT_WORKTREE_PATH:-$PWD}"
+source="${OT_REPO_PATH:-}"
 if [ -z "$source" ]; then
   # The first entry of the list is the primary checkout.
   source="$(git -C "$worktree" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')"

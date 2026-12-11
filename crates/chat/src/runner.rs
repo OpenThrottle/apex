@@ -22,7 +22,7 @@ use ot_textgen::{TextContext, TextGen, TextKind};
 
 use crate::added_repositories::apply_pending_repositories;
 use crate::linked_issues::{IssueReader, linked_issue_block, with_linked_issues};
-use crate::worktrees::{WorktreeError, create_turn_worktrees};
+use crate::worktrees::{WorktreeError, create_turn_worktrees, set_up_reused_worktrees};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -721,7 +721,8 @@ impl ChatRunner {
     }
 
     /// A turn that asks for a new worktree gets it now, before the agent runs; the turn comes
-    /// back with the new checkout as its target.
+    /// back with the new checkout as its target. A turn that reuses worktrees runs their setup
+    /// again.
     async fn ensure_worktree(
         &self,
         turn: &ChatTurn,
@@ -729,7 +730,13 @@ impl ChatRunner {
     ) -> Result<ChatTurn, WorktreeError> {
         let mut request = match self.store.chat_turn_worktree(turn.id).await? {
             Some(request) if turn.targets.is_empty() => request,
-            _ => return Ok(turn.clone()),
+            _ => {
+                let notices = set_up_reused_worktrees(&self.store, &turn.targets, cancel).await?;
+                for notice in &notices {
+                    self.warn_notice(turn, notice).await;
+                }
+                return Ok(turn.clone());
+            }
         };
         if let Some(branch) = self
             .generated_branch(turn, request.repository_id, &request.branch)

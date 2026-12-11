@@ -831,7 +831,8 @@ enum Item {
     Warning {
         event_id: i64,
         message: String,
-        /// The repository whose own worktree `create` command was not used for want of approval.
+        /// The repository whose own worktree `create` command or `setup` list was not run for
+        /// want of approval.
         unapproved_create: Option<RepositoryId>,
     },
     Permission {
@@ -3381,7 +3382,7 @@ impl ConversationScreen {
             })
     }
 
-    /// The worktree create commands the thread said are not approved, newest warning per
+    /// The worktree create commands and setup lists the thread said are not approved, newest warning per
     /// repository, minus the approved and dismissed ones. The warning carries the repository as
     /// data (`unapproved_create`), so nothing here reads the message.
     fn worktree_prompts(&self) -> Vec<WorktreePromptView> {

@@ -4,12 +4,14 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::time::Duration;
 
+use ot_git::loop_config::list_hash;
 use ot_loop::{FakeForge, ForgeRegistry, Pick, PullRequestState, ReapMode, Reaper, ReaperConfig};
 use ot_store::domain::{
     ChatAccess, Checkout, CheckoutKind, InactiveDays, NewChat, NewChatTurn, NewCheckout, NewPlan,
     NewRepository, Patch, PlanId, Repository, RunId, RunStatus, SettingKey, SettingsScope,
-    UnixMillis, WorktreeSettingsPatch,
+    UnixMillis, WorktreeCommandKind, WorktreeSettingsPatch,
 };
 use ot_store::{CleanupAction, CleanupPolicy, Store, WorktreeCleanupEntry};
 use tokio_util::sync::CancellationToken;
@@ -780,6 +782,140 @@ async fn a_folder_that_is_already_gone_is_just_deregistered_and_pruned() -> anyh
     assert!(!fx.registered(&wt).await?);
     assert!(!git(&fx.primary, &["worktree", "list", "--porcelain"])?.contains("vanished"));
     assert!(branch_exists(&fx.primary, "ot/vanished"));
+    Ok(())
+}
+
+/// Commit a `teardown` list, so that new worktrees check it out, and approve it if asked.
+async fn teardown(fx: &Fixture, command: &str, approved: bool) -> anyhow::Result<()> {
+    let dir = fx.primary.join(".openthrottle");
+    std::fs::create_dir_all(&dir)?;
+    let config = serde_json::json!({ "teardown": { "commands": [command] } });
+    std::fs::write(dir.join("worktree.json"), config.to_string())?;
+    git(&fx.primary, &["add", "-A"])?;
+    commit(&fx.primary, "chore: teardown")?;
+    if approved {
+        let hash = list_hash(&[command.to_owned()]);
+        fx.store
+            .approve_worktree_command(
+                fx.repository.id,
+                WorktreeCommandKind::WorktreeTeardown,
+                &hash,
+                command,
+            )
+            .await?;
+    }
+    Ok(())
+}
+
+/// Leaves a mark beside the primary checkout, from inside the worktree while it is still there.
+const MARK: &str =
+    r#"test -f .openthrottle/worktree.json && pwd -P > "$OT_REPO_PATH/../torn-down""#;
+
+#[tokio::test]
+async fn an_approved_teardown_runs_in_the_worktree_before_it_is_removed() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    teardown(&fx, MARK, true).await?;
+    let wt = fx.worktree("torn", true).await?;
+    let path = Path::new(&wt.path).canonicalize()?;
+
+    let entry = force_remove(&fx, wt.id).await?;
+    assert_eq!(entry.action, CleanupAction::Removed, "{}", entry.reason);
+    let mark = std::fs::read_to_string(fx.primary.join("../torn-down"))?;
+    assert_eq!(Path::new(mark.trim()), path);
+    assert!(!path.exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unapproved_teardown_keeps_the_worktree_and_says_why() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    teardown(&fx, MARK, false).await?;
+    let wt = fx.worktree("unapproved", true).await?;
+
+    let entry = force_remove(&fx, wt.id).await?;
+    assert_eq!(entry.action, CleanupAction::Refused);
+    assert!(entry.reason.contains("not approved"), "{}", entry.reason);
+    assert!(!fx.primary.join("../torn-down").exists());
+    assert!(Path::new(&wt.path).is_dir());
+    assert!(fx.registered(&wt).await?);
+    assert_eq!(fx.kinds().await?, ["worktree.refused"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failing_teardown_keeps_the_worktree() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    teardown(&fx, "echo still-running; exit 1", true).await?;
+    let wt = fx.worktree("failing", true).await?;
+
+    let entry = force_remove(&fx, wt.id).await?;
+    assert_eq!(entry.action, CleanupAction::Refused);
+    assert!(entry.reason.contains("still-running"), "{}", entry.reason);
+    assert!(Path::new(&wt.path).is_dir());
+    assert!(fx.registered(&wt).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_worktree_changed_while_its_teardown_ran_is_kept() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    teardown(&fx, "echo unsaved > scratch.txt", true).await?;
+    let wt = fx.worktree("changed", true).await?;
+
+    let entry = force_remove(&fx, wt.id).await?;
+    assert_eq!(entry.action, CleanupAction::Refused);
+    assert!(entry.reason.contains("uncommitted"), "{}", entry.reason);
+    assert!(Path::new(&wt.path).join("scratch.txt").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_repository_is_not_locked_while_a_teardown_runs() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    // Runs until the test lets it go.
+    teardown(
+        &fx,
+        r#"touch "$OT_REPO_PATH/../started"; while [ ! -e "$OT_REPO_PATH/../release" ]; do sleep 0.05; done"#,
+        true,
+    )
+    .await?;
+    let wt = fx.worktree("slow", true).await?;
+    let removal = force_remove(&fx, wt.id);
+    let meanwhile = async {
+        let started = fx.primary.join("../started");
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !started.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await?;
+        let locked = tokio::time::timeout(
+            Duration::from_secs(5),
+            ot_git::lock_repository(&fx.primary, &CancellationToken::new()),
+        )
+        .await;
+        // Released whatever happened, so a failure does not hang the test.
+        std::fs::write(fx.primary.join("../release"), "")?;
+        drop(locked??);
+        anyhow::Ok(())
+    };
+    let (entry, meanwhile) = tokio::join!(removal, meanwhile);
+    meanwhile?;
+    assert_eq!(entry?.action, CleanupAction::Removed);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_missing_folder_has_nothing_to_tear_down_and_is_pruned() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    teardown(&fx, MARK, false).await?;
+    let wt = fx.worktree("gone", true).await?;
+    std::fs::remove_dir_all(&wt.path)?;
+
+    let entry = force_remove(&fx, wt.id).await?;
+    assert_eq!(entry.action, CleanupAction::Removed, "{}", entry.reason);
+    assert!(!fx.registered(&wt).await?);
+    assert!(!git(&fx.primary, &["worktree", "list", "--porcelain"])?.contains("gone"));
     Ok(())
 }
 

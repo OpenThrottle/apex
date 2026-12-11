@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT kind AS \"kind!\", command_hash AS \"command_hash!\", command AS \"command!\",\n                      approved_at AS \"approved_at!\"\n               FROM worktree_command_approvals\n               WHERE repository_id = ?1 AND kind IN ('create', 'remove') ORDER BY kind",
+  "query": "SELECT kind AS \"kind!\", command_hash AS \"command_hash!\", command AS \"command!\",\n                      approved_at AS \"approved_at!\"\n               FROM worktree_command_approvals\n               WHERE repository_id = ?1\n                 AND kind IN ('create', 'remove', 'worktreeSetup', 'worktreeTeardown')\n               ORDER BY kind",
   "describe": {
     "columns": [
       {
@@ -58,5 +58,5 @@
       false
     ]
   },
-  "hash": "df4ccbc0a288f37e71b08139cb69ba22abc6f0a35f2dac873c2c6ca3d4093c90"
+  "hash": "f7968039f016d8cc28868ffbafc471a19285b90792e41e0e5b0ca4e77bf048e2"
 }
