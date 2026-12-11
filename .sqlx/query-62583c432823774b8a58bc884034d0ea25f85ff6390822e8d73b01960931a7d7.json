@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO visuals (id, html, created_at) VALUES (?1, ?2, ?3)\n             ON CONFLICT (id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "62583c432823774b8a58bc884034d0ea25f85ff6390822e8d73b01960931a7d7"
+}

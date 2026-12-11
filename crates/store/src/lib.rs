@@ -59,6 +59,7 @@ mod skills;
 mod task_reviews;
 mod tasks;
 mod usage;
+mod visuals;
 mod worktree_commands;
 mod worktree_reap;
 mod worktree_settings;

@@ -2,9 +2,16 @@
 //! [`VISUAL_TOOL`], rendered sandboxed above its reply.
 //!
 //! The tool call is the record: its input is stored with the turn as the `toolCall` chat event
-//! (ADR-24), so a visual re-renders from history like any other part of the reply, with no table
-//! of its own. ot-mcp validates the input with [`Visual::from_input`] before it says "shown", and
-//! the apps read it back with the same function.
+//! (ADR-24), so a visual re-renders from history like any other part of the reply. ot-mcp
+//! validates the input with [`Visual::from_input`] before it says "shown", and the apps read it
+//! back with the same function.
+//!
+//! **Inlined local images.** ot-mcp rewrites the local images a visual names into `data:` URLs,
+//! which the input cannot carry: it is the agent's own HTML, with the paths. So ot-mcp keeps the
+//! rewritten HTML in otd (`visual.record`, under its SHA-256) and its result names it as
+//! `ot-visual:<id>` ([`visual_record_ref`]). The apps draw that HTML when a call's result names
+//! one, and the input otherwise (a visual with no local image, or one shown before this). The
+//! result stays a few words for the agent, whatever the images weigh.
 
 mod checks;
 
@@ -18,6 +25,10 @@ pub const VISUAL_TOOL: &str = "show_visual";
 
 /// The largest visual, in bytes of HTML. Inline scripts, styles and `data:` images count.
 pub const VISUAL_HTML_MAX_BYTES: usize = 512 * 1024;
+
+/// What names kept visual HTML in a `show_visual` result: `ot-visual:<id>`, the id being the
+/// SHA-256 of the HTML in lowercase hex.
+pub const VISUAL_RECORD_PREFIX: &str = "ot-visual:";
 
 /// The longest visual title, in characters.
 pub const VISUAL_TITLE_MAX: usize = 120;
@@ -101,6 +112,23 @@ pub fn ui_resource_uri(text: &str) -> Option<&str> {
     (uri.len() > "ui://".len()).then_some(uri)
 }
 
+/// Whether `id` can be a kept visual's id: 64 lowercase hex digits.
+#[must_use]
+pub fn is_visual_record_id(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The kept visual a `show_visual` result's text names (`ot-visual:<id>`), wherever it is in the
+/// text: a driver may report the result's text, or its structured content as JSON.
+#[must_use]
+pub fn visual_record_ref(text: &str) -> Option<&str> {
+    text.match_indices(VISUAL_RECORD_PREFIX)
+        .find_map(|(at, _)| {
+            let id = text.get(at + VISUAL_RECORD_PREFIX.len()..)?.get(..64)?;
+            is_visual_record_id(id).then_some(id)
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -167,5 +195,26 @@ mod tests {
             Visual::from_input(&json!({"html": "x", "title": long})),
             Err(VisualError::TitleTooLong)
         );
+    }
+
+    #[test]
+    fn a_result_names_its_kept_html() {
+        let id = "ab".repeat(32);
+        let text =
+            format!("Shown above your reply (1 local image inlined, kept as ot-visual:{id}).");
+        assert_eq!(visual_record_ref(&text), Some(id.as_str()));
+        let json = format!(r#"{{"shown":true,"visual":"ot-visual:{id}"}}"#);
+        assert_eq!(visual_record_ref(&json), Some(id.as_str()));
+        assert_eq!(
+            visual_record_ref("Shown above your reply (12 bytes of HTML)."),
+            None
+        );
+        assert_eq!(visual_record_ref("ot-visual:abc"), None);
+        assert_eq!(
+            visual_record_ref(&format!("ot-visual:{}", "AB".repeat(32))),
+            None
+        );
+        assert!(is_visual_record_id(&id));
+        assert!(!is_visual_record_id(&id[1..]));
     }
 }

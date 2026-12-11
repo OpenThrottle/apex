@@ -41,6 +41,7 @@ mod system;
 mod task_review;
 mod textgen;
 mod usage;
+mod visual;
 mod wake;
 
 pub use agent_client::{AGENT_TOKEN_ENV, IssuedAgentClient, NewAgentClient};
@@ -78,6 +79,7 @@ use ot_domain::{
     WorkArtifact, WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
     WorktreeSettingsPatch,
 };
+pub use visual::RecordedVisual;
 
 pub use actions::{
     MAX_RUNNING_SHELLS, TERMINAL_FOREGROUND_IGNORED, TERMINAL_READ_MAX_SCROLLBACK,
@@ -1374,6 +1376,18 @@ pub trait OtApi {
     /// never existed, was cleaned up, or its file is gone.
     #[method(name = "attachment.get", param_kind = map)]
     async fn attachment_get(&self, id: AttachmentId) -> RpcResult<AttachmentData>;
+
+    /// Keep a visual reply's HTML after ot-mcp inlined its local images (plan 01a2344c), so the
+    /// chat draws it after the files are gone, and return the id it is kept under: the SHA-256 of
+    /// `html` in lowercase hex. The same HTML again is the same id. `INVALID` when `html` is blank
+    /// or over [`domain::VISUAL_HTML_MAX_BYTES`].
+    #[method(name = "visual.record", param_kind = map)]
+    async fn visual_record(&self, html: String) -> RpcResult<RecordedVisual>;
+
+    /// The HTML kept as visual `id` (`visual.record`), to draw a `show_visual` call whose result
+    /// names it. `NOT_FOUND` when no visual is kept under `id`.
+    #[method(name = "visual.get", param_kind = map)]
+    async fn visual_get(&self, id: String) -> RpcResult<String>;
 
     /// Register a folder as a checkout (`primary` or `worktree`) of a repository. Registering a
     /// path again updates it; a path that belongs to another repository is refused. `busy` on the

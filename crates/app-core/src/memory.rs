@@ -3995,6 +3995,12 @@ impl AppClient for MemoryDaemon {
         self.attachment_get_now(id)
     }
 
+    /// The demo's visuals inline no local image, so none is kept.
+    async fn visual_get(&self, _id: String) -> Fallible<String> {
+        self.reach()?;
+        Err(ClientFailure::new(FailureKind::NotFound, "no such visual"))
+    }
+
     async fn chat_cancel(&self, chat_id: ChatId) -> Fallible<Option<ChatTurn>> {
         self.reach()?;
         self.chat_cancel_now(chat_id)
