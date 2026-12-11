@@ -1274,6 +1274,9 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         id: AttachmentId,
     ) -> impl Future<Output = Fallible<AttachmentData>> + Send;
+    /// The HTML kept as visual `id` (`visual.get`): a `show_visual` call's HTML with its local
+    /// images inlined.
+    fn visual_get(&self, id: String) -> impl Future<Output = Fallible<String>> + Send;
     fn chat_cancel(
         &self,
         chat_id: ChatId,
@@ -3458,6 +3461,10 @@ impl AppClient for ot_client::Client {
 
     async fn attachment_get(&self, id: AttachmentId) -> Fallible<AttachmentData> {
         OtApiClient::attachment_get(self, id).await.map_err(failure)
+    }
+
+    async fn visual_get(&self, id: String) -> Fallible<String> {
+        OtApiClient::visual_get(self, id).await.map_err(failure)
     }
 
     async fn chat_cancel(&self, chat_id: ChatId) -> Fallible<Option<ChatTurn>> {

@@ -91,6 +91,9 @@ pub(crate) const AGENT_READ: &[&str] = &[
     // clearProfile) stay the user's.
     "browser.ensure",
     "browser.checkGrant",
+    // `show_visual` keeps the HTML it inlined local images into (plan 01a2344c), at any tier like
+    // the tool itself: it only adds a row the chat draws from, never changes one.
+    "visual.record",
 ];
 
 /// What the launch tier adds to [`AGENT_READ`]: create and update plans, tasks, notes and
@@ -192,6 +195,8 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     // Chat images are the user's composer's (plan b8f7f54e).
     "attachment.get",
     "attachment.upload",
+    // Drawing a kept visual is the apps'; an agent only records one (`visual.record`).
+    "visual.get",
     "browser.clearProfile",
     "browser.open",
     "browser.status",

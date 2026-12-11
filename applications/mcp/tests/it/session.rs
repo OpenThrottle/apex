@@ -540,6 +540,28 @@ async fn every_tool() -> anyhow::Result<()> {
     let huge = "x".repeat(ot_client::domain::VISUAL_HTML_MAX_BYTES + 1);
     let too_big = s.err("show_visual", json!({ "html": huge })).await?;
     assert!(too_big.contains("bytes"), "{too_big}");
+    // A local image is inlined and the HTML kept in otd, named by the result, so the chat draws
+    // it after the file is gone. A visual with no local image keeps nothing.
+    assert_eq!(shown["visual"], Value::Null);
+    std::fs::write(work.join("dot.gif"), b"GIF89a....")?;
+    let inlined = s
+        .raw("show_visual", json!({"html": "<img src=\"dot.gif\">"}))
+        .await?;
+    // Named in the text and the structured content alike: a driver reports one or the other.
+    let text = text_of(&inlined);
+    let structured = inlined.structured_content.context("structured content")?;
+    let named = str_at(&structured, "/visual")?;
+    let id = ot_client::domain::visual_record_ref(named).context("names the kept HTML")?;
+    assert_eq!(
+        ot_client::domain::visual_record_ref(&text),
+        Some(id),
+        "{text}"
+    );
+    std::fs::remove_file(work.join("dot.gif"))?;
+    assert_eq!(
+        direct.visual_get(id.to_owned()).await?,
+        "<img src=\"data:image/gif;base64,R0lGODlhLi4uLg==\">"
+    );
     // check_visual refuses what show_visual refuses, before it renders anything. The render itself
     // (WebKit, macOS only) is covered by the tool's own tests with a fake renderer.
     let unchecked = s.err("check_visual", json!({"html": "  "})).await?;

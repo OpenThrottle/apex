@@ -1079,6 +1079,11 @@ pub enum Effect {
     LoadAttachment {
         id: AttachmentId,
     },
+    /// Fetch the HTML kept as visual `id` (`visual.get`, plan 01a2344c): a `show_visual` call's
+    /// HTML with its local images inlined. Reports `conversation::Event::VisualLoaded`.
+    LoadVisual {
+        id: String,
+    },
     /// Write the composer's remembered choices (the driver's own: a file next to the cache).
     SaveChatPrefs {
         prefs: ChatPrefs,

@@ -47,16 +47,17 @@ use ot_api::{
     ModelStatus, NewAgentClient, NewMcpInstance, NewWorktree, NextTask, OtApiServer, Page,
     PairedDevice, PairedDevices, PairingInvite, PathInfo, PathUpdate, PhoneAccess,
     PhoneAccessUpdate, PlanContext, PlanPage, ProjectAvatar, ProjectSummary, PrunedBranch,
-    RepositoryActivity, RepositoryOverrides, RepositorySkills, ResolvedItem, RpcResult, RunSettled,
-    RunTarget, SKILL_USAGE_MAX_DAYS, ScheduleListChanged, ScheduleListItem, SchedulePreview,
-    ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, SessionActivity, SessionContext,
-    SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry, SkillCatalog,
-    SkillFileComparison, SkillFolder, SkillUsageDetail, SkillUsageSummary, SourceControlStatus,
-    TerminalForeground, TerminalId, TerminalScreenText, TerminalSearchResult, TerminalSummary,
-    TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid,
-    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
-    WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit,
-    id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit, skill_calls_limit,
+    RecordedVisual, RepositoryActivity, RepositoryOverrides, RepositorySkills, ResolvedItem,
+    RpcResult, RunSettled, RunTarget, SKILL_USAGE_MAX_DAYS, ScheduleListChanged, ScheduleListItem,
+    SchedulePreview, ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, SessionActivity,
+    SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry,
+    SkillCatalog, SkillFileComparison, SkillFolder, SkillUsageDetail, SkillUsageSummary,
+    SourceControlStatus, TerminalForeground, TerminalId, TerminalScreenText, TerminalSearchResult,
+    TerminalSummary, TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings,
+    UsageSummary, Uuid, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent,
+    WorktreeRemoval, WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit,
+    feed_page_limit, id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
+    skill_calls_limit,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
@@ -2529,6 +2530,14 @@ impl OtApiServer for Service {
 
     async fn attachment_get(&self, id: AttachmentId) -> RpcResult<AttachmentData> {
         self.attachment_get_now(id).await
+    }
+
+    async fn visual_record(&self, html: String) -> RpcResult<RecordedVisual> {
+        self.visual_record_now(&html).await
+    }
+
+    async fn visual_get(&self, id: String) -> RpcResult<String> {
+        self.visual_get_now(&id).await
     }
 
     async fn checkout_register(&self, checkout: NewCheckout) -> RpcResult<Checkout> {

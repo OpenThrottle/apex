@@ -19,7 +19,7 @@ use ot_client::domain::{
     ChatChild, ChatEvent, ChatId, ChatIssueLink, ChatListItem, ChatRuleId, ChatRunOutcome,
     ChatTurn, ChatTurnId, ChatTurnKind, ChildRequest, ChildState, PermissionAnswer,
     PermissionChoice, PermissionResolvedBy, Question, QuestionAnswers, RepositoryId, TurnStatus,
-    Visual, is_visual_tool, mcp_tool_parts,
+    Visual, is_visual_tool, mcp_tool_parts, visual_record_ref,
 };
 use ot_client::{
     AgentSessionChange, CHILD_STARTED_EVENT, ChatAppResolution, ChatSent, ChatSession,
@@ -149,6 +149,12 @@ pub enum Event {
     AttachmentLoaded {
         id: AttachmentId,
         loaded: bool,
+    },
+    /// `visual.get` answered for [`Effect::LoadVisual`]: the kept HTML, or `None` when it could not
+    /// be fetched (the call then draws its input).
+    VisualLoaded {
+        id: String,
+        html: Option<String>,
     },
     /// Load the newest turns again and follow from there (after a reconnect).
     Refresh,
@@ -1374,6 +1380,9 @@ pub struct ConversationScreen {
     /// The sent images asked for (plan b8f7f54e): `None` while fetching, then whether they are in
     /// the image cache.
     images: HashMap<AttachmentId, Option<bool>>,
+    /// The kept HTML of visuals whose local images ot-mcp inlined (plan 01a2344c), by the id a
+    /// `show_visual` result names: `None` while fetching or when it could not be fetched.
+    visuals: HashMap<String, Option<String>>,
     /// The chat's agent sessions, oldest first: from `chat.turns`, then the stream.
     agent_sessions: Vec<AgentSession>,
     /// A session command is on its way to the daemon.
@@ -1452,6 +1461,7 @@ impl ConversationScreen {
             from_cache: false,
             apps: apps::Apps::default(),
             images: HashMap::new(),
+            visuals: HashMap::new(),
             agent_sessions: Vec::new(),
             session_command: None,
             children: Vec::new(),
@@ -1759,6 +1769,7 @@ impl ConversationScreen {
         let mut effects = self.apply(event);
         effects.extend(self.resolve_apps());
         effects.extend(self.load_images());
+        effects.extend(self.load_visuals());
         effects.extend(self.update_repositories(&open_before, reads_again));
         effects
     }
@@ -1802,6 +1813,25 @@ impl ConversationScreen {
             {
                 entry.insert(None);
                 effects.push(Effect::LoadAttachment { id: attachment.id });
+            }
+        }
+        effects
+    }
+
+    /// Ask for the kept HTML of the visuals whose result names some, once each (plan 01a2344c).
+    fn load_visuals(&mut self) -> Vec<Effect> {
+        if !self.online {
+            return Vec::new();
+        }
+        let mut effects = Vec::new();
+        for state in &self.turns {
+            for item in &state.items {
+                if let Some(id) = kept_visual(item)
+                    && !self.visuals.contains_key(id)
+                {
+                    self.visuals.insert(id.to_owned(), None);
+                    effects.push(Effect::LoadVisual { id: id.to_owned() });
+                }
             }
         }
         effects
@@ -1869,6 +1899,12 @@ impl ConversationScreen {
 
     fn apply(&mut self, event: Event) -> Vec<Effect> {
         match event {
+            Event::VisualLoaded { id, html } => {
+                if let Some(slot) = self.visuals.get_mut(&id) {
+                    *slot = html;
+                }
+                Vec::new()
+            }
             Event::AttachmentLoaded { id, loaded } => {
                 if self.images.contains_key(&id) {
                     self.images.insert(id, Some(loaded));
@@ -2842,8 +2878,15 @@ impl ConversationScreen {
                     // A visual shows itself, not its call; a call that failed shows as a call.
                     if is_visual_tool(name)
                         && !result.as_ref().is_some_and(|r| r.is_error)
-                        && let Ok(visual) = Visual::from_input(input)
+                        && let Ok(mut visual) = Visual::from_input(input)
                     {
+                        // The HTML ot-mcp inlined local images into, once fetched; the input
+                        // until then, and for a call whose result names none.
+                        if let Some(Some(html)) =
+                            kept_visual(item).and_then(|id| self.visuals.get(id))
+                        {
+                            visual.html.clone_from(html);
+                        }
                         self.flush_run(state, &mut run, &mut items, false);
                         items.push(TurnItemView::Visual {
                             id: call_id.clone(),
@@ -3671,6 +3714,20 @@ fn linked_issues_hint(chips: &[LinkedIssueChipView]) -> Option<String> {
         .then(|| "Will be sent with your next message".to_owned())
 }
 
+/// The kept HTML a finished `show_visual` call's result names (`ot-visual:<id>`): the visual with
+/// its local images inlined by ot-mcp. `None` for any other item, and for a visual shown with no
+/// local image or before ot-mcp kept one.
+fn kept_visual(item: &Item) -> Option<&str> {
+    match item {
+        Item::Tool {
+            name,
+            result: Some(result),
+            ..
+        } if is_visual_tool(name) && !result.is_error => visual_record_ref(&result.output),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::sync::Arc;
@@ -4064,6 +4121,97 @@ pub(crate) mod tests {
             matches!(&items[1], TurnItemView::Visual { label, .. } if label == "Visual: Build times")
         );
         assert!(matches!(&items[2], TurnItemView::Text { .. }));
+    }
+
+    /// The `html` of the turn's first visual.
+    fn visual_html(screen: &ConversationScreen) -> String {
+        view(screen).turns[0]
+            .items
+            .iter()
+            .find_map(|item| match item {
+                TurnItemView::Visual { html, .. } => Some(html.clone()),
+                _ => None,
+            })
+            .expect("a visual")
+    }
+
+    #[test]
+    fn a_visual_with_inlined_images_draws_the_kept_html() {
+        let chat = chat("c", 1, false);
+        let id = "c0".repeat(32);
+        let input = "<img src=\"shot.png\">";
+        let inlined = "<img src=\"data:image/png;base64,iVBORw0KGgo=\">";
+        let t = turn(chat.id, 1, TurnStatus::Completed, "show me");
+        let events = vec![
+            tool_call(1, &t, "v", "show_visual", json!({"html": input})),
+            tool_result(
+                2,
+                &t,
+                "v",
+                &format!(r#"{{"shown":true,"images":1,"visual":"ot-visual:{id}"}}"#),
+            ),
+            // A visual shown before ot-mcp kept inlined HTML: its result names none.
+            tool_call(3, &t, "old", "show_visual", json!({"html": "<p>old</p>"})),
+            tool_result(4, &t, "old", "Shown above your reply."),
+        ];
+        let history = page(vec![(t, events)], None, 4);
+
+        let mut screen = online(&chat);
+        let effects = open(&mut screen, history.clone());
+        let asked: Vec<&Effect> = effects
+            .iter()
+            .filter(|e| matches!(e, Effect::LoadVisual { .. }))
+            .collect();
+        assert_eq!(asked, [&Effect::LoadVisual { id: id.clone() }]);
+        // The input until the kept HTML arrives.
+        assert_eq!(visual_html(&screen), input);
+        let again = screen.update(Event::VisualLoaded {
+            id: id.clone(),
+            html: Some(inlined.to_owned()),
+        });
+        assert!(!again.iter().any(|e| matches!(e, Effect::LoadVisual { .. })));
+        assert_eq!(visual_html(&screen), inlined);
+        let olds: Vec<String> = view(&screen).turns[0]
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                TurnItemView::Visual { id, html, .. } if id == "old" => Some(html.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(olds, ["<p>old</p>"]);
+
+        // Opened again from history (the image file long gone): the kept HTML, from otd.
+        let mut reopened = online(&chat);
+        let effects = open(&mut reopened, history);
+        assert!(effects.contains(&Effect::LoadVisual { id: id.clone() }));
+        reopened.update(Event::VisualLoaded {
+            id,
+            html: Some(inlined.to_owned()),
+        });
+        assert_eq!(visual_html(&reopened), inlined);
+    }
+
+    #[test]
+    fn a_kept_visual_that_cannot_be_fetched_draws_its_input() {
+        let chat = chat("c", 1, false);
+        let id = "d1".repeat(32);
+        let t = turn(chat.id, 1, TurnStatus::Completed, "show me");
+        let events = vec![
+            tool_call(
+                1,
+                &t,
+                "v",
+                "show_visual",
+                json!({"html": "<img src=a.png>"}),
+            ),
+            tool_result(2, &t, "v", &format!("Shown (kept as ot-visual:{id}).")),
+        ];
+        let mut screen = online(&chat);
+        open(&mut screen, page(vec![(t, events)], None, 2));
+        let again = screen.update(Event::VisualLoaded { id, html: None });
+        assert!(!again.iter().any(|e| matches!(e, Effect::LoadVisual { .. })));
+        assert_eq!(visual_html(&screen), "<img src=a.png>");
     }
 
     #[test]

@@ -2389,6 +2389,19 @@ pub(crate) async fn perform<C: AppClient>(
                 result,
             }));
         }
+        Effect::LoadVisual { id } => {
+            let html = match client.visual_get(id.clone()).await {
+                Ok(html) => Some(html),
+                Err(failure) => {
+                    out.failed(&failure);
+                    None
+                }
+            };
+            out.send(Event::Conversation(conversation::Event::VisualLoaded {
+                id,
+                html,
+            }));
+        }
         Effect::LoadAttachment { id } => {
             let key = id.to_string();
             let loaded = if images.contains(&key) {

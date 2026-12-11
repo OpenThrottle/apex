@@ -1,11 +1,14 @@
 //! show_visual (plan 01a2344c): publish HTML into the chat, rendered sandboxed above the reply.
 //! check_visual: render it first, as the chat would, and see it without publishing it.
 //!
-//! show_visual needs no daemon call: the agent's call is stored with the turn as its `toolCall`
-//! event, and the apps render the input from there. It validates the input the way the apps read
-//! it, so "shown" is true. Local images are inlined as `data:` URLs first ([`images`]), so the
-//! sandbox, which has no file access, can show them. check_visual prepares the input the same way
-//! and hands it to the render check ([`crate::render`]).
+//! The agent's show_visual call is stored with the turn as its `toolCall` event, and the apps
+//! render the input from there. It validates the input the way the apps read it, so "shown" is
+//! true. Local images are inlined as `data:` URLs first ([`images`]), so the sandbox, which has no
+//! file access, can show them. The input cannot carry that HTML, so when an image was inlined
+//! show_visual keeps it in otd (`visual.record`) and names it in its result
+//! (`ot-visual:<id>`), which the apps draw instead: the result stays a few words for the agent,
+//! and the visual outlives the files. check_visual prepares the input the same way and hands it to
+//! the render check ([`crate::render`]).
 
 mod check;
 mod images;
@@ -13,7 +16,10 @@ mod images;
 use std::path::Path;
 use std::sync::Arc;
 
-use ot_client::domain::{VISUAL_HTML_MAX_BYTES, VISUAL_TITLE_MAX, Visual, VisualWarning};
+use ot_client::OtApiClient;
+use ot_client::domain::{
+    VISUAL_HTML_MAX_BYTES, VISUAL_RECORD_PREFIX, VISUAL_TITLE_MAX, Visual, VisualWarning,
+};
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -82,28 +88,68 @@ async fn show_visual(shared: Arc<Shared>, args: Show) -> ToolResult {
     let (visual, images) = tokio::task::spawn_blocking(move || prepare(args, cwd.as_deref()))
         .await
         .map_err(|err| ToolError::new(format!("inlining local images failed: {err}")))??;
-    let bytes = visual.html.len();
-    let detail = match images {
-        0 => format!("{bytes} bytes of HTML"),
-        1 => format!("{bytes} bytes of HTML, 1 local image inlined"),
-        n => format!("{bytes} bytes of HTML, {n} local images inlined"),
+    let kept = if images > 0 {
+        Some(keep(&shared, &visual.html).await)
+    } else {
+        None
     };
+    let (text, visual_ref) = shown_text(&visual, images, kept);
     let warnings = visual.warnings();
-    let mut text = match &visual.title {
-        Some(title) => format!("Shown above your reply: {title} ({detail})."),
-        None => format!("Shown above your reply ({detail})."),
-    };
-    text.push_str(&warning_line(&warnings));
     Ok(Outcome::new(
         text,
         json!({
             "shown": true,
             "title": visual.title,
-            "bytes": bytes,
+            "bytes": visual.html.len(),
             "images": images,
+            "visual": visual_ref,
             "warnings": warnings,
         }),
     ))
+}
+
+/// Keep the inlined HTML in otd, for the apps to draw: the id it is kept under, or why it could
+/// not be.
+async fn keep(shared: &Shared, html: &str) -> Result<String, ToolError> {
+    let recorded = shared
+        .client()
+        .await?
+        .visual_record(html.to_owned())
+        .await?;
+    Ok(recorded.id)
+}
+
+/// The result's text, and the `ot-visual:<id>` it names when the inlined HTML was kept (`kept`
+/// is `None` when no image was inlined, so the input is what the apps draw).
+fn shown_text(
+    visual: &Visual,
+    images: usize,
+    kept: Option<Result<String, ToolError>>,
+) -> (String, Option<String>) {
+    let bytes = visual.html.len();
+    let visual_ref = kept
+        .as_ref()
+        .and_then(|kept| kept.as_ref().ok())
+        .map(|id| format!("{VISUAL_RECORD_PREFIX}{id}"));
+    let detail = match (images, &visual_ref) {
+        (0, _) => format!("{bytes} bytes of HTML"),
+        (1, Some(at)) => format!("{bytes} bytes of HTML, 1 local image inlined, kept as {at}"),
+        (n, Some(at)) => format!("{bytes} bytes of HTML, {n} local images inlined, kept as {at}"),
+        (1, None) => format!("{bytes} bytes of HTML, 1 local image inlined"),
+        (n, None) => format!("{bytes} bytes of HTML, {n} local images inlined"),
+    };
+    let mut text = match &visual.title {
+        Some(title) => format!("Shown above your reply: {title} ({detail})."),
+        None => format!("Shown above your reply ({detail})."),
+    };
+    if let Some(Err(err)) = kept {
+        text.push_str(&format!(
+            " OpenThrottle could not keep the inlined images ({err}), so the chat shows them as \
+             broken images; inline them as data: URLs yourself and call show_visual again."
+        ));
+    }
+    text.push_str(&warning_line(&visual.warnings()));
+    (text, visual_ref)
 }
 
 /// One short line naming what the sandbox will block, so the agent can fix it and call again;
@@ -187,6 +233,34 @@ mod tests {
         );
         let (clean, _) = prepare(show("<p>hi</p>"), None).expect("shown");
         assert_eq!(warning_line(&clean.warnings()), "");
+    }
+
+    #[test]
+    fn the_result_names_the_kept_html_only_when_an_image_was_inlined() {
+        let visual = Visual {
+            html: "<p>x</p>".to_owned(),
+            title: None,
+        };
+        let id = "ab".repeat(32);
+        let (text, named) = shown_text(&visual, 0, None);
+        assert_eq!(text, "Shown above your reply (8 bytes of HTML).");
+        assert_eq!(named, None);
+        let (text, named) = shown_text(&visual, 1, Some(Ok(id.clone())));
+        assert_eq!(
+            text,
+            format!(
+                "Shown above your reply (8 bytes of HTML, 1 local image inlined, kept as \
+                 ot-visual:{id})."
+            )
+        );
+        assert_eq!(named, Some(format!("ot-visual:{id}")));
+        let (text, named) = shown_text(&visual, 2, Some(Err(ToolError::new("otd is down"))));
+        assert!(text.contains("2 local images inlined)."), "{text}");
+        assert!(
+            text.contains("could not keep the inlined images (otd is down)"),
+            "{text}"
+        );
+        assert_eq!(named, None);
     }
 
     #[test]

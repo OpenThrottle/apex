@@ -55,6 +55,7 @@ mod task_review;
 mod textgen;
 mod tls;
 mod usage;
+mod visuals;
 mod web_page;
 mod workspace_file;
 mod worktree_commands;
