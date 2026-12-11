@@ -68,16 +68,100 @@ pub struct TcpListen {
 pub enum ServeError {
     #[error("could not listen on {0}: {1}")]
     Bind(String, #[source] std::io::Error),
+    #[error("another otd is serving {0}: refusing to take its socket")]
+    SocketInUse(String),
+    #[error("cannot use the socket path {0}: {1}")]
+    SocketPath(String, #[source] std::io::Error),
     #[error("registering methods: {0}")]
     Register(#[from] jsonrpsee::core::RegisterMethodError),
     #[error("TLS identity: {0}")]
     Tls(#[from] TlsError),
 }
 
+/// Make `path` free to bind, without ever taking a live daemon's socket.
+///
+/// Missing: nothing to do. A socket that answers a connect: another otd is serving it, so fail.
+/// A socket that refuses (left by a crashed daemon): remove it. Anything else (not a socket, or
+/// an error such as permission denied): fail, and never delete a file that is not a socket.
+pub fn clear_stale_socket(path: &std::path::Path) -> Result<(), ServeError> {
+    use std::io::ErrorKind;
+    use std::os::unix::fs::FileTypeExt;
+    use std::os::unix::net::UnixStream;
+
+    let name = || path.display().to_string();
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(ServeError::SocketPath(name(), err)),
+    };
+    if !meta.file_type().is_socket() {
+        return Err(ServeError::SocketPath(
+            name(),
+            std::io::Error::new(ErrorKind::AlreadyExists, "it exists and is not a socket"),
+        ));
+    }
+    match UnixStream::connect(path) {
+        Ok(_) => Err(ServeError::SocketInUse(name())),
+        Err(err) if err.kind() == ErrorKind::ConnectionRefused => {
+            match std::fs::remove_file(path) {
+                Ok(()) => Ok(()),
+                Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+                Err(err) => Err(ServeError::SocketPath(name(), err)),
+            }
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(ServeError::SocketPath(name(), err)),
+    }
+}
+
+/// The socket file one daemon bound, remembered by device and inode so that on shutdown it
+/// removes its own file and never a newer daemon's at the same path.
+#[derive(Debug, Clone)]
+pub struct OwnedSocket {
+    path: PathBuf,
+    identity: (u64, u64),
+}
+
+impl OwnedSocket {
+    fn record(path: &std::path::Path) -> std::io::Result<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::symlink_metadata(path)?;
+        Ok(Self {
+            path: path.to_owned(),
+            identity: (meta.dev(), meta.ino()),
+        })
+    }
+
+    /// Remove the socket file if it is still the one this daemon bound; otherwise leave it.
+    /// Returns whether it was removed.
+    ///
+    /// The stat and the unlink are two calls, so a daemon binding in between could still lose its
+    /// socket. That window is microseconds wide and needs a new daemon to bind at the very moment
+    /// this one exits; the old unconditional unlink had the whole shutdown as its window.
+    pub fn remove_if_ours(&self) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        match std::fs::symlink_metadata(&self.path) {
+            Ok(meta) if (meta.dev(), meta.ino()) == self.identity => {
+                std::fs::remove_file(&self.path).is_ok()
+            }
+            Ok(_) => {
+                tracing::info!(path = %self.path.display(), "socket was replaced; left in place");
+                false
+            }
+            Err(_) => {
+                tracing::info!(path = %self.path.display(), "socket is gone; nothing to remove");
+                false
+            }
+        }
+    }
+}
+
 /// What [`serve`] bound, and the handle that stops it.
 #[derive(Debug)]
 pub struct Serving {
     pub handle: ServerHandle,
+    /// The Unix socket this daemon bound, when it serves one.
+    pub unix_socket: Option<OwnedSocket>,
     pub tcp: Option<SocketAddr>,
     /// The certificate fingerprint phones pin, when TCP is on.
     pub fingerprint: Option<String>,
@@ -98,15 +182,20 @@ pub async fn serve(service: Service, listeners: Listeners) -> Result<Serving, Se
         Some((addr, fingerprint)) => (Some(addr), Some(fingerprint)),
         None => (None, None),
     };
+    let mut unix_socket = None;
     if let Some(path) = listeners.unix {
-        // A socket file left by a crashed daemon would make the bind fail.
-        let _ = std::fs::remove_file(&path);
+        // A socket file left by a crashed daemon would make the bind fail; a live one stays.
+        clear_stale_socket(&path)?;
         let listener = UnixListener::bind(&path)
             .map_err(|err| ServeError::Bind(path.display().to_string(), err))?;
         // The file permissions are the only authentication on this socket (a connection is
         // trusted as the local user), so only the owner may connect.
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
             .map_err(|err| ServeError::Bind(path.display().to_string(), err))?;
+        unix_socket = Some(
+            OwnedSocket::record(&path)
+                .map_err(|err| ServeError::Bind(path.display().to_string(), err))?,
+        );
         tracing::info!(path = %path.display(), "listening on Unix socket");
         let methods = UnixMethods {
             local: service.methods_for(Caller::Local)?,
@@ -127,6 +216,7 @@ pub async fn serve(service: Service, listeners: Listeners) -> Result<Serving, Se
     };
     Ok(Serving {
         handle,
+        unix_socket,
         tcp: tcp_addr,
         fingerprint,
         sign_in,
@@ -532,4 +622,42 @@ pub(crate) fn pairing_only(mut module: jsonrpsee::RpcModule<Service>) -> Methods
         module.remove_method(name);
     }
     module.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener as StdListener;
+
+    #[test]
+    fn a_live_socket_is_kept_and_refused() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("a.sock");
+        let _live = StdListener::bind(&path).expect("bind");
+        let err = clear_stale_socket(&path).expect_err("live");
+        assert!(matches!(err, ServeError::SocketInUse(_)), "{err}");
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn a_stale_socket_is_removed_and_a_missing_one_is_fine() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("a.sock");
+        clear_stale_socket(&path).expect("missing");
+        drop(StdListener::bind(&path).expect("bind"));
+        assert!(path.exists(), "dropping a listener leaves the file");
+        clear_stale_socket(&path).expect("stale");
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_socket_is_never_removed() {
+        let dir = tempfile::tempdir().expect("dir");
+        let file = dir.path().join("f");
+        std::fs::write(&file, "x").expect("write");
+        assert!(clear_stale_socket(&file).is_err());
+        assert!(file.exists());
+        assert!(clear_stale_socket(dir.path()).is_err());
+        assert!(dir.path().exists());
+    }
 }

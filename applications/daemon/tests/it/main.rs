@@ -46,6 +46,7 @@ mod shells;
 mod sign_in;
 mod single_instance;
 mod skills_available;
+mod socket_owner;
 mod socket_path;
 mod stale_runs;
 mod terminal_latency;
