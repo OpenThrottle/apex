@@ -21,6 +21,9 @@
 //!   │   IN_PROGRESS (the plan too, at the run's first task) ── session ── claim messages ── agent turn ── validate ── commit
 //!   │        │ a `/rebase` message ──▶ fetch, rebase onto the base branch's tip, new run base
 //!   │        │                         (a conflict aborts it; the task goes on from the old base)
+//!   │        │ a turn (a fix turn too) replies `BLOCKED: <reason>` ──▶ no validate, no commit: stash,
+//!   │        │      task and plan BLOCKED, no later task ──▶ what is committed goes through squash,
+//!   │        │      final gate and a draft PR as above ──▶ settle FAILED (with no PR when nothing is)
 //!   │        │ validation red ──▶ one fix turn (same agent session) ──▶ re-validate
 //!   │        │ agent error / validation red twice / commit refused twice ──▶ stash, BLOCKED,
 //!   │        │                                                         settle FAILED
@@ -66,6 +69,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::availability::{AssumeBrowser, BrowserCheck, DriverCheck, RegistryCheck};
+use crate::blocked::blocked_reply;
 use crate::browser_sites::{BrowserSitesError, LoopBrowserSites, loop_browser_sites};
 use crate::commands::{FILE_APPROVAL_PLACE, ResolveError, ResolvedCommands, resolve_loop_commands};
 use crate::config::{CommandList, RunConfig, configured_driver};
@@ -213,11 +217,65 @@ enum TaskEnd {
     Open,
     /// `BLOCKED`: the run stops and settles `FAILED` with this reason.
     Blocked(String),
+    /// `BLOCKED` too, but the agent reported it (see [`blocked_reply`]) rather than the runner
+    /// deciding it: no later task is worked, but what is committed still ships as a draft.
+    ReportedBlocked(ReportedBlock),
     /// Put back to `PENDING` (a usage limit): the run stops and settles `FAILED`.
     Paused(String),
     /// A cancel was requested mid-turn: the task is back to `PENDING` and the run settles
     /// `CANCELLED`.
     Cancelled,
+}
+
+/// A task its agent reported blocked: the run works no later task, ships what is committed as a
+/// draft pull request and settles `FAILED`.
+struct ReportedBlock {
+    task_id: TaskId,
+    title: String,
+    /// Why, in one line.
+    reason: String,
+}
+
+impl ReportedBlock {
+    /// The block an earlier attempt of `run` stopped on and was interrupted while shipping, if
+    /// any: without it this attempt would work the tasks after it. The plan is still `BLOCKED`
+    /// (a run that works a task marks it `IN_PROGRESS`), as is a task that changed since the run
+    /// was created; one blocked by an earlier run did not.
+    fn interrupted(run: &PlanRun, plan: &Plan, tasks: &[Task]) -> Option<Self> {
+        if run.attempts <= 1 || plan.status != WorkStatus::Blocked {
+            return None;
+        }
+        let task = tasks.iter().find(|t| {
+            t.status == WorkStatus::Blocked
+                && t.updated_at >= run.created_at
+                && t.title != FINAL_FAILED_TITLE
+        })?;
+        let summary = task.summary.as_deref().unwrap_or_default();
+        Some(Self {
+            task_id: task.id,
+            title: task.title.clone(),
+            reason: blocked_reply(summary).map_or_else(|| reason_line(summary), |b| b.reason),
+        })
+    }
+
+    /// The reason the run settles with; `also` is what else went wrong while shipping.
+    fn run_reason(&self, also: Option<&str>) -> String {
+        let reason = format!("task {} blocked: {}", self.task_id, self.reason);
+        match also {
+            Some(also) => format!("{reason}; {also}"),
+            None => reason,
+        }
+    }
+
+    /// What the pull request says of it. `root` is the worktree, whose paths are made relative.
+    fn notice(&self, root: &Path) -> String {
+        format!(
+            "**Blocked:** the agent could not do the task \"{}\": {}\n\nThe run stopped there. \
+             This pull request has only what was committed before it.",
+            self.title.trim(),
+            summary::relativize(&self.reason, root)
+        )
+    }
 }
 
 /// What one turn asks of the driver.
@@ -903,6 +961,10 @@ impl Inner {
         .into_iter()
         .filter_map(|(stage, list)| Some((stage, list?)))
         .collect();
+        let tasks = self.store.list_tasks(ctx.plan.id).await?;
+        if let Some(block) = ReportedBlock::interrupted(&ctx.run, &ctx.plan, &tasks) {
+            return self.finish_blocked(&ctx, &block).await;
+        }
         loop {
             if self.at_boundary(&ctx).await? {
                 return Ok(());
@@ -932,6 +994,12 @@ impl Inner {
             }
             match self.work_task(&mut ctx, &task).await? {
                 TaskEnd::Completed | TaskEnd::Open => {}
+                TaskEnd::ReportedBlocked(block) => {
+                    self.store
+                        .update_plan(ctx.plan.id, plan_status(WorkStatus::Blocked))
+                        .await?;
+                    return self.finish_blocked(&ctx, &block).await;
+                }
                 TaskEnd::Blocked(reason) => {
                     self.store
                         .update_plan(ctx.plan.id, plan_status(WorkStatus::Blocked))
@@ -952,7 +1020,7 @@ impl Inner {
                 }
             }
         }
-        self.finish(&ctx).await
+        self.finish(&ctx, None).await
     }
 
     /// What `repository`'s `.openthrottle/browser.json` lets a run open now. A list the user has
@@ -2177,6 +2245,23 @@ impl Inner {
                     return self.pause(ctx, task, session.id, &reason).await;
                 }
             }
+            if let Some(blocked) = turn.result.as_deref().and_then(blocked_reply) {
+                ctx.out
+                    .line(
+                        Some(task.id),
+                        &format!(
+                            "[loop] the agent reported the task blocked: {}",
+                            blocked.reason
+                        ),
+                    )
+                    .await;
+                self.block(ctx, task, session.id, &blocked.summary).await?;
+                return Ok(TaskEnd::ReportedBlocked(ReportedBlock {
+                    task_id: task.id,
+                    title: task.title.clone(),
+                    reason: blocked.reason,
+                }));
+            }
             let skip = last_task && self.skips_validation(ctx).await?;
             let reason = if skip {
                 if !validation_skipped {
@@ -3152,8 +3237,24 @@ impl Inner {
         Ok(())
     }
 
-    /// After the last task: squash the branch, open its pull request and settle the run.
-    async fn finish(&self, ctx: &Ctx<'_>) -> Result<(), Stop> {
+    /// [`Self::finish`] a run whose agent reported `block`; the plan is already `BLOCKED`.
+    async fn finish_blocked(&self, ctx: &Ctx<'_>, block: &ReportedBlock) -> Result<(), Stop> {
+        self.finish(ctx, Some(block))
+            .await
+            .map_err(|stop| match stop {
+                Stop::Fail(why) => Stop::Fail(block.run_reason(Some(&why))),
+                other => other,
+            })
+    }
+
+    /// After the last task: squash the branch, open its pull request and settle the run. With a
+    /// `reported` block, what is committed goes out as a draft, the run settles `FAILED` (a chain
+    /// must not build on partial work) and the plan stays `BLOCKED`.
+    async fn finish(&self, ctx: &Ctx<'_>, reported: Option<&ReportedBlock>) -> Result<(), Stop> {
+        let failed = |why: String| match reported {
+            Some(block) => block.run_reason(Some(&why)),
+            None => why,
+        };
         if self.at_boundary(ctx).await? {
             return Ok(());
         }
@@ -3161,7 +3262,7 @@ impl Inner {
             Retarget::Kept => None,
             Retarget::Moved(ws) => Some(*ws),
             Retarget::Refused(reason) => {
-                self.settle(ctx, RunStatus::Failed, None, None, &reason)
+                self.settle(ctx, RunStatus::Failed, None, None, &failed(reason))
                     .await?;
                 return Ok(());
             }
@@ -3170,6 +3271,13 @@ impl Inner {
         let git = &self.git;
         let commits = ws.commits(git, ctx.cancel).await?;
         if commits.is_empty() {
+            // Never `finish_empty`, which completes a run with nothing unshipped.
+            if let Some(block) = reported {
+                let reason = block.run_reason(None);
+                self.settle(ctx, RunStatus::Failed, None, None, &reason)
+                    .await?;
+                return Ok(());
+            }
             return self.finish_empty(ctx, ws).await;
         }
         // The squash leaves the tasks' commits behind: record any a crash kept from its row.
@@ -3259,7 +3367,7 @@ impl Inner {
             }
             Ok(_) => {}
         }
-        let blocked = match &final_failure {
+        let red_gate = match &final_failure {
             Some(failure) => Some(self.block_on_final(ctx, failure).await?),
             None => None,
         };
@@ -3277,6 +3385,10 @@ impl Inner {
                     .to_owned(),
             ),
         };
+        let body = match reported {
+            Some(block) => format!("{}\n\n{body}", block.notice(&ws.path)),
+            None => body,
+        };
         let body = format!("{body}\n\nOpened by the OT Loop (run {}).", ctx.run.id);
         let resolved = &ws.forge;
         let request = PullRequestRequest {
@@ -3285,7 +3397,10 @@ impl Inner {
             remote: resolved.remote.clone(),
             branch: ws.branch.clone(),
             base: branch_name_of(&ws.base, &resolved.remote).to_owned(),
-            draft: resolved.draft || ctx.overrides.draft || blocked.is_some(),
+            draft: resolved.draft
+                || ctx.overrides.draft
+                || red_gate.is_some()
+                || reported.is_some(),
             head_sha: head.clone(),
             title,
             body,
@@ -3296,7 +3411,7 @@ impl Inner {
                 "the run's branch {:?} is its pull request's base",
                 request.branch
             );
-            self.settle(ctx, RunStatus::Failed, Some(&head), None, &reason)
+            self.settle(ctx, RunStatus::Failed, Some(&head), None, &failed(reason))
                 .await?;
             return Ok(());
         }
@@ -3326,15 +3441,19 @@ impl Inner {
                         ),
                     )
                     .await;
-                if blocked.is_none() {
+                if red_gate.is_none() && reported.is_none() {
                     self.complete_plan(ctx).await?;
                 }
+                let (status, reason) = match reported {
+                    Some(block) => (RunStatus::Failed, block.run_reason(red_gate.as_deref())),
+                    None => (RunStatus::Completed, red_gate.unwrap_or_default()),
+                };
                 self.settle(
                     ctx,
-                    RunStatus::Completed,
+                    status,
                     Some(&head),
                     Some((number, url.as_deref())),
-                    blocked.as_deref().unwrap_or(""),
+                    &reason,
                 )
                 .await?;
                 Ok(())
@@ -3342,7 +3461,7 @@ impl Inner {
             Err(ForgeError::Cancelled) => Err(Stop::LeaseLost),
             Err(ForgeError::Failed(why)) => {
                 let reason = format!("could not open the pull request: {why}");
-                self.settle(ctx, RunStatus::Failed, Some(&head), None, &reason)
+                self.settle(ctx, RunStatus::Failed, Some(&head), None, &failed(reason))
                     .await?;
                 Ok(())
             }

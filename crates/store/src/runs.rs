@@ -595,10 +595,12 @@ impl Store {
             .await?
             .ok_or(StoreError::NotFound("run"))?;
         record_run_settled_in(&mut tx, &run).await?;
-        // What a completed run shipped goes on the work ledger in the same transaction, so a
-        // crash cannot settle it without. Only the settle that won writes; recording is
+        // What a run shipped goes on the work ledger in the same transaction, so a crash cannot
+        // settle it without: a completed run, or a failed one that opened a pull request (its
+        // agent reported a block after earlier tasks had committed). Only the settle that won writes; recording is
         // idempotent anyway. A ledger failure must not keep a run from settling.
-        if completed && let Err(err) = record_run_artifacts_in(&mut tx, &run).await {
+        let shipped = completed || (status == RunStatus::Failed && pr_number.is_some());
+        if shipped && let Err(err) = record_run_artifacts_in(&mut tx, &run).await {
             tracing::error!(run_id = %run.id, %err, "could not record a settled run's artifacts");
         }
         tx.commit().await?;

@@ -34,6 +34,13 @@ pub struct PromptInput<'a> {
     pub answers_review: bool,
 }
 
+/// How a turn reports a task that cannot be done; the runner reads it with `blocked_reply`.
+const BLOCKED_RULE: &str = "If the task cannot be done, make the first line of your final reply \
+    `BLOCKED: <reason>`, with the reason on that one line and any detail below it. The runner then \
+    blocks the task instead of completing it. Use it when the task itself says to block, or when \
+    something you cannot change stops you (a missing precondition, a decision only the user can \
+    make). Do not use it for a hard task or a failing test you can fix.";
+
 /// The task prompt.
 #[must_use]
 pub fn build_prompt(input: PromptInput<'_>) -> String {
@@ -119,6 +126,7 @@ pub fn build_prompt(input: PromptInput<'_>) -> String {
         "- When you are done, reply with one short paragraph saying what you changed: it becomes \
          the task's summary.\n"
     });
+    let _ = writeln!(prompt, "- {BLOCKED_RULE}");
     if !validation.is_empty() {
         let _ = writeln!(
             prompt,
@@ -208,7 +216,7 @@ pub(crate) fn commit_fix_prompt(output: &str) -> String {
     format!(
         "The runner tried to commit your changes and the repository's commit hooks refused \
          them. Fix what the output below reports, leave the fix in the working tree (do NOT \
-         commit), and reply with a one-paragraph summary.\n\n```\n{}\n```\n",
+         commit), and reply with a one-paragraph summary. {BLOCKED_RULE}\n\n```\n{}\n```\n",
         tail(output, 80)
     )
 }
@@ -219,7 +227,7 @@ pub(crate) fn validation_fix_prompt(failure: &str) -> String {
     format!(
         "The runner validated your changes and validation failed. Fix what the output below \
          reports, leave the fix in the working tree (do NOT commit), and reply with a \
-         one-paragraph summary.\n\n```\n{}\n```\n",
+         one-paragraph summary. {BLOCKED_RULE}\n\n```\n{}\n```\n",
         tail(failure, 80)
     )
 }
@@ -408,6 +416,39 @@ mod tests {
     }
 
     #[test]
+    fn the_task_and_its_fix_prompts_say_how_to_report_a_block() {
+        let plan = plan();
+        let only = task(&plan, "Only", None);
+        let prompt = build_prompt(PromptInput {
+            plan: &plan,
+            context: &[],
+            task: &only,
+            done: &[],
+            messages: &[],
+            validation: &[],
+            final_validation: &[],
+            answers_review: false,
+        });
+        for prompt in [
+            prompt,
+            validation_fix_prompt("red"),
+            commit_fix_prompt("red"),
+        ] {
+            for expected in [
+                "make the first line of your final reply `BLOCKED: <reason>`",
+                "Use it when the task itself says to block",
+                "Do not use it for a hard task or a failing test you can fix.",
+            ] {
+                assert!(
+                    prompt.contains(expected),
+                    "missing {expected:?} in:\n{prompt}"
+                );
+            }
+        }
+        assert!(!final_fix_prompt("Greet", &[only], "red").contains("BLOCKED"));
+    }
+
+    #[test]
     fn the_prompt_says_to_wait_for_long_commands_in_the_foreground() {
         let plan = plan();
         let only = task(&plan, "Only", None);
@@ -494,6 +535,11 @@ finish. Do not run it in the background, schedule a wake-up, or end your turn to
 you need is still running.
 - When you are done, reply with one short paragraph saying what you changed: it becomes the task's \
 summary.
+- If the task cannot be done, make the first line of your final reply `BLOCKED: <reason>`, with the \
+reason on that one line and any detail below it. The runner then blocks the task instead of \
+completing it. Use it when the task itself says to block, or when something you cannot change stops \
+you (a missing precondition, a decision only the user can make). Do not use it for a hard task or a \
+failing test you can fix.
 ";
         assert_eq!(prompt_with(&[]), expected);
     }
