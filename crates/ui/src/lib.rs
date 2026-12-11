@@ -47,6 +47,7 @@ mod project_folders;
 mod projects;
 mod properties;
 mod repositories;
+mod repository_browser;
 mod repository_sheets;
 mod rewind;
 mod run;

@@ -79,9 +79,11 @@ pub(crate) const AGENT_READ: &[&str] = &[
     "loop.children",
     "chain.get",
     "chain.list",
-    // `ot-mcp --browser` reaches the browser through this; it returns a port and nothing else. The
-    // other browser methods (status, open, clearProfile) stay the user's.
+    // `ot-mcp --browser` reaches the browser through these: a port and the sites it may open, and
+    // whether a run's grant is still live (plan 01a2631d). The other browser methods (status, open,
+    // clearProfile) stay the user's.
     "browser.ensure",
+    "browser.checkGrant",
 ];
 
 /// What the launch tier adds to [`AGENT_READ`]: create and update plans, tasks, notes and
@@ -411,6 +413,9 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "usage.summary",
     "wake.get",
     "wake.set",
+    "browser.approveSites",
+    "browser.revokeSites",
+    "browser.sites",
     "loopCommands.approve",
     "loopCommands.set",
     "loopCommands.withdraw",
@@ -529,6 +534,9 @@ mod tests {
             "worktree.approveCommand",
             "worktree.revokeCommand",
             "worktree.commands",
+            "browser.approveSites",
+            "browser.revokeSites",
+            "browser.sites",
             "agentClient.issue",
             "agentClient.setTier",
             "agentClient.revoke",

@@ -40,7 +40,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use ot_agents::mcp::{McpContext, PreparedMcp};
+use ot_agents::browser_grant::BrowserGrant;
+use ot_agents::mcp::{BROWSER_MCP_NAME, McpContext, PreparedMcp, run_browser_system_prompt};
 use ot_agents::{
     AccountResolver, AgentDriver, AgentEvent, Drivers, HostEnv, Outcome, RunRequest, Session,
     child_env,
@@ -58,9 +59,10 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::availability::{DriverCheck, RegistryCheck};
+use crate::availability::{AssumeBrowser, BrowserCheck, DriverCheck, RegistryCheck};
+use crate::browser_sites::{BrowserSitesError, LoopBrowserSites, loop_browser_sites};
 use crate::commands::{FILE_APPROVAL_PLACE, ResolveError, ResolvedCommands, resolve_loop_commands};
-use crate::config::{CommandList, RunConfig};
+use crate::config::{CommandList, RunConfig, configured_driver};
 use crate::forge::{ForgeError, ForgeRegistry, PullRequestRequest, PullRequestState};
 use crate::hooks::{self, HookConfig, LOOP_ID_ENV, RUN_ID_ENV, SOCKET_ENV, shell_quote};
 use crate::output::{self, Lines, PlanOutput};
@@ -75,6 +77,7 @@ use crate::timing::{self, Stage, Timings};
 use crate::unshipped::{UnshippedBranch, UnshippedError, newest_unshipped};
 use crate::worktree::{self, Committed, Workspace};
 use crate::{PLAN_RUN, PlanRunPayload, RunOverrides, STUB_DRIVER, StubPlanRunner};
+use ot_git::browser_config::CONFIG_PATH as BROWSER_CONFIG_PATH;
 use ot_git::custom_worktree::{self, ListDecision, ListKind};
 use ot_git::loop_config::CONFIG_PATH;
 use ot_git::{Git, GitError, resolves, slug};
@@ -153,6 +156,8 @@ struct Inner {
     drivers: Drivers,
     /// Whether a run's driver can run, asked before the run gets a worktree.
     availability: Arc<dyn DriverCheck>,
+    /// Whether there is a browser to give a run whose repository asks for one.
+    browser: Arc<dyn BrowserCheck>,
     /// Which account a task session bills, resolved in the background as it begins.
     accounts: AccountResolver,
     forges: Arc<ForgeRegistry>,
@@ -264,6 +269,9 @@ struct Ctx<'a> {
     started: &'a AtomicBool,
     /// The run's MCP servers and the env vars their secrets travel in, resolved once per run.
     mcp: PreparedMcp,
+    /// The signed-in browser, when the attempt has it. Dropped with the context, which ends the
+    /// browser's access.
+    browser: Option<RunBrowser>,
     /// The skills the run's driver hides, by name (OT plan 01a23a7f); empty for a driver that
     /// cannot hide them.
     hidden_skills: Vec<String>,
@@ -276,6 +284,16 @@ struct Ctx<'a> {
     /// The share of cores last announced in the plan output (0: none), so a line is written only
     /// when it changes.
     announced_share: AtomicUsize,
+}
+
+/// An attempt's hold on the signed-in browser.
+struct RunBrowser {
+    /// What each of its turns is told: that it has the browser, and for which sites.
+    prompt: String,
+    /// The hosts it is held to, as recorded on the run.
+    sites: Vec<String>,
+    /// The browser server serves the attempt only while this lives.
+    _grant: BrowserGrant,
 }
 
 /// How a command list ended.
@@ -621,6 +639,7 @@ impl PlanRunner {
                 config,
                 drivers,
                 availability,
+                browser: Arc::new(AssumeBrowser),
                 accounts,
                 forges,
                 stub,
@@ -650,6 +669,16 @@ impl PlanRunner {
         }
         self
     }
+
+    /// Ask `check` whether a browser is installed before giving a run one (the daemon asks its
+    /// browser host; the default assumes there is).
+    #[must_use]
+    pub fn with_browser_check(mut self, check: Arc<dyn BrowserCheck>) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.browser = check;
+        }
+        self
+    }
 }
 
 impl PlanRunner {
@@ -667,6 +696,30 @@ impl PlanRunner {
             .await
             .ok()
             .flatten()
+    }
+
+    /// Why a run of `plan_id` on `driver` (`None`: the plan's own) started now would be refused
+    /// at its claim for its repository's browser sites, read only. `None` when it would not be,
+    /// or when the check cannot tell.
+    pub async fn browser_refusal(
+        &self,
+        plan_id: ot_store::domain::PlanId,
+        driver: Option<&str>,
+    ) -> Option<(RepositoryId, String)> {
+        let inner = &self.inner;
+        let plan = inner.store.get_plan(plan_id).await.ok().flatten()?;
+        let driver = driver
+            .map(str::to_owned)
+            .or_else(|| configured_driver(plan.run_config.as_ref()));
+        // The stub driver never reaches the claim's check.
+        if driver.as_deref() == Some(STUB_DRIVER) {
+            return None;
+        }
+        let (repository, _) = inner.repository(&plan).await.ok()?;
+        match inner.browser_sites(repository.id).await {
+            Err(Stop::Fail(reason)) => Some((repository.id, reason)),
+            _ => None,
+        }
     }
 }
 
@@ -756,6 +809,9 @@ impl Inner {
             return Err(Stop::Fail(reason));
         }
         let worktree_setup = self.worktree_setup(repository, &ws.path).await?;
+        // Read once per attempt, from the primary checkout: nothing a task writes in the
+        // worktree changes what this attempt may open.
+        let browser_sites = self.browser_sites(repository).await?;
         config.setup = commands.setup.command_list();
         config.validation = commands.validation.command_list();
         config.final_validation = commands.final_validation.command_list();
@@ -780,7 +836,9 @@ impl Inner {
             ),
         )
         .await;
-        let mcp = self.mcp(&run, &plan, &out).await?;
+        let (mcp, browser) = self
+            .mcp(&run, &plan, &driver.capabilities(), browser_sites, &out)
+            .await?;
         let hidden_skills = self
             .hidden_skills(&run, &plan, &driver.capabilities(), &out)
             .await?;
@@ -795,6 +853,7 @@ impl Inner {
             cancel,
             started,
             mcp,
+            browser,
             hidden_skills,
             overrides,
             timings: Timings::start(),
@@ -858,6 +917,22 @@ impl Inner {
             }
         }
         self.finish(&ctx).await
+    }
+
+    /// What `repository`'s `.openthrottle/browser.json` lets a run open now. A list the user has
+    /// not approved, or a file that cannot be used, refuses the run; so this is never
+    /// [`LoopBrowserSites::Unapproved`].
+    async fn browser_sites(&self, repository: RepositoryId) -> Result<LoopBrowserSites, Stop> {
+        match loop_browser_sites(&self.store, repository).await {
+            Ok(LoopBrowserSites::Unapproved { sites, .. }) => Err(Stop::Fail(format!(
+                "the sites in {BROWSER_CONFIG_PATH} ({}) have not been approved: review and \
+                 approve them on the repository's page in the app, then start the run again",
+                sites.join(", ")
+            ))),
+            Ok(sites) => Ok(sites),
+            Err(BrowserSitesError::File(why)) => Err(Stop::Fail(why)),
+            Err(BrowserSitesError::Store(err)) => Err(Stop::Store(err)),
+        }
     }
 
     /// The lists the run uses now: the plan's own, the repository's setting and approvals, and the
@@ -1691,24 +1766,105 @@ impl Inner {
     /// The MCP servers the run's repository gets (OT plan c95247a4): the global set, plus what
     /// the repository turns on, minus what it turns off. Each server that cannot be set up is
     /// left out with a warning in the run's output; every decision is recorded on the run.
-    async fn mcp(&self, run: &PlanRun, plan: &Plan, out: &PlanOutput) -> Result<PreparedMcp, Stop> {
+    ///
+    /// With approved `browser_sites` the browser server joins them, held to those sites. The run
+    /// never waits on it: when it cannot be had, the output says why and the run goes on.
+    async fn mcp(
+        &self,
+        run: &PlanRun,
+        plan: &Plan,
+        capabilities: &DriverCapabilities,
+        browser_sites: LoopBrowserSites,
+        out: &PlanOutput,
+    ) -> Result<(PreparedMcp, Option<RunBrowser>), Stop> {
         let (repository, _) = self.repository(plan).await?;
-        let instances = self
+        let mut instances = self
             .store
             .resolve_effective_mcp(Some(repository.id))
             .await?;
+        let mut offered = None;
+        let left_out = match browser_sites {
+            // `Self::browser_sites` has already refused an unapproved list.
+            LoopBrowserSites::None | LoopBrowserSites::Unapproved { .. } => None,
+            LoopBrowserSites::LeftOut { sites } => Some(format!(
+                "the global Allowed sites list (Settings › Browser) allows none of the sites in \
+                 {BROWSER_CONFIG_PATH} ({})",
+                sites.join(", ")
+            )),
+            LoopBrowserSites::Approved { .. } if !capabilities.mcp => Some(format!(
+                "{} cannot take OpenThrottle's MCP servers",
+                capabilities.name
+            )),
+            LoopBrowserSites::Approved { sites } => {
+                let granted = self
+                    .browser
+                    .installed()
+                    .then(|| self.config.mcp.browser_instance_for(sites.clone()))
+                    .flatten();
+                match granted {
+                    Some((instance, grant)) => {
+                        // The run's own, held to its sites, never a configured server of the name.
+                        instances.retain(|other| other.name.as_str() != BROWSER_MCP_NAME);
+                        instances.push(instance);
+                        offered = Some((sites, grant));
+                        None
+                    }
+                    None => Some(
+                        "there is no browser to offer (is a Chromium-family browser installed?)"
+                            .to_owned(),
+                    ),
+                }
+            }
+        };
+        if let Some(why) = left_out {
+            out.line(None, &format!("[loop] browser left out: {why}"))
+                .await;
+        }
         let prepared = self.config.mcp.prepare(&instances).await;
         for warning in prepared.warnings() {
             out.line(None, &format!("[mcp] {warning}")).await;
         }
+        // A server `prepare` skipped has its `[mcp]` warning above.
+        let included = prepared
+            .resolution
+            .included
+            .iter()
+            .any(|server| server.name.as_str() == BROWSER_MCP_NAME);
+        let browser = match offered.filter(|_| included) {
+            Some((sites, grant)) => {
+                out.line(
+                    None,
+                    &format!(
+                        "[loop] this run has the signed-in browser, for these sites and their \
+                         subdomains: {}",
+                        sites.join(", ")
+                    ),
+                )
+                .await;
+                Some(RunBrowser {
+                    prompt: run_browser_system_prompt(&sites),
+                    sites,
+                    _grant: grant,
+                })
+            }
+            None => None,
+        };
         let repository_transports = self
             .store
             .mcp_repository_transport_names(repository.id)
             .await?;
+        let browser_sites = browser
+            .as_ref()
+            .map(|browser| (BROWSER_MCP_NAME, browser.sites.as_slice()));
         self.store
-            .record_run_mcp_servers(run.id, &prepared.record(), &repository_transports)
+            .record_run_mcp_servers_with_sites(
+                run.id,
+                &prepared.record(),
+                &repository_transports,
+                browser_sites,
+            )
             .await?;
-        Ok(prepared)
+        Ok((prepared, browser))
     }
 
     /// The skills the run hides (OT plan 01a23a7f): hidden globally and not shown by the run's
@@ -2404,7 +2560,7 @@ impl Inner {
             model: ask.model.map(str::to_owned),
             permission: ctx.config.permission,
             effort: ask.effort.map(str::to_owned),
-            append_system_prompt: None,
+            append_system_prompt: ctx.browser.as_ref().map(|browser| browser.prompt.clone()),
             cwd: Some(ctx.ws.path.clone()),
             add_dirs: Vec::new(),
             partial: true,

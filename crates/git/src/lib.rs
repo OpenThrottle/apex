@@ -1,7 +1,9 @@
-//! Running git and creating worktrees: a leaf crate (no internal dependencies) shared by the OT
-//! Loop and by chat turns that run in a new worktree. Git itself always runs as a typed argv, never through a shell; only a
+//! Running git and creating worktrees, shared by the OT Loop and by chat turns that run in a new
+//! worktree; and reading a repository's committed `.openthrottle/` files. Its only internal
+//! dependency is `ot-domain`. Git itself always runs as a typed argv, never through a shell; only a
 //! repository's own approved worktree commands (`custom_worktree`) run through `sh -c`.
 
+pub mod browser_config;
 mod clone;
 mod commit;
 pub mod custom_worktree;

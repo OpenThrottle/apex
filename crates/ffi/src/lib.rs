@@ -75,7 +75,8 @@ use ot_app_core::{
     RecoverView, ReferenceKind, ReferenceView, RemoteRepositoryRowView, RepositoriesGroupBy,
     RepositoriesGroupChoiceView, RepositoriesInput, RepositoriesSort, RepositoriesSortChoiceView,
     RepositoriesTab, RepositoriesTabView, RepositoriesView, RepositoryAddToProjectView,
-    RepositoryChoiceView, RepositoryColumnsView, RepositoryCompactRowView,
+    RepositoryBrowserInput, RepositoryBrowserListView, RepositoryBrowserSiteView,
+    RepositoryBrowserView, RepositoryChoiceView, RepositoryColumnsView, RepositoryCompactRowView,
     RepositoryDeleteConfirmView, RepositoryDetailInput, RepositoryDetailLabelsView,
     RepositoryDetailView, RepositoryGroupView, RepositoryKeyHintView, RepositoryMetaItemView,
     RepositoryOpenWorkView, RepositoryProjectChoiceView, RepositoryPropertiesView,
@@ -1432,6 +1433,13 @@ pub enum Intent {
     Actions {
         repository_id: String,
         input: ActionsInput,
+    },
+    RepositoryBrowser {
+        repository_id: String,
+        input: RepositoryBrowserInput,
+    },
+    OpenBrowserSites {
+        repository_id: String,
     },
     LoopValidation {
         repository_id: String,
@@ -3747,6 +3755,48 @@ pub struct LoopListView {
     pub setting: LoopSettingView,
 }
 
+#[uniffi::remote(Enum)]
+pub enum RepositoryBrowserInput {
+    Approve { hash: String },
+    Revoke,
+}
+
+#[uniffi::remote(Record)]
+pub struct RepositoryBrowserSiteView {
+    pub host: String,
+    pub note: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct RepositoryBrowserListView {
+    pub sites: Vec<RepositoryBrowserSiteView>,
+    pub hash: String,
+    pub approved: bool,
+    pub status_label: String,
+    pub tone: Tone,
+    pub notice: Option<String>,
+    pub can_approve: bool,
+    pub can_revoke: bool,
+    pub approve_label: String,
+    pub revoke_label: String,
+    pub not_installed: Option<String>,
+    pub disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct RepositoryBrowserView {
+    pub repository_id: String,
+    pub anchor: String,
+    pub reveal: u32,
+    pub title: String,
+    pub note: String,
+    pub loading: Option<String>,
+    pub error: Option<String>,
+    pub file_error: Option<String>,
+    pub empty: Option<String>,
+    pub list: Option<RepositoryBrowserListView>,
+}
+
 #[uniffi::remote(Record)]
 pub struct LoopValidationView {
     pub repository_id: String,
@@ -5919,6 +5969,7 @@ pub struct RepositoryDetailView {
     pub mcp: McpRepositoryView,
     pub actions: ActionsSettingsView,
     pub loop_validation: LoopValidationView,
+    pub browser_sites: RepositoryBrowserView,
     pub publish: Option<PublishView>,
     pub tab: RepositoryTab,
     pub tabs: Vec<RepositoryTabView>,

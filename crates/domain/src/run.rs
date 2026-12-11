@@ -180,6 +180,10 @@ pub struct RunMcpServer {
     /// 01a23a7f).
     #[serde(default)]
     pub repository_transport: bool,
+    /// The hosts the run's browser could open, subdomains included. Only the `browser` server a
+    /// repository's `.openthrottle/browser.json` gave the run has any (OT plan 01a2631d).
+    #[serde(default)]
+    pub sites: Vec<String>,
 }
 
 #[cfg(test)]

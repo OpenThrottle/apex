@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+getrandom.workspace = true
 ot-api.workspace = true
 regex.workspace = true
 serde.workspace = true

@@ -12,6 +12,7 @@ use crate::effect::Effect;
 use crate::loop_validation::{self, Write};
 use crate::project_folders::{self, Added, Imported};
 use crate::projects;
+use crate::repository_browser;
 use crate::rewind;
 use crate::settings;
 use crate::thread_repositories;
@@ -303,6 +304,49 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
         } => {
             let outcome = settle(out, client.chat_rewind(chat_id, turn_id, confirm).await);
             out.send(rewinding(chat_id, rewind::Event::Done { turn_id, outcome }));
+        }
+        Effect::LoadRepositoryBrowser { repository_id } => {
+            let loaded = async {
+                Ok(repository_browser::Loaded {
+                    sites: client.browser_sites(repository_id).await?,
+                    status: client.browser_status().await?,
+                })
+            }
+            .await;
+            let event = match loaded {
+                Ok(loaded) => repository_browser::Event::Loaded(Box::new(loaded)),
+                Err(failure) => {
+                    out.failed(&failure);
+                    repository_browser::Event::LoadFailed {
+                        repository_id,
+                        failure,
+                    }
+                }
+            };
+            out.send(Event::RepositoryBrowser(event));
+        }
+        Effect::ApproveBrowserSites {
+            repository_id,
+            hash,
+        } => {
+            let outcome = settle(out, client.browser_approve_sites(repository_id, hash).await);
+            out.send(Event::RepositoryBrowser(
+                repository_browser::Event::Written {
+                    repository_id,
+                    write: repository_browser::Write::Approve,
+                    outcome,
+                },
+            ));
+        }
+        Effect::RevokeBrowserSites { repository_id } => {
+            let outcome = settle(out, client.browser_revoke_sites(repository_id).await);
+            out.send(Event::RepositoryBrowser(
+                repository_browser::Event::Written {
+                    repository_id,
+                    write: repository_browser::Write::Revoke,
+                    outcome,
+                },
+            ));
         }
         Effect::LoadLoopCommands { repository_id } => {
             let event = match client.loop_commands(repository_id).await {

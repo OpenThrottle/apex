@@ -13,7 +13,10 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ChainEntryState, ChainId, ChatAccess, LoopId, PlanId, StatusParseError, UnixMillis};
+use crate::{
+    ChainEntryState, ChainId, ChatAccess, LoopId, PlanId, RepositoryId, StatusParseError,
+    UnixMillis,
+};
 
 /// The deepest a loop may sit: a user's loop is depth 0, its child 1, a grandchild 2. A loop at
 /// this depth cannot delegate.
@@ -379,6 +382,16 @@ pub enum LoopRefusal {
     /// own message.
     #[error("{reason}")]
     WorktreeRefused { plan_id: PlanId, reason: String },
+    /// The repository's `.openthrottle/browser.json` names sites the user has not approved (or
+    /// cannot be used), so the run would be refused when it claimed a slot; `reason` is that
+    /// refusal's own message.
+    #[error("{reason}")]
+    BrowserSitesRefused {
+        plan_id: PlanId,
+        /// Whose page approves the list.
+        repository_id: RepositoryId,
+        reason: String,
+    },
 }
 
 #[cfg(test)]

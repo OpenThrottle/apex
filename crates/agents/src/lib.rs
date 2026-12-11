@@ -11,6 +11,7 @@
 
 pub mod account;
 pub mod antigravity;
+pub mod browser_grant;
 pub mod child_env;
 pub mod claude;
 pub mod codex;

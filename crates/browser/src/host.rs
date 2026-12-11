@@ -216,6 +216,12 @@ impl BrowserHost {
         mode
     }
 
+    /// Whether a browser it could launch is installed. Never waits for a launch under way.
+    #[must_use]
+    pub fn installed(&self) -> bool {
+        self.finder.find().is_some()
+    }
+
     /// The installed browser and whether it runs. Never an error: no browser is a normal state.
     #[must_use]
     pub fn status(&self) -> Status {

@@ -11,6 +11,7 @@ mod agent_clients;
 mod attachments;
 mod auto_settle;
 mod browser;
+mod browser_sites;
 mod chain_runner;
 mod chat_git;
 mod chat_repositories;
@@ -500,6 +501,7 @@ impl Service {
                     socket: builtin.socket.clone(),
                 }),
             oauth: Some(Arc::clone(&oauth) as Arc<dyn ot_agents::mcp::McpAuthRefresher>),
+            browser_grants: ot_agents::browser_grant::BrowserGrants::default(),
         };
         let forge_probe = Arc::new(
             config
@@ -880,7 +882,8 @@ impl Service {
             .with_driver_check(Arc::new(local_models::LocalAwareCheck {
                 service: self.clone(),
                 registry: ot_loop::RegistryCheck(self.drivers.clone()),
-            })),
+            }))
+            .with_browser_check(Arc::new(browser::Installed(self.config.browser.clone()))),
             chats: ChatRunner::new(
                 self.store.clone(),
                 self.drivers.clone(),

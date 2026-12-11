@@ -24,6 +24,7 @@ use crate::mcp_settings::McpRepositoryView;
 use crate::plans::{PlanRowView, plan_row};
 use crate::publish::{self, Publish, PublishInput, PublishView};
 use crate::remote::{github_url_of, host_of, owner_of};
+use crate::repository_browser::{RepositoryBrowser, RepositoryBrowserView};
 use crate::repository_skills::{
     RepositorySkillDetailView, RepositorySkillsScreen, RepositorySkillsView, SkillsCardView,
 };
@@ -409,6 +410,9 @@ pub struct RepositoryDetailView {
     /// The Loop validation section (decision 12 of the per-repository loop commands plan). The
     /// app fills it in; send `Intent::LoopValidation` to change it.
     pub loop_validation: LoopValidationView,
+    /// The Browser sites block (plan 01a2631d). The app fills it in; send
+    /// `Intent::RepositoryBrowser` to change it.
+    pub browser_sites: RepositoryBrowserView,
     /// Publishing to a forge: only for a repository with no remote (and not archived).
     pub publish: Option<PublishView>,
     pub tab: RepositoryTab,
@@ -1048,6 +1052,7 @@ impl RepositoryDetailScreen {
             mcp: McpRepositoryView::default(),
             actions: actions::settings::view(None, self.repository_id, &[], None, false, false),
             loop_validation: LoopValidation::new(self.repository_id).view(&[], false),
+            browser_sites: RepositoryBrowser::new(self.repository_id).view(false),
             publish: self.publish.view(repository),
         };
         view.refresh_meta();

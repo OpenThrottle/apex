@@ -101,6 +101,10 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   never compiles it. `browser.ensure` (the one agent-allowed browser method) starts the browser if needed and returns the port and the global `browser.allowedSites`
   (empty allows any site; `domain::site_allowed` matches a host and its subdomains). A thread has the browser tools only with
   `chats.browser` on (`chat.setBrowser`, denied to agents); the chat runner then adds `McpContext::browser_instance`.
+  A run with a site list of its own (plan 01a2631d) uses `McpContext::browser_instance_for(sites)` and holds the returned
+  `BrowserGrant` until it settles: the list stays in `otd` under the grant's token (`BrowserGrants`, shared with
+  `Service`), `ot-mcp --browser --run-grant` shows the token to `browser.ensure` and `browser.checkGrant`, and dropping the
+  grant refuses its calls and closes its tabs.
 - `oauth`: the OAuth 2.1 client `otd` signs in to remote MCP servers with (plan c95247a4): discovery
   (RFC 9728 resource metadata, RFC 8414 / OpenID server metadata), dynamic registration (RFC 7591),
   PKCE S256 with `resource` (RFC 8707), the one-shot 127.0.0.1 redirect listener, code exchange and
@@ -129,7 +133,9 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   only a worktree that call made. Every removal runs the approved `teardown` list first (`tear_down`): the
   cleanup reaper in `loop` (before it takes the repository lock), scheduled-run cleanup and rollbacks in `chat`.
   Unapproved or failing keeps the worktree, except in a rollback, which goes on; after it runs, the guards are
-  checked again.
+  checked again. `browser_config` (plan 01a2631d) reads the sites of `.openthrottle/browser.json`; `ot_loop::loop_browser_sites` says which of them a loop run may open (the approved
+  list, narrowed by a non-empty `browser.allowedSites`), and `browser.sites` / `.approveSites` / `.revokeSites`
+  (local clients only) serve and approve it. Not a strict leaf: it uses `domain` for `normalize_site`.
 - `textgen`: background text generation (plan 01a23a7f): `TextGen::generate(kind, context)` for a chat title,
   a branch slug, a commit message or a pull request's title and body, from whichever `Generator` settings
   chose. It fails soft: no generator, an error, a timeout or an unusable answer is `None`, and the caller

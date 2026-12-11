@@ -139,8 +139,10 @@ which starts it on the dedicated profile) and drives it over DevTools; each proc
 tabs. Page text and images are untrusted: text results are wrapped in `<page-content url="...">` with a reminder that
 follows. It opens only `http` and `https` and has no file, shell or download tool.
 
-The server is in a thread's tools only when the user turned the Browser switch on for that thread (`chat.browser`,
-off by default, never set by an agent). The global `browser.allowedSites` setting (empty: any site) limits it: each
+The server is in a thread's tools when the user turned the Browser switch on for that thread (`chat.browser`,
+off by default, never set by an agent), and in a loop run's when the user approved the repository's
+`.openthrottle/browser.json`; a run's server is also held to that list (`--run-grant`). The global
+`browser.allowedSites` setting (empty: no further limit) limits both: each
 session reads the list from `browser.ensure` when it connects. `open` refuses a host outside it, naming the host;
 a tab's top-level navigations after that (a clicked link, a redirect) are paused with `Fetch.enable` and failed
 with `BlockedByClient` when the host is not on the list, while subframes and allowed hosts go on. The next result for

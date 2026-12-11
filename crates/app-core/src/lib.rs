@@ -139,6 +139,7 @@ pub mod publish;
 pub mod rail;
 mod remote;
 pub mod repositories;
+pub mod repository_browser;
 pub mod repository_skills;
 pub mod rewind;
 pub mod route_toolbar;
@@ -383,6 +384,10 @@ pub use repositories::{
     RepositoryDetailView, RepositoryGroupView, RepositoryKeyHintView, RepositoryMetaItemView,
     RepositoryOpenWorkView, RepositoryProjectChoiceView, RepositoryPropertiesView,
     RepositoryRowView, RepositoryTab, RepositoryTabView,
+};
+pub use repository_browser::{
+    RepositoryBrowserInput, RepositoryBrowserListView, RepositoryBrowserSiteView,
+    RepositoryBrowserView,
 };
 pub use repository_skills::{
     RepositorySkillDetailView, RepositorySkillsInput, RepositorySkillsView, SkillChoiceBlockView,

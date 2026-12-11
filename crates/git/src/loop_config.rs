@@ -17,7 +17,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::custom_worktree::{command_hash, read_bounded};
+use crate::custom_worktree::{command_hash, read_checkout_file};
 
 /// The config file, relative to the repository's primary checkout.
 pub const CONFIG_PATH: &str = ".openthrottle/ot-loop.json";
@@ -66,20 +66,10 @@ pub fn list_hash(commands: &[String]) -> String {
 /// a block is malformed (`commands` not an array of strings, `timeoutMinutes` not a whole number
 /// of at least 1, `validation.skipBeforeFinal` not a boolean). A missing file is not an error.
 pub fn read_file(primary: &Path) -> Result<LoopFile, String> {
-    let path = primary.join(CONFIG_PATH);
-    // Resolve every link first: the file must really live inside the checkout.
-    let Ok(resolved) = std::fs::canonicalize(&path) else {
-        return Ok(LoopFile::default());
-    };
-    let root = std::fs::canonicalize(primary)
-        .map_err(|err| format!("{CONFIG_PATH}: the checkout cannot be read: {err}"))?;
-    if !resolved.starts_with(&root) {
-        return Err(format!(
-            "{CONFIG_PATH} points outside the repository's checkout"
-        ));
+    match read_checkout_file(primary, CONFIG_PATH)? {
+        Some(text) => parse(&text),
+        None => Ok(LoopFile::default()),
     }
-    let text = read_bounded(&resolved).map_err(|why| format!("{CONFIG_PATH}: {why}"))?;
-    parse(&text)
 }
 
 /// Parse the file's text.

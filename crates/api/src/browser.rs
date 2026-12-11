@@ -5,6 +5,10 @@
 use ot_domain::DEFAULT_BROWSER_ROOT;
 use serde::{Deserialize, Serialize};
 
+/// The variable `ot-mcp --browser --run-grant` reads its run's grant from (plan 01a2631d): an
+/// opaque token `otd` issued, which it shows `browser.ensure` and `browser.checkGrant`.
+pub const BROWSER_GRANT_ENV: &str = "OT_BROWSER_GRANT";
+
 /// An installed Chromium-family browser.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -86,4 +90,8 @@ pub struct BrowserEndpoint {
     /// connects.
     #[serde(default)]
     pub allowed_sites: Vec<String>,
+    /// For a call with a run's grant: the run's own sites, which a URL must match as well as
+    /// `allowed_sites`. Empty allows none. Absent for a call without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_sites: Option<Vec<String>>,
 }

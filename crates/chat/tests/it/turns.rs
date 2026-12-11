@@ -1228,7 +1228,7 @@ async fn the_browser_server_runs_only_in_a_chat_with_the_browser_on() -> anyhow:
             request
                 .append_system_prompt
                 .as_deref()
-                .is_some_and(|prompt| prompt.contains(ot_chat::BROWSER_SYSTEM_PROMPT))
+                .is_some_and(|prompt| prompt.contains(ot_agents::mcp::BROWSER_SYSTEM_PROMPT))
         })
         .collect();
     assert_eq!(told, [false, true, false]);
@@ -1260,7 +1260,7 @@ async fn a_driver_without_mcp_is_handed_no_servers() -> anyhow::Result<()> {
         requests[0]
             .append_system_prompt
             .as_deref()
-            .is_none_or(|prompt| !prompt.contains(ot_chat::BROWSER_SYSTEM_PROMPT))
+            .is_none_or(|prompt| !prompt.contains(ot_agents::mcp::BROWSER_SYSTEM_PROMPT))
     );
     h.stop(worker).await
 }

@@ -207,7 +207,24 @@ pub fn read_config(checkout: &Path) -> WorktreeConfig {
     config
 }
 
-pub(crate) fn read_bounded(path: &Path) -> Result<String, String> {
+/// The text of the config file `<checkout>/<file>`, `None` when there is none. Every link is
+/// resolved first: the file must really live inside the checkout, and is read bounded to
+/// [`MAX_CONFIG_BYTES`]. An error names `file`.
+pub(crate) fn read_checkout_file(checkout: &Path, file: &str) -> Result<Option<String>, String> {
+    let Ok(resolved) = std::fs::canonicalize(checkout.join(file)) else {
+        return Ok(None);
+    };
+    let root = std::fs::canonicalize(checkout)
+        .map_err(|err| format!("{file}: the checkout cannot be read: {err}"))?;
+    if !resolved.starts_with(&root) {
+        return Err(format!("{file} points outside the repository's checkout"));
+    }
+    read_bounded(&resolved)
+        .map(Some)
+        .map_err(|why| format!("{file}: {why}"))
+}
+
+fn read_bounded(path: &Path) -> Result<String, String> {
     let metadata = std::fs::metadata(path).map_err(|err| format!("cannot be read: {err}"))?;
     if !metadata.is_file() {
         return Err("is not a regular file".to_owned());

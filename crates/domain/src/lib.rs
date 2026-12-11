@@ -7,6 +7,7 @@ mod activity;
 mod agent;
 mod agent_client;
 mod attachment;
+mod browser_sites;
 mod chain;
 mod chat;
 mod chat_rule;
@@ -69,6 +70,7 @@ pub use attachment::{
     DEFAULT_ATTACHMENTS_ROOT, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_NAME_CHARS,
     MAX_TURN_ATTACHMENTS, TURN_STAGING_PREFIX, attachment_name,
 };
+pub use browser_sites::{BROWSER_SITES_APPROVAL_KIND, BrowserSiteList, BrowserSites};
 pub use chain::{
     Chain, ChainCommand, ChainEntry, ChainEntryState, ChainNode, ChainRefusal, ChainSettings,
     ChainState, DelegatedNode, DelegatedProgress, MIGRATED_QUEUE_CHAIN_NAME, OnFailure, StackSlot,

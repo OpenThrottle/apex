@@ -810,6 +810,19 @@ impl Store {
         servers: &[(String, Option<String>)],
         repository_transports: &[String],
     ) -> Result<(), StoreError> {
+        self.record_run_mcp_servers_with_sites(run_id, servers, repository_transports, None)
+            .await
+    }
+
+    /// [`record_run_mcp_servers`](Self::record_run_mcp_servers), noting in the same write the
+    /// sites one of them was held to: `held` is that server's name and its hosts.
+    pub async fn record_run_mcp_servers_with_sites(
+        &self,
+        run_id: RunId,
+        servers: &[(String, Option<String>)],
+        repository_transports: &[String],
+        held: Option<(&str, &[String])>,
+    ) -> Result<(), StoreError> {
         let run = run_id.to_string();
         let mut tx = self.begin().await?;
         for (name, skip_reason) in servers {
@@ -819,17 +832,23 @@ impl Store {
             } else {
                 "global"
             };
+            let sites = held
+                .filter(|(holder, _)| included && *holder == name.as_str())
+                .map(|(_, sites)| sites.join("\n"));
             sqlx::query!(
-                "INSERT INTO run_mcp_servers (run_id, name, included, skip_reason, transport_scope)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
+                "INSERT INTO run_mcp_servers
+                     (run_id, name, included, skip_reason, transport_scope, sites)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT (run_id, name)
                  DO UPDATE SET included = excluded.included, skip_reason = excluded.skip_reason,
-                               transport_scope = excluded.transport_scope",
+                               transport_scope = excluded.transport_scope,
+                               sites = excluded.sites",
                 run,
                 name,
                 included,
                 skip_reason,
                 scope,
+                sites,
             )
             .execute(&mut *tx)
             .await
@@ -844,7 +863,7 @@ impl Store {
         let run = run_id.to_string();
         let mut conn = self.pool.acquire().await?;
         Ok(sqlx::query!(
-            r#"SELECT name, included AS "included: bool", skip_reason, transport_scope
+            r#"SELECT name, included AS "included: bool", skip_reason, transport_scope, sites
                FROM run_mcp_servers WHERE run_id = ?1 ORDER BY name"#,
             run,
         )
@@ -857,6 +876,10 @@ impl Store {
             included: row.included,
             skip_reason: row.skip_reason,
             repository_transport: row.transport_scope == "repository",
+            sites: row
+                .sites
+                .map(|sites| sites.lines().map(str::to_owned).collect())
+                .unwrap_or_default(),
         })
         .collect())
     }

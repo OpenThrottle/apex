@@ -481,6 +481,7 @@ pub(crate) async fn perform<C: AppClient>(
                 Ok::<_, ClientFailure>((chunks, run))
             }
             .await;
+            let answered = polled.is_ok();
             let event = match polled {
                 Ok((chunks, run)) => run_screen::Event::OutputPolled {
                     generation,
@@ -498,6 +499,13 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Run(event));
+            // For the run page's Browser fact. A failure leaves the fact as it was.
+            if answered && let Ok(servers) = client.run_mcp_servers(run_id).await {
+                out.send(Event::Run(run_screen::Event::McpServersLoaded {
+                    run_id,
+                    servers,
+                }));
+            }
         }
         Effect::Search { query } => {
             let search = |wait| client.search_query(query.clone(), wait);
@@ -2655,6 +2663,9 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::RemovePendingChatRepository { .. }
         | Effect::PreviewRewind { .. }
         | Effect::RewindChat { .. }
+        | Effect::LoadRepositoryBrowser { .. }
+        | Effect::ApproveBrowserSites { .. }
+        | Effect::RevokeBrowserSites { .. }
         | Effect::LoadLoopCommands { .. }
         | Effect::SetLoopCommands { .. }
         | Effect::ApproveLoopCommands { .. }

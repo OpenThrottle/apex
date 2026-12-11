@@ -1371,6 +1371,19 @@ pub enum Effect {
         turn_id: ChatTurnId,
         confirm: RewindConfirm,
     },
+    /// `browser.sites` and `browser.status` for a repository's Browser sites block.
+    LoadRepositoryBrowser {
+        repository_id: RepositoryId,
+    },
+    /// `browser.approveSites`: `hash` is the list the user saw.
+    ApproveBrowserSites {
+        repository_id: RepositoryId,
+        hash: String,
+    },
+    /// `browser.revokeSites`.
+    RevokeBrowserSites {
+        repository_id: RepositoryId,
+    },
     /// `loopCommands.get` for a repository.
     LoadLoopCommands {
         repository_id: RepositoryId,

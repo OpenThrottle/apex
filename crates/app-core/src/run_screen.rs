@@ -9,7 +9,8 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use ot_client::domain::{
-    AgentAccountRecord, OutputChunk, PlanId, PlanRun, RunId, RunStatus, TaskId, WorkStatus,
+    AgentAccountRecord, OutputChunk, PlanId, PlanRun, RunId, RunMcpServer, RunStatus, TaskId,
+    WorkStatus,
 };
 use serde::{Deserialize, Serialize};
 
@@ -95,6 +96,11 @@ pub enum Event {
         generation: u64,
         run_id: RunId,
         failure: ClientFailure,
+    },
+    /// `run.mcpServers` answered, read beside a poll: empty until the run has recorded them.
+    McpServersLoaded {
+        run_id: RunId,
+        servers: Vec<RunMcpServer>,
     },
     /// The user asked to run the plan.
     StartTapped,
@@ -274,6 +280,8 @@ pub struct RunScreen {
     title: String,
     tasks: Vec<TaskSnapshot>,
     run: Option<PlanRun>,
+    /// The MCP servers that run recorded, once they have been read.
+    mcp_servers: Option<(RunId, Vec<RunMcpServer>)>,
     log: VecDeque<OutputLine>,
     log_dropped: u64,
     cursor: Option<i64>,
@@ -317,6 +325,7 @@ impl RunScreen {
             title: String::new(),
             tasks: Vec::new(),
             run: None,
+            mcp_servers: None,
             log: VecDeque::new(),
             log_dropped: 0,
             cursor: None,
@@ -567,6 +576,12 @@ impl RunScreen {
                             return vec![self.poll(run_id, self.poll_interval * 4)];
                         }
                     }
+                }
+                Vec::new()
+            }
+            Event::McpServersLoaded { run_id, servers } => {
+                if self.run.as_ref().map(|r| r.id) == Some(run_id) {
+                    self.mcp_servers = Some((run_id, servers));
                 }
                 Vec::new()
             }
@@ -1155,7 +1170,7 @@ impl RunScreen {
             .and_then(|r| r.agent_account.as_ref())
             .map(AgentAccountRecord::label);
         let progress_text = progress_label(done, self.tasks.len(), None);
-        let facts = run_layout::facts(
+        let mut facts = run_layout::facts(
             if progress_text.is_empty() {
                 "No tasks"
             } else {
@@ -1165,6 +1180,12 @@ impl RunScreen {
             billed_account.as_deref(),
             self.clock.now_ms(),
         );
+        if let Some(run) = &self.run
+            && let Some((id, servers)) = &self.mcp_servers
+            && *id == run.id
+        {
+            facts.push(run_layout::browser_fact(run, servers));
+        }
         let task_scope_label = self
             .scope_task
             .and_then(|id| self.ordered_tasks().iter().position(|t| t.id == id))

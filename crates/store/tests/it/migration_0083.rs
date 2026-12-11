@@ -1,0 +1,103 @@
+//! Migration 0083 rebuilds `worktree_command_approvals` to add the `browserSites` kind. Every
+//! approval made before it survives.
+
+use std::path::Path;
+use std::str::FromStr;
+
+use ot_api::domain::NewRepository;
+use ot_store::Store;
+use sqlx::Row as _;
+use sqlx::migrate::Migrator;
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+const REPOSITORY: &str = "01a2631d-0000-7000-8000-0000000000a1";
+const KINDS: [&str; 5] = [
+    "create",
+    "loopFinal",
+    "loopSetup",
+    "loopValidation",
+    "remove",
+];
+
+#[tokio::test]
+async fn existing_approvals_survive_and_browser_sites_is_allowed() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("t.db");
+    let options = SqliteConnectOptions::from_str("sqlite:")?
+        .filename(&path)
+        .create_if_missing(true)
+        .foreign_keys(true);
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await?;
+    let migrator = Migrator::new(Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../databases/openthrottle/migrations"
+    )))
+    .await?;
+    migrator.run_to(82, &pool).await?;
+    sqlx::query(
+        "INSERT INTO repositories (id, name, created_at, updated_at) VALUES (?1, 'r', 1, 1)",
+    )
+    .bind(REPOSITORY)
+    .execute(&pool)
+    .await?;
+    for (at, kind) in (1_i64..).zip(KINDS) {
+        sqlx::query(
+            "INSERT INTO worktree_command_approvals
+                 (repository_id, kind, command_hash, command, approved_at)
+             VALUES (?1, ?2, 'hash-' || ?2, 'run ' || ?2, ?3)",
+        )
+        .bind(REPOSITORY)
+        .bind(kind)
+        .bind(at)
+        .execute(&pool)
+        .await?;
+    }
+    migrator.run(&pool).await?;
+
+    let rows = sqlx::query(
+        "SELECT kind, command_hash, command, approved_at FROM worktree_command_approvals
+         WHERE repository_id = ?1 ORDER BY kind",
+    )
+    .bind(REPOSITORY)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(rows.len(), KINDS.len());
+    for ((at, kind), row) in (1_i64..).zip(KINDS).zip(rows) {
+        assert_eq!(row.get::<String, _>("kind"), kind);
+        assert_eq!(row.get::<String, _>("command_hash"), format!("hash-{kind}"));
+        assert_eq!(row.get::<String, _>("command"), format!("run {kind}"));
+        assert_eq!(row.get::<i64, _>("approved_at"), at);
+    }
+    pool.close().await;
+
+    // The new kind passes the CHECK, one row per repository.
+    let store = Store::open(&path).await?;
+    let repository = store
+        .register_repository(NewRepository {
+            name: "other".to_owned(),
+            ..NewRepository::default()
+        })
+        .await?;
+    store
+        .approve_browser_sites(repository.id, "h1", "claude.ai")
+        .await?;
+    store
+        .approve_browser_sites(repository.id, "h2", "example.com")
+        .await?;
+    assert_eq!(
+        store
+            .browser_sites_approved_hash(repository.id)
+            .await?
+            .as_deref(),
+        Some("h2")
+    );
+    store.revoke_browser_sites(repository.id).await?;
+    assert_eq!(
+        store.browser_sites_approved_hash(repository.id).await?,
+        None
+    );
+    Ok(())
+}

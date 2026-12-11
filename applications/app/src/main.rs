@@ -49,6 +49,8 @@
 //!   opens its "Import from .mcp.json" list (screenshots; the demo's apex repository is
 //!   `00000000-0000-7000-8000-000000001389`), and `OT_APP_START_THREAD=1` then presses its "Start a
 //!   thread", opening a new thread with that repository preselected (screenshots).
+//! - `OT_APP_BROWSER_SITES=<repository id>` opens that repository's page at its Browser sites
+//!   block (screenshots; the demo's apex repository has an unapproved list).
 //! - `OT_APP_REPOSITORY_TAB=skills|plans|threads|checkouts` opens that tab of the repository `OT_APP_OPEN_REPOSITORY` opened,
 //!   `OT_APP_OPEN_SKILL=<skill folder>` opens a skill's screen (the demo's first is
 //!   `/Users/demo/code/apex/.claude/skills/github-pull-request`) and `OT_APP_SKILL_FILE=<path>` shows one of its
@@ -463,6 +465,9 @@ fn start_intents() -> Vec<Intent> {
                 input: ot_ui::McpInput::Import(ot_ui::McpImportInput::Open { repository_id }),
             });
         }
+    }
+    if let Some(repository_id) = var("OT_APP_BROWSER_SITES") {
+        intents.push(Intent::OpenBrowserSites { repository_id });
     }
     if let Some(tab) = var("OT_APP_REPOSITORY_TAB") {
         let tab = match tab.as_str() {
