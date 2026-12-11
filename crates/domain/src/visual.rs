@@ -6,8 +6,12 @@
 //! of its own. ot-mcp validates the input with [`Visual::from_input`] before it says "shown", and
 //! the apps read it back with the same function.
 
+mod checks;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+pub use checks::{VisualWarning, VisualWarningKind};
 
 /// The ot-mcp tool that publishes a visual. Agents see it as `mcp__<server>__show_visual`.
 pub const VISUAL_TOOL: &str = "show_visual";

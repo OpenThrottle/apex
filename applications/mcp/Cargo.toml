@@ -16,12 +16,14 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+base64.workspace = true
 clap.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["server", "http1"] }
 hyper-util.workspace = true
 ot-browser = { workspace = true, features = ["cdp"] }
+ot-app-core.workspace = true
 ot-client.workspace = true
 rmcp = { workspace = true, features = ["transport-streamable-http-server"] }
 serde.workspace = true
@@ -32,6 +34,44 @@ tower.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 url.workspace = true
+
+# The render check's WebKit helper (`ot-mcp --render-visual`, `src/render/webkit.rs`): an off-screen
+# WKWebView that snapshots a visual the way the app's sandboxed frame shows it.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2.workspace = true
+objc2.workspace = true
+objc2-app-kit = { workspace = true, features = [
+  "NSAppearance",
+  "NSApplication",
+  "NSBitmapImageRep",
+  "NSGraphics",
+  "NSImage",
+  "NSImageRep",
+  "NSResponder",
+  "NSRunningApplication",
+  "NSView",
+  "NSWindow",
+] }
+objc2-core-foundation.workspace = true
+objc2-foundation = { workspace = true, features = [
+  "NSData",
+  "NSDate",
+  "NSDictionary",
+  "NSGeometry",
+  "NSObjCRuntime",
+  "NSRunLoop",
+  "NSValue",
+] }
+objc2-web-kit = { workspace = true, features = [
+  "WKNavigation",
+  "WKScriptMessage",
+  "WKScriptMessageHandler",
+  "WKSnapshotConfiguration",
+  "WKUserContentController",
+  "WKUserScript",
+  "WKWebView",
+  "WKWebViewConfiguration",
+] }
 
 [dev-dependencies]
 futures-util.workspace = true

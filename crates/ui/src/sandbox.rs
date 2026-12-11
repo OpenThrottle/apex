@@ -51,14 +51,15 @@ pub(crate) struct FrameMessage {
 }
 
 /// A sandboxed frame showing `content`, as tall as the content reports. `label` names it for
-/// assistive technology. `on_message` hears everything the content posts (size reports included);
-/// `outbox` is what to post to it, oldest first, each once.
+/// assistive technology. `on_message` hears everything the content posts (size reports included)
+/// but Escape, which `on_escape` hears; `outbox` is what to post to it, oldest first, each once.
 #[component]
 pub(crate) fn SandboxFrame(
     content: String,
     label: String,
     #[props(default)] outbox: Vec<String>,
     #[props(default)] on_message: Option<EventHandler<FrameMessage>>,
+    #[props(default)] on_escape: Option<EventHandler<()>>,
 ) -> Element {
     let id = use_hook(|| format!("ot-sandbox-{}", NEXT_FRAME.fetch_add(1, Ordering::Relaxed)));
     let scale = try_use_context::<Signal<TextScale>>().map_or(1.0, |scale| scale().factor());
@@ -74,6 +75,12 @@ pub(crate) fn SandboxFrame(
         while let Ok((json, dark)) = relay.recv::<(String, bool)>().await {
             if let Some(reported) = sandbox::reported_height(&json) {
                 height.set(reported);
+            }
+            if sandbox::pressed_escape(&json) {
+                if let Some(handler) = on_escape {
+                    handler.call(());
+                }
+                continue;
             }
             if let Some(handler) = on_message {
                 handler.call(FrameMessage { json, dark });

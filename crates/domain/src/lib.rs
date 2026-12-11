@@ -220,8 +220,8 @@ pub use usage::{
     UsageGroup, UsageRange, UsageTotals, UsageWindow,
 };
 pub use visual::{
-    VISUAL_HTML_MAX_BYTES, VISUAL_TITLE_MAX, VISUAL_TOOL, Visual, VisualError, is_visual_tool,
-    mcp_tool_parts, ui_resource_uri,
+    VISUAL_HTML_MAX_BYTES, VISUAL_TITLE_MAX, VISUAL_TOOL, Visual, VisualError, VisualWarning,
+    VisualWarningKind, is_visual_tool, mcp_tool_parts, ui_resource_uri,
 };
 pub use worktree_command::{
     WorktreeCommand, WorktreeCommandApproval, WorktreeCommandKind, WorktreeCommands,

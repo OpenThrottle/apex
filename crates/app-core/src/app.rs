@@ -872,6 +872,14 @@ pub enum Intent {
         json: String,
         dark: bool,
     },
+    /// Show the MCP App or visual of tool call `call_id` full screen, as the user asked (its
+    /// header's expand button). Whatever was full screen goes back inline.
+    EnterAppFullscreen {
+        call_id: String,
+    },
+    /// Close the full screen MCP App or visual (`TurnItemView::App`'s and `Visual`'s
+    /// `fullscreen`): it goes back inline.
+    LeaveAppFullscreen,
     /// Allow or deny what a sandboxed surface asked to do (`TurnItemView::AppAsk`).
     AnswerAppAsk {
         call_id: String,
@@ -4944,6 +4952,12 @@ impl App {
                 json,
                 dark,
             }),
+            Intent::EnterAppFullscreen { call_id } => {
+                self.conversation_intent(conversation::Event::EnterAppFullscreen { call_id })
+            }
+            Intent::LeaveAppFullscreen => {
+                self.conversation_intent(conversation::Event::LeaveAppFullscreen)
+            }
             Intent::AnswerAppAsk {
                 call_id,
                 ask_id,

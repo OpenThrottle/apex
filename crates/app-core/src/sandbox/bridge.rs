@@ -11,11 +11,16 @@
 //! | `ui/open-link` | opens the URL (http, https or mailto) |
 //! | `ui/message` | sends the text as the user's next prompt |
 //! | `ui/download-file` | saves the file to the Downloads folder (OpenThrottle's own request) |
+//! | `ui/request-display-mode` | enters or leaves full screen and answers with the mode granted |
 //! | anything else | a request is refused (`-32601`); a notification is ignored |
 //!
 //! `ui/download-file` takes `filename` and the contents as `text`, as `base64`, or as a `data:`
 //! `url`, with an optional `mimeType`. The prelude turns a click on an `<a download>` whose `href`
 //! is a `data:` URL into one, since the sandbox refuses downloads.
+//!
+//! An app is shown `inline` or `fullscreen` ([`DISPLAY_MODES`]); a request for any other mode is
+//! refused. Each change of mode is followed by `ui/notifications/host-context-changed` carrying the
+//! new `displayMode`, also when the host changes it by itself (the user closes full screen).
 
 use base64::Engine;
 use serde_json::{Map, Value, json};
@@ -29,6 +34,13 @@ pub const METHOD_NOT_FOUND: i64 = -32601;
 pub const INVALID_PARAMS: i64 = -32602;
 /// The user said no, or the host cannot do it now.
 pub const REFUSED: i64 = -32000;
+
+/// The display modes the host offers an app, in the order `availableDisplayModes` lists them.
+pub const DISPLAY_MODES: [&str; 2] = [INLINE, FULLSCREEN];
+/// The app sits in the thread, below its tool call.
+pub const INLINE: &str = "inline";
+/// The app fills the window.
+pub const FULLSCREEN: &str = "fullscreen";
 
 /// The largest file an app may save, in bytes.
 pub const SAVE_MAX_BYTES: usize = 10 * 1024 * 1024;
@@ -59,6 +71,12 @@ pub enum AppRequest {
         id: Value,
         name: String,
         bytes: Vec<u8>,
+    },
+    /// Show the app in display `mode`, as the app named it (not checked against
+    /// [`DISPLAY_MODES`] yet).
+    RequestDisplayMode {
+        id: Value,
+        mode: String,
     },
     /// A request the host does not support (answer it with [`METHOD_NOT_FOUND`]), or one whose
     /// params are wrong (`invalid` is set: answer with [`INVALID_PARAMS`]).
@@ -119,6 +137,13 @@ pub fn parse(json: &str) -> Option<AppRequest> {
         },
         "ui/download-file" => match save_file(&params) {
             Some((name, bytes)) => AppRequest::SaveFile { id, name, bytes },
+            None => invalid(method),
+        },
+        "ui/request-display-mode" => match params.get("mode").and_then(Value::as_str) {
+            Some(mode) => AppRequest::RequestDisplayMode {
+                id,
+                mode: mode.to_owned(),
+            },
             None => invalid(method),
         },
         _ => AppRequest::Unsupported {
@@ -211,9 +236,10 @@ pub fn notification(method: &str, params: Value) -> String {
     json!({"jsonrpc": "2.0", "method": method, "params": params}).to_string()
 }
 
-/// The answer to `ui/initialize`: who the host is, what it lets the app do, and the theme.
+/// The answer to `ui/initialize`: who the host is, what it lets the app do, the theme and the
+/// app's display mode now (`fullscreen` or not).
 #[must_use]
-pub fn initialize_result(dark: bool, mobile: bool) -> Value {
+pub fn initialize_result(dark: bool, mobile: bool, fullscreen: bool) -> Value {
     json!({
         "protocolVersion": PROTOCOL_VERSION,
         "hostInfo": {"name": "OpenThrottle", "version": env!("CARGO_PKG_VERSION")},
@@ -225,11 +251,26 @@ pub fn initialize_result(dark: bool, mobile: bool) -> Value {
         },
         "hostContext": {
             "theme": if dark { "dark" } else { "light" },
-            "displayMode": "inline",
-            "availableDisplayModes": ["inline"],
+            "displayMode": display_mode(fullscreen),
+            "availableDisplayModes": DISPLAY_MODES,
             "platform": if mobile { "mobile" } else { "desktop" },
         },
     })
+}
+
+/// The display mode an app is in: [`FULLSCREEN`] or [`INLINE`].
+#[must_use]
+pub fn display_mode(fullscreen: bool) -> &'static str {
+    if fullscreen { FULLSCREEN } else { INLINE }
+}
+
+/// The notification that tells an app its display mode changed.
+#[must_use]
+pub fn display_mode_changed(fullscreen: bool) -> String {
+    notification(
+        "ui/notifications/host-context-changed",
+        json!({ "displayMode": display_mode(fullscreen) }),
+    )
 }
 
 /// The tool result an app is sent, from the text the transcript keeps of it.
@@ -310,8 +351,19 @@ mod tests {
             parse(r#"{"id":7,"method":"ui/message","params":{"content":[]}}"#),
             Some(AppRequest::Unsupported { invalid: true, .. })
         ));
+        assert_eq!(
+            parse(r#"{"id":8,"method":"ui/request-display-mode","params":{"mode":"fullscreen"}}"#),
+            Some(AppRequest::RequestDisplayMode {
+                id: json!(8),
+                mode: "fullscreen".to_owned()
+            })
+        );
         assert!(matches!(
-            parse(r#"{"id":8,"method":"ui/request-display-mode","params":{}}"#),
+            parse(r#"{"id":9,"method":"ui/request-display-mode","params":{}}"#),
+            Some(AppRequest::Unsupported { invalid: true, .. })
+        ));
+        assert!(matches!(
+            parse(r#"{"id":10,"method":"ui/teleport","params":{}}"#),
             Some(AppRequest::Unsupported { invalid: false, .. })
         ));
     }
@@ -376,9 +428,21 @@ mod tests {
         assert_eq!(refused["error"], json!({"code": REFUSED, "message": "no"}));
         let note: Value = serde_json::from_str(&notification("ui/x", json!({})))?;
         assert!(note.get("id").is_none());
+        let init = initialize_result(true, false, true);
+        assert_eq!(init["hostContext"]["theme"], "dark");
+        assert_eq!(init["hostContext"]["displayMode"], "fullscreen");
         assert_eq!(
-            initialize_result(true, false)["hostContext"]["theme"],
-            "dark"
+            init["hostContext"]["availableDisplayModes"],
+            json!(["inline", "fullscreen"])
+        );
+        let changed: Value = serde_json::from_str(&display_mode_changed(false))?;
+        assert_eq!(
+            changed,
+            json!({
+                "jsonrpc": "2.0",
+                "method": "ui/notifications/host-context-changed",
+                "params": {"displayMode": "inline"},
+            })
         );
         Ok(())
     }

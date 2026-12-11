@@ -269,6 +269,13 @@ pub enum Event {
         ask_id: u64,
         choice: PermissionChoice,
     },
+    /// The user expanded surface `call_id` (an app or a visual) to fill the window. An app is told
+    /// so; the one full screen before it goes back inline.
+    EnterAppFullscreen {
+        call_id: String,
+    },
+    /// The user closed the full screen app: it is shown inline again, and told so.
+    LeaveAppFullscreen,
     /// A file a surface saved was written (`Ok` is the file name it was saved under) or not.
     /// `request_id` is the app's request, to answer; none for a visual's.
     AppFileSaved {
@@ -423,6 +430,9 @@ pub enum TurnItemView {
         /// What assistive technology calls it: "Visual: Build times", or "Visual".
         label: String,
         html: String,
+        /// The user expanded it (`Intent::EnterAppFullscreen`): draw it as a full screen
+        /// [`TurnItemView::App`] is drawn, in the same frame.
+        fullscreen: bool,
     },
     /// The MCP App a tool call shows (plan 01a2344c), right below the call. Draw `state`'s HTML in
     /// the sandboxed surface, send what the content posts as `Intent::SurfaceMessage` with this
@@ -434,6 +444,11 @@ pub enum TurnItemView {
         label: String,
         state: AppSurfaceView,
         outbox: Vec<String>,
+        /// The app asked to fill the window (`ui/request-display-mode`), or the user expanded it
+        /// (`Intent::EnterAppFullscreen`): draw it over the chat, keeping the same frame, with a
+        /// close button that sends `Intent::LeaveAppFullscreen`. At most one surface is full
+        /// screen at a time.
+        fullscreen: bool,
     },
     /// A sandboxed surface (the app or visual of tool call `call_id`) is waiting for the user to
     /// allow or deny something it asked to do (plan 01a2344c): the chat's approval card, "Allow
@@ -1989,6 +2004,14 @@ impl ConversationScreen {
                 Some(chat_id) => self.apps.answer(chat_id, &call_id, ask_id, choice),
                 None => Vec::new(),
             },
+            Event::EnterAppFullscreen { call_id } => {
+                self.apps.enter_fullscreen(&call_id);
+                Vec::new()
+            }
+            Event::LeaveAppFullscreen => {
+                self.apps.leave_fullscreen();
+                Vec::new()
+            }
             Event::AppFileSaved {
                 call_id,
                 request_id,
@@ -2830,6 +2853,7 @@ impl ConversationScreen {
                                 .map_or_else(|| "Visual".to_owned(), |t| format!("Visual: {t}")),
                             title: visual.title,
                             html: visual.html,
+                            fullscreen: self.apps.fullscreen() == Some(call_id.as_str()),
                         });
                         self.push_asks(&mut items, call_id, "The visual");
                         continue;
@@ -2874,6 +2898,7 @@ impl ConversationScreen {
                             label,
                             state: app,
                             outbox,
+                            fullscreen: self.apps.fullscreen() == Some(call_id.as_str()),
                         });
                         let who = mcp_tool_parts(name).map_or_else(
                             || "The app".to_owned(),
@@ -4018,6 +4043,7 @@ pub(crate) mod tests {
                 title: Some("Build times".to_owned()),
                 label: "Visual: Build times".to_owned(),
                 html: "<svg id='chart'></svg>".to_owned(),
+                fullscreen: false,
             }
         );
         stream(
@@ -4167,6 +4193,7 @@ pub(crate) mod tests {
                     border: true
                 },
                 outbox: Vec::new(),
+                fullscreen: false,
             }
         );
         // Asked once: later updates do not ask again.
@@ -4199,9 +4226,148 @@ pub(crate) mod tests {
         surface(
             &mut screen,
             "app",
-            json!({"jsonrpc": "2.0", "id": 9, "method": "ui/request-display-mode", "params": {}}),
+            json!({"jsonrpc": "2.0", "id": 9, "method": "ui/request-teleport", "params": {}}),
         );
         assert_eq!(app_outbox(&screen)[3]["error"]["code"], -32601);
+    }
+
+    fn app_fullscreen(screen: &ConversationScreen) -> bool {
+        view(screen).turns[0].items.iter().any(|item| {
+            matches!(
+                item,
+                TurnItemView::App {
+                    fullscreen: true,
+                    ..
+                }
+            )
+        })
+    }
+
+    fn request_mode(screen: &mut ConversationScreen, id: u64, mode: &str) {
+        surface(
+            screen,
+            "app",
+            json!({"jsonrpc": "2.0", "id": id, "method": "ui/request-display-mode",
+                "params": {"mode": mode}}),
+        );
+    }
+
+    fn mode_changed(mode: &str) -> Value {
+        json!({"jsonrpc": "2.0", "method": "ui/notifications/host-context-changed",
+            "params": {"displayMode": mode}})
+    }
+
+    #[test]
+    fn an_app_goes_full_screen_and_back_inline_when_it_asks() {
+        let (_chat, mut screen) = with_app();
+        surface(
+            &mut screen,
+            "app",
+            json!({"jsonrpc": "2.0", "id": 1, "method": "ui/initialize", "params": {}}),
+        );
+        let host = &app_outbox(&screen)[0]["result"]["hostContext"];
+        assert_eq!(host["displayMode"], "inline");
+        assert_eq!(
+            host["availableDisplayModes"],
+            json!(["inline", "fullscreen"])
+        );
+
+        request_mode(&mut screen, 2, "fullscreen");
+        assert!(app_fullscreen(&screen));
+        let outbox = app_outbox(&screen);
+        assert_eq!(outbox[1]["id"], 2);
+        assert_eq!(outbox[1]["result"], json!({"mode": "fullscreen"}));
+        assert_eq!(outbox[2], mode_changed("fullscreen"));
+
+        // Asking for the mode it is in answers, and tells nothing new.
+        request_mode(&mut screen, 3, "fullscreen");
+        let outbox = app_outbox(&screen);
+        assert_eq!(outbox.len(), 4);
+        assert_eq!(outbox[3]["result"], json!({"mode": "fullscreen"}));
+
+        request_mode(&mut screen, 4, "inline");
+        assert!(!app_fullscreen(&screen));
+        let outbox = app_outbox(&screen);
+        assert_eq!(outbox[4]["result"], json!({"mode": "inline"}));
+        assert_eq!(outbox[5], mode_changed("inline"));
+    }
+
+    #[test]
+    fn an_unknown_display_mode_is_refused() {
+        let (_chat, mut screen) = with_app();
+        request_mode(&mut screen, 1, "pip");
+        assert!(!app_fullscreen(&screen));
+        let outbox = app_outbox(&screen);
+        assert_eq!(outbox.len(), 1);
+        assert_eq!(outbox[0]["id"], 1);
+        assert_eq!(outbox[0]["error"]["code"], -32602);
+    }
+
+    #[test]
+    fn closing_full_screen_from_the_host_tells_the_app() {
+        let (_chat, mut screen) = with_app();
+        request_mode(&mut screen, 1, "fullscreen");
+        assert!(app_fullscreen(&screen));
+        assert!(screen.update(Event::LeaveAppFullscreen).is_empty());
+        assert!(!app_fullscreen(&screen));
+        let outbox = app_outbox(&screen);
+        assert_eq!(outbox.len(), 3);
+        assert_eq!(outbox[2], mode_changed("inline"));
+        // Nothing is full screen any more: closing again tells nobody.
+        screen.update(Event::LeaveAppFullscreen);
+        assert_eq!(app_outbox(&screen).len(), 3);
+    }
+
+    #[test]
+    fn the_user_expands_an_app_and_it_is_told() {
+        let (_chat, mut screen) = with_app();
+        let expand = || Event::EnterAppFullscreen {
+            call_id: "app".to_owned(),
+        };
+        assert!(screen.update(expand()).is_empty());
+        assert!(app_fullscreen(&screen));
+        assert_eq!(app_outbox(&screen), vec![mode_changed("fullscreen")]);
+        // Expanding it again changes nothing.
+        screen.update(expand());
+        assert_eq!(app_outbox(&screen).len(), 1);
+        // The app asking to be inline again is granted.
+        request_mode(&mut screen, 1, "inline");
+        assert!(!app_fullscreen(&screen));
+        assert_eq!(app_outbox(&screen)[2], mode_changed("inline"));
+    }
+
+    #[test]
+    fn the_user_expands_a_visual_and_closes_it() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let t = turn(chat.id, 1, TurnStatus::Running, "chart it");
+        let events = vec![tool_call(
+            1,
+            &t,
+            "v",
+            "mcp__openthrottle-apex__show_visual",
+            json!({"html": "<svg></svg>"}),
+        )];
+        open(&mut screen, page(vec![(t, events)], None, 1));
+        started(&mut screen);
+        let visual_fullscreen = |screen: &ConversationScreen| {
+            view(screen).turns[0].items.iter().any(|item| {
+                matches!(
+                    item,
+                    TurnItemView::Visual {
+                        fullscreen: true,
+                        ..
+                    }
+                )
+            })
+        };
+        assert!(!visual_fullscreen(&screen));
+        screen.update(Event::EnterAppFullscreen {
+            call_id: "v".to_owned(),
+        });
+        assert!(visual_fullscreen(&screen));
+        screen.update(Event::LeaveAppFullscreen);
+        assert!(!visual_fullscreen(&screen));
     }
 
     #[test]

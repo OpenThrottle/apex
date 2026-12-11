@@ -1650,6 +1650,10 @@ pub enum Intent {
         json: String,
         dark: bool,
     },
+    EnterAppFullscreen {
+        call_id: String,
+    },
+    LeaveAppFullscreen,
     AnswerAppAsk {
         call_id: String,
         ask_id: u64,
@@ -2959,12 +2963,14 @@ pub enum TurnItemView {
         title: Option<String>,
         label: String,
         html: String,
+        fullscreen: bool,
     },
     App {
         id: String,
         label: String,
         state: AppSurfaceView,
         outbox: Vec<String>,
+        fullscreen: bool,
     },
     AppAsk {
         call_id: String,

@@ -28,6 +28,7 @@ const ICON_WARN: &str = "M12 3l10 18H2zM12 10v5M12 18h.01";
 const ICON_CHECK: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM8 12l3 3 5-6";
 const ICON_CLOCK: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM12 7v5l3 2";
 const ICON_REMOVE: &str = "M6 6l12 12M18 6L6 18";
+const ICON_FULLSCREEN: &str = "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5";
 const ICON_ASK: &str =
     "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6M12 17h.01";
 /// A delegated agent: a person with a smaller one beside them.
@@ -395,6 +396,20 @@ fn Turn(turn: TurnView) -> Element {
     }
     let show_status = turn.is_running || matches!(turn.tone, Tone::Danger | Tone::Warning);
     let id = turn.id.clone();
+    // The surface of this turn shown full screen, if one is: its asks are drawn over it.
+    let fullscreen_call = turn.items.iter().find_map(|item| match item {
+        TurnItemView::App {
+            id,
+            fullscreen: true,
+            ..
+        }
+        | TurnItemView::Visual {
+            id,
+            fullscreen: true,
+            ..
+        } => Some(id.clone()),
+        _ => None,
+    });
     rsx! {
         article { class: "turn",
             div { class: "msg",
@@ -407,7 +422,12 @@ fn Turn(turn: TurnView) -> Element {
                 MessageFooter { turn: turn.clone() }
             }
             for (n, item) in turn.items.iter().enumerate() {
-                Item { key: "{n}", turn_id: id.clone(), item: item.clone() }
+                Item {
+                    key: "{n}",
+                    turn_id: id.clone(),
+                    item: item.clone(),
+                    fullscreen_call: fullscreen_call.clone(),
+                }
             }
             if let Some(doc) = &turn.streaming {
                 Markdown { doc: doc.clone() }
@@ -448,8 +468,96 @@ fn Turn(turn: TurnView) -> Element {
     }
 }
 
+/// A sandboxed surface in the transcript, an MCP App or a visual reply (`call_id`'s), under a header
+/// naming it with a button to show it full screen. Full screen, it fills the chat (the screen on a
+/// phone) and the button closes it, as Escape does, pressed on the surface or in its frame. Both
+/// ways the frame stays the same element, so the content's state survives the switch.
 #[component]
-fn Item(turn_id: String, item: TurnItemView) -> Element {
+fn Surface(
+    call_id: String,
+    label: String,
+    html: String,
+    #[props(default)] outbox: Vec<String>,
+    #[props(default)] border: bool,
+    fullscreen: bool,
+) -> Element {
+    let toggle_id = format!("surface-toggle-{call_id}");
+    // The keyboard follows the switch: to the close button on entering, back to the expand button
+    // on leaving, so Escape and Tab act on the surface the user is looking at.
+    let mut seen = use_signal(|| fullscreen);
+    let focus_id = toggle_id.clone();
+    use_effect(use_reactive!(|fullscreen| {
+        if *seen.peek() != fullscreen {
+            seen.set(fullscreen);
+            if let Ok(id) = serde_json::to_string(&focus_id) {
+                document::eval(&format!(
+                    "requestAnimationFrame(() => document.getElementById({id})?.focus());"
+                ));
+            }
+        }
+    }));
+    let class = match (fullscreen, border) {
+        (true, _) => "app-surface app-fullscreen",
+        (false, true) => "app-surface app-bordered",
+        (false, false) => "app-surface",
+    };
+    let (action, icon, intent) = if fullscreen {
+        ("Exit full screen", ICON_REMOVE, Intent::LeaveAppFullscreen)
+    } else {
+        (
+            "Full screen",
+            ICON_FULLSCREEN,
+            Intent::EnterAppFullscreen {
+                call_id: call_id.clone(),
+            },
+        )
+    };
+    let frame_call = call_id.clone();
+    rsx! {
+        div {
+            class,
+            role: if fullscreen { "dialog" } else { "group" },
+            aria_label: "{label}",
+            onkeydown: move |event| {
+                if fullscreen && event.key() == Key::Escape {
+                    event.prevent_default();
+                    send(Intent::LeaveAppFullscreen);
+                }
+            },
+            div { class: "surface-bar",
+                span { class: "surface-title", "{label}" }
+                button {
+                    id: "{toggle_id}",
+                    class: "icon-btn",
+                    aria_label: action,
+                    title: action,
+                    onclick: move |_| send(intent.clone()),
+                    Icon { d: icon }
+                }
+            }
+            SandboxFrame {
+                content: html,
+                label: label.clone(),
+                outbox,
+                on_message: move |message: FrameMessage| send(Intent::SurfaceMessage {
+                    call_id: frame_call.clone(),
+                    json: message.json,
+                    dark: message.dark,
+                }),
+                on_escape: move |()| {
+                    if fullscreen {
+                        send(Intent::LeaveAppFullscreen);
+                    }
+                },
+            }
+        }
+    }
+}
+
+/// One item of a turn. `fullscreen_call` is the tool call whose surface is full screen, if one of
+/// this turn's is: that surface's asks are drawn over it, where the user can see them.
+#[component]
+fn Item(turn_id: String, item: TurnItemView, fullscreen_call: Option<String>) -> Element {
     match item {
         TurnItemView::Text { doc } => rsx! { Markdown { doc } },
         TurnItemView::Activity { group } => rsx! {
@@ -468,27 +576,26 @@ fn Item(turn_id: String, item: TurnItemView) -> Element {
             }
         },
         TurnItemView::Visual {
-            id, label, html, ..
-        } => {
-            let call_id = id.clone();
-            rsx! {
-                SandboxFrame {
-                    key: "{id}",
-                    content: html,
-                    label,
-                    on_message: move |message: FrameMessage| send(Intent::SurfaceMessage {
-                        call_id: call_id.clone(),
-                        json: message.json,
-                        dark: message.dark,
-                    }),
-                }
+            id,
+            label,
+            html,
+            fullscreen,
+            ..
+        } => rsx! {
+            Surface {
+                key: "{id}",
+                call_id: id,
+                label,
+                html,
+                fullscreen,
             }
-        }
+        },
         TurnItemView::App {
             id,
             label,
             state,
             outbox,
+            fullscreen,
         } => match state {
             AppSurfaceView::Loading => rsx! {
                 div { class: "app-surface app-note caption", role: "status",
@@ -501,24 +608,17 @@ fn Item(turn_id: String, item: TurnItemView) -> Element {
                     span { "{message}" }
                 }
             },
-            AppSurfaceView::Ready { html, border } => {
-                let call_id = id.clone();
-                rsx! {
-                    div { class: if border { "app-surface app-bordered" } else { "app-surface" },
-                        SandboxFrame {
-                            key: "{id}",
-                            content: html,
-                            label,
-                            outbox,
-                            on_message: move |message: FrameMessage| send(Intent::SurfaceMessage {
-                                call_id: call_id.clone(),
-                                json: message.json,
-                                dark: message.dark,
-                            }),
-                        }
-                    }
+            AppSurfaceView::Ready { html, border } => rsx! {
+                Surface {
+                    key: "{id}",
+                    call_id: id,
+                    label,
+                    html,
+                    outbox,
+                    border,
+                    fullscreen,
                 }
-            }
+            },
         },
         TurnItemView::PermissionPrompt {
             request_id,
@@ -633,20 +733,23 @@ fn Item(turn_id: String, item: TurnItemView) -> Element {
             can_respond,
         } => {
             let ask_id = ask.ask_id;
+            let over = fullscreen_call.as_deref() == Some(call_id.as_str());
             rsx! {
-                PermissionCard {
-                    card: ot_app_core::app_ask_card(&ask.action, &ask.asker),
-                    tool: ask.action,
-                    summary: ask.summary,
-                    input: ask.input,
-                    in_flight: false,
-                    can_respond,
-                    deny_reason: false,
-                    on_answer: move |(choice, _)| send(Intent::AnswerAppAsk {
-                        call_id: call_id.clone(),
-                        ask_id,
-                        choice,
-                    }),
+                div { class: if over { "app-ask app-ask-over" } else { "app-ask" },
+                    PermissionCard {
+                        card: ot_app_core::app_ask_card(&ask.action, &ask.asker),
+                        tool: ask.action,
+                        summary: ask.summary,
+                        input: ask.input,
+                        in_flight: false,
+                        can_respond,
+                        deny_reason: false,
+                        on_answer: move |(choice, _)| send(Intent::AnswerAppAsk {
+                            call_id: call_id.clone(),
+                            ask_id,
+                            choice,
+                        }),
+                    }
                 }
             }
         }
