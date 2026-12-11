@@ -9,6 +9,9 @@ use std::time::{Duration, Instant};
 /// Which kind of command list a stage runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stage {
+    /// The `setup` list of the repository's `.openthrottle/worktree.json`.
+    WorktreeSetup,
+    /// The loop's own setup list.
     Setup,
     /// A task's own validation.
     Validation,
@@ -20,6 +23,7 @@ impl Stage {
     /// The tag on the stage's output lines, and what the failure reason calls the list.
     pub(crate) fn names(self) -> (&'static str, &'static str) {
         match self {
+            Self::WorktreeSetup => ("worktree setup", "worktree setup"),
             Self::Setup => ("setup", "setup"),
             Self::Validation => ("validate", "validation"),
             Self::Final => ("validate", "final validation"),
@@ -106,7 +110,7 @@ impl Timings {
 
     pub(crate) fn add_stage(&self, stage: Stage, took: Duration) {
         self.with(|t| match stage {
-            Stage::Setup => t.setup += took,
+            Stage::WorktreeSetup | Stage::Setup => t.setup += took,
             Stage::Validation => {
                 t.validation += took;
                 t.task_validation += took;

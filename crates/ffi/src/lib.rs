@@ -1108,6 +1108,7 @@ pub struct WorktreeCommandRowView {
     pub label: String,
     pub description: String,
     pub command: String,
+    pub timeout_label: Option<String>,
     pub approved: bool,
     pub status_label: String,
     pub tone: Tone,

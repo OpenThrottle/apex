@@ -284,7 +284,7 @@ fn RepositoryPicker(picker: ThreadRepositoryPickerView) -> Element {
     }
 }
 
-/// Worktree create commands waiting for approval: what the daemon said, a button into Settings to
+/// Worktree create commands and setup lists waiting for approval: what the daemon said, a button into Settings to
 /// review the exact text, and Not now.
 #[component]
 pub fn WorktreePrompts(prompts: Vec<WorktreePromptView>) -> Element {

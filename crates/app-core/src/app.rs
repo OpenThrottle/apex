@@ -2332,16 +2332,23 @@ impl App {
             }
             Event::Usage(event) => self.usage.update(event),
             Event::Settings(event) => {
-                // A create command's approval settles the thread's prompt for its repository.
+                // Approving a repository's create command and setup list (whichever it has)
+                // settles the thread's prompt for it.
                 let approval = match &event {
                     settings::Event::Worktrees(worktree_settings::Event::CommandWritten {
                         repository_id,
                         outcome: Ok(commands),
                         ..
-                    }) => commands
-                        .create
-                        .as_ref()
-                        .map(|create| (*repository_id, create.approved)),
+                    }) => {
+                        let mut asked = [&commands.create, &commands.setup]
+                            .into_iter()
+                            .flatten()
+                            .peekable();
+                        asked
+                            .peek()
+                            .is_some()
+                            .then(|| (*repository_id, asked.all(|command| command.approved)))
+                    }
                     _ => None,
                 };
                 // The composer's Browser toggle reads the same status the Settings section does.

@@ -41,8 +41,8 @@ validation and teardown steps are apex's.
    `append_plan_output`, `register_plan_run`, at once `settle_plan_run(planRunId, 'FAILED')`, and
    end with the same numbers. The plan keeps its status. Never lower the threshold
    (`LOOP_MIN_FREE_GB`, default 30) or build in the base checkout to get around it.
-4. **Create the worktree with the `ot-worktree` skill**, never a bare `git worktree add` (that skips
-   `.worktree/provision.sh`, which links the skills the final list checks). `git fetch` first:
+4. **Create the worktree with the `ot-worktree` skill**, never a bare `git worktree add` (that skips the
+   `setup` list in `.openthrottle/worktree.json`, which links the skills the final list checks). `git fetch` first:
    create forks from `origin/main` as last fetched. Name the branch for the plan; use the path
    create prints.
 5. **Set the plan `IN_PROGRESS`** with `update_plan` if it isn't already.

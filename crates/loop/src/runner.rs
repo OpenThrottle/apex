@@ -13,7 +13,8 @@
 //!   │                                 │      still red, or the fix turn could not fix it ──▶ BLOCKED
 //!   │                                 │      "Final validation failed" task, plan BLOCKED, the PR
 //!   │                                 │      opens as a draft
-//!   │                                 │ first task of an attempt ──▶ setupCommands (red: FAILED)
+//!   │                                 │ first task of an attempt ──▶ worktree.json `setup`, then
+//!   │                                 │      setupCommands (either red: FAILED)
 //!   │                                 ▼
 //!   │   resumed? already committed ──▶ COMPLETED │ else stash the interrupted attempt
 //!   │   IN_PROGRESS (the plan too, at the run's first task) ── session ── claim messages ── agent turn ── validate ── commit
@@ -48,8 +49,8 @@ use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
     BranchNaming, CheckoutKind, DriverCapabilities, LoopListKind, NewCheckout, NewTask, Patch,
     Plan, PlanPatch, PlanRun, Repository, RepositoryId, RunId, RunStatus, SessionId, Task,
-    TaskDraft, TaskId, TaskPatch, UnixMillis, WorkStatus, WorktreeSettings, parse_commit_footers,
-    unhideable_skills_warning,
+    TaskDraft, TaskId, TaskPatch, UnixMillis, WorkStatus, WorktreeCommandKind, WorktreeSettings,
+    parse_commit_footers, unhideable_skills_warning,
 };
 use ot_store::{Refusal, Store, StoreError};
 use tokio::process::Command;
@@ -74,6 +75,7 @@ use crate::timing::{self, Stage, Timings};
 use crate::unshipped::{UnshippedBranch, UnshippedError, newest_unshipped};
 use crate::worktree::{self, Committed, Workspace};
 use crate::{PLAN_RUN, PlanRunPayload, RunOverrides, STUB_DRIVER, StubPlanRunner};
+use ot_git::custom_worktree::{self, ListDecision, ListKind};
 use ot_git::loop_config::CONFIG_PATH;
 use ot_git::{Git, GitError, resolves, slug};
 use ot_textgen::{PullRequestText, TextContext, TextGen, TextKind};
@@ -753,6 +755,7 @@ impl Inner {
         if let Some(reason) = commands.refusal() {
             return Err(Stop::Fail(reason));
         }
+        let worktree_setup = self.worktree_setup(repository, &ws.path).await?;
         config.setup = commands.setup.command_list();
         config.validation = commands.validation.command_list();
         config.final_validation = commands.final_validation.command_list();
@@ -798,10 +801,18 @@ impl Inner {
             last_worked: None,
             announced_share: AtomicUsize::new(0),
         };
-        // Once per attempt of the run, before the first task it works: a resumed attempt
-        // starts in a worktree whose setup may be gone or stale, and a command that is already
-        // satisfied is cheap to run again. An attempt with no task left skips it.
-        let mut setup_done = ctx.config.setup.commands.is_empty();
+        // Once per attempt of the run, before the first task it works: a resumed attempt or a
+        // reused worktree may have lost its setup or hold a stale one, and a command that is
+        // already satisfied is cheap to run again. An attempt with no task left skips it. The
+        // worktree's own setup comes first, since the loop's commands may need what it makes.
+        let loop_setup = Some(ctx.config.setup.clone()).filter(|list| !list.commands.is_empty());
+        let mut setups: Vec<(Stage, CommandList)> = [
+            (Stage::WorktreeSetup, worktree_setup),
+            (Stage::Setup, loop_setup),
+        ]
+        .into_iter()
+        .filter_map(|(stage, list)| Some((stage, list?)))
+        .collect();
         loop {
             if self.at_boundary(&ctx).await? {
                 return Ok(());
@@ -811,13 +822,11 @@ impl Inner {
             let Some(task) = next else {
                 break;
             };
-            if !setup_done {
-                setup_done = true;
-                ctx.out.line(None, "[loop] setup").await;
-                match self
-                    .run_list(&ctx, &ctx.config.setup, Stage::Setup, None, None)
-                    .await?
-                {
+            for (stage, list) in std::mem::take(&mut setups) {
+                ctx.out
+                    .line(None, &format!("[loop] {}", stage.names().0))
+                    .await;
+                match self.run_list(&ctx, &list, stage, None, None).await? {
                     ListEnd::Passed => {}
                     ListEnd::Failed(failure) => return Err(Stop::Fail(failure)),
                     ListEnd::Cancelled => {
@@ -865,6 +874,33 @@ impl Inner {
                 ResolveError::File(why) => Stop::Fail(why),
                 ResolveError::Store(err) => Stop::Store(err),
             })
+    }
+
+    /// The `setup` list of `worktree`'s own `.openthrottle/worktree.json`, `None` when it has
+    /// none. Refused when the user has not approved exactly these commands for `repository`, or
+    /// when the file cannot be read.
+    async fn worktree_setup(
+        &self,
+        repository: RepositoryId,
+        worktree: &Path,
+    ) -> Result<Option<CommandList>, Stop> {
+        let approved = self
+            .store
+            .worktree_command_approved_hash(repository, WorktreeCommandKind::WorktreeSetup)
+            .await?;
+        let file = custom_worktree::read_config(worktree);
+        match custom_worktree::decide_list(&file, ListKind::Setup, approved.as_deref()) {
+            ListDecision::Absent => Ok(None),
+            ListDecision::Malformed { why } => Err(Stop::Fail(why)),
+            ListDecision::Unapproved { .. } => Err(Stop::Fail(format!(
+                "the setup list in {} has not been approved: review and approve it under \
+                 Worktree commands in the app's settings, then start the run again",
+                custom_worktree::CONFIG_PATH
+            ))),
+            ListDecision::Approved { commands, timeout } => {
+                Ok(Some(CommandList { commands, timeout }))
+            }
+        }
     }
 
     /// Re-read the lists after the agent has worked, since a task may have changed the file.
@@ -2506,7 +2542,8 @@ impl Inner {
     /// login). `Failed(reason)` when one fails. `stage` tags the output lines, names the list in
     /// the reason and says which total the time goes to. `task_id` tags the output; `None` is a
     /// run-level list (setup, the final gate). `{taskStartSha}` is replaced, shell-escaped, in the
-    /// commands when `start` is given, and left alone otherwise.
+    /// commands when `start` is given, and left alone otherwise. The worktree's own setup also
+    /// gets the `OT_*` variables every command of `worktree.json` sees.
     ///
     /// While a command runs the run's heartbeat is beaten and a cancel request is watched for
     /// ([`Self::watch_cancel`], as in a turn): a cancel kills the command (`kill_on_drop`) and
@@ -2523,7 +2560,16 @@ impl Inner {
         for command in &list.commands {
             let command = substitute(command, start);
             ctx.out.line(task_id, &format!("[{label}] {command}")).await;
-            let env = child_env::current(HostEnv::NONE, &self.run_env(ctx, task_id).await).vars;
+            let mut extra = self.run_env(ctx, task_id).await;
+            if stage == Stage::WorktreeSetup {
+                extra.extend([
+                    ("OT_REPO_PATH".into(), ctx.ws.primary.clone().into()),
+                    ("OT_WORKTREE_PATH".into(), ctx.ws.path.clone().into()),
+                    ("OT_BRANCH".into(), ctx.ws.branch.clone().into()),
+                    ("OT_BASE_REF".into(), OsString::new()),
+                ]);
+            }
+            let env = child_env::current(HostEnv::NONE, &extra).vars;
             let started = Instant::now();
             let failure = tokio::select! {
                 failure = run_command(&command, list.timeout, &ctx.ws.path, env) => failure,

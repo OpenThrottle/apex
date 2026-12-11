@@ -1,0 +1,9 @@
+{
+  "setup": {
+    "commands": [
+      "bash skills/ot-skill-sync/scripts/sync.sh",
+      "sh .openthrottle/scripts/seed-target.sh"
+    ],
+    "timeoutMinutes": 5
+  }
+}

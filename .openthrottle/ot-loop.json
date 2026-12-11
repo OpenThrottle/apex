@@ -1,10 +1,6 @@
 {
   "setup": {
-    "commands": [
-      "bash skills/ot-loop-apex/scripts/check-disk-space.sh",
-      "bash skills/ot-skill-sync/scripts/sync.sh",
-      "sh .worktree/seed-target.sh"
-    ],
+    "commands": ["bash skills/ot-loop-apex/scripts/check-disk-space.sh"],
     "timeoutMinutes": 5
   },
   "validation": {

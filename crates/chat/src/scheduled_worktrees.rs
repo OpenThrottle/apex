@@ -7,6 +7,10 @@
 //! automatic cleanup and "remove clean" never force. Even then a worktree a run is working in
 //! is left alone.
 //!
+//! **Teardown.** Before a removal the worktree's approved `teardown` list runs, forced or not, and
+//! the rule above is checked again after it. A list that is not approved, or that fails, keeps the
+//! worktree.
+//!
 //! **Branches.** A removed worktree's `schedule/...` branch is deleted only when it is an ancestor
 //! of its base (merged, or nothing was ever committed beyond it) and no remote-tracking copy
 //! holds anything the base lacks. A branch with commits that are not merged stays, pushed or not.
@@ -19,7 +23,7 @@ use ot_api::{
     KeptWorktree, PrunedBranch, RemovedScheduledWorktree, ScheduledWorktree, ScheduledWorktreeSize,
     ScheduledWorktreeState, WorktreeRemoval,
 };
-use ot_git::custom_worktree::{CommandRunner, RemoveTarget, remove_with_custom};
+use ot_git::custom_worktree::{CommandRunner, RemoveTarget, remove_with_custom, tear_down};
 use ot_git::{
     Git, GitError, branch_of, delete_branch, has_unpushed, is_ancestor, is_dirty,
     remote_tracking_copies, resolves,
@@ -462,23 +466,27 @@ async fn remove_one(
 ) -> Result<Vec<Outcome>, WorktreeError> {
     let members = thread_of(store, checkout).await?;
     let several = members.len() > 1;
-    let mut inspections = Vec::with_capacity(members.len());
+    let mut inspections = match guard_all(store, git, &members, force, cancel).await? {
+        Ok(inspections) => inspections,
+        Err(reason) => return Ok(vec![Outcome::Kept(reason)]),
+    };
+    // Every teardown before any removal, so one that fails keeps the whole thread.
+    let mut torn_down = false;
     for member in &members {
-        match guard(store, git, member, force, cancel).await? {
-            Ok(inspection) => inspections.push(inspection),
+        match tear_down_one(store, member, cancel).await? {
+            Ok(ran) => torn_down |= ran,
             Err(reason) => {
-                let reason = if several {
-                    let name = store
-                        .get_repository(member.repository_id)
-                        .await?
-                        .map_or_else(String::new, |r| r.name);
-                    format!("{name}: {reason}")
-                } else {
-                    reason
-                };
+                let reason = name_member(store, member, several, reason).await?;
                 return Ok(vec![Outcome::Kept(reason)]);
             }
         }
+    }
+    // A script may take minutes: look again.
+    if torn_down {
+        inspections = match guard_all(store, git, &members, force, cancel).await? {
+            Ok(inspections) => inspections,
+            Err(reason) => return Ok(vec![Outcome::Kept(reason)]),
+        };
     }
     let mut out = Vec::with_capacity(members.len());
     for (member, inspection) in members.iter().zip(inspections) {
@@ -489,6 +497,79 @@ async fn remove_one(
         let _ = std::fs::remove_dir(&thread.folder);
     }
     Ok(out)
+}
+
+/// A reason about one worktree of a thread names its repository.
+async fn name_member(
+    store: &Store,
+    member: &Checkout,
+    several: bool,
+    reason: String,
+) -> Result<String, StoreError> {
+    if !several {
+        return Ok(reason);
+    }
+    let name = store
+        .get_repository(member.repository_id)
+        .await?
+        .map_or_else(String::new, |r| r.name);
+    Ok(format!("{name}: {reason}"))
+}
+
+/// [`guard`] for every worktree that would go together: `Err(reason)` keeps them all.
+async fn guard_all(
+    store: &Store,
+    git: &Git,
+    members: &[Checkout],
+    force: bool,
+    cancel: &CancellationToken,
+) -> Result<Result<Vec<Inspection>, String>, WorktreeError> {
+    let mut inspections = Vec::with_capacity(members.len());
+    for member in members {
+        match guard(store, git, member, force, cancel).await? {
+            Ok(inspection) => inspections.push(inspection),
+            Err(reason) => {
+                let reason = name_member(store, member, members.len() > 1, reason).await?;
+                return Ok(Err(reason));
+            }
+        }
+    }
+    Ok(Ok(inspections))
+}
+
+/// Run one worktree's approved `teardown` list: `Ok(true)` when commands ran, `Err(reason)` keeps
+/// the worktree.
+async fn tear_down_one(
+    store: &Store,
+    checkout: &Checkout,
+    cancel: &CancellationToken,
+) -> Result<Result<bool, String>, WorktreeError> {
+    // A missing folder has nothing to tear down, with or without a primary checkout.
+    if !Path::new(&checkout.path).is_dir() {
+        return Ok(Ok(false));
+    }
+    let primary = primary_checkout(store, checkout.repository_id)
+        .await?
+        .map(|c| PathBuf::from(c.path))
+        .ok_or_else(|| WorktreeError::Failed("the repository has no primary checkout".into()))?;
+    let approved = store
+        .worktree_command_approved_hash(
+            checkout.repository_id,
+            WorktreeCommandKind::WorktreeTeardown,
+        )
+        .await?;
+    let runner = CommandRunner::new(ot_agents::search_path::host_env());
+    let target = RemoveTarget {
+        primary: &primary,
+        path: &checkout.path,
+        branch: checkout.branch.as_deref().unwrap_or_default(),
+        force: false,
+    };
+    match tear_down(&runner, target, approved.as_deref(), cancel).await {
+        Ok(ran) => Ok(Ok(ran)),
+        Err(GitError::Cancelled) => Err(WorktreeError::Cancelled),
+        Err(err) => Ok(Err(err.to_string())),
+    }
 }
 
 /// Whether one worktree may go: `Err(reason)` keeps it.
@@ -792,8 +873,13 @@ pub async fn cleanup_schedule(
         match remove_one(store, git, checkout, Some(schedule_id), false, &cancel).await {
             Ok(outcomes) => {
                 for outcome in outcomes {
-                    if let Outcome::Removed(gone) = outcome {
-                        removed.push(gone);
+                    match outcome {
+                        Outcome::Removed(gone) => removed.push(gone),
+                        Outcome::Kept(reason) => tracing::info!(
+                            path = %checkout.path,
+                            reason,
+                            "kept a scheduled run's worktree"
+                        ),
                     }
                 }
             }

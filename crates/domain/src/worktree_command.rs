@@ -1,6 +1,7 @@
 //! A repository's own worktree commands (OT plan a2a61f62, decisions 14 and 15): the `create` and
-//! `remove` commands of `.openthrottle/worktree.json`, and whether the user has approved each one.
-//! Reading the file and running a command is `ot-git`'s; these are the shapes that cross the API.
+//! `remove` commands and the `setup` and `teardown` command lists of `.openthrottle/worktree.json`,
+//! and whether the user has approved each one. Reading the file and running a command is
+//! `ot-git`'s; these are the shapes that cross the API.
 
 use std::fmt;
 use std::str::FromStr;
@@ -9,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{RepositoryId, StatusParseError, UnixMillis};
 
-/// Which of a repository's two commands.
+/// Which of a repository's two commands or two command lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum WorktreeCommandKind {
@@ -17,6 +18,10 @@ pub enum WorktreeCommandKind {
     Create,
     /// Takes the worktree away, in place of `git worktree remove`.
     Remove,
+    /// The `setup` list: makes a worktree usable.
+    WorktreeSetup,
+    /// The `teardown` list: cleans up before a worktree is removed.
+    WorktreeTeardown,
 }
 
 impl WorktreeCommandKind {
@@ -25,6 +30,8 @@ impl WorktreeCommandKind {
         match self {
             Self::Create => "create",
             Self::Remove => "remove",
+            Self::WorktreeSetup => "worktreeSetup",
+            Self::WorktreeTeardown => "worktreeTeardown",
         }
     }
 }
@@ -42,22 +49,29 @@ impl FromStr for WorktreeCommandKind {
         match s {
             "create" => Ok(Self::Create),
             "remove" => Ok(Self::Remove),
+            "worktreeSetup" => Ok(Self::WorktreeSetup),
+            "worktreeTeardown" => Ok(Self::WorktreeTeardown),
             other => Err(StatusParseError::new(other.to_owned())),
         }
     }
 }
 
-/// One command of the file, as it reads now.
+/// One command or command list of the file, as it reads now.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeCommand {
     pub kind: WorktreeCommandKind,
-    /// The exact text in the file.
+    /// The exact text in the file; for a list, its commands in order, one per line.
     pub command: String,
-    /// Lower-case hex SHA-256 of `command`; what an approval is keyed on.
+    /// What an approval is keyed on, in lower-case hex: the SHA-256 of `command`, or for a list
+    /// the hash of its exact commands (its timeout is not part of it).
     pub hash: String,
-    /// Whether the user has approved exactly this text for this repository.
+    /// Whether the user has approved exactly this for this repository.
     pub approved: bool,
+    /// For a list, the minutes it may run: the file's `timeoutMinutes`, or the default.
+    /// `None` for `create` and `remove`.
+    #[serde(default)]
+    pub timeout_minutes: Option<u32>,
 }
 
 /// A repository's worktree commands, read from its primary checkout now.
@@ -68,6 +82,10 @@ pub struct WorktreeCommands {
     /// `None` when the file has none (or it is unusable: see `warnings`).
     pub create: Option<WorktreeCommand>,
     pub remove: Option<WorktreeCommand>,
+    /// The `setup` list; `None` when the file has no commands for it.
+    pub setup: Option<WorktreeCommand>,
+    /// The `teardown` list, as `setup`.
+    pub teardown: Option<WorktreeCommand>,
     /// What was wrong with the file or one of its values.
     pub warnings: Vec<String>,
 }

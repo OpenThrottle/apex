@@ -141,11 +141,14 @@ could never reuse: a source in its depfile is newer than the build or gone, its 
 while its crate has a kept unit with no link of its own, newest first. It never touches
 anything written in the last `--min-age` minutes (default 30), keeps and reports one it cannot read, and
 skips a target dir that a running cargo holds the lock on. It runs at the end of a passing
-`cargo xtask ci` and from `.worktree/heal.sh`, on that worktree only.
+`cargo xtask ci`, on that worktree only.
 
-A worktree made with the `ot-worktree` skill needs neither once-per-clone command:
-`.worktree/provision.sh` runs the skill sync when it creates one, and `.worktree/heal.sh` reruns it on
-heal. The git hooks already apply, since `core.hooksPath` is shared by every worktree of a clone.
+A new worktree needs neither once-per-clone command: the `setup` list in
+`.openthrottle/worktree.json` runs the skill sync and seeds `target/` (see Speed), and the git hooks
+already apply, since `core.hooksPath` is shared by every worktree of a clone. otd (once the list is
+approved in the app) and the `ot-worktree` skill run it when they create a worktree and again when
+they reuse or heal one, so every command in it must be safe to repeat. `.openthrottle/ot-loop.json`
+holds what only a loop needs: its `setup` runs after the worktree's.
 
 ### The nightly full gate
 
@@ -170,13 +173,11 @@ Keep crates small: the compile loop is the agent loop. Linux links with mold (`.
 install it). Prefer `cargo check` while iterating.
 
 A fresh worktree is the slow case: its first build compiles some 520 third-party crates before the
-workspace. On macOS `.worktree/provision.sh` seeds a new worktree's `target/` with a copy-on-write
-clone of the primary checkout's (`.worktree/seed-target.sh`; `OT_SEED_TARGET=0` turns it off, and
-anything missing just means a build from scratch). Cargo reuses the third-party units and rebuilds
-the workspace crates. Measured on a 10-core Mac (OT plan 01a25cdf), a one-crate
-`cargo xtask validate-task` took 7 min 09 s in a fresh worktree and 4 min 55 s in a seeded one. A
-worktree otd creates for a headless loop does not run `provision.sh`; the loop's setup list in
-`.openthrottle/ot-loop.json` runs the same script there.
+workspace. On macOS the worktree setup list seeds a new worktree's `target/` with a copy-on-write
+clone of the primary checkout's (`.openthrottle/scripts/seed-target.sh`; `OT_SEED_TARGET=0` turns it
+off, and anything missing just means a build from scratch). Cargo reuses the third-party units and
+rebuilds the workspace crates. Measured on a 10-core Mac (OT plan 01a25cdf), a one-crate
+`cargo xtask validate-task` took 7 min 09 s in a fresh worktree and 4 min 55 s in a seeded one.
 
 sccache is optional. Switch it on per machine, in `~/.cargo/config.toml`
 (`[build] rustc-wrapper = "/opt/homebrew/bin/sccache"`), which also reaches cargo started by `otd`
@@ -222,8 +223,8 @@ Skills are authored in `skills/`, once. The `ot-skill-sync` skill generates the 
 `.agents/skills/<name>` → `skills/<name>`, and `.claude/skills/<name>` → `.agents/skills/<name>`. The
 links are gitignored by its managed `.gitignore` block, so never commit them. Third-party skills are the
 exception: they are vendored as real folders in `.agents/skills/` and pinned in `skills-lock.json`.
-After cloning, or after adding or renaming a skill, run (an `ot-worktree` worktree runs the sync
-itself, from `.worktree/provision.sh`):
+After cloning, or after adding or renaming a skill, run (a new worktree runs the sync itself, from
+its setup list):
 
 ```bash
 bash skills/ot-skill-sync/scripts/sync.sh           # create the links

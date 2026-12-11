@@ -48,11 +48,11 @@ usage() {
   cat <<'USAGE'
 Usage: destroy.sh [<name>|<path>] [--dry-run] [--force|-f] [--delete-branch] [-h|--help]
 
-Run the teardown hook, remove a linked worktree and prune. With no target, run
+Run the repo's teardown, remove a linked worktree and prune. With no target, run
 inside a linked worktree to remove it. The primary checkout is always refused.
 
 Exit codes: 0 removed (or dry run); 1 refused or failed (bad flag, not a linked
-worktree, dirty tree without --force, teardown hook or git failure).
+worktree, dirty tree without --force, teardown or git failure).
 USAGE
 }
 
@@ -184,7 +184,7 @@ fi
 if [ "$DRY_RUN" = "1" ]; then
   log "🧪 --dry-run: nothing will be removed."
   [ -n "$DIRTY" ] && log "    note: worktree is dirty; a real run needs --force."
-  log "    would run the teardown hook (if any), then: git worktree remove"
+  log "    would run the repo's teardown (if any), then: git worktree remove"
   [ "$FORCE" = "1" ] && log "    would pass --force to git worktree remove"
   [ "$DELETE_BRANCH" = "1" ] && log "    would delete branch '${BRANCH:-(detached)}'"
   log "    would run: git worktree prune"
@@ -198,7 +198,7 @@ fi
 #    stops a container or releases a port lease; removing anyway would leak it.
 # ---------------------------------------------------------------------------
 if ! teardown_worktree "$WTREE" "$SRC"; then
-  log "🔴 teardown hook failed — leaving the worktree in place."
+  log "🔴 teardown failed — leaving the worktree in place."
   RESULT=refused-teardown-failed
   exit 1
 fi

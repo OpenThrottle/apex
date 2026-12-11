@@ -42512,6 +42512,7 @@ public struct WorktreeCommandRowView: Equatable, Hashable {
     public var label: String
     public var description: String
     public var command: String
+    public var timeoutLabel: String?
     public var approved: Bool
     public var statusLabel: String
     public var tone: Tone
@@ -42522,11 +42523,12 @@ public struct WorktreeCommandRowView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(kind: String, label: String, description: String, command: String, approved: Bool, statusLabel: String, tone: Tone, canApprove: Bool, canRevoke: Bool, disabledReason: String?, busy: Bool) {
+    public init(kind: String, label: String, description: String, command: String, timeoutLabel: String?, approved: Bool, statusLabel: String, tone: Tone, canApprove: Bool, canRevoke: Bool, disabledReason: String?, busy: Bool) {
         self.kind = kind
         self.label = label
         self.description = description
         self.command = command
+        self.timeoutLabel = timeoutLabel
         self.approved = approved
         self.statusLabel = statusLabel
         self.tone = tone
@@ -42556,6 +42558,7 @@ public struct FfiConverterTypeWorktreeCommandRowView: FfiConverterRustBuffer {
                 label: FfiConverterString.read(from: &buf), 
                 description: FfiConverterString.read(from: &buf), 
                 command: FfiConverterString.read(from: &buf), 
+                timeoutLabel: FfiConverterOptionString.read(from: &buf), 
                 approved: FfiConverterBool.read(from: &buf), 
                 statusLabel: FfiConverterString.read(from: &buf), 
                 tone: FfiConverterTypeTone.read(from: &buf), 
@@ -42571,6 +42574,7 @@ public struct FfiConverterTypeWorktreeCommandRowView: FfiConverterRustBuffer {
         FfiConverterString.write(value.label, into: &buf)
         FfiConverterString.write(value.description, into: &buf)
         FfiConverterString.write(value.command, into: &buf)
+        FfiConverterOptionString.write(value.timeoutLabel, into: &buf)
         FfiConverterBool.write(value.approved, into: &buf)
         FfiConverterString.write(value.statusLabel, into: &buf)
         FfiConverterTypeTone.write(value.tone, into: &buf)

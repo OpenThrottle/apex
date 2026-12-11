@@ -4,24 +4,26 @@
 #
 # git has no post-`worktree add` hook, so a plain `git worktree add` (a human at
 # the terminal, CI, another agent, a future editor) creates a worktree that never
-# runs the repo's provisioner — leaving it unusable in whatever way that repo
+# runs the repo's setup — leaving it unusable in whatever way that repo
 # cares about. Creation-time wiring can't catch that. This guard catches it on
 # first USE instead: it runs before `dev` (wired via nx.json targetDefaults) and,
 # when it finds an unprovisioned linked worktree, provisions it once.
 #
-# It is a no-op in the primary checkout. On an already-provisioned worktree it only
-# runs the repo's optional, idempotent heal hook (a backfill), so the common dev
-# path pays a couple of `git rev-parse` calls plus that hook.
+# It is a no-op in the primary checkout. On an already-provisioned worktree it runs
+# the repo's `setup` list again (or, without one, its optional heal hook), so the
+# common dev path pays a couple of `git rev-parse` calls plus that.
 
 case "${1:-}" in
   -h | --help)
     cat <<'USAGE'
 Usage: heal.sh [-h|--help]
 
-Provision the current linked worktree once if it is unprovisioned, else run the
-repo's optional heal hook. No-op in the primary checkout or outside a repo.
+Provision the current linked worktree if it is unprovisioned, else run the repo's
+setup list again (without one, its optional heal hook). No-op in the primary
+checkout or outside a repo.
 
-Exit codes: 0 success or no-op; non-zero when the repo provisioner fails.
+Exit codes: 0 success or no-op; non-zero when the setup list or the repo
+provisioner fails.
 USAGE
     exit 0
     ;;
@@ -41,9 +43,8 @@ is_linked_worktree || exit 0
 _root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
 
 # 2. Fast path: already provisioned (skill marker, or the repo's declared marker
-#    files for worktrees that predate the skill) → nothing to provision. Give the
-#    repo's optional heal hook a chance to backfill state onto worktrees an older
-#    provisioner built (see heal_worktree_hook), then exit.
+#    files for worktrees that predate the skill) → nothing to provision. Run the
+#    setup list again, or the repo's heal hook (see heal_worktree_hook), then exit.
 if worktree_is_provisioned "$_root"; then
   heal_worktree_hook "$_root" "$(primary_checkout "$_root")"
   exit 0

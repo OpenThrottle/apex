@@ -1317,7 +1317,7 @@ impl PermissionRequest {
 /// | `toolCall` | `id`, `name`, `input` (JSON) |
 /// | `toolResult` | `id`, `output`, `isError` |
 /// | `permissionDenied` | `tool`, `message` |
-/// | `warning` | `message`, `unapprovedCreate?` (the repository whose worktree create command was not approved) |
+/// | `warning` | `message`, `unapprovedCreate?` (the repository whose worktree create command or setup list was not approved) |
 /// | `permissionRequested` | `requestId`, `tool`, `input` (JSON), `description?`, `blockedPath?` |
 /// | `permissionResolved` | `requestId`, `decision` (`{behavior: allow}` or `{behavior: deny, message?}`), `by` (`user`, `cancel` or `interrupted`) |
 /// | `questionAsked` | `requestId`, `questions` (`[{question, header?, options: [{label, description?}], multiSelect}]`) |
@@ -1359,9 +1359,9 @@ pub enum ChatAgentEvent {
     /// turn because it could not be set up (OT plan c95247a4). The turn went on.
     Warning {
         message: String,
-        /// Set when the warning is that this repository's own worktree `create` command is not
-        /// approved, so it was not used (OT plan a2a61f62): a client offers to review it, with no
-        /// need to read `message`.
+        /// Set when the warning is that this repository's own worktree `create` command or
+        /// `setup` list is not approved, so it was not run (OT plan a2a61f62): a client offers to
+        /// review it, with no need to read `message`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unapproved_create: Option<RepositoryId>,
     },
