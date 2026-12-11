@@ -25,5 +25,6 @@ mod mcp_secrets;
 mod model_fetch;
 mod scheduler;
 mod scheduling;
+mod task_status_stream;
 mod terminals_stop;
 mod usage_summary;

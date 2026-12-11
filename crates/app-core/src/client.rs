@@ -1725,6 +1725,15 @@ fn failure(err: ot_client::ClientError) -> ClientFailure {
     failure_of(&err)
 }
 
+/// The refusal otd sends for a `since` older than the events it keeps, mapped as any call error
+/// is: the in-memory fake raises it through here so it cannot drift from the real mapping.
+pub(crate) fn cursor_too_old_failure() -> ClientFailure {
+    let refusal = ot_api::ApiError::EventCursorTooOld(
+        "that event cursor is older than the daemon keeps".to_owned(),
+    );
+    failure_of(&ot_client::ClientError::Call(refusal.into()))
+}
+
 /// What a failed call means to a screen.
 pub(crate) fn failure_of(err: &ot_client::ClientError) -> ClientFailure {
     use ot_client::ClientError;
@@ -1740,8 +1749,7 @@ pub(crate) fn failure_of(err: &ot_client::ClientError) -> ClientFailure {
             let kind = match call.code() {
                 codes::NOT_FOUND => FailureKind::NotFound,
                 codes::FORBIDDEN => FailureKind::Forbidden,
-                // "event cursor", not "cursor": a driver is named Cursor ("Cursor has no model …").
-                codes::INVALID if message.contains("event cursor") => FailureKind::CursorTooOld,
+                codes::EVENT_CURSOR_TOO_OLD => FailureKind::CursorTooOld,
                 codes::INVALID => FailureKind::Invalid,
                 _ => FailureKind::Other,
             };
@@ -4257,9 +4265,11 @@ mod tests {
 
     #[test]
     fn only_an_event_cursor_error_is_a_stale_cursor() {
+        assert_eq!(cursor_too_old_failure().kind, FailureKind::CursorTooOld);
+        // The kind comes from the code, never the message text.
         assert_eq!(
             failure_of(&invalid("that event cursor is older than the daemon keeps")).kind,
-            FailureKind::CursorTooOld
+            FailureKind::Invalid
         );
         // The Cursor agent driver names itself in its own refusals.
         assert_eq!(

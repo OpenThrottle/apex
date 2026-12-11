@@ -3475,10 +3475,7 @@ impl AppClient for MemoryDaemon {
         let mut state = self.state();
         state.entity_subscriptions.push(since);
         if since.is_some_and(|s| s < state.compacted_through) {
-            return Err(ClientFailure::new(
-                FailureKind::CursorTooOld,
-                "that event cursor is older than the daemon keeps",
-            ));
+            return Err(crate::client::cursor_too_old_failure());
         }
         let (tx, rx) = mpsc::unbounded_channel();
         if let Some(since) = since {
@@ -3495,10 +3492,7 @@ impl AppClient for MemoryDaemon {
         let mut state = self.state();
         state.subscriptions.push(since);
         if since.is_some_and(|s| s < state.compacted_through) {
-            return Err(ClientFailure::new(
-                FailureKind::CursorTooOld,
-                "that event cursor is older than the daemon keeps",
-            ));
+            return Err(crate::client::cursor_too_old_failure());
         }
         let (tx, rx) = mpsc::unbounded_channel();
         if let Some(since) = since {

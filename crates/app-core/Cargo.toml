@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 base64.workspace = true
+ot-api.workspace = true
 ot-client.workspace = true
 ot-commander.workspace = true
 ot-markdown.workspace = true
@@ -26,5 +27,4 @@ uuid.workspace = true
 
 [dev-dependencies]
 anyhow.workspace = true
-ot-api.workspace = true
 tempfile.workspace = true

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO events_pruned (id, through)\n             SELECT 1, max(id) FROM events WHERE at < ?1 HAVING max(id) IS NOT NULL\n             ON CONFLICT (id) DO UPDATE SET through = max(through, excluded.through)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "930e112230bb9ffe0020530485288dcf730d6348170975fc3ffc9faef1ac040e"
+}

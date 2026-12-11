@@ -48,10 +48,9 @@ impl Cursor {
 
     /// The row key this cursor holds. A cursor no page produced is [`ApiError::Invalid`].
     pub fn decode<Id: FromStr>(&self) -> Result<(UnixMillis, Id), ApiError> {
-        // Worded without "cursor": clients read an invalid "cursor" as the event stream's.
         let malformed = || {
             ApiError::Invalid(
-                "`after` is malformed: pass back a page's `next` as it came".to_owned(),
+                "that page cursor is malformed: pass back a page's `next` as it came".to_owned(),
             )
         };
         let text =
@@ -75,7 +74,7 @@ impl Cursor {
     pub fn decode_title<Id: FromStr>(&self) -> Result<(String, Id), ApiError> {
         let malformed = || {
             ApiError::Invalid(
-                "`after` is malformed: pass back a page's `next` as it came".to_owned(),
+                "that page cursor is malformed: pass back a page's `next` as it came".to_owned(),
             )
         };
         let text =
@@ -100,7 +99,7 @@ impl Cursor {
     pub fn decode_chat<Id: FromStr>(&self) -> Result<(bool, UnixMillis, Id), ApiError> {
         let malformed = || {
             ApiError::Invalid(
-                "`after` is malformed: pass back a page's `next` as it came".to_owned(),
+                "that page cursor is malformed: pass back a page's `next` as it came".to_owned(),
             )
         };
         let text =
@@ -138,7 +137,7 @@ impl Cursor {
     pub fn decode_chat_title<Id: FromStr>(&self) -> Result<(bool, String, Id), ApiError> {
         let malformed = || {
             ApiError::Invalid(
-                "`after` is malformed: pass back a page's `next` as it came".to_owned(),
+                "that page cursor is malformed: pass back a page's `next` as it came".to_owned(),
             )
         };
         let text =

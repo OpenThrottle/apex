@@ -181,9 +181,21 @@ async fn events_replay_in_order_and_old_ones_are_pruned() -> anyhow::Result<()> 
     );
 
     assert_eq!(store.prune_events(30).await?, 0, "fresh events stay");
+    assert_eq!(
+        store.events_pruned_through().await?,
+        0,
+        "nothing pruned yet"
+    );
     let cutoff = ot_api::domain::UnixMillis::now().plus_millis(1_000);
     assert_eq!(store.prune_events_before(cutoff).await?, 2);
     assert!(store.events_after(0, None, 10).await?.is_empty());
+    assert_eq!(store.events_pruned_through().await?, all[1].event_id);
+    assert_eq!(store.prune_events_before(cutoff).await?, 0);
+    assert_eq!(
+        store.events_pruned_through().await?,
+        all[1].event_id,
+        "pruning nothing keeps the mark"
+    );
     Ok(())
 }
 

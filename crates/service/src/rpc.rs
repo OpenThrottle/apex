@@ -4095,6 +4095,23 @@ impl OtApiServer for Service {
         plan_id: Option<PlanId>,
         since: Option<i64>,
     ) -> SubscriptionResult {
+        // A cursor below the pruned mark has lost events: refuse it with the typed error before
+        // accepting, so the client forgets its cache and subscribes from now.
+        if let Some(since) = since {
+            let pruned = self
+                .store
+                .events_pruned_through()
+                .await
+                .map_err(store_error)?;
+            if since < pruned {
+                pending
+                    .reject(ApiError::EventCursorTooOld(format!(
+                        "events up to {pruned} were pruned; {since} is below that"
+                    )))
+                    .await;
+                return Ok(());
+            }
+        }
         // Subscribe before reading the cursor or the table, so a change committed in between
         // wakes the loop below instead of being lost.
         let mut wake = self.store.subscribe();
