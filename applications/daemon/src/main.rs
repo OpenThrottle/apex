@@ -420,6 +420,9 @@ async fn run(
     let socket = args.socket.unwrap_or_else(|| db.with_file_name("otd.sock"));
     let socket = std::path::absolute(&socket).unwrap_or(socket);
     check_socket_path(&socket)?;
+    // Before a database is opened or a worker started: a daemon that cannot have the socket
+    // (another otd serves it) must not touch anything.
+    ot_service::clear_stale_socket(&socket)?;
     let config = Config {
         lease: Duration::from_millis(args.lease_ms),
         stub_step: Duration::from_millis(args.stub_step_ms),
@@ -554,6 +557,8 @@ async fn run(
     // Open terminals go with the daemon: nothing could reach them afterwards.
     terminals.stop_terminals().await;
     worker.await.context("job worker panicked")?;
-    let _ = std::fs::remove_file(&socket);
+    if let Some(owned) = &serving.unix_socket {
+        owned.remove_if_ours();
+    }
     Ok(())
 }

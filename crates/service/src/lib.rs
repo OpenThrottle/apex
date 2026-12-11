@@ -98,7 +98,9 @@ pub use ot_api::TextGenMode;
 pub use ot_loop::{Drivers, HookConfig};
 pub use publish::PublishRequest;
 pub use scheduler::{Clock, ManualClock, SystemClock, TickReport};
-pub use serve::{Listeners, ServeError, Serving, TcpListen, serve};
+pub use serve::{
+    Listeners, OwnedSocket, ServeError, Serving, TcpListen, clear_stale_socket, serve,
+};
 pub use tls::{TlsError, TlsIdentity, load_or_create as load_tls_identity};
 
 /// How often the daemon looks for a job no enqueue announced (a retry or delayed job coming due,
