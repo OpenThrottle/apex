@@ -24,13 +24,12 @@ use ot_client::domain::{
     NewSchedule, OutputChunk, PermissionChoice, Plan, PlanId, PlanIssueLink, PlanMessage,
     PlanPatch, PlanRun, PlanSort, ProjectId, ProjectPatch, QuestionAnswers, Repository,
     RepositoryId, RepositoryPatch, RunId, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun,
-    ScheduleSpec, SearchResults, Task, TaskId, TaskPatch, TurnEdit, UnixMillis, UsageRange,
-    WorkStatus,
+    ScheduleSpec, SearchResults, Task, TaskId, TaskPatch, TurnEdit, UsageRange, WorkStatus,
 };
 use ot_client::domain::{
     ContextItem, ContextItemId, ContextItemPatch, ContextOverrideMode, NewContextItem,
 };
-use ot_client::domain::{LoopCommands, LoopCommandsSetting, LoopListKind};
+use ot_client::domain::{LoopCommands, LoopCommandsSetting, LoopListKind, SkillCallPath};
 use ot_client::{
     AgentSessionChange, AttachmentData, Base64Bytes, ChainDetail, ChainSettingsPatch, ChangesBase,
     ChatAppCall, ChatAppResolution, ChatChanges, ChatSent, ChatSession, ChatStreamEvent,
@@ -967,6 +966,14 @@ pub trait AppClient: Send + Sync + 'static {
     fn skills_list(&self) -> impl Future<Output = Fallible<Vec<SkillVisibility>>> + Send;
     /// Every skill on this Mac, across sources and repositories (`skills.catalog`).
     fn skills_catalog(&self) -> impl Future<Output = Fallible<ot_client::SkillCatalog>> + Send;
+    /// How `file` differs between two copies of a skill (`skills.compareCopies`).
+    fn skills_compare_copies(
+        &self,
+        name: String,
+        from: String,
+        to: String,
+        file: String,
+    ) -> impl Future<Output = Fallible<ot_client::SkillFileComparison>> + Send;
     /// Hide or show a skill for a scope (`skills.setHidden`); the answer is the whole list.
     fn skills_set_hidden(
         &self,
@@ -988,26 +995,28 @@ pub trait AppClient: Send + Sync + 'static {
         range: UsageRange,
         provider: Option<String>,
     ) -> impl Future<Output = Fallible<UsageSummary>> + Send;
-    /// Skill calls per skill in `[start, end)`, optionally of one agent (`usage.skills`).
+    /// Skill calls per skill over the last `days` calendar days, optionally of one agent, in one
+    /// repository or made one way (`usage.skills`).
     fn usage_skills(
         &self,
-        start: UnixMillis,
-        end: UnixMillis,
+        days: u32,
         agent: Option<String>,
+        repository: Option<RepositoryId>,
+        path: Option<SkillCallPath>,
     ) -> impl Future<Output = Fallible<SkillUsageSummary>> + Send;
-    /// One skill's calls in `[start, end)`, and each day's (`usage.skill`).
+    /// One skill's calls over the last `days` calendar days, and each day's (`usage.skill`).
     fn usage_skill(
         &self,
         skill: String,
-        start: UnixMillis,
-        end: UnixMillis,
+        days: u32,
     ) -> impl Future<Output = Fallible<ot_client::SkillUsageDetail>> + Send;
-    /// The newest of a skill's calls in `[start, end)` (`usage.skillCalls`).
+    /// A page of a skill's calls in the last `days` calendar days, newest first: the first, or
+    /// the one after `after` (`usage.skillCalls`).
     fn usage_skill_calls(
         &self,
         skill: String,
-        start: UnixMillis,
-        end: UnixMillis,
+        days: u32,
+        after: Option<Cursor>,
     ) -> impl Future<Output = Fallible<ot_client::Page<ot_client::domain::SkillCallEntry>>> + Send;
     /// Scan transcripts now; `true` once the scan finished (`usage.refresh`).
     fn usage_refresh(&self) -> impl Future<Output = Fallible<bool>> + Send;
@@ -2968,6 +2977,18 @@ impl AppClient for ot_client::Client {
         OtApiClient::skills_catalog(self).await.map_err(failure)
     }
 
+    async fn skills_compare_copies(
+        &self,
+        name: String,
+        from: String,
+        to: String,
+        file: String,
+    ) -> Fallible<ot_client::SkillFileComparison> {
+        OtApiClient::skills_compare_copies(self, name, from, to, Some(file))
+            .await
+            .map_err(failure)
+    }
+
     async fn skills_set_hidden(
         &self,
         name: SkillName,
@@ -3006,22 +3027,18 @@ impl AppClient for ot_client::Client {
 
     async fn usage_skills(
         &self,
-        start: UnixMillis,
-        end: UnixMillis,
+        days: u32,
         agent: Option<String>,
+        repository: Option<RepositoryId>,
+        path: Option<SkillCallPath>,
     ) -> Fallible<SkillUsageSummary> {
-        OtApiClient::usage_skills(self, Some(start), Some(end), agent)
+        OtApiClient::usage_skills(self, None, None, agent, Some(days), repository, path)
             .await
             .map_err(failure)
     }
 
-    async fn usage_skill(
-        &self,
-        skill: String,
-        start: UnixMillis,
-        end: UnixMillis,
-    ) -> Fallible<ot_client::SkillUsageDetail> {
-        OtApiClient::usage_skill(self, skill, Some(start), Some(end), None)
+    async fn usage_skill(&self, skill: String, days: u32) -> Fallible<ot_client::SkillUsageDetail> {
+        OtApiClient::usage_skill(self, skill, None, None, None, Some(days))
             .await
             .map_err(failure)
     }
@@ -3029,10 +3046,10 @@ impl AppClient for ot_client::Client {
     async fn usage_skill_calls(
         &self,
         skill: String,
-        start: UnixMillis,
-        end: UnixMillis,
+        days: u32,
+        after: Option<Cursor>,
     ) -> Fallible<ot_client::Page<ot_client::domain::SkillCallEntry>> {
-        OtApiClient::usage_skill_calls(self, skill, Some(start), Some(end), None, None, None)
+        OtApiClient::usage_skill_calls(self, skill, None, None, None, after, None, Some(days))
             .await
             .map_err(failure)
     }

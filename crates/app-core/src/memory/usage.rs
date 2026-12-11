@@ -7,13 +7,14 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use ot_client::domain::{
-    DAY_MILLIS, HOUR_MILLIS, SkillAgentUsage, SkillCallEntry, SkillCallPath, SkillCallRepository,
-    SkillOutcome, SkillOutcomeCounts, SkillPathCounts, SkillUsageDay, SkillUsageStats, UnixMillis,
-    UsageBucket, UsageBucketUnit, UsageEntry, UsageGroup, UsageRange, UsageTotals,
+    DAY_MILLIS, HOUR_MILLIS, RepositoryId, SkillAgentUsage, SkillCallEntry, SkillCallPath,
+    SkillCallRepository, SkillOutcome, SkillOutcomeCounts, SkillPathCounts, SkillRepositoryUsage,
+    SkillUsageDay, SkillUsageRepository, SkillUsageStats, UnixMillis, UsageBucket, UsageBucketUnit,
+    UsageEntry, UsageGroup, UsageRange, UsageTotals,
 };
 use ot_client::{
-    SKILL_CALLS_DEFAULT, SKILL_USAGE_DEFAULT_DAYS, SkillUsageDetail, SkillUsageSummary,
-    UsageCostByType, UsageSummary,
+    Cursor, Page, SKILL_CALLS_DEFAULT, SKILL_USAGE_DEFAULT_DAYS, SkillUsageDetail,
+    SkillUsageSummary, UsageCostByType, UsageSummary,
 };
 
 /// The demo history's length, the longest range.
@@ -384,6 +385,34 @@ pub(super) struct DemoSkillCall {
     path: SkillCallPath,
     outcome: Option<SkillOutcome>,
     at: UnixMillis,
+    /// Its repository, as an index into [`REPOSITORIES`]; `None` outside one.
+    repository: Option<usize>,
+}
+
+/// The demo repositories skills are called in: id, name and remote.
+const REPOSITORIES: [(u128, &str, &str); 2] = [
+    (
+        super::skills::APEX,
+        "apex",
+        "https://github.com/OpenThrottle/apex",
+    ),
+    (
+        super::skills::MONOREPO,
+        "monorepo",
+        "https://github.com/OpenThrottle/monorepo",
+    ),
+];
+
+fn repository_id(index: usize) -> Option<RepositoryId> {
+    let (id, ..) = REPOSITORIES.get(index)?;
+    Some(RepositoryId::from(super::id(*id)))
+}
+
+/// The last `days` UTC days up to just after `now`, as the daemon's `days` window.
+pub(super) fn last_days(days: u32, now: UnixMillis) -> (UnixMillis, UnixMillis) {
+    let today = now.0.div_euclid(DAY_MILLIS) * DAY_MILLIS;
+    let start = today - (i64::from(days) - 1) * DAY_MILLIS;
+    (UnixMillis(start), UnixMillis(now.0 + 1))
 }
 
 /// Skill calls by both agents, spread over the last 30 days up to `now`. Most that report an
@@ -414,6 +443,12 @@ pub(super) fn demo_skill_calls(now: UnixMillis) -> Vec<DemoSkillCall> {
                         _ => None,
                     },
                     at: UnixMillis(at),
+                    // By session, and without a roll, which would reshuffle the rest.
+                    repository: match (call / 2) % 5 {
+                        0..3 => Some(0),
+                        3 => Some(1),
+                        _ => None,
+                    },
                 });
             }
         }
@@ -456,12 +491,19 @@ pub(super) fn summarize_skills(
     start: UnixMillis,
     end: UnixMillis,
     agent: Option<String>,
+    repository: Option<RepositoryId>,
+    path: Option<SkillCallPath>,
     last_scanned_at: Option<UnixMillis>,
 ) -> SkillUsageSummary {
+    let mut all_sessions = BTreeSet::new();
     let mut by_skill: BTreeMap<&str, Vec<&DemoSkillCall>> = BTreeMap::new();
     for call in calls {
         let in_window = call.at.0 >= start.0 && call.at.0 < end.0;
-        if in_window && agent.as_deref().is_none_or(|agent| call.agent == agent) {
+        let kept = agent.as_deref().is_none_or(|agent| call.agent == agent)
+            && repository.is_none_or(|id| call.repository.and_then(repository_id) == Some(id))
+            && path.is_none_or(|path| call.path == path);
+        if in_window && kept {
+            all_sessions.insert((call.agent, call.session));
             by_skill.entry(call.skill).or_default().push(call);
         }
     }
@@ -502,6 +544,9 @@ pub(super) fn summarize_skills(
         start,
         end,
         agent,
+        repository,
+        path,
+        sessions: count(all_sessions.len()),
         calls: skills.iter().map(|skill| skill.calls).sum(),
         skills,
         last_scanned_at,
@@ -516,7 +561,7 @@ pub(super) fn skill_detail(
     end: UnixMillis,
     last_scanned_at: Option<UnixMillis>,
 ) -> SkillUsageDetail {
-    let stats = summarize_skills(calls, start, end, None, None)
+    let stats = summarize_skills(calls, start, end, None, None, None, None)
         .skills
         .into_iter()
         .find(|stats| stats.skill == skill);
@@ -536,33 +581,74 @@ pub(super) fn skill_detail(
         });
         from = next;
     }
+    let of_skill = || calls.iter().filter(|call| call.skill == skill);
+    let mut by_repository: BTreeMap<Option<usize>, Vec<&DemoSkillCall>> = BTreeMap::new();
+    for call in of_skill().filter(|call| call.at.0 >= start.0 && call.at.0 < end.0) {
+        by_repository.entry(call.repository).or_default().push(call);
+    }
+    let mut repositories: Vec<SkillRepositoryUsage> = by_repository
+        .into_iter()
+        .map(|(index, calls)| SkillRepositoryUsage {
+            repository: index.and_then(|index| {
+                Some(SkillUsageRepository {
+                    id: repository_id(index)?,
+                    name: REPOSITORIES.get(index)?.1.to_owned(),
+                })
+            }),
+            calls: count(calls.len()),
+            outcomes: outcome_counts(&calls),
+        })
+        .collect();
+    repositories.sort_by_key(|usage| (usage.repository.is_none(), Reverse(usage.calls)));
+    let before = start.0 - (end.0 - start.0);
+    let previous_calls = calls.iter().any(|call| call.at.0 <= before).then(|| {
+        count(
+            of_skill()
+                .filter(|call| call.at.0 >= before && call.at < start)
+                .count(),
+        )
+    });
     SkillUsageDetail {
         skill,
         start,
         end,
         agent: None,
         stats,
+        previous_calls,
+        repositories,
         daily,
         last_scanned_at,
     }
 }
 
-/// The demo's `usage.skillCalls`: the first page.
-pub(super) fn recent_calls(
+/// The demo's `usage.skillCalls`: the first page, or the one after `after`.
+pub(super) fn calls_page(
     calls: &[DemoSkillCall],
     skill: &str,
     start: UnixMillis,
     end: UnixMillis,
-) -> Vec<SkillCallEntry> {
+    after: Option<&Cursor>,
+) -> Page<SkillCallEntry> {
     let mut inside: Vec<(usize, &DemoSkillCall)> = calls
         .iter()
         .enumerate()
         .filter(|(_, call)| call.skill == skill && call.at.0 >= start.0 && call.at.0 < end.0)
         .collect();
     inside.sort_by_key(|(_, call)| Reverse(call.at));
-    inside
-        .into_iter()
-        .take(SKILL_CALLS_DEFAULT as usize)
+    let last = after.and_then(|after| after.decode::<usize>().ok());
+    let from = last
+        .and_then(|(_, last)| inside.iter().position(|(index, _)| *index == last))
+        .map_or(0, |at| at + 1);
+    let rest = inside.get(from..).unwrap_or_default();
+    let size = SKILL_CALLS_DEFAULT as usize;
+    let next = (rest.len() > size)
+        .then(|| rest.get(size - 1))
+        .flatten()
+        .map(|(index, call)| Cursor::new(call.at, index));
+    let items = rest
+        .iter()
+        .take(size)
+        .copied()
         .map(|(index, call)| SkillCallEntry {
             id: i64::try_from(index).unwrap_or(0),
             called_at: call.at,
@@ -570,16 +656,21 @@ pub(super) fn recent_calls(
             path: call.path,
             outcome: call.outcome,
             session_id: format!("{}-{}", call.agent, call.session),
-            repository: Some(SkillCallRepository {
-                remote: "https://github.com/OpenThrottle/apex".to_owned(),
-                id: None,
-                name: Some("apex".to_owned()),
+            repository: call.repository.and_then(|index| {
+                let (_, name, remote) = REPOSITORIES.get(index)?;
+                Some(SkillCallRepository {
+                    remote: (*remote).to_owned(),
+                    id: repository_id(index),
+                    name: Some((*name).to_owned()),
+                })
             }),
-            branch: Some("main".to_owned()),
+            branch: call.repository.map(|_| "main".to_owned()),
             chat: None,
             run: None,
+            note: (call.outcome == Some(SkillOutcome::Abandoned)).then(|| "Run stopped".to_owned()),
         })
-        .collect()
+        .collect();
+    Page { items, next }
 }
 
 #[cfg(test)]
@@ -643,7 +734,7 @@ mod tests {
         let calls = demo_skill_calls(NOW);
         let start = UnixMillis(NOW.0 - 30 * DAY_MILLIS);
         let end = UnixMillis(NOW.0 + 1);
-        let all = summarize_skills(&calls, start, end, None, Some(NOW));
+        let all = summarize_skills(&calls, start, end, None, None, None, Some(NOW));
         assert_eq!(all.calls, count(calls.len()));
         let find = |name: &str| all.skills.iter().find(|s| s.skill == name);
         let commit = find("github-commit").expect("github-commit");
@@ -653,10 +744,38 @@ mod tests {
         let third_party = find("dataviz").expect("dataviz");
         assert_eq!(third_party.outcomes.none, third_party.calls);
 
-        let codex = summarize_skills(&calls, start, end, Some("codex".to_owned()), None);
+        let codex = summarize_skills(
+            &calls,
+            start,
+            end,
+            Some("codex".to_owned()),
+            None,
+            None,
+            None,
+        );
         assert!(codex.calls > 0 && codex.calls < all.calls);
         assert!(codex.skills.iter().all(|s| s.agents.len() == 1));
-        let before = summarize_skills(&calls, UnixMillis(0), start, None, None);
+        let before = summarize_skills(&calls, UnixMillis(0), start, None, None, None, None);
         assert!(before.skills.is_empty());
+    }
+
+    #[test]
+    fn a_demo_skill_has_a_bar_per_day_repositories_and_an_earlier_week() {
+        let calls = demo_skill_calls(NOW);
+        for days in [7, 30, 90] {
+            let (start, end) = last_days(days, NOW);
+            let detail = skill_detail(&calls, "ot-plans".to_owned(), start, end, None);
+            assert_eq!(detail.daily.len(), usize::try_from(days).unwrap_or(0));
+            let stats = detail.stats.expect("calls");
+            let per_repository: u64 = detail.repositories.iter().map(|r| r.calls).sum();
+            assert_eq!(per_repository, stats.calls);
+            assert_eq!(detail.previous_calls.is_some(), days == 7);
+        }
+        let (start, end) = last_days(30, NOW);
+        let apex = repository_id(0);
+        let all = summarize_skills(&calls, start, end, None, None, None, None);
+        let some = summarize_skills(&calls, start, end, None, apex, None, None);
+        assert!(some.calls > 0 && some.calls < all.calls);
+        assert!(some.sessions > 0 && some.sessions < all.sessions);
     }
 }

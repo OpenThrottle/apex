@@ -521,3 +521,115 @@ async fn one_skills_days_and_calls() -> anyhow::Result<()> {
     assert_eq!(windowed.next, None);
     Ok(())
 }
+
+/// `days` (plan 01a263af): a range of N days has exactly N bars, and the filters of
+/// `usage.skills` combine.
+#[tokio::test]
+async fn a_range_of_days_and_the_skill_filters() -> anyhow::Result<()> {
+    use ot_api::domain::{NewRepository, SkillCall, SkillCallPath, SkillEvent};
+    use ot_api::{SkillUsageDetail, SkillUsageSummary};
+
+    const REMOTE: &str = "https://example.com/org/app";
+
+    let dir = tempfile::tempdir()?;
+    let config = Config {
+        model_dir: dir.path().join("no-model"),
+        ..Config::default()
+    };
+    let service = Service::open(&dir.path().join("otd.db"), config).await?;
+    let store = service.store();
+    let repository = store
+        .register_repository(NewRepository {
+            name: "app".to_owned(),
+            remote_url: Some(REMOTE.to_owned()),
+            ..NewRepository::default()
+        })
+        .await?;
+    let now = now_millis();
+    let call = |key: &str, agent: &str, path: SkillCallPath, remote: Option<&str>, at: i64| {
+        SkillEvent::Call(SkillCall {
+            agent: agent.to_owned(),
+            call_key: key.to_owned(),
+            session_id: key.to_owned(),
+            skill: "ot-plans".to_owned(),
+            path,
+            remote: remote.map(str::to_owned),
+            branch: None,
+            called_at: UnixMillis(at),
+        })
+    };
+    let (tool, command) = (SkillCallPath::Tool, SkillCallPath::Command);
+    store
+        .record_skill_events(&[
+            call("a", "claude", tool, Some(REMOTE), now),
+            call("b", "claude", command, Some(REMOTE), now),
+            call("c", "codex", tool, Some(REMOTE), now),
+            call("d", "claude", tool, None, now),
+            call("old", "claude", tool, None, now - 20 * DAY_MILLIS),
+        ])
+        .await?;
+    let module = service.into_rpc();
+    let params = |value: Value| -> anyhow::Result<ObjectParams> {
+        let mut object = ObjectParams::new();
+        if let Value::Object(map) = value {
+            for (name, value) in map {
+                object.insert(&name, value)?;
+            }
+        }
+        Ok(object)
+    };
+
+    for days in [7, 30, 90] {
+        let ask = params(json!({ "skill": "ot-plans", "days": days }))?;
+        let detail: SkillUsageDetail = module.call("usage.skill", ask).await?;
+        assert_eq!(detail.daily.len(), days);
+        let calls: u64 = detail.daily.iter().map(|day| day.calls).sum();
+        assert_eq!(calls, if days == 7 { 4 } else { 5 });
+        assert_eq!(detail.stats.map(|stats| stats.calls), Some(calls));
+        // The oldest call is 20 days back: only the week before this one is known.
+        assert_eq!(detail.previous_calls, (days == 7).then_some(0));
+        let listed: SkillUsageSummary = module
+            .call("usage.skills", params(json!({ "days": days }))?)
+            .await?;
+        assert_eq!((listed.calls, listed.sessions), (calls, calls));
+        assert_eq!((listed.start, listed.end.0 >= now), (detail.start, true));
+        let ask = params(json!({ "skill": "ot-plans", "days": days, "limit": 100 }))?;
+        let page: Value = module.call("usage.skillCalls", ask).await?;
+        let paged = page["items"].as_array().map(Vec::len);
+        assert_eq!(paged, usize::try_from(calls).ok());
+    }
+
+    for (filter, calls) in [
+        (json!({ "agent": "claude" }), 3),
+        (json!({ "repository": repository.id }), 3),
+        (json!({ "path": "tool" }), 3),
+        (json!({ "repository": repository.id, "path": "tool" }), 2),
+        (
+            json!({ "agent": "claude", "repository": repository.id, "path": "tool" }),
+            1,
+        ),
+        (json!({ "path": "subagent" }), 0),
+        // No repository has this id.
+        (
+            json!({ "repository": "01a263af-0000-7000-8000-000000000000" }),
+            0,
+        ),
+    ] {
+        let mut ask = params(filter.clone())?;
+        ask.insert("days", 7)?;
+        let got: SkillUsageSummary = module.call("usage.skills", ask).await?;
+        assert_eq!((got.calls, got.sessions), (calls, calls), "{filter}");
+    }
+
+    for bad in [
+        json!({ "skill": "x", "days": 0 }),
+        json!({ "skill": "x", "days": 367 }),
+        json!({ "skill": "x", "days": 7, "end": now }),
+    ] {
+        for method in ["usage.skill", "usage.skillCalls"] {
+            let got = module.call::<_, Value>(method, params(bad.clone())?).await;
+            assert!(got.is_err(), "{method} {bad}");
+        }
+    }
+    Ok(())
+}

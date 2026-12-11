@@ -5814,7 +5814,14 @@ impl App {
                 self.skill_library.close_page();
                 self.skill_library_event(skill_library::Event::Opened)
             }
-            Some(Route::SkillPage(name)) => self.skill_library.open_page(&name, &self.catalog),
+            Some(Route::SkillPage(name)) => {
+                let mut effects = self.skill_library.open_page(&name, &self.catalog);
+                // "Start a thread with it" needs the checkouts.
+                if !self.composer.setup_loaded() {
+                    effects.extend(self.composer.update(composer::Event::LoadSetup));
+                }
+                effects
+            }
             Some(Route::Usage) => self.usage.update(usage::Event::Opened),
             Some(route @ (Route::Loops | Route::LoopDetail(_))) => {
                 match route {

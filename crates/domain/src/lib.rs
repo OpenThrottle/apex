@@ -204,8 +204,9 @@ pub use skill::{
 pub use skill_usage::{
     OUTCOME_COMMAND, OUTCOME_OUTCOME_FLAG, OUTCOME_SKILL_FLAG, SkillAgentUsage, SkillCall,
     SkillCallChat, SkillCallEntry, SkillCallPath, SkillCallRepository, SkillCallRun, SkillEvent,
-    SkillOutcome, SkillOutcomeCounts, SkillOutcomeReport, SkillPathCounts, SkillUsageDay,
-    SkillUsageParseError, SkillUsageStats, SkillUsageWindow, outcome_command,
+    SkillOutcome, SkillOutcomeCounts, SkillOutcomeReport, SkillPathCounts, SkillRepositoryUsage,
+    SkillUsageDay, SkillUsageFilter, SkillUsageParseError, SkillUsageRepository, SkillUsageStats,
+    SkillUsageWindow, outcome_command,
 };
 pub use status::{StatusParseError, WorkStatus};
 pub use task::{NewTask, Requirement, Task, TaskDraft, TaskPatch, requirement_text};

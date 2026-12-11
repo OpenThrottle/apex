@@ -4,25 +4,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ot_charts::{ProportionBar, Segment, percent};
-use ot_client::domain::{SkillOutcomeCounts, SkillPathCounts, SkillUsageStats};
-use ot_client::{CatalogSkill, SkillSource};
+use ot_client::domain::{SkillCallPath, SkillOutcomeCounts, SkillPathCounts, SkillUsageStats};
+use ot_client::{CatalogSkill, SkillCopy, SkillSource, SkillUsageSummary};
 
+use super::attention::Attention;
 use super::{
-    OUTCOMES, SkillLibraryScreen, SkillRange, SkillRangeChoiceView, agent_label, clamp, len,
-    outcome_values, share,
+    AGENTS, OUTCOMES, SkillChip, SkillFilter, SkillLibraryScreen, SkillRange, SkillRangeChoiceView,
+    agent_label, clamp, len, outcome_values, share,
 };
 use crate::catalog::Catalog;
 use crate::common::{Tone, count_of};
 use crate::repositories::RepositoryKeyHintView;
 use crate::scheduled::relative_time;
 use crate::usage::provider_color_token;
-
-/// Fewer calls than this say nothing about how a skill does.
-const ATTENTION_MIN_CALLS: u64 = 5;
-/// The share of calls, in percent, that ended in an error from which a skill is worth a look.
-const ATTENTION_ERROR_PERCENT: u64 = 15;
-/// As [`ATTENTION_ERROR_PERCENT`], for abandoned calls: they are often just a stopped run.
-const ATTENTION_ABANDONED_PERCENT: u64 = 25;
 
 const USAGE_FAILED: &str = "Usage could not be read";
 
@@ -139,6 +133,28 @@ pub struct SkillLibraryGroupChoiceView {
     pub selected: bool,
 }
 
+/// One of the filter chips beside the tabs, a menu of choices.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SkillChipView {
+    /// What `SetChip` takes.
+    pub chip: SkillChip,
+    /// "Agent", "Repository", "How it was called".
+    pub label: String,
+    /// What it is narrowed to ("Codex"); `None` while it narrows nothing.
+    pub value: Option<String>,
+    /// "Any …" first.
+    pub choices: Vec<SkillChipChoiceView>,
+}
+
+/// One entry of a filter chip's menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SkillChipChoiceView {
+    /// What `SetChip` takes; `None` is "any".
+    pub key: Option<String>,
+    pub label: String,
+    pub selected: bool,
+}
+
 /// One entry of the Sort menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SkillLibrarySortChoiceView {
@@ -198,6 +214,8 @@ pub struct SkillLibraryRowView {
     /// The dot's label: "Shown to agents" or "Hidden in Settings".
     pub state_label: String,
     pub flag: Option<SkillFlagView>,
+    /// Why it is worth a look, as the inspector says it; `None` when it is not.
+    pub attention_reason: Option<String>,
     /// "apex, monorepo", "3 repositories", "Every repository", or the plugin's name.
     pub location: String,
     /// The agents that called it in the range.
@@ -269,7 +287,7 @@ pub struct SkillLibraryInspectorView {
     pub calls: Option<String>,
     /// "85% succeeded"; `None` when no call reported an outcome.
     pub succeeded: Option<String>,
-    /// "11 of 14 skills called".
+    /// "61 sessions · 11 of 14 skills called".
     pub detail: Option<String>,
     /// "Reading usage…", "Usage could not be read", "No calls in the last 30 days".
     pub message: Option<String>,
@@ -297,6 +315,8 @@ pub struct SkillLibraryView {
     pub ranges: Vec<SkillRangeChoiceView>,
     pub tab: SkillLibraryTab,
     pub tabs: Vec<SkillLibraryTabView>,
+    /// Agent, Repository and How it was called.
+    pub chips: Vec<SkillChipView>,
     pub filter: String,
     /// "Filter skills".
     pub filter_label: String,
@@ -320,13 +340,6 @@ pub struct SkillLibraryView {
     pub key_hints: Vec<RepositoryKeyHintView>,
     /// "14 skills · 3 sources · 4 repositories".
     pub footer: String,
-}
-
-/// Why a skill is worth a look.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Attention {
-    Errors,
-    Abandoned,
 }
 
 /// One skill of the catalog with its calls.
@@ -372,19 +385,23 @@ pub(super) fn repository_names<'a>(skill: &CatalogSkill, catalog: &'a Catalog) -
         .collect()
 }
 
+/// Where a copy is, in a sentence: "apex", "this Mac", "the docs plugin".
+pub(super) fn place_of(copy: &SkillCopy, catalog: &Catalog) -> Option<String> {
+    match copy.source {
+        SkillSource::Repository => copy
+            .repository_id
+            .and_then(|id| catalog.repository(id))
+            .map(|repository| repository.name.clone()),
+        SkillSource::Mac => Some("this Mac".to_owned()),
+        SkillSource::Plugin => copy.plugin.as_ref().map(|p| format!("the {p} plugin")),
+    }
+}
+
 /// "The copies in apex and monorepo differ".
 pub(super) fn differ_label(skill: &CatalogSkill, catalog: &Catalog) -> String {
     let mut places: Vec<String> = Vec::new();
     for copy in &skill.copies {
-        let place = match copy.source {
-            SkillSource::Repository => copy
-                .repository_id
-                .and_then(|id| catalog.repository(id))
-                .map(|repository| repository.name.clone()),
-            SkillSource::Mac => Some("this Mac".to_owned()),
-            SkillSource::Plugin => copy.plugin.as_ref().map(|p| format!("the {p} plugin")),
-        };
-        if let Some(place) = place
+        if let Some(place) = place_of(copy, catalog)
             && !places.contains(&place)
         {
             places.push(place);
@@ -398,41 +415,28 @@ pub(super) fn differ_label(skill: &CatalogSkill, catalog: &Catalog) -> String {
     }
 }
 
-fn attention_of(stats: &SkillUsageStats) -> Option<Attention> {
-    let over = |part: u64, percent: u64| part * 100 >= stats.calls * percent;
-    if stats.calls < ATTENTION_MIN_CALLS {
-        None
-    } else if over(stats.outcomes.error, ATTENTION_ERROR_PERCENT) {
-        Some(Attention::Errors)
-    } else if over(stats.outcomes.abandoned, ATTENTION_ABANDONED_PERCENT) {
-        Some(Attention::Abandoned)
-    } else {
-        None
-    }
-}
-
 impl Entry<'_> {
     fn calls(&self) -> u64 {
         self.stats.map_or(0, |stats| stats.calls)
     }
 
-    /// A hidden skill is dealt with already.
     fn attention(&self) -> Option<Attention> {
-        self.stats
-            .filter(|_| !self.skill.hidden_globally)
-            .and_then(attention_of)
+        Attention::of(self.skill, self.stats)
     }
 
-    fn in_tab(&self, tab: SkillLibraryTab, usage_known: bool) -> bool {
+    /// Whether the tab, narrowed by the filter chips, holds it. A chip about the calls keeps the
+    /// skills with such a call, and on "Never called" those without.
+    fn in_tab(&self, tab: SkillLibraryTab, filter: &SkillFilter, usage_known: bool) -> bool {
         if tab.needs_usage() && !usage_known {
             return false;
         }
+        let kept = !(filter.by_calls() && usage_known) || self.calls() > 0;
         match tab {
-            SkillLibraryTab::All => true,
+            SkillLibraryTab::All => kept,
             SkillLibraryTab::Called => self.calls() > 0,
             SkillLibraryTab::NeverCalled => self.calls() == 0,
-            SkillLibraryTab::WorthALook => self.attention().is_some(),
-            SkillLibraryTab::Hidden => self.skill.hidden_globally,
+            SkillLibraryTab::WorthALook => self.attention().is_some_and(Attention::counts),
+            SkillLibraryTab::Hidden => kept && self.skill.hidden_globally,
         }
     }
 
@@ -465,30 +469,28 @@ impl Entry<'_> {
         if self.skill.hidden_globally {
             return flag("Hidden in Settings".to_owned(), Tone::Neutral);
         }
-        let share_of = |part: fn(&SkillOutcomeCounts) -> u64| {
-            percent(
-                self.stats
-                    .map_or(0.0, |s| share(part(&s.outcomes), s.calls)),
-            )
-        };
-        match self.attention() {
-            Some(Attention::Errors) => {
-                flag(format!("{} errors", share_of(|o| o.error)), Tone::Danger)
+        let attention = self.attention()?;
+        let label = match attention {
+            Attention::Errors { count, calls } => {
+                format!("{} errors", percent(share(count, calls)))
             }
-            Some(Attention::Abandoned) => flag(
-                format!("{} abandoned", share_of(|o| o.abandoned)),
-                Tone::Warning,
-            ),
+            Attention::Abandoned { count, calls } => {
+                format!("{} abandoned", percent(share(count, calls)))
+            }
             // More than two copies may still be only two versions.
-            None if self.skill.differs && self.skill.copies.len() == 2 => {
-                flag("2 versions".to_owned(), Tone::Neutral)
-            }
-            None if self.skill.differs => flag("Copies differ".to_owned(), Tone::Neutral),
-            None => None,
-        }
+            Attention::CopiesDiffer if self.skill.copies.len() == 2 => "2 versions".to_owned(),
+            Attention::CopiesDiffer => "Copies differ".to_owned(),
+        };
+        flag(label, attention.tone())
     }
 
-    fn row(&self, usage: &UsageState<'_>, online: bool, now: i64) -> SkillLibraryRowView {
+    fn row(
+        &self,
+        usage: &UsageState<'_>,
+        catalog: &Catalog,
+        online: bool,
+        now: i64,
+    ) -> SkillLibraryRowView {
         let agents: Vec<SkillAgentBadgeView> = self
             .stats
             .iter()
@@ -524,6 +526,9 @@ impl Entry<'_> {
             hidden,
             state_label: state_label(hidden).to_owned(),
             flag: self.flag(),
+            attention_reason: self
+                .attention()
+                .map(|attention| attention.reason(self.skill, catalog)),
             location: self.location(),
             agents,
             agents_label,
@@ -603,16 +608,33 @@ pub(super) fn outcome_rows(counts: &SkillOutcomeCounts) -> Vec<SkillOutcomeRowVi
         .collect()
 }
 
+/// How a skill was called, whichever skill it was.
+const fn path_label(path: SkillCallPath) -> &'static str {
+    match path {
+        SkillCallPath::Tool => "The agent picked it",
+        SkillCallPath::Command => "You typed the command",
+        SkillCallPath::Subagent => "Inside a subagent",
+    }
+}
+
 /// `command` is what the middle row says: "You typed the command".
 pub(super) fn path_rows(paths: &SkillPathCounts, command: &str) -> Vec<SkillCountView> {
     [
-        ("tool", "The agent picked it", paths.tool),
-        ("command", command, paths.command),
-        ("subagent", "Inside a subagent", paths.subagent),
+        (
+            SkillCallPath::Tool,
+            path_label(SkillCallPath::Tool),
+            paths.tool,
+        ),
+        (SkillCallPath::Command, command, paths.command),
+        (
+            SkillCallPath::Subagent,
+            path_label(SkillCallPath::Subagent),
+            paths.subagent,
+        ),
     ]
     .into_iter()
-    .map(|(key, label, count)| SkillCountView {
-        key: key.to_owned(),
+    .map(|(path, label, count)| SkillCountView {
+        key: path.as_str().to_owned(),
         label: label.to_owned(),
         count: clamp(count),
     })
@@ -632,23 +654,40 @@ impl UsageState<'_> {
     }
 }
 
+fn known_usage(usage: &SkillUsageSummary) -> UsageState<'_> {
+    UsageState::Known(
+        usage
+            .skills
+            .iter()
+            .filter(|stats| stats.calls > 0)
+            .map(|stats| (stats.skill.as_str(), stats))
+            .collect(),
+    )
+}
+
 fn usage_state(screen: &SkillLibraryScreen) -> UsageState<'_> {
     match screen.usage.good() {
-        Some(usage) => UsageState::Known(
-            usage
-                .skills
-                .iter()
-                .filter(|stats| stats.calls > 0)
-                .map(|stats| (stats.skill.as_str(), stats))
-                .collect(),
-        ),
+        Some(usage) => known_usage(usage),
         None if screen.usage.error.is_some() => UsageState::Failed,
         None => UsageState::Loading,
     }
 }
 
-/// The catalog's skills, each with its calls: the join, by skill name.
+/// The catalog's skills that the Repository chip keeps, each with its calls.
 fn entries<'a>(
+    screen: &'a SkillLibraryScreen,
+    usage: &UsageState<'a>,
+    catalog: &'a Catalog,
+) -> Vec<Entry<'a>> {
+    let mut entries = all_entries(screen, usage, catalog);
+    if let Some(id) = screen.choices.narrowed.repository {
+        entries.retain(|e| e.skill.repository_ids.contains(&id));
+    }
+    entries
+}
+
+/// The catalog's skills, each with its calls: the join, by skill name.
+fn all_entries<'a>(
     screen: &'a SkillLibraryScreen,
     usage: &UsageState<'a>,
     catalog: &'a Catalog,
@@ -680,7 +719,9 @@ fn grouped<'a>(
     let choices = &screen.choices;
     let mut shown: Vec<Entry<'a>> = entries
         .into_iter()
-        .filter(|e| e.in_tab(choices.tab, usage.known()) && e.matches(&choices.filter))
+        .filter(|e| {
+            e.in_tab(choices.tab, &choices.narrowed, usage.known()) && e.matches(&choices.filter)
+        })
         .collect();
     let last = |e: &Entry<'_>| e.stats.map_or(i64::MIN, |stats| stats.last_called_at.0);
     shown.sort_by(|a, b| {
@@ -709,44 +750,37 @@ fn grouped<'a>(
     .collect()
 }
 
-/// How many skills are worth a look, whatever the tab and the filter.
+/// How many skills are worth a look, whatever the tab, the filter and the chips.
 pub(super) fn worth_a_look(screen: &SkillLibraryScreen) -> usize {
-    let usage = usage_state(screen);
+    let Some(usage) = screen.whole_usage() else {
+        return 0;
+    };
     let none = Catalog::default();
-    entries(screen, &usage, &none)
+    all_entries(screen, &known_usage(usage), &none)
         .iter()
-        .filter(|e| e.attention().is_some())
+        .filter(|e| e.attention().is_some_and(Attention::counts))
         .count()
 }
 
 fn attention_rows(entries: &[Entry<'_>], catalog: &Catalog) -> Vec<SkillAttentionView> {
-    let mut rows: Vec<SkillAttentionView> = entries
+    let rank = |attention: &Attention| match attention {
+        Attention::Errors { .. } => 0,
+        Attention::Abandoned { .. } => 1,
+        Attention::CopiesDiffer => 2,
+    };
+    let mut flagged: Vec<(&CatalogSkill, Attention)> = entries
         .iter()
-        .filter_map(|e| {
-            let stats = e.stats?;
-            let (count, what, tone) = match e.attention()? {
-                Attention::Errors => (stats.outcomes.error, "ended in an error", Tone::Danger),
-                Attention::Abandoned => (stats.outcomes.abandoned, "were abandoned", Tone::Warning),
-            };
-            Some(SkillAttentionView {
-                name: e.skill.name.clone(),
-                reason: format!("{count} of {} calls {what}", stats.calls),
-                tone,
-            })
-        })
+        .filter_map(|e| Some((e.skill, e.attention()?)))
         .collect();
-    rows.sort_by_key(|row| row.tone != Tone::Danger);
-    rows.extend(
-        entries
-            .iter()
-            .filter(|e| e.skill.differs && !e.skill.hidden_globally && e.attention().is_none())
-            .map(|e| SkillAttentionView {
-                name: e.skill.name.clone(),
-                reason: differ_label(e.skill, catalog),
-                tone: Tone::Neutral,
-            }),
-    );
-    rows
+    flagged.sort_by_key(|(_, attention)| rank(attention));
+    flagged
+        .into_iter()
+        .map(|(skill, attention)| SkillAttentionView {
+            name: skill.name.clone(),
+            reason: attention.reason(skill, catalog),
+            tone: attention.tone(),
+        })
+        .collect()
 }
 
 /// "85% succeeded"; `None` when no call reported an outcome.
@@ -798,7 +832,16 @@ fn inspector(
         detail: known.then(|| {
             let total = entries.len();
             let noun = if total == 1 { "skill" } else { "skills" };
-            format!("{called} of {total} {noun} called")
+            let called = format!("{called} of {total} {noun} called");
+            // The daemon's sessions are of every call, also of skills that are not listed: when
+            // only such calls exist, a session count beside no calls would not make sense.
+            match screen.usage.good().map(|usage| usage.sessions) {
+                Some(sessions) if (sessions > 0) == (calls > 0) => format!(
+                    "{} \u{b7} {called}",
+                    count_of(clamp(sessions), "session", "sessions")
+                ),
+                _ => called,
+            }
         }),
         message: match usage {
             UsageState::Loading => Some("Reading usage\u{2026}".to_owned()),
@@ -818,7 +861,7 @@ fn inspector(
         },
         paths_heading: "How they were called".to_owned(),
         paths: if calls > 0 {
-            path_rows(&paths, "You typed the command")
+            path_rows(&paths, path_label(SkillCallPath::Command))
         } else {
             Vec::new()
         },
@@ -842,6 +885,78 @@ impl SkillLibraryScreen {
             .collect()
     }
 
+    /// The filter chips. `catalog` names the repositories.
+    fn chips(&self, catalog: &Catalog) -> Vec<SkillChipView> {
+        let narrowed = &self.choices.narrowed;
+        let view = |chip, label: &str, any: &str, picked: Option<String>, options| {
+            let options: Vec<(String, String)> = options;
+            let choices = std::iter::once((None, any.to_owned()))
+                .chain(options.into_iter().map(|(key, label)| (Some(key), label)))
+                .map(|(key, label)| SkillChipChoiceView {
+                    selected: key == picked,
+                    key,
+                    label,
+                })
+                .collect::<Vec<_>>();
+            SkillChipView {
+                chip,
+                label: label.to_owned(),
+                value: picked.map(|picked| {
+                    choices
+                        .iter()
+                        .find(|choice| choice.selected)
+                        .map_or(picked, |choice| choice.label.clone())
+                }),
+                choices,
+            }
+        };
+        let skills = self.catalog.value.as_ref().map(|c| c.skills.as_slice());
+        let carries = |id| {
+            skills
+                .unwrap_or_default()
+                .iter()
+                .any(|skill| skill.repository_ids.contains(&id))
+        };
+        // The picked one stays in the menu whatever became of it.
+        let repositories = catalog
+            .repositories()
+            .iter()
+            .filter(|r| {
+                narrowed.repository == Some(r.id) || (r.archived_at.is_none() && carries(r.id))
+            })
+            .map(|r| (r.id.to_string(), r.name.clone()))
+            .collect();
+        vec![
+            view(
+                SkillChip::Agent,
+                "Agent",
+                "Any agent",
+                narrowed.agent.clone(),
+                AGENTS
+                    .into_iter()
+                    .map(|agent| (agent.to_owned(), agent_label(agent)))
+                    .collect(),
+            ),
+            view(
+                SkillChip::Repository,
+                "Repository",
+                "Any repository",
+                narrowed.repository.map(|id| id.to_string()),
+                repositories,
+            ),
+            view(
+                SkillChip::Path,
+                "How it was called",
+                "Any way",
+                narrowed.path.map(|path| path.to_string()),
+                SkillCallPath::ALL
+                    .into_iter()
+                    .map(|path| (path.to_string(), path_label(path).to_owned()))
+                    .collect(),
+            ),
+        ]
+    }
+
     fn empty_message(&self, usage: &UsageState<'_>) -> Option<String> {
         let choices = &self.choices;
         let Some(catalog) = &self.catalog.value else {
@@ -859,6 +974,10 @@ impl SkillLibraryScreen {
                 "No skill matches \u{201c}{}\u{201d}.",
                 choices.filter.trim()
             )
+        } else if choices.narrowed.any()
+            && matches!(choices.tab, SkillLibraryTab::All | SkillLibraryTab::Called)
+        {
+            "No skill matches the filters.".to_owned()
         } else {
             match choices.tab {
                 SkillLibraryTab::All | SkillLibraryTab::Called => {
@@ -882,13 +1001,20 @@ impl SkillLibraryScreen {
                 tab,
                 label: tab.label().to_owned(),
                 count: (self.catalog.value.is_some() && (usage.known() || !tab.needs_usage()))
-                    .then(|| len(all.iter().filter(|e| e.in_tab(tab, true)).count())),
+                    .then(|| {
+                        let held = |e: &&Entry<'_>| e.in_tab(tab, &choices.narrowed, usage.known());
+                        len(all.iter().filter(held).count())
+                    }),
                 tone: tab.tone(),
                 selected: tab == choices.tab,
             })
             .collect();
         let inspector = inspector(self, &usage, &all, catalog, now);
         let footer = {
+            let all: Vec<&Entry<'_>> = all
+                .iter()
+                .filter(|e| e.in_tab(SkillLibraryTab::All, &choices.narrowed, usage.known()))
+                .collect();
             let sources = SOURCES
                 .iter()
                 .filter(|(source, ..)| all.iter().any(|e| source_of(e.skill) == *source))
@@ -911,7 +1037,7 @@ impl SkillLibraryScreen {
                 path_hint: hint.to_owned(),
                 rows: rows
                     .iter()
-                    .map(|e| e.row(&usage, self.online, now))
+                    .map(|e| e.row(&usage, catalog, self.online, now))
                     .collect(),
             })
             .collect();
@@ -920,6 +1046,7 @@ impl SkillLibraryScreen {
             ranges: self.ranges(),
             tab: choices.tab,
             tabs,
+            chips: self.chips(catalog),
             filter: choices.filter.clone(),
             filter_label: "Filter skills".to_owned(),
             filter_placeholder: "Filter by name, description or repository".to_owned(),

@@ -55,7 +55,7 @@ pub(crate) const AGENT_READ: &[&str] = &[
     "issues.transitions",
     "activity.byDate",
     "activity.last",
-    // Skill usage (plan 01a25698): counts per skill, names only.
+    // Skill usage (plan 01a25698): counts per skill (calls and sessions), names only.
     "usage.skills",
     "chat.count",
     "chat.counts",
@@ -400,6 +400,8 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     // The app's Skills screen (plan 01a256a6): every skill on this Mac, with where each copy
     // lives. No `ot-mcp` tool calls it.
     "skills.catalog",
+    // The same screen's comparison of two copies: file contents from any repository.
+    "skills.compareCopies",
     "skills.list",
     "skills.setHidden",
     "sourceControl.listOwners",

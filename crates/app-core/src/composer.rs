@@ -1125,6 +1125,44 @@ impl ComposerScreen {
         }
     }
 
+    /// Whether a new thread can start in `repository`: its primary checkout is there. Anything can
+    /// until the setup has loaded.
+    pub(crate) fn can_start_in(&self, repository: RepositoryId) -> bool {
+        !self.setup_loaded || self.usable_primary(repository).is_some()
+    }
+
+    /// Open the new thread being written with `/slug ` in `repository`, also when another one was
+    /// picked for it. What is typed already follows the command; a lone `/command` gives way to
+    /// it. Nothing is sent.
+    pub(crate) fn start_with_command(
+        &mut self,
+        slug: &str,
+        repository: RepositoryId,
+    ) -> Vec<Effect> {
+        if self.chat_id.is_some() {
+            return Vec::new();
+        }
+        if self.start_repository() != Some(repository) {
+            self.worktree_repositories.clear();
+            self.targets_default = Some(TargetDefault::None);
+        }
+        self.seeded_repository = Some(repository);
+        self.resolve_default_targets();
+        let command = format!("/{slug} ");
+        let typed = self.draft.trim_start();
+        let draft = if typed.is_empty() || slash_commands::whole_draft_word(typed).is_some() {
+            command.clone()
+        } else if typed.starts_with(&command) {
+            typed.to_owned()
+        } else {
+            format!("{command}{typed}")
+        };
+        let caret = utf16_len(&command);
+        let mut effects = self.update(Event::DraftChanged(draft));
+        effects.extend(self.update(Event::CaretMoved(caret)));
+        effects
+    }
+
     /// The targets a send uses.
     fn send_targets(&self) -> Vec<CheckoutId> {
         self.targets.clone()
@@ -3935,6 +3973,31 @@ mod tests {
         });
         screen.seed_repository(Some(repo));
         assert_eq!(screen.targets(), [wt]);
+    }
+
+    #[test]
+    fn a_command_starts_a_thread_in_its_repository_and_keeps_what_is_typed() {
+        let (mut screen, checkouts, repo) = seeded(true);
+        let (wt, old) = (id_of(&checkouts, "wt"), id_of(&checkouts, "old"));
+        // Another repository's checkout was picked.
+        screen.update(Event::TargetToggled(wt));
+        screen.update(Event::TargetToggled(wt));
+        let effects = screen.start_with_command("ot-plans", repo);
+        assert!(
+            !effects.iter().any(|e| matches!(e, Effect::SendChat { .. })),
+            "{effects:?}"
+        );
+        assert_eq!(screen.targets(), [old], "the repository's primary");
+        assert_eq!(screen.draft(), "/ot-plans ");
+        // Another skill takes a lone command's place, and goes before anything else typed.
+        screen.start_with_command("release", repo);
+        assert_eq!(screen.draft(), "/release ");
+        screen.update(Event::DraftChanged("/release the app".to_owned()));
+        screen.start_with_command("release", repo);
+        assert_eq!(screen.draft(), "/release the app");
+        screen.update(Event::DraftChanged("fix it".to_owned()));
+        screen.start_with_command("release", repo);
+        assert_eq!(screen.draft(), "/release fix it");
     }
 
     #[test]

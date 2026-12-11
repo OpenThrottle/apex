@@ -741,9 +741,10 @@ pub enum Effect {
     LoadSkillCatalog {
         generation: u64,
     },
-    /// Every skill's calls over the last `days` days (`usage.skills`).
+    /// Every skill's calls over the last `days` days that `filter` keeps (`usage.skills`).
     LoadSkillUsage {
         days: u32,
+        filter: crate::skill_library::SkillFilter,
         generation: u64,
     },
     /// One skill's calls per day over the last `days` days (`usage.skill`).
@@ -752,10 +753,21 @@ pub enum Effect {
         days: u32,
         generation: u64,
     },
-    /// One skill's newest calls in the last `days` days (`usage.skillCalls`).
+    /// A page of one skill's calls in the last `days` days, newest first: the first, or the one
+    /// after `after` (`usage.skillCalls`).
     LoadSkillCalls {
         skill: String,
         days: u32,
+        after: Option<ot_client::Cursor>,
+        generation: u64,
+    },
+    /// How `file` differs between two copies of a skill, as the change from one folder's to the
+    /// other's (`skills.compareCopies`).
+    CompareSkillCopies {
+        skill: String,
+        from: String,
+        to: String,
+        file: String,
         generation: u64,
     },
     /// Read the hidden skills (`skills.list`, OT plan 01a23a7f).

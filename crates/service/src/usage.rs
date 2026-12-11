@@ -4,16 +4,16 @@
 use std::time::Duration;
 
 use ot_api::domain::{
-    DAY_MILLIS, SkillCallEntry, SkillUsageDay, SkillUsageWindow, UnixMillis, UsageAggregate,
-    UsageGroup, UsageRange,
+    DAY_MILLIS, SkillCallEntry, SkillUsageDay, SkillUsageFilter, SkillUsageWindow, UnixMillis,
+    UsageAggregate, UsageGroup, UsageRange,
 };
 use ot_api::{
-    Cursor, Page, SKILL_USAGE_DEFAULT_DAYS, SkillUsageDetail, SkillUsageSummary, UsageCostByType,
-    UsageSummary,
+    Cursor, Page, SKILL_USAGE_DEFAULT_DAYS, SKILL_USAGE_MAX_DAYS, SkillUsageDetail,
+    SkillUsageSummary, UsageCostByType, UsageSummary,
 };
 use ot_jobs::JobStatus;
 use ot_store::StoreError;
-use ot_usage::{Pricing, local_days_here, local_window_now};
+use ot_usage::{Pricing, last_local_days_here, local_days_here, local_window_now};
 
 use crate::Service;
 
@@ -54,18 +54,43 @@ fn cache_savings(models: &[UsageGroup]) -> Option<f64> {
         .fold(None, |sum, saved| Some(sum.unwrap_or(0.0) + saved))
 }
 
-/// The window `usage.skills` reads: `end` defaulting to now, `start` to the default days before.
+/// The window the last `days` calendar days make, or why there is none.
+pub(crate) fn skill_days(
+    days: u32,
+    start: Option<UnixMillis>,
+    end: Option<UnixMillis>,
+) -> Result<(UnixMillis, UnixMillis), String> {
+    if start.is_some() || end.is_some() {
+        return Err("days goes without start and end".to_owned());
+    }
+    if !(1..=SKILL_USAGE_MAX_DAYS).contains(&days) {
+        return Err(format!("days must be 1 to {SKILL_USAGE_MAX_DAYS}"));
+    }
+    Ok(last_local_days_here(days))
+}
+
+/// The window `usage.skills` reads: the last `days` calendar days, or `end` defaulting to now and
+/// `start` to the default days before it, or with none of them the default days.
 pub(crate) fn skill_window(
     start: Option<UnixMillis>,
     end: Option<UnixMillis>,
+    days: Option<u32>,
     agent: Option<String>,
-) -> SkillUsageWindow {
+) -> Result<SkillUsageWindow, String> {
+    let unset = start.is_none() && end.is_none();
+    if let Some(days) = days.or_else(|| unset.then_some(SKILL_USAGE_DEFAULT_DAYS)) {
+        let (start, end) = skill_days(days, start, end)?;
+        return Ok(SkillUsageWindow { start, end, agent });
+    }
     let end = end.unwrap_or_else(UnixMillis::now);
     let start = start.unwrap_or(UnixMillis(
         end.0
             .saturating_sub(i64::from(SKILL_USAGE_DEFAULT_DAYS) * DAY_MILLIS),
     ));
-    SkillUsageWindow { start, end, agent }
+    if start >= end {
+        return Err("start must be before end".to_owned());
+    }
+    Ok(SkillUsageWindow { start, end, agent })
 }
 
 impl Service {
@@ -105,34 +130,38 @@ impl Service {
         })
     }
 
-    /// Skill calls per skill over `window` (see [`skill_window`]).
+    /// The calls `filter` keeps, per skill over `window` (see [`skill_window`]).
     pub(crate) async fn usage_skills(
         &self,
         window: SkillUsageWindow,
+        filter: SkillUsageFilter,
     ) -> Result<SkillUsageSummary, StoreError> {
-        let skills = self.store.skill_usage(&window).await?;
+        let (skills, sessions) = self.store.skill_usage(&window, &filter).await?;
         Ok(SkillUsageSummary {
             start: window.start,
             end: window.end,
             calls: skills.iter().map(|skill| skill.calls).sum(),
+            sessions,
             agent: window.agent,
+            repository: filter.repository,
+            path: filter.path,
             skills,
             last_scanned_at: self.store.usage_last_scanned_at().await?,
         })
     }
 
-    /// One skill's calls over `window`, per day.
+    /// One skill's calls over `window`, per day and per repository, and the window before's.
     pub(crate) async fn usage_skill(
         &self,
         skill: String,
         window: SkillUsageWindow,
     ) -> Result<SkillUsageDetail, StoreError> {
         let (edges, labels) = local_days_here(window.start, window.end);
-        let (stats, days) = self.store.skill_usage_of(&skill, &window, &edges).await?;
+        let usage = self.store.skill_usage_of(&skill, &window, &edges).await?;
         let daily = edges
             .into_iter()
             .zip(labels)
-            .zip(days)
+            .zip(usage.buckets)
             .map(|((start, label), outcomes)| SkillUsageDay {
                 start,
                 label,
@@ -145,7 +174,9 @@ impl Service {
             start: window.start,
             end: window.end,
             agent: window.agent,
-            stats,
+            stats: usage.stats,
+            previous_calls: usage.previous_calls,
+            repositories: usage.repositories,
             daily,
             last_scanned_at: self.store.usage_last_scanned_at().await?,
         })

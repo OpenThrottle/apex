@@ -8,8 +8,7 @@ mod project_context;
 use std::time::Instant;
 
 use ot_client::domain::{
-    DAY_MILLIS, Patch, PlanId, PlanPatch, ProjectPatch, Repository, SearchResults, SettingKey,
-    SettingsScope, UnixMillis,
+    Patch, PlanId, PlanPatch, ProjectPatch, Repository, SearchResults, SettingKey, SettingsScope,
 };
 use ot_client::{McpInstanceRef, PathUpdate, ProjectSummary, WakeSettingUpdate};
 
@@ -1455,9 +1454,14 @@ pub(crate) async fn perform<C: AppClient>(
                 outcome,
             }));
         }
-        Effect::LoadSkillUsage { days, generation } => {
-            let (start, end) = last_days(days);
-            let outcome = client.usage_skills(start, end, None).await;
+        Effect::LoadSkillUsage {
+            days,
+            filter,
+            generation,
+        } => {
+            let outcome = client
+                .usage_skills(days, filter.agent, filter.repository, filter.path)
+                .await;
             if let Err(failure) = &outcome {
                 out.failed(failure);
             }
@@ -1471,8 +1475,7 @@ pub(crate) async fn perform<C: AppClient>(
             days,
             generation,
         } => {
-            let (start, end) = last_days(days);
-            let outcome = client.usage_skill(skill, start, end).await;
+            let outcome = client.usage_skill(skill, days).await;
             if let Err(failure) = &outcome {
                 out.failed(failure);
             }
@@ -1484,16 +1487,34 @@ pub(crate) async fn perform<C: AppClient>(
         Effect::LoadSkillCalls {
             skill,
             days,
+            after,
             generation,
         } => {
-            let (start, end) = last_days(days);
-            let outcome = client.usage_skill_calls(skill, start, end).await;
+            let more = after.is_some();
+            let outcome = client.usage_skill_calls(skill, days, after).await;
             if let Err(failure) = &outcome {
                 out.failed(failure);
             }
             out.send(Event::SkillLibrary(skill_library::Event::Calls {
                 generation,
-                outcome: outcome.map(|page| page.items),
+                more,
+                outcome,
+            }));
+        }
+        Effect::CompareSkillCopies {
+            skill,
+            from,
+            to,
+            file,
+            generation,
+        } => {
+            let outcome = client.skills_compare_copies(skill, from, to, file).await;
+            if let Err(failure) = &outcome {
+                out.failed(failure);
+            }
+            out.send(Event::SkillLibrary(skill_library::Event::Comparison {
+                generation,
+                outcome,
             }));
         }
         Effect::LoadSkills => {
@@ -3077,12 +3098,6 @@ async fn load_usage<C: AppClient>(
         }
     };
     out.send(Event::Usage(event));
-}
-
-/// The window of the last `days` days, `[start, end)`.
-fn last_days(days: u32) -> (UnixMillis, UnixMillis) {
-    let end = UnixMillis::now();
-    (UnixMillis(end.0 - i64::from(days) * DAY_MILLIS), end)
 }
 
 #[cfg(test)]

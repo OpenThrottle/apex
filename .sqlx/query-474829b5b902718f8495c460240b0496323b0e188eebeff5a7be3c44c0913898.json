@@ -1,0 +1,28 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS (\n                      SELECT 1 FROM skill_calls\n                      WHERE called_at <= ?1 AND (?3 IS NULL OR agent = ?3)\n                  ) AS \"covered!: bool\",\n                  (SELECT COUNT(*) FROM skill_calls\n                   WHERE skill = ?4 AND called_at >= ?1 AND called_at < ?2\n                     AND (?3 IS NULL OR agent = ?3)) AS \"calls!: i64\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "covered!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "calls!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "474829b5b902718f8495c460240b0496323b0e188eebeff5a7be3c44c0913898"
+}

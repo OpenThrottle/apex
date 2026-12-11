@@ -465,7 +465,7 @@ impl TaskChangesModel {
             .files
             .iter()
             .find(|f| f.path == pick.path)?;
-        let hunks = hunk_views(file, None);
+        let hunks = hunk_views(&file.hunks, None);
         let line = hunks.get(pick.hunk)?.lines.get(pick.line)?;
         let (side, number) = place(line)?;
         Some((side, number, line.text.clone()))
@@ -631,7 +631,7 @@ impl TaskChangesModel {
                 .as_ref()
                 .filter(|pick| pick.path == *path)
                 .map(|pick| (pick.hunk, pick.line));
-            let mut hunks = hunk_views(file, picked);
+            let mut hunks = hunk_views(&file.hunks, picked);
             self.annotate(&mut hunks, sha, path);
             Some(ReviewSelectedView {
                 key: KEY.to_owned(),

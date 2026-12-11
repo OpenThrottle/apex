@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ot_client::domain::{ChatId, CheckoutId, RepositoryId};
 use ot_client::{
-    ChangesBase, ChatChanges, DiffLineKind, FileChangeKind, FileDiff, GitActionStep,
+    ChangesBase, ChatChanges, DiffHunk, DiffLineKind, FileChangeKind, FileDiff, GitActionStep,
     RepoActionResult, RepoChanges,
 };
 
@@ -587,7 +587,7 @@ pub(crate) fn changed_file_view(
         expanded,
         has_hunks: !file.hunks.is_empty(),
         hunks: if expanded {
-            hunk_views(file, None)
+            hunk_views(&file.hunks, None)
         } else {
             Vec::new()
         },
@@ -596,10 +596,10 @@ pub(crate) fn changed_file_view(
     }
 }
 
-/// The hunks of `file` as lines with their numbers. `picked` is the (hunk, line) the comment box is
+/// The hunks of a file as lines with their numbers. `picked` is the (hunk, line) the comment box is
 /// about, when it is in this file.
-pub(crate) fn hunk_views(file: &FileDiff, picked: Option<(usize, usize)>) -> Vec<DiffHunkView> {
-    file.hunks
+pub(crate) fn hunk_views(hunks: &[DiffHunk], picked: Option<(usize, usize)>) -> Vec<DiffHunkView> {
+    hunks
         .iter()
         .enumerate()
         .map(|(h, hunk)| {
@@ -951,7 +951,7 @@ impl ChatChangesModel {
         let file = group.diff.files.iter().find(|f| f.path == pick.path)?;
         let hunk = file.hunks.get(pick.hunk)?;
         let line = hunk.lines.get(pick.line)?;
-        let views = hunk_views(file, None);
+        let views = hunk_views(&file.hunks, None);
         let view = views.get(pick.hunk)?.lines.get(pick.line)?;
         let removed = line.kind == DiffLineKind::Removed;
         let number = if removed {
@@ -1581,7 +1581,7 @@ impl ChatChangesModel {
                 deletions: file.deletions,
                 binary: file.binary,
                 submodule: file.submodule,
-                hunks: hunk_views(file, self.picked_in(key, path)),
+                hunks: hunk_views(&file.hunks, self.picked_in(key, path)),
                 position_label: format!("{} of {}", at + 1, order.len()),
                 can_previous: at > 0,
                 can_next: at + 1 < order.len(),
@@ -1698,7 +1698,7 @@ fn pull_request_toast(url: String) -> Toast {
 #[cfg(test)]
 mod tests {
     use ot_client::domain::ChatPullRequest;
-    use ot_client::{CommittedChange, DiffHunk, DiffLine, FileDiff, GitActionError, RepoDiff};
+    use ot_client::{CommittedChange, DiffLine, FileDiff, GitActionError, RepoDiff};
 
     use super::*;
     use crate::client::FailureKind;

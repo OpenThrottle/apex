@@ -110,7 +110,7 @@ async fn get_skill_usage(shared: Arc<Shared>, args: Usage) -> ToolResult {
     let summary = shared
         .client()
         .await?
-        .usage_skills(Some(start), Some(end), agent)
+        .usage_skills(Some(start), Some(end), agent, None, None, None)
         .await?;
     Ok(Outcome::new(
         summary_text(&summary, days),

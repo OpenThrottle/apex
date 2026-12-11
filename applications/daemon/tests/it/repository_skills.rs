@@ -1,11 +1,11 @@
-//! `repository.skills`, `repository.readSkill` and `skills.catalog` through a real `otd`, on a
-//! fixture home.
+//! `repository.skills`, `repository.readSkill`, `skills.catalog` and `skills.compareCopies` through
+//! a real `otd`, on a fixture home.
 
 use std::path::Path;
 
 use crate::common::{Daemon, Timing, is_code};
 use ot_client::domain::{CheckoutKind, NewCheckout, NewRepository, RepositoryId, SkillScope};
-use ot_client::{OtApiClient, SkillFileBody, SkillSource, codes};
+use ot_client::{OtApiClient, SkillFileBody, SkillFileDifference, SkillSource, codes};
 
 const FAST: Timing = Timing {
     lease_ms: 5_000,
@@ -236,7 +236,49 @@ async fn the_catalog_lists_every_skill_with_its_copies() -> anyhow::Result<()> {
     assert_eq!(files, [("SKILL.md", Some(5))]);
 
     assert_eq!(sources(forked), both);
-    assert!(forked.differs);
+    assert!(forked.differs && shared.differences.is_none());
+    let differences = forked.differences.as_ref().expect("differences");
+    let [from, to] = [0, 1].map(|n| forked.copies[n].path.clone());
+    assert!([&from, &to].contains(&&differences.reference));
+    let [other] = differences.copies.as_slice() else {
+        anyhow::bail!("{differences:?}");
+    };
+    assert_eq!(other.differing, ["notes.md"]);
+    // Written moments apart, so neither is known to be older.
+    assert!(!other.older);
+
+    let compare = |name: &str, from: &str, to: &str, file: Option<&str>| {
+        client.skills_compare_copies(
+            name.to_owned(),
+            from.to_owned(),
+            to.to_owned(),
+            file.map(str::to_owned),
+        )
+    };
+    let same = compare("forked", &from, &to, None).await?;
+    assert_eq!(same.file, "SKILL.md");
+    assert_eq!(same.difference, SkillFileDifference::Same);
+    let notes = compare("forked", &from, &to, Some("notes.md")).await?;
+    let SkillFileDifference::Lines { hunks, .. } = notes.difference else {
+        anyhow::bail!("{notes:?}");
+    };
+    let lines: Vec<&str> = hunks[0].lines.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(lines, ["one", "two"]);
+    let escaped = compare("forked", &from, &to, Some("../shared/SKILL.md")).await;
+    assert!(is_code(&escaped, codes::INVALID), "{escaped:?}");
+    // Only the named skill's own copies: not another folder, nor another skill's.
+    let home_dir = home.to_string_lossy();
+    for (name, to) in [
+        ("forked", &*home_dir),
+        ("forked", shared.copies[0].path.as_str()),
+        ("nope", to.as_str()),
+    ] {
+        let refused = compare(name, &from, to, None).await;
+        assert!(
+            is_code(&refused, codes::NOT_FOUND),
+            "{name} {to}: {refused:?}"
+        );
+    }
     assert_eq!(forked.description, None);
 
     assert_eq!(sources(graphify), [(SkillSource::Mac, None)]);

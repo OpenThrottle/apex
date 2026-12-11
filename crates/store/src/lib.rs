@@ -101,7 +101,7 @@ pub use runs::{NewRun, RunSettle, UnmergedRunPullRequest};
 pub use schedule_runs::{FiredRun, LimitResolution, ScheduleRunPageKey, ScheduleRunsPage};
 pub use schedules::AGENT_SCHEDULE_CAP;
 pub use search::{DirtyEntity, SearchText};
-pub use skill_usage::{SkillCallPageKey, SkillCallsPage, SkillEventsAdded};
+pub use skill_usage::{SkillCallPageKey, SkillCallsPage, SkillEventsAdded, SkillUsageOf};
 pub use task_reviews::RecordedCommit;
 pub use worktree_reap::{CheckoutSlotState, CheckoutUsage};
 

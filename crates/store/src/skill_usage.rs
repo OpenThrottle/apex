@@ -10,8 +10,9 @@ use std::cmp::Reverse;
 use std::collections::BTreeSet;
 
 use ot_api::domain::{
-    SkillAgentUsage, SkillCallChat, SkillCallEntry, SkillCallRepository, SkillCallRun, SkillEvent,
-    SkillOutcomeCounts, SkillPathCounts, SkillUsageStats, SkillUsageWindow, UnixMillis,
+    RunStatus, SkillAgentUsage, SkillCallChat, SkillCallEntry, SkillCallRepository, SkillCallRun,
+    SkillEvent, SkillOutcome, SkillOutcomeCounts, SkillPathCounts, SkillRepositoryUsage,
+    SkillUsageFilter, SkillUsageRepository, SkillUsageStats, SkillUsageWindow, UnixMillis,
 };
 use sqlx::SqliteConnection;
 
@@ -59,13 +60,15 @@ fn count(value: i64) -> Result<u64, StoreError> {
     u64::try_from(value).map_err(StoreError::corrupt)
 }
 
-/// Per skill (or for `skill` alone), the calls made in `window`: how they ended, how they were
+/// Per skill (or for `skill` alone), the calls in `window` that `filter` keeps: how they ended, how they were
 /// made and which agent made them. Most called first, then by name; a skill's agents likewise.
 async fn usage_in(
     conn: &mut SqliteConnection,
     window: &SkillUsageWindow,
+    filter: &SkillUsageFilter,
     skill: Option<&str>,
 ) -> Result<Vec<SkillUsageStats>, StoreError> {
+    let (repository, path) = filter_text(filter);
     let rows = sqlx::query!(
         r#"SELECT skill AS "skill!: String", agent AS "agent!: String",
                   COUNT(*) AS "calls!: i64",
@@ -81,12 +84,16 @@ async fn usage_in(
            FROM skill_calls
            WHERE called_at >= ?1 AND called_at < ?2 AND (?3 IS NULL OR agent = ?3)
              AND (?4 IS NULL OR skill = ?4)
+             AND (?5 IS NULL OR remote = (SELECT remote_url FROM repositories WHERE id = ?5))
+             AND (?6 IS NULL OR call_path = ?6)
            GROUP BY skill, agent
            ORDER BY skill, COUNT(*) DESC, agent"#,
         window.start.0,
         window.end.0,
         window.agent,
         skill,
+        repository,
+        path,
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -130,6 +137,120 @@ async fn usage_in(
     // Stable, so equal counts stay in the query's name order.
     skills.sort_by_key(|stats| Reverse(stats.calls));
     Ok(skills)
+}
+
+/// `filter` as the queries take it: the repository's id and the stored path.
+fn filter_text(filter: &SkillUsageFilter) -> (Option<String>, Option<&'static str>) {
+    (
+        filter.repository.map(|id| id.to_string()),
+        filter.path.map(|path| path.as_str()),
+    )
+}
+
+/// A skill's calls in the window of equal length just before `window`, or `None` when the stored
+/// calls do not cover it. A scan cannot read transcripts the CLIs already deleted, so it is
+/// covered once any skill's call (by the window's agent) at or before its start is stored.
+async fn previous_calls(
+    conn: &mut SqliteConnection,
+    skill: &str,
+    window: &SkillUsageWindow,
+) -> Result<Option<u64>, StoreError> {
+    let length = window.end.0.saturating_sub(window.start.0);
+    let start = window.start.0.saturating_sub(length);
+    let row = sqlx::query!(
+        r#"SELECT EXISTS (
+                      SELECT 1 FROM skill_calls
+                      WHERE called_at <= ?1 AND (?3 IS NULL OR agent = ?3)
+                  ) AS "covered!: bool",
+                  (SELECT COUNT(*) FROM skill_calls
+                   WHERE skill = ?4 AND called_at >= ?1 AND called_at < ?2
+                     AND (?3 IS NULL OR agent = ?3)) AS "calls!: i64""#,
+        start,
+        window.start.0,
+        window.agent,
+        skill,
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    row.covered.then(|| count(row.calls)).transpose()
+}
+
+/// A skill's calls in `window` per registered repository, most first, then by name; those
+/// outside one last. A call's repository is the one [`Store::page_skill_calls`] gives it.
+async fn per_repository(
+    conn: &mut SqliteConnection,
+    skill: &str,
+    window: &SkillUsageWindow,
+) -> Result<Vec<SkillRepositoryUsage>, StoreError> {
+    let rows = sqlx::query!(
+        r#"SELECT r.id AS "id?: String", r.name AS "name?: String",
+                  COUNT(*) AS "calls!: i64",
+                  COALESCE(SUM(c.outcome = 'success'), 0) AS "success!: i64",
+                  COALESCE(SUM(c.outcome = 'error'), 0) AS "error!: i64",
+                  COALESCE(SUM(c.outcome = 'abandoned'), 0) AS "abandoned!: i64",
+                  COALESCE(SUM(c.outcome IS NULL), 0) AS "none!: i64"
+           FROM skill_calls c
+           LEFT JOIN repositories r ON r.remote_url = c.remote
+           WHERE c.skill = ?1 AND c.called_at >= ?2 AND c.called_at < ?3
+             AND (?4 IS NULL OR c.agent = ?4)
+           GROUP BY r.id
+           ORDER BY r.id IS NULL, COUNT(*) DESC, r.name, r.id"#,
+        skill,
+        window.start.0,
+        window.end.0,
+        window.agent,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            let repository = row
+                .id
+                .zip(row.name)
+                .map(|(id, name)| {
+                    Ok::<_, StoreError>(SkillUsageRepository {
+                        id: id.parse().map_err(StoreError::corrupt)?,
+                        name,
+                    })
+                })
+                .transpose()?;
+            Ok(SkillRepositoryUsage {
+                repository,
+                calls: count(row.calls)?,
+                outcomes: SkillOutcomeCounts {
+                    success: count(row.success)?,
+                    error: count(row.error)?,
+                    abandoned: count(row.abandoned)?,
+                    none: count(row.none)?,
+                },
+            })
+        })
+        .collect()
+}
+
+/// What to say of a call its plan run ended on: that it was stopped, or the first line of why it
+/// failed.
+fn run_note(status: RunStatus, reason: Option<&str>) -> Option<String> {
+    match status {
+        RunStatus::Cancelled => Some("Run stopped".to_owned()),
+        RunStatus::Failed | RunStatus::Stale => reason
+            .and_then(|reason| reason.lines().map(str::trim).find(|line| !line.is_empty()))
+            .map(|line| format!("Run failed: {line}")),
+        RunStatus::Queued | RunStatus::InProgress | RunStatus::Completed => None,
+    }
+}
+
+/// One skill's calls over a window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SkillUsageOf {
+    /// `None` when there are no calls.
+    pub stats: Option<SkillUsageStats>,
+    /// The outcomes in each bucket asked for.
+    pub buckets: Vec<SkillOutcomeCounts>,
+    /// The calls in the window of equal length just before, when the stored calls cover it.
+    pub previous_calls: Option<u64>,
+    /// The calls per registered repository; those outside one last.
+    pub repositories: Vec<SkillRepositoryUsage>,
 }
 
 /// The sort key of a [`SkillCallsPage`]'s last call: when it was made, and its id.
@@ -210,30 +331,55 @@ impl Store {
         Ok(added)
     }
 
-    /// Per skill, the calls made in `window`: how they ended, how they were made and which
-    /// agent made them. Most called first, then by name; a skill's agents likewise.
+    /// Per skill, the calls in `window` that `filter` keeps: how they ended, how they were made
+    /// and which agent made them. Most called first, then by name; a skill's agents likewise.
+    /// With them, how many distinct sessions made those calls.
     pub async fn skill_usage(
         &self,
         window: &SkillUsageWindow,
-    ) -> Result<Vec<SkillUsageStats>, StoreError> {
-        let mut conn = self.pool.acquire().await?;
-        usage_in(&mut conn, window, None).await
+        filter: &SkillUsageFilter,
+    ) -> Result<(Vec<SkillUsageStats>, u64), StoreError> {
+        let (repository, path) = filter_text(filter);
+        let mut tx = self.pool.begin().await?;
+        let skills = usage_in(&mut tx, window, filter, None).await?;
+        let sessions = sqlx::query_scalar!(
+            r#"SELECT COUNT(*) AS "sessions!: i64" FROM (
+                   SELECT DISTINCT agent, session_id FROM skill_calls
+                   WHERE called_at >= ?1 AND called_at < ?2 AND (?3 IS NULL OR agent = ?3)
+                     AND (?4 IS NULL
+                          OR remote = (SELECT remote_url FROM repositories WHERE id = ?4))
+                     AND (?5 IS NULL OR call_path = ?5))"#,
+            window.start.0,
+            window.end.0,
+            window.agent,
+            repository,
+            path,
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok((skills, count(sessions)?))
     }
 
-    /// One skill's calls in `window` (`None` when there are none), and their outcomes in each
-    /// bucket between consecutive `edges`. Read together, so the buckets add up to the totals when
+    /// One skill's calls in `window`, their outcomes in each bucket between consecutive `edges` and
+    /// in each repository, and the calls of the window before. Read together, so the buckets add up to the totals when
     /// the edges run from the window's start to its end.
     pub async fn skill_usage_of(
         &self,
         skill: &str,
         window: &SkillUsageWindow,
         edges: &[UnixMillis],
-    ) -> Result<(Option<SkillUsageStats>, Vec<SkillOutcomeCounts>), StoreError> {
+    ) -> Result<SkillUsageOf, StoreError> {
         let pairs: Vec<[i64; 2]> = edges.windows(2).map(|e| [e[0].0, e[1].0]).collect();
         let mut buckets = vec![SkillOutcomeCounts::default(); pairs.len()];
         let pairs = serde_json::to_string(&pairs).map_err(StoreError::corrupt)?;
         let mut tx = self.pool.begin().await?;
-        let stats = usage_in(&mut tx, window, Some(skill)).await?.pop();
+        let everything = SkillUsageFilter::default();
+        let stats = usage_in(&mut tx, window, &everything, Some(skill))
+            .await?
+            .pop();
+        let previous_calls = previous_calls(&mut tx, skill, window).await?;
+        let repositories = per_repository(&mut tx, skill, window).await?;
         // The `CROSS JOIN` keeps the buckets outside: one index range each.
         let rows = sqlx::query!(
             r#"WITH b AS (
@@ -269,7 +415,12 @@ impl Store {
                 };
             }
         }
-        Ok((stats, buckets))
+        Ok(SkillUsageOf {
+            stats,
+            buckets,
+            previous_calls,
+            repositories,
+        })
     }
 
     /// One page of a skill's calls in `window`, newest first, after `after`.
@@ -291,7 +442,18 @@ impl Store {
                       r.id AS "repository_id?: String", r.name AS "repository_name?: String",
                       ch.id AS "chat_id?: String", ch.title AS "chat_title?: String",
                       pr.id AS "run_id?: String", p.id AS "plan_id?: String",
-                      p.title AS "plan_title?: String"
+                      p.title AS "plan_title?: String", pr.status AS "run_status?: String",
+                      pr.settled_reason AS "run_reason?: String",
+                      -- The run's last skill call: in its last session, with none after it.
+                      NOT EXISTS (
+                          SELECT 1 FROM run_agent_sessions mine
+                          JOIN run_agent_sessions later ON later.run_id = mine.run_id
+                           AND later.started_at > mine.started_at
+                          WHERE mine.run_id = pr.id AND mine.session_id = c.session_id)
+                      AND NOT EXISTS (
+                          SELECT 1 FROM skill_calls n
+                          WHERE n.agent = c.agent AND n.session_id = c.session_id
+                            AND (n.called_at, n.id) > (c.called_at, c.id)) AS "last!: bool"
                FROM skill_calls c
                LEFT JOIN repositories r ON r.remote_url = c.remote
                LEFT JOIN chats ch ON ch.id = (
@@ -345,6 +507,17 @@ impl Store {
                         })
                     })
                     .transpose()?;
+                let outcome = row
+                    .outcome
+                    .map(|outcome| outcome.parse().map_err(StoreError::corrupt))
+                    .transpose()?;
+                let note = match row.run_status {
+                    Some(status) if row.last && outcome != Some(SkillOutcome::Success) => run_note(
+                        status.parse().map_err(StoreError::corrupt)?,
+                        row.run_reason.as_deref(),
+                    ),
+                    _ => None,
+                };
                 let run = row
                     .run_id
                     .zip(row.plan_id.zip(row.plan_title))
@@ -361,15 +534,13 @@ impl Store {
                     called_at: UnixMillis(row.called_at),
                     agent: row.agent,
                     path: row.call_path.parse().map_err(StoreError::corrupt)?,
-                    outcome: row
-                        .outcome
-                        .map(|outcome| outcome.parse().map_err(StoreError::corrupt))
-                        .transpose()?,
+                    outcome,
                     session_id: row.session_id,
                     repository,
                     branch: row.branch,
                     chat,
                     run,
+                    note,
                 })
             })
             .collect::<Result<Vec<_>, StoreError>>()?;
