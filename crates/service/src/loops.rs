@@ -243,7 +243,8 @@ impl Service {
     /// cannot be stopped is logged and skipped, so the rest still stop.
     ///
     /// A stopped loop whose attempt still waits for a slot has it cancelled at once (it settles
-    /// `CANCELLED` and leaves the queue), instead of at the next poll of the loop watcher.
+    /// `CANCELLED` and leaves the queue), instead of at the next poll of the loop watcher; so has
+    /// one a chain drives, whose entry the chain runner then settles.
     pub(crate) async fn stop_loop_tree(
         &self,
         id: LoopId,
@@ -252,6 +253,9 @@ impl Service {
     ) -> Result<Loop, ErrorObjectOwned> {
         let result = self.stop_loop_tree_now(id, reason, children).await;
         self.settle_finished_loops().await;
+        if let Err(err) = self.cancel_stopped_entries().await {
+            tracing::warn!(loop_id = %id, %err, "could not cancel the runs of stopped chain entries");
+        }
         result
     }
 

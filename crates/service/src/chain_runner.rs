@@ -21,7 +21,9 @@
 //! - **Stop.** A stop found entries running: each one's attempt is cancelled the way Cancel run
 //!   does (`request_run_cancel`), and each entry settles when its attempt does: `FAILED` with
 //!   [`STOPPED_REASON`] for the user's stop, `SKIPPED` with a reason naming the failed entry when
-//!   the runner stopped the chain because that entry failed (it cut the others off).
+//!   the runner stopped the chain because that entry failed (it cut the others off). Stopping one
+//!   running entry's loop cancels that entry's attempt alone, and it settles `FAILED`; the chain's
+//!   `on_failure` then decides what comes next, as after any failure.
 //! - **Boundaries.** With nothing running, `PAUSING` becomes `PAUSED` (pause waits for every
 //!   running entry); `RUNNING` with nothing queued becomes `IDLE`, and `RUNNING` with queued
 //!   entries a failure holds and nothing it may start becomes `PAUSED`. Retrying the failed entry
@@ -62,7 +64,7 @@ use crate::Service;
 pub const STOPPED_REASON: &str = "stopped: the loop was stopped while it ran";
 
 /// The reason an entry records when the runner's stop cut it off: the chain stopped because the
-/// entry `title` (a plan) `what` ("failed", "went stale"). The entry ends `SKIPPED`, its loop
+/// entry `title` (a plan) `what` ("failed", "was stopped", "went stale"). The entry ends `SKIPPED`, its loop
 /// `STOPPED`, both with this reason.
 fn cut_off_reason(title: &str, what: &str) -> String {
     format!("skipped: the chain stopped after {title} {what}")
@@ -83,7 +85,7 @@ enum Verdict {
     Done,
     /// Failed or cancelled: the chain's `on_failure` decides what comes next.
     Failed(String),
-    /// Cancelled by the user's stop: the chain (or loop) is already stopped.
+    /// Cancelled by a stop of its loop or its whole chain.
     Stopped,
     /// Contact was lost: the chain stops whatever `on_failure` says.
     Stale(String),
@@ -340,11 +342,12 @@ impl Service {
                 .await?;
             return Ok(true);
         };
-        let stop_requested = chain.chain.stop_requested_at.is_some();
+        let chain_stopped = chain.chain.stop_requested_at.is_some();
+        // Asked after the run was read: a run its loop's stop cancelled finds the loop stopped.
+        let stop_requested = self.entry_stopped(chain, item).await?;
         if !run.status.is_settled() {
-            if stop_requested && run.cancel_requested_at.is_none() {
-                tracing::info!(chain_id = %id, %plan_id, run_id = %run.id, "the chain was stopped: cancelling its run");
-                self.store.request_run_cancel(run.id).await?;
+            if stop_requested {
+                self.cancel_stopped_run(&run).await?;
             }
             return Ok(false);
         }
@@ -365,25 +368,31 @@ impl Service {
                     .finish_chain_entry(id, plan_id, ChainEntryState::Done, None)
                     .await?;
             }
-            Verdict::Stopped => {
+            Verdict::Stopped if chain_stopped => {
                 // `SKIPPED` when the runner stopped the chain after another entry failed;
                 // `FAILED` with `STOPPED_REASON` when the user stopped it.
                 self.store
                     .finish_stopped_chain_entry(id, plan_id, STOPPED_REASON)
                     .await?;
             }
-            Verdict::Failed(reason) => {
+            outcome @ (Verdict::Stopped | Verdict::Failed(_)) => {
+                let (reason, what) = match outcome {
+                    Verdict::Failed(reason) => (reason, "failed"),
+                    _ => (STOPPED_REASON.to_owned(), "was stopped"),
+                };
                 let after = self
                     .store
                     .finish_chain_entry(id, plan_id, ChainEntryState::Failed, Some(&reason))
                     .await?;
-                if !stop_requested
+                // A stop of the whole chain is already under way; one loop's stop is a failure
+                // like any other.
+                if !chain_stopped
                     && after.chain.settings.on_failure == OnFailure::Stop
                     && can_stop(after.chain.state)
                 {
                     tracing::info!(chain_id = %id, %plan_id, %reason, "a chain entry failed: stopping the chain");
                     self.store
-                        .stop_chain_after(id, &cut_off_reason(&item.title, "failed"))
+                        .stop_chain_after(id, &cut_off_reason(&item.title, what))
                         .await?;
                 }
             }
@@ -401,6 +410,70 @@ impl Service {
             }
         }
         Ok(true)
+    }
+
+    /// Whether a stop is waiting on running entry `item`: of its whole chain, or of its own loop.
+    async fn entry_stopped(
+        &self,
+        chain: &ChainDetail,
+        item: &ChainItem,
+    ) -> Result<bool, StoreError> {
+        if chain.chain.stop_requested_at.is_some() {
+            return Ok(true);
+        }
+        let Some(loop_id) = item.entry.loop_id else {
+            return Ok(false);
+        };
+        Ok(self
+            .store
+            .get_loop(loop_id)
+            .await?
+            .is_some_and(|looped| looped.state == LoopState::Stopped))
+    }
+
+    /// Cancel `run`, whose loop or chain was stopped, if it is still open.
+    ///
+    /// A queued run is asked again even when a cancel was already stamped: another pass (the
+    /// periodic watch) may be between stamping it and settling the run, and `loop.stop` must not
+    /// return before the run is settled. The call is idempotent, and heals a run whose stamp was
+    /// left without the settle.
+    async fn cancel_stopped_run(&self, run: &PlanRun) -> Result<(), StoreError> {
+        if run.status == RunStatus::Queued
+            || (!run.status.is_settled() && run.cancel_requested_at.is_none())
+        {
+            tracing::info!(run_id = %run.id, plan_id = %run.plan_id, "its loop or chain was stopped: cancelling the run");
+            self.store.request_run_cancel(run.id).await?;
+        }
+        Ok(())
+    }
+
+    /// Cancel the run of every running entry a stop is waiting on, in every chain, without
+    /// waiting for the runner's next step (`loop.stop` returns with a queued run settled). It
+    /// settles no entry: that stays the step's.
+    pub(crate) async fn cancel_stopped_entries(&self) -> Result<(), StoreError> {
+        let mut first = None;
+        for id in self.store.chains_in_hand().await? {
+            match self.cancel_chain_stopped_entries(id).await {
+                // Deleted meanwhile: nothing to cancel.
+                Ok(()) | Err(StoreError::NotFound(_)) => {}
+                Err(err) => keep_first(&mut first, err, "could not cancel a chain's stopped runs"),
+            }
+        }
+        first.map_or(Ok(()), Err)
+    }
+
+    async fn cancel_chain_stopped_entries(&self, id: ChainId) -> Result<(), StoreError> {
+        let chain = self.store.chain(id).await?;
+        for item in &chain.entries {
+            if item.entry.state == ChainEntryState::Running
+                && let Some(run_id) = item.entry.run_id
+                && self.entry_stopped(&chain, item).await?
+                && let Some(run) = self.store.get_run(run_id).await?
+            {
+                self.cancel_stopped_run(&run).await?;
+            }
+        }
+        Ok(())
     }
 
     /// Start `plan_id`'s attempt and mark its entry running, with the base it stacks on: its
@@ -605,13 +678,8 @@ impl Service {
         };
         let stopped = state == LoopState::Stopped;
         if !run.status.is_settled() {
-            // A queued attempt is asked again even when a cancel was already stamped: another
-            // pass (the periodic watch) may be between stamping it and settling the run, and
-            // `loop.stop` must not return before the run is settled. The call is idempotent, and
-            // heals a run whose stamp was left without the settle.
-            if stopped && (run.cancel_requested_at.is_none() || run.status == RunStatus::Queued) {
-                tracing::info!(%loop_id, %run_id, "the loop was stopped: cancelling its attempt");
-                self.store.request_run_cancel(run_id).await?;
+            if stopped {
+                self.cancel_stopped_run(&run).await?;
             }
             return Ok(());
         }
