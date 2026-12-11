@@ -2720,7 +2720,7 @@ type Loaded = (
 );
 
 /// Carry out one write to the loops and chains: a chain write answers with the whole chain.
-async fn write_loops<C: AppClient>(
+pub(crate) async fn write_loops<C: AppClient>(
     client: &C,
     write: &crate::loops::LoopsWrite,
 ) -> Result<Option<ot_client::ChainDetail>, ClientFailure> {
@@ -2732,6 +2732,10 @@ async fn write_loops<C: AppClient>(
         }
         W::ResumeLoop(id) => {
             client.loop_resume(*id).await?;
+            None
+        }
+        W::Restart(restart) => {
+            restart_loops(client, restart).await?;
             None
         }
         W::StopLoop { id, stop_children } => {
@@ -2790,6 +2794,36 @@ async fn write_loops<C: AppClient>(
             C::Stop => client.chain_stop(*id).await?,
         }),
     })
+}
+
+/// Start a stack's loops again: one refusal does not keep the others from starting; the first
+/// is returned once all were tried.
+async fn restart_loops<C: AppClient>(
+    client: &C,
+    restart: &crate::loops::StackRestart,
+) -> Result<(), ClientFailure> {
+    let mut first = None;
+    for (chain_id, plans) in &restart.chains {
+        let mut queued = plans.is_empty();
+        for plan in plans {
+            match client.chain_retry(*chain_id, *plan).await {
+                Ok(_) => queued = true,
+                Err(failure) => {
+                    first.get_or_insert(failure);
+                }
+            }
+        }
+        // Starting a chain that already runs changes nothing.
+        if queued && let Err(failure) = client.chain_start(*chain_id).await {
+            first.get_or_insert(failure);
+        }
+    }
+    for id in &restart.loops {
+        if let Err(failure) = client.loop_resume(*id).await {
+            first.get_or_insert(failure);
+        }
+    }
+    first.map_or(Ok(()), Err)
 }
 
 async fn load_plan<C: AppClient>(client: &C, plan_id: PlanId) -> Result<Loaded, ClientFailure> {

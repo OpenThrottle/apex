@@ -49,17 +49,21 @@ window.otListKeys = handler;
 await new Promise(() => {});
 ";
 
-/// The page's keys: K and J step to the previous and next record, N is the screen's add action.
+/// The page's keys: K and J step to the previous and next record, N is the screen's add action,
+/// and Esc leaves a page whose `data-page-keys` is `leave`.
 const PAGE_KEYS: &str = r"
 if (window.otPageKeys) document.removeEventListener('keydown', window.otPageKeys, true);
 const handler = (event) => {
-  if (!document.querySelector('[data-page-keys]')) return;
+  const root = document.querySelector('[data-page-keys]');
+  if (!root) return;
   if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.isComposing || event.repeat) return;
   const target = event.target;
   if (target && target.closest && target.closest('input, textarea, select, [contenteditable]:not([contenteditable=false])')) return;
   if (document.querySelector('.modal-overlay, .cmd-panel, .menu, .drawer.sheet')) return;
   const key = event.key.toLowerCase();
-  const message = { j: 'next', k: 'previous', n: 'new' }[key];
+  // Esc leaves a page that asks for it, unless an open slot has it (it closes the slot).
+  const leaves = root.dataset.pageKeys === 'leave' && !(target && target.closest && target.closest('.stack-slot.open'));
+  const message = { j: 'next', k: 'previous', n: 'new', escape: leaves ? 'leave' : undefined }[key];
   if (!message) return;
   event.preventDefault();
   dioxus.send(message);
@@ -99,6 +103,8 @@ pub(crate) enum PageKey {
     Next,
     Previous,
     New,
+    /// Esc, on a page whose `data-page-keys` is `leave`.
+    Leave,
 }
 
 /// Listens for the page's keys. The screen's root carries `data-page-keys`.
@@ -111,6 +117,7 @@ pub(crate) fn PageKeys(onkey: EventHandler<PageKey>) -> Element {
                 "next" => onkey.call(PageKey::Next),
                 "previous" => onkey.call(PageKey::Previous),
                 "new" => onkey.call(PageKey::New),
+                "leave" => onkey.call(PageKey::Leave),
                 _ => {}
             }
         }

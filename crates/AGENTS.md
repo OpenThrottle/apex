@@ -209,7 +209,12 @@ Loops and chains (plan 01a25266) are `AppView::loops`, a `LoopsView` current wha
 sidebar's `Tab::Loops` opens `ScreenView::Loops` (no payload: draw `AppView::loops`), a plan's Loop tab draws
 `LoopsView::loop_of(plan_id)` over its attempts, and Settings › General draws the slot cap (`slots_total`, 1 to
 `slots_max`, sent as `SetMaxConcurrent { slots }`, which writes `loops.maxConcurrent`). `plan_choices` (the plans
-a delegate or a new chain may name) is filled only while the Loops tab is on top. It holds the slots header (`slots_label`, "2 of 3 slots", and `waiting_label`), the active and paused loops and
+a delegate or a new chain may name) is filled only while the Loops list or a loop's detail is on top.
+`SelectStack { stack_id }` pushes the detail route, `ScreenView::LoopDetail` (no payload either: draw
+`LoopsView::panel`, the tree, settings and actions of that stack), `StepStack` swaps the stack it shows and
+`CloseStack` leaves it; the app leaves it by itself when the stack is gone. `filters` (`LoopsFilterView`) is the list's
+sidebar: stats over every stack, and the state, project or repository and text filters that narrow `groups`
+(`SetFilterState`, `SetFilterScope`, `SetFilterText`, `ClearFilters`). It holds the slots header (`slots_label`, "2 of 3 slots", and `waiting_label`), the active and paused loops and
 the chains at work as a lineage `tree` of `LoopNodeView`s in drawing order (each with its `depth`), a
 `recent` list folded behind `recent_open`, every chain's editor in `chains` (`ChainPanelView`: numbered
 `cards`, `segments`, `settings`, `start`/`pause`/`stop` with disabled reasons) and `confirm_stop` while a

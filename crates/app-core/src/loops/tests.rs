@@ -96,6 +96,7 @@ fn looped(title: &str, state: LoopState, parent: Option<&LoopItem>) -> LoopItem 
         run_id: None,
         run_status: None,
         chain_id: None,
+        repository_id: None,
     }
 }
 
@@ -226,8 +227,8 @@ fn an_empty_chain_cannot_start() {
     assert!(panel.empty_hint.is_some());
 }
 
-/// An entry from before runs kept their PR address at settle has a number and no URL: the card
-/// still names its draft PR, unlinked.
+/// An entry with a number and no URL, in a repository whose remote is not known: the card still
+/// names its draft PR, unlinked.
 #[test]
 fn a_done_entry_with_a_number_and_no_address_names_its_pr_unlinked() {
     let p = ids(1);

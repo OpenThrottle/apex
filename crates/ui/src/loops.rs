@@ -1,32 +1,37 @@
-//! The Loops screen (OT plans 01a25266 and 01a25910), laid out as the other list routes are: the
-//! slots meter and New stack in the header, one row per stack grouped by what the user must do
-//! (Needs you, Running, Not started, and Recent folded), the open stack in a column beside the
-//! list (a sheet on a narrow window), and the key strip. Everything it shows and decides comes from
-//! `LoopsView`; the only state kept here is transient: what is being dragged and the open plan
-//! picker.
+//! The Loops screens (OT plans 01a25266 and 01a25910). The list is laid out as the other list
+//! routes are: one row per stack grouped by what the user must do (Needs you, Running, Not started,
+//! and Recent folded), beside a sidebar with New stack, the stats and the filters, and the key
+//! strip. A row
+//! opens its stack's detail route: the tree in the main column, and the stack's actions and
+//! settings in the sidebar. Everything they show and decide comes from `LoopsView`; the only state
+//! kept here is transient: what is being dragged and the open plan picker.
 //!
-//! The open stack's panel draws its tree hanging off `main` (plan 01a25910): one card per plan,
-//! delegated plans dashed beneath their delegator, the add slot "+" opens in place, the slot off
-//! `main` always at the bottom, and a pinned footer with the rules and the actions.
+//! The detail draws the stack's tree hanging off `main` (plan 01a25910): one card per plan,
+//! delegated plans dashed beneath their delegator, the add slot "+" opens in place, and the slot
+//! off `main` always at the bottom.
 //!
-//! Every drag has a pointer-free path. J and K move along the rows and Enter opens one; a focused
-//! queued card stacks on the plan above with Alt+Right, moves up a level with Alt+Left and goes
-//! with Delete (and the remove button); "+" and the slot off `main` pick plans without a drag;
+//! Every drag has a pointer-free path. J and K move along the rows and Enter opens one; on the
+//! detail J and K show the next and previous stack and Esc goes back. A focused queued card stacks
+//! on the plan above with Alt+Right, moves up a level with Alt+Left and goes with Delete (and the
+//! remove button); "+" (the key or the button) and the slot off `main` pick plans without a drag;
 //! Start, Pause and Stop are buttons. A drop sends the same `Intent::Loops` the keys do.
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    ChainInput, ChainSettingsView, Intent, LoopActionView, LoopPlanChoiceView, LoopRowView,
-    LoopStateView, LoopsInput, LoopsView, SettingsPage, StackAction, StackActionView,
-    StackAddSlotView, StackGroup, StackGroupView, StackNodeKind, StackNodeState, StackNodeView,
-    StackPanelView, StackRowView, StackTreeItemView, StackTreeRowView, Tab, Tone,
+    ChainInput, ChainSettingsView, ChoiceView, CopyActionView, Intent, LoopActionView,
+    LoopPlanChoiceView, LoopRowView, LoopStateView, LoopsInput, LoopsView, ProjectKeyHintView,
+    SettingsPage, StackAction, StackActionView, StackAddSlotView, StackGroup, StackGroupView,
+    StackNodeKind, StackNodeState, StackNodeView, StackPanelView, StackRowView, StackTreeItemView,
+    StackTreeRowView, Tab, Tone,
 };
 
 use crate::common::{
-    Checkbox, Disclosure, Dot, Icon, KeyHints, Modal, Pill, Progress, Wide, open_url, send, tone,
+    Checkbox, Disclosure, Dot, Icon, KeyHints, Modal, Pill, Progress, copy, open_url, send, tone,
 };
 use crate::composer::Picker;
-use crate::page::{ICON_CHEVRON, ListKeys};
+use crate::issues::FilterBox;
+use crate::page::{ICON_CHEVRON, ListKeys, PageKey, PageKeys};
+use crate::settings_rows::Chevron;
 
 const ICON_MORE: &str = "M5 12h.01M12 12h.01M19 12h.01";
 const ICON_LOOPS: &str =
@@ -133,34 +138,21 @@ impl PickPlans {
 #[derive(Clone, Copy)]
 pub(crate) struct PickState(pub Signal<Option<PickPlans>>);
 
-/// The Loops screen (plan 01a25910): the slots meter and New stack in the 52px header, one row per
-/// stack grouped by what the user must do (Recent folded), the open stack beside the list (a sheet
-/// on a narrow window), and the key strip with the keep-awake note. J and K move along the rows,
-/// Enter opens one, N starts a new stack.
+/// The Loops screen (plan 01a25910): one row per stack grouped by what the user must do (Recent
+/// folded), the sidebar with the stats, New stack and the filters, and the key strip with the
+/// keep-awake note. J and K move along the rows, Enter opens one, N starts a new stack, / filters.
 #[component]
 pub(crate) fn LoopsScreen(view: LoopsView) -> Element {
-    let drag = use_signal(|| None::<Drag>);
-    use_context_provider(|| DragState(drag));
     let mut pick = use_signal(|| None::<PickPlans>);
     use_context_provider(|| PickState(pick));
     let can_create = view.can_create;
-    let chosen = view.panel_chosen;
-    let hints: Vec<(String, String)> = view
-        .key_hints
-        .iter()
-        .map(|h| (h.keys.clone(), h.label.clone()))
-        .collect();
+    let filtering = view.filters.active;
+    let hints = hint_pairs(&view.key_hints);
     rsx! {
         div {
-            class: "issues loops-list",
+            class: "pg-page loops-list",
             aria_label: "Loops",
             "data-list-keys": "",
-            onkeydown: move |event: KeyboardEvent| {
-                if chosen && event.key() == Key::Escape && pick.peek().is_none() {
-                    event.prevent_default();
-                    loops(LoopsInput::CloseStack);
-                }
-            },
             ListKeys {
                 onnew: move |()| {
                     if can_create {
@@ -168,24 +160,12 @@ pub(crate) fn LoopsScreen(view: LoopsView) -> Element {
                     }
                 },
             }
-            div { class: "issues-head",
-                SlotsMeter { view: view.clone() }
-                div { class: "plans-toolbar-actions",
-                    button {
-                        r#type: "button",
-                        class: "btn primary toolbar-btn",
-                        aria_keyshortcuts: "N",
-                        disabled: !can_create,
-                        onclick: move |_| pick.set(Some(PickPlans::NewChain)),
-                        "New stack"
-                        kbd { class: "issues-kbd", aria_hidden: "true", "N" }
-                    }
-                }
-            }
-            div { class: "loops-body",
-                div { class: "issues-list loops-rows",
+            div { class: "pg-body",
+                div { class: "loops-main",
                     if !view.loaded {
                         div { class: "empty", span { class: "spinner", "Loading loops…" } }
+                    } else if let Some(no_match) = &view.filters.no_match {
+                        div { class: "empty", "{no_match}" }
                     } else if view.groups.is_empty() {
                         LoopsEmpty {
                             hint: view.stacks_empty_hint.clone().unwrap_or_default(),
@@ -194,12 +174,13 @@ pub(crate) fn LoopsScreen(view: LoopsView) -> Element {
                         }
                     } else {
                         for group in view.groups.iter() {
-                            StackGroupSection { key: "{group.label}", group: group.clone() }
+                            StackGroupSection { key: "{group.label}", group: group.clone(), filtering }
                         }
                     }
                 }
-                if let Some(panel) = view.panel.clone() {
-                    StackPanel { panel, chosen, choices: view.plan_choices.clone() }
+                LoopsSidebar {
+                    view: view.clone(),
+                    onnew: move |()| pick.set(Some(PickPlans::NewChain)),
                 }
             }
             KeyHints { hints, end: view.keep_awake.clone() }
@@ -213,6 +194,106 @@ pub(crate) fn LoopsScreen(view: LoopsView) -> Element {
             }
         }
     }
+}
+
+/// The list's sidebar: New stack, the slots in use, how many stacks are in each state (pressing
+/// one shows only those), and the project and text filters.
+#[component]
+fn LoopsSidebar(view: LoopsView, onnew: EventHandler<()>) -> Element {
+    let filters = view.filters.clone();
+    rsx! {
+        aside { class: "pg-rail loops-rail", aria_label: "Stats and filters",
+            section { class: "pg-rail-sec", aria_label: "Actions",
+                button {
+                    r#type: "button",
+                    class: "btn primary toolbar-btn loops-new",
+                    aria_keyshortcuts: "N",
+                    disabled: !view.can_create,
+                    onclick: move |_| onnew.call(()),
+                    "New stack"
+                    kbd { class: "issues-kbd", aria_hidden: "true", "N" }
+                }
+            }
+            if view.loaded {
+                section { class: "pg-rail-sec", aria_label: "Slots",
+                    div { class: "pg-rail-head", h2 { "Slots" } }
+                    SlotsMeter { view: view.clone() }
+                }
+                section { class: "pg-rail-sec", aria_label: "Stacks by state",
+                    div { class: "pg-rail-head", h2 { "Stacks" } }
+                    div { class: "loops-stats",
+                        for stat in filters.stats.iter() {
+                            button {
+                                key: "{stat.label}",
+                                r#type: "button",
+                                class: if stat.selected { "loops-stat selected" } else { "loops-stat" },
+                                aria_pressed: "{stat.selected}",
+                                title: if stat.selected { "Show every stack" } else { "Show only these" },
+                                onclick: {
+                                    let state = (!stat.selected).then_some(stat.state);
+                                    move |_| loops(LoopsInput::SetFilterState { state })
+                                },
+                                Dot { tone: stat.tone, active: false }
+                                span { class: "loops-stat-label", "{stat.label}" }
+                                span { class: "loops-stat-count", "{stat.count}" }
+                            }
+                        }
+                    }
+                }
+                section { class: "pg-rail-sec", aria_label: "Filters",
+                    div { class: "pg-rail-head",
+                        h2 { "Filters" }
+                        if filters.active {
+                            button {
+                                r#type: "button",
+                                class: "link loops-clear",
+                                onclick: |_| loops(LoopsInput::ClearFilters),
+                                "Clear"
+                            }
+                        }
+                    }
+                    FilterBox {
+                        id: "loops-filter",
+                        label: "Filter stacks",
+                        value: filters.text.clone(),
+                        placeholder: "Filter by stack or plan",
+                        focus: 0_u64,
+                        oncommit: |text: String| loops(LoopsInput::SetFilterText { text }),
+                    }
+                    span { class: "ws-select compact",
+                        select {
+                            aria_label: "Project or repository",
+                            onchange: |event| loops(LoopsInput::SetFilterScope { id: event.value() }),
+                            for (at , group) in filters.scopes.iter().enumerate() {
+                                if let Some(heading) = &group.heading {
+                                    optgroup { key: "{at}", label: "{heading}", ScopeOptions { choices: group.choices.clone() } }
+                                } else {
+                                    ScopeOptions { key: "{at}", choices: group.choices.clone() }
+                                }
+                            }
+                        }
+                        Chevron { down: true }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn ScopeOptions(choices: Vec<ChoiceView>) -> Element {
+    rsx! {
+        for choice in choices.iter() {
+            option { key: "{choice.id}", value: "{choice.id}", selected: choice.selected, "{choice.label}" }
+        }
+    }
+}
+
+fn hint_pairs(hints: &[ProjectKeyHintView]) -> Vec<(String, String)> {
+    hints
+        .iter()
+        .map(|h| (h.keys.clone(), h.label.clone()))
+        .collect()
 }
 
 /// One pip per slot, "2 of 3 slots", how many wait, and the way to the slot cap. A slot holds one
@@ -279,10 +360,10 @@ const fn group_tone(group: StackGroup) -> Tone {
     }
 }
 
-/// A group's header over its rows. Recent's header folds it.
+/// A group's header over its rows. Recent's header folds it, unless a filter holds it open.
 #[component]
-fn StackGroupSection(group: StackGroupView) -> Element {
-    let recent = group.group == StackGroup::Recent;
+fn StackGroupSection(group: StackGroupView, filtering: bool) -> Element {
+    let foldable = group.group == StackGroup::Recent && !filtering;
     let open = !group.folded;
     let head_class = format!(
         "plans-group-head issues-group-head {}",
@@ -290,7 +371,7 @@ fn StackGroupSection(group: StackGroupView) -> Element {
     );
     rsx! {
         section { class: "plans-group", aria_label: "{group.label}",
-            if recent {
+            if foldable {
                 button {
                     r#type: "button",
                     class: "{head_class} loops-group-toggle",
@@ -318,7 +399,7 @@ fn StackGroupSection(group: StackGroupView) -> Element {
 }
 
 /// One stack: status dot, name over its shape, the status note, one cell per plan, and a chevron.
-/// The row opens the stack's panel.
+/// The row opens the stack's detail.
 #[component]
 fn StackRow(row: StackRowView) -> Element {
     let open = {
@@ -438,13 +519,57 @@ fn to_chain(chain_id: &str, input: ChainInput) {
     });
 }
 
-/// The open stack (decision 7), beside the list on a wide window and as a sheet on a narrow one
-/// once chosen: its head (name and state chips), the progress summary and strip, the tree hanging
-/// off `main`, and a pinned footer with the rules and the pause and stop actions. Only the tree
-/// scrolls.
+/// One stack's detail route: its tree in the main column, its actions and settings in the
+/// sidebar. J and K show the next and previous stack, Esc goes back.
 #[component]
-fn StackPanel(panel: StackPanelView, chosen: bool, choices: Vec<LoopPlanChoiceView>) -> Element {
-    let wide: Wide = use_context();
+pub(crate) fn LoopDetailScreen(view: LoopsView) -> Element {
+    let drag = use_signal(|| None::<Drag>);
+    use_context_provider(|| DragState(drag));
+    let hints = view
+        .panel
+        .as_ref()
+        .map(|p| hint_pairs(&p.key_hints))
+        .unwrap_or_default();
+    let loaded = view.loaded;
+    let choices = view.plan_choices.clone();
+    rsx! {
+        div { class: "pg-page loop-detail", "data-page-keys": "leave",
+            PageKeys {
+                onkey: move |key: PageKey| match key {
+                    PageKey::Next => loops(LoopsInput::StepStack { delta: 1 }),
+                    PageKey::Previous => loops(LoopsInput::StepStack { delta: -1 }),
+                    PageKey::Leave => loops(LoopsInput::CloseStack),
+                    PageKey::New => {}
+                },
+            }
+            // Keyed by the stack, so a step to another keeps nothing of this one's (plans picked
+            // in its slot, an open menu).
+            for panel in view.panel.clone() {
+                StackDetail { key: "{panel.stack_id}", panel, choices: choices.clone() }
+            }
+            if view.panel.is_none() {
+                div { class: "pg-body",
+                    div { class: "pg-main",
+                        div { class: "empty",
+                            if loaded {
+                                "This stack is no longer here."
+                            } else {
+                                span { class: "spinner", "Loading loops…" }
+                            }
+                        }
+                    }
+                }
+            }
+            KeyHints { hints, end: view.keep_awake.clone() }
+            StopConfirm { view: view.clone() }
+        }
+    }
+}
+
+/// The open stack: its head (name and state chips), the progress summary and strip, and the tree
+/// hanging off `main`, beside its sidebar.
+#[component]
+fn StackDetail(panel: StackPanelView, choices: Vec<LoopPlanChoiceView>) -> Element {
     let counts = &panel.counts;
     let strip: Vec<StackNodeState> = panel
         .rows
@@ -464,88 +589,54 @@ fn StackPanel(panel: StackPanelView, chosen: bool, choices: Vec<LoopPlanChoiceVi
     .filter(|(n, ..)| *n > 0)
     .map(|(n, what, tone)| (format!("{n} {what}"), tone))
     .collect();
-    let working = panel.group == StackGroup::Running;
-    let body = rsx! {
-        header { class: "stack-head",
-            div { class: "stack-head-top",
-                h2 { class: "stack-name", title: "{panel.name}", "{panel.name}" }
-                if chosen {
-                    button {
-                        r#type: "button",
-                        class: "icon-btn",
-                        aria_label: "Close {panel.name}",
-                        title: "Close (Esc)",
-                        onclick: |_| loops(LoopsInput::CloseStack),
-                        Icon { d: ICON_CLOSE }
+    rsx! {
+        div { class: "pg-body",
+            main { class: "pg-main", aria_label: "{panel.name}",
+                header { class: "stack-head",
+                    h2 { class: "h2 stack-name", "{panel.name}" }
+                    div { class: "stack-chips",
+                        Pill { label: panel.status_label.clone(), tone: panel.tone }
+                        for (label , chip_tone) in chips {
+                            span { key: "{label}", class: "stack-chip {tone(chip_tone)}", "{label}" }
+                        }
+                        if let Some(origin) = &panel.origin_label {
+                            span { class: "loops-row-tag", "{origin}" }
+                        }
                     }
                 }
-            }
-            div { class: "stack-chips",
-                Pill { label: panel.status_label.clone(), tone: panel.tone }
-                for (label , chip_tone) in chips {
-                    span { key: "{label}", class: "stack-chip {tone(chip_tone)}", "{label}" }
+                div { class: "stack-progress",
+                    div { class: "stack-progress-text",
+                        span { class: "stack-progress-note {tone(panel.tone)}", "{panel.status}" }
+                        span { class: "stack-progress-counts", "{counts.label}" }
+                    }
+                    div {
+                        class: "stack-strip",
+                        role: "img",
+                        aria_label: "{counts.label}",
+                        for (at , state) in strip.iter().enumerate() {
+                            span { key: "{at}", class: "stack-strip-cell {cell_class(*state)}" }
+                        }
+                    }
                 }
-                if let Some(origin) = &panel.origin_label {
-                    span { class: "loops-row-tag", "{origin}" }
-                }
+                StackTree { panel: panel.clone(), choices }
             }
-        }
-        div { class: "stack-progress",
-            div { class: "stack-progress-text",
-                span { class: "stack-progress-note {tone(panel.tone)}", "{panel.status}" }
-                span { class: "stack-progress-counts", "{counts.label}" }
-            }
-            div {
-                class: "stack-strip",
-                role: "img",
-                aria_label: "{counts.label}",
-                for (at , state) in strip.iter().enumerate() {
-                    span { key: "{at}", class: "stack-strip-cell {cell_class(*state)}" }
-                }
-            }
-        }
-        div { class: "stack-scroll",
-            StackTree { panel: panel.clone(), choices }
-            if let (Some(settings), Some(chain_id)) = (panel.settings.clone(), panel.chain_id.clone()) {
-                section { class: "stack-settings", aria_label: "Settings",
-                    h3 { class: "stack-section-title", "Settings" }
-                    Settings { settings, chain_id, working }
-                }
-            }
-        }
-        StackFooter { panel: panel.clone() }
-    };
-    if wide.0() {
-        return rsx! {
-            aside { class: "loops-panel", aria_label: "{panel.name}", {body} }
-        };
-    }
-    if !chosen {
-        return rsx! {};
-    }
-    rsx! {
-        div { class: "drawer-backdrop", onclick: |_| loops(LoopsInput::CloseStack) }
-        aside {
-            class: "drawer sheet loops-panel",
-            role: "dialog",
-            aria_modal: "true",
-            aria_label: "{panel.name}",
-            {body}
+            StackSidebar { panel: panel.clone() }
         }
     }
 }
 
-/// The pinned footer: how the tree runs, then Start (when it can), Pause, Stop, and the tidy-up
-/// actions when they apply.
+/// The detail's sidebar: the stack's actions (Restart and Start when they can, Pause, Stop, Copy
+/// id, and the tidy-up ones when they apply), its settings, and how its tree runs.
 #[component]
-fn StackFooter(panel: StackPanelView) -> Element {
+fn StackSidebar(panel: StackPanelView) -> Element {
     let stack_id = panel.stack_id.clone();
+    let working = panel.group == StackGroup::Running;
     let main: Vec<StackActionView> = panel
         .actions
         .iter()
         .filter(|a| match a.action {
             StackAction::Start => a.enabled,
-            StackAction::Pause | StackAction::Stop => true,
+            StackAction::Restart | StackAction::Pause | StackAction::Stop => true,
             StackAction::ClearFinished | StackAction::Delete => false,
         })
         .cloned()
@@ -559,21 +650,46 @@ fn StackFooter(panel: StackPanelView) -> Element {
         .cloned()
         .collect();
     rsx! {
-        footer { class: "stack-foot",
-            if !panel.rules.is_empty() {
-                ul { class: "stack-rules", aria_label: "How this stack runs",
-                    for rule in panel.rules.iter() {
-                        li { key: "{rule}", "{rule}" }
+        aside { class: "pg-rail", aria_label: "Settings and actions",
+            section { class: "pg-rail-sec", aria_label: "Actions",
+                div { class: "pg-rail-head", h2 { "Actions" } }
+                div { class: "stack-actions",
+                    for (at , action) in main.into_iter().enumerate() {
+                        StackButton {
+                            key: "{action.label}",
+                            action,
+                            stack_id: stack_id.clone(),
+                            primary: at == 0,
+                        }
+                    }
+                    for item in panel.copy_actions() {
+                        button {
+                            key: "{item.label}",
+                            r#type: "button",
+                            class: "btn toolbar-btn",
+                            onclick: move |_| copy(&item.text, &item.toast_label),
+                            "{item.label}"
+                        }
+                    }
+                    for action in tidy {
+                        StackButton { key: "{action.label}", action, stack_id: stack_id.clone() }
                     }
                 }
             }
-            div { class: "stack-actions",
-                for action in main {
-                    StackButton { key: "{action.label}", action, stack_id: stack_id.clone() }
+            if let (Some(settings), Some(chain_id)) = (panel.settings.clone(), panel.chain_id.clone()) {
+                section { class: "pg-rail-sec stack-settings", aria_label: "Settings",
+                    div { class: "pg-rail-head", h2 { "Settings" } }
+                    Settings { settings, chain_id, working }
                 }
-                span { class: "spacer" }
-                for action in tidy {
-                    StackButton { key: "{action.label}", action, stack_id: stack_id.clone() }
+            }
+            if !panel.rules.is_empty() {
+                section { class: "pg-rail-sec", aria_label: "How this stack runs",
+                    div { class: "pg-rail-head", h2 { "How it runs" } }
+                    ul { class: "stack-rules",
+                        for rule in panel.rules.iter() {
+                            li { key: "{rule}", "{rule}" }
+                        }
+                    }
                 }
             }
         }
@@ -581,9 +697,14 @@ fn StackFooter(panel: StackPanelView) -> Element {
 }
 
 #[component]
-fn StackButton(action: StackActionView, stack_id: String) -> Element {
+fn StackButton(
+    action: StackActionView,
+    stack_id: String,
+    #[props(default)] primary: bool,
+) -> Element {
     let class = match action.action {
-        StackAction::Start => "btn primary toolbar-btn",
+        StackAction::Start | StackAction::Restart if primary => "btn primary toolbar-btn",
+        StackAction::Start | StackAction::Restart => "btn toolbar-btn",
         StackAction::Stop => "btn danger toolbar-btn",
         StackAction::Pause => "btn toolbar-btn",
         StackAction::ClearFinished => "btn toolbar-btn",
@@ -723,6 +844,9 @@ fn StackCard(node: StackNodeView, stack_id: String, chain_id: Option<String>) ->
     if node.can_remove {
         keys.push("Delete");
     }
+    if node.can_stack_on {
+        keys.push("+");
+    }
     let keys = keys.join(" ");
     let title = node.title.clone();
     let plan_id = node.plan_id.clone().unwrap_or_default();
@@ -730,7 +854,7 @@ fn StackCard(node: StackNodeView, stack_id: String, chain_id: Option<String>) ->
     rsx! {
         div {
             class,
-            tabindex: if node.can_move { "0" } else { "-1" },
+            tabindex: if node.can_move || node.can_stack_on { "0" } else { "-1" },
             draggable: node.can_move,
             aria_label: "{label}",
             aria_keyshortcuts: "{keys}",
@@ -770,16 +894,26 @@ fn StackCard(node: StackNodeView, stack_id: String, chain_id: Option<String>) ->
             },
             onkeydown: {
                 let (plan_id, chain_id) = (plan_id.clone(), chain_id.clone());
-                let (indent, outdent, can_outdent, remove) = (
+                let (indent, outdent, can_outdent, remove, stack_on) = (
                     node.indent_parent.clone(),
                     node.outdent_parent.clone(),
                     node.can_outdent,
                     node.can_remove,
+                    node.can_stack_on,
                 );
+                let stack_id = stack_id.clone();
                 move |event: KeyboardEvent| {
                     let Some(chain) = chain_id.as_deref() else {
                         return;
                     };
+                    if stack_on && event.key() == Key::Character("+".to_owned()) {
+                        event.prevent_default();
+                        loops(LoopsInput::OpenAddSlot {
+                            stack_id: stack_id.clone(),
+                            parent_plan_id: Some(plan_id.clone()),
+                        });
+                        return;
+                    }
                     let alt = event.modifiers().alt();
                     let input = match event.key() {
                         Key::ArrowRight if alt => indent.clone().map(|parent| ChainInput::SetParent {
@@ -819,6 +953,7 @@ fn StackCard(node: StackNodeView, stack_id: String, chain_id: Option<String>) ->
                 }
                 div { class: "stack-card-tools",
                     {action}
+                    CopyMenu { actions: node.copy_actions(), label: "More for the loop of {title}" }
                     if node.can_remove {
                         if let Some(chain) = chain_id.clone() {
                             button {
@@ -839,7 +974,7 @@ fn StackCard(node: StackNodeView, stack_id: String, chain_id: Option<String>) ->
                             r#type: "button",
                             class: "icon-btn stack-add",
                             aria_label: "Stack a plan on {title}",
-                            title: "Stack a plan on this one",
+                            title: "Stack a plan on this one (+)",
                             onclick: {
                                 let (stack_id, plan_id) = (stack_id.clone(), plan_id.clone());
                                 move |_| loops(LoopsInput::OpenAddSlot {
@@ -873,6 +1008,67 @@ fn StackCard(node: StackNodeView, stack_id: String, chain_id: Option<String>) ->
     }
 }
 
+/// A card's More menu: its copy entries. Draws nothing when there are none.
+#[component]
+fn CopyMenu(actions: Vec<CopyActionView>, label: String) -> Element {
+    let mut open = use_signal(|| false);
+    if actions.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        div {
+            class: "plan-row-menu",
+            // While it is open its keys are its own: Esc closes it and not the stack, and Delete
+            // does not remove the card.
+            onkeydown: move |event: KeyboardEvent| {
+                if !open() {
+                    return;
+                }
+                event.stop_propagation();
+                if event.key() == Key::Escape {
+                    event.prevent_default();
+                    open.set(false);
+                }
+            },
+            button {
+                r#type: "button",
+                class: "icon-btn",
+                aria_haspopup: "menu",
+                aria_expanded: "{open()}",
+                aria_label: "{label}",
+                title: "More",
+                onclick: move |_| open.toggle(),
+                Icon { d: ICON_MORE }
+            }
+            if open() {
+                div { class: "menu-backdrop", onclick: move |_| open.set(false) }
+                div { class: "menu plan-row-menu-list", role: "menu",
+                    CopyItems { actions, open }
+                }
+            }
+        }
+    }
+}
+
+/// The copy entries of a menu: each copies its text, confirms with a toast and closes the menu.
+#[component]
+fn CopyItems(actions: Vec<CopyActionView>, open: Signal<bool>) -> Element {
+    rsx! {
+        for item in actions {
+            button {
+                key: "{item.label}",
+                r#type: "button",
+                role: "menuitem",
+                onclick: move |_| {
+                    open.set(false);
+                    copy(&item.text, &item.toast_label);
+                },
+                span { class: "menu-label", "{item.label}" }
+            }
+        }
+    }
+}
+
 /// A card's one action, the most useful for its state: Retry, Start (a proposal or a failed
 /// delegated loop), Open (a delegated stack), or View run.
 fn card_action(node: &StackNodeView, stack_id: &str, chain_id: Option<&str>) -> Element {
@@ -890,7 +1086,7 @@ fn card_action(node: &StackNodeView, stack_id: &str, chain_id: Option<&str>) -> 
             }
         };
     }
-    // A lone loop's own Start lives in the footer; a delegated one's is on its card.
+    // A lone loop's own Start lives in the sidebar; a delegated one's is on its card.
     let root = node.kind == StackNodeKind::Plan && stack_id.starts_with("loop:");
     if let (Some(resume), Some(loop_id), false) = (node.resume.clone(), node.loop_id.clone(), root)
     {
@@ -1100,7 +1296,6 @@ pub(crate) fn LoopRow(
     );
     let level = depth + 1;
     let loop_id = row.loop_id.clone();
-    let has_menu = pick.is_some() || row.can_delete || !matches!(row.state, LoopStateView::Done);
     rsx! {
         div {
             class: "loop-row {state_class}",
@@ -1183,87 +1378,86 @@ pub(crate) fn LoopRow(
                         },
                     }
                 }
-                if has_menu {
-                    div { class: "plan-row-menu",
-                        button {
-                            class: "icon-btn",
-                            aria_haspopup: "menu",
-                            aria_expanded: "{menu_open()}",
-                            aria_label: "More for the loop of {row.title}",
-                            title: "More",
-                            onclick: move |_| menu_open.toggle(),
-                            Icon { d: ICON_MORE }
-                        }
-                        if menu_open() {
-                            div { class: "menu-backdrop", onclick: move |_| menu_open.set(false) }
-                            div {
-                                class: "menu plan-row-menu-list",
-                                role: "menu",
-                                onkeydown: move |event| {
-                                    if event.key() == Key::Escape {
-                                        menu_open.set(false);
-                                    }
-                                },
-                                if let Some(mut pick) = pick {
-                                    button {
-                                        role: "menuitem",
-                                        disabled: !row.delegate.enabled,
-                                        title: row.delegate.reason.clone().unwrap_or_default(),
-                                        onclick: {
-                                            let (parent, title) = (loop_id.clone(), row.title.clone());
-                                            move |_| {
-                                                menu_open.set(false);
-                                                pick.set(Some(PickPlans::DelegatePlan { parent: parent.clone(), title: title.clone() }));
-                                            }
-                                        },
-                                        span { class: "menu-label", "Delegate a plan…" }
-                                    }
-                                    button {
-                                        role: "menuitem",
-                                        disabled: !row.delegate.enabled,
-                                        title: row.delegate.reason.clone().unwrap_or_default(),
-                                        onclick: {
-                                            let (parent, title) = (loop_id.clone(), row.title.clone());
-                                            move |_| {
-                                                menu_open.set(false);
-                                                pick.set(Some(PickPlans::DelegateChain { parent: parent.clone(), title: title.clone() }));
-                                            }
-                                        },
-                                        span { class: "menu-label", "Delegate a chain…" }
-                                    }
+                div { class: "plan-row-menu",
+                    button {
+                        class: "icon-btn",
+                        aria_haspopup: "menu",
+                        aria_expanded: "{menu_open()}",
+                        aria_label: "More for the loop of {row.title}",
+                        title: "More",
+                        onclick: move |_| menu_open.toggle(),
+                        Icon { d: ICON_MORE }
+                    }
+                    if menu_open() {
+                        div { class: "menu-backdrop", onclick: move |_| menu_open.set(false) }
+                        div {
+                            class: "menu plan-row-menu-list",
+                            role: "menu",
+                            onkeydown: move |event| {
+                                if event.key() == Key::Escape {
+                                    menu_open.set(false);
                                 }
-                                if !matches!(row.state, LoopStateView::Done) {
-                                    button {
-                                        role: "menuitemcheckbox",
-                                        aria_checked: "{row.auto_start_children}",
-                                        title: "Off: the loops and chains it delegates wait, paused, for you to start them",
-                                        onclick: {
-                                            let (loop_id, on) = (loop_id.clone(), !row.auto_start_children);
-                                            move |_| {
-                                                menu_open.set(false);
-                                                loops(LoopsInput::SetAutoStartChildren { loop_id: loop_id.clone(), on });
-                                            }
-                                        },
-                                        span { class: "menu-label", "Auto-start children" }
-                                        if row.auto_start_children {
-                                            span { class: "menu-check", aria_hidden: "true", "\u{2713}" }
+                            },
+                            if let Some(mut pick) = pick {
+                                button {
+                                    role: "menuitem",
+                                    disabled: !row.delegate.enabled,
+                                    title: row.delegate.reason.clone().unwrap_or_default(),
+                                    onclick: {
+                                        let (parent, title) = (loop_id.clone(), row.title.clone());
+                                        move |_| {
+                                            menu_open.set(false);
+                                            pick.set(Some(PickPlans::DelegatePlan { parent: parent.clone(), title: title.clone() }));
                                         }
+                                    },
+                                    span { class: "menu-label", "Delegate a plan…" }
+                                }
+                                button {
+                                    role: "menuitem",
+                                    disabled: !row.delegate.enabled,
+                                    title: row.delegate.reason.clone().unwrap_or_default(),
+                                    onclick: {
+                                        let (parent, title) = (loop_id.clone(), row.title.clone());
+                                        move |_| {
+                                            menu_open.set(false);
+                                            pick.set(Some(PickPlans::DelegateChain { parent: parent.clone(), title: title.clone() }));
+                                        }
+                                    },
+                                    span { class: "menu-label", "Delegate a chain…" }
+                                }
+                            }
+                            if !matches!(row.state, LoopStateView::Done) {
+                                button {
+                                    role: "menuitemcheckbox",
+                                    aria_checked: "{row.auto_start_children}",
+                                    title: "Off: the loops and chains it delegates wait, paused, for you to start them",
+                                    onclick: {
+                                        let (loop_id, on) = (loop_id.clone(), !row.auto_start_children);
+                                        move |_| {
+                                            menu_open.set(false);
+                                            loops(LoopsInput::SetAutoStartChildren { loop_id: loop_id.clone(), on });
+                                        }
+                                    },
+                                    span { class: "menu-label", "Auto-start children" }
+                                    if row.auto_start_children {
+                                        span { class: "menu-check", aria_hidden: "true", "\u{2713}" }
                                     }
                                 }
-                                if row.can_delete {
-                                    button {
-                                        role: "menuitem",
-                                        class: "danger",
-                                        title: "Its attempts stay; its children are unlinked",
-                                        onclick: {
-                                            let loop_id = loop_id.clone();
-                                            move |_| {
-                                                menu_open.set(false);
-                                                loops(LoopsInput::DeleteLoop { loop_id: loop_id.clone() });
-                                            }
-                                        },
-                                        span { class: "menu-label", "Delete loop" }
-                                    }
+                            }
+                            CopyItems { actions: row.copy_actions(), open: menu_open }
+                            if row.can_delete {
+                                button {
+                                    role: "menuitem",
+                                    class: "danger",
+                                    title: "Its attempts stay; its children are unlinked",
+                                    onclick: {
+                                        let loop_id = loop_id.clone();
+                                        move |_| {
+                                            menu_open.set(false);
+                                            loops(LoopsInput::DeleteLoop { loop_id: loop_id.clone() });
+                                        }
+                                    },
+                                    span { class: "menu-label", "Delete loop" }
                                 }
                             }
                         }
@@ -1569,7 +1763,7 @@ mod tests {
             key: title.to_owned(),
             kind,
             plan_id: Some(format!("plan-{title}")),
-            loop_id: None,
+            loop_id: Some(format!("loop-{title}")),
             title: title.to_owned(),
             state,
             status: "Running · task 2 of 4".to_owned(),
@@ -1658,31 +1852,36 @@ mod tests {
                 enabled: true,
                 reason: None,
             }],
+            key_hints: Vec::new(),
         }
     }
 
-    fn render(wide: bool, chosen: bool) {
-        #[derive(Clone, PartialEq, Props)]
-        struct Root {
-            wide: bool,
-            chosen: bool,
-        }
-        fn root(props: Root) -> Element {
-            let wide = use_signal(|| props.wide);
-            use_context_provider(|| Wide(wide));
-            use_context_provider(|| DragState(Signal::new(None)));
+    fn render(view: LoopsView) {
+        fn root(view: LoopsView) -> Element {
             rsx! {
-                StackPanel { panel: panel(), chosen: props.chosen, choices: Vec::new() }
+                LoopDetailScreen { view }
             }
         }
-        let mut dom = VirtualDom::new_with_props(root, Root { wide, chosen });
-        dom.rebuild_in_place();
+        VirtualDom::new_with_props(
+            |props: LoopDetailScreenProps| root(props.view),
+            LoopDetailScreenProps { view },
+        )
+        .rebuild_in_place();
     }
 
     #[test]
-    fn the_tree_panel_builds_beside_the_list_and_as_a_sheet() {
-        render(true, false);
-        render(false, true);
-        render(false, false);
+    fn the_detail_builds_loading_gone_and_with_its_stack() {
+        let view = LoopsView::default();
+        assert!(!view.loaded);
+        render(view.clone());
+        let view = LoopsView {
+            loaded: true,
+            ..view
+        };
+        render(view.clone());
+        render(LoopsView {
+            panel: Some(panel()),
+            ..view
+        });
     }
 }

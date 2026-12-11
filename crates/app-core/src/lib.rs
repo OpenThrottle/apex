@@ -301,10 +301,11 @@ pub use loop_validation::{
 pub use loops::{
     ChainCardState, ChainCardView, ChainInput, ChainPanelView, ChainPhase, ChainRowView,
     ChainSegmentView, ChainSettingsView, ChainWrite, LoopActionView, LoopNodeView,
-    LoopPlanChoiceView, LoopRowView, LoopStateView, LoopStopConfirmView, LoopsInput, LoopsModel,
-    LoopsView, LoopsWrite, StackAction, StackActionView, StackAddSlotView, StackCountsView,
-    StackGroup, StackGroupView, StackNodeKind, StackNodeState, StackNodeView, StackPanelView,
-    StackRowView, StackTreeItemView, StackTreeRowView,
+    LoopPlanChoiceView, LoopRowView, LoopStateView, LoopStopConfirmView, LoopsFilterView,
+    LoopsInput, LoopsModel, LoopsScopeGroupView, LoopsView, LoopsWrite, StackAction,
+    StackActionView, StackAddSlotView, StackCountsView, StackFilterState, StackGroup,
+    StackGroupView, StackNodeKind, StackNodeState, StackNodeView, StackPanelView, StackRestart,
+    StackRowView, StackStatView, StackTreeItemView, StackTreeRowView,
 };
 pub use mcp_import::{
     McpImportEvent, McpImportInput, McpImportRenameView, McpImportRowView, McpImportView,

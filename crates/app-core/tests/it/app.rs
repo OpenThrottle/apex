@@ -704,8 +704,17 @@ async fn the_offline_cache_shows_the_last_views_at_startup_with_the_daemon_down(
                 run(v).is_some_and(|r| r.tasks.len() == 3 && !r.stale)
             })
             .await?;
-        // Let the debounced write land, then stop the app.
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        // Wait for the debounced write to land, however slow the machine, then stop the app.
+        let saved = || {
+            ot_app_core::cache::load(&dir)
+                .is_some_and(|data| data.runs.iter().any(|run| run.tasks.len() == 3))
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !saved() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
     }
 
     // A new app, the daemon unreachable from the start.

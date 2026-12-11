@@ -520,7 +520,7 @@ pub fn Shell(view: AppView) -> Element {
         ScreenView::Projects { .. } | ScreenView::ProjectDetail { .. }
     );
     let on_usage = matches!(view.screen, ScreenView::Usage { .. });
-    let on_loops = matches!(view.screen, ScreenView::Loops);
+    let on_loops = matches!(view.screen, ScreenView::Loops | ScreenView::LoopDetail);
     let content_class = if on_chats
         || on_schedules
         || on_issues
@@ -610,6 +610,7 @@ pub fn Shell(view: AppView) -> Element {
                         ScreenView::Search { view } => rsx! { search::SearchScreen { view } },
                         ScreenView::Usage { view } => rsx! { usage::UsageScreen { view } },
                         ScreenView::Loops => rsx! { crate::loops::LoopsScreen { view: loops.clone() } },
+                        ScreenView::LoopDetail => rsx! { crate::loops::LoopDetailScreen { view: loops.clone() } },
                         ScreenView::Settings { view } => rsx! { settings::SettingsScreen { view, loops: loops.clone() } },
                         ScreenView::ChatList { view, .. } => rsx! {
                             ChatsLayout { list: Some(view), chat: None, online }

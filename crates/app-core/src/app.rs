@@ -49,7 +49,7 @@ use crate::issue_settings::IssueSettingsInput;
 use crate::issues::{self, IssuesInput, IssuesScreen, IssuesView};
 use crate::issues_prefs::IssuesPrefs;
 use crate::loop_validation::{self, LoopValidation, LoopValidationInput};
-use crate::loops::{self, LoopsInput, LoopsModel, LoopsView};
+use crate::loops::{self, LoopsInput, LoopsModel, LoopsView, StackKey};
 use crate::mcp_settings::{self, McpInput};
 use crate::model_fetch::{self, ModelFetch};
 use crate::needs_you;
@@ -1574,6 +1574,8 @@ enum Route {
     Usage,
     /// The Loops view (`AppView::loops`).
     Loops,
+    /// One stack of it (`LoopsView::panel`).
+    LoopDetail(StackKey),
     /// One page of Settings; `Tab::Settings` opens General.
     Settings(SettingsPage),
     /// The chat list; on a wide layout it also shows the selected conversation.
@@ -1602,7 +1604,7 @@ impl Route {
             Self::Issues | Self::Issue { .. } => Tab::Issues,
             Self::Search => Tab::Search,
             Self::Usage => Tab::Usage,
-            Self::Loops => Tab::Loops,
+            Self::Loops | Self::LoopDetail(_) => Tab::Loops,
             Self::Settings(_) => Tab::Settings,
             Self::Chats | Self::Chat => Tab::Chats,
             Self::Scheduled | Self::Schedule(_) | Self::ScheduleEditor => Tab::Scheduled,
@@ -1656,6 +1658,8 @@ pub enum ScreenView {
     },
     /// The Loops view: what it draws is `AppView::loops`, current on every screen.
     Loops,
+    /// One stack's detail: draw `LoopsView::panel` of `AppView::loops`.
+    LoopDetail,
     Settings {
         view: SettingsView,
     },
@@ -2202,6 +2206,8 @@ impl App {
         self.history.moved = false;
         self.history.restored_scroll = None;
         let mut effects = self.apply(event);
+        let (gone, left) = self.leave_gone_stacks();
+        effects.extend(left);
         effects.extend(self.start_resumed());
         self.resolve_toasts(&mut effects);
         self.dock_after_event();
@@ -2234,6 +2240,9 @@ impl App {
                 self.settings_return.clear();
             }
             self.history.forget(&route);
+        }
+        for route in &gone {
+            self.history.forget(route);
         }
         effects
     }
@@ -3192,11 +3201,12 @@ impl App {
         });
         // The Loops view's running loops and chain entries show their task position. No other
         // screen does, and opening Loops reads it again.
-        let queue_effects = if self.stack.last() == Some(&Route::Loops) {
-            self.loops.update(loops::Event::RunMoved)
-        } else {
-            Vec::new()
-        };
+        let queue_effects =
+            if matches!(self.stack.last(), Some(Route::Loops | Route::LoopDetail(_))) {
+                self.loops.update(loops::Event::RunMoved)
+            } else {
+                Vec::new()
+            };
         // The sidebar's live plans follow every task, whichever screen is open.
         let mut effects = self.live_plans.update(sidebar::Event::TaskStatus {
             plan_id: change.plan_id,
@@ -3279,6 +3289,7 @@ impl App {
         if let Some(editor) = &mut self.schedule_editor {
             editor.set_catalog(&self.catalog);
         }
+        self.loops.set_catalog(&self.catalog);
         let mut effects = vec![Effect::Persist];
         effects.extend(self.settings.set_catalog(&self.catalog));
         effects.extend(self.issues.set_catalog(&self.catalog));
@@ -3765,6 +3776,76 @@ impl App {
         effects
     }
 
+    /// The Loops view's input; the ones that open, leave and step the detail route move the stack.
+    fn loops_intent(&mut self, input: LoopsInput) -> Vec<Effect> {
+        match input {
+            LoopsInput::SelectStack { stack_id } => {
+                let Some(key) =
+                    StackKey::parse(&stack_id).filter(|key| self.loops.stack_exists(*key))
+                else {
+                    return Vec::new();
+                };
+                let route = Route::LoopDetail(key);
+                if self.stack.last() == Some(&route) {
+                    return Vec::new();
+                }
+                self.stack.push(route);
+                self.enter()
+            }
+            LoopsInput::CloseStack => {
+                if !matches!(self.stack.last(), Some(Route::LoopDetail(_))) {
+                    return Vec::new();
+                }
+                self.stack.pop();
+                if self.stack.is_empty() {
+                    self.stack.push(Route::Loops);
+                }
+                self.enter()
+            }
+            LoopsInput::StepStack { delta } => {
+                let Some(Route::LoopDetail(key)) = self.stack.last_mut() else {
+                    return Vec::new();
+                };
+                let Some(next) = self.loops.step_stack(*key, delta) else {
+                    return Vec::new();
+                };
+                *key = next;
+                self.enter()
+            }
+            input => self.loops.update(loops::Event::Input(input)),
+        }
+    }
+
+    /// Leave the detail of every stack the daemon no longer has (deleted here or by another
+    /// client): the routes that are gone, and what the screen beneath needs.
+    fn leave_gone_stacks(&mut self) -> (Vec<Route>, Vec<Effect>) {
+        if self.loops.overview().is_none() {
+            return (Vec::new(), Vec::new());
+        }
+        let top = self.stack.last().cloned();
+        let gone: Vec<Route> = self
+            .stack
+            .iter()
+            .filter(
+                |route| matches!(route, Route::LoopDetail(key) if !self.loops.stack_exists(*key)),
+            )
+            .cloned()
+            .collect();
+        if gone.is_empty() {
+            return (gone, Vec::new());
+        }
+        self.stack.retain(|route| !gone.contains(route));
+        if self.stack.is_empty() {
+            self.stack.push(Route::Loops);
+        }
+        let effects = if self.stack.last() == top.as_ref() {
+            Vec::new()
+        } else {
+            self.enter()
+        };
+        (gone, effects)
+    }
+
     /// Replace the project page on top with the previous or next project in the list's order.
     fn step_project(&mut self, direction: StepDirection) -> Vec<Effect> {
         let Some(Route::Project(id)) = self.stack.last().cloned() else {
@@ -4097,7 +4178,7 @@ impl App {
                     .update(issues::Event::Input(IssuesInput::Refresh)),
                 Some(Route::Search) => self.search.update(search::Event::Refresh),
                 Some(Route::Usage) => self.usage.update(usage::Event::Refresh),
-                Some(Route::Loops) => {
+                Some(Route::Loops | Route::LoopDetail(_)) => {
                     let mut effects = self.loops.update(loops::Event::Refresh);
                     effects.extend(self.plans.update(plans::Event::Refresh));
                     effects
@@ -4173,7 +4254,7 @@ impl App {
                 Err(_) => Vec::new(),
             },
             Intent::LoadMorePlans => self.plans.update(plans::Event::LoadMore),
-            Intent::Loops { input } => self.loops.update(loops::Event::Input(input)),
+            Intent::Loops { input } => self.loops_intent(input),
             Intent::Repositories { input } => self.repositories_intent(input),
             Intent::RepositoryDetail { input } => match input {
                 RepositoryDetailInput::SetTab { tab } => {
@@ -5497,7 +5578,11 @@ impl App {
             }
             Some(Route::Search) => Vec::new(),
             Some(Route::Usage) => self.usage.update(usage::Event::Opened),
-            Some(Route::Loops) => {
+            Some(route @ (Route::Loops | Route::LoopDetail(_))) => {
+                match route {
+                    Route::LoopDetail(key) => self.loops.show_stack(key),
+                    _ => drop(self.loops.close_add_slot()),
+                }
                 // The plans feed the delegate and new-chain pickers.
                 let mut effects = self.plans.update(plans::Event::Opened);
                 effects.extend(self.loops.update(loops::Event::Refresh));
@@ -5893,7 +5978,7 @@ impl App {
             live_threads: self.live_threads.view(self.selected_chat()),
             loops: {
                 let mut view = self.loops.view();
-                if matches!(self.stack.last(), Some(Route::Loops)) {
+                if matches!(self.stack.last(), Some(Route::Loops | Route::LoopDetail(_))) {
                     let mut plans = self.plans.view();
                     self.loops.decorate(&mut plans);
                     view.plan_choices = LoopsModel::plan_choices(&plans.rows);
@@ -6178,6 +6263,12 @@ impl App {
                 "Usage".to_owned(),
             ),
             Route::Loops => (ScreenView::Loops, "Loops".to_owned()),
+            Route::LoopDetail(key) => (
+                ScreenView::LoopDetail,
+                self.loops
+                    .stack_title(*key)
+                    .unwrap_or_else(|| "Loop".to_owned()),
+            ),
             Route::Settings(_) => {
                 let mut view = self.settings.view((
                     &connection.label,
@@ -6412,6 +6503,7 @@ mod tests {
             ScreenView::Search { .. } => "search",
             ScreenView::Usage { .. } => "usage",
             ScreenView::Loops => "loops",
+            ScreenView::LoopDetail => "loop",
             ScreenView::Settings { .. } => "settings",
             ScreenView::ChatList { .. } => "chats",
             ScreenView::Chat { .. } => "chat",
@@ -6660,6 +6752,103 @@ mod tests {
         let view = app.view();
         assert_eq!((view.tab, view.title.as_str()), (Tab::Loops, "Loops"));
         assert!(matches!(view.screen, ScreenView::Loops));
+    }
+
+    #[test]
+    fn a_stack_opens_on_its_own_route_and_is_left_when_it_is_gone() {
+        use ot_client::domain::{
+            Chain, ChainId, ChainSettings, ChainState, LoopOrigin, UnixMillis,
+        };
+        use ot_client::{ChainDetail, LoopsOverview};
+
+        let chain = |name: &str, at| ChainDetail {
+            chain: Chain {
+                id: ChainId::new_v7(),
+                name: name.to_owned(),
+                state: ChainState::Idle,
+                settings: ChainSettings::default(),
+                origin: LoopOrigin::User,
+                parent_loop_id: None,
+                access_cap: None,
+                created_at: UnixMillis(at),
+                updated_at: UnixMillis(at),
+                stop_requested_at: None,
+            },
+            entries: Vec::new(),
+            delegated: Vec::new(),
+        };
+        let read = |effects: &[Effect]| {
+            effects
+                .iter()
+                .find_map(|e| match e {
+                    Effect::LoadLoops { generation } => Some(*generation),
+                    _ => None,
+                })
+                .expect("a read of the loops")
+        };
+        let answer = |app: &mut App, generation, chains: &[ChainDetail]| {
+            app.update(Event::Loops(loops::Event::Loaded {
+                generation,
+                overview: LoopsOverview {
+                    max_concurrent: 3,
+                    chains: chains.to_vec(),
+                    ..LoopsOverview::default()
+                },
+            }))
+        };
+        let press = |app: &mut App, input| app.update(Event::Intent(Intent::Loops { input }));
+        let select = |c: &ChainDetail| LoopsInput::SelectStack {
+            stack_id: format!("chain:{}", c.chain.id),
+        };
+        let chains = [chain("One", 1), chain("Two", 2)];
+        let on = |i: usize| Route::LoopDetail(StackKey::Chain(chains[i].chain.id));
+
+        let mut app = app();
+        let effects = app.update(Event::Intent(Intent::OpenTab { tab: Tab::Loops }));
+        answer(&mut app, read(&effects), &chains);
+        assert!(app.view().loops.panel.is_none(), "the list alone");
+
+        let pending = read(&press(&mut app, select(&chains[0])));
+        let view = app.view();
+        assert!(matches!(view.screen, ScreenView::LoopDetail));
+        assert_eq!((view.title.as_str(), view.sidebar_tab), ("One", Tab::Loops));
+        assert_eq!(view.loops.panel.map(|p| p.name), Some("One".to_owned()));
+        assert!(view.can_go_back);
+        // Opening it again is no second step.
+        press(&mut app, select(&chains[0]));
+        assert_eq!(app.stack, [Route::Loops, on(0)]);
+
+        // J and K swap the stack on show, and leaving returns to the list from either.
+        let rows: Vec<String> = app.view().loops.groups[0]
+            .rows
+            .iter()
+            .map(|r| r.stack_id.clone())
+            .collect();
+        let delta = if rows[0] == format!("chain:{}", chains[0].chain.id) {
+            1
+        } else {
+            -1
+        };
+        press(&mut app, LoopsInput::StepStack { delta });
+        assert_eq!(app.stack, [Route::Loops, on(1)]);
+        press(&mut app, LoopsInput::StepStack { delta });
+        assert_eq!(app.stack, [Route::Loops, on(1)], "the list's end");
+        press(&mut app, LoopsInput::CloseStack);
+        assert_eq!(app.stack, [Route::Loops]);
+        assert!(app.view().loops.groups[0].rows.iter().any(|r| r.selected));
+        // On the list there is none to leave or step.
+        press(&mut app, LoopsInput::CloseStack);
+        press(&mut app, LoopsInput::StepStack { delta });
+        assert_eq!(app.stack, [Route::Loops]);
+
+        // Deleted under the user: back to the list, with no step back to it.
+        press(&mut app, select(&chains[1]));
+        answer(&mut app, pending, &chains[..1]);
+        assert_eq!(app.stack, [Route::Loops]);
+        assert!(app.history.back.iter().all(|e| !e.stack.contains(&on(1))));
+        // One the daemon does not have opens nothing.
+        press(&mut app, select(&chains[1]));
+        assert_eq!(app.stack, [Route::Loops]);
     }
 
     #[test]
@@ -7698,6 +7887,7 @@ mod tests {
                         run_id: None,
                         run_status: None,
                         chain_id: None,
+                        repository_id: None,
                     }],
                     paused: Vec::new(),
                     recent: Vec::new(),

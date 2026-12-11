@@ -254,7 +254,7 @@ pub fn ProjectDetailScreen(view: ProjectDetailView) -> Element {
                         direction: StepDirection::Previous,
                     }),
                     PageKey::New if can_new_plan => send(new_plan.clone()),
-                    PageKey::New => {}
+                    PageKey::New | PageKey::Leave => {}
                 },
             }
             ScreenBanner { banner: view.banner.clone(), tone: view.banner_tone }

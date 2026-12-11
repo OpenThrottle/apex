@@ -2,7 +2,10 @@
 //! under and the host it lives on. Shared by the Projects and Repositories lists, so a
 //! repository sits under the same owner on both.
 
+use std::collections::BTreeMap;
+
 use ot_client::PlanActivity;
+use ot_client::domain::{ForgeKind, forge_kind_for_host, normalize_remote_url};
 
 use crate::common::Tone;
 
@@ -44,6 +47,26 @@ pub(crate) fn github_url_of(remote_url: &str) -> Option<String> {
     (!name.is_empty() && !name.contains('/')).then(|| format!("https://github.com/{owner}/{name}"))
 }
 
+/// The web page of pull request `number` in the repository at `remote_url`, in the form its forge
+/// uses. `None` for a host that is not one of the built-in forges: its pages are not guessed at.
+pub(crate) fn pull_request_url(remote_url: &str, number: i64) -> Option<String> {
+    let url = normalize_remote_url(remote_url)?;
+    let (host, path) = url.strip_prefix("https://")?.split_once('/')?;
+    // An SSH remote's port is not the web server's.
+    let host = host.split_once(':').map_or(host, |(h, _)| h);
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    let page = match forge_kind_for_host(host, &BTreeMap::new())? {
+        ForgeKind::GitHub => "pull",
+        ForgeKind::GitLab => "-/merge_requests",
+        ForgeKind::Bitbucket => "pull-requests",
+        ForgeKind::Forgejo => "pulls",
+        // An SSH spelling that did not normalize has no web page at its path.
+        ForgeKind::AzureDevOps if !path.contains("_git/") => return None,
+        ForgeKind::AzureDevOps => "pullrequest",
+    };
+    Some(format!("https://{host}/{path}/{page}/{number}"))
+}
+
 /// "2 running · 1 blocked · 3 up next" and its tone: warning when a plan is blocked, active when
 /// one runs, neutral otherwise. `None` with nothing open.
 pub(crate) fn open_work_of(a: &PlanActivity) -> Option<(String, Tone)> {
@@ -72,7 +95,42 @@ pub(crate) fn open_work_of(a: &PlanActivity) -> Option<(String, Tone)> {
 
 #[cfg(test)]
 mod tests {
-    use super::github_url_of;
+    use super::{github_url_of, pull_request_url};
+
+    #[test]
+    fn a_pull_request_has_its_forges_page() {
+        for (remote, url) in [
+            (
+                "git@github.com:o/n.git",
+                Some("https://github.com/o/n/pull/4"),
+            ),
+            (
+                "https://www.github.com/o/n/",
+                Some("https://github.com/o/n/pull/4"),
+            ),
+            (
+                "ssh://git@gitlab.com:22/g/s/p.git",
+                Some("https://gitlab.com/g/s/p/-/merge_requests/4"),
+            ),
+            (
+                "https://bitbucket.org/o/n",
+                Some("https://bitbucket.org/o/n/pull-requests/4"),
+            ),
+            (
+                "https://codeberg.org/o/n",
+                Some("https://codeberg.org/o/n/pulls/4"),
+            ),
+            (
+                "git@ssh.dev.azure.com:v3/o/p/n",
+                Some("https://dev.azure.com/o/p/_git/n/pullrequest/4"),
+            ),
+            ("git@vs-ssh.visualstudio.com:v3/o/p/n", None),
+            ("https://git.example.com/o/n", None),
+            ("/code/local", None),
+        ] {
+            assert_eq!(pull_request_url(remote, 4).as_deref(), url, "{remote}");
+        }
+    }
 
     #[test]
     fn only_a_github_remote_has_a_page_on_github() {
