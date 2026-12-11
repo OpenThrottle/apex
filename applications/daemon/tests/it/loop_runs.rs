@@ -16,7 +16,7 @@ use ot_agents::replay::Recording;
 use ot_client::domain::{
     ArtifactKind, CheckoutKind, NewCheckout, NewPlan, NewProject, NewRepository, NewTask,
     OutputChunk, Plan, PlanRun, Repository, RunId, RunStatus, SettingKey, SettingsScope,
-    SkillScope, Task, WorkStatus, parse_commit_footers,
+    SkillScope, Task, TaskPatch, WorkStatus, parse_commit_footers,
 };
 use ot_client::{Client, ClientError, Conflict, OtApiClient, codes};
 use serde_json::{Value, json};
@@ -2019,8 +2019,9 @@ cat "$FAKE/success.out""#,
 }
 
 /// A committed file with a logged per-task list and a logged final list (`final_check` runs
-/// after `echo final`), approved, and the fake agent: it writes `fixed.txt` on a fix turn and
-/// keeps the last prompt it saw in `$FAKE/prompt`.
+/// after `echo final`), approved, and the fake agent: it writes `fixed.txt` on its first fix
+/// turn and `fixed2.txt` on its second (each takes a second), and keeps the last prompt it saw in
+/// `$FAKE/prompt`.
 async fn skip_world(
     scratch: &Scratch,
     skip: Option<bool>,
@@ -2043,7 +2044,8 @@ async fn skip_world(
 printf '%s' "$prompt" > "$FAKE/prompt"
 case "$prompt" in
   *"validation failed. Fix what"*)
-    printf '%s' "$prompt" > "$FAKE/fix-prompt"; printf 'ok\n' > fixed.txt ;;
+    printf '%s' "$prompt" > "$FAKE/fix-prompt"; sleep 1
+    if [ -f fixed.txt ]; then printf 'ok\n' > fixed2.txt; else printf 'ok\n' > fixed.txt; fi ;;
   *) printf '%s\n' "$OT_TASK_ID" > "task-$OT_TASK_ID.txt" ;;
 esac
 cat "$FAKE/success.out""##
@@ -2216,8 +2218,7 @@ async fn a_red_final_gate_after_a_skipped_validation_gets_one_fix_turn() -> anyh
 }
 
 #[tokio::test]
-async fn a_final_gate_still_red_after_the_fix_turn_blocks_the_plan_as_before() -> anyhow::Result<()>
-{
+async fn a_final_gate_still_red_after_two_fix_turns_blocks_the_plan() -> anyhow::Result<()> {
     let scratch = Scratch::new()?;
     let (_otd, client, repository) =
         skip_world(&scratch, Some(true), "echo gate-marker; false").await?;
@@ -2232,20 +2233,181 @@ async fn a_final_gate_still_red_after_the_fix_turn_blocks_the_plan_as_before() -
     );
     assert_eq!(
         scratch.calls()?,
-        [tasks[0].id.to_string(), tasks[0].id.to_string()],
-        "exactly one fix turn"
+        vec![tasks[0].id.to_string(); 3],
+        "exactly two fix turns"
     );
     let order = lines_of(&scratch.fake.join("order"));
     assert_eq!(
         order,
-        ["final", "final"],
-        "the gate ran twice, the task never"
+        ["final", "final", "final"],
+        "the gate ran three times, the task never"
     );
+    let chunks = output(&client, &plan).await?;
+    for attempt in ["fix attempt 1 of 2", "fix attempt 2 of 2"] {
+        assert!(has_line(&chunks, Some(&tasks[0]), attempt), "{attempt}");
+    }
     let after = client.task_list_by_plan(plan.id).await?;
     assert_eq!(after.len(), 2, "{after:?}");
     assert_eq!(after[1].title, "Final validation failed");
     assert_eq!(after[1].status, WorkStatus::Blocked);
     assert_eq!(scratch.pull_requests()?[0]["draft"], true);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_red_final_gate_after_passing_task_validations_is_fixed_and_shipped() -> anyhow::Result<()>
+{
+    let scratch = Scratch::new()?;
+    let (_otd, client, repository) =
+        skip_world(&scratch, None, "echo gate-marker >&2; test -f fixed.txt").await?;
+    // Not a draft by the repository's own choice, so only a red gate would make it one.
+    client
+        .settings_set(
+            SettingsScope::Repository(repository.id),
+            SettingKey::SourceControlDraft,
+            json!(false),
+        )
+        .await?;
+    let (plan, tasks) = loop_plan(&client, &repository, &["First", "Last"], None).await?;
+    let run = wait_until_settled(&client, start(&client, &plan).await?.id).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    assert_eq!(run.settled_reason.clone().unwrap_or_default(), "");
+    assert_eq!(
+        lines_of(&scratch.fake.join("order")),
+        ["task", "task", "final", "final"]
+    );
+    let prompt = std::fs::read_to_string(scratch.fake.join("fix-prompt"))?;
+    for needle in ["gate-marker", "Greet the world", "- First\n- Last\n"] {
+        assert!(prompt.contains(needle), "{needle}: {prompt}");
+    }
+    let flags = std::fs::read_to_string(scratch.fake.join("session-flags"))?;
+    assert_eq!(flags.lines().last(), Some("--resume"), "{flags}");
+    assert_eq!(run.pr_number, Some(1));
+    assert_eq!(scratch.pull_requests()?[0]["draft"], false);
+    let worktree = PathBuf::from(run.checkout.context("no checkout")?);
+    assert_eq!(run.head_sha, Some(git(&worktree, &["rev-parse", "HEAD"])?));
+    assert_eq!(git(&worktree, &["rev-list", "--count", "main..HEAD"])?, "1");
+    let files = git(&worktree, &["ls-tree", "--name-only", "HEAD"])?;
+    assert!(files.contains("fixed.txt"), "{files}");
+    let body = git(&worktree, &["log", "-1", "--format=%B"])?;
+    assert!(parse_commit_footers(&body).task_ids.contains(&tasks[1].id));
+    assert_eq!(
+        client.plan_get(plan.id).await?.map(|p| p.status),
+        Some(WorkStatus::Completed)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_final_gate_red_after_the_first_fix_gets_a_second_in_the_same_session()
+-> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    // Each gate prints how many fixes it saw, and takes a second, as each fix turn does.
+    let (_otd, client, repository) = skip_world(
+        &scratch,
+        None,
+        "sleep 1; echo \"saw-$(ls | grep -c '^fixed')\"; test -f fixed2.txt",
+    )
+    .await?;
+    let (plan, tasks) = loop_plan(&client, &repository, &["Only"], None).await?;
+    let run = wait_until_settled(&client, start(&client, &plan).await?.id).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    assert_eq!(run.settled_reason.clone().unwrap_or_default(), "");
+    assert_eq!(scratch.calls()?, vec![tasks[0].id.to_string(); 3]);
+    assert_eq!(
+        lines_of(&scratch.fake.join("order")),
+        ["task", "final", "final", "final"]
+    );
+    let prompt = std::fs::read_to_string(scratch.fake.join("fix-prompt"))?;
+    assert!(
+        prompt.contains("saw-1") && !prompt.contains("saw-0"),
+        "the second turn gets the second gate's output: {prompt}"
+    );
+    let flags = std::fs::read_to_string(scratch.fake.join("session-flags"))?;
+    assert_eq!(
+        flags.lines().collect::<Vec<_>>(),
+        ["--session-id", "--resume", "--resume"]
+    );
+    assert_eq!(run.pr_number, Some(1));
+    let worktree = PathBuf::from(run.checkout.context("no checkout")?);
+    assert_eq!(run.head_sha, Some(git(&worktree, &["rev-parse", "HEAD"])?));
+    assert_eq!(git(&worktree, &["rev-list", "--count", "main..HEAD"])?, "1");
+    let after = client.task_list_by_plan(plan.id).await?;
+    assert_eq!(after.len(), 1, "no blocked task: {after:?}");
+
+    let chunks = output(&client, &plan).await?;
+    assert!(has_line(&chunks, None, "fix attempt 2 of 2"));
+    // Two fix turns of a second each, and three gates of a second each.
+    let timing = chunks
+        .iter()
+        .flat_map(|chunk| chunk.content.lines())
+        .find(|line| line.contains("[loop] run timing: "))
+        .context("no timing line")?;
+    for too_short in [
+        "agent 0s,",
+        "agent 1s,",
+        "final gate 0s,",
+        "final gate 1s,",
+        "final gate 2s,",
+    ] {
+        assert!(!timing.contains(too_short), "{timing}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_rerun_with_every_task_completed_still_gets_a_fix_turn() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    commit_loop_file(
+        &scratch,
+        r#"{ "finalValidation": { "commands": ["test -f fixed.txt"] } }"#,
+    )?;
+    // The agent can fix the gate only once `$FAKE/may-fix` exists.
+    let claude = scratch.fake_claude(&format!(
+        r##"{RECORD_ARGS}
+case "$prompt" in
+  *"validation failed. Fix what"*)
+    if [ -f "$FAKE/may-fix" ]; then printf 'ok\n' > fixed.txt; fi ;;
+  *) printf '%s\n' "$OT_TASK_ID" > "task-$OT_TASK_ID.txt" ;;
+esac
+cat "$FAKE/success.out""##
+    ))?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    approve_file_lists(&client, &repository).await?;
+    let (plan, tasks) = loop_plan(&client, &repository, &["Only"], None).await?;
+    let first = wait_until_settled(&client, start(&client, &plan).await?.id).await?;
+    let reason = first.settled_reason.clone().unwrap_or_default();
+    assert!(reason.contains("final validation failed"), "{first:?}");
+    let blocked = client.task_list_by_plan(plan.id).await?;
+    assert_eq!(blocked.len(), 2, "{blocked:?}");
+    client
+        .task_update(blocked[1].id, TaskPatch::status(WorkStatus::Completed))
+        .await?;
+    std::fs::write(scratch.fake.join("may-fix"), "")?;
+
+    let run = wait_until_settled(&client, start(&client, &plan).await?.id).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    assert_eq!(run.settled_reason.clone().unwrap_or_default(), "");
+    assert_eq!(
+        scratch.calls()?,
+        vec![tasks[0].id.to_string(); 3],
+        "the task, then one fix turn in each run"
+    );
+    let flags = std::fs::read_to_string(scratch.fake.join("session-flags"))?;
+    assert_eq!(
+        flags.lines().last(),
+        Some("--session-id"),
+        "no task was worked, so the fix turn starts a session: {flags}"
+    );
+    let worktree = PathBuf::from(run.checkout.context("no checkout")?);
+    let files = git(&worktree, &["ls-tree", "--name-only", "HEAD"])?;
+    assert!(files.contains("fixed.txt"), "{files}");
+    assert_eq!(
+        client.plan_get(plan.id).await?.map(|p| p.status),
+        Some(WorkStatus::Completed)
+    );
     Ok(())
 }
 

@@ -106,8 +106,8 @@ iteration: tasks are added and reordered mid-run, and a run on its setup list sk
 6. **Add tasks when the work reveals more work** with `create_tasks`, before the last step-5 flip
    (completing the last open task closes the plan). Already closed: `update_plan` to `PENDING`,
    then `IN_PROGRESS`, then `create_tasks`. Do not write "`cargo xtask validate-task` passes" or
-   "`cargo xtask ci` passes" as a requirement of a task a headless loop will run: the loop enforces
-   both.
+   "`cargo xtask ci` passes" as a requirement of a task a headless loop will run: the loop runs the
+   repository's lists itself.
 7. **Repeat:** confirm the task you just finished is committed (or changed nothing) and
    `COMPLETED`, poll for a cancel, call `get_next_task(planId)`, and claim the inbox for the task
    it returns. Stop when it returns no task (`task` is `null`).

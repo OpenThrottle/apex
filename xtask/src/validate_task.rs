@@ -1,6 +1,6 @@
-//! `cargo xtask validate-task --base <sha>`: the per-task check, scoped to what a task changed.
+//! `cargo xtask validate-task --base <sha>`: a check scoped to what changed since `<sha>`.
 //!
-//! The full gate (`cargo xtask ci`) takes minutes, so the loop runs this after each task instead:
+//! The full gate (`cargo xtask ci`) takes minutes; this is the narrower check of one task's work:
 //! `cargo fmt --all --check`; then, when the change affects any crate, clippy and nextest over the
 //! affected crates and their dependents; then each conditional check the changed files call for.
 //! The changed files are the ones `cargo xtask affected` sees: committed since `--base`,
