@@ -103,7 +103,7 @@ cargo xtask check-boundaries
 cargo xtask check-spacing                # every padding, gap and line height is a token (ADR-26)
 cargo xtask check-tests                  # no crate has more than one top-level tests/*.rs
 cargo xtask affected --base origin/main  # changed files → crates to check
-cargo xtask validate-task --base <sha>   # per-task check: fmt, clippy + nextest on affected crates, matching drift checks
+cargo xtask validate-task --base <sha>   # one change's check: fmt, clippy + nextest on affected crates, matching drift checks
 cargo xtask codegen [--check]            # UniFFI Swift bindings into native/generated/
 cargo xtask sqlx-prepare [--check]       # offline sqlx query data into .sqlx/ (no DATABASE_URL needed)
 cargo xtask swift-smoke                  # macOS: compile and run Swift against the bindings

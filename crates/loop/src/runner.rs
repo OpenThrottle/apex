@@ -7,9 +7,12 @@
 //!   │                                 │ no
 //!   │                     next task (IN_PROGRESS first, then PENDING/QUEUED, by sort order)
 //!   │                                 │ none left ──▶ squash ── final gate (finalValidationCommands on
-//!   │                                 │      the squashed head; red ──▶ BLOCKED "Final validation
-//!   │                                 │      failed" task, plan BLOCKED, the PR opens as a draft)
-//!   │                                 │      ── forge PR ──▶ settle COMPLETED
+//!   │                                 │      the squashed head) ── forge PR ──▶ settle COMPLETED
+//!   │                                 │      gate red ──▶ fix turn ── commit ── squash again ── gate
+//!   │                                 │      again, at most twice (the last task's agent session)
+//!   │                                 │      still red, or the fix turn could not fix it ──▶ BLOCKED
+//!   │                                 │      "Final validation failed" task, plan BLOCKED, the PR
+//!   │                                 │      opens as a draft
 //!   │                                 │ first task of an attempt ──▶ setupCommands (red: FAILED)
 //!   │                                 ▼
 //!   │   resumed? already committed ──▶ COMPLETED │ else stash the interrupted attempt
@@ -60,7 +63,9 @@ use crate::config::{CommandList, RunConfig};
 use crate::forge::{ForgeError, ForgeRegistry, PullRequestRequest, PullRequestState};
 use crate::hooks::{self, HookConfig, LOOP_ID_ENV, RUN_ID_ENV, SOCKET_ENV, shell_quote};
 use crate::output::{self, Lines, PlanOutput};
-use crate::prompt::{PromptInput, build_prompt, commit_fix_prompt, tail, validation_fix_prompt};
+use crate::prompt::{
+    PromptInput, build_prompt, commit_fix_prompt, final_fix_prompt, tail, validation_fix_prompt,
+};
 use crate::reaper;
 use crate::routing;
 use crate::share;
@@ -81,6 +86,8 @@ const MAX_HEADER: usize = 100;
 const VALIDATION_TAIL: usize = 40;
 /// The exit code a command that outlived its timeout is reported with (as `timeout(1)` does).
 const TIMEOUT_EXIT: i32 = 124;
+/// How many fix turns a red final gate gets before the plan is blocked.
+const FINAL_FIX_ATTEMPTS: u32 = 2;
 /// The title of the task a red final validation adds.
 const FINAL_FAILED_TITLE: &str = "Final validation failed";
 /// The placeholder per-task commands may use for the commit the task started from.
@@ -227,11 +234,13 @@ struct Turn {
     cost_usd: Option<f64>,
 }
 
-/// The last task's agent, kept when its per-task validation was skipped because the final gate
-/// follows (`validation.skipBeforeFinal`): a red final gate gets one fix turn from it.
-struct SkippedValidation {
+/// The agent of the last task this attempt worked: a red final gate's fix turns go to it, and
+/// their commits carry its footers. It matters most when that task skipped its own validation
+/// (`validation.skipBeforeFinal`), but every red gate gets the fix turns.
+#[derive(Clone)]
+struct LastWorked {
     task: Task,
-    /// The agent session of the task's last turn, resumed for the fix turn.
+    /// The agent session of the task's last turn, resumed for the fix turns; `None` starts one.
     session_id: Option<String>,
     model: Option<String>,
     effort: Option<String>,
@@ -260,8 +269,8 @@ struct Ctx<'a> {
     overrides: RunOverrides,
     /// How long each stage took, for the plan output.
     timings: Timings,
-    /// Set when the last task skipped its per-task validation.
-    skipped_validation: Option<SkippedValidation>,
+    /// Set as each task completes; `None` while this attempt has worked none.
+    last_worked: Option<LastWorked>,
     /// The share of cores last announced in the plan output (0: none), so a line is written only
     /// when it changes.
     announced_share: AtomicUsize,
@@ -786,7 +795,7 @@ impl Inner {
             hidden_skills,
             overrides,
             timings: Timings::start(),
-            skipped_validation: None,
+            last_worked: None,
             announced_share: AtomicUsize::new(0),
         };
         // Once per attempt of the run, before the first task it works: a resumed attempt
@@ -1845,12 +1854,7 @@ impl Inner {
         }
 
         let start = ctx.ws.head(git, cancel).await?;
-        let effort = ctx
-            .config
-            .effort
-            .clone()
-            .or_else(|| ctx.overrides.effort.clone())
-            .or(effort);
+        let effort = Self::effort_for(ctx, effort);
         let ask = Ask {
             model: model.as_deref(),
             effort: effort.as_deref(),
@@ -1976,14 +1980,12 @@ impl Inner {
         };
 
         self.store.end_session(session.id).await?;
-        if validation_skipped {
-            ctx.skipped_validation = Some(SkippedValidation {
-                task: task.clone(),
-                session_id: agent_session,
-                model: ask.model.map(str::to_owned),
-                effort: ask.effort.map(str::to_owned),
-            });
-        }
+        ctx.last_worked = Some(LastWorked {
+            task: task.clone(),
+            session_id: agent_session,
+            model: ask.model.map(str::to_owned),
+            effort: ask.effort.map(str::to_owned),
+        });
         // The summary outlives the worktree, so links into it are made repo-relative.
         let summary = summary.filter(|s| !s.trim().is_empty()).map_or_else(
             || "Done.".to_owned(),
@@ -2142,6 +2144,15 @@ impl Inner {
         ctx.ws.base = base;
         ctx.ws.base_sha = base_sha;
         Ok(())
+    }
+
+    /// The effort a turn asks for: the plan's pinned one, else the start's, else `routed`.
+    fn effort_for(ctx: &Ctx<'_>, routed: Option<String>) -> Option<String> {
+        ctx.config
+            .effort
+            .clone()
+            .or_else(|| ctx.overrides.effort.clone())
+            .or(routed)
     }
 
     fn model_for(ctx: &Ctx<'_>, task: &Task) -> Choice {
@@ -2827,7 +2838,6 @@ impl Inner {
                 match self.run_list(ctx, &list, Stage::Final, None, None).await? {
                     ListEnd::Passed => {}
                     ListEnd::Failed(failure) => {
-                        // The last task skipped its own validation: its agent gets one fix turn.
                         let (end, fixed_head) = self
                             .fix_after_final(ctx, ws, &list, failure, &message)
                             .await?;
@@ -2950,63 +2960,123 @@ impl Inner {
         }
     }
 
-    /// A red final gate when the last task skipped its per-task validation: the task's agent gets
-    /// one fix turn (resuming its session) with the gate's output, the fix is committed like the
-    /// task's work (same `Plan-Id`/`Task-Id` footers), the branch is squashed again into
-    /// `message`, and the gate runs once more. Returns how the gate ended and the new head when
-    /// one was made. Without a skipped validation, or when the agent cannot fix it (it failed, hit
-    /// a usage limit, changed nothing, rebased, or the commit was refused), `failure` comes back
-    /// as it was, and the caller blocks the plan as it always has.
+    /// A red final gate: an agent gets up to [`FINAL_FIX_ATTEMPTS`] fix turns, all in one session
+    /// (the last worked task's, see [`Self::gate_fixer`]), each with the gate's latest output.
+    /// After a turn the fix is committed like that task's work (same `Plan-Id`/`Task-Id`
+    /// footers), the branch is squashed again into `message`, and the gate runs again. Returns how
+    /// the gate ended and the new head when one was made. When the gate stays red, or a turn
+    /// cannot fix it (it failed, hit a usage limit, changed nothing, rebased, or the commit was
+    /// refused), the latest failure comes back and the caller blocks the plan.
     async fn fix_after_final(
         &self,
         ctx: &Ctx<'_>,
         ws: &Workspace,
         list: &CommandList,
-        failure: String,
+        mut failure: String,
         message: &str,
     ) -> Result<(ListEnd, Option<String>), Stop> {
-        let Some(skipped) = &ctx.skipped_validation else {
+        let tasks = self.store.list_tasks(ctx.plan.id).await?;
+        let done: Vec<Task> = tasks
+            .into_iter()
+            .filter(|t| t.status == WorkStatus::Completed)
+            .collect();
+        let Some(mut fixer) = Self::gate_fixer(ctx, &done) else {
             return Ok((ListEnd::Failed(failure), None));
         };
-        let git = &self.git;
-        let task_id = skipped.task.id;
-        ctx.out
-            .line(
-                Some(task_id),
-                "[loop] the final gate failed and the last task's validation was skipped; one fix attempt",
-            )
-            .await;
-        let start = ws.head(git, ctx.cancel).await?;
-        let session = skipped
-            .session_id
-            .clone()
-            .map_or_else(|| Session::New(Uuid::now_v7()), Session::Resume);
-        let ask = Ask {
-            model: skipped.model.as_deref(),
-            effort: skipped.effort.as_deref(),
-        };
-        let turn = self
-            .turn(ctx, task_id, session, validation_fix_prompt(&failure), ask)
-            .await?;
-        if turn.cancelled {
-            return Ok((ListEnd::Cancelled, None));
-        }
-        if !matches!(turn.outcome, Outcome::Success) {
+        let task_id = fixer.task.id;
+        let mut head = None;
+        for attempt in 1..=FINAL_FIX_ATTEMPTS {
             ctx.out
                 .line(
                     Some(task_id),
-                    "[loop] the fix attempt did not finish; the plan is blocked",
+                    &format!(
+                        "[loop] the final gate failed; fix attempt {attempt} of {FINAL_FIX_ATTEMPTS}"
+                    ),
                 )
                 .await;
-            self.park(ctx, ws, "fix attempt").await?;
-            return Ok((ListEnd::Failed(failure), None));
+            let start = ws.head(&self.git, ctx.cancel).await?;
+            let session = fixer
+                .session_id
+                .clone()
+                .map_or_else(|| Session::New(Uuid::now_v7()), Session::Resume);
+            let ask = Ask {
+                model: fixer.model.as_deref(),
+                effort: fixer.effort.as_deref(),
+            };
+            let prompt = final_fix_prompt(&ctx.plan.title, &done, &failure);
+            let turn = self.turn(ctx, task_id, session, prompt, ask).await?;
+            if turn.cancelled {
+                return Ok((ListEnd::Cancelled, head));
+            }
+            if !matches!(turn.outcome, Outcome::Success) {
+                ctx.out
+                    .line(
+                        Some(task_id),
+                        "[loop] the fix attempt did not finish; the plan is blocked",
+                    )
+                    .await;
+                self.park(ctx, ws, "fix attempt").await?;
+                return Ok((ListEnd::Failed(failure), head));
+            }
+            if !self.commit_fix(ctx, ws, &fixer.task, &start).await? {
+                return Ok((ListEnd::Failed(failure), head));
+            }
+            fixer.session_id = turn.session_id.or(fixer.session_id);
+            let squashing = Instant::now();
+            head = Some(ws.squash(&self.git, message, ctx.cancel).await?);
+            ctx.timings.add_squash(squashing.elapsed());
+            ctx.out
+                .line(None, "[loop] final gate: validating the fixed head")
+                .await;
+            match self.run_list(ctx, list, Stage::Final, None, None).await? {
+                ListEnd::Failed(next) => failure = next,
+                end => return Ok((end, head)),
+            }
         }
-        match ws.uncommit_since(git, &start, ctx.cancel).await? {
+        Ok((ListEnd::Failed(failure), head))
+    }
+
+    /// Who fixes a red final gate: the last task this attempt worked, with its agent session. An
+    /// attempt that worked none (every task was already `COMPLETED`) takes the plan's last
+    /// completed task of `done` and starts a new session on the model that task runs on. `None`
+    /// for a plan with no completed task.
+    fn gate_fixer(ctx: &Ctx<'_>, done: &[Task]) -> Option<LastWorked> {
+        if let Some(last) = &ctx.last_worked {
+            return Some(last.clone());
+        }
+        // An earlier run's "Final validation failed" task, since marked done, was never worked.
+        let task = done
+            .iter()
+            .rev()
+            .find(|t| t.title != FINAL_FAILED_TITLE)
+            .or_else(|| done.last())?;
+        let choice = Self::model_for(ctx, task);
+        Some(LastWorked {
+            task: task.clone(),
+            session_id: None,
+            model: choice.model,
+            effort: Self::effort_for(ctx, choice.effort),
+        })
+    }
+
+    /// Commit what a final gate's fix turn left in the tree, as `task`'s work; `start` is the head
+    /// the turn began from. `false`, with the reason in the plan output, when there is no fix to
+    /// check: the agent rebased, changed nothing, or the commit was refused.
+    async fn commit_fix(
+        &self,
+        ctx: &Ctx<'_>,
+        ws: &Workspace,
+        task: &Task,
+        start: &str,
+    ) -> Result<bool, Stop> {
+        let git = &self.git;
+        let task_id = Some(task.id);
+        match ws.uncommit_since(git, start, ctx.cancel).await? {
             worktree::Uncommitted::Nothing => {}
             worktree::Uncommitted::Undone => {
                 ctx.out
                     .line(
-                        Some(task_id),
+                        task_id,
                         "[loop] the agent committed on its own; its commits were undone (changes kept)",
                     )
                     .await;
@@ -3014,38 +3084,39 @@ impl Inner {
             worktree::Uncommitted::Rebased { .. } => {
                 ctx.out
                     .line(
-                        Some(task_id),
+                        task_id,
                         "[loop] the agent rebased the branch during the fix attempt; the plan is blocked",
                     )
                     .await;
-                return Ok((ListEnd::Failed(failure), None));
+                return Ok(false);
             }
         }
         match ws
-            .commit(git, &task_message(&ctx.plan, &skipped.task), ctx.cancel)
+            .commit(git, &task_message(&ctx.plan, task), ctx.cancel)
             .await?
         {
             Committed::Sha(sha) => {
                 ctx.out
                     .line(
-                        Some(task_id),
+                        task_id,
                         &format!("[loop] committed the fix {}", short(&sha)),
                     )
                     .await;
+                Ok(true)
             }
             Committed::Nothing => {
                 ctx.out
                     .line(
-                        Some(task_id),
+                        task_id,
                         "[loop] the fix attempt changed nothing; the plan is blocked",
                     )
                     .await;
-                return Ok((ListEnd::Failed(failure), None));
+                Ok(false)
             }
             Committed::Refused(output) => {
                 ctx.out
                     .line(
-                        Some(task_id),
+                        task_id,
                         &format!(
                             "[loop] the fix's commit was refused; the plan is blocked:\n{}",
                             tail(&output, 20)
@@ -3053,15 +3124,9 @@ impl Inner {
                     )
                     .await;
                 self.park(ctx, ws, "refused fix").await?;
-                return Ok((ListEnd::Failed(failure), None));
+                Ok(false)
             }
         }
-        let head = ws.squash(git, message, ctx.cancel).await?;
-        ctx.out
-            .line(None, "[loop] final gate: validating the fixed head")
-            .await;
-        let end = self.run_list(ctx, list, Stage::Final, None, None).await?;
-        Ok((end, Some(head)))
     }
 
     /// Put an uncommitted leftover of a failed fix attempt aside, so the branch is clean.

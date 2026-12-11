@@ -8,9 +8,8 @@
     "timeoutMinutes": 5
   },
   "validation": {
-    "commands": ["cargo xtask validate-task --base {taskStartSha}"],
-    "timeoutMinutes": 25,
-    "skipBeforeFinal": true
+    "commands": ["cargo fmt --all --check"],
+    "timeoutMinutes": 5
   },
   "finalValidation": {
     "commands": ["cargo xtask ci --base origin/main"],

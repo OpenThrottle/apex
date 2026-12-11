@@ -253,6 +253,7 @@ mod tests {
     #[test]
     fn this_repositorys_own_file_parses_with_its_three_lists() -> Result<(), String> {
         let file = parse(include_str!("../../../.openthrottle/ot-loop.json"))?;
+        assert!(!file.skip_validation_before_final);
         let list = |list: Option<FileList>| list.map(|l| (l.commands, l.timeout_minutes));
         assert_eq!(
             list(file.setup),
@@ -267,10 +268,7 @@ mod tests {
         );
         assert_eq!(
             list(file.validation),
-            Some((
-                strings(&["cargo xtask validate-task --base {taskStartSha}"]),
-                Some(25)
-            ))
+            Some((strings(&["cargo fmt --all --check"]), Some(5)))
         );
         assert_eq!(
             list(file.final_validation),

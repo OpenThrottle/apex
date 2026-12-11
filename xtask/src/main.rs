@@ -47,8 +47,8 @@ enum Command {
         #[arg(long)]
         base: Option<String>,
     },
-    /// Run the per-task check scoped to what changed since `--base`: fmt, then clippy and nextest
-    /// over the affected crates, then each conditional check the changed files call for.
+    /// Run a check scoped to what changed since `--base`: fmt, then clippy and nextest over the
+    /// affected crates, then each conditional check the changed files call for.
     ValidateTask {
         /// The commit the task started from; its commits, uncommitted and untracked files count.
         #[arg(long, default_value = "HEAD")]

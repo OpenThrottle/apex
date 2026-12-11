@@ -143,6 +143,25 @@ pub(crate) fn validation_fix_prompt(failure: &str) -> String {
     )
 }
 
+/// The prompt for a fix turn after the final gate went red on the squashed plan. `failure` is the
+/// failing command's report; `done` are the plan's completed tasks, any of which may have caused
+/// it. The session may be a new one, so the prompt stands on its own.
+pub(crate) fn final_fix_prompt(plan_title: &str, done: &[Task], failure: &str) -> String {
+    let tasks: String = done
+        .iter()
+        .map(|task| format!("- {}\n", one_paragraph(&task.title)))
+        .collect();
+    format!(
+        "The runner ran the final checks on all the work of the plan \"{}\", squashed into one \
+         commit, and validation failed. Fix what the output below reports, leave the fix in the \
+         working tree (do NOT commit, push or open a pull request), and reply with a \
+         one-paragraph summary. The failure may come from any of the plan's completed tasks, not \
+         only the last:\n\n{tasks}\n```\n{}\n```\n",
+        one_paragraph(plan_title),
+        tail(failure, 80)
+    )
+}
+
 fn nonblank(text: Option<&str>) -> Option<&str> {
     text.map(str::trim).filter(|text| !text.is_empty())
 }
