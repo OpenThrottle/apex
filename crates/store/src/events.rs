@@ -370,12 +370,36 @@ impl Store {
             .await
     }
 
-    /// Delete events recorded before `cutoff`; returns how many went.
+    /// Delete events recorded before `cutoff`; returns how many went. The highest id deleted
+    /// raises [`events_pruned_through`](Self::events_pruned_through).
     pub async fn prune_events_before(&self, cutoff: UnixMillis) -> Result<u64, StoreError> {
         let cutoff = cutoff.0;
-        Ok(sqlx::query!("DELETE FROM events WHERE at < ?1", cutoff)
-            .execute(&self.pool)
+        let mut tx = self.pool.begin().await?;
+        // Write the mark first, so the transaction holds the write lock before it reads.
+        sqlx::query!(
+            "INSERT INTO events_pruned (id, through)
+             SELECT 1, max(id) FROM events WHERE at < ?1 HAVING max(id) IS NOT NULL
+             ON CONFLICT (id) DO UPDATE SET through = max(through, excluded.through)",
+            cutoff,
+        )
+        .execute(&mut *tx)
+        .await?;
+        let deleted = sqlx::query!("DELETE FROM events WHERE at < ?1", cutoff)
+            .execute(&mut *tx)
             .await?
-            .rows_affected())
+            .rows_affected();
+        tx.commit().await?;
+        Ok(deleted)
+    }
+
+    /// The highest event id pruning has deleted, or 0 when nothing was pruned: a cursor below it
+    /// may have missed events.
+    pub async fn events_pruned_through(&self) -> Result<i64, StoreError> {
+        Ok(sqlx::query_scalar!(
+            r#"SELECT through AS "through: i64" FROM events_pruned WHERE id = 1"#
+        )
+        .fetch_optional(&self.pool)
+        .await?
+        .unwrap_or(0))
     }
 }

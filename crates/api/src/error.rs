@@ -68,6 +68,9 @@ pub mod codes {
     /// A context item's source could not be read, so its stored copy is as it was: `data` is a
     /// [`Conflict::ContextRefreshFailed`].
     pub const CONTEXT_REFRESH_FAILED: i32 = -32035;
+    /// A subscription's `since` is below how far events were pruned, so some events after it are
+    /// gone: forget what was cached and subscribe again from now.
+    pub const EVENT_CURSOR_TOO_OLD: i32 = -32036;
     pub const INVALID: i32 = -32602;
     pub const INTERNAL: i32 = -32603;
 }
@@ -419,6 +422,9 @@ pub enum ApiError {
     /// One field of the request is wrong; the code and `data` say which.
     #[error("{0}")]
     Field(FieldError),
+    /// The event cursor a subscription resumes from is older than the events kept.
+    #[error("event cursor too old: {0}")]
+    EventCursorTooOld(String),
     #[error("internal error: {0}")]
     Internal(String),
 }
@@ -431,6 +437,7 @@ impl From<ApiError> for ErrorObjectOwned {
             ApiError::Invalid(_) => codes::INVALID,
             ApiError::Conflict(conflict) => conflict.code(),
             ApiError::Field(_) => codes::INVALID_FIELD,
+            ApiError::EventCursorTooOld(_) => codes::EVENT_CURSOR_TOO_OLD,
             ApiError::Internal(_) => codes::INTERNAL,
         };
         match err {
@@ -458,6 +465,8 @@ mod tests {
         assert_eq!(Conflict::from_error(&object), Some(conflict));
         let plain: ErrorObjectOwned = ApiError::Invalid("x".to_owned()).into();
         assert_eq!(Conflict::from_error(&plain), None);
+        let stale: ErrorObjectOwned = ApiError::EventCursorTooOld("x".to_owned()).into();
+        assert_eq!(stale.code(), codes::EVENT_CURSOR_TOO_OLD);
     }
 
     #[test]
