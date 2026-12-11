@@ -24,6 +24,7 @@ mod share;
 mod stub;
 mod summary;
 mod timing;
+mod unshipped;
 mod worktree;
 
 use ot_jobs::{Jobs, JobsError};

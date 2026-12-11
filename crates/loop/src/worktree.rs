@@ -765,9 +765,15 @@ impl Workspace {
     /// beyond the base's history is reset to it, and one with commits has them rebased onto it
     /// (a conflict aborts the rebase and reports the base the branch really has). A dirty tree
     /// that would have to move is refused, so nothing uncommitted is lost.
+    ///
+    /// The branch's own commits are those after the merge-base with the base, or after the first
+    /// of `forked_at` (bases earlier runs recorded for the branch, newest first) that is further
+    /// along the branch than that: the commits of a stacked-on branch, squash-merged since, are
+    /// not replayed.
     pub(crate) async fn align(
         &self,
         git: &Git,
+        forked_at: &[String],
         cancel: &CancellationToken,
     ) -> Result<Aligned, GitError> {
         let head = match self.standing(git, cancel).await? {
@@ -775,7 +781,17 @@ impl Workspace {
             Standing::Refused(why) => return Err(GitError::Failed(why)),
             Standing::Movable { head } => head,
         };
-        let fork = self.merge_base(git, cancel).await?;
+        let mut fork = self.merge_base(git, cancel).await?;
+        for sha in forked_at {
+            if *sha != fork
+                && resolves(git, &self.path, sha, cancel).await
+                && is_ancestor(git, &self.path, &fork, sha, cancel).await?
+                && is_ancestor(git, &self.path, sha, &head, cancel).await?
+            {
+                fork.clone_from(sha);
+                break;
+            }
+        }
         if fork == head {
             git.run(
                 &self.path,
@@ -1440,7 +1456,7 @@ mod tests {
         let (path, old, new) = stale_worktree(&f).await?;
         let ws = workspace(&f, &path, &new);
         let aligned = ws
-            .align(&Git::new("git"), &CancellationToken::new())
+            .align(&Git::new("git"), &[], &CancellationToken::new())
             .await?;
         assert_eq!(aligned, Aligned::Reset { from: old });
         assert_eq!(sh(&path, &["rev-parse", "HEAD"])?, new);
@@ -1459,7 +1475,7 @@ mod tests {
         commit(&path, "task.txt", "task work")?;
         let ws = workspace(&f, &path, &new);
         let aligned = ws
-            .align(&Git::new("git"), &CancellationToken::new())
+            .align(&Git::new("git"), &[], &CancellationToken::new())
             .await?;
         let head = sh(&path, &["rev-parse", "HEAD"])?;
         assert_eq!(
@@ -1485,7 +1501,7 @@ mod tests {
         let before = commit(&path, "a.txt", "the task's own a")?;
         let ws = workspace(&f, &path, &new);
         let aligned = ws
-            .align(&Git::new("git"), &CancellationToken::new())
+            .align(&Git::new("git"), &[], &CancellationToken::new())
             .await?;
         let Aligned::Conflict { kept, .. } = aligned else {
             anyhow::bail!("expected a conflict, got {aligned:?}");
@@ -1504,7 +1520,7 @@ mod tests {
         std::fs::write(path.join("wip.txt"), "uncommitted")?;
         let ws = workspace(&f, &path, &new);
         let err = ws
-            .align(&Git::new("git"), &CancellationToken::new())
+            .align(&Git::new("git"), &[], &CancellationToken::new())
             .await
             .err()
             .context("a dirty tree off the base must be refused")?;
@@ -1524,7 +1540,7 @@ mod tests {
         std::fs::write(path.join("wip.txt"), "uncommitted")?;
         let ws = workspace(&f, &path, &base);
         let aligned = ws
-            .align(&Git::new("git"), &CancellationToken::new())
+            .align(&Git::new("git"), &[], &CancellationToken::new())
             .await?;
         assert_eq!(aligned, Aligned::OnBase);
         assert_eq!(sh(&path, &["rev-parse", "HEAD"])?, head);
