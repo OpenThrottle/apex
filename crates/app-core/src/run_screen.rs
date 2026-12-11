@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::app::Intent;
 use crate::client::{ClientFailure, OUTPUT_PAGE};
-use crate::common::{Clock, OFFLINE_REASON, Tone, progress, run_label, work_label};
+use crate::common::{Clock, OFFLINE_REASON, Tone, progress, run_label, task_label};
 use crate::effect::Effect;
 use crate::plan_layout::{progress_label, resume_position};
 use crate::plan_rail::{RailTask, rail_of};
@@ -42,6 +42,9 @@ pub struct TaskSnapshot {
     pub id: TaskId,
     pub title: String,
     pub status: WorkStatus,
+    /// Its work waits for the reviewer.
+    #[serde(default)]
+    pub in_review: bool,
     /// The wave the task runs in, for the rail's groups.
     #[serde(default)]
     pub wave: Option<i64>,
@@ -356,6 +359,11 @@ impl RunScreen {
     /// Where "now" comes from, for the heartbeat's age.
     pub fn set_clock(&mut self, clock: Clock) {
         self.clock = clock;
+    }
+
+    /// Whether `id` is one of the plan's tasks, as loaded.
+    pub(crate) fn has_task(&self, id: TaskId) -> bool {
+        self.tasks.iter().any(|task| task.id == id)
     }
 
     #[must_use]
@@ -951,7 +959,8 @@ impl RunScreen {
             .into_iter()
             .enumerate()
             .map(|(at, task)| {
-                let is_stalled = stalled == Some(task.id);
+                let is_stalled = stalled == Some(task.id) && !task.in_review;
+                let (label, tone) = task_label(task.status, task.in_review);
                 BlockTask {
                     id: task.id,
                     number: at + 1,
@@ -960,14 +969,12 @@ impl RunScreen {
                     status_label: if is_stalled {
                         "Stalled".to_owned()
                     } else {
-                        work_label(task.status).to_owned()
+                        label.to_owned()
                     },
-                    tone: if is_stalled {
-                        Tone::Warning
-                    } else {
-                        Tone::of_work(task.status)
-                    },
-                    is_active: !is_stalled && task.status == WorkStatus::InProgress,
+                    tone: if is_stalled { Tone::Warning } else { tone },
+                    is_active: !is_stalled
+                        && !task.in_review
+                        && task.status == WorkStatus::InProgress,
                     stalled: is_stalled,
                 }
             })
@@ -1154,6 +1161,7 @@ impl RunScreen {
                 id,
                 title: &t.title,
                 status: t.status,
+                in_review: t.in_review,
                 wave: t.wave,
                 sort_order: t.sort_order,
             })
@@ -1219,9 +1227,9 @@ impl RunScreen {
                 .map(|task| TaskRowView {
                     id: task.id.to_string(),
                     title: task.title.clone(),
-                    status_label: work_label(task.status).to_owned(),
-                    tone: Tone::of_work(task.status),
-                    is_active: task.status == WorkStatus::InProgress,
+                    status_label: task_label(task.status, task.in_review).0.to_owned(),
+                    tone: task_label(task.status, task.in_review).1,
+                    is_active: task.status == WorkStatus::InProgress && !task.in_review,
                 })
                 .collect(),
             facts,
@@ -1280,6 +1288,7 @@ mod tests {
             id: TaskId::new_v7(),
             title: format!("task {n}"),
             status,
+            in_review: false,
             wave: None,
             sort_order: i64::from(n) * 1000,
         }

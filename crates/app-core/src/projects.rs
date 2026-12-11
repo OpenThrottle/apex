@@ -732,6 +732,7 @@ mod tests {
             plan: p,
             tasks: Vec::new(),
             task_titles: Vec::new(),
+            in_review: Vec::new(),
             latest_run: None,
         }
     }

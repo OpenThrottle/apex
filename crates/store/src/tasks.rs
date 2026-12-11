@@ -1,9 +1,12 @@
 //! The `tasks` table.
 
-use ot_api::domain::{NewTask, PlanId, Task, TaskDraft, TaskId, TaskPatch, UnixMillis, WorkStatus};
+use ot_api::domain::{
+    NewTask, OpenTaskReview, PlanId, Task, TaskDraft, TaskId, TaskPatch, UnixMillis, WorkStatus,
+};
 use ot_api::{NextTask, TaskStatusChanged};
 use sqlx::SqliteConnection;
 
+use crate::task_reviews::close_review_in;
 use crate::{Store, StoreError};
 
 /// The gap v1 leaves between appended tasks, so one can be slotted between two without renumbering.
@@ -30,6 +33,8 @@ struct TaskRow {
     wave: Option<i64>,
     parent_task_id: Option<String>,
     skill_slug: Option<String>,
+    review_id: Option<String>,
+    review_state: Option<String>,
 }
 
 impl TryFrom<TaskRow> for Task {
@@ -56,6 +61,13 @@ impl TryFrom<TaskRow> for Task {
                 .map(|id| id.parse().map_err(StoreError::corrupt))
                 .transpose()?,
             skill_slug: row.skill_slug,
+            review: match (row.review_id, row.review_state) {
+                (Some(id), Some(state)) => Some(OpenTaskReview {
+                    state: state.parse().map_err(StoreError::corrupt)?,
+                    round_id: id.parse().map_err(StoreError::corrupt)?,
+                }),
+                _ => None,
+            },
         })
     }
 }
@@ -125,16 +137,111 @@ pub(crate) async fn ensure_task_in_plan(
     Ok(())
 }
 
+pub(crate) async fn task_in(
+    conn: &mut SqliteConnection,
+    id: &str,
+) -> Result<Option<Task>, StoreError> {
+    sqlx::query_as!(
+        TaskRow,
+        r#"SELECT t.id AS "id!", t.plan_id AS "plan_id!", t.title AS "title!", t.description,
+                  t.category, t.status AS "status!", t.summary, t.sort_order AS "sort_order!",
+                  t.created_at AS "created_at!", t.updated_at AS "updated_at!", t.completed_at,
+                  t.assignee, t.requirements AS "requirements!", t.wave, t.parent_task_id,
+                  t.skill_slug, r.id AS "review_id?", r.state AS "review_state?"
+           FROM tasks t
+           LEFT JOIN task_reviews r ON r.task_id = t.id
+                AND r.state IN ('AWAITING', 'CHANGES_REQUESTED')
+           WHERE t.id = ?1"#,
+        id,
+    )
+    .fetch_optional(conn)
+    .await?
+    .map(Task::try_from)
+    .transpose()
+}
+
+/// Write the `task.statusChanged` event row for the status `task` now has. The caller publishes it
+/// once the transaction has committed.
+async fn status_event(
+    conn: &mut SqliteConnection,
+    task: &Task,
+) -> Result<TaskStatusChanged, StoreError> {
+    let payload = serde_json::json!({ "status": task.status }).to_string();
+    let task_id = task.id.to_string();
+    let plan_id = task.plan_id.to_string();
+    let kind = STATUS_CHANGED;
+    let event_id = sqlx::query_scalar!(
+        r#"INSERT INTO events (kind, plan_id, task_id, payload, at)
+           VALUES (?1, ?2, ?3, ?4, ?5)
+           RETURNING id AS "id!""#,
+        kind,
+        plan_id,
+        task_id,
+        payload,
+        task.updated_at.0,
+    )
+    .fetch_one(conn)
+    .await?;
+    Ok(TaskStatusChanged {
+        event_id,
+        task_id: task.id,
+        plan_id: task.plan_id,
+        status: task.status,
+        at: task.updated_at,
+    })
+}
+
+/// Move a task to `status`, with `summary` as its summary when given, as part of a larger
+/// transaction. The event is `None` when the task was already there.
+pub(crate) async fn move_task_in(
+    conn: &mut SqliteConnection,
+    id: &str,
+    status: WorkStatus,
+    summary: Option<&str>,
+    now: i64,
+) -> Result<(Task, Option<TaskStatusChanged>), StoreError> {
+    let before = task_in(conn, id)
+        .await?
+        .ok_or(StoreError::NotFound("task"))?;
+    let to = status.as_str();
+    sqlx::query!(
+        "UPDATE tasks SET
+             status = ?2, summary = coalesce(?3, summary), updated_at = ?4,
+             completed_at = CASE WHEN ?2 = 'COMPLETED' THEN coalesce(completed_at, ?4) END
+         WHERE id = ?1",
+        id,
+        to,
+        summary,
+        now,
+    )
+    .execute(&mut *conn)
+    .await?;
+    let task = task_in(conn, id)
+        .await?
+        .ok_or(StoreError::NotFound("task"))?;
+    let event = if before.status == status {
+        None
+    } else {
+        Some(status_event(conn, &task).await?)
+    };
+    Ok((task, event))
+}
+
 async fn list_tasks_in(
     conn: &mut SqliteConnection,
     plan_id: &str,
 ) -> Result<Vec<Task>, StoreError> {
     sqlx::query_as!(
         TaskRow,
-        "SELECT id, plan_id, title, description, category, status, summary, sort_order,
-                created_at, updated_at, completed_at, assignee, requirements, wave,
-                parent_task_id, skill_slug
-         FROM tasks WHERE plan_id = ?1 ORDER BY sort_order, created_at, id",
+        r#"SELECT t.id AS "id!", t.plan_id AS "plan_id!", t.title AS "title!", t.description,
+                  t.category, t.status AS "status!", t.summary, t.sort_order AS "sort_order!",
+                  t.created_at AS "created_at!", t.updated_at AS "updated_at!", t.completed_at,
+                  t.assignee, t.requirements AS "requirements!", t.wave, t.parent_task_id,
+                  t.skill_slug, r.id AS "review_id?", r.state AS "review_state?"
+           FROM tasks t
+           LEFT JOIN task_reviews r ON r.task_id = t.id
+                AND r.state IN ('AWAITING', 'CHANGES_REQUESTED')
+           WHERE t.plan_id = ?1 ORDER BY t.sort_order, t.created_at, t.id"#,
         plan_id,
     )
     .fetch_all(conn)
@@ -176,7 +283,8 @@ async fn insert_task(
                      category, status AS "status!", summary, sort_order AS "sort_order!",
                      created_at AS "created_at!", updated_at AS "updated_at!", completed_at,
                      assignee AS "assignee?", requirements AS "requirements!", wave AS "wave?",
-                     parent_task_id AS "parent_task_id?", skill_slug AS "skill_slug?""#,
+                     parent_task_id AS "parent_task_id?", skill_slug AS "skill_slug?",
+                     NULL AS "review_id?: String", NULL AS "review_state?: String""#,
         id,
         plan_id,
         new.title,
@@ -201,28 +309,7 @@ async fn insert_task(
     let event = if task.status == WorkStatus::Pending {
         None
     } else {
-        let payload = serde_json::json!({ "status": task.status }).to_string();
-        let task_id = task.id.to_string();
-        let kind = STATUS_CHANGED;
-        let event_id = sqlx::query_scalar!(
-            r#"INSERT INTO events (kind, plan_id, task_id, payload, at)
-               VALUES (?1, ?2, ?3, ?4, ?5)
-               RETURNING id AS "id!""#,
-            kind,
-            plan_id,
-            task_id,
-            payload,
-            task.updated_at.0,
-        )
-        .fetch_one(&mut *conn)
-        .await?;
-        Some(TaskStatusChanged {
-            event_id,
-            task_id: task.id,
-            plan_id: task.plan_id,
-            status: task.status,
-            at: task.updated_at,
-        })
+        Some(status_event(conn, &task).await?)
     };
     Ok((task, event))
 }
@@ -266,19 +353,8 @@ impl Store {
     }
 
     pub async fn get_task(&self, id: TaskId) -> Result<Option<Task>, StoreError> {
-        let id = id.to_string();
-        sqlx::query_as!(
-            TaskRow,
-            "SELECT id, plan_id, title, description, category, status, summary, sort_order,
-                    created_at, updated_at, completed_at, assignee, requirements, wave,
-                    parent_task_id, skill_slug
-             FROM tasks WHERE id = ?1",
-            id,
-        )
-        .fetch_optional(&self.pool)
-        .await?
-        .map(Task::try_from)
-        .transpose()
+        let mut conn = self.pool.acquire().await?;
+        task_in(&mut conn, &id.to_string()).await
     }
 
     /// A plan's tasks in run order.
@@ -296,13 +372,17 @@ impl Store {
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query_as!(
             TaskRow,
-            "SELECT id, plan_id, title, description, category, status, summary, sort_order,
-                    created_at, updated_at, completed_at, assignee, requirements, wave,
-                    parent_task_id, skill_slug
-             FROM tasks
-             WHERE plan_id = ?1 AND status IN ('IN_PROGRESS', 'PENDING', 'QUEUED')
-             ORDER BY status <> 'IN_PROGRESS', sort_order, created_at, id
-             LIMIT 1",
+            r#"SELECT t.id AS "id!", t.plan_id AS "plan_id!", t.title AS "title!", t.description,
+                      t.category, t.status AS "status!", t.summary, t.sort_order AS "sort_order!",
+                      t.created_at AS "created_at!", t.updated_at AS "updated_at!", t.completed_at,
+                      t.assignee, t.requirements AS "requirements!", t.wave, t.parent_task_id,
+                      t.skill_slug, r.id AS "review_id?", r.state AS "review_state?"
+               FROM tasks t
+               LEFT JOIN task_reviews r ON r.task_id = t.id
+                    AND r.state IN ('AWAITING', 'CHANGES_REQUESTED')
+               WHERE t.plan_id = ?1 AND t.status IN ('IN_PROGRESS', 'PENDING', 'QUEUED')
+               ORDER BY t.status <> 'IN_PROGRESS', t.sort_order, t.created_at, t.id
+               LIMIT 1"#,
             plan_id,
         )
         .fetch_optional(&mut *tx)
@@ -322,7 +402,9 @@ impl Store {
     }
 
     /// Apply a patch. A status in the patch also writes a [`TaskStatusChanged`] event row in the
-    /// same transaction, and publishes it to live subscribers once it has committed.
+    /// same transaction, and publishes it to live subscribers once it has committed. A status that
+    /// ends the task ends its review too: one at the gate is approved, and sent comments count as
+    /// addressed.
     pub async fn update_task(&self, id: TaskId, patch: TaskPatch) -> Result<Task, StoreError> {
         let id = id.to_string();
         let now = UnixMillis::now().0;
@@ -350,8 +432,7 @@ impl Store {
                 .ok_or(StoreError::NotFound("task"))?;
             check_parent(&mut tx, &plan_id, Some(&id), parent).await?;
         }
-        let row = sqlx::query_as!(
-            TaskRow,
+        let updated = sqlx::query!(
             r#"UPDATE tasks SET
                    title = coalesce(?2, title),
                    description = CASE WHEN ?3 THEN ?4 ELSE description END,
@@ -369,12 +450,7 @@ impl Store {
                        WHEN ?5 = 'COMPLETED' THEN coalesce(completed_at, ?9)
                        WHEN ?5 IS NOT NULL THEN NULL
                        ELSE completed_at END
-               WHERE id = ?1
-               RETURNING id AS "id!", plan_id AS "plan_id!", title AS "title!", description,
-                         category, status AS "status!", summary, sort_order AS "sort_order!",
-                         created_at AS "created_at!", updated_at AS "updated_at!", completed_at,
-                         assignee AS "assignee?", requirements AS "requirements!", wave AS "wave?",
-                         parent_task_id AS "parent_task_id?", skill_slug AS "skill_slug?""#,
+               WHERE id = ?1"#,
             id,
             patch.title,
             set_description,
@@ -396,34 +472,20 @@ impl Store {
             set_category,
             category,
         )
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(StoreError::NotFound("task"))?;
-        let task = Task::try_from(row)?;
+        .execute(&mut *tx)
+        .await?;
+        if updated.rows_affected() == 0 {
+            return Err(StoreError::NotFound("task"));
+        }
+        let review = match patch.status {
+            Some(status) if status.is_resolved() => close_review_in(&mut tx, &id, now).await?,
+            _ => None,
+        };
+        let task = task_in(&mut tx, &id)
+            .await?
+            .ok_or(StoreError::NotFound("task"))?;
         let event = if patch.status.is_some() {
-            let payload = serde_json::json!({ "status": task.status }).to_string();
-            let task_id = task.id.to_string();
-            let plan_id = task.plan_id.to_string();
-            let kind = STATUS_CHANGED;
-            let event_id = sqlx::query_scalar!(
-                r#"INSERT INTO events (kind, plan_id, task_id, payload, at)
-                   VALUES (?1, ?2, ?3, ?4, ?5)
-                   RETURNING id AS "id!""#,
-                kind,
-                plan_id,
-                task_id,
-                payload,
-                task.updated_at.0,
-            )
-            .fetch_one(&mut *tx)
-            .await?;
-            Some(TaskStatusChanged {
-                event_id,
-                task_id: task.id,
-                plan_id: task.plan_id,
-                status: task.status,
-                at: task.updated_at,
-            })
+            Some(status_event(&mut tx, &task).await?)
         } else {
             None
         };
@@ -432,6 +494,7 @@ impl Store {
         if let Some(event) = event {
             self.publish(event);
         }
+        self.publish_changes(review);
         if text_changed {
             self.wake_search();
         }

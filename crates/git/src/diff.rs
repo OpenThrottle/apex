@@ -139,71 +139,11 @@ async fn diff_with(
             ))
         })?;
     let (base_ref, note) = resolve_base(git, &top, base, cancel).await?;
-    let raw = git
-        .run(
-            &top,
-            &[
-                "diff",
-                "--raw",
-                "-z",
-                "-M",
-                "--no-color",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--ignore-submodules=none",
-                &base_ref,
-                "--",
-            ],
-            cancel,
-        )
-        .await?;
-    let patch = git
-        .run(
-            &top,
-            &[
-                "-c",
-                "core.quotePath=false",
-                "diff",
-                "--patch",
-                "-M",
-                "--no-color",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--ignore-submodules=none",
-                "--submodule=short",
-                "--src-prefix=a/",
-                "--dst-prefix=b/",
-                &base_ref,
-                "--",
-            ],
-            cancel,
-        )
-        .await?;
-    let entries = parse_raw(&raw);
-    let sections = split_sections(&patch);
-    if entries.len() != sections.len() {
-        return Err(GitError::Failed(
-            "git diff failed: the working tree changed while it was being read".to_owned(),
-        ));
-    }
     let mut budget = Budget {
         remaining: limits.lines,
         truncated: false,
     };
-    let mut files = Vec::with_capacity(entries.len());
-    for (entry, section) in entries.into_iter().zip(sections) {
-        let parsed = parse_section(&section, &mut budget);
-        files.push(FileDiff {
-            path: entry.path,
-            original_path: entry.original_path,
-            kind: entry.kind,
-            binary: parsed.binary,
-            additions: parsed.additions,
-            deletions: parsed.deletions,
-            hunks: parsed.hunks,
-            submodule: entry.submodule,
-        });
-    }
+    let mut files = tracked_files(git, &top, &[&base_ref], &mut budget, cancel).await?;
 
     let untracked = git
         .run(
@@ -239,6 +179,122 @@ async fn diff_with(
     })
 }
 
+/// Diff the commit `sha` against its first parent (a commit without one, against an empty tree),
+/// with the parser and the line limit [`diff`] has. `dir` is any folder of the repository: its
+/// working tree is not looked at.
+///
+/// # Errors
+/// [`GitError::Failed`] when `sha` names no commit here or git refuses, [`GitError::Cancelled`]
+/// when `cancel` fired, [`GitError::Spawn`] when git could not run.
+pub async fn diff_commit(
+    git: &Git,
+    dir: &Path,
+    sha: &str,
+    cancel: &CancellationToken,
+) -> Result<Diff, GitError> {
+    let verify = async |rev: String| {
+        let found = git
+            .output(
+                dir,
+                &["rev-parse", "--verify", "--quiet", "--end-of-options", &rev],
+                cancel,
+            )
+            .await?;
+        let name = found.stdout.trim().to_owned();
+        Ok::<_, GitError>((found.success && !name.is_empty()).then_some(name))
+    };
+    let commit = verify(format!("{sha}^{{commit}}"))
+        .await?
+        .ok_or_else(|| GitError::Failed(format!("commit {sha} is not in this repository")))?;
+    let base_ref = match verify(format!("{commit}^")).await? {
+        Some(parent) => parent,
+        None => empty_tree(git, dir, cancel).await?,
+    };
+    let mut budget = Budget {
+        remaining: MAX_DIFF_LINES,
+        truncated: false,
+    };
+    let files = tracked_files(git, dir, &[&base_ref, &commit], &mut budget, cancel).await?;
+    Ok(Diff {
+        base_ref,
+        files,
+        truncated: budget.truncated,
+        note: None,
+    })
+}
+
+/// What `git diff <revs>` says changed: one revision against the working tree, or two against
+/// each other.
+async fn tracked_files(
+    git: &Git,
+    dir: &Path,
+    revs: &[&str],
+    budget: &mut Budget,
+    cancel: &CancellationToken,
+) -> Result<Vec<FileDiff>, GitError> {
+    let mut raw_args = vec![
+        "diff",
+        "--raw",
+        "-z",
+        "-M",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--ignore-submodules=none",
+    ];
+    let mut patch_args = vec![
+        "-c",
+        "core.quotePath=false",
+        "diff",
+        "--patch",
+        "-M",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--ignore-submodules=none",
+        "--submodule=short",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+    ];
+    for args in [&mut raw_args, &mut patch_args] {
+        args.extend(revs);
+        args.push("--");
+    }
+    let raw = git.run(dir, &raw_args, cancel).await?;
+    let patch = git.run(dir, &patch_args, cancel).await?;
+    let entries = parse_raw(&raw);
+    let sections = split_sections(&patch);
+    if entries.len() != sections.len() {
+        return Err(GitError::Failed(
+            "git diff failed: the working tree changed while it was being read".to_owned(),
+        ));
+    }
+    Ok(entries
+        .into_iter()
+        .zip(sections)
+        .map(|(entry, section)| {
+            let parsed = parse_section(&section, budget);
+            FileDiff {
+                path: entry.path,
+                original_path: entry.original_path,
+                kind: entry.kind,
+                binary: parsed.binary,
+                additions: parsed.additions,
+                deletions: parsed.deletions,
+                hunks: parsed.hunks,
+                submodule: entry.submodule,
+            }
+        })
+        .collect())
+}
+
+async fn empty_tree(git: &Git, dir: &Path, cancel: &CancellationToken) -> Result<String, GitError> {
+    let empty = git
+        .run(dir, &["hash-object", "-t", "tree", "--stdin"], cancel)
+        .await?;
+    Ok(empty.trim().to_owned())
+}
+
 /// The ref to compare against, and a note when it is not the one asked for.
 async fn resolve_base(
     git: &Git,
@@ -247,11 +303,8 @@ async fn resolve_base(
     cancel: &CancellationToken,
 ) -> Result<(String, Option<String>), GitError> {
     if !resolves(git, top, "HEAD", cancel).await {
-        let empty = git
-            .run(top, &["hash-object", "-t", "tree", "--stdin"], cancel)
-            .await?;
         return Ok((
-            empty.trim().to_owned(),
+            empty_tree(git, top, cancel).await?,
             Some("the repository has no commits yet; compared against an empty tree".to_owned()),
         ));
     }
@@ -578,6 +631,53 @@ mod tests {
             .iter()
             .find(|f| f.path == path)
             .unwrap_or_else(|| panic!("{path} in {:?}", d.files))
+    }
+
+    #[tokio::test]
+    async fn a_commits_diff_is_against_its_parent_and_ignores_the_working_tree() {
+        let dir = repo();
+        let p = dir.path();
+        let rev = |rev: &str| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(p)
+                .args(["rev-parse", rev])
+                .output()
+                .expect("git");
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        let commit = async |sha: &str| {
+            diff_commit(&Git::new("git"), p, sha, &CancellationToken::new()).await
+        };
+        write(p, "keep", "one\ntwo\n");
+        sh(p, &["add", "-A"]);
+        sh(p, &["commit", "-q", "-m", "more"]);
+        let first = rev("HEAD");
+        write(p, "keep", "one\n2\n");
+        sh(p, &["commit", "-qam", "change it"]);
+        let second = rev("HEAD");
+        write(p, "keep", "dirty\n");
+        write(p, "untracked", "x\n");
+
+        let d = commit(&second).await.expect("diff");
+        assert_eq!(d.base_ref, first);
+        assert_eq!(d.files.len(), 1, "{:?}", d.files);
+        let keep = file(&d, "keep");
+        assert_eq!((keep.additions, keep.deletions), (1, 1));
+        let added: Vec<&str> = keep.hunks[0]
+            .lines
+            .iter()
+            .filter(|l| l.kind == LineKind::Added)
+            .map(|l| l.text.as_str())
+            .collect();
+        assert_eq!(added, ["2"]);
+
+        // The root commit has no parent: all of it is added.
+        let root = commit(&rev("HEAD~2")).await.expect("root diff");
+        assert!(!root.files.is_empty());
+        assert!(root.files.iter().all(|f| f.kind == ChangeKind::Added));
+        assert!(commit(&"0".repeat(40)).await.is_err());
+        assert!(commit("--output=x").await.is_err());
     }
 
     #[tokio::test]

@@ -55,6 +55,7 @@ use crate::session_commands::SessionCommand;
 use crate::settings;
 use crate::skill_library;
 use crate::source_control;
+use crate::task_changes;
 use crate::task_panel;
 use crate::textgen_settings;
 use crate::usage;
@@ -281,6 +282,7 @@ pub(crate) async fn perform<C: AppClient>(
                         .into_iter()
                         .map(|t| TaskSnapshot {
                             id: t.id,
+                            in_review: t.in_review(),
                             title: t.title,
                             status: t.status,
                             wave: t.wave,
@@ -447,6 +449,74 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::TaskPanel(event));
+        }
+        Effect::LoadTaskChanges {
+            task_id,
+            sha,
+            generation,
+        } => {
+            let outcome = tokio::try_join!(
+                client.task_changes(task_id, sha),
+                client.task_review_get(task_id)
+            );
+            if let Err(failure) = &outcome {
+                out.failed(failure);
+            }
+            out.send(Event::TaskChanges(task_changes::Event::Loaded {
+                generation,
+                outcome,
+            }));
+        }
+        Effect::AddTaskComment { task_id, comment } => {
+            let outcome = client.task_review_add_comment(task_id, comment).await;
+            if let Err(failure) = &outcome {
+                out.failed(failure);
+            }
+            out.send(Event::TaskChanges(task_changes::Event::CommentSaved {
+                task_id,
+                outcome,
+            }));
+        }
+        Effect::UpdateTaskComment { task_id, id, body } => {
+            let outcome = client.task_review_update_comment(id, body).await;
+            if let Err(failure) = &outcome {
+                out.failed(failure);
+            }
+            out.send(Event::TaskChanges(task_changes::Event::CommentSaved {
+                task_id,
+                outcome,
+            }));
+        }
+        Effect::SendTaskReview { task_id } => {
+            let outcome = client.task_review_send(task_id).await.map(|_| ());
+            if let Err(failure) = &outcome {
+                out.failed(failure);
+            }
+            out.send(Event::TaskChanges(task_changes::Event::Sent {
+                task_id,
+                outcome,
+            }));
+        }
+        Effect::ApproveTaskReview { task_id } => {
+            let outcome = client.task_review_approve(task_id).await.map(|_| ());
+            if let Err(failure) = &outcome {
+                out.failed(failure);
+            }
+            out.send(Event::TaskChanges(task_changes::Event::Approved {
+                task_id,
+                outcome,
+            }));
+        }
+        Effect::DeleteTaskComment { task_id, id } => {
+            let outcome = client.task_review_delete_comment(id).await;
+            if let Err(failure) = &outcome {
+                out.failed(failure);
+            }
+            out.send(Event::TaskChanges(task_changes::Event::CommentDeleted {
+                task_id,
+                id,
+                outcome,
+            }));
         }
         Effect::SetTaskStatus {
             plan_id,

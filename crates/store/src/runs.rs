@@ -728,6 +728,26 @@ impl Store {
         self.require_run(id).await
     }
 
+    /// The run has no task left to work and is about to squash and push: stamp it, so a task's
+    /// review is not sent behind the push ([`Store::send_task_review`]). `false`, with nothing
+    /// written, while a task of its plan is open: the caller works that first.
+    pub async fn begin_run_finishing(&self, id: RunId) -> Result<bool, StoreError> {
+        let id = id.to_string();
+        let now = UnixMillis::now().0;
+        let stamped = sqlx::query!(
+            "UPDATE plan_runs SET finishing_at = ?2, updated_at = ?2
+             WHERE id = ?1 AND NOT EXISTS (
+                 SELECT 1 FROM tasks t
+                 WHERE t.plan_id = plan_runs.plan_id
+                   AND t.status IN ('IN_PROGRESS', 'PENDING', 'QUEUED'))",
+            id,
+            now,
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(stamped.rows_affected() > 0)
+    }
+
     /// Settle `STALE` the open runs nothing is going to finish, and return them.
     ///
     /// Two cases, one `UPDATE` each, so each is atomic against a racing settle:

@@ -109,7 +109,10 @@ impl Service {
             .ok_or_else(|| ApiError::NotFound(format!("chat {chat_id}")).into())
     }
 
-    async fn primary_path_of(&self, repository: RepositoryId) -> RpcResult<Option<PathBuf>> {
+    pub(crate) async fn primary_path_of(
+        &self,
+        repository: RepositoryId,
+    ) -> RpcResult<Option<PathBuf>> {
         Ok(self
             .store
             .list_checkouts(Some(repository))

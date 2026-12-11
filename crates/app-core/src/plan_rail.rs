@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use ot_client::domain::{RunStatus, Task, WorkStatus};
 
-use crate::common::Tone;
+use crate::common::{IN_REVIEW, Tone};
 use crate::rail::{RailGroupView, RailRowView, RailView};
 
 /// Whether a task has reached an end: nothing is left to wait for.
@@ -54,6 +54,8 @@ pub struct RailTask<'a> {
     pub id: &'a str,
     pub title: &'a str,
     pub status: WorkStatus,
+    /// Its work waits for the reviewer.
+    pub in_review: bool,
     pub wave: Option<i64>,
     pub sort_order: i64,
 }
@@ -74,6 +76,7 @@ pub fn plan_task_rail(
             id,
             title: &t.title,
             status: t.status,
+            in_review: t.in_review(),
             wave: t.wave,
             sort_order: t.sort_order,
         })
@@ -111,7 +114,9 @@ pub fn rail_of(
             });
         }
         let stalled = run_stale && task.status == WorkStatus::InProgress;
-        let (tone, status) = if stalled {
+        let (tone, status) = if task.in_review && !is_finished(task.status) {
+            (Tone::Warning, Some(IN_REVIEW.to_owned()))
+        } else if stalled {
             (Tone::Warning, Some("Stalled".to_owned()))
         } else {
             (

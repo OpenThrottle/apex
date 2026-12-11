@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE task_reviews SET state = 'CHANGES_REQUESTED', message_id = ?2 WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "880309b3a6952c858c4a77f261192c2b40cc09e8cb411c4460baed4dba80f3de"
+}

@@ -37,6 +37,7 @@ mod settings;
 mod skills;
 mod source_control;
 mod system;
+mod task_review;
 mod textgen;
 mod usage;
 mod wake;
@@ -63,16 +64,17 @@ use ot_domain::{
     LinearTeam, LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId, LoopListKind,
     McpField, McpScope, McpTransport, MessageKind, MessageStatus, NewCheckout, NewIssue, NewNote,
     NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask,
-    Note, NoteId, NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft, PlanId, PlanIssueLink,
-    PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction, ProjectActionId,
-    ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch,
+    NewTaskReviewComment, Note, NoteId, NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft,
+    PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction,
+    ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch,
     PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId,
     RepositoryPatch, ResolvedCheckout, ResolvedLoopCommands, ResolvedSetting, RunId, RunMcpServer,
     RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec,
     SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, SkillCallEntry, SkillName,
-    SkillScope, SkillVisibility, Task, TaskDraft, TaskId, TaskPatch, TurnEdit, UnixMillis,
-    UsageRange, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind,
-    WorktreeCommands, WorktreeSettingsPatch,
+    SkillScope, SkillVisibility, Task, TaskDraft, TaskId, TaskPatch, TaskReviewComment,
+    TaskReviewCommentId, TaskReviewRound, TurnEdit, UnixMillis, UsageRange, WorkArtifact,
+    WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
+    WorktreeSettingsPatch,
 };
 
 pub use actions::{
@@ -164,6 +166,7 @@ pub use skills::{
 };
 pub use source_control::{ForgeAuth, ForgeRow, Resolved, SourceControlStatus, VcsRow, VcsState};
 pub use system::{DaemonInfo, ModelCacheInfo, PairedDevices};
+pub use task_review::{TaskChanges, TaskCommit, TaskReview};
 pub use textgen::{
     TextGenConfig, TextGenKey, TextGenMode, TextGenProvider, TextGenState, TextGenTest,
     TextGenUpdate, TextGeneration,
@@ -488,8 +491,54 @@ pub trait OtApi {
     #[method(name = "task.next", param_kind = map)]
     async fn task_next(&self, plan_id: PlanId) -> RpcResult<NextTask>;
 
+    /// Apply a patch. Ending a task ends its review: one waiting at the gate is approved, which an
+    /// agent may not do (`INVALID`).
     #[method(name = "task.update", param_kind = map)]
     async fn task_update(&self, id: TaskId, patch: TaskPatch) -> RpcResult<Task>;
+
+    /// A task's own commits, newest first, and the diff of `sha` (the newest by default) against
+    /// its parent. They are the commits the OT Loop recorded as it made them; for work from
+    /// before it recorded any, the commits on the plan's latest run's branch whose footers name
+    /// this task and no other.
+    #[method(name = "task.changes", param_kind = map)]
+    async fn task_changes(&self, id: TaskId, sha: Option<String>) -> RpcResult<TaskChanges>;
+
+    /// A task's review: its comments, drafts and those already sent to the agent, and its rounds.
+    #[method(name = "taskReview.get", param_kind = map)]
+    async fn task_review_get(&self, task_id: TaskId) -> RpcResult<TaskReview>;
+
+    /// Write a draft comment on a line of one of the task's commits.
+    #[method(name = "taskReview.addComment", param_kind = map)]
+    async fn task_review_add_comment(
+        &self,
+        task_id: TaskId,
+        comment: NewTaskReviewComment,
+    ) -> RpcResult<TaskReviewComment>;
+
+    /// Change a draft comment's text. One already sent is `INVALID`.
+    #[method(name = "taskReview.updateComment", param_kind = map)]
+    async fn task_review_update_comment(
+        &self,
+        id: TaskReviewCommentId,
+        body: String,
+    ) -> RpcResult<TaskReviewComment>;
+
+    /// Delete a draft comment. One already sent is `INVALID`.
+    #[method(name = "taskReview.deleteComment", param_kind = map)]
+    async fn task_review_delete_comment(&self, id: TaskReviewCommentId) -> RpcResult<()>;
+
+    /// Send every draft comment of the task to its agent, as one `STEER` message for that task,
+    /// and return the round. The agent addresses them in a new commit on the same task: at the
+    /// gate in the run that waits there, otherwise in the plan's next turn, the task being
+    /// `PENDING` again. `INVALID`, with the reason, when there are no drafts, the last comments
+    /// are not answered yet, or the plan's latest run is finishing or has a pull request.
+    #[method(name = "taskReview.send", param_kind = map)]
+    async fn task_review_send(&self, task_id: TaskId) -> RpcResult<TaskReviewRound>;
+
+    /// Let a task through its plan's review gate: it is `COMPLETED` and a waiting run goes on.
+    /// `INVALID` when the task is not waiting for a review.
+    #[method(name = "taskReview.approve", param_kind = map)]
+    async fn task_review_approve(&self, task_id: TaskId) -> RpcResult<Task>;
 
     /// Delete a plan and, with it, its tasks, runs, sessions, output and messages.
     #[method(name = "plan.delete", param_kind = map)]

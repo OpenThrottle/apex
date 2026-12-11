@@ -1,5 +1,6 @@
-//! A plan's run configuration as the plan detail edits it: the driver, model and effort in the
-//! `run` section of the plan's `run_config` JSON. Every other key of the JSON is left as it is.
+//! A plan's run configuration as the plan detail edits it: the driver, model, effort and review
+//! gate in the `run` section of the plan's `run_config` JSON. Every other key of the JSON is left
+//! as it is.
 //!
 //! ```json
 //! { "run": { "driver": "codex", "model": "gpt-6-luna", "effort": "high", "remote": "origin" } }
@@ -16,12 +17,14 @@ use crate::composer::{ChoiceView, DEFAULT_DRIVER};
 /// What the picker value for "no choice" is: an empty id.
 pub const AUTOMATIC: &str = "";
 
-/// The driver, model and effort of a plan's runs; `None` is unset.
+/// The driver, model and effort of a plan's runs, `None` unset, and whether each task is reviewed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RunSettings {
     pub driver: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// Wait after each task until its work is approved (`reviewEachTask`).
+    pub review_each_task: bool,
 }
 
 fn text(section: Option<&Value>, key: &str) -> Option<String> {
@@ -53,6 +56,10 @@ impl RunSettings {
             driver: text(run, "driver"),
             model: text(run, "model"),
             effort: text(run, "effort"),
+            review_each_task: run
+                .and_then(|run| run.get("reviewEachTask"))
+                .and_then(Value::as_bool)
+                .unwrap_or_default(),
         }
     }
 
@@ -87,6 +94,11 @@ impl RunSettings {
                     run.remove(key);
                 }
             }
+        }
+        if self.review_each_task {
+            run.insert("reviewEachTask".to_owned(), json!(true));
+        } else {
+            run.remove("reviewEachTask");
         }
         root.insert("run".to_owned(), Value::Object(run));
         Value::Object(root)
@@ -156,6 +168,7 @@ mod tests {
                 driver: None,
                 model: Some("opus".to_owned()),
                 effort: None,
+                review_each_task: false,
             }
         );
         assert_eq!(settings.driver_id(), "claude");
@@ -163,10 +176,23 @@ mod tests {
             driver: Some("codex".to_owned()),
             model: None,
             effort: Some("high".to_owned()),
+            review_each_task: false,
         };
         assert_eq!(
             next.merged_into(Some(&config)),
             json!({"version": 2, "run": {"remote": "origin", "driver": "codex", "effort": "high"}})
+        );
+        let reviewed = RunSettings {
+            review_each_task: true,
+            ..RunSettings::default()
+        };
+        let saved = reviewed.merged_into(None);
+        assert_eq!(saved, json!({"run": {"reviewEachTask": true}}));
+        assert_eq!(RunSettings::from_config(Some(&saved)), reviewed);
+        assert_eq!(
+            RunSettings::default().merged_into(Some(&saved)),
+            json!({"run": {}}),
+            "off leaves no key"
         );
         assert_eq!(RunSettings::default().merged_into(None), json!({"run": {}}));
         assert_eq!(

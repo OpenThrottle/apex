@@ -114,6 +114,9 @@ pub struct PlanListItem {
     /// The plan's newest run, by creation; none for a plan never run.
     #[serde(default)]
     pub latest_run: Option<PlanLatestRun>,
+    /// Those of `tasks` whose work waits for the reviewer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub in_review: Vec<TaskId>,
 }
 
 /// What a plan list row needs of the plan's newest run.

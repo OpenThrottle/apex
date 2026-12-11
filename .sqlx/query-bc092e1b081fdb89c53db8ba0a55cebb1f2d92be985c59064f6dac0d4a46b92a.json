@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO task_reviews (id, plan_id, task_id, run_id, state, created_at)\n         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "bc092e1b081fdb89c53db8ba0a55cebb1f2d92be985c59064f6dac0d4a46b92a"
+}

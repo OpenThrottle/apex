@@ -18,6 +18,9 @@ pub struct PromptInput<'a> {
     pub validation: &'a [String],
     /// The commands the runner runs on the plan's final head: empty unless this is the last task.
     pub final_validation: &'a [String],
+    /// The task's work is already committed, and this turn answers the reviewer's comments on it,
+    /// which are among `messages`.
+    pub answers_review: bool,
 }
 
 /// The task prompt.
@@ -30,6 +33,7 @@ pub fn build_prompt(input: PromptInput<'_>) -> String {
         messages,
         validation,
         final_validation,
+        answers_review,
     } = input;
     let mut prompt = String::from(
         "You are working one task from a plan, inside a git worktree at the repository root.\n",
@@ -65,6 +69,13 @@ pub fn build_prompt(input: PromptInput<'_>) -> String {
             );
         }
     }
+    if answers_review {
+        prompt.push_str(
+            "\n# Review\nThis task is already done and its work is committed on this branch. The \
+             reviewer sent comments on it, quoted below with the line each is about. This turn is \
+             to address every one, and only those: do not start the task over.\n",
+        );
+    }
     if !messages.is_empty() {
         prompt.push_str(
             "\n# Operator guidance\nA STEER overrides the task where they conflict; a QUEUE adds \
@@ -86,10 +97,15 @@ pub fn build_prompt(input: PromptInput<'_>) -> String {
          CLAUDE.md where they apply.\n\
          - Run a long command (a build, a test suite) in the foreground, with a timeout long \
          enough for it to finish. Do not run it in the background, schedule a wake-up, or end \
-         your turn to wait while a command you need is still running.\n\
-         - When you are done, reply with one short paragraph saying what you changed: it becomes \
-         the task's summary.\n",
+         your turn to wait while a command you need is still running.\n",
     );
+    prompt.push_str(if answers_review {
+        "- When you are done, reply with one short paragraph saying how you addressed each \
+         comment: it is shown to the reviewer.\n"
+    } else {
+        "- When you are done, reply with one short paragraph saying what you changed: it becomes \
+         the task's summary.\n"
+    });
     if !validation.is_empty() {
         let _ = writeln!(
             prompt,
@@ -220,6 +236,7 @@ mod tests {
             wave: None,
             parent_task_id: None,
             skill_slug: None,
+            review: None,
         }
     }
 
@@ -233,6 +250,7 @@ mod tests {
             plan_id: plan.id,
             kind: MessageKind::Steer,
             body: "Use LF line endings.".to_owned(),
+            task_id: None,
             status: MessageStatus::Delivered,
             delivered_to_run_id: None,
             delivered_to_task_id: None,
@@ -246,6 +264,7 @@ mod tests {
             messages: std::slice::from_ref(&message),
             validation: &[],
             final_validation: &[],
+            answers_review: false,
         });
         for expected in [
             "# Plan\nGreet\n\nSay hello in files.",
@@ -274,6 +293,7 @@ mod tests {
             messages: &[],
             validation: &[],
             final_validation: &[],
+            answers_review: false,
         });
         assert!(!prompt.contains("# Acceptance criteria"));
         assert!(!prompt.contains("# Done so far"));
@@ -293,6 +313,7 @@ mod tests {
             messages: &[],
             validation,
             final_validation,
+            answers_review: false,
         };
         let prompt = build_prompt(input(&validation, &last));
         for expected in [
@@ -327,6 +348,7 @@ mod tests {
             messages: &[],
             validation: &[],
             final_validation: &[],
+            answers_review: false,
         });
         assert!(
             prompt.contains(

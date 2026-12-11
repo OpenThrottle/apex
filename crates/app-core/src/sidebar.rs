@@ -218,6 +218,8 @@ impl LivePlans {
                 let total = row.tasks.len() as u32;
                 let note = if stalled {
                     "Lost".to_owned()
+                } else if state.kind == PlanStateKind::InReview {
+                    "Review".to_owned()
                 } else if needs_you {
                     "Blocked".to_owned()
                 } else {
@@ -490,6 +492,7 @@ mod tests {
             plan,
             tasks: tasks.iter().map(|s| (TaskId::new_v7(), *s)).collect(),
             task_titles: tasks.iter().map(|_| String::new()).collect(),
+            in_review: Vec::new(),
             latest_run: run.map(|status| PlanLatestRun {
                 status,
                 branch: None,

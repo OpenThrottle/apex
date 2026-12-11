@@ -10,10 +10,11 @@ use ot_client::domain::{
     DiscoveryReport, ForgeKind, HideReason, Issue, IssueComment, IssueCounts, IssueFilter,
     IssueLabel, IssueMilestone, IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind,
     IssueTransition, IssueType, IssueUser, JiraProject, JobId, LinearTeam, LinkedWork, McpField,
-    McpScope, McpTransport, NewIssue, NewProjectAction, NewProjectRemote, ProjectAction,
-    ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId, PublishedRepository,
-    RemoteOwner, RemoteRepository, SearchSource, SettingKey, SettingsScope, SkillName, SkillScope,
-    SkillVisibility, WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
+    McpScope, McpTransport, NewIssue, NewProjectAction, NewProjectRemote, NewTaskReviewComment,
+    ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId,
+    PublishedRepository, RemoteOwner, RemoteRepository, SearchSource, SettingKey, SettingsScope,
+    SkillName, SkillScope, SkillVisibility, TaskReviewComment, TaskReviewCommentId,
+    TaskReviewRound, WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
 };
 use ot_client::domain::{
     AgentClient, AgentClientId, AgentStatus, AgentTier, Attachment, AttachmentId, AvatarMime,
@@ -45,6 +46,7 @@ use ot_client::{
     TurnSettings, UsageSummary, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry,
     WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState, codes,
 };
+use ot_client::{TaskChanges, TaskReview};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -449,6 +451,38 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         plan_id: PlanId,
     ) -> impl Future<Output = Fallible<Vec<PlanMessage>>> + Send;
+    /// A task's commits and one's diff, the newest's without `sha` (`task.changes`).
+    fn task_changes(
+        &self,
+        id: TaskId,
+        sha: Option<String>,
+    ) -> impl Future<Output = Fallible<TaskChanges>> + Send;
+    /// A task's review comments (`taskReview.get`).
+    fn task_review_get(&self, id: TaskId) -> impl Future<Output = Fallible<TaskReview>> + Send;
+    /// Write a draft comment (`taskReview.addComment`).
+    fn task_review_add_comment(
+        &self,
+        id: TaskId,
+        comment: NewTaskReviewComment,
+    ) -> impl Future<Output = Fallible<TaskReviewComment>> + Send;
+    /// Change a draft comment (`taskReview.updateComment`).
+    fn task_review_update_comment(
+        &self,
+        id: TaskReviewCommentId,
+        body: String,
+    ) -> impl Future<Output = Fallible<TaskReviewComment>> + Send;
+    /// Delete a draft comment (`taskReview.deleteComment`).
+    fn task_review_send(
+        &self,
+        id: TaskId,
+    ) -> impl Future<Output = Fallible<TaskReviewRound>> + Send;
+
+    fn task_review_approve(&self, id: TaskId) -> impl Future<Output = Fallible<Task>> + Send;
+
+    fn task_review_delete_comment(
+        &self,
+        id: TaskReviewCommentId,
+    ) -> impl Future<Output = Fallible<()>> + Send;
     /// Move one task to `status` (`task.update`).
     fn task_set_status(
         &self,
@@ -2054,6 +2088,56 @@ impl AppClient for ot_client::Client {
 
     async fn message_list(&self, plan_id: PlanId) -> Fallible<Vec<PlanMessage>> {
         OtApiClient::message_list(self, plan_id, None)
+            .await
+            .map_err(failure)
+    }
+
+    async fn task_changes(&self, id: TaskId, sha: Option<String>) -> Fallible<TaskChanges> {
+        OtApiClient::task_changes(self, id, sha)
+            .await
+            .map_err(failure)
+    }
+
+    async fn task_review_get(&self, id: TaskId) -> Fallible<TaskReview> {
+        OtApiClient::task_review_get(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn task_review_add_comment(
+        &self,
+        id: TaskId,
+        comment: NewTaskReviewComment,
+    ) -> Fallible<TaskReviewComment> {
+        OtApiClient::task_review_add_comment(self, id, comment)
+            .await
+            .map_err(failure)
+    }
+
+    async fn task_review_update_comment(
+        &self,
+        id: TaskReviewCommentId,
+        body: String,
+    ) -> Fallible<TaskReviewComment> {
+        OtApiClient::task_review_update_comment(self, id, body)
+            .await
+            .map_err(failure)
+    }
+
+    async fn task_review_send(&self, id: TaskId) -> Fallible<TaskReviewRound> {
+        OtApiClient::task_review_send(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn task_review_approve(&self, id: TaskId) -> Fallible<Task> {
+        OtApiClient::task_review_approve(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn task_review_delete_comment(&self, id: TaskReviewCommentId) -> Fallible<()> {
+        OtApiClient::task_review_delete_comment(self, id)
             .await
             .map_err(failure)
     }

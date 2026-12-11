@@ -94,6 +94,9 @@ pub struct PlanMessage {
     pub plan_id: PlanId,
     pub kind: MessageKind,
     pub body: String,
+    /// The one task it is for (plan 01a263bd); none is for whichever task claims next.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<TaskId>,
     pub status: MessageStatus,
     pub delivered_to_run_id: Option<RunId>,
     pub delivered_to_task_id: Option<TaskId>,

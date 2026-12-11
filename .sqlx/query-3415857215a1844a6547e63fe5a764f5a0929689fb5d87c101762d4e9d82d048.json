@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT repository_id AS \"repository_id!\", sha AS \"sha!\"\n               FROM task_commits WHERE task_id = ?1 ORDER BY created_at, rowid",
+  "describe": {
+    "columns": [
+      {
+        "name": "repository_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_commits",
+            "name": "repository_id"
+          }
+        }
+      },
+      {
+        "name": "sha!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_commits",
+            "name": "sha"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "3415857215a1844a6547e63fe5a764f5a0929689fb5d87c101762d4e9d82d048"
+}

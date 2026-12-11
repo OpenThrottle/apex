@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Patch, PlanId, TaskId, UnixMillis, WorkStatus};
+use crate::{OpenTaskReview, Patch, PlanId, TaskId, TaskReviewState, UnixMillis, WorkStatus};
 
 /// One acceptance criterion. Usually text, but any JSON value is kept as given: v1 stored any
 /// JSON here, and some plans keep structured items (a post's text, date and media) that an agent
@@ -44,6 +44,19 @@ pub struct Task {
     /// The task this one was split from or hooks onto, in the same plan.
     pub parent_task_id: Option<TaskId>,
     pub skill_slug: Option<String>,
+    /// The unresolved round of its review (plan 01a263bd): waiting for the reviewer, or for the
+    /// agent to answer their comments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<OpenTaskReview>,
+}
+
+impl Task {
+    /// Its work waits for the reviewer: what a UI calls "In review".
+    #[must_use]
+    pub fn in_review(&self) -> bool {
+        self.review
+            .is_some_and(|review| review.state == TaskReviewState::Awaiting)
+    }
 }
 
 /// What a caller supplies to create a task. Without a `sort_order` it goes after the plan's last

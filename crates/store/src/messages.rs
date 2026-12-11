@@ -3,6 +3,7 @@
 use ot_api::domain::{
     MessageId, MessageKind, MessageStatus, PlanId, PlanMessage, RunId, TaskId, UnixMillis,
 };
+use sqlx::SqliteConnection;
 
 use crate::tasks::ensure_task_in_plan;
 use crate::{Store, StoreError};
@@ -13,6 +14,7 @@ struct MessageRow {
     plan_id: String,
     kind: String,
     body: String,
+    task_id: Option<String>,
     status: String,
     delivered_to_run_id: Option<String>,
     delivered_to_task_id: Option<String>,
@@ -29,6 +31,10 @@ impl TryFrom<MessageRow> for PlanMessage {
             plan_id: row.plan_id.parse().map_err(StoreError::corrupt)?,
             kind: row.kind.parse().map_err(StoreError::corrupt)?,
             body: row.body,
+            task_id: row
+                .task_id
+                .map(|id| id.parse().map_err(StoreError::corrupt))
+                .transpose()?,
             status: row.status.parse().map_err(StoreError::corrupt)?,
             delivered_to_run_id: row
                 .delivered_to_run_id
@@ -44,7 +50,49 @@ impl TryFrom<MessageRow> for PlanMessage {
     }
 }
 
+/// Leave a pending message for one task of the plan (see [`Store::claim_messages`]).
+pub(crate) async fn post_task_message_in(
+    conn: &mut SqliteConnection,
+    plan_id: &str,
+    task_id: &str,
+    kind: MessageKind,
+    body: &str,
+    now: i64,
+) -> Result<MessageId, StoreError> {
+    let id = MessageId::new_v7();
+    let id_text = id.to_string();
+    let kind = kind.as_str();
+    sqlx::query!(
+        "INSERT INTO plan_messages (id, plan_id, task_id, kind, body, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        id_text,
+        plan_id,
+        task_id,
+        kind,
+        body,
+        now,
+    )
+    .execute(conn)
+    .await?;
+    Ok(id)
+}
+
 impl Store {
+    pub async fn get_message(&self, id: MessageId) -> Result<Option<PlanMessage>, StoreError> {
+        let id = id.to_string();
+        sqlx::query_as!(
+            MessageRow,
+            "SELECT id, plan_id, kind, body, task_id, status, delivered_to_run_id,
+                    delivered_to_task_id, created_at, delivered_at
+             FROM plan_messages WHERE id = ?1",
+            id,
+        )
+        .fetch_optional(&self.pool)
+        .await?
+        .map(PlanMessage::try_from)
+        .transpose()
+    }
+
     /// Leave a pending message for the plan.
     pub async fn post_message(
         &self,
@@ -61,7 +109,7 @@ impl Store {
             r#"INSERT INTO plan_messages (id, plan_id, kind, body, created_at)
                VALUES (?1, ?2, ?3, ?4, ?5)
                RETURNING id AS "id!", plan_id AS "plan_id!", kind AS "kind!", body AS "body!",
-                         status AS "status!", delivered_to_run_id, delivered_to_task_id,
+                         task_id, status AS "status!", delivered_to_run_id, delivered_to_task_id,
                          created_at AS "created_at!", delivered_at"#,
             id,
             plan_id,
@@ -86,7 +134,7 @@ impl Store {
         let status = status.map(MessageStatus::as_str);
         sqlx::query_as!(
             MessageRow,
-            "SELECT id, plan_id, kind, body, status, delivered_to_run_id, delivered_to_task_id,
+            "SELECT id, plan_id, kind, body, task_id, status, delivered_to_run_id, delivered_to_task_id,
                     created_at, delivered_at
              FROM plan_messages
              WHERE plan_id = ?1 AND (?2 IS NULL OR status = ?2)
@@ -102,7 +150,8 @@ impl Store {
     }
 
     /// Deliver every pending message of the plan to `run_id` / `task_id` and return them, steers
-    /// before queues, oldest first.
+    /// before queues, oldest first. A message for one task is delivered only to a claim naming that
+    /// task; any other claim leaves it pending.
     ///
     /// The delivery is one `UPDATE ... WHERE status = 'PENDING' RETURNING`: SQLite runs writes one
     /// at a time, so a second claim, racing the first, finds nothing pending and gets nothing.
@@ -137,8 +186,10 @@ impl Store {
                SET status = 'DELIVERED', delivered_at = ?2, delivered_to_run_id = ?3,
                    delivered_to_task_id = ?4
                WHERE plan_id = ?1 AND status = 'PENDING'
+                 AND (task_id IS NULL OR task_id = ?4)
                RETURNING id AS "id!", plan_id AS "plan_id!", kind AS "kind!", body AS "body!",
-                         status AS "status!", delivered_to_run_id AS "delivered_to_run_id?",
+                         task_id AS "target?", status AS "status!",
+                         delivered_to_run_id AS "delivered_to_run_id?",
                          delivered_to_task_id AS "delivered_to_task_id?",
                          created_at AS "created_at!", delivered_at AS "delivered_at?",
                          rowid AS "seq!: i64""#,
@@ -165,6 +216,7 @@ impl Store {
                     plan_id: row.plan_id,
                     kind: row.kind,
                     body: row.body,
+                    task_id: row.target,
                     status: row.status,
                     delivered_to_run_id: row.delivered_to_run_id,
                     delivered_to_task_id: row.delivered_to_task_id,

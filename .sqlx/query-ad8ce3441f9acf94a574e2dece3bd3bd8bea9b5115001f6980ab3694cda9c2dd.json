@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE plans SET status = 'PENDING', completed_at = NULL, updated_at = ?2\n                 WHERE id = ?1 AND status = 'COMPLETED'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "ad8ce3441f9acf94a574e2dece3bd3bd8bea9b5115001f6980ab3694cda9c2dd"
+}

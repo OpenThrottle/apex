@@ -111,9 +111,10 @@ use ot_app_core::{
     StackAction, StackActionView, StackAddSlotView, StackCountsView, StackFilterState, StackGroup,
     StackGroupView, StackNodeKind, StackNodeState, StackNodeView, StackPanelView, StackRowView,
     StackStatView, StackTreeItemView, StackTreeRowView, StagedIssueView, StartProblemView,
-    StepperView, SwatchView, Tab, TabEntry, TargetChoiceView, TargetGroupView, TaskDetailRowView,
-    TaskDetailView, TaskGroupView, TaskMessageView, TaskPanelView, TaskRefView, TaskRowView,
-    TaskTab, TerminalBytes, TerminalCloseConfirmView, TerminalPanelView, TerminalSearchHit,
+    StepperView, SwatchView, Tab, TabEntry, TargetChoiceView, TargetGroupView, TaskChangesInput,
+    TaskChangesView, TaskCommitView, TaskDetailRowView, TaskDetailView, TaskGroupView,
+    TaskMessageView, TaskPanelView, TaskRefView, TaskReviewBarView, TaskRowView, TaskTab,
+    TerminalBytes, TerminalCloseConfirmView, TerminalPanelView, TerminalSearchHit,
     TerminalSearchView, TerminalTabView, TerminalView, TextGenChoiceView, TextGenInput,
     TextGenRowView, TextGenSettingsView, TextGenTestView, TextScale, ToastActionView, ToastTone,
     ToastView, TokenRow, Tone, ToolCallView, ToolCategory, ToolbarActionView, ToolbarMenuView,
@@ -160,12 +161,13 @@ use ot_app_core::{
     ChangeGroupView, ChangedFileView, ChangesBaseChoice, ChangesBaseOptionView, ChangesInput,
     ChangesReviewView, ChangesView, DiffHunkView, DiffLineKindView, DiffLineView, FolderInput,
     FolderRefusalView, FolderRemoveConfirmView, FolderResultView, FolderRowView, GroupResultView,
-    ProjectFoldersView, PullRequestLinkView, ReviewCommentView, ReviewDirView, ReviewFileView,
-    ReviewProgressView, ReviewRepositoryView, ReviewSelectedView, ReviewTabView, RewindInput,
-    RewindRepoView, RewindResultView, RewindScopeView, RewindStage, RewindUndoRowView, RewindView,
-    RewoundRepoView, ThreadRepositoriesInput, ThreadRepositoriesView, ThreadRepositoryChipView,
-    ThreadRepositoryChoiceView, ThreadRepositoryPickerView, WorktreeCommandRowView,
-    WorktreeCommandsView, WorktreePickerView, WorktreePromptView, WorktreeRepositoryView,
+    LineCommentView, ProjectFoldersView, PullRequestLinkView, ReviewCommentView, ReviewDirView,
+    ReviewFileView, ReviewProgressView, ReviewRepositoryView, ReviewSelectedView, ReviewTabView,
+    RewindInput, RewindRepoView, RewindResultView, RewindScopeView, RewindStage, RewindUndoRowView,
+    RewindView, RewoundRepoView, ThreadRepositoriesInput, ThreadRepositoriesView,
+    ThreadRepositoryChipView, ThreadRepositoryChoiceView, ThreadRepositoryPickerView,
+    WorktreeCommandRowView, WorktreeCommandsView, WorktreePickerView, WorktreePromptView,
+    WorktreeRepositoryView,
 };
 use ot_app_core::{
     ChatRefView, CopyActionView, EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome,
@@ -752,6 +754,7 @@ pub struct ReviewCommentView {
     pub submit_label: String,
     pub can_submit: bool,
     pub submit_disabled_reason: Option<String>,
+    pub editing: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -890,6 +893,15 @@ pub struct DiffLineView {
     pub old_line: Option<u32>,
     pub new_line: Option<u32>,
     pub picked: bool,
+    pub comments: Vec<LineCommentView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct LineCommentView {
+    pub id: String,
+    pub body: String,
+    pub can_edit: bool,
+    pub editing: bool,
 }
 
 #[uniffi::remote(Enum)]
@@ -1356,6 +1368,9 @@ pub enum Intent {
     SetPlanRunEffort {
         effort: Option<String>,
     },
+    SetPlanReviewEachTask {
+        on: bool,
+    },
     RefreshAgents,
     DownloadModel,
     CancelModelDownload,
@@ -1800,6 +1815,9 @@ pub enum Intent {
     },
     SetTaskTab {
         tab: TaskTab,
+    },
+    TaskChanges {
+        input: TaskChangesInput,
     },
     SetTaskStatus {
         task_id: String,
@@ -3312,6 +3330,7 @@ pub struct RunConfigView {
     pub drivers: Vec<DriverChoiceView>,
     pub models: Vec<ChoiceView>,
     pub efforts: Vec<ChoiceView>,
+    pub review_each_task: bool,
     pub can_edit: bool,
     pub disabled_reason: Option<String>,
     pub saving: bool,
@@ -4036,6 +4055,7 @@ pub enum PlanStateKind {
     Blocked,
     Stalled,
     Failed,
+    InReview,
     UpNext,
     Done,
     Closed,
@@ -6615,6 +6635,7 @@ pub struct TaskRefView {
 #[uniffi::remote(Enum)]
 pub enum TaskTab {
     Output,
+    Changes,
     Summary,
     Messages,
 }
@@ -6635,6 +6656,53 @@ pub struct PanelNoticeView {
     pub action: Option<ToolbarActionView>,
 }
 
+#[uniffi::remote(Enum)]
+pub enum TaskChangesInput {
+    SelectCommit { sha: String },
+    Review { input: ChangesInput },
+    EditComment { id: String },
+    CancelEdit,
+    DeleteComment { id: String },
+    Send,
+    Approve,
+}
+
+#[uniffi::remote(Record)]
+pub struct TaskReviewBarView {
+    pub state_label: Option<String>,
+    pub tone: Tone,
+    pub note: Option<String>,
+    pub reply: Option<String>,
+    pub send_label: String,
+    pub show_send: bool,
+    pub can_send: bool,
+    pub send_disabled_reason: Option<String>,
+    pub show_approve: bool,
+    pub can_approve: bool,
+    pub approve_disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct TaskCommitView {
+    pub sha: String,
+    pub label: String,
+    pub at_ms: i64,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct TaskChangesView {
+    pub loading: bool,
+    pub error: Option<String>,
+    pub empty_message: Option<String>,
+    pub commits: Vec<TaskCommitView>,
+    pub commit_label: Option<String>,
+    pub drafts_label: Option<String>,
+    pub bar: Option<TaskReviewBarView>,
+    pub note: Option<String>,
+    pub review: Option<ChangesReviewView>,
+}
+
 #[uniffi::remote(Record)]
 pub struct TaskPanelView {
     pub tab: TaskTab,
@@ -6643,6 +6711,7 @@ pub struct TaskPanelView {
     pub output: Vec<OutputLineView>,
     pub output_hidden: u32,
     pub output_notice: Option<PanelNoticeView>,
+    pub changes: TaskChangesView,
     pub summary: Option<String>,
     pub messages: Vec<TaskMessageView>,
     pub error: Option<String>,

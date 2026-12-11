@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE tasks SET\n             status = ?2, summary = coalesce(?3, summary), updated_at = ?4,\n             completed_at = CASE WHEN ?2 = 'COMPLETED' THEN coalesce(completed_at, ?4) END\n         WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "87a71e5c274bc71b8a14d56c7b7cd2e92ce230b40015639e45d6b0f74bb0582c"
+}

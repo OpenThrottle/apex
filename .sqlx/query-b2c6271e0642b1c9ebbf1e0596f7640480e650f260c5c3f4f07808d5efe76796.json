@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE plan_runs SET finishing_at = ?2, updated_at = ?2\n             WHERE id = ?1 AND NOT EXISTS (\n                 SELECT 1 FROM tasks t\n                 WHERE t.plan_id = plan_runs.plan_id\n                   AND t.status IN ('IN_PROGRESS', 'PENDING', 'QUEUED'))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "b2c6271e0642b1c9ebbf1e0596f7640480e650f260c5c3f4f07808d5efe76796"
+}

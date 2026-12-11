@@ -1390,12 +1390,66 @@ impl OtApiServer for Service {
         self.store.next_task(plan_id).await.map_err(store_error)
     }
 
+    async fn task_changes(
+        &self,
+        id: TaskId,
+        sha: Option<String>,
+    ) -> RpcResult<ot_api::TaskChanges> {
+        Self::task_changes(self, id, sha).await
+    }
+
+    async fn task_review_get(&self, task_id: TaskId) -> RpcResult<ot_api::TaskReview> {
+        Self::task_review_get(self, task_id).await
+    }
+
+    async fn task_review_add_comment(
+        &self,
+        task_id: TaskId,
+        comment: ot_api::domain::NewTaskReviewComment,
+    ) -> RpcResult<ot_api::domain::TaskReviewComment> {
+        Self::task_review_add_comment(self, task_id, comment).await
+    }
+
+    async fn task_review_update_comment(
+        &self,
+        id: ot_api::domain::TaskReviewCommentId,
+        body: String,
+    ) -> RpcResult<ot_api::domain::TaskReviewComment> {
+        Self::task_review_update_comment(self, id, &body).await
+    }
+
+    async fn task_review_delete_comment(
+        &self,
+        id: ot_api::domain::TaskReviewCommentId,
+    ) -> RpcResult<()> {
+        Self::task_review_delete_comment(self, id).await
+    }
+
+    async fn task_review_send(
+        &self,
+        task_id: TaskId,
+    ) -> RpcResult<ot_api::domain::TaskReviewRound> {
+        Self::task_review_send(self, task_id).await
+    }
+
+    async fn task_review_approve(&self, task_id: TaskId) -> RpcResult<Task> {
+        Self::task_review_approve(self, task_id).await
+    }
+
     async fn task_update(&self, id: TaskId, patch: TaskPatch) -> RpcResult<Task> {
         if let ot_api::domain::Patch::Set(wave) = patch.wave {
             check_wave(Some(wave))?;
         }
         if patch.title.as_deref().is_some_and(blank) {
             return invalid("a task needs a title");
+        }
+        // Ending a task at the review gate approves it, which is the reviewer's to do.
+        if self.caller.is_agent()
+            && patch.status.is_some_and(WorkStatus::is_resolved)
+            && let Some(task) = self.store.get_task(id).await.map_err(store_error)?
+            && task.in_review()
+        {
+            return invalid("the task is waiting for the user's review: only they can end it");
         }
         self.store.update_task(id, patch).await.map_err(store_error)
     }

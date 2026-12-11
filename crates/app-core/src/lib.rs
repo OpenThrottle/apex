@@ -167,6 +167,7 @@ pub mod source;
 pub mod source_control;
 pub mod stepper;
 pub mod task;
+pub mod task_changes;
 pub mod task_panel;
 pub mod terminal;
 pub mod terminal_appearance;
@@ -216,8 +217,8 @@ pub use browser_settings::{
 pub use chat_changes::{
     ChangeGroupView, ChangedFileView, ChangesBaseChoice, ChangesBaseOptionView, ChangesInput,
     ChangesReviewView, ChangesView, DiffHunkView, DiffLineKindView, DiffLineView, GroupResultView,
-    PullRequestLinkView, ReviewCommentView, ReviewDirView, ReviewFileView, ReviewProgressView,
-    ReviewRepositoryView, ReviewSelectedView, ReviewTabView,
+    LineCommentView, PullRequestLinkView, ReviewCommentView, ReviewDirView, ReviewFileView,
+    ReviewProgressView, ReviewRepositoryView, ReviewSelectedView, ReviewTabView,
 };
 pub use chat_list::{
     ChatDropTarget, ChatGrouping, ChatGroupingOptionView, ChatInlineAction, ChatInlineActionView,
@@ -467,6 +468,7 @@ pub use source_control::{
 };
 pub use stepper::{StepDirection, StepperView};
 pub use task::{TaskDetailView, TaskRefView};
+pub use task_changes::{TaskChangesInput, TaskChangesView, TaskCommitView, TaskReviewBarView};
 pub use task_panel::{PanelNoticeView, TaskMessageView, TaskPanelView, TaskTab};
 pub use terminal::{
     ChordAction, ChordKey, TerminalBytes, TerminalChord, TerminalCloseConfirmView,

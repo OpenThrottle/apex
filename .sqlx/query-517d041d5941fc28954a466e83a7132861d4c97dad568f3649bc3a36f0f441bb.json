@@ -1,10 +1,10 @@
 {
   "db_name": "SQLite",
-  "query": "INSERT INTO plan_messages (id, plan_id, kind, body, created_at)\n               VALUES (?1, ?2, ?3, ?4, ?5)\n               RETURNING id AS \"id!\", plan_id AS \"plan_id!\", kind AS \"kind!\", body AS \"body!\",\n                         status AS \"status!\", delivered_to_run_id, delivered_to_task_id,\n                         created_at AS \"created_at!\", delivered_at",
+  "query": "SELECT id, plan_id, kind, body, task_id, status, delivered_to_run_id, delivered_to_task_id,\n                    created_at, delivered_at\n             FROM plan_messages\n             WHERE plan_id = ?1 AND (?2 IS NULL OR status = ?2)\n             ORDER BY created_at, rowid",
   "describe": {
     "columns": [
       {
-        "name": "id!",
+        "name": "id",
         "ordinal": 0,
         "type_info": "Text",
         "origin": {
@@ -15,7 +15,7 @@
         }
       },
       {
-        "name": "plan_id!",
+        "name": "plan_id",
         "ordinal": 1,
         "type_info": "Text",
         "origin": {
@@ -26,7 +26,7 @@
         }
       },
       {
-        "name": "kind!",
+        "name": "kind",
         "ordinal": 2,
         "type_info": "Text",
         "origin": {
@@ -37,7 +37,7 @@
         }
       },
       {
-        "name": "body!",
+        "name": "body",
         "ordinal": 3,
         "type_info": "Text",
         "origin": {
@@ -48,8 +48,19 @@
         }
       },
       {
-        "name": "status!",
+        "name": "task_id",
         "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_messages",
+            "name": "task_id"
+          }
+        }
+      },
+      {
+        "name": "status",
+        "ordinal": 5,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -60,7 +71,7 @@
       },
       {
         "name": "delivered_to_run_id",
-        "ordinal": 5,
+        "ordinal": 6,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -71,7 +82,7 @@
       },
       {
         "name": "delivered_to_task_id",
-        "ordinal": 6,
+        "ordinal": 7,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -81,8 +92,8 @@
         }
       },
       {
-        "name": "created_at!",
-        "ordinal": 7,
+        "name": "created_at",
+        "ordinal": 8,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -93,7 +104,7 @@
       },
       {
         "name": "delivered_at",
-        "ordinal": 8,
+        "ordinal": 9,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -104,13 +115,14 @@
       }
     ],
     "parameters": {
-      "Right": 5
+      "Right": 2
     },
     "nullable": [
       false,
       false,
       false,
       false,
+      true,
       false,
       true,
       true,
@@ -118,5 +130,5 @@
       true
     ]
   },
-  "hash": "154df1e86c264900e293f4759315b242f6bb17989d1ac6b0ea3fbd1789a51ddd"
+  "hash": "517d041d5941fc28954a466e83a7132861d4c97dad568f3649bc3a36f0f441bb"
 }

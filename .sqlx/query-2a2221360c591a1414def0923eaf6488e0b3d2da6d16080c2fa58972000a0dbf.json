@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH running AS (\n                   SELECT EXISTS (SELECT 1 FROM task_reviews r JOIN tasks t ON t.id = r.task_id\n                                  WHERE r.plan_id = l.plan_id AND r.state = 'AWAITING'\n                                    AND t.status IN ('IN_PROGRESS', 'PENDING', 'QUEUED')) AS gated\n                   FROM loops l WHERE l.state = 'RUNNING')\n               SELECT (EXISTS (SELECT 1 FROM running WHERE NOT gated)\n                    OR ((EXISTS (SELECT 1 FROM loops WHERE state = 'WAITING')\n                         OR EXISTS (SELECT 1 FROM chains WHERE state = 'RUNNING'))\n                        AND NOT EXISTS (SELECT 1 FROM running WHERE gated))) AS \"working!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "working!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "2a2221360c591a1414def0923eaf6488e0b3d2da6d16080c2fa58972000a0dbf"
+}

@@ -13,7 +13,8 @@ use crate::plans::PlanSnapshot;
 /// The group of the plans list a plan sits under, in the order the groups are drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum PlanGroup {
-    /// The plan is blocked, or its newest run went stale or failed: a person has to look.
+    /// The plan is blocked, its newest run went stale or failed, or a task waits for review: a
+    /// person has to look.
     NeedsYou,
     Running,
     /// Not started: pending, queued or in the backlog.
@@ -47,6 +48,8 @@ pub enum PlanStateKind {
     Stalled,
     /// The newest run failed.
     Failed,
+    /// A task's work waits for the reviewer.
+    InReview,
     /// Pending, queued or in the backlog.
     UpNext,
     Done,
@@ -55,11 +58,14 @@ pub enum PlanStateKind {
 }
 
 impl PlanStateKind {
-    /// A plan worth a place in a short list of what is live right now: running, blocked or out of
+    /// A plan worth a place in a short list of what is live right now: running, blocked, in review or out of
     /// contact (not failed: that run is over).
     #[must_use]
     pub const fn is_live(self) -> bool {
-        matches!(self, Self::Running | Self::Blocked | Self::Stalled)
+        matches!(
+            self,
+            Self::Running | Self::Blocked | Self::Stalled | Self::InReview
+        )
     }
 }
 
@@ -119,6 +125,7 @@ pub fn row_action(state: &PlanState) -> Option<PlanRowActionView> {
     let (kind, label) = match state.kind {
         PlanStateKind::Stalled | PlanStateKind::Failed => (PlanRowActionKind::Resume, "Resume"),
         PlanStateKind::Blocked => (PlanRowActionKind::Open, "Open"),
+        PlanStateKind::InReview => (PlanRowActionKind::Open, "Review"),
         _ => return None,
     };
     Some(PlanRowActionView {
@@ -151,7 +158,7 @@ fn at(row: &PlanSnapshot, index: Option<usize>) -> (Option<u32>, Option<String>)
 ///
 /// A plan that ended is `Done` or `Closed`, whatever its last run did. Otherwise a blocked plan
 /// needs you (and names the blocked task); then the newest run decides: `STALE` is lost contact
-/// (stalled on the task in progress), `FAILED` a failed run; then an `IN_PROGRESS` plan is
+/// (stalled on the task in progress), `FAILED` a failed run; then a task in review needs you; then an `IN_PROGRESS` plan is
 /// running (on its task in progress, else the first task not resolved); the rest are up next.
 #[must_use]
 pub fn plan_state(row: &PlanSnapshot) -> PlanState {
@@ -226,6 +233,19 @@ pub fn plan_state(row: &PlanSnapshot) -> PlanState {
         }
         _ => {}
     }
+    let in_review = row
+        .tasks
+        .iter()
+        .position(|(id, s)| !s.is_resolved() && row.in_review.contains(id));
+    if let Some(index) = in_review {
+        return state(
+            PlanGroup::NeedsYou,
+            PlanStateKind::InReview,
+            Tone::Warning,
+            format!("Review task {}", index + 1),
+            at(row, Some(index)),
+        );
+    }
     if status == WorkStatus::InProgress {
         let index = in_progress.or_else(|| row.tasks.iter().position(|(_, s)| !s.is_resolved()));
         let task = at(row, index);
@@ -268,6 +288,7 @@ mod tests {
             plan: plan("p", status, 1),
             tasks: tasks.iter().map(|(s, _)| (TaskId::new_v7(), *s)).collect(),
             task_titles: tasks.iter().map(|(_, t)| (*t).to_owned()).collect(),
+            in_review: Vec::new(),
             latest_run: run.map(|status| PlanLatestRun {
                 status,
                 branch: Some("plan/x".to_owned()),
@@ -392,6 +413,27 @@ mod tests {
             );
             assert_eq!(s.note, note);
         }
+    }
+
+    #[test]
+    fn a_task_in_review_needs_you_until_it_ends() {
+        let mut row = row(W::InProgress, Some(RunStatus::InProgress), &tasks());
+        row.in_review = vec![row.tasks[2].0];
+        let state = plan_state(&row);
+        assert_eq!(
+            (state.group, state.kind, state.note.as_str()),
+            (
+                PlanGroup::NeedsYou,
+                PlanStateKind::InReview,
+                "Review task 3"
+            )
+        );
+        assert_eq!(
+            row_action(&state).map(|a| (a.kind, a.label)),
+            Some((PlanRowActionKind::Open, "Review".to_owned()))
+        );
+        row.tasks[2].1 = W::Completed;
+        assert_eq!(plan_state(&row).group, PlanGroup::Running);
     }
 
     #[test]

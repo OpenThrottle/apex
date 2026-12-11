@@ -55,6 +55,7 @@ mod sessions;
 mod settings;
 mod skill_usage;
 mod skills;
+mod task_reviews;
 mod tasks;
 mod usage;
 mod worktree_commands;
@@ -99,6 +100,7 @@ pub use schedule_runs::{FiredRun, LimitResolution, ScheduleRunPageKey, ScheduleR
 pub use schedules::AGENT_SCHEDULE_CAP;
 pub use search::{DirtyEntity, SearchText};
 pub use skill_usage::{SkillCallPageKey, SkillCallsPage, SkillEventsAdded};
+pub use task_reviews::RecordedCommit;
 pub use worktree_reap::{CheckoutSlotState, CheckoutUsage};
 
 /// How many unread events a slow subscriber may fall behind by before it misses some.
