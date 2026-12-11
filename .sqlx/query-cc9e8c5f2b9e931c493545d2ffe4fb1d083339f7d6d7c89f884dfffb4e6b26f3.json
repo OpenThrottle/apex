@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE project_context_items SET updated_at = ?2 WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "cc9e8c5f2b9e931c493545d2ffe4fb1d083339f7d6d7c89f884dfffb4e6b26f3"
+}

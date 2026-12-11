@@ -13,6 +13,7 @@ mod chat_session;
 mod chat_settle;
 mod chat_stream;
 mod chat_unregistered_driver;
+mod context_summary;
 mod files_search;
 mod forge_credentials;
 mod id_resolve;

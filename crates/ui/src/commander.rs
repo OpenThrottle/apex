@@ -148,6 +148,7 @@ const fn icon_path(kind: CommanderRowKind) -> &'static str {
         CommanderRowKind::Task => "M5 12l4 4 10-10",
         CommanderRowKind::Note => "M6 3h9l4 4v14H6zM9 12h7M9 16h7",
         CommanderRowKind::Chat => "M4 5h16v11H9l-5 4z",
+        CommanderRowKind::Context => "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5",
         CommanderRowKind::SearchFallback => "M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14zM20 20l-4-4",
     }
 }

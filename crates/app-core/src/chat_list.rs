@@ -150,6 +150,8 @@ pub enum RowAction {
     MarkRead,
     Rename,
     Fork,
+    /// "Add to project context…": pick a project to feed the thread's summary to (shortcut `C`).
+    AddToContext,
     /// Move the chat from Active to Settled (shortcut `S`).
     Settle,
     /// Bring a settled chat back to Active (shortcut `S`).
@@ -172,6 +174,7 @@ impl RowAction {
             Self::MarkUnread | Self::MarkRead => 'U',
             Self::Rename => 'R',
             Self::Fork => 'F',
+            Self::AddToContext => 'C',
             Self::Settle | Self::Reactivate => 'S',
             Self::AutoSettle => 'T',
             Self::Archive | Self::Unarchive => 'A',
@@ -189,6 +192,7 @@ impl RowAction {
             Self::MarkRead => "Mark as read",
             Self::Rename => "Rename",
             Self::Fork => "Fork",
+            Self::AddToContext => "Add to project context…",
             Self::Settle => "Settle",
             Self::Reactivate => "Reactivate",
             Self::AutoSettle => "Auto-settle",
@@ -1420,6 +1424,7 @@ impl ChatListScreen {
         ));
         actions.push(entry(RowAction::Rename, false, online));
         actions.push(entry(RowAction::Fork, false, online && can_fork));
+        actions.push(entry(RowAction::AddToContext, false, online));
         if !self.archived {
             let id = if item.chat.settled_at.is_some() {
                 RowAction::Reactivate
@@ -1466,7 +1471,8 @@ impl ChatListScreen {
                 pinned: false,
             },
             // A submenu: the UI opens it and sends the entry chosen in it.
-            RowAction::MoveToGroup => return Vec::new(),
+            // Add to context is the app's: it opens a dialog (`App::open_context_attach`).
+            RowAction::MoveToGroup | RowAction::AddToContext => return Vec::new(),
             RowAction::MarkUnread => Event::MarkUnreadTapped { chat_id },
             RowAction::MarkRead => Event::MarkReadTapped { chat_id },
             RowAction::Rename => Event::RenameStarted { chat_id },
@@ -4108,17 +4114,18 @@ pub(crate) mod tests {
                 (RowAction::MarkUnread, "U", true),
                 (RowAction::Rename, "R", true),
                 (RowAction::Fork, "F", true),
+                (RowAction::AddToContext, "C", true),
                 (RowAction::Settle, "S", true),
                 (RowAction::AutoSettle, "T", true),
                 (RowAction::Archive, "A", true),
                 (RowAction::Delete, "D", false),
             ]
         );
-        assert_eq!(rows[0].actions[8].label, "Delete");
-        assert!(rows[0].actions[8].destructive && !rows[0].actions[0].destructive);
+        assert_eq!(rows[0].actions[9].label, "Delete");
+        assert!(rows[0].actions[9].destructive && !rows[0].actions[0].destructive);
         // The toggle shows its state: on by default.
-        assert_eq!(rows[0].actions[6].label, "Auto-settle");
-        assert_eq!(rows[0].actions[6].checked, Some(true));
+        assert_eq!(rows[0].actions[7].label, "Auto-settle");
+        assert_eq!(rows[0].actions[7].checked, Some(true));
         assert_eq!(rows[0].actions[0].checked, None);
         // Unread flips the label and the id.
         assert!(rows[1].unread);
@@ -4287,6 +4294,7 @@ pub(crate) mod tests {
                 (RowAction::MarkUnread, "U", true),
                 (RowAction::Rename, "R", true),
                 (RowAction::Fork, "F", false),
+                (RowAction::AddToContext, "C", true),
                 (RowAction::Unarchive, "A", true),
                 (RowAction::Delete, "D", true),
             ]
@@ -5188,6 +5196,7 @@ pub(crate) mod tests {
             id: id.to_string(),
             plan_id: None,
             task_id: None,
+            project_id: None,
             title: title.to_owned(),
             snippet: snippet.to_owned(),
             score: 0.1,
@@ -5668,7 +5677,7 @@ pub(crate) mod tests {
             .map(|a| a.id)
             .collect();
         assert_eq!(
-            actions[5..],
+            actions[6..],
             [
                 RowAction::Settle,
                 RowAction::AutoSettle,

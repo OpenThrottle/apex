@@ -221,6 +221,13 @@ pub fn toolbar(input: &ToolbarInput<'_>) -> RouteToolbarView {
         }
         more.push(add);
     }
+    more.push(ToolbarActionView::new(
+        RowAction::AddToContext.label(),
+        Intent::ChatRowAction {
+            chat_id: chat_id.to_owned(),
+            action: RowAction::AddToContext,
+        },
+    ));
     let archive = if input.archived {
         RowAction::Unarchive
     } else {
@@ -755,6 +762,7 @@ mod tests {
                 "Compact context",
                 "Restart agent session",
                 "Add repositories",
+                "Add to project context…",
                 "Archive"
             ]
         );

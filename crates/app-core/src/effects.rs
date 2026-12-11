@@ -3,6 +3,7 @@
 mod actions;
 mod issues;
 mod multi_repo;
+mod project_context;
 
 use std::time::Instant;
 
@@ -2717,6 +2718,17 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::SearchTerminal { .. }
         | Effect::LoadTerminalSettings
         | Effect::WriteTerminalSetting { .. }) => actions::perform(client, effect, out).await,
+        effect @ (Effect::LoadProjectContext { .. }
+        | Effect::LoadPlanContext { .. }
+        | Effect::SetPlanContext { .. }
+        | Effect::LoadContextItem { .. }
+        | Effect::SearchContextFiles { .. }
+        | Effect::SearchContextChats { .. }
+        | Effect::SaveContextItem { .. }
+        | Effect::WriteProjectContext { .. }
+        | Effect::AttachContextThread { .. }) => {
+            project_context::perform(client, effect, out).await;
+        }
         effect @ (Effect::LoadProjectFolders { .. }
         | Effect::AddProjectFolder { .. }
         | Effect::ImportProjectWorkspace { .. }

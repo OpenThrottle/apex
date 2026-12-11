@@ -1,6 +1,7 @@
 //! Preparing a project's avatar: decode what the user picked, scale it so the longest side is at
 //! most [`MAX_SIDE`] pixels, and encode it again. The model only checks the result (PNG, JPEG or
-//! WebP, at most 512 KB); the pixels are this layer's job.
+//! WebP, at most 512 KB); the pixels are this layer's job. A design's picture in a project's
+//! context ([`prepare_design`]) goes the same way, within larger limits.
 
 use std::io::Cursor;
 
@@ -13,6 +14,8 @@ pub(crate) const MAX_INPUT_BYTES: usize = 32 * 1024 * 1024;
 /// The most the daemon accepts.
 const MAX_OUTPUT_BYTES: usize = ot_app_core::domain::MAX_AVATAR_BYTES;
 const JPEG_QUALITY: u8 = 88;
+/// The longest sides a design's picture is tried at: a detailed one shrinks until it fits.
+const DESIGN_SIDES: [u32; 4] = [2048, 1448, 1024, 512];
 
 /// A scaled image, ready for `Intent::SetProjectAvatar`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,8 +24,49 @@ pub(crate) struct Prepared {
     pub bytes: Vec<u8>,
 }
 
+impl Prepared {
+    /// The image as a `data:` URL, to show it before it is saved.
+    pub(crate) fn data_url(&self) -> String {
+        use base64::Engine as _;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&self.bytes);
+        format!("data:{};base64,{encoded}", self.mime)
+    }
+}
+
+/// Reads the picked file and prepares it with `prepare`, off the UI thread.
+pub(crate) async fn pick(
+    file: dioxus::html::FileData,
+    prepare: fn(&[u8]) -> Result<Prepared, String>,
+) -> Result<Prepared, String> {
+    if file.size() > MAX_INPUT_BYTES as u64 {
+        return Err("That file is too large to read. Pick a smaller image.".to_owned());
+    }
+    let bytes = file
+        .read_bytes()
+        .await
+        .map_err(|_| "That file could not be read.".to_owned())?;
+    crate::runtime()
+        .spawn_blocking(move || prepare(&bytes))
+        .await
+        .map_err(|_| "That image could not be prepared.".to_owned())?
+}
+
 /// Scales and re-encodes `input`; the error is a sentence for the user.
 pub(crate) fn prepare(input: &[u8]) -> Result<Prepared, String> {
+    prepare_within(input, &[MAX_SIDE], MAX_OUTPUT_BYTES)
+}
+
+/// As [`prepare`], for a design's picture.
+pub(crate) fn prepare_design(input: &[u8]) -> Result<Prepared, String> {
+    prepare_within(
+        input,
+        &DESIGN_SIDES,
+        ot_app_core::domain::CONTEXT_IMAGE_MAX_BYTES,
+    )
+}
+
+/// Scales `input` to the first of `sides` whose encoding is at most `max_bytes`.
+fn prepare_within(input: &[u8], sides: &[u32], max_bytes: usize) -> Result<Prepared, String> {
     if input.len() > MAX_INPUT_BYTES {
         return Err("That file is too large to read. Pick a smaller image.".to_owned());
     }
@@ -36,16 +80,19 @@ pub(crate) fn prepare(input: &[u8]) -> Result<Prepared, String> {
     limits.max_image_height = Some(16_384);
     limits.max_alloc = Some(512 * 1024 * 1024);
     reader.limits(limits);
-    let image = scale(reader.decode().map_err(|_| unreadable())?);
-    encode(&image).ok_or_else(|| "That image could not be made small enough.".to_owned())
+    let image = reader.decode().map_err(|_| unreadable())?;
+    sides
+        .iter()
+        .find_map(|side| encode(&scale(&image, *side), max_bytes))
+        .ok_or_else(|| "That image could not be made small enough.".to_owned())
 }
 
-/// Fits the image in a [`MAX_SIDE`] square, keeping its proportions; never enlarges.
-fn scale(image: DynamicImage) -> DynamicImage {
-    if image.width().max(image.height()) <= MAX_SIDE {
-        image
+/// Fits the image in a square of `side`, keeping its proportions; never enlarges.
+fn scale(image: &DynamicImage, side: u32) -> DynamicImage {
+    if image.width().max(image.height()) <= side {
+        image.clone()
     } else {
-        image.resize(MAX_SIDE, MAX_SIDE, image::imageops::FilterType::Lanczos3)
+        image.resize(side, side, image::imageops::FilterType::Lanczos3)
     }
 }
 
@@ -82,7 +129,7 @@ fn jpeg(image: &DynamicImage) -> Option<Vec<u8>> {
 }
 
 /// PNG, or JPEG for an opaque picture when that is smaller; `None` when neither fits the limit.
-fn encode(image: &DynamicImage) -> Option<Prepared> {
+fn encode(image: &DynamicImage, max_bytes: usize) -> Option<Prepared> {
     let png = png(image).map(|bytes| Prepared {
         mime: "image/png",
         bytes,
@@ -98,7 +145,7 @@ fn encode(image: &DynamicImage) -> Option<Prepared> {
     [png, jpeg]
         .into_iter()
         .flatten()
-        .filter(|p| p.bytes.len() <= MAX_OUTPUT_BYTES)
+        .filter(|p| p.bytes.len() <= max_bytes)
         .min_by_key(|p| p.bytes.len())
 }
 
@@ -132,6 +179,17 @@ mod tests {
         let prepared = prepare(&noisy(1024, 512)).expect("prepare");
         assert_eq!(dimensions(&prepared.bytes), (256, 128));
         assert!(prepared.bytes.len() <= MAX_OUTPUT_BYTES);
+    }
+
+    #[test]
+    fn a_picture_shrinks_until_it_fits_the_limit() {
+        let input = noisy(400, 200);
+        let large = prepare_within(&input, &[256], usize::MAX).expect("prepare");
+        let limit = large.bytes.len() - 1;
+        let prepared = prepare_within(&input, &[256, 64], limit).expect("prepare");
+        assert_eq!(dimensions(&prepared.bytes), (64, 32));
+        assert!(prepared.bytes.len() <= limit);
+        assert!(prepare_within(&input, &[256], 10).is_err());
     }
 
     #[test]

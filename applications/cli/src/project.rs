@@ -1,5 +1,5 @@
 //! `ot project folders list|add|remove|rescan|import` (OT plan a2a61f62): a project's folders from a
-//! shell or script.
+//! shell or script. `ot project context` is in `context.rs`.
 //!
 //! Thin clients over `project.*Folder(s)`, `project.rescanFolders` and `project.importWorkspace`.
 //! A relative path is made absolute against the current folder before it is sent. A project is
@@ -15,6 +15,7 @@ use ot_client::domain::{
 };
 use serde_json::json;
 
+use crate::context::{self, ContextAction};
 use crate::daemon::{Where, connect};
 
 #[derive(Debug, Subcommand)]
@@ -24,6 +25,12 @@ pub(crate) enum Action {
     Folders {
         #[command(subcommand)]
         action: FolderAction,
+    },
+    /// A project's context items (OT plan 3ec070a7): the specs, designs and threads fed into the
+    /// prompts of its plans.
+    Context {
+        #[command(subcommand)]
+        action: ContextAction,
     },
 }
 
@@ -104,11 +111,17 @@ pub(crate) struct ImportArgs {
 }
 
 pub(crate) fn run(action: Action) -> anyhow::Result<()> {
+    match action {
+        Action::Folders { action } => folders(action),
+        Action::Context { action } => context::run(action),
+    }
+}
+
+fn folders(action: FolderAction) -> anyhow::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async {
-        let Action::Folders { action } = action;
         match action {
             FolderAction::List(args) => list(&args).await,
             FolderAction::Add(args) => add(&args).await,
@@ -135,7 +148,7 @@ fn absolute(path: &Path) -> anyhow::Result<String> {
 }
 
 /// The project named by `arg`: an id, else the one project with exactly that name (ignoring case).
-async fn resolve(client: &ot_client::Client, arg: &str) -> anyhow::Result<ProjectId> {
+pub(crate) async fn resolve(client: &ot_client::Client, arg: &str) -> anyhow::Result<ProjectId> {
     let arg = arg.trim();
     if let Ok(id) = arg.parse::<ProjectId>() {
         return Ok(id);
@@ -311,7 +324,9 @@ mod tests {
         let mut argv = vec!["ot", "folders"];
         argv.extend_from_slice(args);
         Cli::try_parse_from(argv).map(|cli| {
-            let Action::Folders { action } = cli.action;
+            let Action::Folders { action } = cli.action else {
+                panic!("not a folders command");
+            };
             action
         })
     }

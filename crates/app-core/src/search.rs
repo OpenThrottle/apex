@@ -28,11 +28,19 @@ pub enum SourceKind {
     Task,
     Note,
     Chat,
+    /// A project's context item.
+    Context,
 }
 
 impl SourceKind {
     /// Groups are shown in this order.
-    const ORDER: [Self; 4] = [Self::Plan, Self::Task, Self::Note, Self::Chat];
+    const ORDER: [Self; 5] = [
+        Self::Plan,
+        Self::Task,
+        Self::Note,
+        Self::Chat,
+        Self::Context,
+    ];
 
     const fn of(source: SearchSource) -> Self {
         match source {
@@ -40,6 +48,7 @@ impl SourceKind {
             SearchSource::Task => Self::Task,
             SearchSource::Note => Self::Note,
             SearchSource::Chat => Self::Chat,
+            SearchSource::Context => Self::Context,
         }
     }
 
@@ -49,6 +58,7 @@ impl SourceKind {
             Self::Task => "Tasks",
             Self::Note => "Notes",
             Self::Chat => "Chats",
+            Self::Context => "Project context",
         }
     }
 
@@ -58,6 +68,7 @@ impl SourceKind {
             Self::Task => "Task",
             Self::Note => "Note",
             Self::Chat => "Chat",
+            Self::Context => "Context",
         }
     }
 }
@@ -87,17 +98,19 @@ pub enum Event {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SearchHitView {
     pub source: SourceKind,
-    /// "Plan", "Task", "Note" or "Chat": the tag to show on the hit.
+    /// "Plan", "Task", "Note", "Chat" or "Context": the tag to show on the hit.
     pub source_label: String,
     pub id: String,
     pub title: String,
     pub snippet: String,
-    /// The plan to open (`Intent::OpenPlan`): the plan itself, or a task's plan. Notes and chats
-    /// have none.
+    /// The plan to open (`Intent::OpenPlan`): the plan itself, or a task's plan. The others have
+    /// none.
     pub plan_id: Option<String>,
     pub task_id: Option<String>,
     /// The chat to open (`Intent::OpenChat`), for a chat hit.
     pub chat_id: Option<String>,
+    /// The project to open (`Intent::OpenProject`), for a context item hit.
+    pub project_id: Option<String>,
     pub can_open: bool,
 }
 
@@ -105,7 +118,7 @@ pub struct SearchHitView {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SearchGroupView {
     pub source: SourceKind,
-    /// "Plans", "Tasks", "Notes" or "Chats".
+    /// "Plans", "Tasks", "Notes", "Chats" or "Project context".
     pub label: String,
     /// Best first.
     pub hits: Vec<SearchHitView>,
@@ -120,7 +133,7 @@ pub struct SearchView {
     pub can_search: bool,
     /// Why searching is unavailable (offline).
     pub offline_reason: Option<String>,
-    /// Non-empty groups in the order plans, tasks, notes, chats.
+    /// Non-empty groups in the order plans, tasks, notes, chats, project context.
     pub groups: Vec<SearchGroupView>,
     pub hit_count: u32,
     /// Set when the answer was full-text only (the embedding model is not available): the
@@ -267,7 +280,10 @@ impl SearchScreen {
                         plan_id: h.plan_id.map(|id| id.to_string()),
                         task_id: h.task_id.map(|id| id.to_string()),
                         chat_id: (h.source == SearchSource::Chat).then(|| h.id.clone()),
-                        can_open: h.plan_id.is_some() || h.source == SearchSource::Chat,
+                        project_id: h.project_id.map(|id| id.to_string()),
+                        can_open: h.plan_id.is_some()
+                            || h.project_id.is_some()
+                            || h.source == SearchSource::Chat,
                     })
                     .collect();
                 (!hits.is_empty()).then(|| SearchGroupView {
@@ -282,7 +298,7 @@ impl SearchScreen {
             .filter(|r| r.mode == SearchMode::Lexical)
             .map(|r| lexical_notice(r.reason.as_deref()));
         let empty_message = if self.trimmed().is_empty() {
-            Some("Search plans, tasks, notes and chats".to_owned())
+            Some("Search plans, tasks, notes, chats and project context".to_owned())
         } else if results.is_some() && hit_count == 0 {
             Some(format!("No results for “{}”", self.trimmed()))
         } else {
@@ -311,7 +327,7 @@ impl SearchScreen {
 
 #[cfg(test)]
 mod tests {
-    use ot_client::domain::{PlanId, SearchHit, TaskId};
+    use ot_client::domain::{PlanId, ProjectId, SearchHit, TaskId};
 
     use super::*;
 
@@ -321,6 +337,7 @@ mod tests {
             id: title.to_owned(),
             plan_id,
             task_id: (source == SearchSource::Task).then(TaskId::new_v7),
+            project_id: (source == SearchSource::Context).then(ProjectId::new_v7),
             title: title.to_owned(),
             snippet: format!("…{title}…"),
             score: 0.1,
@@ -388,7 +405,7 @@ mod tests {
         assert!(view.groups.is_empty());
         assert_eq!(
             view.empty_message.as_deref(),
-            Some("Search plans, tasks, notes and chats")
+            Some("Search plans, tasks, notes, chats and project context")
         );
         assert_eq!(screen.update(Event::Submit), []);
     }
@@ -403,6 +420,7 @@ mod tests {
             results: results(
                 SearchMode::Hybrid,
                 vec![
+                    hit(SearchSource::Context, "a spec", None),
                     hit(SearchSource::Note, "a note", None),
                     hit(SearchSource::Task, "a task", Some(plan_id)),
                     hit(SearchSource::Plan, "a plan", Some(plan_id)),
@@ -416,8 +434,16 @@ mod tests {
             .iter()
             .map(|g| (g.label.as_str(), g.hits.len()))
             .collect();
-        assert_eq!(groups, [("Plans", 1), ("Tasks", 2), ("Notes", 1)]);
-        assert_eq!(view.hit_count, 4);
+        assert_eq!(
+            groups,
+            [
+                ("Plans", 1),
+                ("Tasks", 2),
+                ("Notes", 1),
+                ("Project context", 1)
+            ]
+        );
+        assert_eq!(view.hit_count, 5);
         assert_eq!(
             view.groups[1].hits[0].title, "a task",
             "best first within a group"
@@ -427,6 +453,11 @@ mod tests {
         assert!(
             !view.groups[2].hits[0].can_open,
             "a note has no plan to open"
+        );
+        let spec = &view.groups[3].hits[0];
+        assert!(
+            spec.can_open && spec.project_id.is_some(),
+            "a context item opens its project"
         );
         assert_eq!(view.lexical_notice, None);
     }

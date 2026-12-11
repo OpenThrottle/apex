@@ -290,7 +290,7 @@ impl Store {
     }
 
     /// Delete a project. Its plans keep everything but the link to it (`SET NULL`); its
-    /// repository links and avatar go with it. The repositories themselves are untouched.
+    /// repository links, avatar and context items go with it. The repositories themselves are untouched.
     pub async fn delete_project(&self, id: ProjectId) -> Result<(), StoreError> {
         let id_text = id.to_string();
         let mut tx = self.begin().await?;
@@ -303,6 +303,8 @@ impl Store {
         let event = record_change(&mut tx, Change::ProjectDeleted(id), UnixMillis::now()).await?;
         tx.commit().await?;
         self.publish_changes([event]);
+        // Its context items leave the search index.
+        self.wake_search();
         Ok(())
     }
 

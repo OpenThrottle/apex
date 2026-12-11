@@ -11,6 +11,8 @@ mod availability;
 mod browser_sites;
 mod commands;
 mod config;
+mod context;
+mod context_file;
 mod forge;
 mod harvest;
 mod hooks;
@@ -41,6 +43,8 @@ pub use commands::{
     resolve_loop_commands,
 };
 pub use config::{CommandList, RunConfig, RunConfigError, configured_driver, configured_model};
+pub use context::PromptContext;
+pub use context_file::{ContextFile, read_context_file};
 pub use forge::{
     Auth, AzureForge, AzureRepo, BITBUCKET_API_URL, BitbucketForge, BoxFuture, CACHE_TTL, CliInfo,
     FakeForge, FakeForgeCall, FakePullRequest, Forge, ForgeAvailability, ForgeCredential,
@@ -57,7 +61,7 @@ pub use pr_watch::{
     PR_WATCH, PR_WATCH_MAX_AGE, PrWatchConfig, PullRequestWatcher, PullRequestWatches, WatchError,
     WatchReport,
 };
-pub use prompt::{PromptInput, build_prompt};
+pub use prompt::{CONTEXT_BUDGET, PromptInput, build_prompt};
 pub use reaper::{MergeProof, Pick, ReapError, ReapMode, Reaper, ReaperConfig, WORKTREE_REAP};
 pub use runner::{PlanRunner, RunnerConfig};
 pub use search::{SEARCH_INDEX, Search, SearchError, SearchQueue};

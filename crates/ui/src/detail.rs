@@ -2,12 +2,12 @@
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    Intent, LoopsView, PlanDetailView, PlanProjectEditView, PlanTab, RunConfigView,
-    StartProblemView,
+    Intent, LoopsView, PlanContextRowView, PlanContextView, PlanDetailView, PlanProjectEditView,
+    PlanTab, RunConfigView, StartProblemView, Tone,
 };
 
 use crate::badge::{Badge, BadgeSize};
-use crate::common::{ActionButton, Dot, Empty, Field, Pill, date_time, send};
+use crate::common::{ActionButton, Dot, Empty, Field, Pill, Progress, date_time, send};
 use crate::composer::Picker;
 use crate::dock::Dock;
 use crate::inspector::DetailLayout;
@@ -293,6 +293,9 @@ fn Inspector(view: PlanDetailView) -> Element {
     let plan_id = view.plan_id.clone();
     rsx! {
         RunConfig { config: view.run_config.clone() }
+        if let Some(context) = &view.context {
+            PlanContext { key: "{view.plan_id}", context: context.clone() }
+        }
         if let Some(run) = &view.latest_run {
             {
                 let (plan_id, run_id) = (plan_id.clone(), run.id.clone());
@@ -479,6 +482,102 @@ fn Check(shown: bool) -> Element {
         span { class: "check", aria_hidden: "true",
             if shown {
                 "✓"
+            }
+        }
+    }
+}
+
+/// The project context the plan's prompts get: the items with the space they take, those this plan
+/// leaves out, and the picker of the project's other items.
+#[component]
+fn PlanContext(context: PlanContextView) -> Element {
+    let mut picking = use_signal(|| false);
+    let open = picking() && !context.pinnable.is_empty();
+    let changing = context.can_change;
+    let reason = context.disabled_reason.clone();
+    rsx! {
+        h3 { class: "section", "Context" }
+        section { class: "card pad plan-ctx", aria_label: "Project context",
+            if let Some(error) = &context.error {
+                div { class: "composer-error", role: "alert", "{error}" }
+            }
+            if context.loading {
+                span { class: "spinner", "Loading context…" }
+            }
+            if let Some(empty) = &context.empty_label {
+                div { class: "row-sub", "{empty}" }
+            }
+            if !context.items.is_empty() {
+                ul { class: "plan-ctx-rows", aria_label: "Items this plan gets",
+                    for row in context.items.iter() {
+                        ContextRow { key: "{row.id}", row: row.clone(), enabled: changing, reason: reason.clone() }
+                    }
+                }
+            }
+            if let Some(label) = &context.budget_label {
+                div { class: "plan-ctx-budget",
+                    Progress {
+                        value: context.budget_used,
+                        tone: if context.over_budget { Some(Tone::Warning) } else { None },
+                    }
+                    div { class: "row-sub", "{label}" }
+                    for note in context.budget_notes.iter() {
+                        div { key: "{note}", class: "row-sub", "{note}" }
+                    }
+                }
+            }
+            if !context.excluded.is_empty() {
+                div { class: "field-label", "Left out of this plan" }
+                ul { class: "plan-ctx-rows off", aria_label: "Items left out of this plan",
+                    for row in context.excluded.iter() {
+                        ContextRow { key: "{row.id}", row: row.clone(), enabled: changing, reason: reason.clone() }
+                    }
+                }
+            }
+            if !context.pinnable.is_empty() {
+                button {
+                    r#type: "button",
+                    class: "link plan-ctx-more",
+                    aria_expanded: "{open}",
+                    onclick: move |_| picking.toggle(),
+                    if open { "Done pinning" } else { "Pin more…" }
+                }
+            }
+            if open {
+                ul { class: "plan-ctx-rows", aria_label: "Items to pin",
+                    for row in context.pinnable.iter() {
+                        ContextRow { key: "{row.id}", row: row.clone(), enabled: changing, reason: reason.clone() }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One item of the plan's context, with its one button.
+#[component]
+fn ContextRow(row: PlanContextRowView, enabled: bool, reason: Option<String>) -> Element {
+    rsx! {
+        li { class: "plan-ctx-row",
+            div { class: "row-main",
+                div { class: "plan-ctx-title", title: "{row.title}", "{row.title}" }
+                div { class: "row-sub", "{row.detail}" }
+                if !row.badges.is_empty() {
+                    div { class: "plan-ctx-badges",
+                        for badge in row.badges.iter() {
+                            Pill { key: "{badge.label}", label: badge.label.clone(), tone: badge.tone }
+                        }
+                    }
+                }
+            }
+            button {
+                r#type: "button",
+                class: "link",
+                aria_label: "{row.action_label} {row.title}",
+                disabled: !enabled,
+                title: reason.unwrap_or_default(),
+                onclick: move |_| send(row.intent.clone()),
+                "{row.action_label}"
             }
         }
     }

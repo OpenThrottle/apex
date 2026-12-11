@@ -13,6 +13,7 @@ mod ids;
 mod issue_links;
 mod loop_validation;
 mod multi_repo;
+mod project_context;
 mod repositories_onboarding;
 mod repository_skills;
 mod scheduling;

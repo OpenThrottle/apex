@@ -1,6 +1,6 @@
 //! The text an entity is indexed as: its Markdown turned into plain text.
 //!
-//! Plans, tasks, notes and chats are written in Markdown, but FTS5 tokens, embeddings and snippets want
+//! Plans, tasks, notes, chats and context items are written in Markdown, but FTS5 tokens, embeddings and snippets want
 //! the words, not the syntax. Every writer of the index (the daemon's indexer and the v1 importer)
 //! builds its [`Entity`] through [`Entity::from_markdown`], so they store the same text, and the
 //! daemon's "is the held entity still current?" comparison holds between a stored entity and a
@@ -25,26 +25,30 @@ pub fn plain_text(markdown: &str) -> String {
 
 impl Entity {
     /// An entity whose `body` is Markdown, indexed as [`plain_text`]. A note's title is the first
-    /// line of its Markdown, so it is converted too; a plan's, task's or chat's title is kept as
-    /// written.
+    /// line of its Markdown, so it is converted too; any other title is kept as written.
     #[must_use]
     pub fn from_markdown(
         source: SearchSource,
         id: String,
         plan_id: Option<String>,
         task_id: Option<String>,
+        project_id: Option<String>,
         title: String,
         body: &str,
     ) -> Self {
         let title = match source {
             SearchSource::Note => plain_text(&title),
-            SearchSource::Plan | SearchSource::Task | SearchSource::Chat => title,
+            SearchSource::Plan
+            | SearchSource::Task
+            | SearchSource::Chat
+            | SearchSource::Context => title,
         };
         Self {
             source,
             id,
             plan_id,
             task_id,
+            project_id,
             title,
             // Each section on its own: Markdown would read a section break as text.
             body: body
@@ -61,7 +65,15 @@ mod tests {
     use super::*;
 
     fn entity(source: SearchSource, title: &str, body: &str) -> Entity {
-        Entity::from_markdown(source, "id".to_owned(), None, None, title.to_owned(), body)
+        Entity::from_markdown(
+            source,
+            "id".to_owned(),
+            None,
+            None,
+            None,
+            title.to_owned(),
+            body,
+        )
     }
 
     #[test]

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO project_context_items\n                 (id, project_id, kind, title, source, body, repository_id, path, url, chat_id,\n                  feeds_plans, sort_order, created_at, updated_at)\n             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,\n                     (SELECT coalesce(max(sort_order), 0) + ?12\n                      FROM project_context_items WHERE project_id = ?2),\n                     ?13, ?13)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 13
+    },
+    "nullable": []
+  },
+  "hash": "21cfc5b452a31b7a87fe133b21ae1b7c9792c902d8813e41850750bdd3b254dc"
+}

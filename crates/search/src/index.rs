@@ -4,7 +4,7 @@
 //! against a schema opened without sqlite-vec loaded, so they cannot see `vec0` tables. The tables
 //! are created here, idempotently, rather than in a migration for the same reason.
 //!
-//! * `search_entity`: one row per plan, task or note: its title and body, and whether its chunks
+//! * `search_entity`: one row per plan, task, note, chat or context item: its title and body, and whether its chunks
 //!   are embedded.
 //! * `search_entity_fts`: FTS5 over the entity's title and body (external content), the lexical half.
 //! * `search_chunk`: the pieces of an entity that are embedded.
@@ -55,6 +55,8 @@ pub struct Entity {
     pub plan_id: Option<String>,
     /// The entity itself, for a task.
     pub task_id: Option<String>,
+    /// The project a context item belongs to.
+    pub project_id: Option<String>,
     pub title: String,
     /// Everything but the title.
     pub body: String,
@@ -90,6 +92,8 @@ pub struct Hit {
     pub id: String,
     pub plan_id: Option<String>,
     pub task_id: Option<String>,
+    /// The project a context item belongs to.
+    pub project_id: Option<String>,
     pub title: String,
     /// The best-matching chunk, else the start of the body; cut to a few hundred characters.
     pub snippet: String,
@@ -161,7 +165,8 @@ async fn hydrate(
             break;
         }
         let row = sqlx::query(
-            "SELECT source, id, plan_id, task_id, title, body FROM search_entity WHERE rowid = ?1",
+            "SELECT source, id, plan_id, task_id, project_id, title, body
+             FROM search_entity WHERE rowid = ?1",
         )
         .bind(fused.key)
         .fetch_optional(&mut *conn)
@@ -197,6 +202,7 @@ async fn hydrate(
             id: row.try_get("id")?,
             plan_id: row.try_get("plan_id")?,
             task_id: row.try_get("task_id")?,
+            project_id: row.try_get("project_id")?,
             title,
             snippet: snippet(&text),
             fused: fused.score,
@@ -268,6 +274,7 @@ impl Index {
                  title    TEXT    NOT NULL,
                  body     TEXT    NOT NULL,
                  embedded INTEGER NOT NULL DEFAULT 0,
+                 project_id TEXT,
                  UNIQUE (source, id)
              ) STRICT",
             "CREATE VIRTUAL TABLE IF NOT EXISTS search_entity_fts USING fts5(
@@ -288,6 +295,18 @@ impl Index {
              ) STRICT",
         ] {
             sqlx::query(statement).execute(&pool).await?;
+        }
+        // An index made before context items has no `project_id`.
+        let has_project: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('search_entity')
+                            WHERE name = 'project_id')",
+        )
+        .fetch_one(&pool)
+        .await?;
+        if !has_project {
+            sqlx::query("ALTER TABLE search_entity ADD COLUMN project_id TEXT")
+                .execute(&pool)
+                .await?;
         }
         // An empty index holds nothing stale, so it starts at the current version; one with rows and
         // no version predates versioning (version 0).
@@ -342,13 +361,14 @@ impl Index {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         remove_in(&mut tx, entity.source, &entity.id).await?;
         let rowid: i64 = sqlx::query_scalar(
-            "INSERT INTO search_entity (source, id, plan_id, task_id, title, body, embedded)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING rowid",
+            "INSERT INTO search_entity (source, id, plan_id, task_id, project_id, title, body, embedded)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) RETURNING rowid",
         )
         .bind(entity.source.as_str())
         .bind(&entity.id)
         .bind(&entity.plan_id)
         .bind(&entity.task_id)
+        .bind(&entity.project_id)
         .bind(&entity.title)
         .bind(&entity.body)
         .bind(i64::from(chunks.is_some()))
@@ -423,7 +443,7 @@ impl Index {
     /// What the index holds for an entity.
     pub async fn get(&self, source: SearchSource, id: &str) -> Result<Option<Indexed>, IndexError> {
         let row = sqlx::query(
-            "SELECT plan_id, task_id, title, body, embedded FROM search_entity
+            "SELECT plan_id, task_id, project_id, title, body, embedded FROM search_entity
              WHERE source = ?1 AND id = ?2",
         )
         .bind(source.as_str())
@@ -437,6 +457,7 @@ impl Index {
                     id: id.to_owned(),
                     plan_id: row.try_get("plan_id")?,
                     task_id: row.try_get("task_id")?,
+                    project_id: row.try_get("project_id")?,
                     title: row.try_get("title")?,
                     body: row.try_get("body")?,
                 },
@@ -550,6 +571,7 @@ mod tests {
             id: id.to_owned(),
             plan_id: None,
             task_id: None,
+            project_id: None,
             title: title.to_owned(),
             body: body.to_owned(),
         }
@@ -642,6 +664,27 @@ mod tests {
         reopened.set_text_version(TEXT_VERSION).await?;
         let again = Index::open(index.pool.clone()).await?;
         assert_eq!(again.text_version().await?, TEXT_VERSION);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_index_without_project_ids_gains_them() -> anyhow::Result<()> {
+        let (_dir, index) = index().await?;
+        index.upsert(&task("t", "Title", "body"), None).await?;
+        sqlx::query("ALTER TABLE search_entity DROP COLUMN project_id")
+            .execute(&index.pool)
+            .await?;
+        let reopened = Index::open(index.pool.clone()).await?;
+        let spec = Entity {
+            source: SearchSource::Context,
+            project_id: Some("p1".to_owned()),
+            ..task("c", "Spec", "body")
+        };
+        reopened.upsert(&spec, None).await?;
+        let mut hits = reopened.search("body", None, &[], 10).await?;
+        hits.sort_by(|a, b| a.id.cmp(&b.id));
+        let projects: Vec<_> = hits.iter().map(|hit| hit.project_id.as_deref()).collect();
+        assert_eq!(projects, [Some("p1"), None]);
         Ok(())
     }
 

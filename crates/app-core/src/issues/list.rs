@@ -76,23 +76,10 @@ impl IssueTab {
     }
 }
 
-/// "1,000" for 1000: digits in groups of three.
-fn thousands(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (at, digit) in digits.chars().enumerate() {
-        if at > 0 && (digits.len() - at).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
-}
-
 /// What a tab's count reads: the number, `1,000+` when the tracker stopped counting.
 #[must_use]
 pub fn count_text(count: IssueCount) -> String {
-    let number = thousands(count.count);
+    let number = crate::common::thousands(count.count);
     if count.at_least {
         format!("{number}+")
     } else {

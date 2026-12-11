@@ -54,8 +54,12 @@ use crate::mcp_settings::{self, McpInput};
 use crate::model_fetch::{self, ModelFetch};
 use crate::needs_you;
 use crate::notifications::NotifyPrefs;
+use crate::plan_context::{self, PlanContextInput};
 use crate::plans::{self, PlanFilter, PlansScreen, PlansView};
 use crate::problem::ScreenProblem;
+use crate::project_context::{
+    self, ContextAttach, ContextAttachInput, ContextAttachView, ContextInput,
+};
 use crate::project_editor::{self, ProjectEditorScreen, ProjectEditorView};
 use crate::project_folders::{self, FolderInput};
 use crate::projects::{
@@ -99,6 +103,7 @@ use crate::worktree_settings::{self, WorktreeInput};
 
 mod actions_wiring;
 mod browser_wiring;
+mod context_wiring;
 mod dock;
 mod issues_wiring;
 mod loop_wiring;
@@ -1011,6 +1016,19 @@ pub enum Intent {
     ProjectFolders {
         input: FolderInput,
     },
+    /// On a project's page: its context (plan 3ec070a7).
+    ProjectContext {
+        input: ContextInput,
+    },
+    /// On a plan's detail: which of its project's context it gets.
+    PlanContext {
+        input: PlanContextInput,
+    },
+    /// In the "Add to project context" dialog (`AppView::context_attach`), which
+    /// `RowAction::AddToContext` opens.
+    ContextAttach {
+        input: ContextAttachInput,
+    },
     /// On a conversation: the changes panel (OT plan a2a61f62).
     Changes {
         input: ChangesInput,
@@ -1464,6 +1482,12 @@ pub enum Event {
         outcome: Result<Option<Repository>, ClientFailure>,
     },
     ProjectDetail(projects::Event),
+    /// `Effect::AttachContextThread` answered.
+    ContextAttached {
+        chat_id: ChatId,
+        project_id: ProjectId,
+        outcome: Result<(), ClientFailure>,
+    },
     ProjectWritten {
         project_id: ProjectId,
         /// The project after the write; `None` once it is deleted.
@@ -1849,6 +1873,8 @@ pub struct AppView {
     /// The screen's route toolbar, for the header: breadcrumb, actions and the primary action.
     /// `None` keeps the header's plain title (only the plan detail supplies one so far).
     pub toolbar: Option<RouteToolbarView>,
+    /// The "Add to project context" dialog, drawn over the screen while it is open.
+    pub context_attach: Option<ContextAttachView>,
 }
 
 /// Where the page on show should be scrolled (plan 01a25804). `seq` counts navigations: when it
@@ -1916,6 +1942,8 @@ pub struct App {
     /// The Add menu's flows, drawn as a sheet over the repositories list.
     add: AddRepository,
     project: Option<ProjectDetailScreen>,
+    /// The open "Add to project context" dialog.
+    context_attach: Option<ContextAttach>,
     /// What the user picked on the Projects list; the project page steps along its order.
     projects_list: ProjectsList,
     editor: Option<ProjectEditorScreen>,
@@ -2145,6 +2173,7 @@ impl App {
             skill_library: SkillLibraryScreen::new(),
             add: AddRepository::new(config_same_host, config_debounce),
             project: None,
+            context_attach: None,
             projects_list: ProjectsList::default(),
             editor: None,
             avatars: HashSet::new(),
@@ -2231,6 +2260,9 @@ impl App {
             repository.set_online(online);
         }
         self.add.set_online(online);
+        if let Some(dialog) = self.context_attach.as_mut().filter(|_| !online) {
+            dialog.offline();
+        }
         if let Some(project) = &mut self.project {
             project.set_online(online);
         }
@@ -2538,6 +2570,27 @@ impl App {
                         exists,
                     ));
                 }
+                // A thread in the project's context may be stale now, or gone.
+                let moved = match &event {
+                    chat_list::Event::Changed { item, .. } => Some(item.chat.id),
+                    chat_list::Event::Deleted { chat } | chat_list::Event::Restored { chat } => {
+                        Some(chat.id)
+                    }
+                    _ => None,
+                };
+                if let (Some(chat_id), Some(project_id)) =
+                    (moved, self.project.as_ref().map(|p| p.project_id()))
+                {
+                    effects.extend(self.project_context_event(
+                        project_id,
+                        project_context::Event::ChatChanged { chat_id },
+                    ));
+                }
+                if let Some(chat_id) = moved {
+                    effects.extend(
+                        self.plan_context_event(plan_context::Event::ChatChanged { chat_id }),
+                    );
+                }
                 // And an open repository page's.
                 if let chat_list::Event::Changed { item, .. } = &event
                     && let Some(repository_id) = self.repository.as_ref().map(|r| r.repository_id())
@@ -2670,6 +2723,11 @@ impl App {
                 }
                 None => Vec::new(),
             },
+            Event::ContextAttached {
+                chat_id,
+                project_id,
+                outcome,
+            } => self.context_attached(chat_id, project_id, outcome),
             Event::ProjectWritten {
                 project_id,
                 outcome,
@@ -3496,6 +3554,21 @@ impl App {
             effects.push(Effect::Persist);
             return effects;
         }
+        // Nor is project context: an open project page lists its own again.
+        if let Change::ProjectContextChanged(id) = event.change {
+            let mut effects = self.project_context_event(id, project_context::Event::Load);
+            effects.extend(self.plan_context_of_project(id));
+            effects.push(Effect::Persist);
+            return effects;
+        }
+        if let Change::PlanContextChanged(id) = event.change {
+            let mut effects = Vec::new();
+            if self.detail.as_ref().is_some_and(|d| d.plan_id() == id) {
+                effects = self.plan_context_event(plan_context::Event::Load);
+            }
+            effects.push(Effect::Persist);
+            return effects;
+        }
         // Nor are loops and chains: the Loops view reads them all, so a loop another client (or
         // a delegating agent) started or changed shows here.
         if matches!(
@@ -3532,6 +3605,8 @@ impl App {
             | Change::SkillsChanged
             | Change::ProjectActionsChanged(_)
             | Change::PlanRunsChanged(_)
+            | Change::ProjectContextChanged(_)
+            | Change::PlanContextChanged(_)
             | Change::LoopChanged(_)
             | Change::ChainChanged(_)
             | Change::TaskReviewChanged(_) => (None, None),
@@ -4720,6 +4795,9 @@ impl App {
             },
             Intent::ChatRowAction { chat_id, action } => match chat_id.parse() {
                 Ok(chat_id) if action == chat_list::RowAction::Delete => self.delete_chat(chat_id),
+                Ok(chat_id) if action == chat_list::RowAction::AddToContext => {
+                    self.open_context_attach(chat_id)
+                }
                 Ok(chat_id) => self
                     .chat_list
                     .update(chat_list::Event::ActionTapped { chat_id, action }),
@@ -5061,6 +5139,15 @@ impl App {
                 self.settings.reveal_row(&key);
                 effects
             }
+            Intent::ProjectContext { input } => self.project_context_input(input),
+            Intent::PlanContext { input } => match self.detail.as_ref().map(|d| d.plan_id()) {
+                Some(plan_id) => self.detail_intent(detail::Event::Context {
+                    plan_id,
+                    event: plan_context::Event::Input(input),
+                }),
+                None => Vec::new(),
+            },
+            Intent::ContextAttach { input } => self.context_attach_input(&input),
             Intent::ProjectFolders { input } => self.project_intent(projects::Event::Folders(
                 project_folders::Event::Input(input),
             )),
@@ -5329,6 +5416,7 @@ impl App {
                 kind: EntityKind::Task,
                 id,
                 plan_id: Some(plan_id),
+                ..
             } => {
                 // A search hit's subtitle is its snippet; id matches and recents carry the plan.
                 let plan_title = if row.key.starts_with("search:") {
@@ -5354,6 +5442,12 @@ impl App {
                 id,
                 ..
             } => vec![Intent::OpenChat { chat_id: Some(id) }],
+            // A context item opens its project, which lists it.
+            RowTarget::Entity {
+                kind: EntityKind::Context,
+                project_id: Some(project_id),
+                ..
+            } => vec![Intent::OpenProject { project_id }],
             // Notes have no screen (and a task without its plan cannot open): search for them.
             RowTarget::Entity { .. } => commander::search_intents(&query),
             RowTarget::SearchFallback { query } => commander::search_intents(&query),
@@ -6158,6 +6252,10 @@ impl App {
             terminal_panel: self.terminal_panel_view(),
             action_chords: self.action_chords(),
             toolbar: self.toolbar_view(),
+            context_attach: self
+                .context_attach
+                .as_ref()
+                .map(|dialog| dialog.view(&self.catalog, self.online())),
         }
     }
 
@@ -9929,6 +10027,10 @@ mod tests {
                     scope: crate::scoped_chats::ChatScope::Project(id),
                     token: 1,
                     after: None
+                },
+                Effect::LoadProjectContext {
+                    project_id: id,
+                    generation: 1
                 }
             ]
         );

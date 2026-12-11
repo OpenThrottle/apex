@@ -10,52 +10,53 @@ use ot_api::domain::{
     ChatAgentEvent, ChatChild, ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatIssueLink,
     ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSettledBy, ChatSort, ChatState,
     ChatSubject, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, CloneEvent, CloneStart,
-    CloneStatus, CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities,
-    ForgeKind, HideReason, IdQuery, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel,
-    IssueMilestone, IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind,
-    IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity, LinearTeam,
-    LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId, LoopListKind, LoopOverrides,
-    MAX_TURN_ATTACHMENTS, McpField, McpScope, McpTransport, MessageKind, MessageStatus,
-    NewArtifact, NewChat, NewChatTurn, NewCheckout, NewIssue, NewNote, NewPlan, NewProject,
-    NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask, Note, NoteId,
-    NotePatch, OutputChunk, PermissionAnswer, PermissionChoice, PermissionResolvedBy, Plan,
-    PlanDraft, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag,
-    ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId,
-    ProjectFolderKind, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
-    RemoteRepository, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout,
-    ResolvedLoopCommands, ResolvedSetting, RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus,
-    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger, ScheduleSpec,
-    SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, SkillCallEntry, SkillName,
-    SkillScope, SkillUsageWindow, SkillVisibility, Task, TaskDraft, TaskId, TaskPatch, TurnEdit,
-    TurnStatus, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport,
-    WorktreeCommandKind, WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch, activity_window,
-    derive_title, describe_in_zone,
+    CloneStatus, ContextItem, ContextItemId, ContextItemPatch, ContextOverrideMode,
+    CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities, ForgeKind,
+    HideReason, IdQuery, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel, IssueMilestone,
+    IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType,
+    IssueUser, JiraProject, JobId, LastActivity, LinearTeam, LinkedWork, Loop, LoopCommands,
+    LoopCommandsSetting, LoopId, LoopListKind, LoopOverrides, MAX_TURN_ATTACHMENTS, McpField,
+    McpScope, McpTransport, MessageKind, MessageStatus, NewArtifact, NewChat, NewChatTurn,
+    NewCheckout, NewContextItem, NewIssue, NewNote, NewPlan, NewProject, NewProjectAction,
+    NewProjectRemote, NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk,
+    PermissionAnswer, PermissionChoice, PermissionResolvedBy, Plan, PlanDraft, PlanId,
+    PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction,
+    ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectFolderKind,
+    ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository,
+    Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedLoopCommands,
+    ResolvedSetting, RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId,
+    ScheduleRun, ScheduleRunId, ScheduleRunTrigger, ScheduleSpec, SearchResults, SearchSource,
+    SessionId, SettingKey, SettingsScope, SkillCallEntry, SkillName, SkillScope, SkillUsageWindow,
+    SkillVisibility, Task, TaskDraft, TaskId, TaskPatch, TurnEdit, TurnStatus, UnixMillis,
+    UsageRange, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind,
+    WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch, activity_window, derive_title,
+    describe_in_zone,
 };
 use ot_api::{
     AgentSessionChange, ApiError, AttachmentData, Base64Bytes, BrowserEndpoint, BrowserOpened,
     BrowserStatus, CHILD_STARTED_EVENT, ChainDetail, ChainPlan, ChainSettingsPatch, Change,
     ChatAppCall, ChatAppResolution, ChatAppResource, ChatSent, ChatSession, ChatStreamEvent,
-    ChatTurnEvents, ChatTurnsPage, CheckoutFiles, ChildStarted, Conflict, Cursor, DaemonInfo,
-    DelegateTarget, DirectoryListing, FeedKind, FeedPage, FileSearchParams, FileSearchResult,
-    ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, IssueCredentialStatus,
-    IssueCredentialUpdate, IssueList, IssuedAgentClient, IssuesStatus, LocalEndpointConfig,
-    LocalEndpointState, LocalEndpointUpdate, LocalModelsTest, LoopChildren, LoopDelegated,
-    LoopSettingsPatch, LoopStarted, LoopsOverview, McpCatalogEntry, McpImportPick, McpImportScan,
-    McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted, McpResolved,
-    McpSecretSaved, ModelCacheInfo, ModelFetchEvent, ModelFetchStart, ModelStatus, NewAgentClient,
-    NewMcpInstance, NewWorktree, NextTask, OtApiServer, Page, PairedDevice, PairedDevices,
-    PairingInvite, PathInfo, PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar,
-    ProjectSummary, PrunedBranch, RepositoryActivity, RepositoryOverrides, RepositorySkills,
-    ResolvedItem, RpcResult, RunSettled, RunTarget, SKILL_USAGE_MAX_DAYS, ScheduleListChanged,
-    ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
-    ScheduledWorktreeSize, SessionActivity, SessionContext, SessionCost, SessionSettings,
-    SessionTarget, SessionToolCall, SettingEntry, SkillCatalog, SkillFolder, SkillUsageDetail,
-    SkillUsageSummary, SourceControlStatus, TerminalForeground, TerminalId, TerminalScreenText,
-    TerminalSearchResult, TerminalSummary, TextGenConfig, TextGenState, TextGenTest, TextGenUpdate,
-    TurnSettings, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry,
-    WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState, chat_page_limit,
-    chat_turns_limit, cleanup_log_limit, feed_page_limit, id_resolve_limit, item_resolve_ids,
-    plan_page_limit, schedule_runs_limit, skill_calls_limit,
+    ChatTurnEvents, ChatTurnsPage, CheckoutFiles, ChildStarted, Conflict, ContextImage,
+    ContextItemSummary, Cursor, DaemonInfo, DelegateTarget, DirectoryListing, FeedKind, FeedPage,
+    FileSearchParams, FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch,
+    IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuedAgentClient, IssuesStatus,
+    LocalEndpointConfig, LocalEndpointState, LocalEndpointUpdate, LocalModelsTest, LoopChildren,
+    LoopDelegated, LoopSettingsPatch, LoopStarted, LoopsOverview, McpCatalogEntry, McpImportPick,
+    McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
+    McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo, ModelFetchEvent, ModelFetchStart,
+    ModelStatus, NewAgentClient, NewMcpInstance, NewWorktree, NextTask, OtApiServer, Page,
+    PairedDevice, PairedDevices, PairingInvite, PathInfo, PathUpdate, PhoneAccess,
+    PhoneAccessUpdate, PlanContext, PlanPage, ProjectAvatar, ProjectSummary, PrunedBranch,
+    RepositoryActivity, RepositoryOverrides, RepositorySkills, ResolvedItem, RpcResult, RunSettled,
+    RunTarget, SKILL_USAGE_MAX_DAYS, ScheduleListChanged, ScheduleListItem, SchedulePreview,
+    ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, SessionActivity, SessionContext,
+    SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry, SkillCatalog,
+    SkillFolder, SkillUsageDetail, SkillUsageSummary, SourceControlStatus, TerminalForeground,
+    TerminalId, TerminalScreenText, TerminalSearchResult, TerminalSummary, TextGenConfig,
+    TextGenState, TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid, WakeSetting,
+    WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
+    WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit,
+    id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit, skill_calls_limit,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
@@ -68,6 +69,7 @@ use tokio::sync::broadcast::error::RecvError;
 
 use crate::loops::{LoopRequest, check_request};
 use crate::pairing::{Refusal, new_token};
+use crate::project_context::summaries;
 use crate::{Caller, Service};
 
 /// The reason `loop.stop` records.
@@ -1327,6 +1329,27 @@ impl OtApiServer for Service {
             .map_err(store_error)
     }
 
+    async fn plan_context_effective(&self, plan_id: PlanId) -> RpcResult<PlanContext> {
+        self.plan_context(plan_id).await
+    }
+
+    async fn plan_context_set_override(
+        &self,
+        plan_id: PlanId,
+        item_id: ContextItemId,
+        mode: ContextOverrideMode,
+    ) -> RpcResult<PlanContext> {
+        self.set_plan_context(plan_id, item_id, mode).await
+    }
+
+    async fn plan_context_clear_override(
+        &self,
+        plan_id: PlanId,
+        item_id: ContextItemId,
+    ) -> RpcResult<PlanContext> {
+        self.clear_plan_context(plan_id, item_id).await
+    }
+
     async fn plan_link_issue(
         &self,
         plan_id: PlanId,
@@ -2405,6 +2428,93 @@ impl OtApiServer for Service {
                 data: Base64Bytes(avatar.bytes),
                 version: avatar.version,
             }))
+    }
+
+    async fn project_context_list(
+        &self,
+        project_id: ProjectId,
+    ) -> RpcResult<Vec<ContextItemSummary>> {
+        self.store
+            .list_context_items(project_id)
+            .await
+            .map(summaries)
+            .map_err(store_error)
+    }
+
+    async fn project_context_get(&self, id: ContextItemId) -> RpcResult<Option<ContextItem>> {
+        self.store.get_context_item(id).await.map_err(store_error)
+    }
+
+    async fn project_context_create(&self, item: NewContextItem) -> RpcResult<ContextItem> {
+        self.create_context(item).await
+    }
+
+    async fn project_context_update(
+        &self,
+        id: ContextItemId,
+        patch: ContextItemPatch,
+    ) -> RpcResult<ContextItem> {
+        self.update_context(id, patch).await
+    }
+
+    async fn project_context_delete(&self, id: ContextItemId) -> RpcResult<()> {
+        self.store
+            .delete_context_item(id)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn project_context_reorder(
+        &self,
+        project_id: ProjectId,
+        item_ids: Vec<ContextItemId>,
+    ) -> RpcResult<Vec<ContextItemSummary>> {
+        self.store
+            .reorder_context_items(project_id, &item_ids)
+            .await
+            .map(summaries)
+            .map_err(store_error)
+    }
+
+    async fn project_context_set_image(
+        &self,
+        id: ContextItemId,
+        data: Base64Bytes,
+    ) -> RpcResult<ContextItem> {
+        self.store
+            .set_context_image(id, &data.0)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn project_context_clear_image(&self, id: ContextItemId) -> RpcResult<ContextItem> {
+        self.store
+            .clear_context_image(id)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn project_context_image(&self, id: ContextItemId) -> RpcResult<Option<ContextImage>> {
+        Ok(self
+            .store
+            .get_context_image(id)
+            .await
+            .map_err(store_error)?
+            .map(|image| ContextImage {
+                mime: image.mime,
+                data: Base64Bytes(image.bytes),
+            }))
+    }
+
+    async fn project_context_refresh(&self, id: ContextItemId) -> RpcResult<ContextItem> {
+        self.refresh_context(id).await
+    }
+
+    async fn project_context_cancel_refresh(&self, id: ContextItemId) -> RpcResult<ContextItem> {
+        self.store
+            .cancel_context_summary(id)
+            .await
+            .map_err(store_error)
     }
 
     async fn attachment_upload(

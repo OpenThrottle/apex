@@ -69,6 +69,7 @@ use crate::availability::{AssumeBrowser, BrowserCheck, DriverCheck, RegistryChec
 use crate::browser_sites::{BrowserSitesError, LoopBrowserSites, loop_browser_sites};
 use crate::commands::{FILE_APPROVAL_PLACE, ResolveError, ResolvedCommands, resolve_loop_commands};
 use crate::config::{CommandList, RunConfig, configured_driver};
+use crate::context::{PromptContext, resolve_context};
 use crate::forge::{ForgeError, ForgeRegistry, PullRequestRequest, PullRequestState};
 use crate::hooks::{self, HookConfig, LOOP_ID_ENV, RUN_ID_ENV, SOCKET_ENV, shell_quote};
 use crate::output::{self, Lines, PlanOutput};
@@ -284,6 +285,9 @@ struct Ctx<'a> {
     /// The skills the run's driver hides, by name (OT plan 01a23a7f); empty for a driver that
     /// cannot hide them.
     hidden_skills: Vec<String>,
+    /// The plan's project context, resolved before the attempt's first task and given to every
+    /// task's prompt; `None` until then.
+    context: Option<Vec<PromptContext>>,
     /// What the start asked beyond the run's row (the loop queue's effort, base and draft).
     overrides: RunOverrides,
     /// How long each stage took, for the plan output.
@@ -880,6 +884,7 @@ impl Inner {
             mcp,
             browser,
             hidden_skills,
+            context: None,
             overrides,
             timings: Timings::start(),
             last_worked: None,
@@ -2022,6 +2027,10 @@ impl Inner {
             }
         }
 
+        // The tree is clean here, so a file is read as the branch has it.
+        if ctx.context.is_none() {
+            ctx.context = Some(self.project_context(ctx).await?);
+        }
         ctx.timings.begin_task();
         self.store
             .update_task(task.id, TaskPatch::status(WorkStatus::InProgress))
@@ -2086,6 +2095,7 @@ impl Inner {
         };
         let prompt = build_prompt(PromptInput {
             plan: &ctx.plan,
+            context: ctx.context.as_deref().unwrap_or_default(),
             task,
             done: &done,
             messages: &messages,
@@ -3564,6 +3574,16 @@ impl Inner {
             }
         }
         Ok(())
+    }
+
+    /// The plan's effective project context as its prompts carry it, its repository files read
+    /// from the run's worktree. Empty for a plan with no project.
+    async fn project_context(&self, ctx: &Ctx<'_>) -> Result<Vec<PromptContext>, Stop> {
+        let items = self.store.effective_context(ctx.plan.id).await?;
+        let (repository, worktree) = (ctx.repository, ctx.ws.path.clone());
+        tokio::task::spawn_blocking(move || resolve_context(items, repository, &worktree))
+            .await
+            .map_err(|err| Stop::Fail(format!("could not read the project context: {err}")))
     }
 
     /// Put an uncommitted leftover of a failed fix attempt aside, so the branch is clean.

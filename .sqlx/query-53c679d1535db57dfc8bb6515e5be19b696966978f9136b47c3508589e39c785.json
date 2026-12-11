@@ -1,0 +1,33 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT t.prompt AS \"prompt!\",\n                      (SELECT group_concat(json_extract(e.payload, '$.text'), char(10, 10)\n                                           ORDER BY e.id)\n                       FROM chat_events e\n                       WHERE e.chat_id = t.chat_id AND e.turn_id = t.id AND e.kind = 'text')\n                          AS \"reply: String\"\n               FROM chat_turns t\n               WHERE t.chat_id = ?1 AND t.kind = 'prompt' AND t.started_at IS NOT NULL\n               ORDER BY t.seq",
+  "describe": {
+    "columns": [
+      {
+        "name": "prompt!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "prompt"
+          }
+        }
+      },
+      {
+        "name": "reply: String",
+        "ordinal": 1,
+        "type_info": "Null",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "53c679d1535db57dfc8bb6515e5be19b696966978f9136b47c3508589e39c785"
+}

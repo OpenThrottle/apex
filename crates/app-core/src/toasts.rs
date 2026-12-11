@@ -52,6 +52,7 @@ pub enum ToastLink {
     Chat(ChatId),
     Schedule(ScheduleId),
     Settings(SettingsPage),
+    Project(ProjectId),
     /// A repository's page, at its Browser sites block.
     BrowserSites(RepositoryId),
 }
@@ -78,6 +79,9 @@ impl ToastLink {
                 schedule_id: schedule_id.to_string(),
             },
             Self::Settings(page) => Intent::OpenSettingsPage { page: *page },
+            Self::Project(id) => Intent::OpenProject {
+                project_id: id.to_string(),
+            },
             Self::BrowserSites(repository_id) => Intent::OpenBrowserSites {
                 repository_id: repository_id.to_string(),
             },

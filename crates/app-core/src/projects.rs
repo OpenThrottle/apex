@@ -14,6 +14,7 @@ use crate::client::ClientFailure;
 use crate::common::{OFFLINE_REASON, Tone, count_of};
 use crate::effect::Effect;
 use crate::plans::{PlanRowView, plan_row};
+use crate::project_context::{self, ProjectContext, ProjectContextView};
 use crate::project_folders::{self, ProjectFolders, ProjectFoldersView, missing_repositories};
 use crate::properties::PropertyRowView;
 use crate::route_toolbar::{
@@ -79,13 +80,18 @@ pub enum Event {
     Folders(project_folders::Event),
     /// Expand or collapse the completed plans.
     ToggleCompleted,
-    /// Show the Plans or the Threads tab.
+    /// Show the Plans, the Threads or the Context tab.
     SetTab(ProjectTab),
     /// The project's threads (plan 01a24fee). `project_id` drops an answer meant for a project
     /// page that has since closed.
     Threads {
         project_id: ProjectId,
         event: scoped_chats::Event,
+    },
+    /// The project's context (plan 3ec070a7). `project_id` as for its threads.
+    Context {
+        project_id: ProjectId,
+        event: project_context::Event,
     },
 }
 
@@ -156,7 +162,7 @@ pub struct ProjectDetailView {
     pub key_hints: Vec<ProjectKeyHintView>,
     /// A project with no linked repository shows this in place of its plans (and no tabs).
     pub setup: Option<ProjectSetupView>,
-    /// The tab strip, Plans and Threads, each with its count (`ProjectDetailInput::SetTab`).
+    /// The tab strip, Plans, Threads and Context, each with its count (`ProjectDetailInput::SetTab`).
     /// Empty in the setup state.
     pub tabs: Vec<UnderlineTabView>,
     /// The tab on show. `plan_groups` draw under Plans, `threads` under Threads.
@@ -164,6 +170,9 @@ pub struct ProjectDetailView {
     /// The project's threads, while the Threads tab is on show (never in the setup state).
     /// Tapping a row sends `Intent::OpenChat`; back returns here, still on Threads.
     pub threads: Option<ScopedChatsView>,
+    /// The project's context: while the Context tab is on show, and under the setup state's card,
+    /// since a project needs no repository to have some.
+    pub context: Option<ProjectContextView>,
     /// The title bar: breadcrumb, previous / next, Copy id, Edit, the overflow menu (Delete
     /// project) and New plan.
     pub toolbar: RouteToolbarView,
@@ -208,6 +217,8 @@ pub struct ProjectDetailScreen {
     tab: ProjectTab,
     /// The project's threads, for the Threads tab and its count.
     threads: ScopedChats,
+    /// The project's context, for the Context tab and its count.
+    context: ProjectContext,
 }
 
 impl ProjectDetailScreen {
@@ -225,6 +236,7 @@ impl ProjectDetailScreen {
             confirming_delete: false,
             tab: ProjectTab::Plans,
             threads: ScopedChats::new(ChatScope::Project(project_id)),
+            context: ProjectContext::new(project_id),
         }
     }
 
@@ -246,6 +258,7 @@ impl ProjectDetailScreen {
         }
         self.folders.set_online(online);
         self.threads.set_online(online);
+        self.context.set_online(online);
     }
 
     /// The project's threads (plan 01a24fee).
@@ -260,7 +273,7 @@ impl ProjectDetailScreen {
     }
 
     /// The tab strip: Plans counts every plan in the project, Threads the project's threads that
-    /// are not archived (`chat.counts`), once it has answered.
+    /// are not archived (`chat.counts`), Context its items, each once it has answered.
     fn tabs(&self, plan_count: u32, threads: Option<u32>) -> Vec<UnderlineTabView> {
         ProjectTab::ALL
             .into_iter()
@@ -268,6 +281,7 @@ impl ProjectDetailScreen {
                 let count = match tab {
                     ProjectTab::Plans => Some(plan_count),
                     ProjectTab::Threads => threads,
+                    ProjectTab::Context => self.context.count(),
                 };
                 UnderlineTabView::new(tab.label(), count, tab == self.tab)
             })
@@ -284,6 +298,10 @@ impl ProjectDetailScreen {
         }];
         effects.extend(self.folders.update(project_folders::Event::Load));
         effects.extend(self.threads.update(scoped_chats::Event::Refresh));
+        effects.extend(
+            self.context
+                .update(project_context::Event::Load, self.folders.checkouts()),
+        );
         effects
     }
 
@@ -425,9 +443,13 @@ impl ProjectDetailScreen {
             Event::Threads { project_id, event } if project_id == self.project_id => {
                 self.threads.update(event)
             }
-            Event::PlansLoaded { .. } | Event::LoadFailed { .. } | Event::Threads { .. } => {
-                Vec::new()
+            Event::Context { project_id, event } if project_id == self.project_id => {
+                self.context.update(event, self.folders.checkouts())
             }
+            Event::PlansLoaded { .. }
+            | Event::LoadFailed { .. }
+            | Event::Threads { .. }
+            | Event::Context { .. } => Vec::new(),
         }
     }
 
@@ -597,6 +619,7 @@ impl ProjectDetailScreen {
                 (self.tab == ProjectTab::Threads).then_some(threads),
             )
         };
+        let setup_state = setup.is_some();
         ProjectDetailView {
             project_id: self.project_id.to_string(),
             name: summary.map_or_else(
@@ -648,6 +671,8 @@ impl ProjectDetailScreen {
             } else {
                 self.tab
             },
+            context: (setup_state || (!tabs.is_empty() && self.tab == ProjectTab::Context))
+                .then(|| self.context.view(catalog, self.folders.checkouts(), now_ms)),
             tabs,
             threads,
             toolbar,
@@ -772,6 +797,10 @@ mod tests {
                     scope: ChatScope::Project(id),
                     token: 1,
                     after: None
+                },
+                Effect::LoadProjectContext {
+                    project_id: id,
+                    generation: 1
                 }
             ]
         );
@@ -1212,7 +1241,11 @@ mod tests {
         assert_eq!(view.tab, ProjectTab::Plans);
         assert_eq!(
             tab_strip(&view),
-            [("Plans", Some(5), true), ("Threads", None, false)],
+            [
+                ("Plans", Some(5), true),
+                ("Threads", None, false),
+                ("Context", None, false)
+            ],
             "no thread count until chat.counts answers"
         );
         assert!(view.threads.is_none(), "the list draws only under Threads");
@@ -1222,7 +1255,11 @@ mod tests {
         let view = screen.view(&catalog, &ProjectsList::default(), 0);
         assert_eq!(
             tab_strip(&view),
-            [("Plans", Some(5), true), ("Threads", Some(3), false)],
+            [
+                ("Plans", Some(5), true),
+                ("Threads", Some(3), false),
+                ("Context", None, false)
+            ],
             "settled threads count too"
         );
     }
@@ -1239,7 +1276,11 @@ mod tests {
         assert_eq!(view.tab, ProjectTab::Threads);
         assert_eq!(
             tab_strip(&view),
-            [("Plans", Some(1), false), ("Threads", Some(1), true)]
+            [
+                ("Plans", Some(1), false),
+                ("Threads", Some(1), true),
+                ("Context", None, false)
+            ]
         );
         let threads = view.threads.expect("the Threads tab's list");
         let titles: Vec<&str> = threads.rows.iter().map(|r| r.title.as_str()).collect();

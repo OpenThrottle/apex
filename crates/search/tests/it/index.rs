@@ -22,6 +22,7 @@ fn entity(source: SearchSource, id: &str, title: &str, body: &str) -> Entity {
         id: id.to_owned(),
         plan_id: None,
         task_id: None,
+        project_id: None,
         title: title.to_owned(),
         body: body.to_owned(),
     }

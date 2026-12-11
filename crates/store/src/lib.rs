@@ -43,6 +43,7 @@ mod output;
 mod plan_issue_links;
 mod plans;
 mod project_actions;
+mod project_context;
 mod project_folders;
 mod projects;
 mod repositories;
@@ -93,6 +94,7 @@ pub use ot_api::{
     RunTargetSource, WorktreeCleanupEntry, WorktreeCleanupEvent,
 };
 pub use plans::{PlanKey, PlanPageQuery, PlanPageRows};
+pub use project_context::{CONTEXT_SUMMARY_JOB, ContextImage, TranscriptTurn};
 pub use projects::ProjectAvatar;
 pub use repositories::RemoteSet;
 pub use runs::{NewRun, RunSettle, UnmergedRunPullRequest};

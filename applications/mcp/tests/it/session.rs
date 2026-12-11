@@ -10,7 +10,10 @@ use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
 use ot_client::OtApiClient;
-use ot_client::domain::{CheckoutKind, NewCheckout, NewRepository, Repository};
+use ot_client::domain::{
+    CheckoutId, CheckoutKind, ContextOverrideMode, NewCheckout, NewRepository, Repository,
+    RepositoryId,
+};
 use rmcp::ClientHandler;
 use rmcp::ServiceExt;
 use rmcp::model::{
@@ -33,6 +36,7 @@ const SHA_B: &str = "89abcdef0123456789abcdef0123456789abcdef";
 /// The tools the surface must offer: v1's core-loop tools (ADR-06), under v1's names.
 const EXPECTED_TOOLS: &[&str] = &[
     "add_plan_to_project",
+    "add_project_context_item",
     "add_project_folder",
     "add_repository_folder",
     "append_plan_output",
@@ -70,9 +74,11 @@ const EXPECTED_TOOLS: &[&str] = &[
     "get_next_task",
     "get_note",
     "get_plan",
+    "get_plan_context",
     "get_plan_output",
     "get_plan_runs",
     "get_project",
+    "get_project_context_item",
     "get_project_plans",
     "get_remaining_tasks_for_plan",
     "get_skill_usage",
@@ -89,6 +95,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "list_host_directories",
     "list_notes",
     "list_plans_by_status",
+    "list_project_context",
     "list_project_folders",
     "list_projects",
     "list_terminals",
@@ -281,8 +288,154 @@ fn array_at<'a>(value: &'a Value, pointer: &str) -> anyhow::Result<&'a Vec<Value
         .with_context(|| format!("{pointer} is not an array in {value}"))
 }
 
-#[tokio::test]
-async fn every_tool_works_against_a_real_daemon() -> anyhow::Result<()> {
+/// The project context tools (plan 3ec070a7), on a project whose one repository is `linked`.
+async fn project_context(
+    s: &mut Session,
+    direct: &ot_client::Client,
+    apex_id: &str,
+    (linked, unlinked): (RepositoryId, RepositoryId),
+    checkout: CheckoutId,
+) -> anyhow::Result<()> {
+    let none = s
+        .ok("list_project_context", json!({ "projectId": apex_id }))
+        .await?;
+    assert!(array_at(&none, "/items")?.is_empty());
+    let plan_args = json!({
+        "title": "Fed", "category": "chore", "projectId": apex_id,
+    });
+    let fed = s.ok("create_plan", plan_args).await?;
+    let fed_id = str_at(&fed, "/plan/id")?.to_owned();
+    let added = s
+        .ok(
+            "add_project_context_item",
+            json!({ "projectId": apex_id, "kind": "Spec", "title": "Goals", "body": "# Build it" }),
+        )
+        .await?;
+    assert_eq!(str_at(&added, "/item/kind")?, "spec");
+    assert_eq!(added["item"]["feedsPlans"], json!(true));
+    let goals = str_at(&added, "/item/id")?.to_owned();
+    // The project's only repository is the file's.
+    let file = s
+        .ok(
+            "add_project_context_item",
+            json!({ "projectId": apex_id, "kind": "design", "title": "Look",
+                "repoFile": "docs/look.md", "feedsPlans": false }),
+        )
+        .await?;
+    assert_eq!(
+        file["item"]["source"],
+        json!({ "type": "repoFile", "repositoryId": linked, "path": "docs/look.md" })
+    );
+    // Nothing answers there: the item is added without its text, and the result says so.
+    let page = s
+        .raw(
+            "add_project_context_item",
+            json!({ "projectId": apex_id, "kind": "spec", "title": "Page",
+                "url": "http://127.0.0.1:1/a", "feedsPlans": false }),
+        )
+        .await?;
+    assert!(text_of(&page).contains("could not be read"), "{page:?}");
+    let talk = direct
+        .chat_create(None, None, None, None, None, Some(vec![checkout]))
+        .await?;
+    let thread = s
+        .ok(
+            "add_project_context_item",
+            json!({ "projectId": apex_id, "kind": "thread", "title": "Talk",
+                "chat": format!("openthrottle://chat/{}", talk.id) }),
+        )
+        .await?;
+    assert_eq!(thread["item"]["source"]["chatId"], json!(talk.id));
+
+    let listed = s
+        .ok("list_project_context", json!({ "projectId": apex_id }))
+        .await?;
+    let titles: Vec<&str> = array_at(&listed, "/items")?
+        .iter()
+        .filter_map(|item| item["title"].as_str())
+        .collect();
+    assert_eq!(titles, ["Goals", "Look", "Page", "Talk"]);
+    assert_eq!(listed["items"][0]["source"]["bodyBytes"], json!(10));
+    assert!(listed["items"][0]["source"]["body"].is_null(), "no text");
+    let read = s
+        .ok("get_project_context_item", json!({ "id": goals }))
+        .await?;
+    assert_eq!(str_at(&read, "/item/source/body")?, "# Build it");
+
+    // A plan gets the defaults, less what the user excluded from it.
+    direct
+        .plan_context_set_override(
+            fed_id.parse()?,
+            goals.parse()?,
+            ContextOverrideMode::Exclude,
+        )
+        .await?;
+    let context = s
+        .ok("get_plan_context", json!({ "planId": fed_id }))
+        .await?;
+    assert_eq!(array_at(&context, "/items")?.len(), 1);
+    assert_eq!(str_at(&context, "/items/0/title")?, "Talk");
+    assert_eq!(
+        context["overrides"],
+        json!([{ "itemId": goals, "mode": "exclude" }])
+    );
+
+    for (extra, problem) in [
+        (json!({}), "exactly one of"),
+        (
+            json!({ "body": "b", "url": "https://e.com" }),
+            "exactly one of",
+        ),
+        (json!({ "body": "b", "kind": "note" }), "kind must be"),
+        (json!({ "body": "b", "kind": "thread" }), "source:"),
+        (
+            json!({ "body": "b", "repositoryId": linked }),
+            "goes with repoFile",
+        ),
+        (json!({ "repoFile": "../x" }), "path:"),
+        (
+            json!({ "repoFile": "a", "repositoryId": unlinked }),
+            "repository",
+        ),
+        (json!({ "body": "b", "title": " " }), "title:"),
+    ] {
+        let mut args = json!({ "projectId": apex_id, "kind": "spec", "title": "Bad" });
+        for (key, value) in extra.as_object().context("an object")? {
+            args[key] = value.clone();
+        }
+        let bad = s.err("add_project_context_item", args).await?;
+        assert!(bad.contains(problem), "{extra}: {bad}");
+    }
+    let unknown = "0196a3d4-0000-7000-8000-0000000000aa";
+    for (tool, args) in [
+        ("list_project_context", json!({ "projectId": unknown })),
+        ("get_project_context_item", json!({ "id": unknown })),
+        ("get_plan_context", json!({ "planId": unknown })),
+    ] {
+        let bad = s.err(tool, args).await?;
+        assert!(bad.contains("not found"), "{tool}: {bad}");
+    }
+    Ok(())
+}
+
+/// On a thread of its own: in a debug build the stack frame of the one long session outgrows a
+/// test thread's 2 MB.
+#[test]
+fn every_tool_works_against_a_real_daemon() -> anyhow::Result<()> {
+    let session = std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(every_tool())
+        })?;
+    session
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+async fn every_tool() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     // Canonical, so the folder the MCP process reports and the one registered agree on macOS.
     let root = dir.path().canonicalize()?;
@@ -1829,6 +1982,22 @@ async fn every_tool_works_against_a_real_daemon() -> anyhow::Result<()> {
         )
         .await?;
     assert!(bad.contains("projectId"), "{bad}");
+
+    project_context(
+        &mut s,
+        &direct,
+        &apex_id,
+        (repo.id, gadgets.id),
+        checkout.id,
+    )
+    .await?;
+    for changing in [
+        "update_project_context_item",
+        "delete_project_context_item",
+        "set_plan_context_override",
+    ] {
+        assert!(!names.contains(changing), "{changing} must not be a tool");
+    }
 
     // Repositories, with their checkouts; archived ones only on request.
     direct.repository_archive(gadgets.id).await?;

@@ -541,6 +541,7 @@ pub fn Shell(view: AppView) -> Element {
     let online = view.connection.online;
     let loops = view.loops.clone();
     let commander = view.commander.clone();
+    let context_attach = view.context_attach.clone();
     let toasts = view.toasts.clone();
     let toast_overflow = view.toast_overflow;
     // Which dock the page shows (and how tall it is by mode), so the toast inset is re-measured
@@ -647,6 +648,9 @@ pub fn Shell(view: AppView) -> Element {
                     }
                 }
                 crate::terminal::TerminalPanel { panel: terminal_panel }
+            }
+            if let Some(view) = context_attach {
+                crate::project_context::ContextAttach { view }
             }
             if let Some(view) = commander {
                 commander::Commander { view }

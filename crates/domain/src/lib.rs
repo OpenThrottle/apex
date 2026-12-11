@@ -33,6 +33,7 @@ mod plan;
 mod pr_url;
 mod project;
 mod project_action;
+mod project_context;
 mod project_folder;
 mod remote_repository;
 mod repositories_layout;
@@ -100,9 +101,10 @@ pub use forge::{ForgeKind, ForgeKindParseError, forge_kind_for_host};
 pub use id_query::{ID_FRAGMENT_MIN, IdQuery, IdRange, fragment_range};
 pub use ids::{
     AgentAccountId, AgentClientId, ArtifactId, AttachmentId, ChainId, ChatGroupId, ChatId,
-    ChatRuleId, ChatTurnId, CheckoutId, DeviceId, IdParseError, JobId, LoopId, McpInstanceId,
-    MessageId, NoteId, PlanId, ProjectActionId, ProjectFolderId, ProjectId, RepositoryId, RunId,
-    ScheduleId, ScheduleRunId, SessionId, TaskCommitId, TaskId, TaskReviewCommentId, TaskReviewId,
+    ChatRuleId, ChatTurnId, CheckoutId, ContextItemId, DeviceId, IdParseError, JobId, LoopId,
+    McpInstanceId, MessageId, NoteId, PlanId, ProjectActionId, ProjectFolderId, ProjectId,
+    RepositoryId, RunId, ScheduleId, ScheduleRunId, SessionId, TaskCommitId, TaskId,
+    TaskReviewCommentId, TaskReviewId,
 };
 pub use issue::{
     ChatIssueLink, HideReason, ISSUE_LIST_LIMIT_DEFAULT, ISSUE_LIST_LIMIT_MAX, Issue,
@@ -159,6 +161,14 @@ pub use project_action::{
     ACTION_NAME_MAX, ActionFieldError, ActionShortcut, ActionSuggestion, ActionSuggestionSource,
     MAX_ACTIONS_PER_REPOSITORY, NewProjectAction, ProjectAction, ProjectActionPatch,
     RESERVED_SHORTCUTS, ShortcutError, clean_action_command, clean_action_name,
+};
+pub use project_context::{
+    CONTEXT_BUDGET, CONTEXT_IMAGE_MAX_BYTES, CONTEXT_SUMMARY_MAX_BYTES, CONTEXT_TEXT_MAX_BYTES,
+    ContextError, ContextFit, ContextItem, ContextItemPatch, ContextKind, ContextOverrideMode,
+    ContextParseError, ContextSource, ContextSourceKind, NewContextItem, NewContextSource,
+    PlanContextOverride, check_context_body, check_context_image, check_context_path,
+    check_context_snapshot, check_context_summary, check_context_title, check_context_url,
+    context_cut_marker, context_heading, context_name, fit_context,
 };
 pub use project_folder::{
     DiscoveryReport, PROJECT_FOLDER_CAP, PROJECT_REPOSITORY_CAP, ProjectFolder, ProjectFolderKind,

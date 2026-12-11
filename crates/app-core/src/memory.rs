@@ -11,19 +11,19 @@ use ot_client::domain::{
     AddedFolder, AgentAccountId, AgentAccountRecord, AgentSessionEnd, AgentStatus, Attachment,
     AttachmentId, AvatarMime, Chat, ChatChild, ChatCounts, ChatGroup, ChatGroupId, ChatId,
     ChatListFilter, ChatListItem, ChatListView as ChatListKind, ChatRuleId, ChatTurn, ChatTurnId,
-    Checkout, CheckoutId, CheckoutKind, CloneStart, CloneStatus, CreatedRepository, Device,
-    DeviceId, DiscoveryReport, DriverCapabilities, ForgeKind, IdQuery, JobId, LoopCommands,
-    LoopCommandsSetting, LoopListKind, MAX_AVATAR_BYTES, McpField, McpScope, NewPlan, NewProject,
-    NewProjectRemote, NewSchedule, NewTaskReviewComment, Note, NoteId, OutputChunk, Patch,
-    PermissionChoice, Plan, PlanId, PlanIssueLink, PlanLatestRun, PlanListItem, PlanMessage,
-    PlanPatch, PlanRun, PlanSort, Project, ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch,
-    PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId,
-    RepositoryPatch, RunId, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec,
-    SearchHit, SearchMode, SearchResults, SearchSource, SettingsScope, Task, TaskId,
-    TaskReviewComment, TaskReviewCommentId, TaskReviewRound, TurnEdit, UnixMillis, UsageEntry,
-    UsageRange, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
-    WorktreeOverrides, WorktreeSettings, WorktreeSettingsPatch, project_color_for,
-    resolve_worktree_settings,
+    Checkout, CheckoutId, CheckoutKind, CloneStart, CloneStatus, ContextItem, ContextItemId,
+    ContextItemPatch, CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities,
+    ForgeKind, IdQuery, JobId, LoopCommands, LoopCommandsSetting, LoopListKind, MAX_AVATAR_BYTES,
+    McpField, McpScope, NewContextItem, NewPlan, NewProject, NewProjectRemote, NewSchedule,
+    NewTaskReviewComment, Note, NoteId, OutputChunk, Patch, PermissionChoice, Plan, PlanId,
+    PlanIssueLink, PlanLatestRun, PlanListItem, PlanMessage, PlanPatch, PlanRun, PlanSort, Project,
+    ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers,
+    RemoteOwner, RemoteRepository, Repository, RepositoryId, RepositoryPatch, RunId, RunStatus,
+    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchHit, SearchMode, SearchResults,
+    SearchSource, SettingsScope, Task, TaskId, TaskReviewComment, TaskReviewCommentId,
+    TaskReviewRound, TurnEdit, UnixMillis, UsageEntry, UsageRange, WorkStatus, WorkspaceImport,
+    WorktreeCommandKind, WorktreeCommands, WorktreeOverrides, WorktreeSettings,
+    WorktreeSettingsPatch, project_color_for, resolve_worktree_settings,
 };
 use ot_client::{
     AgentSessionChange, AttachmentData, Base64Bytes, Change, ChangesBase, ChatChanges, ChatSent,
@@ -59,6 +59,7 @@ mod mcp;
 mod model;
 mod multi_repo;
 mod onboarding;
+mod project_context;
 pub use onboarding::DemoOnboarding;
 mod scheduling;
 mod skills;
@@ -170,6 +171,10 @@ struct State {
     /// Each repository's loop commands: the setting, the file and its approvals.
     loop_commands: loop_commands::LoopCommandsState,
     browser_sites: browser_sites::BrowserSitesState,
+    /// The projects' context items (plan 3ec070a7).
+    project_context: Vec<ContextItem>,
+    /// The plans' exceptions to it.
+    plan_context: Vec<(PlanId, ot_client::domain::PlanContextOverride)>,
     schedule: scheduling::ScheduleState,
     /// Project actions and their terminals (plan 69db36ec).
     actions_state: actions::ActionState,
@@ -416,6 +421,8 @@ impl MemoryDaemon {
                     entity_watchers: Vec::new(),
                     entity_subscriptions: Vec::new(),
                     projects: Vec::new(),
+                    project_context: Vec::new(),
+                    plan_context: Vec::new(),
                     links: Vec::new(),
                     repositories: Vec::new(),
                     checkouts: Vec::new(),
@@ -501,6 +508,7 @@ impl MemoryDaemon {
         multi_repo::seed(&mut daemon.state());
         loop_commands::seed(&mut daemon.state());
         browser_sites::seed(&mut daemon.state());
+        project_context::seed(&mut daemon.state());
         skills::seed(&mut daemon.state());
         daemon.seed_schedules();
         daemon.seed_mcp();
@@ -1973,6 +1981,7 @@ impl AppClient for MemoryDaemon {
                     id,
                     plan_id,
                     task_id,
+                    project_id: None,
                     title,
                     snippet,
                     score: 1.0 / (60.0 + rank as f64 + 1.0),
@@ -4290,6 +4299,96 @@ impl AppClient for MemoryDaemon {
         self.reach()?;
         self.subscribe_terminal_output_now(&id, from)
     }
+    async fn project_context_list(
+        &self,
+        project_id: ProjectId,
+    ) -> Fallible<Vec<ot_client::ContextItemSummary>> {
+        self.reach()?;
+        self.context_list_now(project_id)
+    }
+
+    async fn plan_context(&self, plan_id: PlanId) -> Fallible<ot_client::PlanContext> {
+        self.reach()?;
+        self.plan_context_now(plan_id)
+    }
+
+    async fn plan_context_override(
+        &self,
+        plan_id: PlanId,
+        item_id: ContextItemId,
+        mode: Option<ot_client::domain::ContextOverrideMode>,
+    ) -> Fallible<ot_client::PlanContext> {
+        self.reach()?;
+        self.plan_context_override_now(plan_id, item_id, mode)
+    }
+
+    async fn project_context_get(&self, id: ContextItemId) -> Fallible<Option<ContextItem>> {
+        self.reach()?;
+        Ok(self.context_get_now(id))
+    }
+
+    async fn project_context_create(&self, item: NewContextItem) -> Fallible<ContextItem> {
+        self.reach()?;
+        self.context_create_now(item)
+    }
+
+    async fn project_context_update(
+        &self,
+        id: ContextItemId,
+        patch: ContextItemPatch,
+    ) -> Fallible<ContextItem> {
+        self.reach()?;
+        self.context_update_now(id, patch)
+    }
+
+    async fn project_context_delete(&self, id: ContextItemId) -> Fallible<()> {
+        self.reach()?;
+        self.context_delete_now(id)
+    }
+
+    async fn project_context_reorder(
+        &self,
+        project_id: ProjectId,
+        ids: Vec<ContextItemId>,
+    ) -> Fallible<Vec<ot_client::ContextItemSummary>> {
+        self.reach()?;
+        self.context_reorder_now(project_id, &ids)
+    }
+
+    async fn project_context_set_image(
+        &self,
+        id: ContextItemId,
+        data: Vec<u8>,
+    ) -> Fallible<ContextItem> {
+        self.reach()?;
+        self.context_image_now(id, Some(&data))
+    }
+
+    async fn project_context_clear_image(&self, id: ContextItemId) -> Fallible<ContextItem> {
+        self.reach()?;
+        self.context_image_now(id, None)
+    }
+
+    async fn project_context_refresh(&self, id: ContextItemId) -> Fallible<ContextItem> {
+        self.reach()?;
+        let item = self.context_refresh_now(id)?;
+        if item.kind == ot_client::domain::ContextKind::Thread {
+            let daemon = self.clone();
+            let wait = Duration::from_millis(self.inner.chat_step_ms.load(Ordering::SeqCst));
+            tokio::spawn(async move {
+                tokio::time::sleep(wait).await;
+                // Deleted meanwhile: nothing to write.
+                let _ = daemon.finish_context_summary(id);
+            });
+        }
+        Ok(item)
+    }
+
+    async fn project_context_cancel_refresh(&self, id: ContextItemId) -> Fallible<ContextItem> {
+        self.reach()?;
+        self.context_cancel_refresh_now(id)
+    }
+
     async fn project_list_folders(&self, project_id: ProjectId) -> Fallible<Vec<ProjectFolder>> {
         self.reach()?;
         self.folders_now(project_id)

@@ -182,7 +182,10 @@ async fn get_project(shared: Arc<Shared>, args: IdArgs) -> ToolResult {
     ))
 }
 
-async fn found(client: &Client, project_id: ProjectId) -> Result<ProjectSummary, ToolError> {
+pub(super) async fn found(
+    client: &Client,
+    project_id: ProjectId,
+) -> Result<ProjectSummary, ToolError> {
     client
         .project_get(project_id)
         .await?

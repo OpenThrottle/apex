@@ -1,6 +1,6 @@
 //! What the search index is built from: the `search_dirty` queue and each entity's indexed text.
 //!
-//! The triggers in migrations 0011 and 0040 mark an entity dirty in the same transaction as any write to its
+//! The triggers in migrations 0011, 0040 and 0087 mark an entity dirty in the same transaction as any write to its
 //! text; the daemon's `search_index` job reads the marks here, fetches the text, indexes it (the
 //! index tables belong to `ot-search`) and clears the mark.
 
@@ -26,15 +26,18 @@ pub struct DirtyEntity {
 pub struct SearchText {
     pub source: SearchSource,
     pub id: String,
-    /// The plan the entity is, or belongs to. None for a note.
+    /// The plan the entity is, or belongs to. None for a note, a chat or a context item.
     pub plan_id: Option<String>,
     /// The entity itself, for a task.
     pub task_id: Option<String>,
+    /// The project a context item belongs to.
+    pub project_id: Option<String>,
     pub title: String,
     /// Everything but the title: summary, description, and for a task its `Plan: <title>` line;
     /// for a note its content and tags, for a chat the turns' prompts and reply text in order
-    /// (the most recent [`CHAT_BODY_CHARS`] of them, in sections split by [`SECTION_BREAK`]). Markdown, as written: `ot-search` turns it (and a note's
-    /// title) into the plain text it indexes.
+    /// (the most recent [`CHAT_BODY_CHARS`] of them, in sections split by [`SECTION_BREAK`]); for a
+    /// context item its body, URL snapshot, thread summary or file path. Markdown, as written:
+    /// `ot-search` turns it (and a note's title) into the plain text it indexes.
     pub body: String,
 }
 
@@ -258,6 +261,11 @@ impl Store {
                 .fetch_all(&self.pool)
                 .await?
             }
+            SearchSource::Context => {
+                sqlx::query_scalar!(r#"SELECT id AS "id!" FROM project_context_items"#)
+                    .fetch_all(&self.pool)
+                    .await?
+            }
         })
     }
 
@@ -279,6 +287,7 @@ impl Store {
                 id: id.to_owned(),
                 plan_id: Some(id.to_owned()),
                 task_id: None,
+                project_id: None,
                 title: row.title,
                 body: join(&[row.summary.as_deref(), row.description.as_deref()]),
             }),
@@ -294,6 +303,7 @@ impl Store {
                 id: id.to_owned(),
                 plan_id: Some(row.plan_id),
                 task_id: Some(id.to_owned()),
+                project_id: None,
                 title: row.title,
                 body: join(&[
                     row.summary.as_deref(),
@@ -318,11 +328,38 @@ impl Store {
                     id: id.to_owned(),
                     plan_id: None,
                     task_id: None,
+                    project_id: None,
                     title: note_title(&row.content),
                     body: join(&[Some(&row.content), tags.as_deref()]),
                 }
             }),
             SearchSource::Chat => self.chat_search_text(id).await?,
+            // Each source fills only its own columns. A path is a code span, so that Markdown
+            // keeps it as it is.
+            SearchSource::Context => sqlx::query!(
+                "SELECT project_id, title, body, snapshot, summary, path
+                 FROM project_context_items WHERE id = ?1",
+                id,
+            )
+            .fetch_optional(&self.pool)
+            .await?
+            .map(|row| {
+                let path = row.path.map(|path| format!("`{path}`"));
+                SearchText {
+                    source,
+                    id: id.to_owned(),
+                    plan_id: None,
+                    task_id: None,
+                    project_id: Some(row.project_id),
+                    title: row.title,
+                    body: join(&[
+                        row.body.as_deref(),
+                        row.snapshot.as_deref(),
+                        row.summary.as_deref(),
+                        path.as_deref(),
+                    ]),
+                }
+            }),
         })
     }
 
@@ -376,6 +413,7 @@ impl Store {
             id: id.to_owned(),
             plan_id: None,
             task_id: None,
+            project_id: None,
             title: chat.title,
             body: chat_sections(&parts, CHAT_BODY_CHARS),
         }))
