@@ -33,9 +33,9 @@ use ot_client::{
     PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, RepoActionResult,
     ResolvedItem, ResolvedKind, RewindConfirm, RewindPreview, RewindResult, RunSettled,
     ScheduleListItem, SchedulePreview, ScheduleRunStarted, ShipMessages, SkillEntry,
-    TaskStatusChanged, TurnSettings, UsageSummary, WakeSetting, WakeSettingUpdate,
-    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeSettingsState, cleanup_log_limit,
-    id_resolve_limit, plan_page_limit,
+    SkillUsageSummary, TaskStatusChanged, TurnSettings, UsageSummary, WakeSetting,
+    WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeSettingsState,
+    cleanup_log_limit, id_resolve_limit, plan_page_limit,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -179,6 +179,8 @@ struct State {
     model: model::ModelState,
     /// Agent usage, one entry per model call (plan ed3dae8b).
     usage: Vec<UsageEntry>,
+    /// Skill calls (plan 01a256a6).
+    skill_calls: Vec<usage::DemoSkillCall>,
     usage_scanned_at: Option<UnixMillis>,
     usage_refreshes: usize,
     usage_summaries: usize,
@@ -456,6 +458,7 @@ impl MemoryDaemon {
                     onboarding: onboarding::OnboardingState::default(),
                     model: model::ModelState::default(),
                     usage: Vec::new(),
+                    skill_calls: Vec::new(),
                     usage_scanned_at: None,
                     usage_refreshes: 0,
                     usage_summaries: 0,
@@ -495,6 +498,7 @@ impl MemoryDaemon {
             let now = UnixMillis::now();
             let mut state = daemon.state();
             state.usage = usage::demo_entries(now);
+            state.skill_calls = usage::demo_skill_calls(now);
             state.usage_scanned_at = Some(now);
         }
         if demo.autostart {
@@ -2466,6 +2470,11 @@ impl AppClient for MemoryDaemon {
         Ok(self.skills_now())
     }
 
+    async fn skills_catalog(&self) -> Fallible<ot_client::SkillCatalog> {
+        self.reach()?;
+        Ok(self.skill_catalog_now())
+    }
+
     async fn skills_set_hidden(
         &self,
         name: ot_client::domain::SkillName,
@@ -3403,6 +3412,54 @@ impl AppClient for MemoryDaemon {
             UnixMillis::now(),
             state.usage_scanned_at,
         ))
+    }
+
+    async fn usage_skills(
+        &self,
+        start: UnixMillis,
+        end: UnixMillis,
+        agent: Option<String>,
+    ) -> Fallible<SkillUsageSummary> {
+        self.reach()?;
+        let state = self.state();
+        Ok(usage::summarize_skills(
+            &state.skill_calls,
+            start,
+            end,
+            agent,
+            state.usage_scanned_at,
+        ))
+    }
+
+    async fn usage_skill(
+        &self,
+        skill: String,
+        start: UnixMillis,
+        end: UnixMillis,
+    ) -> Fallible<ot_client::SkillUsageDetail> {
+        self.reach()?;
+        let state = self.state();
+        Ok(usage::skill_detail(
+            &state.skill_calls,
+            skill,
+            start,
+            end,
+            state.usage_scanned_at,
+        ))
+    }
+
+    async fn usage_skill_calls(
+        &self,
+        skill: String,
+        start: UnixMillis,
+        end: UnixMillis,
+    ) -> Fallible<Page<ot_client::domain::SkillCallEntry>> {
+        self.reach()?;
+        let state = self.state();
+        Ok(Page {
+            items: usage::recent_calls(&state.skill_calls, &skill, start, end),
+            next: None,
+        })
     }
 
     async fn usage_refresh(&self) -> Fallible<bool> {

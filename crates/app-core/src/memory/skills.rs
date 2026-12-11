@@ -1,13 +1,14 @@
 //! The demo daemon's repository skills: a few canned skills per source, with files (a script, an
 //! image and a log that is too large to show), so the Skills tab and a skill's screen have
-//! something to draw. The same data answers `repository.skills` and `repository.readSkill`.
+//! something to draw. The same data answers `repository.skills`, `repository.readSkill` and
+//! `skills.catalog`.
 
 use ot_client::domain::{
     RepositoryId, SkillName, SkillRepositoryOverride, SkillVisibility, UnixMillis,
 };
 use ot_client::{
-    DiscoveredSkill, RepositorySkills, SkillFileBody, SkillFileContent, SkillFileEntry,
-    SkillFolder, SkillFrontmatterField, SkillSource,
+    CatalogSkill, DiscoveredSkill, RepositorySkills, SkillCatalog, SkillCopy, SkillFileBody,
+    SkillFileContent, SkillFileEntry, SkillFolder, SkillFrontmatterField, SkillSource,
 };
 
 use super::{MemoryDaemon, State, not_found};
@@ -15,6 +16,8 @@ use crate::client::Fallible;
 
 /// The demo repository the repository skills belong to (apex).
 const APEX: u128 = 5_001;
+/// The demo's second repository, whose skills fill the Skills screen.
+const MONOREPO: u128 = 5_002;
 
 const CHECK_SCRIPT: &str = "#!/usr/bin/env bash
 # Fail when a commit message, PR title or PR body carries tool or model attribution.
@@ -63,6 +66,8 @@ gh pr create --draft --title \"$TITLE\" --body-file \"$BODY\"
 
 struct Skill {
     source: SkillSource,
+    /// The repository of a [`SkillSource::Repository`] skill.
+    repository: u128,
     plugin: Option<&'static str>,
     folder: &'static str,
     name: &'static str,
@@ -81,6 +86,7 @@ enum Extra {
 
 const SKILLS: &[Skill] = &[
     Skill {
+        repository: APEX,
         source: SkillSource::Repository,
         plugin: None,
         folder: "/Users/demo/code/apex/.claude/skills/github-pull-request",
@@ -94,6 +100,7 @@ const SKILLS: &[Skill] = &[
         ],
     },
     Skill {
+        repository: APEX,
         source: SkillSource::Repository,
         plugin: None,
         folder: "/Users/demo/code/apex/.claude/skills/ot-loop",
@@ -103,6 +110,7 @@ const SKILLS: &[Skill] = &[
         files: &[],
     },
     Skill {
+        repository: APEX,
         source: SkillSource::Mac,
         plugin: None,
         folder: "/Users/demo/.claude/skills/graphify",
@@ -112,6 +120,7 @@ const SKILLS: &[Skill] = &[
         files: &[],
     },
     Skill {
+        repository: APEX,
         source: SkillSource::Mac,
         plugin: None,
         folder: "/Users/demo/.agents/skills/dataviz",
@@ -121,6 +130,7 @@ const SKILLS: &[Skill] = &[
         files: &[],
     },
     Skill {
+        repository: APEX,
         source: SkillSource::Plugin,
         plugin: Some("anthropic-skills"),
         folder: "/Users/demo/.claude/plugins/cache/anthropic-skills/skills/docx",
@@ -129,10 +139,61 @@ const SKILLS: &[Skill] = &[
         body: "# Word documents\n\nUse this for any .docx file.\n",
         files: &[],
     },
+    Skill {
+        repository: MONOREPO,
+        source: SkillSource::Repository,
+        plugin: None,
+        folder: "/Users/demo/code/openthrottle/.claude/skills/github-commit",
+        name: "github-commit",
+        description: "Stage changes and create a conventional commit from the diff",
+        body: "# Commits\n\nWrite the subject as `type(scope): subject`.\n",
+        files: &[],
+    },
+    Skill {
+        repository: MONOREPO,
+        source: SkillSource::Repository,
+        plugin: None,
+        folder: "/Users/demo/code/openthrottle/.claude/skills/github-pull-request",
+        name: "github-pull-request",
+        description: "Create or update a pull request from the branch commits and diff",
+        body: "# Pull requests\n\nOpen the pull request as a draft.\n",
+        files: &[],
+    },
+    Skill {
+        repository: MONOREPO,
+        source: SkillSource::Repository,
+        plugin: None,
+        folder: "/Users/demo/code/openthrottle/.claude/skills/github-squash",
+        name: "github-squash",
+        description: "Squash a branch into one conventional commit",
+        body: "# Squash\n\nKeep the footers.\n",
+        files: &[],
+    },
+    Skill {
+        repository: MONOREPO,
+        source: SkillSource::Repository,
+        plugin: None,
+        folder: "/Users/demo/code/openthrottle/.claude/skills/ot-loop-apex",
+        name: "ot-loop-apex",
+        description: "Drive one OpenThrottle plan in apex to a pull request",
+        body: "# OT loop in apex\n\nRun the plan a task at a time.\n",
+        files: &[],
+    },
+    Skill {
+        repository: MONOREPO,
+        source: SkillSource::Repository,
+        plugin: None,
+        folder: "/Users/demo/code/openthrottle/.claude/skills/ot-plans",
+        name: "ot-plans",
+        description: "OpenThrottle plans and tasks via the OT MCP server",
+        body: "# Plans\n\nPlans live in OpenThrottle, never in files.\n",
+        files: &[],
+    },
 ];
 
 fn applies(skill: &Skill, repository: RepositoryId) -> bool {
-    skill.source != SkillSource::Repository || repository == RepositoryId::from(super::id(APEX))
+    skill.source != SkillSource::Repository
+        || repository == RepositoryId::from(super::id(skill.repository))
 }
 
 /// What the demo's Settings and apex say about skills: one hidden in Settings, one hidden for
@@ -197,7 +258,63 @@ fn entry(path: &str, text: Option<&str>, bytes: u64) -> SkillFileEntry {
     }
 }
 
+fn files(skill: &Skill) -> Vec<SkillFileEntry> {
+    let text = skill_text(skill);
+    let mut files = vec![entry("SKILL.md", Some(&text), text.len() as u64)];
+    for (path, extra) in skill.files {
+        files.push(match extra {
+            Extra::Text(t) => entry(path, Some(t), t.len() as u64),
+            Extra::Binary(bytes) | Extra::Large(bytes) => entry(path, None, *bytes),
+        });
+    }
+    files
+}
+
 impl MemoryDaemon {
+    /// The demo's `skills.catalog`: every canned skill, one entry per name.
+    pub(super) fn skill_catalog_now(&self) -> SkillCatalog {
+        let visibility = self.skills_now();
+        let mut names: Vec<&str> = SKILLS.iter().map(|s| s.name).collect();
+        names.sort_unstable();
+        names.dedup();
+        let skills = names
+            .into_iter()
+            .map(|name| {
+                let found: Vec<&Skill> = SKILLS.iter().filter(|s| s.name == name).collect();
+                let setting = visibility.iter().find(|v| v.name.as_str() == name);
+                let repository = |s: &Skill| {
+                    (s.source == SkillSource::Repository)
+                        .then(|| RepositoryId::from(super::id(s.repository)))
+                };
+                CatalogSkill {
+                    name: name.to_owned(),
+                    valid_name: name.parse::<SkillName>().is_ok(),
+                    description: found.first().map(|s| s.description.to_owned()),
+                    copies: found
+                        .iter()
+                        .map(|s| SkillCopy {
+                            source: s.source,
+                            repository_id: repository(s),
+                            plugin: s.plugin.map(str::to_owned),
+                            path: s.folder.to_owned(),
+                            files: files(s),
+                            truncated: false,
+                        })
+                        .collect(),
+                    repository_ids: found.iter().filter_map(|s| repository(s)).collect(),
+                    differs: found.windows(2).any(|pair| pair[0].body != pair[1].body),
+                    hidden_globally: setting.is_some_and(|v| v.hidden_globally),
+                    repository_overrides: setting
+                        .map_or_else(Vec::new, |v| v.repository_overrides.clone()),
+                }
+            })
+            .collect();
+        SkillCatalog {
+            skills,
+            scanned_at: UnixMillis::now(),
+        }
+    }
+
     pub(super) fn repository_skills_now(
         &self,
         repository_id: RepositoryId,
@@ -240,13 +357,7 @@ impl MemoryDaemon {
             .find(|s| s.folder == skill_path && applies(s, repository_id))
             .ok_or_else(|| not_found("skill folder"))?;
         let text = skill_text(skill);
-        let mut files = vec![entry("SKILL.md", Some(&text), text.len() as u64)];
-        for (path, extra) in skill.files {
-            files.push(match extra {
-                Extra::Text(t) => entry(path, Some(t), t.len() as u64),
-                Extra::Binary(bytes) | Extra::Large(bytes) => entry(path, None, *bytes),
-            });
-        }
+        let files = files(skill);
         let wanted = file.unwrap_or("SKILL.md");
         let content = if wanted == "SKILL.md" {
             SkillFileContent {

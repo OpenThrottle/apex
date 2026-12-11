@@ -130,3 +130,19 @@ async fn a_run_records_each_hidden_skill_with_why() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn hiding_a_skill_reaches_the_change_stream() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let name = skill("deploy")?;
+    let hide = store.set_skill_hidden(&name, SkillScope::Global, Some(true));
+    hide.await?;
+    let changes: Vec<Change> = store
+        .changes_after(0, 10)
+        .await?
+        .into_iter()
+        .map(|event| event.change)
+        .collect();
+    assert_eq!(changes, [Change::SkillsChanged]);
+    Ok(())
+}

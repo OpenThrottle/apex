@@ -435,6 +435,7 @@ fn tab_named(name: &str) -> Option<Tab> {
         "scheduled" => Tab::Scheduled,
         "projects" => Tab::Projects,
         "repositories" => Tab::Repositories,
+        "skills" => Tab::Skills,
         "issues" => Tab::Issues,
         "search" => Tab::Search,
         "usage" => Tab::Usage,

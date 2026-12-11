@@ -21,4 +21,4 @@ pub use codex::{CODEX, CodexReader};
 pub use pricing::{CallTokens, ModelPrice, Pricing, Rates};
 pub use reader::{FileContext, TranscriptReader};
 pub use scan::{ScanReport, USAGE_SCAN, UsageError, UsageQueue, UsageScanner};
-pub use window::{LocalWindow, local_window, local_window_now};
+pub use window::{LocalWindow, local_days, local_days_here, local_window, local_window_now};

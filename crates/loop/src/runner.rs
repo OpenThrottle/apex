@@ -2452,6 +2452,11 @@ impl Inner {
                         session_id: id,
                         model,
                     } => {
+                        // Only a link for the Skills page: never worth failing the turn.
+                        if let Err(err) = self.store.record_run_agent_session(ctx.run.id, &id).await
+                        {
+                            tracing::warn!(run_id = %ctx.run.id, %err, "could not record the run's agent session");
+                        }
                         session_id = Some(id);
                         reported_model = model;
                     }

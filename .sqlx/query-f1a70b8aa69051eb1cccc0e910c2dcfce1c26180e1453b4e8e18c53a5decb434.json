@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO run_agent_sessions (run_id, session_id, started_at) VALUES (?1, ?2, ?3)\n             ON CONFLICT (run_id, session_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "f1a70b8aa69051eb1cccc0e910c2dcfce1c26180e1453b4e8e18c53a5decb434"
+}

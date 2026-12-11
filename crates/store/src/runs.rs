@@ -387,6 +387,28 @@ impl Store {
         Ok(skills)
     }
 
+    /// Record that the run's agent started (or resumed) `session_id`, the agent CLI's own id, so
+    /// what its transcript says leads back to the run. Recording it again keeps the first time.
+    pub async fn record_run_agent_session(
+        &self,
+        id: RunId,
+        session_id: &str,
+    ) -> Result<(), StoreError> {
+        let id = id.to_string();
+        let now = UnixMillis::now().0;
+        sqlx::query!(
+            "INSERT INTO run_agent_sessions (run_id, session_id, started_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (run_id, session_id) DO NOTHING",
+            id,
+            session_id,
+            now,
+        )
+        .execute(&self.pool)
+        .await
+        .map_err(|err| StoreError::or_missing(err, "run"))?;
+        Ok(())
+    }
+
     /// Record the skills a run left out (hidden ones, OT plan 01a23a7f): each with where it was
     /// hidden as its source and why as its skip reason. A skill already recorded keeps one row.
     pub async fn record_run_hidden_skills(

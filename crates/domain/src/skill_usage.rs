@@ -7,7 +7,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::UnixMillis;
+use crate::{ChatId, PlanId, RepositoryId, RunId, UnixMillis};
 
 /// How a skill was called.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -172,6 +172,23 @@ pub struct SkillOutcomeCounts {
     pub none: u64,
 }
 
+impl SkillOutcomeCounts {
+    /// Every call, whatever its outcome.
+    #[must_use]
+    pub const fn total(&self) -> u64 {
+        self.success + self.error + self.abandoned + self.none
+    }
+}
+
+impl std::ops::AddAssign for SkillOutcomeCounts {
+    fn add_assign(&mut self, other: Self) {
+        self.success += other.success;
+        self.error += other.error;
+        self.abandoned += other.abandoned;
+        self.none += other.none;
+    }
+}
+
 /// Calls split by how they were made.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -179,6 +196,16 @@ pub struct SkillPathCounts {
     pub tool: u64,
     pub command: u64,
     pub subagent: u64,
+}
+
+/// One agent's calls of a skill over a window.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillAgentUsage {
+    /// The agent CLI, such as `claude` or `codex`.
+    pub agent: String,
+    pub calls: u64,
+    pub outcomes: SkillOutcomeCounts,
 }
 
 /// One skill's calls over a window.
@@ -192,6 +219,73 @@ pub struct SkillUsageStats {
     /// Distinct sessions that called it (per agent).
     pub sessions: u64,
     pub last_called_at: UnixMillis,
+    /// The same calls split by agent, most calls first, then by agent; their calls and outcomes
+    /// add up to the skill's. Empty from an otd that predates the split.
+    #[serde(default)]
+    pub agents: Vec<SkillAgentUsage>,
+}
+
+/// One skill's calls on one day.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillUsageDay {
+    /// When the day starts, or the window when it starts later that day.
+    pub start: UnixMillis,
+    /// The day in the daemon's time zone, such as `Nov 30`.
+    pub label: String,
+    pub calls: u64,
+    pub outcomes: SkillOutcomeCounts,
+}
+
+/// The repository a call's session ran in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillCallRepository {
+    /// The canonical https remote.
+    pub remote: String,
+    /// The registered repository with that remote, when there is one.
+    pub id: Option<RepositoryId>,
+    /// Its name.
+    pub name: Option<String>,
+}
+
+/// The chat a call's session belongs to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillCallChat {
+    pub id: ChatId,
+    pub title: String,
+}
+
+/// The plan run a call's session worked for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillCallRun {
+    pub id: RunId,
+    pub plan_id: PlanId,
+    pub plan_title: String,
+}
+
+/// One stored skill call, with how it ended and what its session belongs to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillCallEntry {
+    pub id: i64,
+    pub called_at: UnixMillis,
+    /// The agent CLI, such as `claude` or `codex`.
+    pub agent: String,
+    pub path: SkillCallPath,
+    /// `None` when the skill reported no outcome.
+    pub outcome: Option<SkillOutcome>,
+    /// The agent CLI's session id, the parent's for a call inside a subagent.
+    pub session_id: String,
+    /// `None` outside a repository with a remote; the folder itself is never stored.
+    pub repository: Option<SkillCallRepository>,
+    pub branch: Option<String>,
+    /// The chat the session is one of, unless it was deleted.
+    pub chat: Option<SkillCallChat>,
+    /// The plan run that started the session.
+    pub run: Option<SkillCallRun>,
 }
 
 #[cfg(test)]

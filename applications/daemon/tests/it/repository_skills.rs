@@ -1,9 +1,10 @@
-//! `repository.skills` and `repository.readSkill` through a real `otd`, on a fixture home.
+//! `repository.skills`, `repository.readSkill` and `skills.catalog` through a real `otd`, on a
+//! fixture home.
 
 use std::path::Path;
 
 use crate::common::{Daemon, Timing, is_code};
-use ot_client::domain::{CheckoutKind, NewCheckout, NewRepository, RepositoryId};
+use ot_client::domain::{CheckoutKind, NewCheckout, NewRepository, RepositoryId, SkillScope};
 use ot_client::{OtApiClient, SkillFileBody, SkillSource, codes};
 
 const FAST: Timing = Timing {
@@ -119,5 +120,141 @@ async fn discovers_and_reads_skills_and_refuses_escapes() -> anyhow::Result<()> 
     assert!(is_code(&outside, codes::NOT_FOUND), "{outside:?}");
     let unknown = client.repository_skills(RepositoryId::new_v7()).await;
     assert!(is_code(&unknown, codes::NOT_FOUND), "{unknown:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_catalog_lists_every_skill_with_its_copies() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = std::fs::canonicalize(dir.path())?;
+    let (data, home) = (root.join("data"), root.join("home"));
+    std::fs::create_dir_all(&data)?;
+    let repo_dirs = [root.join("one"), root.join("two")];
+    let shared = "---\nname: shared\ndescription: The same in both\n---\n# Shared\n";
+    for (repo, edited) in repo_dirs.iter().zip(["one\n", "two\n"]) {
+        let skills = repo.join(".agents/skills");
+        skill(&skills, "shared", shared)?;
+        skill(&skills, "forked", "---\nname: forked\n---\n")?;
+        // Same paths and sizes, so only the contents tell the copies apart.
+        std::fs::write(skills.join("forked/notes.md"), edited)?;
+        std::fs::create_dir_all(repo.join(".claude/skills"))?;
+        std::os::unix::fs::symlink(skills.join("shared"), repo.join(".claude/skills/shared"))?;
+    }
+    let mine = home.join(".claude/skills");
+    skill(
+        &mine,
+        "graphify",
+        "---\nname: graphify\ndescription: Graphs\n---\n",
+    )?;
+    skill(&mine, "secret", "---\nname: secret\n---\n")?;
+    let (user, project) = (home.join("user-plugin"), home.join("project-plugin"));
+    skill(&user.join("skills"), "pdf", "---\nname: pdf\n---\n")?;
+    skill(&project.join("skills"), "lint", "---\nname: lint\n---\n")?;
+    std::fs::create_dir_all(home.join(".claude/plugins"))?;
+    std::fs::write(
+        home.join(".claude/plugins/installed_plugins.json"),
+        serde_json::json!({"version": 2, "plugins": {
+            "docs@market": [{"scope": "user", "installPath": user}],
+            "tools@market": [
+                {"scope": "project", "projectPath": repo_dirs[1], "installPath": project}
+            ],
+        }})
+        .to_string(),
+    )?;
+
+    let otd = Daemon::start_with_env(&data, FAST, &[], &[("HOME", &home)]).await?;
+    let client = otd.unix().await?;
+    let mut ids = Vec::new();
+    for (name, path) in ["one", "two"].into_iter().zip(&repo_dirs) {
+        let repo = client
+            .repository_register(NewRepository {
+                name: name.to_owned(),
+                ..NewRepository::default()
+            })
+            .await?;
+        client
+            .checkout_register(NewCheckout {
+                repository_id: repo.id,
+                kind: CheckoutKind::Primary,
+                path: path.to_string_lossy().into_owned(),
+                branch: None,
+                display_name: None,
+                foreign_skill_injection_enabled: false,
+                managed: false,
+            })
+            .await?;
+        ids.push(repo.id);
+    }
+    client
+        .skills_set_hidden("secret".parse()?, SkillScope::Global, Some(true))
+        .await?;
+    client
+        .skills_set_hidden(
+            "secret".parse()?,
+            SkillScope::Repository(ids[0]),
+            Some(false),
+        )
+        .await?;
+
+    let catalog = client.skills_catalog().await?.skills;
+    let names: Vec<&str> = catalog.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "docs:pdf",
+            "forked",
+            "graphify",
+            "secret",
+            "shared",
+            "tools:lint"
+        ]
+    );
+    let [pdf, forked, graphify, secret, shared, lint] = catalog.as_slice() else {
+        anyhow::bail!("{catalog:?}");
+    };
+    let sources = |skill: &ot_client::CatalogSkill| -> Vec<(SkillSource, Option<RepositoryId>)> {
+        skill
+            .copies
+            .iter()
+            .map(|copy| (copy.source, copy.repository_id))
+            .collect()
+    };
+    let both = [
+        (SkillSource::Repository, Some(ids[0])),
+        (SkillSource::Repository, Some(ids[1])),
+    ];
+
+    assert_eq!(sources(shared), both);
+    assert_eq!(shared.repository_ids, ids);
+    assert_eq!(shared.description.as_deref(), Some("The same in both"));
+    assert!(!shared.differs);
+    let files: Vec<_> = shared.copies[0]
+        .files
+        .iter()
+        .map(|f| (f.path.as_str(), f.lines))
+        .collect();
+    assert_eq!(files, [("SKILL.md", Some(5))]);
+
+    assert_eq!(sources(forked), both);
+    assert!(forked.differs);
+    assert_eq!(forked.description, None);
+
+    assert_eq!(sources(graphify), [(SkillSource::Mac, None)]);
+    assert!(graphify.repository_ids.is_empty());
+    assert!(!graphify.differs && !graphify.hidden_globally);
+
+    assert!(secret.hidden_globally);
+    let overrides: Vec<_> = secret
+        .repository_overrides
+        .iter()
+        .map(|o| (o.repository_id, o.hidden))
+        .collect();
+    assert_eq!(overrides, [(ids[0], false)]);
+
+    assert_eq!(sources(pdf), [(SkillSource::Plugin, None)]);
+    assert_eq!(pdf.copies[0].plugin.as_deref(), Some("docs"));
+    // A plugin installed for one project is that project's, but the repository does not carry it.
+    assert_eq!(sources(lint), [(SkillSource::Plugin, Some(ids[1]))]);
+    assert!(lint.repository_ids.is_empty());
     Ok(())
 }

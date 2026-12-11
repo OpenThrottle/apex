@@ -189,8 +189,9 @@ pub use skill::{
     SkillVisibility, hidden_skills, unhideable_skills_warning,
 };
 pub use skill_usage::{
-    OUTCOME_COMMAND, OUTCOME_OUTCOME_FLAG, OUTCOME_SKILL_FLAG, SkillCall, SkillCallPath,
-    SkillEvent, SkillOutcome, SkillOutcomeCounts, SkillOutcomeReport, SkillPathCounts,
+    OUTCOME_COMMAND, OUTCOME_OUTCOME_FLAG, OUTCOME_SKILL_FLAG, SkillAgentUsage, SkillCall,
+    SkillCallChat, SkillCallEntry, SkillCallPath, SkillCallRepository, SkillCallRun, SkillEvent,
+    SkillOutcome, SkillOutcomeCounts, SkillOutcomeReport, SkillPathCounts, SkillUsageDay,
     SkillUsageParseError, SkillUsageStats, SkillUsageWindow, outcome_command,
 };
 pub use status::{StatusParseError, WorkStatus};

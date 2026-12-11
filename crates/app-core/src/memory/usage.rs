@@ -1,14 +1,20 @@
 //! The demo daemon's agent usage (plan ed3dae8b): 90 days of spiky, deterministic history for two
 //! providers and several models, aggregated the way `usage.summary` does it. Buckets are UTC here
-//! (the real daemon uses its local time zone); nothing else differs.
+//! (the real daemon uses its local time zone); nothing else differs. With it go 30 days of skill
+//! calls, about as far back as real transcripts (plan 01a256a6).
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use ot_client::domain::{
-    DAY_MILLIS, HOUR_MILLIS, UnixMillis, UsageBucket, UsageBucketUnit, UsageEntry, UsageGroup,
-    UsageRange, UsageTotals,
+    DAY_MILLIS, HOUR_MILLIS, SkillAgentUsage, SkillCallEntry, SkillCallPath, SkillCallRepository,
+    SkillOutcome, SkillOutcomeCounts, SkillPathCounts, SkillUsageDay, SkillUsageStats, UnixMillis,
+    UsageBucket, UsageBucketUnit, UsageEntry, UsageGroup, UsageRange, UsageTotals,
 };
-use ot_client::{UsageCostByType, UsageSummary};
+use ot_client::{
+    SKILL_CALLS_DEFAULT, SKILL_USAGE_DEFAULT_DAYS, SkillUsageDetail, SkillUsageSummary,
+    UsageCostByType, UsageSummary,
+};
 
 /// The demo history's length, the longest range.
 const HISTORY_DAYS: i64 = 90;
@@ -332,6 +338,250 @@ pub(super) fn summarize(
     }
 }
 
+/// How a demo skill's calls end.
+#[derive(Clone, Copy)]
+enum Ends {
+    /// Mostly in success.
+    Well,
+    /// Often in an error, so it is worth a look.
+    Badly,
+    /// Never reported: a third-party skill.
+    Silently,
+}
+
+/// A demo skill: its name, calls by Claude and by Codex over the history, and how they end. The
+/// demo catalog (`super::skills`) lists each of them, and some that were never called.
+struct DemoSkill {
+    name: &'static str,
+    calls: [(&'static str, u64); 2],
+    ends: Ends,
+}
+
+const fn demo_skill(name: &'static str, claude: u64, codex: u64, ends: Ends) -> DemoSkill {
+    DemoSkill {
+        name,
+        calls: [("claude", claude), ("codex", codex)],
+        ends,
+    }
+}
+
+const SKILLS: [DemoSkill; 7] = [
+    demo_skill("github-commit", 64, 22, Ends::Well),
+    demo_skill("ot-plans", 41, 9, Ends::Well),
+    demo_skill("github-pull-request", 18, 12, Ends::Badly),
+    demo_skill("ot-loop-apex", 14, 0, Ends::Well),
+    demo_skill("dataviz", 9, 3, Ends::Silently),
+    demo_skill("github-squash", 0, 4, Ends::Well),
+    demo_skill("anthropic-skills:docx", 6, 0, Ends::Silently),
+];
+
+/// One demo skill call.
+#[derive(Clone, Debug)]
+pub(super) struct DemoSkillCall {
+    agent: &'static str,
+    skill: &'static str,
+    session: u64,
+    path: SkillCallPath,
+    outcome: Option<SkillOutcome>,
+    at: UnixMillis,
+}
+
+/// Skill calls by both agents, spread over the last 30 days up to `now`. Most that report an
+/// outcome succeeded.
+pub(super) fn demo_skill_calls(now: UnixMillis) -> Vec<DemoSkillCall> {
+    let mut rng = Lcg(0x5c1_u64);
+    let mut calls = Vec::new();
+    for skill in &SKILLS {
+        for (agent, count) in skill.calls {
+            for call in 0..count {
+                let hours_back = rng.below(u64::from(SKILL_USAGE_DEFAULT_DAYS) * 24);
+                let at = now.0 - i64::try_from(hours_back).unwrap_or(0) * HOUR_MILLIS;
+                calls.push(DemoSkillCall {
+                    agent,
+                    skill: skill.name,
+                    session: call / 2,
+                    path: match rng.below(10) {
+                        0..6 => SkillCallPath::Tool,
+                        6..9 => SkillCallPath::Command,
+                        _ => SkillCallPath::Subagent,
+                    },
+                    outcome: match (skill.ends, rng.below(20)) {
+                        (Ends::Silently, _) => None,
+                        (Ends::Badly, 5..14) => Some(SkillOutcome::Error),
+                        (_, 0..14) => Some(SkillOutcome::Success),
+                        (_, 14) => Some(SkillOutcome::Error),
+                        (_, 15..17) => Some(SkillOutcome::Abandoned),
+                        _ => None,
+                    },
+                    at: UnixMillis(at),
+                });
+            }
+        }
+    }
+    calls
+}
+
+fn outcome_counts(calls: &[&DemoSkillCall]) -> SkillOutcomeCounts {
+    let mut counts = SkillOutcomeCounts::default();
+    for call in calls {
+        *match call.outcome {
+            Some(SkillOutcome::Success) => &mut counts.success,
+            Some(SkillOutcome::Error) => &mut counts.error,
+            Some(SkillOutcome::Abandoned) => &mut counts.abandoned,
+            None => &mut counts.none,
+        } += 1;
+    }
+    counts
+}
+
+fn path_counts(calls: &[&DemoSkillCall]) -> SkillPathCounts {
+    let mut counts = SkillPathCounts::default();
+    for call in calls {
+        *match call.path {
+            SkillCallPath::Tool => &mut counts.tool,
+            SkillCallPath::Command => &mut counts.command,
+            SkillCallPath::Subagent => &mut counts.subagent,
+        } += 1;
+    }
+    counts
+}
+
+fn count(len: usize) -> u64 {
+    u64::try_from(len).unwrap_or(u64::MAX)
+}
+
+/// The demo's `usage.skills`.
+pub(super) fn summarize_skills(
+    calls: &[DemoSkillCall],
+    start: UnixMillis,
+    end: UnixMillis,
+    agent: Option<String>,
+    last_scanned_at: Option<UnixMillis>,
+) -> SkillUsageSummary {
+    let mut by_skill: BTreeMap<&str, Vec<&DemoSkillCall>> = BTreeMap::new();
+    for call in calls {
+        let in_window = call.at.0 >= start.0 && call.at.0 < end.0;
+        if in_window && agent.as_deref().is_none_or(|agent| call.agent == agent) {
+            by_skill.entry(call.skill).or_default().push(call);
+        }
+    }
+    let mut skills: Vec<SkillUsageStats> = by_skill
+        .into_iter()
+        .map(|(skill, calls)| {
+            let mut by_agent: BTreeMap<&str, Vec<&DemoSkillCall>> = BTreeMap::new();
+            for call in &calls {
+                by_agent.entry(call.agent).or_default().push(call);
+            }
+            let mut agents: Vec<SkillAgentUsage> = by_agent
+                .into_iter()
+                .map(|(agent, calls)| SkillAgentUsage {
+                    agent: agent.to_owned(),
+                    calls: count(calls.len()),
+                    outcomes: outcome_counts(&calls),
+                })
+                .collect();
+            // Stable sorts: ties stay in name order, as the maps left them.
+            agents.sort_by_key(|usage| Reverse(usage.calls));
+            let sessions: BTreeSet<(&str, u64)> = calls
+                .iter()
+                .map(|call| (call.agent, call.session))
+                .collect();
+            SkillUsageStats {
+                skill: skill.to_owned(),
+                calls: count(calls.len()),
+                outcomes: outcome_counts(&calls),
+                paths: path_counts(&calls),
+                sessions: count(sessions.len()),
+                last_called_at: UnixMillis(calls.iter().map(|call| call.at.0).max().unwrap_or(0)),
+                agents,
+            }
+        })
+        .collect();
+    skills.sort_by_key(|skill| Reverse(skill.calls));
+    SkillUsageSummary {
+        start,
+        end,
+        agent,
+        calls: skills.iter().map(|skill| skill.calls).sum(),
+        skills,
+        last_scanned_at,
+    }
+}
+
+/// The demo's `usage.skill`.
+pub(super) fn skill_detail(
+    calls: &[DemoSkillCall],
+    skill: String,
+    start: UnixMillis,
+    end: UnixMillis,
+    last_scanned_at: Option<UnixMillis>,
+) -> SkillUsageDetail {
+    let stats = summarize_skills(calls, start, end, None, None)
+        .skills
+        .into_iter()
+        .find(|stats| stats.skill == skill);
+    let mut daily = Vec::new();
+    let mut from = start.0;
+    while from < end.0 {
+        let next = ((from.div_euclid(DAY_MILLIS) + 1) * DAY_MILLIS).min(end.0);
+        let inside: Vec<&DemoSkillCall> = calls
+            .iter()
+            .filter(|call| call.skill == skill && call.at.0 >= from && call.at.0 < next)
+            .collect();
+        daily.push(SkillUsageDay {
+            start: UnixMillis(from),
+            label: day_label(from),
+            calls: count(inside.len()),
+            outcomes: outcome_counts(&inside),
+        });
+        from = next;
+    }
+    SkillUsageDetail {
+        skill,
+        start,
+        end,
+        agent: None,
+        stats,
+        daily,
+        last_scanned_at,
+    }
+}
+
+/// The demo's `usage.skillCalls`: the first page.
+pub(super) fn recent_calls(
+    calls: &[DemoSkillCall],
+    skill: &str,
+    start: UnixMillis,
+    end: UnixMillis,
+) -> Vec<SkillCallEntry> {
+    let mut inside: Vec<(usize, &DemoSkillCall)> = calls
+        .iter()
+        .enumerate()
+        .filter(|(_, call)| call.skill == skill && call.at.0 >= start.0 && call.at.0 < end.0)
+        .collect();
+    inside.sort_by_key(|(_, call)| Reverse(call.at));
+    inside
+        .into_iter()
+        .take(SKILL_CALLS_DEFAULT as usize)
+        .map(|(index, call)| SkillCallEntry {
+            id: i64::try_from(index).unwrap_or(0),
+            called_at: call.at,
+            agent: call.agent.to_owned(),
+            path: call.path,
+            outcome: call.outcome,
+            session_id: format!("{}-{}", call.agent, call.session),
+            repository: Some(SkillCallRepository {
+                remote: "https://github.com/OpenThrottle/apex".to_owned(),
+                id: None,
+                name: Some("apex".to_owned()),
+            }),
+            branch: Some("main".to_owned()),
+            chat: None,
+            run: None,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -386,5 +636,27 @@ mod tests {
         assert_eq!(codex.totals.cost_usd, None);
         assert_eq!(codex.cost_by_type, None);
         assert!(codex.totals.calls < all.totals.calls);
+    }
+
+    #[test]
+    fn the_demo_skills_have_both_agents_and_one_with_no_outcomes() {
+        let calls = demo_skill_calls(NOW);
+        let start = UnixMillis(NOW.0 - 30 * DAY_MILLIS);
+        let end = UnixMillis(NOW.0 + 1);
+        let all = summarize_skills(&calls, start, end, None, Some(NOW));
+        assert_eq!(all.calls, count(calls.len()));
+        let find = |name: &str| all.skills.iter().find(|s| s.skill == name);
+        let commit = find("github-commit").expect("github-commit");
+        let agents: Vec<_> = commit.agents.iter().map(|a| a.agent.as_str()).collect();
+        assert_eq!(agents, ["claude", "codex"]);
+        assert!(commit.outcomes.success > 0 && commit.outcomes.none > 0);
+        let third_party = find("dataviz").expect("dataviz");
+        assert_eq!(third_party.outcomes.none, third_party.calls);
+
+        let codex = summarize_skills(&calls, start, end, Some("codex".to_owned()), None);
+        assert!(codex.calls > 0 && codex.calls < all.calls);
+        assert!(codex.skills.iter().all(|s| s.agents.len() == 1));
+        let before = summarize_skills(&calls, UnixMillis(0), start, None, None);
+        assert!(before.skills.is_empty());
     }
 }

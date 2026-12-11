@@ -9,7 +9,7 @@
 //!   on the daemon's machine (phone access must be on there): the credentials are saved and the
 //!   code is not needed again. `OT_DEVICE_NAME` names this machine. Anything else shows demo
 //!   data, and always does on iOS for now. See `docs/remote-access.md`.
-//! - `OT_APP_START_TAB=plans|chats|scheduled|projects|repositories|search|usage|settings`, `OT_APP_OPEN_PLAN=<id>` (plus `OT_APP_OPEN_RUN=1`
+//! - `OT_APP_START_TAB=plans|chats|scheduled|projects|repositories|skills|search|usage|settings`, `OT_APP_OPEN_PLAN=<id>` (plus `OT_APP_OPEN_RUN=1`
 //!   for its live run) and `OT_APP_QUERY=<text>` open that first (screenshots, demos).
 //! - `OT_APP_OPEN_TASK=<task id>` (with `OT_APP_OPEN_PLAN`) opens one of the plan's tasks, and
 //!   `OT_APP_DOCK=expanded` expands the plan chat dock (screenshots; the demo's first plan,
@@ -53,6 +53,8 @@
 //!   `OT_APP_OPEN_SKILL=<skill folder>` opens a skill's screen (the demo's first is
 //!   `/Users/demo/code/apex/.claude/skills/github-pull-request`) and `OT_APP_SKILL_FILE=<path>` shows one of its
 //!   files, such as `scripts/check.sh` (screenshots; use with `OT_APP_STEP_DELAY_MS`).
+//! - `OT_APP_OPEN_SKILL_PAGE=<skill name>` opens that skill's page from the Skills tab, such as `ot-plans`
+//!   (screenshots; use with `OT_APP_START_TAB=skills` and `OT_APP_STEP_DELAY_MS`).
 //! - `OT_APP_ACTIONS_FORM=new` opens the actions editor's form on that repository, `OT_APP_RUN_ACTION=<id>`
 //!   runs an action (a terminal opens), and `OT_APP_PALETTE=<query>` opens the palette on it (screenshots).
 //! - `OT_APP_CHAT_DRIVER=<driver id>` picks the agent in that chat's composer, such as `local`
@@ -303,6 +305,7 @@ fn start_intents() -> Vec<Intent> {
         let tab = match tab.as_str() {
             "projects" => Tab::Projects,
             "repositories" => Tab::Repositories,
+            "skills" => Tab::Skills,
             "search" => Tab::Search,
             "settings" => Tab::Settings,
             "chats" => Tab::Chats,
@@ -482,6 +485,11 @@ fn start_intents() -> Vec<Intent> {
         if let Some(path) = var("OT_APP_SKILL_FILE") {
             intents.push(skills(RepositorySkillsInput::SelectFile { path }));
         }
+    }
+    if let Some(name) = var("OT_APP_OPEN_SKILL_PAGE") {
+        intents.push(Intent::SkillLibrary {
+            input: ot_ui::SkillLibraryInput::Open { name },
+        });
     }
     if var("OT_APP_ACTIONS_FORM").is_some()
         && let Some(repository_id) = var("OT_APP_OPEN_REPOSITORY")

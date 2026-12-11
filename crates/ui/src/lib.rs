@@ -62,6 +62,7 @@ mod settings_rows;
 mod shell;
 mod shortcuts;
 mod skill_detail;
+mod skill_library;
 mod skills_tab;
 mod source_control;
 mod stepper;
@@ -97,8 +98,9 @@ pub use ot_app_core::{
     DictationEngine, DictationSink, ImageInput, Intent, IssueCredentialInput, IssuePickerKind,
     IssueSettingsInput, IssuesInput, McpImportInput, McpInput, ModelAvailability, ModelSink,
     ProjectDetailInput, ProjectTab, PublishInput, RepositoryDetailInput, RepositorySkillsInput,
-    RepositoryTab, RewindInput, SettingsPage, SourceError, Tab, ThreadRepositoriesInput,
-    TokenStore, WidthClass, demo_tracker_intents, source_from_env, source_from_env_with,
+    RepositoryTab, RewindInput, SettingsPage, SkillLibraryInput, SourceError, Tab,
+    ThreadRepositoriesInput, TokenStore, WidthClass, demo_tracker_intents, source_from_env,
+    source_from_env_with,
 };
 pub use pair_phone::{PairingScreen, QrScanner};
 pub use repository_sheets::{FolderPanel, PanelFuture, WorkspacePanel};

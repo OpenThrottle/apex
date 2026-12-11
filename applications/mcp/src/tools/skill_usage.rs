@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use ot_client::domain::{DAY_MILLIS, UnixMillis};
+use ot_client::domain::{DAY_MILLIS, SkillOutcomeCounts, UnixMillis};
 use ot_client::{OtApiClient, SKILL_USAGE_DEFAULT_DAYS, SkillUsageSummary};
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
@@ -21,7 +21,8 @@ pub(crate) fn tools() -> Vec<ToolDef> {
          machine. Optional agent (claude or codex) counts that agent's calls only. Each skill has \
          calls, outcomes (success, error, abandoned, and none for a call that reported no \
          outcome), paths (tool: the agent called it; command: the user typed it; subagent: \
-         inside a subagent), sessions and lastCalledAt (Unix milliseconds); most called first. \
+         inside a subagent), sessions, lastCalledAt (Unix milliseconds) and agents (the same calls \
+         and outcomes for each agent); most called first. \
          An outcome shows after the next transcript scan.",
         get_skill_usage,
     )]
@@ -38,6 +39,13 @@ struct Usage {
     agent: Option<String>,
 }
 
+fn outcomes_text(o: SkillOutcomeCounts) -> String {
+    format!(
+        "success {}, error {}, abandoned {}, no outcome {}",
+        o.success, o.error, o.abandoned, o.none
+    )
+}
+
 fn summary_text(summary: &SkillUsageSummary, days: i64) -> String {
     let agent = summary
         .agent
@@ -52,22 +60,25 @@ fn summary_text(summary: &SkillUsageSummary, days: i64) -> String {
         lines.push("  (none)".to_owned());
     }
     for skill in &summary.skills {
-        let o = skill.outcomes;
         let p = skill.paths;
         lines.push(format!(
-            "  {} | {} call(s) | success {}, error {}, abandoned {}, no outcome {} | tool {}, \
-             command {}, subagent {} | last {}",
+            "  {} | {} call(s) | {} | tool {}, command {}, subagent {} | last {}",
             skill.skill,
             skill.calls,
-            o.success,
-            o.error,
-            o.abandoned,
-            o.none,
+            outcomes_text(skill.outcomes),
             p.tool,
             p.command,
             p.subagent,
             skill.last_called_at.to_iso(),
         ));
+        for usage in &skill.agents {
+            lines.push(format!(
+                "    {} | {} call(s) | {}",
+                usage.agent,
+                usage.calls,
+                outcomes_text(usage.outcomes),
+            ));
+        }
     }
     lines.push(summary.last_scanned_at.map_or_else(
         || "Transcripts have not been scanned yet.".to_owned(),

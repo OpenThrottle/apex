@@ -1,7 +1,7 @@
 //! Wire types for the skills a repository's runs can load: what discovery finds on disk and one
 //! skill's folder, read-only (plan 01a23a7f's repository skills).
 
-use ot_domain::UnixMillis;
+use ot_domain::{RepositoryId, SkillRepositoryOverride, UnixMillis};
 use serde::{Deserialize, Serialize};
 
 /// The most files `repository.readSkill` lists for one skill folder.
@@ -123,4 +123,53 @@ pub struct SkillEntry {
     pub description: Option<String>,
     /// Where it was found: [`SkillSource::Repository`] for one of the chat's checkouts.
     pub source: SkillSource,
+}
+
+/// What `skills.catalog` returns.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillCatalog {
+    /// By name.
+    pub skills: Vec<CatalogSkill>,
+    pub scanned_at: UnixMillis,
+}
+
+/// One skill on this Mac: every copy of it under one name, and its visibility.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogSkill {
+    /// As [`DiscoveredSkill::name`].
+    pub name: String,
+    /// As [`DiscoveredSkill::valid_name`].
+    pub valid_name: bool,
+    /// The first copy's that has one.
+    pub description: Option<String>,
+    /// Every folder that holds it: repositories' first, then the home's, then plugins'.
+    pub copies: Vec<SkillCopy>,
+    /// The repositories that carry it: those whose own skill folders hold a copy.
+    pub repository_ids: Vec<RepositoryId>,
+    /// Whether the copies' files differ, in their paths or their contents.
+    pub differs: bool,
+    /// Whether Settings hides it from every run.
+    pub hidden_globally: bool,
+    /// The repositories that override `hidden_globally`.
+    pub repository_overrides: Vec<SkillRepositoryOverride>,
+}
+
+/// One folder a catalog skill was found in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillCopy {
+    pub source: SkillSource,
+    /// The repository whose primary checkout holds it, or that a project's plugin is installed
+    /// for. None in the user's home or a plugin installed for the user.
+    pub repository_id: Option<RepositoryId>,
+    /// The plugin's name for a [`SkillSource::Plugin`] copy.
+    pub plugin: Option<String>,
+    /// The folder, absolute, as [`DiscoveredSkill::path`].
+    pub path: String,
+    /// `SKILL.md` first, then the others by path; at most [`SKILL_FILES_MAX`].
+    pub files: Vec<SkillFileEntry>,
+    /// More files exist than `files` lists.
+    pub truncated: bool,
 }
