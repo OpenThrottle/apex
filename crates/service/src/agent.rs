@@ -374,6 +374,9 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "settings.worktrees.set",
     // The composer's `/` command list (plan b8f7f54e).
     "skills.available",
+    // The app's Skills screen (plan 01a256a6): every skill on this Mac, with where each copy
+    // lives. No `ot-mcp` tool calls it.
+    "skills.catalog",
     "skills.list",
     "skills.setHidden",
     "sourceControl.listOwners",
@@ -401,6 +404,10 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "textgen.set",
     "textgen.test",
     "usage.refresh",
+    // One skill's calls for the app's skill page (plan 01a256a6): sessions, repositories and
+    // the chats and runs behind them, which is more than the names `usage.skills` gives an agent.
+    "usage.skill",
+    "usage.skillCalls",
     "usage.summary",
     "wake.get",
     "wake.set",
