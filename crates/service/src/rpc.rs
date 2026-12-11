@@ -25,11 +25,11 @@ use ot_api::domain::{
     RemoteRepository, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout,
     ResolvedLoopCommands, ResolvedSetting, RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus,
     ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger, ScheduleSpec,
-    SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, SkillName, SkillScope,
-    SkillVisibility, Task, TaskDraft, TaskId, TaskPatch, TurnEdit, TurnStatus, UnixMillis,
-    UsageRange, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind,
-    WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch, activity_window, derive_title,
-    describe_in_zone,
+    SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, SkillCallEntry, SkillName,
+    SkillScope, SkillUsageWindow, SkillVisibility, Task, TaskDraft, TaskId, TaskPatch, TurnEdit,
+    TurnStatus, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport,
+    WorktreeCommandKind, WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch, activity_window,
+    derive_title, describe_in_zone,
 };
 use ot_api::{
     AgentSessionChange, ApiError, AttachmentData, Base64Bytes, BrowserEndpoint, BrowserOpened,
@@ -46,15 +46,16 @@ use ot_api::{
     NewMcpInstance, NewWorktree, NextTask, OtApiServer, Page, PairedDevice, PairedDevices,
     PairingInvite, PathInfo, PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar,
     ProjectSummary, PrunedBranch, RepositoryActivity, RepositoryOverrides, RepositorySkills,
-    ResolvedItem, RpcResult, RunSettled, RunTarget, ScheduleListChanged, ScheduleListItem,
-    SchedulePreview, ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, SessionActivity,
-    SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry,
-    SkillFolder, SkillUsageSummary, SourceControlStatus, TerminalForeground, TerminalId,
-    TerminalScreenText, TerminalSearchResult, TerminalSummary, TextGenConfig, TextGenState,
-    TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate,
-    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState,
-    chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit, id_resolve_limit,
-    item_resolve_ids, plan_page_limit, schedule_runs_limit,
+    ResolvedItem, RpcResult, RunSettled, RunTarget, SKILL_USAGE_MAX_DAYS, ScheduleListChanged,
+    ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
+    ScheduledWorktreeSize, SessionActivity, SessionContext, SessionCost, SessionSettings,
+    SessionTarget, SessionToolCall, SettingEntry, SkillCatalog, SkillFolder, SkillUsageDetail,
+    SkillUsageSummary, SourceControlStatus, TerminalForeground, TerminalId, TerminalScreenText,
+    TerminalSearchResult, TerminalSummary, TextGenConfig, TextGenState, TextGenTest, TextGenUpdate,
+    TurnSettings, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry,
+    WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState, chat_page_limit,
+    chat_turns_limit, cleanup_log_limit, feed_page_limit, id_resolve_limit, item_resolve_ids,
+    plan_page_limit, schedule_runs_limit, skill_calls_limit,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
@@ -106,6 +107,13 @@ async fn recovered_head(run: &PlanRun) -> Result<String, String> {
     .await
     .map(|sha| sha.trim().to_owned())
     .map_err(|err| err.to_string())
+}
+
+/// The agent filter of the skill usage methods: trimmed and lower-case, blank for none.
+fn skill_agent(agent: Option<String>) -> Option<String> {
+    agent
+        .map(|agent| agent.trim().to_ascii_lowercase())
+        .filter(|agent| !agent.is_empty())
 }
 
 fn blank(text: &str) -> bool {
@@ -2528,14 +2536,64 @@ impl OtApiServer for Service {
         end: Option<UnixMillis>,
         agent: Option<String>,
     ) -> RpcResult<SkillUsageSummary> {
-        let agent = agent
-            .map(|agent| agent.trim().to_ascii_lowercase())
-            .filter(|agent| !agent.is_empty());
-        let window = crate::usage::skill_window(start, end, agent);
+        let window = crate::usage::skill_window(start, end, skill_agent(agent));
         if window.start >= window.end {
             return invalid("start must be before end");
         }
         self.usage_skills(window).await.map_err(store_error)
+    }
+
+    async fn usage_skill(
+        &self,
+        skill: String,
+        start: Option<UnixMillis>,
+        end: Option<UnixMillis>,
+        agent: Option<String>,
+    ) -> RpcResult<SkillUsageDetail> {
+        let skill = skill.trim().to_owned();
+        if skill.is_empty() {
+            return invalid("a skill needs a name");
+        }
+        let window = crate::usage::skill_window(start, end, skill_agent(agent));
+        if window.start >= window.end {
+            return invalid("start must be before end");
+        }
+        let longest = i64::from(SKILL_USAGE_MAX_DAYS) * ot_api::domain::DAY_MILLIS;
+        if window.end.0.saturating_sub(window.start.0) > longest {
+            return invalid(&format!(
+                "the window can be at most {SKILL_USAGE_MAX_DAYS} days"
+            ));
+        }
+        Self::usage_skill(self, skill, window)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn usage_skill_calls(
+        &self,
+        skill: String,
+        start: Option<UnixMillis>,
+        end: Option<UnixMillis>,
+        agent: Option<String>,
+        after: Option<Cursor>,
+        limit: Option<u32>,
+    ) -> RpcResult<Page<SkillCallEntry>> {
+        let skill = skill.trim();
+        if skill.is_empty() {
+            return invalid("a skill needs a name");
+        }
+        let window = SkillUsageWindow {
+            start: start.unwrap_or(UnixMillis(i64::MIN)),
+            end: end.unwrap_or(UnixMillis(i64::MAX)),
+            agent: skill_agent(agent),
+        };
+        if window.start >= window.end {
+            return invalid("start must be before end");
+        }
+        let after = after.map(|cursor| cursor.decode::<i64>()).transpose()?;
+        Self::usage_skill_calls(self, skill, &window, after, skill_calls_limit(limit))
+            .await
+            .map_err(store_error)
     }
 
     async fn usage_refresh(&self) -> RpcResult<bool> {
@@ -4463,6 +4521,10 @@ impl OtApiServer for Service {
         driver: String,
     ) -> RpcResult<Vec<ot_api::SkillEntry>> {
         Self::available_skills(self, checkout_ids, driver).await
+    }
+
+    async fn skills_catalog(&self) -> RpcResult<SkillCatalog> {
+        Self::skill_catalog(self).await
     }
 
     async fn skills_list(&self) -> RpcResult<Vec<SkillVisibility>> {

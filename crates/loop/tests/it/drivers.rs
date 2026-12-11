@@ -400,6 +400,51 @@ async fn a_plan_pinned_effort_beats_the_routed_one() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn a_runs_agent_session_leads_back_to_the_run() -> anyhow::Result<()> {
+    use ot_store::domain::{SkillCall, SkillCallPath, SkillEvent, SkillUsageWindow, UnixMillis};
+
+    let fx = Fixture::new().await?;
+    let plan = fx.plan("spike", None).await?;
+    let (run, result) = fx
+        .run(plan, "codex", Fake::new("codex", None), None)
+        .await?;
+    result.map_err(|err| anyhow::anyhow!("{err:?}"))?;
+    let call = |session: &str, at: i64| {
+        SkillEvent::Call(SkillCall {
+            agent: "codex".to_owned(),
+            call_key: session.to_owned(),
+            session_id: session.to_owned(),
+            skill: "ot-plans".to_owned(),
+            path: SkillCallPath::Tool,
+            remote: None,
+            branch: None,
+            called_at: UnixMillis(at),
+        })
+    };
+    // `s-1` is the session the fake agent reports.
+    fx.store
+        .record_skill_events(&[call("s-1", 2), call("elsewhere", 1)])
+        .await?;
+    let window = SkillUsageWindow {
+        start: UnixMillis(0),
+        end: UnixMillis(10),
+        agent: None,
+    };
+    let page = fx
+        .store
+        .page_skill_calls("ot-plans", &window, None, 10)
+        .await?;
+    let [ours, other] = page.items.as_slice() else {
+        anyhow::bail!("expected two calls: {page:?}");
+    };
+    let link = ours.run.as_ref().context("no run")?;
+    assert_eq!((link.id, link.plan_id), (run.id, plan));
+    assert_eq!(link.plan_title, "Route");
+    assert_eq!(other.run, None);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_driver_without_tiers_records_the_model_its_session_reported() -> anyhow::Result<()> {
     let fx = Fixture::new().await?;
     let plan = fx.plan("spike", None).await?;

@@ -1,8 +1,9 @@
 //! Agent usage on the wire (plan ed3dae8b): what `usage.summary` returns, and the skill usage
-//! `usage.skills` returns (plan 01a25698).
+//! `usage.skills` and `usage.skill` return (plans 01a25698 and 01a256a6).
 
 use ot_domain::{
-    SkillUsageStats, UnixMillis, UsageBucket, UsageBucketUnit, UsageGroup, UsageRange, UsageTotals,
+    SkillUsageDay, SkillUsageStats, UnixMillis, UsageBucket, UsageBucketUnit, UsageGroup,
+    UsageRange, UsageTotals,
 };
 use serde::{Deserialize, Serialize};
 
@@ -69,5 +70,39 @@ pub struct SkillUsageSummary {
     pub skills: Vec<SkillUsageStats>,
     /// When transcripts were last scanned; `None` before the first scan. A skill's outcome shows
     /// after the scan following it.
+    pub last_scanned_at: Option<UnixMillis>,
+}
+
+/// The longest window `usage.skill` reads, in days.
+pub const SKILL_USAGE_MAX_DAYS: u32 = 366;
+
+/// How many calls `usage.skillCalls` returns when the caller names no limit.
+pub const SKILL_CALLS_DEFAULT: u32 = 20;
+/// The most calls one `usage.skillCalls` call returns.
+pub const SKILL_CALLS_MAX: u32 = 200;
+
+/// The page size `usage.skillCalls` uses for a requested `limit`.
+#[must_use]
+pub fn skill_calls_limit(limit: Option<u32>) -> u32 {
+    limit.map_or(SKILL_CALLS_DEFAULT, |limit| limit.clamp(1, SKILL_CALLS_MAX))
+}
+
+/// One skill's calls over a window: its totals, and each day's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillUsageDetail {
+    pub skill: String,
+    /// The window, `[start, end)`.
+    pub start: UnixMillis,
+    pub end: UnixMillis,
+    /// The agent filter (`claude` or `codex`), when one was asked for.
+    pub agent: Option<String>,
+    /// As `usage.skills` gives it; `None` when nothing called the skill in the window.
+    pub stats: Option<SkillUsageStats>,
+    /// One per calendar day in the daemon's time zone, oldest first, covering the window; a day
+    /// without calls is zeros. The first and last are cut to the window, so the days add up to
+    /// `stats`.
+    pub daily: Vec<SkillUsageDay>,
+    /// When transcripts were last scanned; `None` before the first scan.
     pub last_scanned_at: Option<UnixMillis>,
 }

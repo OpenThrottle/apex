@@ -1,0 +1,873 @@
+//! Skills (plan 01a256a6): the list of every skill on this Mac with how often the agents called it
+//! and how those calls ended, and a skill's page. The list is the Repositories list's chrome with
+//! an inspector beside it (a sheet on a narrow window); the page's title bar (breadcrumb, previous
+//! and next, Reveal in Finder, Open in editor) is the shell's, from the view's `toolbar`.
+//! Every word and number comes from app-core's [`SkillLibraryView`] and [`SkillPageView`].
+
+use dioxus::prelude::*;
+use ot_app_core::charts::{ProportionBar, percent};
+use ot_app_core::{
+    Intent, SkillActivityView, SkillAgentBadgeView, SkillCallRowView, SkillCallsView,
+    SkillChartView, SkillCountView, SkillLegendView, SkillLibraryInput, SkillLibraryInspectorView,
+    SkillLibraryRowView, SkillLibraryTab, SkillLibraryView, SkillPageInspectorView, SkillPageTab,
+    SkillPageView, SkillRangeChoiceView, SkillReaderView, StepDirection, Tone, UnderlineTabView,
+};
+
+use crate::chat_list::ChoiceButton;
+use crate::common::{Dot, Empty, KeyHints, Pill, Wide, send, tone};
+use crate::inspector::DetailLayout;
+use crate::issues::FilterBox;
+use crate::page::{ListGroup, ListKeys};
+use crate::popover_list::UnderlineTabs;
+use crate::properties::Properties;
+use crate::shell::ScreenBanner;
+use crate::skill_detail::{SkillFile, SkillFileAction};
+use crate::skills_tab::{SkillKey, SkillKeys};
+
+/// The file a skill is read from: what "Back to SKILL.md" selects.
+const SKILL_FILE: &str = "SKILL.md";
+
+/// More days than this draw with a hairline between them.
+const DENSE_DAYS: usize = 45;
+
+fn input(input: SkillLibraryInput) {
+    send(Intent::SkillLibrary { input });
+}
+
+/// The tone class of an outcome's key, the same for every bar, legend and chart.
+fn outcome_tone(key: &str) -> &'static str {
+    tone(match key {
+        "success" => Tone::Success,
+        "error" => Tone::Danger,
+        "abandoned" => Tone::Warning,
+        _ => Tone::Neutral,
+    })
+}
+
+/// What a key on the focused row asks for: H hides or shows the skill, O opens it in the editor.
+fn row_key(view: &SkillLibraryView, key: char, name: &str) -> Option<SkillLibraryInput> {
+    let row = view
+        .groups
+        .iter()
+        .flat_map(|group| &group.rows)
+        .find(|row| row.name == name)?;
+    match key {
+        'h' if row.can_hide => Some(SkillLibraryInput::SetHidden {
+            name: row.name.clone(),
+            hidden: !row.hidden,
+        }),
+        'o' => Some(SkillLibraryInput::OpenInEditor {
+            name: row.name.clone(),
+        }),
+        _ => None,
+    }
+}
+
+/// The Skills list.
+#[component]
+pub fn SkillsScreen(view: SkillLibraryView) -> Element {
+    let wide: Wide = use_context();
+    let wide = wide.0();
+    // The narrow window's inspector sheet.
+    let mut sheet_open = use_signal(|| false);
+    let groups = view.group_choices.clone();
+    let sorts = view.sort_choices.clone();
+    let tabs: Vec<UnderlineTabView> = view
+        .tabs
+        .iter()
+        .map(|t| UnderlineTabView::new(t.label.clone(), t.count, t.selected).with_dot(t.tone))
+        .collect();
+    let tab_inputs: Vec<SkillLibraryTab> = view.tabs.iter().map(|t| t.tab).collect();
+    let keys_view = view.clone();
+    rsx! {
+        div { class: "issues skl", "data-list-keys": "",
+            ListKeys {
+                onnew: |()| {},
+                onrow: move |(key, name): (char, String)| {
+                    if let Some(asked) = row_key(&keys_view, key, &name) {
+                        input(asked);
+                    }
+                },
+            }
+            div { class: "issues-head",
+                FilterBox {
+                    id: "skill-library-filter",
+                    label: "{view.filter_label}",
+                    value: view.filter.clone(),
+                    placeholder: view.filter_placeholder.clone(),
+                    focus: 0_u64,
+                    oncommit: |text: String| input(SkillLibraryInput::SetFilter { text }),
+                }
+                div { class: "plans-toolbar-actions",
+                    Ranges { ranges: view.ranges.clone() }
+                    ChoiceButton {
+                        label: view.group_label.clone(),
+                        options: groups.iter().map(|c| (c.label.clone(), c.selected)).collect::<Vec<_>>(),
+                        onpick: move |index: usize| {
+                            if let Some(choice) = groups.get(index) {
+                                input(SkillLibraryInput::SetGroupBy {
+                                    group_by: choice.group_by,
+                                });
+                            }
+                        },
+                    }
+                    ChoiceButton {
+                        label: view.sort_label.clone(),
+                        options: sorts.iter().map(|c| (c.label.clone(), c.selected)).collect::<Vec<_>>(),
+                        onpick: move |index: usize| {
+                            if let Some(choice) = sorts.get(index) {
+                                input(SkillLibraryInput::SetSort {
+                                    sort: choice.sort,
+                                });
+                            }
+                        },
+                    }
+                    if !wide {
+                        DetailsButton { onopen: move |()| sheet_open.set(true) }
+                    }
+                }
+            }
+            ScreenBanner { banner: view.banner.clone(), tone: view.banner_tone }
+            div { class: "plans-tabs issues-tabs",
+                UnderlineTabs {
+                    label: "Skills",
+                    tabs,
+                    onpick: move |index: usize| {
+                        if let Some(tab) = tab_inputs.get(index) {
+                            input(SkillLibraryInput::SetTab { tab: *tab });
+                        }
+                    },
+                }
+            }
+            // The inspector is the legend of the rows' bars; on a narrow window it is closed.
+            if !wide && !view.inspector.outcomes.is_empty() {
+                div { class: "skl-strip",
+                    Legend { entries: view.inspector.outcomes.iter().map(|r| (r.key.clone(), r.label.clone())).collect::<Vec<_>>() }
+                }
+            }
+            DetailLayout {
+                open: wide || sheet_open(),
+                onclose: move |()| sheet_open.set(false),
+                dock: rsx! {},
+                inspector: rsx! {
+                    ListInspector { view: view.inspector.clone() }
+                },
+                if let Some(message) = &view.empty_message {
+                    Empty { text: message.clone() }
+                } else {
+                    div { class: "skl-list",
+                        // Sighted orientation only: each row names its own parts.
+                        div { class: "skl-cols", aria_hidden: "true",
+                            span {}
+                            span { "Skill" }
+                            span { class: "skl-what", "What it does" }
+                            span { class: "skl-where", "Where it lives" }
+                            span { class: "skl-agents", "Agent" }
+                            span { "Calls and how they ended" }
+                            span { class: "skl-last", "Last" }
+                        }
+                        for group in view.groups.iter() {
+                            ListGroup {
+                                key: "{group.label}",
+                                label: group.label.clone(),
+                                count: group.count,
+                                note: (!group.path_hint.is_empty()).then(|| group.path_hint.clone()),
+                                group_tone: Tone::Neutral,
+                                show_header: group.show_header,
+                                for row in group.rows.iter() {
+                                    li { key: "{row.name}",
+                                        SkillRow { row: row.clone() }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            KeyHints {
+                hints: view.key_hints.iter().map(|h| (h.keys.clone(), h.label.clone())).collect::<Vec<_>>(),
+                end: Some(view.footer.clone()),
+            }
+        }
+    }
+}
+
+/// The range, as radio buttons.
+#[component]
+fn Ranges(ranges: Vec<SkillRangeChoiceView>) -> Element {
+    rsx! {
+        div { class: "segmented", role: "radiogroup", aria_label: "Range",
+            for choice in ranges.iter() {
+                {
+                    let range = choice.range;
+                    rsx! {
+                        button {
+                            key: "{choice.label}",
+                            r#type: "button",
+                            class: if choice.selected { "seg selected" } else { "seg" },
+                            role: "radio",
+                            aria_checked: "{choice.selected}",
+                            onclick: move |_| input(SkillLibraryInput::SetRange { range }),
+                            "{choice.label}"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Opens the inspector's sheet on a narrow window.
+#[component]
+fn DetailsButton(onopen: EventHandler<()>) -> Element {
+    rsx! {
+        button {
+            r#type: "button",
+            class: "btn toolbar-btn",
+            aria_haspopup: "dialog",
+            onclick: move |_| onopen.call(()),
+            "Details"
+        }
+    }
+}
+
+/// One skill on one 44px line. Clicking it or Enter opens its page.
+#[component]
+fn SkillRow(row: SkillLibraryRowView) -> Element {
+    let name = row.name.clone();
+    let key_name = row.name.clone();
+    rsx! {
+        div {
+            class: if row.hidden { "pg-row skl-row hidden-skill" } else { "pg-row skl-row" },
+            role: "link",
+            tabindex: "0",
+            "data-id": "{row.name}",
+            "data-row-keys": "ho",
+            onclick: move |_| input(SkillLibraryInput::Open { name: name.clone() }),
+            onkeydown: move |event| {
+                if event.key() == Key::Enter {
+                    event.prevent_default();
+                    input(SkillLibraryInput::Open { name: key_name.clone() });
+                }
+            },
+            StateDot { shown: !row.hidden, label: row.state_label.clone() }
+            span { class: "skill-name", title: "{row.name}", "{row.name}" }
+            span { class: "skill-text",
+                if let Some(description) = &row.description {
+                    span { class: "skill-desc", "{description}" }
+                }
+                if let Some(flag) = &row.flag {
+                    span { class: "skill-note {tone(flag.tone)}", "{flag.label}" }
+                }
+            }
+            span { class: "skl-where", title: "{row.location}", "{row.location}" }
+            span {
+                class: "skl-agents",
+                role: "img",
+                aria_label: "{row.agents_label}",
+                title: "{row.agents_label}",
+                for agent in row.agents.iter() {
+                    AgentSquare { key: "{agent.key}", agent: agent.clone() }
+                }
+            }
+            div { class: "skl-calls",
+                match &row.calls {
+                    SkillCallsView::Loading => rsx! {
+                        span { class: "pg-muted", "\u{2026}" }
+                    },
+                    SkillCallsView::Unavailable { message } => rsx! {
+                        span { class: "pg-muted", "{message}" }
+                    },
+                    SkillCallsView::Never { label } => rsx! {
+                        span { class: "pg-muted", "{label}" }
+                    },
+                    SkillCallsView::Called { calls, bar, bar_label } => rsx! {
+                        span { class: "skl-calls-n", "{calls}" }
+                        OutcomeBar { bar: bar.clone(), label: bar_label.clone() }
+                    },
+                }
+            }
+            span { class: "skl-last", "{row.last_called}" }
+        }
+    }
+}
+
+/// Filled when runs load the skill, a dashed outline when it is hidden.
+#[component]
+fn StateDot(shown: bool, label: String) -> Element {
+    rsx! {
+        span {
+            class: if shown { "skill-dot on" } else { "skill-dot off" },
+            role: "img",
+            aria_label: "{label}",
+            title: "{label}",
+        }
+    }
+}
+
+/// An agent's small square, in its colour on the Usage screen. The text beside it names it.
+#[component]
+fn AgentSquare(agent: SkillAgentBadgeView) -> Element {
+    rsx! {
+        span {
+            class: "usage-swatch",
+            aria_hidden: "true",
+            background: "var(--ot-color-{agent.color_token})",
+        }
+    }
+}
+
+/// How calls ended: one flex row of segments, drawn as the Usage screen's cost bar, with every
+/// outcome's count and share in a tooltip on hover or focus. In a list row the row has the focus
+/// (and its tooltip shows with it); one that stands alone is `focusable`.
+#[component]
+fn OutcomeBar(
+    bar: ProportionBar,
+    /// "196 success, 6 error".
+    label: String,
+    #[props(default)] focusable: bool,
+    /// The inspector's taller bar.
+    #[props(default)]
+    large: bool,
+) -> Element {
+    rsx! {
+        div {
+            class: if large { "oc large" } else { "oc" },
+            role: "img",
+            aria_label: "{label}",
+            tabindex: if focusable { "0" },
+            div { class: "oc-bar",
+                for segment in bar.segments.iter().filter(|segment| segment.width > 0.0) {
+                    div {
+                        key: "{segment.key}",
+                        class: "oc-seg {outcome_tone(&segment.key)}",
+                        flex_grow: "{segment.width}",
+                    }
+                }
+            }
+            div { class: "usage-tip", aria_hidden: "true",
+                for segment in bar.segments.iter() {
+                    div { key: "{segment.key}", class: "usage-tip-row",
+                        span { class: "usage-swatch oc-swatch {outcome_tone(&segment.key)}" }
+                        span { class: "usage-tip-label", "{segment.label}" }
+                        span { class: "usage-tip-value", "{segment.value}" }
+                        span { class: "usage-tip-muted usage-tip-share", "{percent(segment.share)}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What the outcome colours stand for: each outcome's key and its text.
+#[component]
+fn Legend(entries: Vec<(String, String)>) -> Element {
+    rsx! {
+        ul { class: "oc-legend", aria_label: "Outcomes",
+            for (key , text) in entries.iter() {
+                li { key: "{key}",
+                    span { class: "usage-swatch oc-swatch {outcome_tone(key)}" }
+                    "{text}"
+                }
+            }
+        }
+    }
+}
+
+/// The list's inspector: the totals, how the calls ended and were made, and what is worth a look.
+#[component]
+fn ListInspector(view: SkillLibraryInspectorView) -> Element {
+    rsx! {
+        div { class: "skl-insp",
+            section { class: "props", aria_label: "{view.calls_heading}",
+                h2 { class: "props-title", "{view.calls_heading}" }
+                if let Some(calls) = &view.calls {
+                    div { class: "skl-total",
+                        span { class: "skl-total-n", "{calls}" }
+                        if let Some(succeeded) = &view.succeeded {
+                            span { class: "skl-soft", "{succeeded}" }
+                        }
+                    }
+                }
+                if let Some(detail) = &view.detail {
+                    span { class: "pg-muted", "{detail}" }
+                }
+                if let Some(message) = &view.message {
+                    span { class: "pg-muted", "{message}" }
+                }
+            }
+            if let Some(bar) = &view.outcome_bar {
+                section { class: "props", aria_label: "{view.outcomes_heading}",
+                    h2 { class: "props-title", "{view.outcomes_heading}" }
+                    OutcomeBar {
+                        bar: bar.clone(),
+                        label: view.outcome_bar_label.clone(),
+                        focusable: true,
+                        large: true,
+                    }
+                    for row in view.outcomes.iter() {
+                        div { key: "{row.key}", class: "skl-count",
+                            span { class: "usage-swatch oc-swatch {outcome_tone(&row.key)}" }
+                            span { class: "skl-count-label", "{row.label}" }
+                            span { class: "skl-count-n", "{row.count}" }
+                            span { class: "skl-count-share", "{row.share_label}" }
+                        }
+                    }
+                }
+            }
+            if !view.paths.is_empty() {
+                section { class: "props", aria_label: "{view.paths_heading}",
+                    h2 { class: "props-title", "{view.paths_heading}" }
+                    Counts { rows: view.paths.clone() }
+                    for row in view.agents.iter() {
+                        div { key: "{row.agent.key}", class: "skl-count",
+                            AgentSquare { agent: row.agent.clone() }
+                            span { class: "skl-count-label", "{row.agent.label}" }
+                            span { class: "skl-count-n", "{row.count}" }
+                        }
+                    }
+                }
+            }
+            if !view.attention.is_empty() {
+                section { class: "props", aria_label: "{view.attention_heading}",
+                    h2 { class: "props-title", "{view.attention_heading}" }
+                    div { class: "skl-card",
+                        for entry in view.attention.iter() {
+                            {
+                                let name = entry.name.clone();
+                                rsx! {
+                                    button {
+                                        key: "{entry.name}",
+                                        r#type: "button",
+                                        role: "link",
+                                        class: "skl-look",
+                                        onclick: move |_| input(SkillLibraryInput::Open { name: name.clone() }),
+                                        span { class: "skill-name", "{entry.name}" }
+                                        span { class: "skl-look-reason {tone(entry.tone)}", "{entry.reason}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Notes { notes: view.notes.clone() }
+        }
+    }
+}
+
+/// How skills were called: a label and a count per way.
+#[component]
+fn Counts(rows: Vec<SkillCountView>) -> Element {
+    rsx! {
+        for row in rows.iter() {
+            div { key: "{row.key}", class: "skl-count",
+                span { class: "skl-count-label", "{row.label}" }
+                span { class: "skl-count-n", "{row.count}" }
+            }
+        }
+    }
+}
+
+/// Where the numbers come from.
+#[component]
+fn Notes(notes: Vec<String>) -> Element {
+    rsx! {
+        div {
+            for (at , note) in notes.iter().enumerate() {
+                p { key: "{at}", class: "pg-muted skl-note", "{note}" }
+            }
+        }
+    }
+}
+
+/// A skill's page.
+#[component]
+pub fn SkillPageScreen(view: SkillPageView) -> Element {
+    let wide: Wide = use_context();
+    let wide = wide.0();
+    let mut sheet_open = use_signal(|| false);
+    let known = view.empty_message.is_none();
+    let name = view.name.clone();
+    let (hidden, can_hide) = (view.hidden, view.inspector.can_hide);
+    rsx! {
+        div { class: "skill-screen skl", "data-skill-keys": "detail",
+            SkillKeys {
+                onkey: move |key: SkillKey| match key {
+                    SkillKey::Next => input(SkillLibraryInput::Step {
+                        direction: StepDirection::Next,
+                    }),
+                    SkillKey::Previous => input(SkillLibraryInput::Step {
+                        direction: StepDirection::Previous,
+                    }),
+                    SkillKey::Toggle(_) => {
+                        if can_hide {
+                            input(SkillLibraryInput::SetHidden {
+                                name: name.clone(),
+                                hidden: !hidden,
+                            });
+                        }
+                    }
+                    SkillKey::OpenInEditor => input(SkillLibraryInput::OpenInEditor {
+                        name: name.clone(),
+                    }),
+                    SkillKey::Back => send(Intent::Back),
+                    SkillKey::Inherit(_) => {}
+                },
+            }
+            if let Some(message) = &view.empty_message {
+                Empty { text: message.clone() }
+            } else {
+                DetailLayout {
+                    open: known && (wide || sheet_open()),
+                    onclose: move |()| sheet_open.set(false),
+                    dock: rsx! {},
+                    inspector: rsx! {
+                        PageInspector {
+                            name: view.name.clone(),
+                            hidden: view.hidden,
+                            view: view.inspector.clone(),
+                            legend: view.activity.chart.legend.clone(),
+                        }
+                    },
+                    PageMain { view: view.clone(), wide, onsheet: move |()| sheet_open.set(true) }
+                }
+            }
+        }
+    }
+}
+
+/// The page's main column: the header, the tabs with the range, and the open tab.
+#[component]
+fn PageMain(view: SkillPageView, wide: bool, onsheet: EventHandler<()>) -> Element {
+    let tabs: Vec<UnderlineTabView> = view
+        .tabs
+        .iter()
+        .map(|t| UnderlineTabView::new(t.label.clone(), t.count, t.selected))
+        .collect();
+    let tab_inputs: Vec<SkillPageTab> = view.tabs.iter().map(|t| t.tab).collect();
+    rsx! {
+        div { class: "skl-page",
+            header { class: "skill-head",
+                div { class: "skill-title-row",
+                    h2 { class: "h2 skill-title", "{view.name}" }
+                    if !view.state_label.is_empty() {
+                        Pill { label: view.state_label.clone(), tone: view.state_tone }
+                    }
+                }
+                if let Some(description) = &view.description {
+                    p { class: "pg-desc", "{description}" }
+                }
+                div { class: "pg-meta",
+                    for (at , item) in view.meta.iter().enumerate() {
+                        span { key: "{at}", class: "{tone(item.tone)}", "{item.text}" }
+                    }
+                }
+            }
+            div { class: "pg-tabs skl-tabs",
+                UnderlineTabs {
+                    label: "{view.name}",
+                    tabs,
+                    onpick: move |index: usize| {
+                        if let Some(tab) = tab_inputs.get(index) {
+                            input(SkillLibraryInput::SetPageTab { tab: *tab });
+                        }
+                    },
+                }
+                if view.tab == SkillPageTab::Activity {
+                    Ranges { ranges: view.ranges.clone() }
+                }
+                if !wide {
+                    DetailsButton { onopen: onsheet }
+                }
+            }
+            if view.tab == SkillPageTab::Activity {
+                Activity { view: view.activity.clone() }
+            } else {
+                if let Some(message) = &view.reader_message {
+                    Empty { text: message.clone() }
+                }
+                if let Some(reader) = &view.reader {
+                    Reader {
+                        name: view.name.clone(),
+                        show_files: view.tab == SkillPageTab::Files,
+                        view: reader.clone(),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The SKILL.md and Files tabs: the skill's files (on Files) over the open one.
+#[component]
+fn Reader(name: String, show_files: bool, view: SkillReaderView) -> Element {
+    let editor_name = name.clone();
+    rsx! {
+        if show_files && !view.files.is_empty() {
+            div { role: "group", aria_label: "Files",
+                for file in view.files.iter() {
+                    {
+                        let path = file.path.clone();
+                        rsx! {
+                            button {
+                                key: "{file.path}",
+                                r#type: "button",
+                                class: if file.selected { "skill-file-row selected" } else { "skill-file-row" },
+                                aria_current: if file.selected { "true" },
+                                onclick: move |_| input(SkillLibraryInput::SelectFile { path: path.clone() }),
+                                span { class: "mono skill-file-path", "{file.path}" }
+                                span { class: "pg-muted", "{file.detail}" }
+                            }
+                        }
+                    }
+                }
+                if let Some(note) = &view.files_note {
+                    span { class: "pg-muted", "{note}" }
+                }
+            }
+        }
+        SkillFile {
+            name,
+            frontmatter: view.frontmatter.clone(),
+            content: view.content.clone(),
+            onaction: move |action: SkillFileAction| input(match action {
+                SkillFileAction::SetRendered(rendered) => {
+                    SkillLibraryInput::SetRendered { rendered }
+                }
+                SkillFileAction::BackToSkill => SkillLibraryInput::SelectFile {
+                    path: SKILL_FILE.to_owned(),
+                },
+                SkillFileAction::OpenInEditor => SkillLibraryInput::OpenInEditor {
+                    name: editor_name.clone(),
+                },
+            }),
+        }
+    }
+}
+
+/// The Activity tab: the tiles, calls per day and the recent calls.
+#[component]
+fn Activity(view: SkillActivityView) -> Element {
+    rsx! {
+        dl { class: "usage-tiles skl-tiles",
+            for tile in view.tiles.iter() {
+                div { key: "{tile.key}", class: "usage-tile",
+                    dt { class: "field-label", "{tile.label}" }
+                    dd { class: "usage-tile-value",
+                        span { class: "skl-tile-value {tone(tile.tone)}", "{tile.value}" }
+                        if let Some(detail) = &tile.detail {
+                            span { class: "skl-tile-detail", "{detail}" }
+                        }
+                    }
+                }
+            }
+        }
+        CallsChart { chart: view.chart.clone() }
+        section { aria_label: "{view.calls_heading}",
+            h2 { class: "usage-card-title skl-calls-title", "{view.calls_heading}" }
+            if let Some(message) = &view.calls_message {
+                span { class: "pg-muted", "{message}" }
+            }
+            ul { class: "skl-calls-list",
+                for call in view.calls.iter() {
+                    li { key: "{call.id}",
+                        CallRow { call: call.clone() }
+                    }
+                }
+            }
+        }
+        Notes { notes: view.notes.clone() }
+    }
+}
+
+/// Calls per day: a column per day, stacked by outcome. The geometry is the view's.
+#[component]
+fn CallsChart(chart: SkillChartView) -> Element {
+    let dense = chart.days.len() > DENSE_DAYS;
+    rsx! {
+        section { class: "usage-card", aria_label: "{chart.title}",
+            div { class: "skl-chart-head",
+                h2 { class: "usage-card-title", "{chart.title}" }
+                Legend { entries: chart.legend.iter().map(|e| (e.key.clone(), format!("{} {}", e.label, e.count))).collect::<Vec<_>>() }
+            }
+            if let Some(message) = &chart.message {
+                span { class: "pg-muted", "{message}" }
+            } else {
+                div {
+                    class: if dense { "skl-plot dense" } else { "skl-plot" },
+                    role: "img",
+                    aria_label: "{chart.label}",
+                    for (at , day) in chart.days.iter().enumerate() {
+                        div { key: "{at}", class: "skl-day",
+                            if day.segments.is_empty() {
+                                div { class: "skl-day-stub" }
+                            }
+                            for segment in day.segments.iter() {
+                                div {
+                                    key: "{segment.key}",
+                                    class: "skl-day-seg {outcome_tone(&segment.key)}",
+                                    bottom: "{segment.offset * 100.0}%",
+                                    height: "calc({segment.height * 100.0}% - 1px)",
+                                }
+                            }
+                            div { class: "usage-tip",
+                                div { class: "usage-tip-row",
+                                    span { class: "usage-tip-label", "{day.label}" }
+                                    span { class: "usage-tip-value", "{day.calls}" }
+                                }
+                            }
+                        }
+                    }
+                }
+                div { class: "skl-axis", aria_hidden: "true",
+                    for (at , label) in chart.axis_labels.iter().enumerate() {
+                        span { key: "{at}", "{label}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One recent call; a link when apex has the thread or the run it was made in.
+#[component]
+fn CallRow(call: SkillCallRowView) -> Element {
+    let cells = rsx! {
+        span { class: "skl-call-outcome",
+            Dot { tone: call.outcome_tone, active: false }
+            "{call.outcome_label}"
+        }
+        span { title: "{call.title}", "{call.title}" }
+        span { class: "skl-call-muted skl-call-repo", "{call.repository.clone().unwrap_or_default()}" }
+        span { class: "skl-call-muted skl-call-agent",
+            AgentSquare { agent: call.agent.clone() }
+            "{call.agent.label}"
+        }
+        span { class: "skl-call-muted skl-call-path", "{call.path_label}" }
+        span { class: "skl-last", "{call.called}" }
+    };
+    match call.open.clone() {
+        Some(intent) => rsx! {
+            button {
+                r#type: "button",
+                role: "link",
+                class: "skl-call",
+                onclick: move |_| send(intent.clone()),
+                {cells}
+            }
+        },
+        None => rsx! {
+            div { class: "skl-call", {cells} }
+        },
+    }
+}
+
+/// The page's inspector: where the skill loads, its calls by agent and by path, files and keys.
+#[component]
+fn PageInspector(
+    name: String,
+    hidden: bool,
+    view: SkillPageInspectorView,
+    legend: Vec<SkillLegendView>,
+) -> Element {
+    rsx! {
+        div { class: "skl-insp",
+            section { class: "props", aria_label: "{view.locations_heading}",
+                h2 { class: "props-title", "{view.locations_heading}" }
+                div { class: "seg", role: "group", aria_label: "{view.locations_heading}",
+                    for (label , hide) in [(view.shown_label.clone(), false), (view.hidden_label.clone(), true)] {
+                        {
+                            let name = name.clone();
+                            rsx! {
+                                button {
+                                    key: "{label}",
+                                    r#type: "button",
+                                    aria_pressed: "{hidden == hide}",
+                                    disabled: !view.can_hide,
+                                    title: view.hide_disabled_reason.clone().unwrap_or_default(),
+                                    onclick: move |_| {
+                                        if hidden != hide {
+                                            input(SkillLibraryInput::SetHidden {
+                                                name: name.clone(),
+                                                hidden: hide,
+                                            });
+                                        }
+                                    },
+                                    "{label}"
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(reason) = &view.hide_disabled_reason {
+                    span { class: "pg-muted", "{reason}" }
+                }
+                if !view.locations.is_empty() {
+                    div { class: "skl-card",
+                        for place in view.locations.iter() {
+                            div { key: "{place.label}", class: "skl-card-row",
+                                StateDot { shown: place.shown, label: place.state_label.clone() }
+                                span { class: "skl-card-label", title: "{place.label}",
+                                    if let Some((owner, repository)) = place.label.split_once(" / ") {
+                                        span { class: "pg-title-owner", "{owner} / " }
+                                        "{repository}"
+                                    } else {
+                                        "{place.label}"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(note) = &view.differ_note {
+                    span { class: "pg-muted", "{note}" }
+                }
+            }
+            if !view.agents.is_empty() {
+                section { class: "props", aria_label: "{view.agents_heading}",
+                    h2 { class: "props-title", "{view.agents_heading}" }
+                    for usage in view.agents.iter() {
+                        div { key: "{usage.agent.key}", class: "skl-agent",
+                            div { class: "skl-count",
+                                AgentSquare { agent: usage.agent.clone() }
+                                span { class: "skl-count-label", "{usage.agent.label}" }
+                                span { class: "skl-count-n", "{usage.calls}" }
+                                span { class: "skl-count-share", "{usage.share_label}" }
+                            }
+                            OutcomeBar {
+                                bar: usage.bar.clone(),
+                                label: usage.bar_label.clone(),
+                                focusable: true,
+                            }
+                        }
+                    }
+                    Legend { entries: legend.iter().map(|e| (e.key.clone(), e.label.clone())).collect::<Vec<_>>() }
+                }
+            }
+            if !view.paths.is_empty() {
+                section { class: "props", aria_label: "{view.paths_heading}",
+                    h2 { class: "props-title", "{view.paths_heading}" }
+                    Counts { rows: view.paths.clone() }
+                }
+            }
+            if !view.files.is_empty() {
+                section { class: "props", aria_label: "{view.files_heading}",
+                    h2 { class: "props-title", "{view.files_heading}" }
+                    div { class: "skl-card",
+                        for file in view.files.iter() {
+                            div { key: "{file.path}", class: "skl-card-row",
+                                span { class: "mono skl-card-label", title: "{file.path}", "{file.path}" }
+                                span { class: "pg-muted", "{file.detail}" }
+                            }
+                        }
+                    }
+                    if let Some(note) = &view.files_note {
+                        span { class: "pg-muted", "{note}" }
+                    }
+                }
+            }
+            Properties { title: "Keys", rows: view.keys.clone() }
+        }
+    }
+}

@@ -363,6 +363,16 @@ pub struct RepositorySkillDetailView {
     pub key_hints: Vec<PropertyRowView>,
 }
 
+/// A skill's files and the selected one, for the Skills screen's page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SkillReaderView {
+    pub frontmatter: Vec<SkillFieldView>,
+    pub files: Vec<SkillFileRowView>,
+    /// "Showing the first 200 files." when there are more.
+    pub files_note: Option<String>,
+    pub content: SkillContentView,
+}
+
 /// The skill whose screen is open and what it read.
 #[derive(Debug)]
 struct Detail {
@@ -532,6 +542,17 @@ impl RepositorySkillsScreen {
             filter: String::new(),
             hidden_only: false,
             detail: None,
+        }
+    }
+
+    /// Reads one skill's files through `repository_id`, without listing that repository's skills.
+    pub(crate) fn reader(repository_id: RepositoryId) -> Self {
+        Self {
+            skills: Some(RepositorySkills {
+                skills: Vec::new(),
+                scanned_at: ot_client::domain::UnixMillis(0),
+            }),
+            ..Self::new(repository_id)
         }
     }
 
@@ -1085,28 +1106,8 @@ impl RepositorySkillsScreen {
         let folder = detail.folder.as_ref();
         let content = self.content_view(detail, folder);
         let selected_path = join_path(&detail.path, &detail.file);
-        let files: Vec<SkillFileRowView> = folder
-            .map(|f| f.files.iter().map(|e| file_row(e, &detail.file)).collect())
-            .unwrap_or_default();
-        let frontmatter: Vec<SkillFieldView> = folder
-            .map(|f| {
-                let mut fields: Vec<SkillFieldView> = f
-                    .frontmatter
-                    .iter()
-                    .map(|field| SkillFieldView {
-                        key: field.key.clone(),
-                        value: field.value.clone(),
-                    })
-                    .collect();
-                // name and description first, the other keys as written.
-                fields.sort_by_key(|f| match f.key.as_str() {
-                    "name" => 0,
-                    "description" => 1,
-                    _ => 2,
-                });
-                fields
-            })
-            .unwrap_or_default();
+        let files: Vec<SkillFileRowView> = file_rows(folder, &detail.file);
+        let frontmatter = frontmatter_fields(folder);
         let toolbar = {
             let action = |label: &str, input: RepositorySkillsInput| {
                 ToolbarActionView::new(label, Intent::RepositorySkills { input })
@@ -1188,9 +1189,7 @@ impl RepositorySkillsScreen {
             properties,
             files_heading: "Files".to_owned(),
             files,
-            files_note: folder
-                .filter(|f| f.truncated)
-                .map(|f| format!("Showing the first {} files.", f.files.len())),
+            files_note: files_note(folder),
             content,
             loading: detail.loading || (self.skills.is_none() && self.loading),
             error: detail.error.clone().or_else(|| {
@@ -1206,6 +1205,18 @@ impl RepositorySkillsScreen {
                 PropertyRowView::shortcut("Back to the list", "Esc"),
             ],
             name,
+        })
+    }
+
+    /// The open skill's files, without the list around them; `None` when no skill is open.
+    pub(crate) fn reader_view(&self) -> Option<SkillReaderView> {
+        let detail = self.detail.as_ref()?;
+        let folder = detail.folder.as_ref();
+        Some(SkillReaderView {
+            frontmatter: frontmatter_fields(folder),
+            files: file_rows(folder, &detail.file),
+            files_note: files_note(folder),
+            content: self.content_view(detail, folder),
         })
     }
 
@@ -1294,6 +1305,36 @@ fn skill_stepper(stepper: &StepperView) -> ToolbarStepperView {
     stepper.toolbar("skill", |direction| Intent::RepositorySkills {
         input: RepositorySkillsInput::Step { direction },
     })
+}
+
+fn file_rows(folder: Option<&SkillFolder>, selected: &str) -> Vec<SkillFileRowView> {
+    folder
+        .map(|f| f.files.iter().map(|e| file_row(e, selected)).collect())
+        .unwrap_or_default()
+}
+
+fn files_note(folder: Option<&SkillFolder>) -> Option<String> {
+    folder
+        .filter(|f| f.truncated)
+        .map(|f| format!("Showing the first {} files.", f.files.len()))
+}
+
+/// The frontmatter's `name` and `description` first, the other keys as written.
+fn frontmatter_fields(folder: Option<&SkillFolder>) -> Vec<SkillFieldView> {
+    let mut fields: Vec<SkillFieldView> = folder
+        .iter()
+        .flat_map(|f| &f.frontmatter)
+        .map(|field| SkillFieldView {
+            key: field.key.clone(),
+            value: field.value.clone(),
+        })
+        .collect();
+    fields.sort_by_key(|f| match f.key.as_str() {
+        "name" => 0,
+        "description" => 1,
+        _ => 2,
+    });
+    fields
 }
 
 fn file_row(entry: &SkillFileEntry, selected: &str) -> SkillFileRowView {

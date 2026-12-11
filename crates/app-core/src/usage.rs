@@ -924,7 +924,7 @@ fn provider_label(key: &str) -> String {
 }
 
 /// The design token a provider's colour comes from; one without its own gets `chart-other`.
-fn provider_color_token(key: &str) -> &'static str {
+pub(crate) fn provider_color_token(key: &str) -> &'static str {
     match key {
         "claude" => "chart-claude",
         "codex" => "chart-codex",

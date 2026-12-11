@@ -82,6 +82,42 @@ pub fn local_window_now(range: UsageRange, provider: Option<String>) -> LocalWin
     local_window(range, provider, Timestamp::now(), &TimeZone::system())
 }
 
+/// The calendar days covering `[start, end)` in `tz`: their edges, cut to the window, and a label
+/// (`Nov 30`) per day. A window outside what a calendar can hold is one unlabelled day.
+#[must_use]
+pub fn local_days(
+    start: UnixMillis,
+    end: UnixMillis,
+    tz: &TimeZone,
+) -> (Vec<UnixMillis>, Vec<String>) {
+    let mut edges = vec![start];
+    let mut labels = Vec::new();
+    let mut day = Timestamp::from_millisecond(start.0)
+        .ok()
+        .map(|at| at.to_zoned_datetime(tz.clone()));
+    while let Some(current) = day {
+        labels.push(current.strftime("%b %-d").to_string());
+        let next = current
+            .start_of_day()
+            .and_then(|midnight| midnight.checked_add(1.day()))
+            .and_then(|tomorrow| tomorrow.start_of_day())
+            .ok();
+        day = next.filter(|next| millis(next) < end);
+        edges.extend(day.as_ref().map(millis));
+    }
+    if labels.is_empty() {
+        labels.push(String::new());
+    }
+    edges.push(end);
+    (edges, labels)
+}
+
+/// [`local_days`] in the system's time zone.
+#[must_use]
+pub fn local_days_here(start: UnixMillis, end: UnixMillis) -> (Vec<UnixMillis>, Vec<String>) {
+    local_days(start, end, &TimeZone::system())
+}
+
 #[cfg(test)]
 mod tests {
     use jiff::tz::Offset;
@@ -170,5 +206,27 @@ mod tests {
             .collect();
         assert!(lengths.contains(&25));
         assert_eq!(window.labels.len(), 7);
+    }
+
+    #[test]
+    fn days_cover_a_window_cut_to_its_ends() {
+        let ms = |text: &str| UnixMillis(at(text).as_millisecond());
+        let tz = TimeZone::fixed(Offset::constant(-8));
+        let (edges, labels) =
+            local_days(ms("2026-11-29T20:00:00Z"), ms("2026-12-01T09:00:00Z"), &tz);
+        assert_eq!(labels, ["Nov 29", "Nov 30", "Dec 1"]);
+        assert_eq!(
+            edges,
+            [
+                ms("2026-11-29T20:00:00Z"),
+                ms("2026-11-30T08:00:00Z"),
+                ms("2026-12-01T08:00:00Z"),
+                ms("2026-12-01T09:00:00Z"),
+            ]
+        );
+        // Ending at midnight adds no empty day.
+        let (edges, labels) =
+            local_days(ms("2026-11-30T08:00:00Z"), ms("2026-12-01T08:00:00Z"), &tz);
+        assert_eq!((edges.len(), labels.len()), (2, 1));
     }
 }

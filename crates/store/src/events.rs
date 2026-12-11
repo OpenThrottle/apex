@@ -245,8 +245,8 @@ impl Store {
         .collect()
     }
 
-    /// Up to `limit` project, repository, schedule, MCP server, settings, plan-run and loop-queue
-    /// change events with an id above `after`, oldest first.
+    /// Up to `limit` project, repository, schedule, MCP server, skill, settings, plan-run and
+    /// loop-queue change events with an id above `after`, oldest first.
     pub async fn changes_after(
         &self,
         after: i64,
@@ -255,7 +255,7 @@ impl Store {
         sqlx::query!(
             r#"SELECT id AS "id!", kind AS "kind!", entity_id, at AS "at!"
                FROM events
-               WHERE id > ?1 AND (kind LIKE 'project.%' OR kind LIKE 'repository.%' OR kind LIKE 'schedule.%' OR kind LIKE 'settings.%' OR kind LIKE 'mcp.%' OR kind = 'plan.runsChanged' OR kind = 'loop.changed' OR kind = 'chain.changed')
+               WHERE id > ?1 AND (kind LIKE 'project.%' OR kind LIKE 'repository.%' OR kind LIKE 'schedule.%' OR kind LIKE 'settings.%' OR kind LIKE 'mcp.%' OR kind = 'skills.changed' OR kind = 'plan.runsChanged' OR kind = 'loop.changed' OR kind = 'chain.changed')
                ORDER BY id
                LIMIT ?2"#,
             after,

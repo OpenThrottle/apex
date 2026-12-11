@@ -40,6 +40,7 @@
 //! | projects list / detail / editor | [`projects`], [`project_editor::ProjectEditorScreen`] | [`ProjectsView`], [`ProjectDetailView`], [`ProjectEditorView`] |
 //! | repositories list / detail | [`repositories`] | [`RepositoriesView`], [`RepositoryDetailView`] |
 //! | usage (agent cost and tokens) | [`usage::UsageScreen`] | [`UsageScreenView`] |
+//! | skills list / page | [`skill_library::SkillLibraryScreen`] | [`SkillLibraryView`], [`SkillPageView`] |
 //! | settings (phone access, devices, pairing a phone, worktrees) | [`settings::SettingsScreen`] | [`SettingsView`] |
 //! | pairing this phone (iOS) | [`pairing::PairScreen`] | [`PairView`] |
 //! | scheduled runs: list / detail / editor | [`scheduled::ScheduledScreen`], [`schedule_detail::ScheduleDetailScreen`], [`schedule_editor::ScheduleEditorScreen`] | [`ScheduledView`], [`ScheduleDetailView`], [`ScheduleEditorView`] |
@@ -158,6 +159,7 @@ pub mod settings;
 mod settings_scope;
 pub mod settings_search;
 pub mod sidebar;
+pub mod skill_library;
 pub mod skills_settings;
 pub mod slash_commands;
 pub mod source;
@@ -385,8 +387,8 @@ pub use repositories::{
 pub use repository_skills::{
     RepositorySkillDetailView, RepositorySkillsInput, RepositorySkillsView, SkillChoiceBlockView,
     SkillContentKind, SkillContentView, SkillFieldView, SkillFileRowView, SkillGroupKind,
-    SkillGroupView, SkillModeChoiceView, SkillRowView, SkillSourceLineView, SkillSourceView,
-    SkillsCardView, SkillsSummaryView, choice_intent,
+    SkillGroupView, SkillModeChoiceView, SkillReaderView, SkillRowView, SkillSourceLineView,
+    SkillSourceView, SkillsCardView, SkillsSummaryView, choice_intent,
 };
 pub use rewind::{
     RewindInput, RewindRepoView, RewindResultView, RewindScopeView, RewindStage, RewindUndoRowView,
@@ -436,6 +438,16 @@ pub use settings::{
 };
 pub use settings_search::{SettingsSearchHit, no_settings_match, search_settings, setting_key};
 pub use sidebar::{LIVE_PLANS_SHOWN, LIVE_THREADS_SHOWN, LivePlanView, LiveThreadView};
+pub use skill_library::{
+    SkillActivityView, SkillAgentBadgeView, SkillAgentCountView, SkillAgentUsageView,
+    SkillAttentionView, SkillCallRowView, SkillCallsView, SkillChartView, SkillCountView,
+    SkillDayBarView, SkillDaySegmentView, SkillFileView, SkillFlagView, SkillLegendView,
+    SkillLibraryGroupBy, SkillLibraryGroupChoiceView, SkillLibraryGroupView, SkillLibraryInput,
+    SkillLibraryInspectorView, SkillLibraryRowView, SkillLibrarySort, SkillLibrarySortChoiceView,
+    SkillLibraryTab, SkillLibraryTabView, SkillLibraryView, SkillLocationView, SkillOutcomeRowView,
+    SkillPageInspectorView, SkillPageMetaView, SkillPageTab, SkillPageTabView, SkillPageView,
+    SkillRange, SkillRangeChoiceView, SkillTileView,
+};
 pub use skills_settings::{
     HiddenSkillRowView, SkillChoiceView, SkillOverrideRowView, SkillsInput, SkillsRepositoryView,
     SkillsView, skill_name_problem,

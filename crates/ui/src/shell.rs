@@ -520,12 +520,17 @@ pub fn Shell(view: AppView) -> Element {
         ScreenView::Projects { .. } | ScreenView::ProjectDetail { .. }
     );
     let on_usage = matches!(view.screen, ScreenView::Usage { .. });
+    let on_skills = matches!(
+        view.screen,
+        ScreenView::Skills { .. } | ScreenView::SkillPage { .. }
+    );
     let on_loops = matches!(view.screen, ScreenView::Loops | ScreenView::LoopDetail);
     let content_class = if on_chats
         || on_schedules
         || on_issues
         || on_projects
         || on_usage
+        || on_skills
         || on_loops
         || inspector.is_some()
     {
@@ -606,6 +611,8 @@ pub fn Shell(view: AppView) -> Element {
                         ScreenView::ProjectEditor { view } => rsx! { projects::ProjectEditorScreen { view } },
                         ScreenView::Repositories { view } => rsx! { repositories::RepositoriesScreen { view } },
                         ScreenView::RepositoryDetail { view } => rsx! { repositories::RepositoryDetailScreen { view } },
+                        ScreenView::Skills { view } => rsx! { crate::skill_library::SkillsScreen { view } },
+                        ScreenView::SkillPage { view } => rsx! { crate::skill_library::SkillPageScreen { view } },
                         ScreenView::Issues { view } => rsx! { issues::IssuesScreen { view } },
                         ScreenView::Search { view } => rsx! { search::SearchScreen { view } },
                         ScreenView::Usage { view } => rsx! { usage::UsageScreen { view } },
@@ -1030,7 +1037,7 @@ const WORK_TABS: [Tab; 3] = [Tab::Chats, Tab::Scheduled, Tab::Issues];
 /// The tabs under the "Library" heading, in order. Search is not one (plan 01a25804): the sidebar's
 /// search field opens the commander instead, and the Search screen stays reachable from there, by
 /// deep link, and from the bottom bar of a narrow window, which has no search field.
-const LIBRARY_TABS: [Tab; 3] = [Tab::Projects, Tab::Repositories, Tab::Usage];
+const LIBRARY_TABS: [Tab; 4] = [Tab::Projects, Tab::Repositories, Tab::Skills, Tab::Usage];
 
 /// The key that opens the commander, as the sidebar's search field shows it.
 const fn jump_hint() -> &'static str {
@@ -1214,6 +1221,7 @@ const fn tab_label(tab: Tab) -> &'static str {
         Tab::Scheduled => "Scheduled",
         Tab::Projects => "Projects",
         Tab::Repositories => "Repositories",
+        Tab::Skills => "Skills",
         Tab::Issues => "Issues",
         Tab::Search => "Search",
         Tab::Usage => "Usage",
@@ -1234,6 +1242,8 @@ const fn tab_icon(tab: Tab) -> &'static str {
         Tab::Repositories => {
             "M6 3v12M18 9a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9"
         }
+        // A sparkle: a skill.
+        Tab::Skills => "M12 3l2 7l7 2l-7 2l-2 7l-2-7l-7-2l7-2z",
         // A circle holding an exclamation mark: an issue.
         Tab::Issues => "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM12 8v5M12 16h.01",
         Tab::Search => "M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14zM20 20l-4-4",

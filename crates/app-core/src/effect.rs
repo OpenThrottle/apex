@@ -704,6 +704,27 @@ pub enum Effect {
         repository: RepositoryId,
         transport: Option<McpTransport>,
     },
+    /// Every skill on this Mac (`skills.catalog`). Reports `skill_library::Event::Catalog`.
+    LoadSkillCatalog {
+        generation: u64,
+    },
+    /// Every skill's calls over the last `days` days (`usage.skills`).
+    LoadSkillUsage {
+        days: u32,
+        generation: u64,
+    },
+    /// One skill's calls per day over the last `days` days (`usage.skill`).
+    LoadSkillDetail {
+        skill: String,
+        days: u32,
+        generation: u64,
+    },
+    /// One skill's newest calls in the last `days` days (`usage.skillCalls`).
+    LoadSkillCalls {
+        skill: String,
+        days: u32,
+        generation: u64,
+    },
     /// Read the hidden skills (`skills.list`, OT plan 01a23a7f).
     LoadSkills,
     /// Hide or show a skill for a scope (`skills.setHidden`).

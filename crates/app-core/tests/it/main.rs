@@ -16,6 +16,7 @@ mod multi_repo;
 mod repositories_onboarding;
 mod repository_skills;
 mod scheduling;
+mod skill_library;
 mod terminals;
 mod toasts;
 mod usage;

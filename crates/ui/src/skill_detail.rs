@@ -7,7 +7,7 @@
 use dioxus::prelude::*;
 use ot_app_core::{
     Intent, RepositorySkillDetailView, RepositorySkillsInput, SkillContentKind, SkillContentView,
-    SkillGroupView, SkillRowView, StepDirection, choice_intent,
+    SkillFieldView, SkillGroupView, SkillRowView, StepDirection, choice_intent,
 };
 
 use crate::common::{Banner, KeyHints, Pill, Wide, send, tone};
@@ -92,7 +92,20 @@ pub fn SkillDetailScreen(view: RepositorySkillDetailView) -> Element {
                     if let Some(error) = &view.error {
                         Banner { text: error.clone(), tone: ot_app_core::Tone::Danger }
                     }
-                    Content { view: view.clone() }
+                    SkillFile {
+                        name: view.name.clone(),
+                        frontmatter: view.frontmatter.clone(),
+                        content: view.content.clone(),
+                        onaction: |action: SkillFileAction| skills_input(match action {
+                            SkillFileAction::SetRendered(rendered) => {
+                                RepositorySkillsInput::SetRendered { rendered }
+                            }
+                            SkillFileAction::BackToSkill => RepositorySkillsInput::SelectFile {
+                                path: SKILL_FILE.to_owned(),
+                            },
+                            SkillFileAction::OpenInEditor => RepositorySkillsInput::OpenInEditor,
+                        }),
+                    }
                     if !wide {
                         {properties}
                     }
@@ -226,14 +239,28 @@ fn Header(view: RepositorySkillDetailView) -> Element {
     }
 }
 
-/// The open file: the header line, then what the file is.
+/// What the open file's controls ask for; the screen that draws the file sends it to its model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SkillFileAction {
+    /// Draw the Markdown rendered, or as source.
+    SetRendered(bool),
+    /// From another file back to `SKILL.md`.
+    BackToSkill,
+    OpenInEditor,
+}
+
+/// The open file: the header line, then what the file is. Shared with the Skills screen's page.
 #[component]
-fn Content(view: RepositorySkillDetailView) -> Element {
-    let content = view.content.clone();
+pub(crate) fn SkillFile(
+    name: String,
+    frontmatter: Vec<SkillFieldView>,
+    content: SkillContentView,
+    onaction: EventHandler<SkillFileAction>,
+) -> Element {
     let show_frontmatter = !content.is_other_file
         && content.kind == SkillContentKind::Markdown
         && content.rendered
-        && !view.frontmatter.is_empty();
+        && !frontmatter.is_empty();
     rsx! {
         section { class: "skill-file", aria_label: "{content.path}",
             div { class: "skill-file-head",
@@ -247,7 +274,7 @@ fn Content(view: RepositorySkillDetailView) -> Element {
                                         key: "{mode.label}",
                                         r#type: "button",
                                         aria_pressed: "{mode.selected}",
-                                        onclick: move |_| skills_input(RepositorySkillsInput::SetRendered { rendered }),
+                                        onclick: move |_| onaction.call(SkillFileAction::SetRendered(rendered)),
                                         "{mode.label}"
                                     }
                                 }
@@ -260,16 +287,14 @@ fn Content(view: RepositorySkillDetailView) -> Element {
                     button {
                         r#type: "button",
                         class: "link skill-file-back",
-                        onclick: |_| skills_input(RepositorySkillsInput::SelectFile {
-                            path: SKILL_FILE.to_owned(),
-                        }),
+                        onclick: move |_| onaction.call(SkillFileAction::BackToSkill),
                         "{back}"
                     }
                 }
             }
             if show_frontmatter {
-                section { class: "skill-front", aria_label: "{view.name}",
-                    for field in view.frontmatter.iter() {
+                section { class: "skill-front", aria_label: "{name}",
+                    for field in frontmatter.iter() {
                         div { key: "{field.key}", class: "skill-front-row",
                             span { class: "skill-front-key mono", "{field.key}" }
                             span { class: "skill-front-value", "{field.value}" }
@@ -277,13 +302,13 @@ fn Content(view: RepositorySkillDetailView) -> Element {
                     }
                 }
             }
-            Body { content: content.clone() }
+            Body { content: content.clone(), onaction }
         }
     }
 }
 
 #[component]
-fn Body(content: SkillContentView) -> Element {
+fn Body(content: SkillContentView, onaction: EventHandler<SkillFileAction>) -> Element {
     match content.kind {
         SkillContentKind::Loading => rsx! {
             span { class: "spinner", "\u{2026}" }
@@ -300,7 +325,7 @@ fn Body(content: SkillContentView) -> Element {
                         button {
                             r#type: "button",
                             class: "btn",
-                            onclick: |_| skills_input(RepositorySkillsInput::OpenInEditor),
+                            onclick: move |_| onaction.call(SkillFileAction::OpenInEditor),
                             "{label}"
                         }
                     }

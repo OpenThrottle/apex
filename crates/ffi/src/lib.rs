@@ -95,29 +95,37 @@ use ot_app_core::{
     ScheduledWorktreesView, ScopedChatsView, ScreenProblem, ScreenView, SearchGroupView,
     SearchHitView, SearchView, SegmentView, SessionActionView, SessionCommand, SessionDividerKind,
     SessionDividerView, SessionView, SettingsGroup, SettingsGroupEntry, SettingsPage,
-    SettingsPageEntry, SettingsReveal, SettingsView, SetupCell, SetupCellView,
-    SkillChoiceBlockView, SkillContentKind, SkillContentView, SkillFieldView, SkillFileRowView,
-    SkillGroupKind, SkillGroupView, SkillModeChoiceView, SkillRowView, SkillSourceLineView,
-    SkillSourceView, SkillsCardView, SkillsSummaryView, SlashCommandView, SortOptionView,
-    SourceKind, StackAction, StackActionView, StackAddSlotView, StackCountsView, StackFilterState,
-    StackGroup, StackGroupView, StackNodeKind, StackNodeState, StackNodeView, StackPanelView,
-    StackRowView, StackStatView, StackTreeItemView, StackTreeRowView, StagedIssueView,
-    StartProblemView, StepperView, SwatchView, Tab, TabEntry, TargetChoiceView, TargetGroupView,
-    TaskDetailRowView, TaskDetailView, TaskGroupView, TaskMessageView, TaskPanelView, TaskRefView,
-    TaskRowView, TaskTab, TerminalBytes, TerminalCloseConfirmView, TerminalPanelView,
-    TerminalSearchHit, TerminalSearchView, TerminalTabView, TerminalView, TextGenChoiceView,
-    TextGenInput, TextGenRowView, TextGenSettingsView, TextGenTestView, TextScale, ToastActionView,
-    ToastTone, ToastView, TokenRow, Tone, ToolCallView, ToolCategory, ToolbarActionView,
-    ToolbarMenuView, ToolbarStepperView, TurnAttachmentView, TurnItemView, TurnView,
-    UnderlineTabView, UndoView, UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView,
-    UsageChartTooltipView, UsageCostLegendView, UsageCostTooltipView, UsageHoverStep, UsageMetric,
-    UsageMetricChoiceView, UsageProviderRowView, UsageRangeChoiceView, UsageScreenView,
-    UsageTileView, UsageTooltipRowView, UsageView, WakeView, WeekdayChipView, WidthClass,
-    WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeCleanNowView,
-    WorktreeCleanupLogRowView, WorktreeCleanupLogView, WorktreeField, WorktreeFieldInfo,
-    WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,
-    WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView,
-    WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
+    SettingsPageEntry, SettingsReveal, SettingsView, SetupCell, SetupCellView, SkillActivityView,
+    SkillAgentBadgeView, SkillAgentCountView, SkillAgentUsageView, SkillAttentionView,
+    SkillCallRowView, SkillCallsView, SkillChartView, SkillChoiceBlockView, SkillContentKind,
+    SkillContentView, SkillCountView, SkillDayBarView, SkillDaySegmentView, SkillFieldView,
+    SkillFileRowView, SkillFileView, SkillFlagView, SkillGroupKind, SkillGroupView,
+    SkillLegendView, SkillLibraryGroupBy, SkillLibraryGroupChoiceView, SkillLibraryGroupView,
+    SkillLibraryInput, SkillLibraryInspectorView, SkillLibraryRowView, SkillLibrarySort,
+    SkillLibrarySortChoiceView, SkillLibraryTab, SkillLibraryTabView, SkillLibraryView,
+    SkillLocationView, SkillModeChoiceView, SkillOutcomeRowView, SkillPageInspectorView,
+    SkillPageMetaView, SkillPageTab, SkillPageTabView, SkillPageView, SkillRange,
+    SkillRangeChoiceView, SkillReaderView, SkillRowView, SkillSourceLineView, SkillSourceView,
+    SkillTileView, SkillsCardView, SkillsSummaryView, SlashCommandView, SortOptionView, SourceKind,
+    StackAction, StackActionView, StackAddSlotView, StackCountsView, StackFilterState, StackGroup,
+    StackGroupView, StackNodeKind, StackNodeState, StackNodeView, StackPanelView, StackRowView,
+    StackStatView, StackTreeItemView, StackTreeRowView, StagedIssueView, StartProblemView,
+    StepperView, SwatchView, Tab, TabEntry, TargetChoiceView, TargetGroupView, TaskDetailRowView,
+    TaskDetailView, TaskGroupView, TaskMessageView, TaskPanelView, TaskRefView, TaskRowView,
+    TaskTab, TerminalBytes, TerminalCloseConfirmView, TerminalPanelView, TerminalSearchHit,
+    TerminalSearchView, TerminalTabView, TerminalView, TextGenChoiceView, TextGenInput,
+    TextGenRowView, TextGenSettingsView, TextGenTestView, TextScale, ToastActionView, ToastTone,
+    ToastView, TokenRow, Tone, ToolCallView, ToolCategory, ToolbarActionView, ToolbarMenuView,
+    ToolbarStepperView, TurnAttachmentView, TurnItemView, TurnView, UnderlineTabView, UndoView,
+    UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView, UsageChartTooltipView,
+    UsageCostLegendView, UsageCostTooltipView, UsageHoverStep, UsageMetric, UsageMetricChoiceView,
+    UsageProviderRowView, UsageRangeChoiceView, UsageScreenView, UsageTileView,
+    UsageTooltipRowView, UsageView, WakeView, WeekdayChipView, WidthClass, WorktreeAdvancedView,
+    WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeCleanNowView, WorktreeCleanupLogRowView,
+    WorktreeCleanupLogView, WorktreeField, WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView,
+    WorktreeInput, WorktreePreviewRowView, WorktreePreviewView, WorktreeScopeGroupView,
+    WorktreeScopeOptionView, WorktreeSettingsView, WorktreeSourceKind, WorktreeTextView,
+    WorktreeToggleView,
 };
 use ot_app_core::{
     AllowedRuleView, BranchRowView, ChangedFileRowView, ThreadPropertiesView, ThreadStatusView,
@@ -526,6 +534,7 @@ pub enum Tab {
     Scheduled,
     Projects,
     Repositories,
+    Skills,
     Issues,
     Search,
     Usage,
@@ -1277,6 +1286,9 @@ pub enum Intent {
     },
     RepositorySkills {
         input: RepositorySkillsInput,
+    },
+    SkillLibrary {
+        input: SkillLibraryInput,
     },
     RenameRepository {
         name: String,
@@ -5925,6 +5937,367 @@ pub struct RepositoryDetailView {
     pub labels: RepositoryDetailLabelsView,
 }
 
+// The Skills list and a skill's page: see `ot_app_core::skill_library`.
+
+#[uniffi::remote(Enum)]
+pub enum SkillRange {
+    Week,
+    Month,
+    Quarter,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillRangeChoiceView {
+    pub range: SkillRange,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Enum)]
+pub enum SkillLibraryInput {
+    SetRange { range: SkillRange },
+    SetTab { tab: SkillLibraryTab },
+    SetFilter { text: String },
+    SetGroupBy { group_by: SkillLibraryGroupBy },
+    SetSort { sort: SkillLibrarySort },
+    Open { name: String },
+    Step { direction: StepDirection },
+    SetHidden { name: String, hidden: bool },
+    RevealInFinder { name: String },
+    OpenInEditor { name: String },
+    SetPageTab { tab: SkillPageTab },
+    SelectFile { path: String },
+    SetRendered { rendered: bool },
+}
+
+#[uniffi::remote(Enum)]
+pub enum SkillLibraryTab {
+    All,
+    Called,
+    NeverCalled,
+    WorthALook,
+    Hidden,
+}
+
+#[uniffi::remote(Enum)]
+pub enum SkillLibraryGroupBy {
+    Source,
+    None,
+}
+
+#[uniffi::remote(Enum)]
+pub enum SkillLibrarySort {
+    MostCalled,
+    LastCalled,
+    Name,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillLibraryTabView {
+    pub tab: SkillLibraryTab,
+    pub label: String,
+    pub count: Option<u32>,
+    pub tone: Tone,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillLibraryGroupChoiceView {
+    pub group_by: SkillLibraryGroupBy,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillLibrarySortChoiceView {
+    pub sort: SkillLibrarySort,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillFlagView {
+    pub label: String,
+    pub tone: Tone,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillAgentBadgeView {
+    pub key: String,
+    pub label: String,
+    pub color_token: String,
+}
+
+#[uniffi::remote(Enum)]
+pub enum SkillCallsView {
+    Loading,
+    Unavailable {
+        message: String,
+    },
+    Never {
+        label: String,
+    },
+    Called {
+        calls: String,
+        bar: ProportionBar,
+        bar_label: String,
+    },
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillLibraryRowView {
+    pub name: String,
+    pub description: Option<String>,
+    pub hidden: bool,
+    pub state_label: String,
+    pub flag: Option<SkillFlagView>,
+    pub location: String,
+    pub agents: Vec<SkillAgentBadgeView>,
+    pub agents_label: String,
+    pub calls: SkillCallsView,
+    pub last_called: String,
+    pub can_hide: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillLibraryGroupView {
+    pub label: String,
+    pub show_header: bool,
+    pub count: u32,
+    pub path_hint: String,
+    pub rows: Vec<SkillLibraryRowView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillOutcomeRowView {
+    pub key: String,
+    pub label: String,
+    pub count: u32,
+    pub share_label: String,
+    pub tone: Tone,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillCountView {
+    pub key: String,
+    pub label: String,
+    pub count: u32,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillAgentCountView {
+    pub agent: SkillAgentBadgeView,
+    pub count: u32,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillAttentionView {
+    pub name: String,
+    pub reason: String,
+    pub tone: Tone,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillLibraryInspectorView {
+    pub calls_heading: String,
+    pub calls: Option<String>,
+    pub succeeded: Option<String>,
+    pub detail: Option<String>,
+    pub message: Option<String>,
+    pub outcomes_heading: String,
+    pub outcome_bar: Option<ProportionBar>,
+    pub outcome_bar_label: String,
+    pub outcomes: Vec<SkillOutcomeRowView>,
+    pub paths_heading: String,
+    pub paths: Vec<SkillCountView>,
+    pub agents: Vec<SkillAgentCountView>,
+    pub attention_heading: String,
+    pub attention: Vec<SkillAttentionView>,
+    pub notes: Vec<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillLibraryView {
+    pub range: SkillRange,
+    pub ranges: Vec<SkillRangeChoiceView>,
+    pub tab: SkillLibraryTab,
+    pub tabs: Vec<SkillLibraryTabView>,
+    pub filter: String,
+    pub filter_label: String,
+    pub filter_placeholder: String,
+    pub group_by: SkillLibraryGroupBy,
+    pub group_label: String,
+    pub group_choices: Vec<SkillLibraryGroupChoiceView>,
+    pub sort: SkillLibrarySort,
+    pub sort_label: String,
+    pub sort_choices: Vec<SkillLibrarySortChoiceView>,
+    pub groups: Vec<SkillLibraryGroupView>,
+    pub empty_message: Option<String>,
+    pub banner: Option<String>,
+    pub banner_tone: Tone,
+    pub loading: bool,
+    pub stale: bool,
+    pub inspector: SkillLibraryInspectorView,
+    pub key_hints: Vec<RepositoryKeyHintView>,
+    pub footer: String,
+}
+
+#[uniffi::remote(Enum)]
+pub enum SkillPageTab {
+    Activity,
+    SkillMd,
+    Files,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillPageTabView {
+    pub tab: SkillPageTab,
+    pub label: String,
+    pub count: Option<u32>,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillPageMetaView {
+    pub text: String,
+    pub tone: Tone,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillTileView {
+    pub key: String,
+    pub label: String,
+    pub value: String,
+    pub detail: Option<String>,
+    pub tone: Tone,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillLegendView {
+    pub key: String,
+    pub label: String,
+    pub count: u32,
+    pub tone: Tone,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillDaySegmentView {
+    pub key: String,
+    pub offset: f64,
+    pub height: f64,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillDayBarView {
+    pub label: String,
+    pub calls: u32,
+    pub segments: Vec<SkillDaySegmentView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillChartView {
+    pub title: String,
+    pub legend: Vec<SkillLegendView>,
+    pub days: Vec<SkillDayBarView>,
+    pub axis_labels: Vec<String>,
+    pub label: String,
+    pub message: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillCallRowView {
+    pub id: String,
+    pub outcome: String,
+    pub outcome_label: String,
+    pub outcome_tone: Tone,
+    pub title: String,
+    pub open: Option<Intent>,
+    pub repository: Option<String>,
+    pub agent: SkillAgentBadgeView,
+    pub path_label: String,
+    pub called: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillActivityView {
+    pub tiles: Vec<SkillTileView>,
+    pub chart: SkillChartView,
+    pub calls_heading: String,
+    pub calls: Vec<SkillCallRowView>,
+    pub calls_message: Option<String>,
+    pub notes: Vec<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillLocationView {
+    pub label: String,
+    pub shown: bool,
+    pub state_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillAgentUsageView {
+    pub agent: SkillAgentBadgeView,
+    pub calls: u32,
+    pub share_label: String,
+    pub bar: ProportionBar,
+    pub bar_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillFileView {
+    pub path: String,
+    pub detail: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillPageInspectorView {
+    pub locations_heading: String,
+    pub shown_label: String,
+    pub hidden_label: String,
+    pub can_hide: bool,
+    pub hide_disabled_reason: Option<String>,
+    pub locations: Vec<SkillLocationView>,
+    pub differ_note: Option<String>,
+    pub agents_heading: String,
+    pub agents: Vec<SkillAgentUsageView>,
+    pub paths_heading: String,
+    pub paths: Vec<SkillCountView>,
+    pub files_heading: String,
+    pub files: Vec<SkillFileView>,
+    pub files_note: Option<String>,
+    pub keys: Vec<PropertyRowView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillPageView {
+    pub name: String,
+    pub description: Option<String>,
+    pub hidden: bool,
+    pub state_label: String,
+    pub state_tone: Tone,
+    pub meta: Vec<SkillPageMetaView>,
+    pub empty_message: Option<String>,
+    pub tab: SkillPageTab,
+    pub tabs: Vec<SkillPageTabView>,
+    pub ranges: Vec<SkillRangeChoiceView>,
+    pub activity: SkillActivityView,
+    pub reader: Option<SkillReaderView>,
+    pub reader_message: Option<String>,
+    pub inspector: SkillPageInspectorView,
+    pub stepper: Option<StepperView>,
+    pub toolbar: RouteToolbarView,
+    pub stale: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct SkillReaderView {
+    pub frontmatter: Vec<SkillFieldView>,
+    pub files: Vec<SkillFileRowView>,
+    pub files_note: Option<String>,
+    pub content: SkillContentView,
+}
+
 #[uniffi::remote(Enum)]
 pub enum RepositorySkillsInput {
     SetFilter { text: String },
@@ -8577,6 +8950,12 @@ pub enum ScreenView {
     },
     RepositoryDetail {
         view: RepositoryDetailView,
+    },
+    Skills {
+        view: SkillLibraryView,
+    },
+    SkillPage {
+        view: SkillPageView,
     },
     Issues {
         view: IssuesView,

@@ -1,6 +1,6 @@
 //! `repository.skills` and `repository.readSkill`: the skills on disk a run in a repository could
 //! load, and one skill's files, read-only. And `skills.available`: the skills a chat's driver
-//! loads, for the composer's `/` commands.
+//! loads, for the composer's `/` commands. And `skills.catalog`: every skill on this Mac.
 //!
 //! Discovery is pure over a primary checkout and a home folder, so tests use fixtures; the daemon
 //! passes `$HOME`. A skill folder is served only when discovery lists it for the repository.
@@ -10,12 +10,13 @@ use std::path::{Component, Path, PathBuf};
 use std::str::FromStr as _;
 
 use ot_api::domain::CheckoutKind;
-use ot_api::domain::{CheckoutId, RepositoryId, SkillName};
+use ot_api::domain::{CheckoutId, RepositoryId, SkillName, SkillVisibility};
 use ot_api::{
-    ApiError, DiscoveredSkill, RepositorySkills, RpcResult, SKILL_DEPTH_MAX, SKILL_FILE_MAX_BYTES,
-    SKILL_FILES_MAX, SkillEntry, SkillFileBody, SkillFileContent, SkillFileEntry, SkillFolder,
-    SkillFrontmatterField, SkillSource,
+    ApiError, CatalogSkill, DiscoveredSkill, RepositorySkills, RpcResult, SKILL_DEPTH_MAX,
+    SKILL_FILE_MAX_BYTES, SKILL_FILES_MAX, SkillCatalog, SkillCopy, SkillEntry, SkillFileBody,
+    SkillFileContent, SkillFileEntry, SkillFolder, SkillFrontmatterField, SkillSource,
 };
+use sha2::{Digest as _, Sha256};
 
 use crate::Service;
 use crate::rpc::store_error;
@@ -79,6 +80,39 @@ impl Service {
             .map_err(|err| ApiError::Internal(err.to_string()).into())
     }
 
+    /// `skills.catalog`: every skill of every unarchived repository, the home and the plugins.
+    pub(crate) async fn skill_catalog(&self) -> RpcResult<SkillCatalog> {
+        let mut checkouts = self.store.list_checkouts(None).await.map_err(store_error)?;
+        checkouts.retain(|checkout| checkout.kind == CheckoutKind::Primary);
+        let primaries: Vec<(RepositoryId, PathBuf)> = self
+            .store
+            .list_repositories(false)
+            .await
+            .map_err(store_error)?
+            .into_iter()
+            .filter_map(|repository| {
+                let primary = checkouts
+                    .iter()
+                    .find(|c| c.repository_id == repository.id)?;
+                Some((repository.id, PathBuf::from(&primary.path)))
+            })
+            .collect();
+        let visibility = self
+            .store
+            .list_skill_visibility()
+            .await
+            .map_err(store_error)?;
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let skills =
+            tokio::task::spawn_blocking(move || catalog(&primaries, home.as_deref(), &visibility))
+                .await
+                .map_err(|err| ApiError::Internal(err.to_string()))?;
+        Ok(SkillCatalog {
+            skills,
+            scanned_at: self.now(),
+        })
+    }
+
     async fn discover_for(&self, repository_id: RepositoryId) -> RpcResult<Vec<DiscoveredSkill>> {
         self.store
             .get_repository(repository_id)
@@ -105,37 +139,166 @@ pub(crate) fn discover(primary: Option<&Path>, home: Option<&Path>) -> Vec<Disco
     let mut found = Vec::new();
     let mut seen = HashSet::new();
     if let Some(primary) = primary {
-        for dir in [".claude/skills", ".agents/skills"] {
-            scan(
-                &primary.join(dir),
-                SkillSource::Repository,
-                None,
-                &mut seen,
-                &mut found,
-            );
-        }
+        scan_shared(primary, SkillSource::Repository, &mut seen, &mut found);
     }
     if let Some(home) = home {
-        for dir in [".claude/skills", ".agents/skills"] {
-            scan(
-                &home.join(dir),
-                SkillSource::Mac,
-                None,
-                &mut seen,
-                &mut found,
-            );
-        }
-        for (plugin, install) in plugins(primary, Some(home)) {
-            scan(
-                &install.join("skills"),
-                SkillSource::Plugin,
-                Some(&plugin),
-                &mut seen,
-                &mut found,
-            );
-        }
+        scan_shared(home, SkillSource::Mac, &mut seen, &mut found);
+        scan_plugins(primary, home, &mut seen, &mut found);
     }
     found
+}
+
+/// Scans the `.claude/skills` and `.agents/skills` of a checkout or the home.
+fn scan_shared(
+    root: &Path,
+    source: SkillSource,
+    seen: &mut HashSet<PathBuf>,
+    out: &mut Vec<DiscoveredSkill>,
+) {
+    for dir in [".claude/skills", ".agents/skills"] {
+        scan(&root.join(dir), source, None, seen, out);
+    }
+}
+
+/// Scans the plugins that apply to `primary`.
+fn scan_plugins(
+    primary: Option<&Path>,
+    home: &Path,
+    seen: &mut HashSet<PathBuf>,
+    out: &mut Vec<DiscoveredSkill>,
+) {
+    for (plugin, install) in plugins(primary, Some(home)) {
+        scan(
+            &install.join("skills"),
+            SkillSource::Plugin,
+            Some(&plugin),
+            seen,
+            out,
+        );
+    }
+}
+
+/// Every skill in the repositories' primary checkouts, the home and the plugins, one entry per
+/// name, by name.
+pub(crate) fn catalog(
+    primaries: &[(RepositoryId, PathBuf)],
+    home: Option<&Path>,
+    visibility: &[SkillVisibility],
+) -> Vec<CatalogSkill> {
+    let mut mac = Vec::new();
+    let mut mac_seen = HashSet::new();
+    if let Some(home) = home {
+        scan_shared(home, SkillSource::Mac, &mut mac_seen, &mut mac);
+        scan_plugins(None, home, &mut mac_seen, &mut mac);
+    }
+    let mut found: Vec<(Option<RepositoryId>, DiscoveredSkill)> = Vec::new();
+    for (id, primary) in primaries {
+        let mut skills = Vec::new();
+        // Each repository starts afresh: one that links to a folder elsewhere still carries it.
+        scan_shared(
+            primary,
+            SkillSource::Repository,
+            &mut HashSet::new(),
+            &mut skills,
+        );
+        if let Some(home) = home {
+            // Past the plugins already found, only this project's own are left.
+            scan_plugins(Some(primary), home, &mut mac_seen.clone(), &mut skills);
+        }
+        found.extend(skills.into_iter().map(|skill| (Some(*id), skill)));
+    }
+    found.extend(mac.into_iter().map(|skill| (None, skill)));
+    found.sort_by_key(|(_, skill)| match skill.source {
+        SkillSource::Repository => 0,
+        SkillSource::Mac => 1,
+        SkillSource::Plugin => 2,
+    });
+
+    let mut by_name: BTreeMap<String, Vec<(Option<RepositoryId>, DiscoveredSkill)>> =
+        BTreeMap::new();
+    for (id, skill) in found {
+        by_name
+            .entry(skill.name.clone())
+            .or_default()
+            .push((id, skill));
+    }
+    by_name
+        .into_iter()
+        .map(|(name, found)| catalog_skill(name, found, visibility))
+        .collect()
+}
+
+fn catalog_skill(
+    name: String,
+    found: Vec<(Option<RepositoryId>, DiscoveredSkill)>,
+    visibility: &[SkillVisibility],
+) -> CatalogSkill {
+    let setting = visibility.iter().find(|v| v.name.as_str() == name);
+    let description = found.iter().find_map(|(_, s)| s.description.clone());
+    let valid_name = SkillName::from_str(&name).is_ok();
+    let mut repository_ids = Vec::new();
+    let mut copies = Vec::new();
+    for (repository_id, skill) in found {
+        if let Some(id) = repository_id
+            && skill.source == SkillSource::Repository
+            && !repository_ids.contains(&id)
+        {
+            repository_ids.push(id);
+        }
+        let folder = Path::new(&skill.path);
+        let (files, truncated) =
+            list_files(&folder.canonicalize().unwrap_or_else(|_| folder.into()));
+        copies.push(SkillCopy {
+            source: skill.source,
+            repository_id,
+            plugin: skill.plugin,
+            path: skill.path,
+            files,
+            truncated,
+        });
+    }
+    CatalogSkill {
+        differs: copies_differ(&copies),
+        name,
+        valid_name,
+        description,
+        copies,
+        repository_ids,
+        hidden_globally: setting.is_some_and(|v| v.hidden_globally),
+        repository_overrides: setting.map_or_else(Vec::new, |v| v.repository_overrides.clone()),
+    }
+}
+
+/// Whether the copies' listed files differ. The contents are read only when the lists agree.
+fn copies_differ(copies: &[SkillCopy]) -> bool {
+    let Some((first, rest)) = copies.split_first() else {
+        return false;
+    };
+    if rest.is_empty() {
+        return false;
+    }
+    if rest.iter().any(|copy| copy.files != first.files) {
+        return true;
+    }
+    let hash = content_hash(first);
+    rest.iter().any(|copy| content_hash(copy) != hash)
+}
+
+/// A hash of a copy's files: each one's path, then its contents.
+fn content_hash(copy: &SkillCopy) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    for file in &copy.files {
+        hash.update(file.path.as_bytes());
+        hash.update([0]);
+        let path = Path::new(&copy.path).join(&file.path);
+        // Hashed on its own, so each file adds a fixed length. An unreadable one counts as empty.
+        let mut content = Sha256::new();
+        if let Ok(mut open) = std::fs::File::open(path) {
+            let _ = std::io::copy(&mut open, &mut content);
+        }
+        hash.update(content.finalize());
+    }
+    hash.finalize().into()
 }
 
 /// The skill folders one agent CLI loads, relative to a checkout and to the user's home.
@@ -382,6 +545,10 @@ pub(crate) fn frontmatter(text: &str) -> Vec<SkillFrontmatterField> {
     for line in lines {
         if line.trim_end() == "---" {
             break;
+        }
+        // A YAML comment, not the rest of the field above it.
+        if line.starts_with('#') {
+            continue;
         }
         let indented = line.starts_with(' ') || line.starts_with('\t');
         if !indented && let Some((key, value)) = line.split_once(':') {
@@ -850,7 +1017,8 @@ mod tests {
 
     #[test]
     fn frontmatter_handles_block_scalars_and_quotes() {
-        let fields = frontmatter("---\nname: 'a'\nnote: |\n  l1\n  l2\nx: y\n---\nbody");
+        let fields =
+            frontmatter("---\nname: 'a'\nnote: |\n  l1\n  l2\n# Why x: a reason\nx: y\n---\nbody");
         let pairs: Vec<(&str, &str)> = fields
             .iter()
             .map(|f| (f.key.as_str(), f.value.as_str()))

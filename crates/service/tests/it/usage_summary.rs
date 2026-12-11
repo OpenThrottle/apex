@@ -211,3 +211,313 @@ async fn skill_usage_counts_calls_per_skill_over_a_window() -> anyhow::Result<()
     assert!(backwards.is_err());
     Ok(())
 }
+
+/// `usage.skills` splits each skill by agent, and the split adds up to the skill's totals.
+#[tokio::test]
+async fn skill_usage_splits_each_skill_by_agent() -> anyhow::Result<()> {
+    use ot_api::SkillUsageSummary;
+    use ot_api::domain::{
+        SkillAgentUsage, SkillCall, SkillCallPath, SkillEvent, SkillOutcome, SkillOutcomeCounts,
+        SkillOutcomeReport,
+    };
+
+    let dir = tempfile::tempdir()?;
+    let config = Config {
+        model_dir: dir.path().join("no-model"),
+        ..Config::default()
+    };
+    let service = Service::open(&dir.path().join("otd.db"), config).await?;
+    let now = now_millis();
+    // Each call in a session of its own, so its outcome is its own; called at `now - ago`.
+    let run = |agent: &str, skill: &str, ago: i64, outcome: Option<SkillOutcome>| {
+        let key = format!("{agent}-{skill}-{ago}");
+        let mut events = vec![SkillEvent::Call(SkillCall {
+            agent: agent.to_owned(),
+            call_key: key.clone(),
+            session_id: key.clone(),
+            skill: skill.to_owned(),
+            path: SkillCallPath::Tool,
+            remote: None,
+            branch: None,
+            called_at: UnixMillis(now - ago),
+        })];
+        events.extend(outcome.map(|outcome| {
+            SkillEvent::Outcome(SkillOutcomeReport {
+                agent: agent.to_owned(),
+                outcome_key: key.clone(),
+                session_id: key,
+                skill: skill.to_owned(),
+                outcome,
+                at: UnixMillis(now - ago + 1),
+            })
+        }));
+        events
+    };
+    let events = [
+        run("claude", "ot-plans", 5_000, Some(SkillOutcome::Success)),
+        run("claude", "ot-plans", 4_000, None),
+        run("codex", "ot-plans", 3_000, Some(SkillOutcome::Success)),
+        run("codex", "ot-plans", 2_500, Some(SkillOutcome::Error)),
+        run("codex", "ot-plans", 2_000, Some(SkillOutcome::Abandoned)),
+        run("claude", "grilling", 1_900, None),
+        run("claude", "grilling", 1_800, None),
+        run("claude", "grilling", 1_700, None),
+        run("claude", "grilling", 1_600, None),
+        run("codex", "tied", 1_500, None),
+        run("claude", "tied", 1_400, None),
+    ]
+    .concat();
+    service.store().record_skill_events(&events).await?;
+    let module = service.into_rpc();
+
+    let all: SkillUsageSummary = module.call("usage.skills", ObjectParams::new()).await?;
+    let names: Vec<&str> = all.skills.iter().map(|s| s.skill.as_str()).collect();
+    // `grilling` has the most calls by one agent; `ot-plans` has the most in all.
+    assert_eq!(names, ["ot-plans", "grilling", "tied"]);
+    let plans = &all.skills[0];
+    let codex_usage = SkillAgentUsage {
+        agent: "codex".to_owned(),
+        calls: 3,
+        outcomes: SkillOutcomeCounts {
+            success: 1,
+            error: 1,
+            abandoned: 1,
+            none: 0,
+        },
+    };
+    let claude_usage = SkillAgentUsage {
+        agent: "claude".to_owned(),
+        calls: 2,
+        outcomes: SkillOutcomeCounts {
+            success: 1,
+            none: 1,
+            ..SkillOutcomeCounts::default()
+        },
+    };
+    assert_eq!(plans.agents, [codex_usage.clone(), claude_usage]);
+    assert_eq!(plans.sessions, 5);
+    assert_eq!(plans.paths.tool, 5);
+    assert_eq!(plans.last_called_at, UnixMillis(now - 2_000));
+    let tied: Vec<&str> = all.skills[2]
+        .agents
+        .iter()
+        .map(|usage| usage.agent.as_str())
+        .collect();
+    assert_eq!(tied, ["claude", "codex"]);
+    for skill in &all.skills {
+        let mut outcomes = SkillOutcomeCounts::default();
+        for usage in &skill.agents {
+            outcomes += usage.outcomes;
+        }
+        let calls: u64 = skill.agents.iter().map(|usage| usage.calls).sum();
+        assert_eq!(calls, skill.calls, "{}", skill.skill);
+        assert_eq!(outcomes, skill.outcomes, "{}", skill.skill);
+    }
+
+    let mut params = ObjectParams::new();
+    params.insert("agent", "codex")?;
+    let codex: SkillUsageSummary = module.call("usage.skills", params).await?;
+    assert_eq!(codex.skills[0].skill, "ot-plans");
+    assert_eq!(codex.skills[0].calls, 3);
+    assert_eq!(codex.skills[0].agents, [codex_usage]);
+    Ok(())
+}
+
+/// `usage.skill` and `usage.skillCalls` (plan 01a256a6): one skill's days add up to its totals,
+/// and its calls page newest first with their outcome, session, repository and chat.
+#[tokio::test]
+async fn one_skills_days_and_calls() -> anyhow::Result<()> {
+    use ot_api::domain::{
+        ChatAccess, NewChat, NewRepository, SkillCall, SkillCallEntry, SkillCallPath, SkillEvent,
+        SkillOutcome, SkillOutcomeCounts, SkillOutcomeReport,
+    };
+    use ot_api::{Page, SkillUsageDetail};
+
+    const REMOTE: &str = "https://example.com/org/app";
+
+    let dir = tempfile::tempdir()?;
+    let config = Config {
+        model_dir: dir.path().join("no-model"),
+        ..Config::default()
+    };
+    let service = Service::open(&dir.path().join("otd.db"), config).await?;
+    let store = service.store();
+    let repository = store
+        .register_repository(NewRepository {
+            name: "app".to_owned(),
+            remote_url: Some(REMOTE.to_owned()),
+            ..NewRepository::default()
+        })
+        .await?;
+    let chat = store
+        .create_chat(NewChat {
+            id: None,
+            title: "Plan it".to_owned(),
+            title_set_by_user: true,
+            driver: "claude".to_owned(),
+            model: None,
+            effort: None,
+            access: ChatAccess::Supervised,
+            targets: Vec::new(),
+        })
+        .await?;
+    store.set_chat_resume_session(chat.id, "in-chat").await?;
+
+    let now = now_millis();
+    let start = now - 10 * DAY_MILLIS;
+    // Each call in a session of its own, named by the key.
+    let run = |key: &str, agent: &str, skill: &str, at: i64, outcome: Option<SkillOutcome>| {
+        let mut events = vec![SkillEvent::Call(SkillCall {
+            agent: agent.to_owned(),
+            call_key: key.to_owned(),
+            session_id: key.to_owned(),
+            skill: skill.to_owned(),
+            path: SkillCallPath::Command,
+            remote: match key {
+                "in-chat" => Some(REMOTE.to_owned()),
+                "failed" => Some("https://example.com/org/unknown".to_owned()),
+                _ => None,
+            },
+            branch: (key == "in-chat").then(|| "main".to_owned()),
+            called_at: UnixMillis(at),
+        })];
+        events.extend(outcome.map(|outcome| {
+            SkillEvent::Outcome(SkillOutcomeReport {
+                agent: agent.to_owned(),
+                outcome_key: key.to_owned(),
+                session_id: key.to_owned(),
+                skill: skill.to_owned(),
+                outcome,
+                at: UnixMillis(at + 1),
+            })
+        }));
+        events
+    };
+    let success = Some(SkillOutcome::Success);
+    let events = [
+        run("before", "claude", "ot-plans", start - 1, success),
+        run("first", "claude", "ot-plans", start, success),
+        run(
+            "failed",
+            "codex",
+            "ot-plans",
+            now - 4 * DAY_MILLIS,
+            Some(SkillOutcome::Error),
+        ),
+        // Two at the same moment: the later stored one is the newer.
+        run("tie-a", "claude", "ot-plans", now - 3 * DAY_MILLIS, None),
+        run(
+            "tie-b",
+            "claude",
+            "ot-plans",
+            now - 3 * DAY_MILLIS,
+            Some(SkillOutcome::Abandoned),
+        ),
+        run("in-chat", "claude", "ot-plans", now - 1, success),
+        run("other", "claude", "grilling", now - 1, success),
+    ]
+    .concat();
+    store.record_skill_events(&events).await?;
+    let module = service.into_rpc();
+    let params = |value: Value| -> anyhow::Result<ObjectParams> {
+        let mut object = ObjectParams::new();
+        if let Value::Object(map) = value {
+            for (name, value) in map {
+                object.insert(&name, value)?;
+            }
+        }
+        Ok(object)
+    };
+
+    let of = json!({ "skill": "ot-plans", "start": start, "end": now });
+    let detail: SkillUsageDetail = module.call("usage.skill", params(of)?).await?;
+    let stats = detail.stats.ok_or_else(|| anyhow::anyhow!("no stats"))?;
+    assert_eq!(stats.calls, 5);
+    assert_eq!(
+        stats.outcomes,
+        SkillOutcomeCounts {
+            success: 2,
+            error: 1,
+            abandoned: 1,
+            none: 1,
+        }
+    );
+    let mut summed = SkillOutcomeCounts::default();
+    for day in &detail.daily {
+        assert_eq!(day.calls, day.outcomes.total());
+        summed += day.outcomes;
+    }
+    assert_eq!(summed, stats.outcomes);
+    // Ten days back from now touch eleven calendar days, a clock change aside.
+    assert!(
+        (10..=12).contains(&detail.daily.len()),
+        "{:?}",
+        detail.daily
+    );
+    assert_eq!(detail.daily[0].start, UnixMillis(start));
+    assert!(detail.daily[0].outcomes.success >= 1);
+    assert!(detail.daily.iter().any(|day| day.calls == 0));
+
+    let codex = json!({ "skill": "ot-plans", "start": start, "end": now, "agent": "Codex" });
+    let codex: SkillUsageDetail = module.call("usage.skill", params(codex)?).await?;
+    assert_eq!(codex.stats.map(|stats| stats.calls), Some(1));
+    assert_eq!(codex.daily.iter().map(|day| day.calls).sum::<u64>(), 1);
+    let never = params(json!({ "skill": "never" }))?;
+    let never: SkillUsageDetail = module.call("usage.skill", never).await?;
+    assert_eq!(never.stats, None);
+    assert!(never.daily.iter().all(|day| day.calls == 0));
+    for bad in [
+        json!({ "skill": " " }),
+        json!({ "skill": "x", "start": now, "end": now }),
+        json!({ "skill": "x", "start": 0 }),
+    ] {
+        let got = module.call::<_, Value>("usage.skill", params(bad)?).await;
+        assert!(got.is_err());
+    }
+
+    // No window: every stored call, two to a page.
+    let mut calls: Vec<SkillCallEntry> = Vec::new();
+    let mut after = Value::Null;
+    loop {
+        let ask = params(json!({ "skill": "ot-plans", "limit": 2, "after": after }))?;
+        let page: Page<SkillCallEntry> = module.call("usage.skillCalls", ask).await?;
+        assert!(page.items.len() <= 2);
+        calls.extend(page.items);
+        let Some(next) = page.next else { break };
+        after = json!(next);
+    }
+    let sessions: Vec<(&str, Option<SkillOutcome>)> = calls
+        .iter()
+        .map(|call| (call.session_id.as_str(), call.outcome))
+        .collect();
+    assert_eq!(
+        sessions,
+        [
+            ("in-chat", success),
+            ("tie-b", Some(SkillOutcome::Abandoned)),
+            ("tie-a", None),
+            ("failed", Some(SkillOutcome::Error)),
+            ("first", success),
+            ("before", success),
+        ]
+    );
+    let newest = &calls[0];
+    assert_eq!(newest.agent, "claude");
+    assert_eq!(newest.path, SkillCallPath::Command);
+    assert_eq!(newest.branch.as_deref(), Some("main"));
+    let link = newest.chat.as_ref().map(|c| (c.id, c.title.as_str()));
+    assert_eq!(link, Some((chat.id, "Plan it")));
+    let place = newest.repository.as_ref();
+    assert_eq!(place.and_then(|r| r.id), Some(repository.id));
+    assert_eq!(place.and_then(|r| r.name.as_deref()), Some("app"));
+    // A repository apex does not know keeps its remote; a call outside one has none.
+    let unknown = calls[3].repository.as_ref();
+    assert!(unknown.is_some_and(|r| r.id.is_none() && r.remote.ends_with("/unknown")));
+    assert_eq!((&calls[4].repository, &calls[4].chat), (&None, &None));
+
+    let windowed = json!({ "skill": "ot-plans", "start": start, "end": now, "agent": "codex" });
+    let windowed: Page<SkillCallEntry> = module.call("usage.skillCalls", params(windowed)?).await?;
+    assert_eq!(windowed.items.len(), 1);
+    assert_eq!(windowed.next, None);
+    Ok(())
+}

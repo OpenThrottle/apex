@@ -79,6 +79,9 @@ use crate::search::{self, DEBOUNCE, SearchScreen, SearchView};
 use crate::session_commands::SessionCommand;
 use crate::settings::{self, SettingsPage, SettingsScreen, SettingsView};
 use crate::sidebar::{self, LivePlanView, LivePlans, LiveThreadView, LiveThreads};
+use crate::skill_library::{
+    self, SkillLibraryInput, SkillLibraryScreen, SkillLibraryView, SkillPageView,
+};
 use crate::source_control::{self, SourceControlInput};
 use crate::stepper::StepperView;
 use crate::task::{self, StepDirection, TaskDetailView};
@@ -97,6 +100,7 @@ mod dock;
 mod issues_wiring;
 mod loop_wiring;
 mod schedules;
+mod skills_wiring;
 pub(crate) mod toasts;
 mod watch;
 use toasts::{copy_text_effects, sample_toasts};
@@ -114,6 +118,8 @@ pub enum Tab {
     Scheduled,
     Projects,
     Repositories,
+    /// Every skill on this Mac and how it is used (plan 01a256a6).
+    Skills,
     /// A repository's issues, from its tracker (OT plan 01a2344c).
     Issues,
     Search,
@@ -123,13 +129,14 @@ pub enum Tab {
 
 impl Tab {
     /// Every tab, in the order the sidebar, the bottom bar and the palette list them.
-    pub const ORDER: [Self; 10] = [
+    pub const ORDER: [Self; 11] = [
         Self::Chats,
         Self::Plans,
         Self::Loops,
         Self::Scheduled,
         Self::Projects,
         Self::Repositories,
+        Self::Skills,
         Self::Issues,
         Self::Search,
         Self::Usage,
@@ -146,7 +153,7 @@ pub struct TabEntry {
     /// the other tabs.
     pub count: Option<u32>,
     /// "2 need you" on the Threads row while any thread does, and "1 need setup" on the Projects
-    /// row while any project has no repository: drawn in the warning tone in place of the count.
+    /// row while any project has no repository, "2 to check" on the Skills row: drawn in the warning tone in place of the count.
     /// `None` for every other tab.
     pub alert: Option<String>,
 }
@@ -343,6 +350,10 @@ pub enum Intent {
     /// `SkillsInput::SetRepository`.
     RepositorySkills {
         input: RepositorySkillsInput,
+    },
+    /// Something on the Skills list or on a skill's page (see [`SkillLibraryInput`]).
+    SkillLibrary {
+        input: SkillLibraryInput,
     },
     /// On a repository's detail.
     RenameRepository {
@@ -1416,6 +1427,8 @@ pub enum Event {
     Repository(repositories::Event),
     /// A repository's skills, or one skill's files, were read.
     RepositorySkills(repository_skills::Event),
+    /// The skills on this Mac, or what was read of their usage.
+    SkillLibrary(skill_library::Event),
     /// Something came back for an add flow (folder, clone, new project).
     AddRepository(add_repository::Event),
     /// Something came back for a repository's Publish form.
@@ -1564,6 +1577,9 @@ enum Route {
         repository_id: RepositoryId,
         path: String,
     },
+    Skills,
+    /// One skill of the Skills list over it, by name.
+    SkillPage(String),
     Issues,
     /// One issue over the list (`IssuesView::detail`).
     Issue {
@@ -1601,6 +1617,7 @@ impl Route {
             Self::Plans | Self::Detail(_) | Self::Task { .. } | Self::Run { .. } => Tab::Plans,
             Self::Projects | Self::Project(_) | Self::ProjectEditor => Tab::Projects,
             Self::Repositories | Self::Repository(_) | Self::Skill { .. } => Tab::Repositories,
+            Self::Skills | Self::SkillPage(_) => Tab::Skills,
             Self::Issues | Self::Issue { .. } => Tab::Issues,
             Self::Search => Tab::Search,
             Self::Usage => Tab::Usage,
@@ -1644,6 +1661,12 @@ pub enum ScreenView {
     },
     RepositoryDetail {
         view: RepositoryDetailView,
+    },
+    Skills {
+        view: SkillLibraryView,
+    },
+    SkillPage {
+        view: SkillPageView,
     },
     /// The Issues tab: the list, with the open issue in `view.detail` while one is open (a wide
     /// layout draws both, a narrow one the detail alone).
@@ -1862,6 +1885,8 @@ pub struct App {
     repository: Option<RepositoryDetailScreen>,
     /// The skills of the repository on top (or the one its skill screen is over).
     repo_skills: Option<RepositorySkillsScreen>,
+    /// The Skills list and a skill's page.
+    skill_library: SkillLibraryScreen,
     /// The Issues tab (OT plan 01a2344c).
     issues: IssuesScreen,
     /// The new thread page: the open issues it offers and the one staged (see [`crate::new_thread`]).
@@ -2089,6 +2114,7 @@ impl App {
             repositories: RepositoriesScreen::new(),
             repository: None,
             repo_skills: None,
+            skill_library: SkillLibraryScreen::new(),
             add: AddRepository::new(config_same_host, config_debounce),
             project: None,
             projects_list: ProjectsList::default(),
@@ -2164,6 +2190,7 @@ impl App {
         }
         self.search.set_online(online);
         self.usage.set_online(online);
+        self.skill_library.set_online(online);
         self.issues.set_online(online);
         self.commander.set_online(online);
         self.settings.set_online(online);
@@ -2330,7 +2357,16 @@ impl App {
                 self.settings.set_search_mode(self.search.last_mode());
                 effects
             }
-            Event::Usage(event) => self.usage.update(event),
+            Event::Usage(event) => {
+                // A rescan asked for on Usage can finish after the user moved on to Skills.
+                let scanned = matches!(event, usage::Event::Loaded { .. })
+                    && matches!(self.stack.last(), Some(Route::Skills | Route::SkillPage(_)));
+                let mut effects = self.usage.update(event);
+                if scanned {
+                    effects.extend(self.skill_library_event(skill_library::Event::Scanned));
+                }
+                effects
+            }
             Event::Settings(event) => {
                 // Approving a repository's create command and setup list (whichever it has)
                 // settles the thread's prompt for it.
@@ -2364,7 +2400,13 @@ impl App {
                     ) => Some(status.clone()),
                     _ => None,
                 };
-                let mut effects = self.settings.update(event);
+                let mut effects = match &event {
+                    settings::Event::Mcp(mcp_settings::Event::SkillsWriteFailed { failure }) => {
+                        self.skill_write_failed(failure)
+                    }
+                    _ => Vec::new(),
+                };
+                effects.extend(self.settings.update(event));
                 if let Some(status) = browser {
                     effects.extend(
                         self.composer
@@ -2570,10 +2612,12 @@ impl App {
             },
             Event::RepositorySkills(event) => {
                 if let Some(screen) = self.repo_skills.as_mut() {
-                    screen.update(event);
+                    screen.update(event.clone());
                 }
-                Vec::new()
+                // Dropped there unless it is the file the open skill's page asked for.
+                self.skill_library_event(skill_library::Event::File(event))
             }
+            Event::SkillLibrary(event) => self.skill_library_event(event),
             Event::RepositoryWritten {
                 repository_id,
                 outcome,
@@ -2916,6 +2960,8 @@ impl App {
         if in_stack(&self.stack, |route| *route == Route::Usage) {
             effects.extend(self.usage.update(usage::Event::Refresh));
         }
+        // Wherever the user is: the sidebar counts the skills worth a look.
+        effects.extend(self.skill_library_event(skill_library::Event::Refresh));
         effects.extend(self.commander_event(commander::Event::Refresh));
         effects.extend(self.model.reload());
         if matches!(self.stack.last(), Some(Route::Settings(_))) {
@@ -3364,6 +3410,7 @@ impl App {
             let mut effects = self
                 .settings
                 .update(settings::Event::Mcp(mcp_settings::Event::SkillsChanged));
+            effects.extend(self.skill_library_event(skill_library::Event::CatalogChanged));
             effects.push(Effect::Persist);
             return effects;
         }
@@ -3947,6 +3994,7 @@ impl App {
                     Tab::Plans => Route::Plans,
                     Tab::Projects => Route::Projects,
                     Tab::Repositories => Route::Repositories,
+                    Tab::Skills => Route::Skills,
                     Tab::Issues => Route::Issues,
                     Tab::Search => Route::Search,
                     Tab::Usage => Route::Usage,
@@ -4184,6 +4232,9 @@ impl App {
                     .issues
                     .update(issues::Event::Input(IssuesInput::Refresh)),
                 Some(Route::Search) => self.search.update(search::Event::Refresh),
+                Some(Route::Skills | Route::SkillPage(_)) => {
+                    self.skill_library_event(skill_library::Event::Refresh)
+                }
                 Some(Route::Usage) => self.usage.update(usage::Event::Refresh),
                 Some(Route::Loops | Route::LoopDetail(_)) => {
                     let mut effects = self.loops.update(loops::Event::Refresh);
@@ -4293,6 +4344,7 @@ impl App {
                 },
             },
             Intent::RepositorySkills { input } => self.skills_intent(input),
+            Intent::SkillLibrary { input } => self.skill_library_intent(input),
             Intent::RenameRepository { name } => {
                 self.repository_intent(repositories::Event::RenameTapped { name })
             }
@@ -5584,6 +5636,11 @@ impl App {
                 effects
             }
             Some(Route::Search) => Vec::new(),
+            Some(Route::Skills) => {
+                self.skill_library.close_page();
+                self.skill_library_event(skill_library::Event::Opened)
+            }
+            Some(Route::SkillPage(name)) => self.skill_library.open_page(&name, &self.catalog),
             Some(Route::Usage) => self.usage.update(usage::Event::Opened),
             Some(route @ (Route::Loops | Route::LoopDetail(_))) => {
                 match route {
@@ -5951,7 +6008,7 @@ impl App {
                     .count(),
             ),
             Tab::Loops => self.loops.active_count(),
-            Tab::Issues | Tab::Search | Tab::Usage | Tab::Settings => None,
+            Tab::Skills | Tab::Issues | Tab::Search | Tab::Usage | Tab::Settings => None,
         }
         .filter(|n| *n > 0)
     }
@@ -6004,6 +6061,7 @@ impl App {
                     alert: match tab {
                         Tab::Chats => self.live_threads.needs_you_note(),
                         Tab::Projects => crate::projects::needs_setup_note(self.catalog.projects()),
+                        Tab::Skills => self.skill_library.badge(),
                         _ => None,
                     },
                 })
@@ -6101,6 +6159,7 @@ impl App {
                     repository_id: id, ..
                 },
             ) => Some(self.repository_view(*id).toolbar),
+            Some(Route::SkillPage(name)) => Some(self.skill_page_view(name).toolbar),
             Some(Route::Task { plan_id, task_id }) => self
                 .detail
                 .as_ref()
@@ -6243,6 +6302,16 @@ impl App {
                     .as_ref()
                     .map_or_else(|| view.name.clone(), |skill| skill.name.clone());
                 (ScreenView::RepositoryDetail { view }, title)
+            }
+            Route::Skills => {
+                let view = self
+                    .skill_library
+                    .list_view(&self.catalog, self.config.clock.now_ms());
+                (ScreenView::Skills { view }, "Skills".to_owned())
+            }
+            Route::SkillPage(name) => {
+                let view = self.skill_page_view(name);
+                (ScreenView::SkillPage { view }, name.clone())
             }
             Route::Issues | Route::Issue { .. } => {
                 let mut view = self.issues.view();
@@ -6509,6 +6578,8 @@ mod tests {
             ScreenView::Issues { .. } => "issues",
             ScreenView::Search { .. } => "search",
             ScreenView::Usage { .. } => "usage",
+            ScreenView::Skills { .. } => "skills",
+            ScreenView::SkillPage { .. } => "skill",
             ScreenView::Loops => "loops",
             ScreenView::LoopDetail => "loop",
             ScreenView::Settings { .. } => "settings",
@@ -6871,6 +6942,7 @@ mod tests {
                 Tab::Scheduled,
                 Tab::Projects,
                 Tab::Repositories,
+                Tab::Skills,
                 Tab::Issues,
                 Tab::Search,
                 Tab::Usage,

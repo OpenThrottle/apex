@@ -1,14 +1,19 @@
-//! `usage.summary` and `usage.refresh` (plan ed3dae8b), and `usage.skills` (plan 01a25698).
+//! `usage.summary` and `usage.refresh` (plan ed3dae8b), and the skill usage methods
+//! (plans 01a25698 and 01a256a6).
 
 use std::time::Duration;
 
 use ot_api::domain::{
-    DAY_MILLIS, SkillUsageWindow, UnixMillis, UsageAggregate, UsageGroup, UsageRange,
+    DAY_MILLIS, SkillCallEntry, SkillUsageDay, SkillUsageWindow, UnixMillis, UsageAggregate,
+    UsageGroup, UsageRange,
 };
-use ot_api::{SKILL_USAGE_DEFAULT_DAYS, SkillUsageSummary, UsageCostByType, UsageSummary};
+use ot_api::{
+    Cursor, Page, SKILL_USAGE_DEFAULT_DAYS, SkillUsageDetail, SkillUsageSummary, UsageCostByType,
+    UsageSummary,
+};
 use ot_jobs::JobStatus;
 use ot_store::StoreError;
-use ot_usage::{Pricing, local_window_now};
+use ot_usage::{Pricing, local_days_here, local_window_now};
 
 use crate::Service;
 
@@ -113,6 +118,54 @@ impl Service {
             agent: window.agent,
             skills,
             last_scanned_at: self.store.usage_last_scanned_at().await?,
+        })
+    }
+
+    /// One skill's calls over `window`, per day.
+    pub(crate) async fn usage_skill(
+        &self,
+        skill: String,
+        window: SkillUsageWindow,
+    ) -> Result<SkillUsageDetail, StoreError> {
+        let (edges, labels) = local_days_here(window.start, window.end);
+        let (stats, days) = self.store.skill_usage_of(&skill, &window, &edges).await?;
+        let daily = edges
+            .into_iter()
+            .zip(labels)
+            .zip(days)
+            .map(|((start, label), outcomes)| SkillUsageDay {
+                start,
+                label,
+                calls: outcomes.total(),
+                outcomes,
+            })
+            .collect();
+        Ok(SkillUsageDetail {
+            skill,
+            start: window.start,
+            end: window.end,
+            agent: window.agent,
+            stats,
+            daily,
+            last_scanned_at: self.store.usage_last_scanned_at().await?,
+        })
+    }
+
+    /// One page of a skill's calls in `window`, newest first.
+    pub(crate) async fn usage_skill_calls(
+        &self,
+        skill: &str,
+        window: &SkillUsageWindow,
+        after: Option<(UnixMillis, i64)>,
+        limit: u32,
+    ) -> Result<Page<SkillCallEntry>, StoreError> {
+        let page = self
+            .store
+            .page_skill_calls(skill, window, after, limit)
+            .await?;
+        Ok(Page {
+            items: page.items,
+            next: page.next.map(|(at, id)| Cursor::new(at, id)),
         })
     }
 

@@ -66,9 +66,9 @@ use ot_domain::{
     RemoteOwner, RemoteRepository, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout,
     ResolvedLoopCommands, ResolvedSetting, RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft,
     ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec, SearchResults, SearchSource, SessionId,
-    SettingKey, SettingsScope, SkillName, SkillScope, SkillVisibility, Task, TaskDraft, TaskId,
-    TaskPatch, TurnEdit, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
-    WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
+    SettingKey, SettingsScope, SkillCallEntry, SkillName, SkillScope, SkillVisibility, Task,
+    TaskDraft, TaskId, TaskPatch, TurnEdit, UnixMillis, UsageRange, WorkArtifact, WorkSession,
+    WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
 };
 
 pub use actions::{
@@ -154,9 +154,9 @@ pub use settings::{
     SettingEntry, WorktreeSettingsState,
 };
 pub use skills::{
-    DiscoveredSkill, RepositorySkills, SKILL_DEPTH_MAX, SKILL_FILE_MAX_BYTES, SKILL_FILES_MAX,
-    SkillEntry, SkillFileBody, SkillFileContent, SkillFileEntry, SkillFolder,
-    SkillFrontmatterField, SkillSource,
+    CatalogSkill, DiscoveredSkill, RepositorySkills, SKILL_DEPTH_MAX, SKILL_FILE_MAX_BYTES,
+    SKILL_FILES_MAX, SkillCatalog, SkillCopy, SkillEntry, SkillFileBody, SkillFileContent,
+    SkillFileEntry, SkillFolder, SkillFrontmatterField, SkillSource,
 };
 pub use source_control::{ForgeAuth, ForgeRow, Resolved, SourceControlStatus, VcsRow, VcsState};
 pub use system::{DaemonInfo, ModelCacheInfo, PairedDevices};
@@ -164,7 +164,10 @@ pub use textgen::{
     TextGenConfig, TextGenKey, TextGenMode, TextGenProvider, TextGenState, TextGenTest,
     TextGenUpdate, TextGeneration,
 };
-pub use usage::{SKILL_USAGE_DEFAULT_DAYS, SkillUsageSummary, UsageCostByType, UsageSummary};
+pub use usage::{
+    SKILL_CALLS_DEFAULT, SKILL_CALLS_MAX, SKILL_USAGE_DEFAULT_DAYS, SKILL_USAGE_MAX_DAYS,
+    SkillUsageDetail, SkillUsageSummary, UsageCostByType, UsageSummary, skill_calls_limit,
+};
 pub use uuid::Uuid;
 pub use wake::{WakeSetting, WakeSettingUpdate};
 
@@ -1945,6 +1948,35 @@ pub trait OtApi {
         agent: Option<String>,
     ) -> RpcResult<SkillUsageSummary>;
 
+    /// One skill's calls over a window: what `usage.skills` says of it, and its calls per day by
+    /// outcome. `skill` is the name `usage.skills` lists; one never called is no error. The window
+    /// and `agent` are as for `usage.skills`, and one longer than [`SKILL_USAGE_MAX_DAYS`] days is
+    /// `INVALID`.
+    #[method(name = "usage.skill", param_kind = map)]
+    async fn usage_skill(
+        &self,
+        skill: String,
+        start: Option<UnixMillis>,
+        end: Option<UnixMillis>,
+        agent: Option<String>,
+    ) -> RpcResult<SkillUsageDetail>;
+
+    /// One page of a skill's calls, newest first, each with its outcome, session and repository,
+    /// and the chat or plan run the session belongs to when apex started it. Without `start` or
+    /// `end` that side is open: every stored call. `agent` as for `usage.skills`. Keyset paging as
+    /// `chat.list`: pass a page's `next` as `after`. `limit` defaults to [`SKILL_CALLS_DEFAULT`]
+    /// and is clamped to `1..=`[`SKILL_CALLS_MAX`].
+    #[method(name = "usage.skillCalls", param_kind = map)]
+    async fn usage_skill_calls(
+        &self,
+        skill: String,
+        start: Option<UnixMillis>,
+        end: Option<UnixMillis>,
+        agent: Option<String>,
+        after: Option<Cursor>,
+        limit: Option<u32>,
+    ) -> RpcResult<Page<SkillCallEntry>>;
+
     /// Scan the transcripts for new usage now. Returns `true` once the scan finished, or `false`
     /// if it is still running after a few seconds (it carries on; `usage.summary` shows it later).
     #[method(name = "usage.refresh")]
@@ -2664,6 +2696,14 @@ pub trait OtApi {
     /// globally and the repositories that override that. A skill not listed is shown everywhere.
     #[method(name = "skills.list")]
     async fn skills_list(&self) -> RpcResult<Vec<SkillVisibility>>;
+
+    /// Every skill on this Mac, by name, called or not: what `repository.skills` finds for each
+    /// repository that is not archived, in one list. Copies of a skill (the same name in several
+    /// repositories, the home or a plugin) are one entry, with a flag when their files differ and
+    /// whether Settings hides it. A folder reached through two symlinks in one repository is one
+    /// copy. Scans the disk on each call; a missing folder is skipped. Read-only.
+    #[method(name = "skills.catalog")]
+    async fn skills_catalog(&self) -> RpcResult<SkillCatalog>;
 
     /// The skills a chat's agent can run as `/` commands: the `SKILL.md` frontmatter (`name`,
     /// `description`) of every skill in the folders `driver` loads, first in each of

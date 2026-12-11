@@ -23,7 +23,8 @@ use ot_client::domain::{
     NewSchedule, OutputChunk, PermissionChoice, Plan, PlanId, PlanIssueLink, PlanMessage,
     PlanPatch, PlanRun, PlanSort, ProjectId, ProjectPatch, QuestionAnswers, Repository,
     RepositoryId, RepositoryPatch, RunId, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun,
-    ScheduleSpec, SearchResults, Task, TaskId, TaskPatch, TurnEdit, UsageRange, WorkStatus,
+    ScheduleSpec, SearchResults, Task, TaskId, TaskPatch, TurnEdit, UnixMillis, UsageRange,
+    WorkStatus,
 };
 use ot_client::domain::{LoopCommands, LoopCommandsSetting, LoopListKind};
 use ot_client::{
@@ -39,10 +40,10 @@ use ot_client::{
     RepoActionResult, RepositoryOverrides, ResolvedItem, RewindConfirm, RewindPreview,
     RewindResult, RunSettled, ScheduleListChanged, ScheduleListItem, SchedulePreview,
     ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, SettingEntry, ShipMessages,
-    SkillEntry, SourceControlStatus, TaskStatusChanged, TerminalEvent, TerminalForeground,
-    TerminalId, TerminalOutput, TerminalSearchResult, TerminalSummary, TurnSettings, UsageSummary,
-    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
-    WorktreeSettingsState, codes,
+    SkillEntry, SkillUsageSummary, SourceControlStatus, TaskStatusChanged, TerminalEvent,
+    TerminalForeground, TerminalId, TerminalOutput, TerminalSearchResult, TerminalSummary,
+    TurnSettings, UsageSummary, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry,
+    WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState, codes,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -927,6 +928,8 @@ pub trait AppClient: Send + Sync + 'static {
     ) -> impl Future<Output = Fallible<McpInstanceState>> + Send;
     /// Every skill someone hid or showed (`skills.list`, OT plan 01a23a7f).
     fn skills_list(&self) -> impl Future<Output = Fallible<Vec<SkillVisibility>>> + Send;
+    /// Every skill on this Mac, across sources and repositories (`skills.catalog`).
+    fn skills_catalog(&self) -> impl Future<Output = Fallible<ot_client::SkillCatalog>> + Send;
     /// Hide or show a skill for a scope (`skills.setHidden`); the answer is the whole list.
     fn skills_set_hidden(
         &self,
@@ -948,6 +951,27 @@ pub trait AppClient: Send + Sync + 'static {
         range: UsageRange,
         provider: Option<String>,
     ) -> impl Future<Output = Fallible<UsageSummary>> + Send;
+    /// Skill calls per skill in `[start, end)`, optionally of one agent (`usage.skills`).
+    fn usage_skills(
+        &self,
+        start: UnixMillis,
+        end: UnixMillis,
+        agent: Option<String>,
+    ) -> impl Future<Output = Fallible<SkillUsageSummary>> + Send;
+    /// One skill's calls in `[start, end)`, and each day's (`usage.skill`).
+    fn usage_skill(
+        &self,
+        skill: String,
+        start: UnixMillis,
+        end: UnixMillis,
+    ) -> impl Future<Output = Fallible<ot_client::SkillUsageDetail>> + Send;
+    /// The newest of a skill's calls in `[start, end)` (`usage.skillCalls`).
+    fn usage_skill_calls(
+        &self,
+        skill: String,
+        start: UnixMillis,
+        end: UnixMillis,
+    ) -> impl Future<Output = Fallible<ot_client::Page<ot_client::domain::SkillCallEntry>>> + Send;
     /// Scan transcripts now; `true` once the scan finished (`usage.refresh`).
     fn usage_refresh(&self) -> impl Future<Output = Fallible<bool>> + Send;
 
@@ -2774,6 +2798,10 @@ impl AppClient for ot_client::Client {
         OtApiClient::skills_list(self).await.map_err(failure)
     }
 
+    async fn skills_catalog(&self) -> Fallible<ot_client::SkillCatalog> {
+        OtApiClient::skills_catalog(self).await.map_err(failure)
+    }
+
     async fn skills_set_hidden(
         &self,
         name: SkillName,
@@ -2806,6 +2834,39 @@ impl AppClient for ot_client::Client {
         provider: Option<String>,
     ) -> Fallible<UsageSummary> {
         OtApiClient::usage_summary(self, range, provider)
+            .await
+            .map_err(failure)
+    }
+
+    async fn usage_skills(
+        &self,
+        start: UnixMillis,
+        end: UnixMillis,
+        agent: Option<String>,
+    ) -> Fallible<SkillUsageSummary> {
+        OtApiClient::usage_skills(self, Some(start), Some(end), agent)
+            .await
+            .map_err(failure)
+    }
+
+    async fn usage_skill(
+        &self,
+        skill: String,
+        start: UnixMillis,
+        end: UnixMillis,
+    ) -> Fallible<ot_client::SkillUsageDetail> {
+        OtApiClient::usage_skill(self, skill, Some(start), Some(end), None)
+            .await
+            .map_err(failure)
+    }
+
+    async fn usage_skill_calls(
+        &self,
+        skill: String,
+        start: UnixMillis,
+        end: UnixMillis,
+    ) -> Fallible<ot_client::Page<ot_client::domain::SkillCallEntry>> {
+        OtApiClient::usage_skill_calls(self, skill, Some(start), Some(end), None, None, None)
             .await
             .map_err(failure)
     }
