@@ -6,9 +6,9 @@ use dioxus::prelude::*;
 use ot_app_core::domain::PermissionChoice;
 use ot_app_core::{
     ActivityDetailView, ActivityGroupView, ActivityKind, ActivityStepView, AppSurfaceView,
-    ArchivedBarView, ChatPhase, ChatView, Intent, LinkedIssueChipView, PermissionCardView,
-    PermissionOutcome, QuestionCardView, QuestionOutcome, QuestionReply, QuestionView,
-    QueuedTurnView, SessionDividerView, Tone, TurnItemView, TurnView,
+    ArchivedBarView, ChatPhase, ChatView, ComposerStyle, Intent, LinkedIssueChipView,
+    PermissionCardView, PermissionOutcome, QuestionCardView, QuestionOutcome, QuestionReply,
+    QuestionView, QueuedTurnView, SessionDividerView, Tone, TurnItemView, TurnView,
 };
 use ot_app_core::{PromptSegment, TurnAttachmentView, composer_editor::mention_text};
 
@@ -90,7 +90,7 @@ pub fn ChatScreen(view: ChatView, online: bool) -> Element {
                 div { class: "review",
                     section { class: "review-convo", aria_label: "Conversation",
                         Thread { view: thread }
-                        ThreadFoot { view: view.clone(), online, key_: key.clone(), compact: true }
+                        ThreadFoot { view: view.clone(), online, key_: key.clone(), style: ComposerStyle::ThreadRow }
                     }
                     Review { view: view.changes.clone() }
                 }
@@ -99,7 +99,7 @@ pub fn ChatScreen(view: ChatView, online: bool) -> Element {
                 if view.changes.visible {
                     ChangesPanel { view: view.changes.clone() }
                 }
-                ThreadFoot { view: view.clone(), online, key_: key.clone(), compact: false }
+                ThreadFoot { view: view.clone(), online, key_: key.clone(), style: ComposerStyle::Thread }
             }
             if let Some(rewind) = &view.rewind {
                 RewindDialog { view: rewind.clone() }
@@ -111,7 +111,7 @@ pub fn ChatScreen(view: ChatView, online: bool) -> Element {
 /// What sits under the thread: the offline note, the run phase and queue strips, the worktree
 /// prompts and the composer (one compact row beside the review).
 #[component]
-fn ThreadFoot(view: ChatView, online: bool, key_: String, compact: bool) -> Element {
+fn ThreadFoot(view: ChatView, online: bool, key_: String, style: ComposerStyle) -> Element {
     rsx! {
         if !online {
             div { class: "chat-offline", "You are offline. Threads are read-only until the daemon is back." }
@@ -128,7 +128,7 @@ fn ThreadFoot(view: ChatView, online: bool, key_: String, compact: bool) -> Elem
         if let Some(bar) = &view.archived {
             ArchivedBar { chat_id: view.chat_id.clone(), bar: bar.clone() }
         } else {
-            Composer { key: "{key_}", composer: view.composer.clone(), online, focus: view.focus_composer, compact }
+            Composer { key: "{key_}", composer: view.composer.clone(), online, focus: view.focus_composer, style }
         }
     }
 }

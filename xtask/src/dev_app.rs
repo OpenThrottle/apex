@@ -1,0 +1,76 @@
+//! `cargo xtask dev-app`: the dev build of `ot-app` as a macOS bundle with its own id, for tools
+//! that find an app by bundle id (computer use, privacy grants), which the bare `cargo run` binary
+//! has none of.
+//!
+//! The bundle carries no launch agent, so `applications/app/src/daemon_agent.rs` takes it for an
+//! unpackaged run: it registers no daemon and repairs no MCP entry.
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use anyhow::bail;
+
+use crate::codegen::target_dir;
+use crate::workspace;
+
+const BUNDLE_ID: &str = "ai.openthrottle.apex.dev";
+const NAME: &str = "OpenThrottle Dev";
+const EXECUTABLE: &str = "ot-app";
+
+pub(crate) fn run(root: &Path) -> anyhow::Result<()> {
+    if !cfg!(target_os = "macos") {
+        bail!("dev-app makes a macOS bundle: macOS only");
+    }
+    // `--workspace`, so the build reuses the gate's units (see AGENTS.md, Commands).
+    workspace::run(workspace::cargo().current_dir(root).args([
+        "build",
+        "--workspace",
+        "--bin",
+        EXECUTABLE,
+    ]))?;
+    let target = target_dir(root)?;
+    let app = target.join(format!("dev-app/{NAME}.app"));
+    if app.exists() {
+        fs::remove_dir_all(&app)?;
+    }
+    let macos = app.join("Contents/MacOS");
+    fs::create_dir_all(&macos)?;
+    fs::copy(
+        target.join("debug").join(EXECUTABLE),
+        macos.join(EXECUTABLE),
+    )?;
+    fs::write(app.join("Contents/Info.plist"), info_plist())?;
+    workspace::output(
+        Command::new("codesign")
+            .args(["--force", "--sign", "-", "--identifier", BUNDLE_ID])
+            .arg(&app),
+    )?;
+    println!("{}", app.display());
+    println!(
+        "Open it with: open -n '{}' --env OT_SOURCE=daemon --env OTD_SOCKET=<socket>",
+        app.display()
+    );
+    Ok(())
+}
+
+fn info_plist() -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>{BUNDLE_ID}</string>
+    <key>CFBundleName</key><string>{NAME}</string>
+    <key>CFBundleDisplayName</key><string>{NAME}</string>
+    <key>CFBundleExecutable</key><string>{EXECUTABLE}</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>0.0.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSMicrophoneUsageDescription</key><string>Dictate messages to your agents.</string>
+</dict>
+</plist>
+"#
+    )
+}

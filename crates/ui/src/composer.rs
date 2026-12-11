@@ -16,9 +16,9 @@ use ot_app_core::composer_editor::{
     self, EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome, PasteAction,
 };
 use ot_app_core::{
-    AttachmentState, ChoiceView, ComposerAttachmentView, ComposerView, DictationModelStatus,
-    DictationPhase, DictationView, DriverChoiceView, FileIconKind, FileMentionView, Intent,
-    MentionKey, SetupCellView, SlashCommandView,
+    AttachmentState, ChoiceView, ComposerAttachmentView, ComposerStyle, ComposerView,
+    DictationModelStatus, DictationPhase, DictationView, DriverChoiceView, FileIconKind,
+    FileMentionView, Intent, MentionKey, SetupCellView, SlashCommandView,
 };
 
 use crate::attachment::{image_url, pasted_images, read_images};
@@ -403,15 +403,6 @@ fn mention_end(runs: &[EditorRun], index: usize) -> &'static str {
     }
 }
 
-/// The intent that sends the composer's draft: the plan chat dock has its own.
-const fn send_intent(dock: bool) -> Intent {
-    if dock {
-        Intent::SendDockChat
-    } else {
-        Intent::SendChat
-    }
-}
-
 /// `focus` is the view's `focus_composer`: the text field takes focus whenever it appears or
 /// changes while not 0 (a new thread was asked for).
 #[component]
@@ -419,12 +410,7 @@ pub fn Composer(
     composer: ComposerView,
     online: bool,
     focus: u64,
-    /// The plan chat dock's composer: Return sends `SendDockChat` instead of `SendChat`.
-    #[props(default)]
-    dock: bool,
-    /// One row: the field and Send, without the pickers, remember box and mic (the collapsed dock).
-    #[props(default)]
-    compact: bool,
+    #[props(default)] style: ComposerStyle,
     /// The new thread page's setup cells: with them the bar leaves out the pickers the strip
     /// under it draws (Works in, Worktree, Agent, Access), so nothing is shown twice.
     #[props(default)]
@@ -540,6 +526,7 @@ pub fn Composer(
         }
     }));
     let active_option = selected_mention.map(option_id);
+    let compact = style.is_row();
     let attach_visible = composer.attach_visible && !compact;
     let can_attach = attach_visible && composer.can_attach && online;
     let mut dragging = use_signal(|| false);
@@ -551,7 +538,7 @@ pub fn Composer(
     let rows = text.read().lines().count().clamp(1, 8);
     let mut submit = move || {
         if can_send {
-            send(send_intent(dock));
+            send(style.send_intent());
             text.set(String::new());
         }
     };
@@ -674,7 +661,7 @@ pub fn Composer(
                                         match composer_editor::handle_key(&value, number(2), number(3), key) {
                                             KeyOutcome::Send => {
                                                 if *sendable.peek() {
-                                                    send(send_intent(dock));
+                                                    send(style.send_intent());
                                                     text.set(String::new());
                                                 }
                                             }
@@ -1234,11 +1221,9 @@ fn DictationStrip(dictation: DictationView) -> Element {
 
 #[cfg(test)]
 mod tests {
-    use ot_app_core::Intent;
-
     use ot_app_core::HighlightRange;
 
-    use super::{highlight_segments, send_intent};
+    use super::highlight_segments;
 
     fn range(start: u32, end: u32) -> HighlightRange {
         HighlightRange { start, end }
@@ -1259,11 +1244,5 @@ mod tests {
         let runs = highlight_segments("é/ü", &[range(2, 9), range(0, 1)]);
         assert_eq!(runs, [("é/".to_owned(), false), ("ü".to_owned(), true)]);
         assert_eq!(highlight_segments("a", &[]), [("a".to_owned(), false)]);
-    }
-
-    #[test]
-    fn the_docks_composer_sends_to_the_plan_chat() {
-        assert!(matches!(send_intent(true), Intent::SendDockChat));
-        assert!(matches!(send_intent(false), Intent::SendChat));
     }
 }

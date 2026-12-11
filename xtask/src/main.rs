@@ -8,6 +8,7 @@ mod ci;
 mod codegen;
 mod commit_lint;
 mod daemon_repro;
+mod dev_app;
 mod local_signing;
 mod package;
 mod package_dioxus;
@@ -116,6 +117,9 @@ enum Command {
         #[arg(long, value_enum)]
         profile: Option<apple::BuildProfile>,
     },
+    /// Bundle the dev build of `ot-app` as `OpenThrottle Dev.app` under target/dev-app/, with its own
+    /// bundle id, so computer use can find it (macOS); prints the .app path.
+    DevApp,
     /// Create this Mac's self-signed code-signing identity, in its own keychain under
     /// ~/.openthrottle/signing/. The package commands then sign local builds with it, so macOS
     /// keeps privacy grants (Screen Recording, …) from one build to the next.
@@ -296,6 +300,7 @@ fn main() -> anyhow::Result<()> {
             apple::BuildProfile::resolve(release, profile),
         )
         .map(drop),
+        Command::DevApp => dev_app::run(&root),
         Command::LocalSigning => local_signing::run(),
         Command::PackageMacos { version } => package::macos(&root, version),
         Command::PackageIos { version } => package::ios(&root, version),

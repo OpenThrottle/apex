@@ -29,6 +29,21 @@ sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
 since `asset!` links resolve only under `dx`. Under `dx serve` they stay asset links, so CSS edits
 hot-reload.
 
+`cargo xtask dev-app` (macOS) wraps the dev build in `target/dev-app/OpenThrottle Dev.app`, bundle id
+`ai.openthrottle.apex.dev`, for tools that find an app by its id, such as computer use. It has no
+login item, so it leaves the installed daemon alone; pass the app's environment with `open --env`.
+
+To try it against a real agent without touching your data, give it a second `otd` of its own. The flags
+are enough: keep the real `HOME`, where the agent CLIs are signed in.
+
+```bash
+S=/tmp/ot-live; mkdir -p -m 700 $S/data   # short: a socket path holds about 100 bytes
+env -u OTD_SOCKET target/debug/otd --db $S/data/otd.db --socket $S/data/otd.sock \
+  --sign-in off --secrets memory --textgen off --forge fake
+open -n "target/dev-app/OpenThrottle Dev.app" --env OT_SOURCE=daemon \
+  --env OTD_SOCKET=$S/data/otd.sock --env OT_APP_CACHE_DIR=$S/cache
+```
+
 Bundles and `dx serve` use `dx` (dioxus-cli), which must match the `dioxus` version in `Cargo.lock`
 (currently 0.7.10; a mismatched `dx` rewrites assets and the wasm/desktop glue differently). Install
 exactly that version, and bump it whenever the `dioxus` dependency moves:

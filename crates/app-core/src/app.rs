@@ -43,7 +43,7 @@ use crate::dictation;
 use crate::dictation_model::{self, DictationModel};
 use crate::dictation_settings;
 use crate::dictation_usage::{DictationRecord, DictationUsage};
-use crate::dock::Dock;
+use crate::dock::{Dock, ParkedChat};
 use crate::effect::Effect;
 use crate::issue_settings::IssueSettingsInput;
 use crate::issues::{self, IssuesInput, IssuesScreen, IssuesView};
@@ -1960,9 +1960,8 @@ pub struct App {
     /// the Chats tab's.
     conversation_plan: Option<PlanId>,
     /// The Chats tab's conversation, set aside while a dock drives the app's one conversation:
-    /// `Some(chat)` (`Some(None)` for a new chat) is shown again when the Chats tab opens. `None`
-    /// when nothing was open there.
-    parked_chat: Option<Option<ChatId>>,
+    /// shown again when the Chats tab opens.
+    parked_chat: ParkedChat,
     /// The agent CLIs and driver capabilities last read, for a screen opened later.
     agent_setup: Option<(Vec<AgentStatus>, Vec<DriverCapabilities>)>,
     /// The ⌘K palette, over whatever screen is on top.
@@ -2113,7 +2112,7 @@ impl App {
             composer,
             dock: None,
             conversation_plan: None,
-            parked_chat: None,
+            parked_chat: ParkedChat::Nothing,
             agent_setup: None,
             commander: CommanderScreen::new(
                 config.commander_debounce,
@@ -2601,6 +2600,9 @@ impl App {
                     }));
                 }
                 effects.extend(self.chat_list.update(event));
+                if let Some(chat) = fresh.as_ref().filter(|c| c.deleted_at.is_some()) {
+                    effects.extend(self.dock_chat_deleted(chat));
+                }
                 if let Some(chat) = fresh {
                     effects.extend(
                         self.conversation_intent(conversation::Event::ChatRowChanged {
@@ -3206,14 +3208,14 @@ impl App {
     /// Show the conversation for `chat_id` (`None`: a new chat) on the Chats tab, unless it is
     /// the one showing. A conversation a plan's dock set aside stays set aside no more.
     fn show_conversation(&mut self, chat_id: Option<ChatId>) -> Vec<Effect> {
-        self.parked_chat = None;
-        self.show_conversation_in(chat_id, None, None)
+        self.parked_chat = ParkedChat::Nothing;
+        self.switch_conversation(chat_id, None, None)
     }
 
-    /// Show the conversation for `chat_id` (`None`: a new chat), unless it is the one showing,
-    /// for the dock of `plan` (`None`: the Chats tab). `found` is the chat's row when the caller
+    /// Switch the app's one conversation to `chat_id` (`None`: a new chat), unless it is the one
+    /// showing, and hand it to the dock of `plan` (`None`: the Chats tab). `found` is the chat's row when the caller
     /// has it. The chat already showing just changes hands.
-    fn show_conversation_in(
+    fn switch_conversation(
         &mut self,
         chat_id: Option<ChatId>,
         plan: Option<PlanId>,
@@ -3276,9 +3278,9 @@ impl App {
             dock.forget(chat_id);
         }
         if self.selected_chat() == Some(chat_id) {
-            self.parked_chat = None;
+            self.parked_chat = ParkedChat::Nothing;
             let plan = self.conversation_plan;
-            effects.extend(self.show_conversation_in(None, plan, None));
+            effects.extend(self.switch_conversation(None, plan, None));
             self.cache.conversations.retain(|s| s.chat.id != chat_id);
             self.composer_focus += 1;
             self.composer_focus_epoch = self.conversation_epoch;
@@ -6106,7 +6108,7 @@ impl App {
             None
         };
         if wanted.is_none() && !self.on_new_thread() {
-            // Left the page: the next one starts clean (`show_conversation_in` resets too).
+            // Left the page: the next one starts clean (`switch_conversation` resets too).
             return self.new_thread.sync(None, self.online());
         }
         self.new_thread.sync(wanted, self.online())

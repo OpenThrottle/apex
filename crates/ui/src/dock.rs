@@ -9,7 +9,7 @@
 //! dock by its `.dock` class.
 
 use dioxus::prelude::*;
-use ot_app_core::{DockView, Intent};
+use ot_app_core::{ComposerStyle, DockView, Intent};
 
 use crate::chat::{PhaseStrip, Thread};
 use crate::common::{Icon, Wide, send};
@@ -82,8 +82,7 @@ pub fn Dock(dock: DockView, online: bool) -> Element {
                             composer: thread.composer.clone(),
                             online: online && !dock.finding,
                             focus: thread.focus_composer,
-                            dock: true,
-                            compact: !dock.expanded,
+                            style: if dock.expanded { ComposerStyle::Dock } else { ComposerStyle::DockRow },
                         }
                     }
                 },
