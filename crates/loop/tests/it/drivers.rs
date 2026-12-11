@@ -20,8 +20,8 @@ use ot_loop::{
 use ot_store::Store;
 use ot_store::domain::{
     AgentAccount, BranchNaming, CheckoutKind, NewCheckout, NewPlan, NewRepository, NewTask, Patch,
-    PlanId, PlanPatch, RunStatus, SettingsScope, UnattributedReason, WorkSession,
-    WorktreeSettingsPatch,
+    PlanId, PlanPatch, RunStatus, SettingsScope, TaskPatch, UnattributedReason, WorkSession,
+    WorkStatus, WorktreeSettingsPatch,
 };
 use ot_textgen::{FakeGenerator, GenError, GenFuture, Generator, Prompt, TextGen, TextKind};
 use serde_json::json;
@@ -497,6 +497,33 @@ async fn an_unknown_driver_fails_the_run_before_any_worktree_is_made() -> anyhow
     Ok(())
 }
 
+#[tokio::test]
+async fn a_plan_with_no_tasks_fails_the_run_before_any_worktree_is_made() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let plan = fx.plan("chore", None).await?;
+    for task in fx.store.list_tasks(plan).await? {
+        fx.store.delete_task(task.id).await?;
+    }
+    let before = fx.store.get_plan(plan).await?.context("plan gone")?.status;
+
+    let fake = Fake::new("codex", None);
+    let (run, result) = fx.run(plan, "codex", fake.clone(), None).await?;
+
+    let err = result.err().context("the job must fail")?;
+    assert!(!err.retryable, "{err:?}");
+    assert_eq!(run.status, RunStatus::Failed, "{run:?}");
+    assert_eq!(
+        run.settled_reason.as_deref(),
+        Some("the plan has no tasks to work on: add tasks, then run it again")
+    );
+    assert!(fake.requests().is_empty(), "the agent never ran");
+    assert!(!fx.worktrees().exists(), "no worktree folder was made");
+    assert_eq!(run.checkout, None);
+    let plan = fx.store.get_plan(plan).await?.context("plan gone")?;
+    assert_eq!(plan.status, before);
+    Ok(())
+}
+
 /// With a text generator, the run's branch, squash commit and pull request are written by it,
 /// and the task commits' footers survive; with one that fails, the plan's own text is kept.
 #[tokio::test]
@@ -928,5 +955,351 @@ async fn a_task_appended_during_the_last_open_task_is_worked_before_the_run_fini
     let (status, worked) = run_adding(&fx, &[("Only", 1000)], vec![late]).await?;
     assert_eq!(status, RunStatus::Completed);
     assert_eq!(worked, ["Only", "Late"]);
+    Ok(())
+}
+
+/// A generator that only ever names branches, with one slug, and records what it was asked.
+#[derive(Debug)]
+struct Namer {
+    slug: &'static str,
+    asked: Mutex<Vec<TextKind>>,
+}
+
+impl Namer {
+    fn new(slug: &'static str) -> Arc<Self> {
+        Arc::new(Self {
+            slug,
+            asked: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn named_a_branch(&self) -> bool {
+        self.asked
+            .lock()
+            .is_ok_and(|asked| asked.contains(&TextKind::BranchName))
+    }
+}
+
+impl Generator for Namer {
+    fn label(&self) -> String {
+        "namer".to_owned()
+    }
+
+    fn complete<'a>(&'a self, prompt: &'a Prompt) -> GenFuture<'a> {
+        if let Ok(mut asked) = self.asked.lock() {
+            asked.push(prompt.kind);
+        }
+        let answer = match prompt.kind {
+            TextKind::BranchName => Ok(self.slug.to_owned()),
+            _ => Err(GenError::Unavailable("not scripted".to_owned())),
+        };
+        Box::pin(async move { answer })
+    }
+}
+
+fn git_out(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
+    let out = Command::new("git").arg("-C").arg(dir).args(args).output()?;
+    ensure!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+}
+
+/// A runner whose branches `namer` names and whose pull requests go to `forge`.
+fn naming_runner(fx: &Fixture, namer: Arc<Namer>, forge: Arc<FakeForge>) -> PlanRunner {
+    PlanRunner::new(
+        fx.store.clone(),
+        RunnerConfig {
+            textgen: TextGen::new(namer),
+            ..RunnerConfig::new(fx.worktrees())
+        },
+        Drivers::default().with("codex", Fake::new("codex", None)),
+        Arc::new(ForgeRegistry::fake_with(fx.store.clone(), forge)),
+    )
+    .with_account_resolver(AccountResolver::fixed(AgentAccount::unattributed(
+        UnattributedReason::Unsupported,
+    )))
+}
+
+/// Run the plan to the end of its job with [`naming_runner`].
+async fn run_named(
+    fx: &Fixture,
+    plan: PlanId,
+    options: StartOptions,
+    namer: Arc<Namer>,
+    forge: Arc<FakeForge>,
+) -> anyhow::Result<ot_store::domain::PlanRun> {
+    let run = PlanRuns::new(fx.store.clone(), fx.jobs.clone())
+        .start(
+            plan,
+            StartOptions {
+                driver: Some("codex".to_owned()),
+                ..options
+            },
+        )
+        .await?;
+    let lease = fx.jobs.claim("test").await?.context("nothing to claim")?;
+    // A run that fails is an error from its job too; the run's row says how it went.
+    let _ = naming_runner(fx, namer, forge)
+        .handle(lease.job, CancellationToken::new())
+        .await;
+    fx.store.get_run(run.id).await?.context("run gone")
+}
+
+/// A run that commits its task and then fails at the squash, whose message (unlike a task
+/// commit's) lists commits as bullets, which a `commit-msg` hook refuses while it runs.
+async fn run_failing_at_the_squash(
+    fx: &Fixture,
+    plan: PlanId,
+    options: StartOptions,
+) -> anyhow::Result<ot_store::domain::PlanRun> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = fx.root.join("repo");
+    let hooks = repo.join(".git/hooks");
+    std::fs::create_dir_all(&hooks)?;
+    git(
+        &repo,
+        &["config", "core.hooksPath", &hooks.to_string_lossy()],
+    )?;
+    let hook = hooks.join("commit-msg");
+    std::fs::write(&hook, "#!/bin/sh\n! grep -q '^- ' \"$1\"\n")?;
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))?;
+    let forge = Arc::new(FakeForge::new(None));
+    let run = run_named(fx, plan, options, Namer::new("first-name"), forge.clone()).await?;
+    std::fs::remove_file(&hook)?;
+    ensure!(run.status == RunStatus::Failed, "{run:?}");
+    ensure!(forge.opened().is_empty(), "a pull request was opened");
+    Ok(run)
+}
+
+#[tokio::test]
+async fn a_rerun_ships_the_branch_a_failed_squash_left() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let plan = fx.plan("chore", None).await?;
+    let first = run_failing_at_the_squash(&fx, plan, StartOptions::default()).await?;
+    let branch = first.branch.context("no branch")?;
+    assert!(branch.starts_with("ot/first-name-"), "{branch}");
+
+    let namer = Namer::new("second-name");
+    let forge = Arc::new(FakeForge::new(None));
+    let second = run_named(
+        &fx,
+        plan,
+        StartOptions::default(),
+        namer.clone(),
+        forge.clone(),
+    )
+    .await?;
+
+    assert_eq!(second.status, RunStatus::Completed, "{second:?}");
+    assert_eq!(second.branch.as_deref(), Some(branch.as_str()));
+    assert!(!namer.named_a_branch());
+    let opened = forge.opened();
+    let [pr] = opened.as_slice() else {
+        anyhow::bail!("expected one pull request: {opened:?}");
+    };
+    assert_eq!(second.pr_number, Some(pr.number));
+    assert_eq!(
+        git_out(
+            &fx.root.join("repo"),
+            &["diff", "--name-only", "main", &branch]
+        )?,
+        "work.txt"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_requested_branch_beats_an_unshipped_one() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let plan = fx.plan("chore", None).await?;
+    run_failing_at_the_squash(&fx, plan, StartOptions::default()).await?;
+    fx.store.create_task(NewTask::new(plan, "Do more")).await?;
+
+    let forge = Arc::new(FakeForge::new(None));
+    let options = StartOptions {
+        branch: Some("ot/chosen".to_owned()),
+        ..StartOptions::default()
+    };
+    let second = run_named(&fx, plan, options, Namer::new("second-name"), forge).await?;
+
+    assert_eq!(second.status, RunStatus::Completed, "{second:?}");
+    assert_eq!(second.branch.as_deref(), Some("ot/chosen"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_with_nothing_to_ship_fails_over_unshipped_work() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let plan = fx.plan("chore", None).await?;
+    let first = run_failing_at_the_squash(&fx, plan, StartOptions::default()).await?;
+    let branch = first.branch.context("no branch")?;
+    let head = git_out(&fx.root.join("repo"), &["rev-parse", &branch])?;
+
+    let forge = Arc::new(FakeForge::new(None));
+    let options = StartOptions {
+        branch: Some("ot/chosen".to_owned()),
+        ..StartOptions::default()
+    };
+    let second = run_named(&fx, plan, options, Namer::new("second-name"), forge.clone()).await?;
+
+    assert_eq!(second.status, RunStatus::Failed, "{second:?}");
+    let reason = second.settled_reason.context("no reason")?;
+    for part in [
+        branch.as_str(),
+        &head[..7],
+        &first.id.to_string(),
+        "settle_plan_run",
+    ] {
+        assert!(reason.contains(part), "{part} not in: {reason}");
+    }
+    assert!(forge.opened().is_empty());
+    let plan = fx.store.get_plan(plan).await?.context("plan gone")?;
+    assert_ne!(plan.status, WorkStatus::Completed);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_plan_with_no_earlier_work_and_no_changes_completes() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let plan = fx.plan("chore", None).await?;
+    for task in fx.store.list_tasks(plan).await? {
+        fx.store
+            .update_task(task.id, TaskPatch::status(WorkStatus::Completed))
+            .await?;
+    }
+
+    let forge = Arc::new(FakeForge::new(None));
+    let run = run_named(
+        &fx,
+        plan,
+        StartOptions::default(),
+        Namer::new("a-name"),
+        forge,
+    )
+    .await?;
+
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    assert_eq!(run.settled_reason.as_deref(), Some("no changes to ship"));
+    let plan = fx.store.get_plan(plan).await?.context("plan gone")?;
+    assert_eq!(plan.status, WorkStatus::Completed);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_squash_merged_branch_does_not_fail_a_run_with_nothing_to_ship() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let repo = fx.root.join("repo");
+    let plan = fx.plan("chore", None).await?;
+    let first = run_failing_at_the_squash(&fx, plan, StartOptions::default()).await?;
+    let branch = first.branch.context("no branch")?;
+    let head = git_out(&repo, &["rev-parse", &branch])?;
+    // Shipped by hand: squash merged, and the pull request recorded on the failed run.
+    git(&repo, &["merge", "-q", "--squash", &branch])?;
+    git(&repo, &["commit", "-q", "-m", "chore: route (#1)"])?;
+    fx.store
+        .settle_run(
+            first.id,
+            RunStatus::Completed,
+            Some(&head),
+            Some(1),
+            None,
+            None,
+        )
+        .await?;
+
+    let forge = Arc::new(FakeForge::new(None));
+    let second = run_named(
+        &fx,
+        plan,
+        StartOptions::default(),
+        Namer::new("second-name"),
+        forge,
+    )
+    .await?;
+
+    assert_eq!(second.status, RunStatus::Completed, "{second:?}");
+    assert_eq!(second.settled_reason.as_deref(), Some("no changes to ship"));
+    assert_ne!(second.branch.as_deref(), Some(branch.as_str()));
+    let plan = fx.store.get_plan(plan).await?.context("plan gone")?;
+    assert_eq!(plan.status, WorkStatus::Completed);
+    Ok(())
+}
+
+/// The stacked-on branch changes one file twice, so replaying its first commit onto its squash
+/// would conflict.
+#[tokio::test]
+async fn a_rerun_leaves_out_a_squash_merged_branch_it_was_stacked_on() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let repo = fx.root.join("repo");
+    git(&repo, &["checkout", "-q", "-b", "ot/below"])?;
+    for text in ["one", "two"] {
+        std::fs::write(repo.join("below.txt"), text)?;
+        git(&repo, &["add", "below.txt"])?;
+        git(&repo, &["commit", "-q", "-m", text])?;
+    }
+    git(&repo, &["checkout", "-q", "main"])?;
+    let plan = fx.plan("chore", None).await?;
+    let options = StartOptions {
+        base_branch: Some("ot/below".to_owned()),
+        ..StartOptions::default()
+    };
+    let first = run_failing_at_the_squash(&fx, plan, options).await?;
+    let branch = first.branch.context("no branch")?;
+    git(&repo, &["merge", "-q", "--squash", "ot/below"])?;
+    git(&repo, &["commit", "-q", "-m", "feat: below (#1)"])?;
+    git(&repo, &["branch", "-q", "-D", "ot/below"])?;
+
+    let forge = Arc::new(FakeForge::new(None));
+    let second = run_named(
+        &fx,
+        plan,
+        StartOptions::default(),
+        Namer::new("second-name"),
+        forge.clone(),
+    )
+    .await?;
+
+    assert_eq!(second.status, RunStatus::Completed, "{second:?}");
+    assert_eq!(forge.opened().len(), 1);
+    assert_eq!(
+        git_out(&repo, &["rev-parse", &format!("{branch}~1")])?,
+        git_out(&repo, &["rev-parse", "main"])?
+    );
+    assert_eq!(
+        git_out(&repo, &["diff", "--name-only", "main", &branch])?,
+        "work.txt"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_dirty_unshipped_worktree_off_the_base_is_refused_before_the_start() -> anyhow::Result<()>
+{
+    let fx = Fixture::new().await?;
+    let plan = fx.plan("chore", None).await?;
+    let first = run_failing_at_the_squash(&fx, plan, StartOptions::default()).await?;
+    let branch = first.branch.context("no branch")?;
+    let worktree = PathBuf::from(first.checkout.context("no checkout")?);
+    let namer = Namer::new("second-name");
+    let runner = naming_runner(&fx, namer.clone(), Arc::new(FakeForge::new(None)));
+    std::fs::write(worktree.join("wip.txt"), "uncommitted")?;
+    assert_eq!(runner.worktree_refusal(plan, None).await, None);
+
+    git(
+        &fx.root.join("repo"),
+        &["commit", "-q", "--allow-empty", "-m", "chore: move on"],
+    )?;
+    let refusal = runner
+        .worktree_refusal(plan, None)
+        .await
+        .context("not refused")?;
+
+    assert!(refusal.contains("uncommitted changes"), "{refusal}");
+    assert!(refusal.contains(&branch), "{refusal}");
+    assert!(!namer.named_a_branch());
     Ok(())
 }

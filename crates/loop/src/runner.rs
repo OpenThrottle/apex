@@ -66,6 +66,7 @@ use crate::routing;
 use crate::share;
 use crate::summary;
 use crate::timing::{self, Stage, Timings};
+use crate::unshipped::{UnshippedBranch, UnshippedError, newest_unshipped};
 use crate::worktree::{self, Committed, Workspace};
 use crate::{PLAN_RUN, PlanRunPayload, RunOverrides, STUB_DRIVER, StubPlanRunner};
 use ot_git::loop_config::CONFIG_PATH;
@@ -170,6 +171,15 @@ impl From<GitError> for Stop {
         match err {
             GitError::Cancelled => Self::LeaseLost,
             other => Self::Fail(format!("git: {other}")),
+        }
+    }
+}
+
+impl From<UnshippedError> for Stop {
+    fn from(err: UnshippedError) -> Self {
+        match err {
+            UnshippedError::Store(err) => err.into(),
+            UnshippedError::Git(err) => err.into(),
         }
     }
 }
@@ -708,6 +718,13 @@ impl Inner {
             .drivers
             .get(&run.driver)
             .ok_or_else(|| Stop::Fail(format!("no agent driver named {:?}", run.driver)))?;
+        // With no tasks the loop below would go straight to `finish` and report the plan done.
+        // Checked at the claim, so tasks added while the run waited for a slot count.
+        if self.store.list_tasks(plan.id).await?.is_empty() {
+            return Err(Stop::Fail(
+                "the plan has no tasks to work on: add tasks, then run it again".to_owned(),
+            ));
+        }
         let out = PlanOutput::new(self.store.clone(), plan.id);
         let ws = self
             .workspace(
@@ -1005,11 +1022,12 @@ impl Inner {
 
     /// What `loop.start` asks before it queues a run of `plan`: the read-only part of the
     /// claim-time worktree check ([`Workspace::standing`]). `Some(message)` when the worktree
-    /// the run would reuse (on `branch`, else the plan's own branch name) has uncommitted changes
-    /// and its branch is off the base, which the claim would refuse with the same message.
-    /// Nothing is fetched, reset or checked out; the base is whatever the local refs say. A plan
-    /// that would get a fresh worktree, a branch name the text generator picks, or anything the
-    /// check cannot read is not refused here: the claim decides those.
+    /// the run would reuse (on `branch`, else the plan's unshipped branch, else the plan's own
+    /// branch name) has uncommitted changes and its branch is off the base, which the claim would
+    /// refuse with the same message. Nothing is fetched, reset, checked out or generated; the
+    /// base is whatever the local refs say. A plan that would get a fresh worktree, a branch name
+    /// the text generator picks, or anything the check cannot read is not refused here: the claim
+    /// decides those.
     async fn worktree_refusal(
         &self,
         plan: &Plan,
@@ -1024,56 +1042,11 @@ impl Inner {
             .resolve_worktree_settings(Some(repository.id), &self.config.worktree_defaults)
             .await?
             .settings;
-        let explicit = branch.map(str::trim).filter(|b| !b.is_empty());
-        // A generated name is not known until the claim asks for it, and a fresh name is a fresh
-        // worktree. With no text generator the claim falls back to the plan's own name, which is
-        // then the branch to look at.
-        if explicit.is_none()
-            && settings.branch_naming == BranchNaming::Generated
-            && self.config.textgen.generator().is_some()
-        {
-            return Ok(None);
-        }
-        let branch = branch_for(
-            explicit,
-            &plan.title,
-            &plan.id.to_string(),
-            &settings.branch_prefix,
-        );
         let forge = self
             .forges
             .resolve(&repository, config.remote.as_deref())
             .await
             .map_err(|err| Stop::Fail(err.to_string()))?;
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        let root = match settings.location.as_deref().map(str::trim) {
-            Some(location) if !location.is_empty() => {
-                worktree::expand_home(location, home.as_deref())
-            }
-            _ => self.config.worktrees_root.clone(),
-        };
-        let path = worktree::layout(
-            &root,
-            repository.remote_url.as_deref(),
-            &repository.name,
-            &branch,
-        )?;
-        let existing = self.existing_worktrees(None, &repository, &branch).await?;
-        let mut reused = None;
-        for candidate in existing.iter().chain([&path]) {
-            if candidate.is_dir()
-                && ot_git::branch_of(&self.git, candidate, cancel)
-                    .await
-                    .as_deref()
-                    == Some(branch.as_str())
-            {
-                reused = Some(candidate.clone());
-                break;
-            }
-        }
-        let Some(path) = reused else {
-            return Ok(None);
-        };
         let default_branch = forge
             .base
             .clone()
@@ -1089,6 +1062,69 @@ impl Inner {
         )
         .await?;
         let base_sha = commit_of(&self.git, &primary, &base, cancel).await?;
+        let explicit = branch.map(str::trim).filter(|b| !b.is_empty());
+        let unshipped = match explicit {
+            Some(_) => None,
+            None => {
+                self.unshipped_branch(
+                    plan,
+                    None,
+                    &primary,
+                    &base_sha,
+                    default_branch.as_deref(),
+                    cancel,
+                )
+                .await?
+            }
+        };
+        let named = explicit.or_else(|| unshipped.as_ref().map(|u| u.branch.as_str()));
+        // A generated name is not known until the claim asks for it, and a fresh name is a fresh
+        // worktree. With no text generator the claim falls back to the plan's own name, which is
+        // then the branch to look at.
+        if named.is_none()
+            && settings.branch_naming == BranchNaming::Generated
+            && self.config.textgen.generator().is_some()
+        {
+            return Ok(None);
+        }
+        let branch = branch_for(
+            named,
+            &plan.title,
+            &plan.id.to_string(),
+            &settings.branch_prefix,
+        );
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let root = match settings.location.as_deref().map(str::trim) {
+            Some(location) if !location.is_empty() => {
+                worktree::expand_home(location, home.as_deref())
+            }
+            _ => self.config.worktrees_root.clone(),
+        };
+        let path = worktree::layout(
+            &root,
+            repository.remote_url.as_deref(),
+            &repository.name,
+            &branch,
+        )?;
+        let recorded = unshipped.as_ref().and_then(|u| u.worktree(&primary));
+        let existing = self
+            .existing_worktrees(recorded, &repository, &branch)
+            .await?;
+        let mut reused = None;
+        for candidate in existing.iter().chain([&path]) {
+            if candidate.is_dir()
+                && ot_git::branch_of(&self.git, candidate, cancel)
+                    .await
+                    .as_deref()
+                    == Some(branch.as_str())
+            {
+                reused = Some(candidate.clone());
+                break;
+            }
+        }
+        let Some(path) = reused else {
+            return Ok(None);
+        };
         let managed_ignored = worktree::managed_ignored(&self.git, &path, cancel).await?;
         let ws = Workspace {
             path,
@@ -1112,6 +1148,10 @@ impl Inner {
     ///
     /// A new branch starts from `stack_on` when given (the loop queue stacking on an earlier
     /// run's branch, which is local and used as it is), else from the repository's base branch.
+    ///
+    /// The branch is the one the run already names (asked for, or recorded by an earlier
+    /// attempt), else the one an earlier run of the plan left unshipped, which is then moved onto
+    /// this run's base like any reused branch, else a new one.
     async fn workspace(
         &self,
         run: &PlanRun,
@@ -1127,32 +1167,12 @@ impl Inner {
             .resolve_worktree_settings(Some(repository.id), &self.config.worktree_defaults)
             .await?
             .settings;
-        let generated = match settings.branch_naming {
-            BranchNaming::Generated => {
-                self.generated_branch(run, plan, &settings.branch_prefix)
-                    .await
-            }
-            BranchNaming::StaticPrefix => None,
-        };
-        let mut branch =
-            generated.unwrap_or_else(|| branch_name(run, plan, &settings.branch_prefix));
-        if !ot_git::valid_branch(&self.git, &primary, &branch, cancel).await? {
-            branch = branch_name(run, plan, &settings.branch_prefix);
-        }
-        if !ot_git::valid_branch(&self.git, &primary, &branch, cancel).await? {
-            return Err(Stop::Fail(format!("{branch:?} is not a valid branch name")));
-        }
         let forge = self
             .forges
             .resolve(&repository, config.remote.as_deref())
             .await
             .map_err(|err| Stop::Fail(err.to_string()))?;
         let requested = stack_on.map(str::trim).filter(|b| !b.is_empty());
-        if requested.is_some_and(|on| on == branch) {
-            return Err(Stop::Fail(format!(
-                "the run's branch {branch:?} cannot stack on itself"
-            )));
-        }
         let default_branch = forge
             .base
             .clone()
@@ -1175,6 +1195,55 @@ impl Inner {
                 .await?
             }
         };
+        let unshipped = if run.branch.as_deref().is_some_and(|b| !b.trim().is_empty()) {
+            None
+        } else {
+            self.unshipped_branch(
+                plan,
+                Some(run.id),
+                &primary,
+                &base_sha,
+                default_branch.as_deref(),
+                cancel,
+            )
+            .await?
+        };
+        let mut branch = match &unshipped {
+            Some(unshipped) => unshipped.branch.clone(),
+            None => {
+                let generated = match settings.branch_naming {
+                    BranchNaming::Generated => {
+                        self.generated_branch(run, plan, &settings.branch_prefix)
+                            .await
+                    }
+                    BranchNaming::StaticPrefix => None,
+                };
+                generated.unwrap_or_else(|| branch_name(run, plan, &settings.branch_prefix))
+            }
+        };
+        if !ot_git::valid_branch(&self.git, &primary, &branch, cancel).await? {
+            branch = branch_name(run, plan, &settings.branch_prefix);
+        }
+        if !ot_git::valid_branch(&self.git, &primary, &branch, cancel).await? {
+            return Err(Stop::Fail(format!("{branch:?} is not a valid branch name")));
+        }
+        if requested.is_some_and(|on| on == branch) {
+            return Err(Stop::Fail(format!(
+                "the run's branch {branch:?} cannot stack on itself"
+            )));
+        }
+        if let Some(unshipped) = &unshipped {
+            PlanOutput::new(self.store.clone(), run.plan_id)
+                .line(
+                    None,
+                    &format!(
+                        "[loop] continuing branch {branch} (at {}), which run {} left unshipped",
+                        short(&unshipped.head_sha),
+                        unshipped.run_id
+                    ),
+                )
+                .await;
+        }
         let stacked = requested
             .filter(|on| *on == base)
             .map(|on| worktree::StackedBase {
@@ -1194,8 +1263,12 @@ impl Inner {
             &repository.name,
             &branch,
         )?;
+        let recorded = run
+            .checkout
+            .as_deref()
+            .or_else(|| unshipped.as_ref().and_then(|u| u.worktree(&primary)));
         let existing = self
-            .existing_worktrees(run.checkout.as_deref(), &repository, &branch)
+            .existing_worktrees(recorded, &repository, &branch)
             .await?;
         let placement = worktree::Placement {
             primary: &primary,
@@ -1271,6 +1344,30 @@ impl Inner {
             managed_ignored,
         };
         self.align_to_base(run, ws, cancel).await
+    }
+
+    /// The branch an earlier run of `plan` left unshipped ([`newest_unshipped`]), if any. Never
+    /// the default branch: a run recorded on it left nothing a loop may take over.
+    async fn unshipped_branch(
+        &self,
+        plan: &Plan,
+        current: Option<RunId>,
+        primary: &Path,
+        base_sha: &str,
+        default_branch: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> Result<Option<UnshippedBranch>, Stop> {
+        let found = newest_unshipped(
+            &self.store,
+            &self.git,
+            plan.id,
+            current,
+            primary,
+            base_sha,
+            cancel,
+        )
+        .await?;
+        Ok(found.filter(|u| Some(u.branch.as_str()) != default_branch))
     }
 
     /// Look for a worktree a finished plan left, to take over for a run whose plan has none
@@ -1350,7 +1447,17 @@ impl Inner {
         ws: Workspace,
         cancel: &CancellationToken,
     ) -> Result<Workspace, Stop> {
-        let (line, ws) = match ws.align(&self.git, cancel).await? {
+        // Where earlier runs of the plan started this branch: past the merge-base when it was
+        // stacked on a branch that has since been squash-merged.
+        let forked_at: Vec<String> = self
+            .store
+            .list_runs(run.plan_id)
+            .await?
+            .into_iter()
+            .filter(|r| r.id != run.id && r.branch.as_deref() == Some(ws.branch.as_str()))
+            .filter_map(|r| r.base_sha)
+            .collect();
+        let (line, ws) = match ws.align(&self.git, &forked_at, cancel).await? {
             worktree::Aligned::OnBase => return Ok(ws),
             worktree::Aligned::Reset { from } => (
                 format!(
@@ -2610,6 +2717,43 @@ impl Inner {
         Ok(None)
     }
 
+    /// Settle a run whose branch has no commits: `COMPLETED`, along with its plan, unless an
+    /// earlier run of the plan left commits that never shipped, or that cannot be checked. Then
+    /// the run is `FAILED` and the plan stays open.
+    async fn finish_empty(&self, ctx: &Ctx<'_>, ws: &Workspace) -> Result<(), Stop> {
+        let found = self
+            .unshipped_branch(
+                &ctx.plan,
+                Some(ctx.run.id),
+                &ws.primary,
+                &ws.base_sha,
+                ws.default_branch.as_deref(),
+                ctx.cancel,
+            )
+            .await;
+        let unchecked = |why: String| {
+            format!(
+                "no changes to ship, but could not check the plan's earlier runs for unshipped \
+                 work: {why}"
+            )
+        };
+        let reason = match found {
+            Ok(None) => {
+                self.complete_plan(ctx).await?;
+                self.settle(ctx, RunStatus::Completed, None, None, "no changes to ship")
+                    .await?;
+                return Ok(());
+            }
+            Ok(Some(unshipped)) => unshipped_reason(&unshipped),
+            Err(Stop::LeaseLost) => return Err(Stop::LeaseLost),
+            Err(Stop::Store(err)) => unchecked(err.to_string()),
+            Err(Stop::Fail(why)) => unchecked(why),
+        };
+        self.settle(ctx, RunStatus::Failed, None, None, &reason)
+            .await?;
+        Ok(())
+    }
+
     /// After the last task: squash the branch, open its pull request and settle the run.
     async fn finish(&self, ctx: &Ctx<'_>) -> Result<(), Stop> {
         if self.at_boundary(ctx).await? {
@@ -2628,10 +2772,7 @@ impl Inner {
         let git = &self.git;
         let commits = ws.commits(git, ctx.cancel).await?;
         if commits.is_empty() {
-            self.complete_plan(ctx).await?;
-            self.settle(ctx, RunStatus::Completed, None, None, "no changes to ship")
-                .await?;
-            return Ok(());
+            return self.finish_empty(ctx, ws).await;
         }
         let derived = squash_message(&ctx.plan, &commits);
         let already = matches!(commits.as_slice(), [only] if only.message.trim() == derived.trim());
@@ -2982,6 +3123,31 @@ impl Inner {
             Err(err) => Err(err),
         }
     }
+}
+
+/// Why a run with nothing to ship failed over `unshipped`, and the ways out.
+fn unshipped_reason(unshipped: &UnshippedBranch) -> String {
+    let UnshippedBranch {
+        branch,
+        head_sha,
+        run_id,
+        run_status,
+        ..
+    } = unshipped;
+    // `settle_plan_run` only recovers a `FAILED` run.
+    let ways_out = if *run_status == RunStatus::Failed {
+        format!(
+            "rerun the plan on that branch; or, if it was shipped by hand, record its pull \
+             request with settle_plan_run on run {run_id}, or delete the branch"
+        )
+    } else {
+        "rerun the plan on that branch, or delete the branch".to_owned()
+    };
+    format!(
+        "no changes to ship, but run {run_id} left unshipped commits on branch {branch} (at {}): \
+         {ways_out}",
+        short(head_sha)
+    )
 }
 
 /// `command` with `{taskStartSha}` replaced by `start`, shell-escaped; unchanged without one.
