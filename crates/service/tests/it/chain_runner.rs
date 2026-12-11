@@ -1367,6 +1367,190 @@ async fn stopping_a_loop_no_chain_drives_cancels_its_attempt() -> anyhow::Result
     Ok(())
 }
 
+/// Stop the loop chain `id`'s entry `plan` runs as, through `loop.stop`, and return its run as
+/// the call left it.
+async fn stop_entry_loop(
+    rig: &Rig,
+    id: ChainId,
+    plan: PlanId,
+) -> anyhow::Result<ot_api::domain::PlanRun> {
+    let queue = rig.service.store().chain(id).await?;
+    let loop_id = entry(&queue, plan)?.entry.loop_id.context("no loop")?;
+    let module = ot_api::OtApiServer::into_rpc(rig.service.clone());
+    let stopped = rpc(&module, "loop.stop", serde_json::json!({ "id": loop_id })).await?;
+    assert_eq!(stopped["state"], "STOPPED");
+    rig.last_run(plan).await
+}
+
+/// A started chain of four gated roots, one more than the slots: returns it, the three plans at
+/// the gate and the one whose run is queued.
+async fn three_running_one_queued(
+    rig: &Rig,
+    on_failure: OnFailure,
+) -> anyhow::Result<(ChainId, Vec<PlanId>, PlanId)> {
+    let mut roots = Vec::new();
+    for n in 1..=4 {
+        roots.push(
+            rig.plan(&format!("Root {n}"), &format!("MODE_GATE write root {n}"))
+                .await?,
+        );
+    }
+    let id = rig.chain(&roots, false, on_failure).await?;
+    rig.start_workers().await?;
+    rig.service.store().start_chain(id).await?;
+    let in_status = |q: &ChainDetail, status| -> Vec<PlanId> {
+        q.entries
+            .iter()
+            .filter(|item| item.run_status == Some(status))
+            .map(|item| item.entry.plan_id)
+            .collect()
+    };
+    let queue = rig
+        .wait_until(id, "three runs to start and one to wait", |q| {
+            in_status(q, RunStatus::InProgress).len() == 3
+                && in_status(q, RunStatus::Queued).len() == 1
+                && q.entries
+                    .iter()
+                    .all(|item| item.entry.state == ChainEntryState::Running)
+        })
+        .await?;
+    let waiting = in_status(&queue, RunStatus::Queued)[0];
+    Ok((id, in_status(&queue, RunStatus::InProgress), waiting))
+}
+
+#[tokio::test]
+async fn stopping_a_chained_loop_cancels_its_queued_run_and_the_rest_carry_on_under_skip()
+-> anyhow::Result<()> {
+    let rig = Rig::new().await?;
+    let (id, running, waiting) = three_running_one_queued(&rig, OnFailure::Skip).await?;
+    let run = stop_entry_loop(&rig, id, waiting).await?;
+    assert_eq!(run.status, RunStatus::Cancelled, "before loop.stop returns");
+    rig.wait_until(id, "the stopped entry to settle", |q| {
+        state(q, waiting) == Some(ChainEntryState::Failed)
+    })
+    .await?;
+    rig.open_gate()?;
+    let queue = rig
+        .wait_until(id, "the other entries to finish", |q| q.running().is_none())
+        .await?;
+    for plan in running {
+        assert_eq!(state(&queue, plan), Some(ChainEntryState::Done));
+    }
+    let item = entry(&queue, waiting)?;
+    assert_eq!(item.entry.failure_reason.as_deref(), Some(STOPPED_REASON));
+    assert_eq!(rig.entry_loop(item).await?.state, LoopState::Stopped);
+    let run = rig.last_run(waiting).await?;
+    assert_eq!(run.status, RunStatus::Cancelled);
+    assert_eq!(run.attempts, 0, "the run never started");
+    Ok(())
+}
+
+#[tokio::test]
+async fn stopping_a_chained_loop_stops_the_chain_under_stop() -> anyhow::Result<()> {
+    let rig = Rig::new().await?;
+    let (id, running, waiting) = three_running_one_queued(&rig, OnFailure::Stop).await?;
+    let run = stop_entry_loop(&rig, id, waiting).await?;
+    assert_eq!(run.status, RunStatus::Cancelled);
+    let queue = rig
+        .wait_until(id, "the chain to stop and every entry to settle", |q| {
+            q.chain.state == ChainState::Stopped && q.running().is_none()
+        })
+        .await?;
+    let stopped = entry(&queue, waiting)?;
+    assert_eq!(stopped.entry.state, ChainEntryState::Failed);
+    assert_eq!(
+        stopped.entry.failure_reason.as_deref(),
+        Some(STOPPED_REASON)
+    );
+    let cut_off = format!(
+        "skipped: the chain stopped after {} was stopped",
+        stopped.title
+    );
+    for plan in running {
+        let item = entry(&queue, plan)?;
+        assert_eq!(item.entry.state, ChainEntryState::Skipped);
+        assert_eq!(item.entry.failure_reason.as_deref(), Some(cut_off.as_str()));
+        assert_eq!(item.run_status, Some(RunStatus::Cancelled));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn stopping_a_chained_loop_cancels_its_running_run() -> anyhow::Result<()> {
+    let rig = Rig::new().await?;
+    let a = rig.plan("First", "MODE_HANG on one").await?;
+    let b = rig.plan("Second", "MODE_GATE write two").await?;
+    let id = rig.chain(&[a, b], false, OnFailure::Skip).await?;
+    rig.start_workers().await?;
+    rig.service.store().start_chain(id).await?;
+    rig.wait_until(id, "both runs to start", |q| {
+        q.entries
+            .iter()
+            .all(|item| item.run_status == Some(RunStatus::InProgress))
+    })
+    .await?;
+    let run = stop_entry_loop(&rig, id, a).await?;
+    assert!(run.cancel_requested_at.is_some());
+    let queue = rig
+        .wait_until(id, "the stopped entry to settle", |q| {
+            state(q, a) == Some(ChainEntryState::Failed)
+        })
+        .await?;
+    let item = entry(&queue, a)?;
+    assert_eq!(item.entry.failure_reason.as_deref(), Some(STOPPED_REASON));
+    assert_eq!(item.run_status, Some(RunStatus::Cancelled));
+    assert_eq!(queue.chain.state, ChainState::Running);
+    assert_eq!(state(&queue, b), Some(ChainEntryState::Running));
+    rig.open_gate()?;
+    rig.wait_until(id, "the other entry to finish", |q| {
+        state(q, b) == Some(ChainEntryState::Done)
+    })
+    .await?;
+    Ok(())
+}
+
+/// No worker runs here, so only `loop.stop` itself can cancel the delegated chain's queued run.
+#[tokio::test]
+async fn stopping_a_loop_with_its_children_cancels_a_delegated_chains_queued_run()
+-> anyhow::Result<()> {
+    let rig = Rig::new().await?;
+    let store = rig.service.store();
+    let module = ot_api::OtApiServer::into_rpc(rig.service.clone());
+    let root = rig.plan("Root", "Write the root").await?;
+    let child = rig.plan("Child", "Write the child").await?;
+    let started = rpc(
+        &module,
+        "loop.start",
+        serde_json::json!({ "planId": root, "driver": "claude" }),
+    )
+    .await?;
+    let root_loop = started["loop"]["id"].clone();
+    let chain = rpc(
+        &module,
+        "chain.delegate",
+        serde_json::json!({ "parentLoopId": root_loop, "name": "Follow-up", "planIds": [child] }),
+    )
+    .await?;
+    let id: ChainId = chain["id"].as_str().context("no chain id")?.parse()?;
+    rig.service.chain_step().await?;
+    assert_eq!(rig.last_run(child).await?.status, RunStatus::Queued);
+
+    rpc(
+        &module,
+        "loop.stop",
+        serde_json::json!({ "id": root_loop, "stopChildren": true }),
+    )
+    .await?;
+    assert_eq!(rig.last_run(child).await?.status, RunStatus::Cancelled);
+    rig.service.chain_step().await?;
+    let queue = store.chain(id).await?;
+    let item = entry(&queue, child)?;
+    assert_eq!(item.entry.state, ChainEntryState::Failed);
+    assert_eq!(item.entry.failure_reason.as_deref(), Some(STOPPED_REASON));
+    assert_eq!(queue.chain.state, ChainState::Stopped);
+    Ok(())
+}
+
 /// A chain of two stacked plans whose second waits at the gate: returns the plans, the chain and
 /// the first plan's branch once the second's agent is at work, stacked on it.
 async fn stacked_pair_at_the_gate(
