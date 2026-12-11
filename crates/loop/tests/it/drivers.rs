@@ -344,7 +344,7 @@ impl Fixture {
         &self,
         plan: PlanId,
         driver_id: &str,
-        driver: Arc<Fake>,
+        driver: Arc<dyn AgentDriver>,
         check: Option<Arc<dyn DriverCheck>>,
     ) -> anyhow::Result<(ot_store::domain::PlanRun, Result<(), ot_jobs::HandlerError>)> {
         let run = PlanRuns::new(self.store.clone(), self.jobs.clone())
@@ -1718,6 +1718,213 @@ async fn each_tasks_commit_is_recorded_and_outlives_the_squash() -> anyhow::Resu
     Ok(())
 }
 
+// ---- A task the agent reports blocked ----
+
+/// A CLI that plays one scripted turn after another: the shell it runs in the worktree, and its
+/// final reply.
+#[derive(Debug)]
+struct Replier {
+    turns: Vec<(&'static str, &'static str)>,
+    asked: Mutex<usize>,
+}
+
+impl Replier {
+    fn new(turns: &[(&'static str, &'static str)]) -> Arc<Self> {
+        Arc::new(Self {
+            turns: turns.to_vec(),
+            asked: Mutex::new(0),
+        })
+    }
+
+    /// How many turns were asked for.
+    fn asked(&self) -> usize {
+        self.asked.lock().map(|n| *n).unwrap_or_default()
+    }
+}
+
+impl AgentDriver for Replier {
+    fn id(&self) -> &'static str {
+        "replier"
+    }
+
+    fn capabilities(&self) -> DriverCapabilities {
+        Fake::new("replier", None).capabilities()
+    }
+
+    fn command(&self, request: &RunRequest) -> Result<CommandSpec, String> {
+        let mut asked = self.asked.lock().map_err(|e| e.to_string())?;
+        let (shell, _) = self.turns.get(*asked).ok_or("no turn left")?;
+        *asked += 1;
+        Ok(CommandSpec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), format!("{shell}\necho done").into()],
+            cwd: request.cwd.clone(),
+            env: Vec::new(),
+        })
+    }
+
+    /// Made after [`Self::command`], so for the turn it last counted.
+    fn decoder(&self) -> Box<dyn Decoder> {
+        let turn = self.asked().saturating_sub(1);
+        Box::new(Reply(self.turns.get(turn).map_or("", |(_, reply)| reply)))
+    }
+}
+
+struct Reply(&'static str);
+
+impl Decoder for Reply {
+    fn decode(&mut self, _line: &str) -> Vec<AgentEvent> {
+        vec![AgentEvent::Finished {
+            outcome: Outcome::Success,
+            result: Some(self.0.to_owned()),
+            cost_usd: None,
+            turns: None,
+            usage: None,
+            last_call_usage: None,
+            context_window: None,
+        }]
+    }
+}
+
+/// How a run of a one-task plan on a [`Replier`] ended.
+struct Replied {
+    plan: PlanId,
+    run: ot_store::domain::PlanRun,
+    plan_status: WorkStatus,
+    task: ot_store::domain::Task,
+    asked: usize,
+}
+
+impl Replied {
+    /// The run, plan and task all ended as a blocked task ends them.
+    fn assert_blocked(&self, reason: &str) {
+        assert_eq!(self.task.status, WorkStatus::Blocked, "{:?}", self.task);
+        let summary = self.task.summary.as_deref().unwrap_or_default();
+        assert!(summary.starts_with(reason), "{summary}");
+        assert_eq!(self.plan_status, WorkStatus::Blocked);
+        assert_eq!(self.run.status, RunStatus::Failed, "{:?}", self.run);
+    }
+
+    fn assert_completed(&self, summary: &str) {
+        assert_eq!(self.task.status, WorkStatus::Completed, "{:?}", self.task);
+        assert_eq!(self.task.summary.as_deref(), Some(summary));
+        assert_eq!(self.plan_status, WorkStatus::Completed);
+        assert_eq!(self.run.status, RunStatus::Completed, "{:?}", self.run);
+    }
+}
+
+impl Fixture {
+    /// Run a one-task plan on a [`Replier`] of `turns`, with `validation` as its commands.
+    async fn run_replies(
+        &self,
+        turns: &[(&'static str, &'static str)],
+        validation: &[String],
+    ) -> anyhow::Result<Replied> {
+        let plan = self
+            .plan(
+                "chore",
+                Some(json!({ "run": { "validationCommands": validation } })),
+            )
+            .await?;
+        let driver = Replier::new(turns);
+        let (run, _) = self.run(plan, "replier", driver.clone(), None).await?;
+        let mut tasks = self.store.list_tasks(plan).await?;
+        Ok(Replied {
+            plan,
+            run,
+            plan_status: self.store.get_plan(plan).await?.context("no plan")?.status,
+            task: tasks.pop().context("no task")?,
+            asked: driver.asked(),
+        })
+    }
+
+    /// A validation command that counts its runs, outside the worktree, then runs `then`.
+    fn counted(&self, then: &str) -> String {
+        format!("echo ran >> '{}'; {then}", self.validated().display())
+    }
+
+    fn validated(&self) -> PathBuf {
+        self.root.join("validated")
+    }
+
+    fn validations(&self) -> usize {
+        std::fs::read_to_string(self.validated()).map_or(0, |text| text.lines().count())
+    }
+}
+
+#[tokio::test]
+async fn a_task_its_agent_reports_blocked_ends_blocked() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let ended = fx
+        .run_replies(
+            &[(
+                "",
+                "**BLOCKED:** PR 12 is not merged yet\n\nMerge it first.",
+            )],
+            &[fx.counted("true")],
+        )
+        .await?;
+    ended.assert_blocked("PR 12 is not merged yet\n\nMerge it first.");
+    assert_eq!(fx.validations(), 0);
+    let output = fx.output_text(ended.plan).await?;
+    assert!(
+        output.contains("[loop] the agent reported the task blocked: PR 12 is not merged yet"),
+        "{output}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_reported_block_stashes_what_the_agent_changed() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let ended = fx
+        .run_replies(&[("echo half > half.txt", "BLOCKED: no access")], &[])
+        .await?;
+    ended.assert_blocked("no access");
+    let repo = fx.root.join("repo");
+    let stashes = git_out(&repo, &["stash", "list"])?;
+    assert!(
+        stashes.contains(&format!("ot-loop {}", ended.task.id)),
+        "{stashes}"
+    );
+    let commits = git_out(&repo, &["rev-list", "--count", "--branches"])?;
+    assert_eq!(commits.trim(), "1", "only the repository's first commit");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_blocked_fix_turn_blocks_the_task_without_validating_again() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let ended = fx
+        .run_replies(
+            &[
+                ("echo work > work.txt", "Did it."),
+                ("", "BLOCKED: the check needs a key I do not have"),
+            ],
+            &[fx.counted("false")],
+        )
+        .await?;
+    ended.assert_blocked("the check needs a key I do not have");
+    assert_eq!(ended.asked, 2, "the task's turn and its fix turn");
+    assert_eq!(fx.validations(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_reply_that_only_mentions_blocked_completes_the_task() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    for reply in [
+        "Tasks can now end BLOCKED: see the runner.",
+        "Did it.\nBLOCKED: is the prefix now.",
+    ] {
+        let ended = fx
+            .run_replies(&[("echo work > work.txt", reply)], &[])
+            .await?;
+        ended.assert_completed(reply);
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_landed_commit_whose_row_is_missing_is_recorded_on_resume() -> anyhow::Result<()> {
     let fx = Fixture::new().await?;
@@ -1747,5 +1954,237 @@ async fn a_landed_commit_whose_row_is_missing_is_recorded_on_resume() -> anyhow:
     let recorded = fx.store.task_commits(task.id).await?;
     let shas: Vec<&str> = recorded.iter().map(|c| c.sha.as_str()).collect();
     assert_eq!(shas, [sha.as_str()]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_task_that_changes_nothing_and_reports_no_block_completes() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let ended = fx
+        .run_replies(&[("", "Already in place.")], &[fx.counted("true")])
+        .await?;
+    ended.assert_completed("Already in place.");
+    assert_eq!(fx.validations(), 1);
+    Ok(())
+}
+
+/// How a run of a many-task plan on a [`Replier`] ended.
+struct Shipped {
+    run: ot_store::domain::PlanRun,
+    plan_status: WorkStatus,
+    tasks: Vec<ot_store::domain::Task>,
+    opened: Vec<ot_loop::FakePullRequest>,
+    asked: usize,
+}
+
+impl Shipped {
+    /// The run failed on `reason`, and its one pull request is a draft recorded on it, whose body
+    /// names the blocked task `title`.
+    fn assert_draft(&self, title: &str, reason: &str) -> anyhow::Result<()> {
+        let [pr] = self.opened.as_slice() else {
+            anyhow::bail!("expected one pull request: {:?}", self.opened);
+        };
+        assert!(pr.request.draft);
+        let body = &pr.request.body;
+        assert!(body.contains(title) && body.contains(reason), "{body}");
+        let run = &self.run;
+        assert_eq!(run.status, RunStatus::Failed, "{run:?}");
+        let settled = run.settled_reason.as_deref().unwrap_or_default();
+        assert!(settled.contains(reason), "{settled}");
+        assert_eq!(run.pr_number, Some(pr.number));
+        assert_eq!(run.head_sha.as_deref(), Some(pr.request.head_sha.as_str()));
+        assert_eq!(self.plan_status, WorkStatus::Blocked);
+        Ok(())
+    }
+
+    fn statuses(&self) -> Vec<WorkStatus> {
+        self.tasks.iter().map(|task| task.status).collect()
+    }
+}
+
+impl Fixture {
+    /// A plan of `tasks`, in order, with `run_config`.
+    async fn plan_of(
+        &self,
+        tasks: &[&str],
+        run_config: Option<serde_json::Value>,
+    ) -> anyhow::Result<PlanId> {
+        let plan = self.plan("chore", run_config).await?;
+        for task in self.store.list_tasks(plan).await? {
+            self.store.delete_task(task.id).await?;
+        }
+        for title in tasks {
+            self.store.create_task(NewTask::new(plan, *title)).await?;
+        }
+        Ok(plan)
+    }
+
+    /// Run `plan` on a [`Replier`] of `turns`. `before` runs once the run exists, before its job.
+    async fn run_plan_replies(
+        &self,
+        plan: PlanId,
+        turns: &[(&'static str, &'static str)],
+        before: impl AsyncFnOnce(&ot_store::domain::PlanRun) -> anyhow::Result<()>,
+    ) -> anyhow::Result<Shipped> {
+        let driver = Replier::new(turns);
+        let forge = Arc::new(FakeForge::new(None));
+        let run = PlanRuns::new(self.store.clone(), self.jobs.clone())
+            .start(
+                plan,
+                StartOptions {
+                    driver: Some("replier".to_owned()),
+                    ..StartOptions::default()
+                },
+            )
+            .await?;
+        before(&run).await?;
+        let lease = self.jobs.claim("test").await?.context("nothing to claim")?;
+        PlanRunner::new(
+            self.store.clone(),
+            RunnerConfig::new(self.worktrees()),
+            Drivers::default().with("replier", driver.clone()),
+            Arc::new(ForgeRegistry::fake_with(self.store.clone(), forge.clone())),
+        )
+        .with_account_resolver(AccountResolver::fixed(AgentAccount::unattributed(
+            UnattributedReason::Unsupported,
+        )))
+        .handle(lease.job, CancellationToken::new())
+        .await
+        .map_err(|err| anyhow::anyhow!("{err:?}"))?;
+        Ok(Shipped {
+            run: self.store.get_run(run.id).await?.context("run gone")?,
+            plan_status: self.store.get_plan(plan).await?.context("no plan")?.status,
+            tasks: self.store.list_tasks(plan).await?,
+            opened: forge.opened(),
+            asked: driver.asked(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_reported_block_ships_the_tasks_before_it_as_a_draft() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let plan = fx.plan_of(&["First", "Measure it", "Third"], None).await?;
+    let ended = fx
+        .run_plan_replies(
+            plan,
+            &[
+                ("echo one > one.txt", "Did it."),
+                ("echo half > half.txt", "BLOCKED: PR 12 is not merged yet"),
+            ],
+            async |_| Ok(()),
+        )
+        .await?;
+
+    ended.assert_draft("Measure it", "PR 12 is not merged yet")?;
+    assert_eq!(
+        ended.statuses(),
+        [
+            WorkStatus::Completed,
+            WorkStatus::Blocked,
+            WorkStatus::Pending
+        ]
+    );
+    assert_eq!(ended.asked, 2, "the third task is not worked");
+    let branch = ended.run.branch.context("no branch")?;
+    let shipped = git_out(
+        &fx.root.join("repo"),
+        &["diff", "--name-only", "main", &branch],
+    )?;
+    assert_eq!(shipped, "one.txt");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_reported_block_with_nothing_committed_opens_no_pull_request() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let plan = fx.plan_of(&["Only"], None).await?;
+    let ended = fx
+        .run_plan_replies(plan, &[("", "BLOCKED: no access")], async |_| Ok(()))
+        .await?;
+
+    assert!(ended.opened.is_empty(), "{:?}", ended.opened);
+    assert_eq!(ended.run.status, RunStatus::Failed, "{:?}", ended.run);
+    let reason = ended.run.settled_reason.unwrap_or_default();
+    assert!(reason.ends_with("blocked: no access"), "{reason}");
+    assert_eq!(ended.run.pr_number, None);
+    assert_eq!(ended.plan_status, WorkStatus::Blocked);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_rerun_that_is_blocked_ships_what_an_earlier_run_left() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let plan = fx.plan("chore", None).await?;
+    let first = run_failing_at_the_squash(&fx, plan, StartOptions::default()).await?;
+    fx.store.create_task(NewTask::new(plan, "Do more")).await?;
+
+    let ended = fx
+        .run_plan_replies(plan, &[("", "BLOCKED: no access")], async |_| Ok(()))
+        .await?;
+
+    ended.assert_draft("Do more", "no access")?;
+    assert_eq!(ended.run.branch, first.branch);
+    let branch = ended.run.branch.context("no branch")?;
+    let shipped = git_out(
+        &fx.root.join("repo"),
+        &["diff", "--name-only", "main", &branch],
+    )?;
+    assert_eq!(shipped, "work.txt");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_reported_block_then_a_red_final_gate_fails_the_run() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let gate = json!({ "run": { "finalValidationCommands": ["echo gate-marker; false"] } });
+    let plan = fx.plan_of(&["First", "Second"], Some(gate)).await?;
+    let ended = fx
+        .run_plan_replies(
+            plan,
+            &[
+                ("echo one > one.txt", "Did it."),
+                ("", "BLOCKED: no access"),
+                ("", "I could not fix it."),
+            ],
+            async |_| Ok(()),
+        )
+        .await?;
+
+    ended.assert_draft("Second", "no access")?;
+    assert_eq!(ended.asked, 3, "the gate got its fix turn");
+    let reason = ended.run.settled_reason.unwrap_or_default();
+    assert!(reason.contains("final validation failed"), "{reason}");
+    Ok(())
+}
+
+/// otd restarted while the blocked run was shipping: the next attempt ships it too, rather than
+/// going on to the tasks after the block.
+#[tokio::test]
+async fn an_attempt_resumed_after_a_reported_block_works_no_later_task() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let plan = fx.plan_of(&["First", "Second"], None).await?;
+    let tasks = fx.store.list_tasks(plan).await?;
+    let ended = fx
+        .run_plan_replies(plan, &[], async |run| {
+            fx.store.start_run(run.id).await?;
+            let mut patch = TaskPatch::status(WorkStatus::Blocked);
+            patch.summary = Patch::Set("no access\n\nAsk for it.".to_owned());
+            fx.store.update_task(tasks[0].id, patch).await?;
+            let blocked = PlanPatch {
+                status: Some(WorkStatus::Blocked),
+                ..PlanPatch::default()
+            };
+            fx.store.update_plan(plan, blocked).await?;
+            Ok(())
+        })
+        .await?;
+
+    assert_eq!(ended.asked, 0);
+    assert_eq!(ended.statuses(), [WorkStatus::Blocked, WorkStatus::Pending]);
+    assert_eq!(ended.run.status, RunStatus::Failed, "{:?}", ended.run);
+    let reason = ended.run.settled_reason.unwrap_or_default();
+    assert!(reason.ends_with("blocked: no access"), "{reason}");
+    assert_eq!(ended.plan_status, WorkStatus::Blocked);
     Ok(())
 }

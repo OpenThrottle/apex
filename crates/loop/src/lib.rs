@@ -8,6 +8,7 @@
 //! [`StubPlanRunner`] instead, which only moves task statuses.
 
 mod availability;
+mod blocked;
 mod browser_sites;
 mod commands;
 mod config;

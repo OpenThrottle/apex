@@ -5,7 +5,7 @@
 //!
 //! A task's title picks what the stand-in does: `MODE_FAIL` exits with an error (the run fails),
 //! `MODE_FLAKY` fails until [`Rig::fix_flaky`], `MODE_HANG` sleeps (the run stays open until
-//! cancelled), `MODE_SLOW` succeeds after a second, anything else succeeds at once.
+//! cancelled), `MODE_BLOCK` reports its task blocked, `MODE_SLOW` succeeds after a second, anything else succeeds at once.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -31,6 +31,9 @@ const PATIENCE: Duration = Duration::from_secs(90);
 
 const SUCCESS: &str = r#"{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"s","total_cost_usd":0}"#;
 
+/// The stand-in's `MODE_BLOCK` answer.
+const BLOCKED: &str = r#"{"type":"result","subtype":"success","is_error":false,"result":"BLOCKED: no access","session_id":"s","total_cost_usd":0}"#;
+
 fn git_in(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
     let out = Command::new("git")
         .arg("-C")
@@ -48,6 +51,7 @@ fn git_in(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
 }
 
 /// The stand-in `claude`: every call is logged; a prompt with `MODE_FAIL` fails, one with
+/// `MODE_BLOCK` reports its task blocked, one with
 /// `MODE_FLAKY` fails until the fixed file exists, `MODE_HANG` sleeps, any other writes a file
 /// (only inside a run's worktree) and succeeds,
 /// `MODE_SLOW` after a second, `MODE_GATE` once the gate file exists. `MODE_CONFLICT` writes
@@ -56,7 +60,7 @@ fn stand_in(base: &Path) -> anyhow::Result<PathBuf> {
     use std::os::unix::fs::PermissionsExt as _;
     let script = base.join("fake-claude");
     let body = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\ncase \"$*\" in\n  *MODE_FAIL*) exit 3 ;;\n  *MODE_FLAKY*) [ -f '{fixed}' ] || exit 3 ;;\n  *MODE_HANG*) exec sleep 120 ;;\n  *MODE_SLOW*) sleep 1 ;;\nesac\ncase \"$*\" in\n  *MODE_GATE*) while [ ! -f '{gate}' ]; do sleep 0.05; done ;;\nesac\ncase \"$PWD\" in\n  */worktrees/*) case \"$*\" in\n      *MODE_CONFLICT*) printf 'from the loop\\n' > shared.txt ;;\n      *) printf 'work by %s\\n' \"$$\" > \"work-$$.txt\" ;;\n    esac ;;\nesac\nprintf '%s\\n' '{SUCCESS}'\n",
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\ncase \"$*\" in\n  *MODE_FAIL*) exit 3 ;;\n  *MODE_BLOCK*) printf '%s\\n' '{BLOCKED}'; exit 0 ;;\n  *MODE_FLAKY*) [ -f '{fixed}' ] || exit 3 ;;\n  *MODE_HANG*) exec sleep 120 ;;\n  *MODE_SLOW*) sleep 1 ;;\nesac\ncase \"$*\" in\n  *MODE_GATE*) while [ ! -f '{gate}' ]; do sleep 0.05; done ;;\nesac\ncase \"$PWD\" in\n  */worktrees/*) case \"$*\" in\n      *MODE_CONFLICT*) printf 'from the loop\\n' > shared.txt ;;\n      *) printf 'work by %s\\n' \"$$\" > \"work-$$.txt\" ;;\n    esac ;;\nesac\nprintf '%s\\n' '{SUCCESS}'\n",
         log = base.join("calls.log").display(),
         gate = base.join("gate").display(),
         fixed = base.join("fixed").display(),
@@ -525,6 +529,49 @@ async fn a_failure_under_stop_stops_the_chain_there() -> anyhow::Result<()> {
     assert_eq!(state(&later, c), Some(ChainEntryState::Queued));
     assert_eq!(rig.service.store().list_runs(c).await?.len(), 0);
     rig.wait_holds(0).await?;
+    Ok(())
+}
+
+/// A run that ends on a block its agent reported ships what came before it, but its entry is not
+/// `DONE`: nothing may stack on partial work.
+#[tokio::test]
+async fn an_entry_whose_agent_reports_a_block_fails_and_keeps_its_pull_request()
+-> anyhow::Result<()> {
+    let rig = Rig::new().await?;
+    let a = rig.plan("First", "Write one").await?;
+    let b = rig.plan("Second", "Write two").await?;
+    let store = rig.service.store();
+    store
+        .create_task(NewTask::new(a, "MODE_BLOCK this one"))
+        .await?;
+    let id = rig.chain(&[a, b], true, OnFailure::Stop).await?;
+    rig.start_workers().await?;
+    store.start_chain(id).await?;
+    let queue = rig
+        .wait_until(id, "the chain to stop", |q| {
+            q.chain.state == ChainState::Stopped
+        })
+        .await?;
+
+    let run = rig.last_run(a).await?;
+    assert_eq!(run.status, RunStatus::Failed, "{run:?}");
+    assert!(run.head_sha.is_some());
+    let blocked = entry(&queue, a)?;
+    assert_eq!(blocked.entry.state, ChainEntryState::Failed);
+    let reason = blocked.entry.failure_reason.as_deref().unwrap_or_default();
+    assert!(reason.contains("no access"), "{reason}");
+    assert!(blocked.entry.pr_number.is_some());
+    assert_eq!(blocked.entry.pr_number, run.pr_number);
+    assert_eq!(state(&queue, b), Some(ChainEntryState::Queued));
+    assert_eq!(store.list_runs(b).await?.len(), 0);
+    // The work ledger has the pull request, though the run failed.
+    let ledger = store.list_artifacts(a).await?;
+    assert!(
+        ledger
+            .iter()
+            .any(|found| found.pr_number == run.pr_number && found.run_id == Some(run.id)),
+        "{ledger:#?}"
+    );
     Ok(())
 }
 
