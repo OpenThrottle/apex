@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use ot_agents::browser_grant::BrowserGrants;
 use ot_api::domain::{SettingKey, SettingsScope, expand_home};
 use ot_api::{
     ApiError, BrowserEndpoint, BrowserInstall, BrowserLocation, BrowserOpened, BrowserStatus,
@@ -16,6 +17,16 @@ use ot_browser::{BrowserHost, Error, Opened};
 
 use crate::Service;
 use crate::rpc::store_error;
+
+/// Whether a loop run can be offered the browser: one is installed.
+#[derive(Debug)]
+pub(crate) struct Installed(pub(crate) BrowserHost);
+
+impl ot_loop::BrowserCheck for Installed {
+    fn installed(&self) -> bool {
+        self.0.installed()
+    }
+}
 
 /// How long `browser.ensure` waits for `DevToolsActivePort` to appear.
 const ENSURE_WAIT: Duration = Duration::from_secs(10);
@@ -38,6 +49,13 @@ impl Service {
             BrowserLocation::new(stored, folder.display().to_string()),
             folder,
         ))
+    }
+
+    /// The grants that hold a run's browser to its own sites (plan 01a2631d): the table
+    /// `browser.ensure` answers from, shared with the runners.
+    #[must_use]
+    pub fn browser_grants(&self) -> BrowserGrants {
+        self.mcp.browser_grants.clone()
     }
 
     /// The `browser.allowedSites` setting: empty when unset.
@@ -110,7 +128,19 @@ impl Service {
     /// Start the browser on the profile when it is not running and return its DevTools port. A fresh
     /// launch writes `DevToolsActivePort` a moment later, so this waits for it. A port file left by
     /// a browser that has since quit is removed first, so it cannot be mistaken for the new one.
-    pub(crate) async fn browser_ensure_now(&self) -> RpcResult<BrowserEndpoint> {
+    ///
+    /// With a run's `grant`, the sites it was issued for come back too; one that is not live is
+    /// refused before any browser starts.
+    pub(crate) async fn browser_ensure_now(
+        &self,
+        grant: Option<String>,
+    ) -> RpcResult<BrowserEndpoint> {
+        let run_sites = match grant {
+            Some(grant) => Some(self.browser_grants().sites(&grant).ok_or_else(|| {
+                ApiError::Invalid("this run's access to the browser has ended".to_owned())
+            })?),
+            None => None,
+        };
         let (_, folder) = self.browser_location().await?;
         let host = self.config.browser.clone();
         let target = folder.clone();
@@ -124,6 +154,7 @@ impl Service {
                 return Ok(BrowserEndpoint {
                     port,
                     allowed_sites: self.browser_allowed_sites().await?,
+                    run_sites,
                 });
             }
             if tokio::time::Instant::now() >= deadline {

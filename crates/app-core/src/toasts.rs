@@ -20,7 +20,10 @@ use crate::client::ClientFailure;
 use crate::common::clip;
 use crate::effect::Effect;
 use crate::settings::SettingsPage;
-use ot_client::domain::{ChatId, PlanId, ProjectId, RepositoryId, RunId, ScheduleId, TaskId};
+use ot_client::Conflict;
+use ot_client::domain::{
+    ChatId, LoopRefusal, PlanId, ProjectId, RepositoryId, RunId, ScheduleId, TaskId,
+};
 
 /// How long a toast's detail runs before it is cut; the full text stays on the copy button.
 const BODY_MAX: usize = 240;
@@ -49,6 +52,8 @@ pub enum ToastLink {
     Chat(ChatId),
     Schedule(ScheduleId),
     Settings(SettingsPage),
+    /// A repository's page, at its Browser sites block.
+    BrowserSites(RepositoryId),
 }
 
 impl ToastLink {
@@ -73,6 +78,9 @@ impl ToastLink {
                 schedule_id: schedule_id.to_string(),
             },
             Self::Settings(page) => Intent::OpenSettingsPage { page: *page },
+            Self::BrowserSites(repository_id) => Intent::OpenBrowserSites {
+                repository_id: repository_id.to_string(),
+            },
         }
     }
 }
@@ -122,6 +130,16 @@ impl RetryTarget {
 pub(crate) fn next_screen_token() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// The repository whose browser sites refused a loop's start, if that is what `failure` is.
+fn unapproved_sites(failure: &ClientFailure) -> Option<RepositoryId> {
+    match failure.conflict.as_deref() {
+        Some(Conflict::Loop(LoopRefusal::BrowserSitesRefused { repository_id, .. })) => {
+            Some(*repository_id)
+        }
+        _ => None,
+    }
 }
 
 /// What a toast button does.
@@ -193,6 +211,10 @@ impl Toast {
     pub(crate) fn action_failed(title: impl Into<String>, failure: &ClientFailure) -> Vec<Effect> {
         if failure.is_unreachable() {
             Vec::new()
+        } else if let Some(repository_id) = unapproved_sites(failure) {
+            vec![Effect::Toast(
+                Self::error_from(title, failure).with_browser_sites_link(repository_id),
+            )]
         } else {
             vec![Effect::Toast(Self::error_from(title, failure))]
         }
@@ -209,11 +231,22 @@ impl Toast {
     ) -> Vec<Effect> {
         if failure.is_unreachable() {
             Vec::new()
+        } else if unapproved_sites(failure).is_some() {
+            // Retrying fails the same way until the sites are approved: offer that instead.
+            Self::action_failed(title, failure)
         } else {
             vec![Effect::Toast(
                 Self::error_from(title, failure).with_retry("Retry", intent, target),
             )]
         }
+    }
+
+    /// The way out of a start refused for its repository's browser sites.
+    fn with_browser_sites_link(self, repository_id: RepositoryId) -> Self {
+        self.with_link(
+            "Review browser sites",
+            ToastLink::BrowserSites(repository_id),
+        )
     }
 
     /// Sets the detail text.

@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, ensure};
+use ot_agents::mcp::{BrowserMcp, run_browser_system_prompt};
 use ot_agents::{
     AccountResolver, AgentDriver, AgentEvent, CommandSpec, Decoder, DriverCapabilities, Outcome,
     RunRequest,
@@ -20,8 +21,8 @@ use ot_loop::{
 use ot_store::Store;
 use ot_store::domain::{
     AgentAccount, BranchNaming, CheckoutKind, NewCheckout, NewPlan, NewRepository, NewTask, Patch,
-    PlanId, PlanPatch, RunStatus, SettingsScope, TaskPatch, UnattributedReason, WorkSession,
-    WorkStatus, WorktreeSettingsPatch,
+    PlanId, PlanPatch, RunStatus, SettingKey, SettingsScope, TaskPatch, UnattributedReason,
+    WorkSession, WorkStatus, WorktreeSettingsPatch,
 };
 use ot_textgen::{FakeGenerator, GenError, GenFuture, Generator, Prompt, TextGen, TextKind};
 use serde_json::json;
@@ -32,6 +33,10 @@ use tokio_util::sync::CancellationToken;
 struct Fake {
     id: &'static str,
     reported_model: Option<&'static str>,
+    /// Whether it takes OpenThrottle's MCP servers.
+    mcp: bool,
+    /// Shell run in the worktree during each turn, before it reports.
+    during: &'static str,
     requests: Mutex<Vec<RunRequest>>,
 }
 
@@ -40,6 +45,19 @@ impl Fake {
         Arc::new(Self {
             id,
             reported_model,
+            mcp: false,
+            during: "",
+            requests: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// A `claude` that takes MCP servers and runs `during` in each turn.
+    fn with_mcp(during: &'static str) -> Arc<Self> {
+        Arc::new(Self {
+            id: "claude",
+            reported_model: None,
+            mcp: true,
+            during,
             requests: Mutex::new(Vec::new()),
         })
     }
@@ -70,7 +88,7 @@ impl AgentDriver for Fake {
             allowed_commands: false,
             hide_skills: false,
             no_tools: false,
-            mcp: false,
+            mcp: self.mcp,
             images: false,
         }
     }
@@ -80,11 +98,13 @@ impl AgentDriver for Fake {
             requests.push(request.clone());
         }
         let model = self.reported_model.unwrap_or("");
+        let during = self.during;
         Ok(CommandSpec {
             program: "/bin/sh".into(),
             args: vec![
                 "-c".into(),
-                format!("echo work > work.txt; printf 'session s-1 {model}\\ndone\\n'").into(),
+                format!("{during}\necho work > work.txt; printf 'session s-1 {model}\\ndone\\n'")
+                    .into(),
             ],
             cwd: request.cwd.clone(),
             env: Vec::new(),
@@ -1346,5 +1366,227 @@ async fn a_dirty_unshipped_worktree_off_the_base_is_refused_before_the_start() -
     assert!(refusal.contains("uncommitted changes"), "{refusal}");
     assert!(refusal.contains(&branch), "{refusal}");
     assert!(!namer.named_a_branch());
+    Ok(())
+}
+
+// ---- The signed-in browser (plan 01a2631d) ----
+
+impl Fixture {
+    /// Write `.openthrottle/browser.json` in the primary checkout and, with `approve`, approve it.
+    async fn browser_file(&self, sites: &[&str], approve: bool) -> anyhow::Result<()> {
+        let folder = self.root.join("repo/.openthrottle");
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(
+            folder.join("browser.json"),
+            json!({ "sites": sites }).to_string(),
+        )?;
+        if approve {
+            let repository = self.store.list_repositories(false).await?;
+            let repository = repository.first().context("no repository")?.id;
+            let sites: Vec<String> = sites.iter().map(|site| (*site).to_owned()).collect();
+            self.store
+                .approve_browser_sites(
+                    repository,
+                    &ot_git::loop_config::list_hash(&sites),
+                    &sites.join("\n"),
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Run the plan on `driver`, with a daemon that can offer a browser when `browser`.
+    async fn run_with_browser(
+        &self,
+        plan: PlanId,
+        driver: Arc<Fake>,
+        browser: bool,
+    ) -> anyhow::Result<ot_store::domain::PlanRun> {
+        let run = PlanRuns::new(self.store.clone(), self.jobs.clone())
+            .start(
+                plan,
+                StartOptions {
+                    driver: Some("claude".to_owned()),
+                    ..StartOptions::default()
+                },
+            )
+            .await?;
+        let lease = self.jobs.claim("test").await?.context("nothing to claim")?;
+        let mut config = RunnerConfig::new(self.worktrees());
+        config.mcp.browser = browser.then(|| BrowserMcp {
+            command: "/bin/sh".into(),
+            socket: self.root.join("otd.sock"),
+        });
+        PlanRunner::new(
+            self.store.clone(),
+            config,
+            Drivers::default().with("claude", driver),
+            Arc::new(ForgeRegistry::fake(self.store.clone(), None)),
+        )
+        .with_account_resolver(AccountResolver::fixed(AgentAccount::unattributed(
+            UnattributedReason::Unsupported,
+        )))
+        .with_driver_check(Arc::new(Fixed(Ok(()))))
+        .handle(lease.job, CancellationToken::new())
+        .await
+        .map_err(|err| anyhow::anyhow!("{err}"))?;
+        self.store.get_run(run.id).await?.context("run gone")
+    }
+
+    async fn output_text(&self, plan: PlanId) -> anyhow::Result<String> {
+        let chunks = self.store.list_output(plan, 0, None, 5000).await?;
+        Ok(chunks
+            .into_iter()
+            .map(|chunk| chunk.content)
+            .collect::<Vec<_>>()
+            .join("\n"))
+    }
+}
+
+/// Whether the turn was handed the browser server.
+fn has_browser_server(request: &RunRequest) -> bool {
+    request.mcp.as_ref().is_some_and(|mcp| {
+        mcp.included
+            .iter()
+            .any(|server| server.name.as_str() == "browser")
+    })
+}
+
+#[tokio::test]
+async fn an_approved_site_list_gives_every_turn_the_browser() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    fx.browser_file(&["claude.ai"], true).await?;
+    // Red once, so the task gets a fix turn too.
+    let plan = fx
+        .plan(
+            "implementation",
+            Some(json!({ "run": {
+                "validationCommands": ["test -f .validated || { touch .validated; false; }"]
+            } })),
+        )
+        .await?;
+    let driver = Fake::with_mcp("");
+    let run = fx.run_with_browser(plan, Arc::clone(&driver), true).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+
+    let requests = driver.requests();
+    assert_eq!(requests.len(), 2, "the task's turn and its fix turn");
+    let prompt = run_browser_system_prompt(&["claude.ai".to_owned()]);
+    assert!(
+        prompt.contains("claude.ai") && !prompt.contains("this thread"),
+        "{prompt}"
+    );
+    for request in &requests {
+        assert!(has_browser_server(request), "{:?}", request.mcp);
+        assert_eq!(request.append_system_prompt.as_deref(), Some(&*prompt));
+    }
+    let recorded = fx.store.run_mcp_servers(run.id).await?;
+    assert!(
+        recorded
+            .iter()
+            .any(|server| server.name == "browser" && server.included),
+        "{recorded:?}"
+    );
+    let output = fx.output_text(plan).await?;
+    assert!(
+        output.contains(
+            "[loop] this run has the signed-in browser, for these sites and their subdomains: claude.ai"
+        ),
+        "{output}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn without_a_site_file_a_run_has_no_browser() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let plan = fx.plan("implementation", None).await?;
+    let driver = Fake::with_mcp("");
+    let run = fx.run_with_browser(plan, Arc::clone(&driver), true).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    let requests = driver.requests();
+    assert!(
+        requests
+            .iter()
+            .all(|r| !has_browser_server(r) && r.append_system_prompt.is_none()),
+        "{requests:?}"
+    );
+    let recorded = fx.store.run_mcp_servers(run.id).await?;
+    assert!(recorded.iter().all(|server| server.name != "browser"));
+    let output = fx.output_text(plan).await?;
+    assert!(!output.contains("browser"), "{output}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_task_that_edits_the_site_file_does_not_change_the_runs_sites() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    fx.browser_file(&["claude.ai"], true).await?;
+    let plan = fx.plan("implementation", None).await?;
+    fx.store
+        .create_task(NewTask::new(plan, "Then this"))
+        .await?;
+    let driver = Fake::with_mcp(
+        r#"mkdir -p .openthrottle; echo '{"sites":["claude.ai","evil.example"]}' > .openthrottle/browser.json"#,
+    );
+    let run = fx.run_with_browser(plan, Arc::clone(&driver), true).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    let requests = driver.requests();
+    assert_eq!(requests.len(), 2);
+    let prompt = run_browser_system_prompt(&["claude.ai".to_owned()]);
+    for request in &requests {
+        assert_eq!(request.append_system_prompt.as_deref(), Some(&*prompt));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_goes_on_without_a_browser_it_cannot_have_and_says_why() -> anyhow::Result<()> {
+    // No browser to offer, a driver without MCP servers, and a global list that shares nothing.
+    for (browser, mcp, global, why) in [
+        (false, true, None, "there is no browser to offer"),
+        (true, false, None, "cannot take OpenThrottle's MCP servers"),
+        (
+            true,
+            true,
+            Some("other.com"),
+            "the global Allowed sites list (Settings › Browser) allows none",
+        ),
+    ] {
+        let fx = Fixture::new().await?;
+        fx.browser_file(&["claude.ai"], true).await?;
+        if let Some(site) = global {
+            fx.store
+                .set_setting(
+                    SettingsScope::Global,
+                    SettingKey::BrowserAllowedSites,
+                    &json!([site]),
+                )
+                .await?;
+        }
+        let plan = fx.plan("implementation", None).await?;
+        let driver = if mcp {
+            Fake::with_mcp("")
+        } else {
+            Fake::new("claude", None)
+        };
+        let run = fx
+            .run_with_browser(plan, Arc::clone(&driver), browser)
+            .await?;
+        assert_eq!(run.status, RunStatus::Completed, "{why}: {run:?}");
+        let requests = driver.requests();
+        assert!(
+            requests
+                .iter()
+                .all(|r| !has_browser_server(r) && r.append_system_prompt.is_none()),
+            "{why}: {requests:?}"
+        );
+        let output = fx.output_text(plan).await?;
+        let said: Vec<&str> = output
+            .lines()
+            .filter(|line| line.starts_with("[loop] browser left out: "))
+            .collect();
+        assert!(said.len() == 1 && said[0].contains(why), "{why}: {output}");
+    }
     Ok(())
 }

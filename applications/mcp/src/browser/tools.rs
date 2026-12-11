@@ -6,7 +6,7 @@ use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 use serde_json::json;
 
-use super::session::{MAX_CHARS, TabInfo, not_allowed};
+use super::session::{MAX_CHARS, TabInfo};
 use super::{untrusted, untrusted_from};
 use crate::state::Shared;
 use crate::support::{Outcome, ToolDef, ToolError, ToolResult, tool};
@@ -146,13 +146,16 @@ struct TabArg {
 
 /// `outcome`, led by a line for each host a navigation of the tab was refused for since the last
 /// result, so the agent can tell the user which site it could not reach.
-fn with_blocked(mut outcome: Outcome, hosts: &[String]) -> Outcome {
+fn with_blocked(shared: &Shared, mut outcome: Outcome, hosts: &[String]) -> Outcome {
     if hosts.is_empty() {
         return outcome;
     }
     let notes: Vec<String> = hosts
         .iter()
-        .map(|host| format!("A navigation was blocked: {}.", not_allowed(host)))
+        .map(|host| {
+            let why = shared.browser().refusal(host);
+            format!("A navigation was blocked: {why}.")
+        })
         .collect();
     outcome.text = format!("{}\n{}", notes.join("\n"), outcome.text);
     if let serde_json::Value::Object(data) = &mut outcome.data {
@@ -173,7 +176,11 @@ async fn open(shared: Arc<Shared>, args: Open) -> ToolResult {
         untrusted(&tab.url, &format!("title: {}", tab.title))
     );
     let blocked = shared.browser().take_blocked(Some(&tab.id)).await;
-    Ok(with_blocked(Outcome::new(text, tab_json(&tab)), &blocked))
+    Ok(with_blocked(
+        &shared,
+        Outcome::new(text, tab_json(&tab)),
+        &blocked,
+    ))
 }
 
 async fn read_text(shared: Arc<Shared>, args: ReadText) -> ToolResult {
@@ -184,6 +191,7 @@ async fn read_text(shared: Arc<Shared>, args: ReadText) -> ToolResult {
         .await?;
     let blocked = shared.browser().take_blocked(args.tab.as_deref()).await;
     Ok(with_blocked(
+        &shared,
         Outcome::text_only(untrusted(&page.url, &page.body)),
         &blocked,
     ))
@@ -206,7 +214,7 @@ async fn screenshot(shared: Arc<Shared>, args: Screenshot) -> ToolResult {
     );
     outcome.add_image(shot.data, "image/jpeg");
     let blocked = shared.browser().take_blocked(args.tab.as_deref()).await;
-    Ok(with_blocked(outcome, &blocked))
+    Ok(with_blocked(&shared, outcome, &blocked))
 }
 
 async fn click(shared: Arc<Shared>, args: Click) -> ToolResult {
@@ -226,6 +234,7 @@ async fn click(shared: Arc<Shared>, args: Click) -> ToolResult {
         .await?;
     let blocked = shared.browser().take_blocked(args.tab.as_deref()).await;
     Ok(with_blocked(
+        &shared,
         Outcome::new(format!("Clicked {what}."), json!({ "clicked": what })),
         &blocked,
     ))
@@ -245,6 +254,7 @@ async fn type_text(shared: Arc<Shared>, args: TypeText) -> ToolResult {
     let submitted = args.submit.unwrap_or(false);
     let blocked = shared.browser().take_blocked(args.tab.as_deref()).await;
     Ok(with_blocked(
+        &shared,
         Outcome::new(
             format!(
                 "Typed {} characters{}.",
@@ -279,6 +289,7 @@ async fn list_tabs(shared: Arc<Shared>, _args: NoArgs) -> ToolResult {
         })
         .collect();
     Ok(with_blocked(
+        &shared,
         Outcome::new(
             format!(
                 "{} tab(s); * is the current one.\n{}",
@@ -295,6 +306,7 @@ async fn switch_tab(shared: Arc<Shared>, args: TabArg) -> ToolResult {
     let tab = shared.browser().switch_tab(&shared, &args.tab).await?;
     let blocked = shared.browser().take_blocked(Some(&tab.id)).await;
     Ok(with_blocked(
+        &shared,
         Outcome::new(
             format!(
                 "Switched to tab {}.\n{}",

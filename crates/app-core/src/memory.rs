@@ -50,6 +50,7 @@ mod actions;
 mod chat;
 mod issues;
 pub use issues::DEMO_ISSUE_LOGIN;
+mod browser_sites;
 mod loop_commands;
 mod loops;
 mod mcp;
@@ -162,6 +163,7 @@ struct State {
     multi: multi_repo::MultiRepoState,
     /// Each repository's loop commands: the setting, the file and its approvals.
     loop_commands: loop_commands::LoopCommandsState,
+    browser_sites: browser_sites::BrowserSitesState,
     schedule: scheduling::ScheduleState,
     /// Project actions and their terminals (plan 69db36ec).
     actions_state: actions::ActionState,
@@ -449,6 +451,7 @@ impl MemoryDaemon {
                     chat: chat::ChatState::default(),
                     multi: multi_repo::MultiRepoState::default(),
                     loop_commands: loop_commands::LoopCommandsState::default(),
+                    browser_sites: browser_sites::BrowserSitesState::default(),
                     schedule: scheduling::ScheduleState::default(),
                     actions_state: actions::ActionState::default(),
                     loops: loops::LoopsFake::default(),
@@ -489,6 +492,7 @@ impl MemoryDaemon {
         daemon.seed_multi_repo_chat();
         multi_repo::seed(&mut daemon.state());
         loop_commands::seed(&mut daemon.state());
+        browser_sites::seed(&mut daemon.state());
         skills::seed(&mut daemon.state());
         daemon.seed_schedules();
         daemon.seed_mcp();
@@ -4366,6 +4370,39 @@ impl AppClient for MemoryDaemon {
     ) -> Fallible<WorktreeCommands> {
         self.reach()?;
         self.worktree_revoke_now(repository_id, kind)
+    }
+
+    async fn browser_sites(
+        &self,
+        repository_id: RepositoryId,
+    ) -> Fallible<ot_client::domain::BrowserSites> {
+        self.reach()?;
+        self.browser_sites_now(repository_id)
+    }
+
+    async fn browser_approve_sites(
+        &self,
+        repository_id: RepositoryId,
+        hash: String,
+    ) -> Fallible<ot_client::domain::BrowserSites> {
+        self.reach()?;
+        self.browser_sites_approve_now(repository_id, &hash)
+    }
+
+    async fn browser_revoke_sites(
+        &self,
+        repository_id: RepositoryId,
+    ) -> Fallible<ot_client::domain::BrowserSites> {
+        self.reach()?;
+        self.browser_sites_revoke_now(repository_id)
+    }
+
+    async fn run_mcp_servers(
+        &self,
+        run_id: RunId,
+    ) -> Fallible<Vec<ot_client::domain::RunMcpServer>> {
+        self.reach()?;
+        Ok(self.run_mcp_servers_now(run_id))
     }
 
     async fn loop_commands(&self, repository_id: RepositoryId) -> Fallible<LoopCommands> {

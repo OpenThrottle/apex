@@ -34,9 +34,15 @@ recorded in a plan wins over the ADR it names.
 A link that needs a sign-in (a claude.ai artifact, a dashboard, a ticket) comes back from a plain
 web fetch as an empty shell. Do not guess at the page or rebuild it from other sources: if you have
 the `browser` server's tools (`mcp__browser__*`), open the link and read it with `read_text`, or
-screenshot one element; if you do not, ask the user to turn the browser on for this thread (the
-Browser switch in the composer) and to sign in to the site once, then wait. A blocked host means the
-site is missing from the allowed sites. How it works: [docs/browser.md](docs/browser.md).
+screenshot one element. A blocked host means the site is missing from the allowed sites.
+
+- **In a thread** without those tools, ask the user to turn the browser on for this thread (the
+  Browser switch in the composer) and to sign in to the site once, then wait.
+- **In a loop run** you have them when the repository's `.openthrottle/browser.json` is approved, for
+  the sites it lists. There is nobody to wait for: without the tools, or when the site is refused or
+  asks for a sign-in, say in the task summary that the link could not be read. Do not guess.
+
+How it works: [docs/browser.md](docs/browser.md).
 
 ## Layout
 
@@ -45,6 +51,7 @@ site is missing from the allowed sites. How it works: [docs/browser.md](docs/bro
 | `applications/` | Binaries: `daemon` (`otd`), `app` (`ot-app`), `mcp` (`ot-mcp`), `cli` (`ot`) |
 | `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `toast`, `schedule`, `api`, `store`, `jobs`, `search`, `file-index`, `git`, `import`, `agents`, `textgen`, `loop`, `issues`, `chat`, `usage`, `oauth`, `power`, `terminal`, `browser`, `service`, `client`, `app-core`, `ui`, `design-tokens`, `ffi` |
 | `databases/openthrottle/migrations/` | `sqlx` migrations |
+| `.openthrottle/` | What OpenThrottle reads from this repository: `ot-loop.json` (a loop's commands) and `browser.json` (the sites a loop run's browser may open); each counts only once the user approves it |
 | `native/` | Swift: the generated UniFFI bindings (`native/generated/`) and native app projects |
 | `tests/` | Cross-crate integration tests |
 | `fixtures/replays/` | Recorded agent streams, the agent drivers' spec |
@@ -62,7 +69,7 @@ domain ← api ← {store, jobs, search, agents} ← {loop, chat, usage} ← ser
               api ← client ← app-core ← ui ← app
                      ffi ← {app-core, client}          mcp, cli ← client
       {store, search, git} ← import ← cli (the v1 importer, retired at cutover: ADR-18)
-git ← {loop, chat, import}               (a leaf: running git and creating worktrees, plan 9be2c046)
+domain ← git ← {loop, chat, import}      (running git and creating worktrees, plan 9be2c046)
 markdown ← {app-core, search}      (a leaf with no internal dependencies, ADR-23)
 oauth ← service                    (the OAuth client otd signs in to MCP servers with, plan c95247a4)
 loop ← issues ← service            (issue trackers: the forges' issues, Linear and Jira Cloud, plan 01a2344c)

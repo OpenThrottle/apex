@@ -67,6 +67,7 @@ use crate::repositories::{
     self, RepositoriesInput, RepositoriesScreen, RepositoriesView, RepositoryDetailInput,
     RepositoryDetailScreen, RepositoryDetailView,
 };
+use crate::repository_browser::{self, RepositoryBrowser, RepositoryBrowserInput};
 use crate::repository_skills::{self, RepositorySkillsInput, RepositorySkillsScreen};
 use crate::rewind::RewindInput;
 use crate::route_toolbar::RouteToolbarView;
@@ -96,6 +97,7 @@ use crate::usage::{
 use crate::worktree_settings::{self, WorktreeInput};
 
 mod actions_wiring;
+mod browser_wiring;
 mod dock;
 mod issues_wiring;
 mod loop_wiring;
@@ -565,6 +567,15 @@ pub enum Intent {
 
     /// Something in a repository page's Loop validation section: approve or withdraw a file's
     /// list, or edit the setting.
+    /// Approve or revoke the sites of a repository's `.openthrottle/browser.json`.
+    RepositoryBrowser {
+        repository_id: String,
+        input: RepositoryBrowserInput,
+    },
+    /// Open a repository's page at its Browser sites block.
+    OpenBrowserSites {
+        repository_id: String,
+    },
     LoopValidation {
         repository_id: String,
         input: LoopValidationInput,
@@ -1421,6 +1432,7 @@ pub enum Event {
     Actions(actions::Event),
     /// A repository's loop commands were read or written.
     LoopValidation(loop_validation::Event),
+    RepositoryBrowser(repository_browser::Event),
     /// The terminals of project actions: the list, the focused one's output, a run's answer.
     Terminal(terminal::Event),
     /// A repository's checkouts loaded.
@@ -1943,6 +1955,10 @@ pub struct App {
     actions_settings: Option<ActionsSettings>,
     /// The Loop validation section of the repository page on top.
     loop_validation: Option<LoopValidation>,
+    /// The Browser sites block of the repository page last on top.
+    repository_browser: Option<RepositoryBrowser>,
+    /// That page is on top: coming back to it reads the block again.
+    repository_browser_shown: bool,
     /// The terminals of project actions and their bottom panel.
     terminals: Terminals,
     /// The newest event id seen, status or entity (one log): where the streams resume.
@@ -2087,6 +2103,8 @@ impl App {
             actions: Actions::default(),
             actions_settings: None,
             loop_validation: None,
+            repository_browser: None,
+            repository_browser_shown: false,
             terminals: Terminals::new(std::sync::Arc::clone(&config.terminal_buffers)),
             toasts: toasts::Toasts::new(&config.clock),
             watch: watch::Watch::default(),
@@ -2240,6 +2258,7 @@ impl App {
         self.dock_after_event();
         effects.extend(self.actions_sync());
         effects.extend(self.loop_validation_sync());
+        effects.extend(self.repository_browser_sync());
         effects.extend(self.new_thread_sync());
         if !self.history.moved && self.stack != before {
             self.history.record(before.clone(), scroll_before);
@@ -2347,6 +2366,7 @@ impl App {
             }
             Event::Actions(event) => self.actions_event(event),
             Event::LoopValidation(event) => self.loop_validation_event(event),
+            Event::RepositoryBrowser(event) => self.repository_browser_event(event),
             Event::Terminal(event) => {
                 let mut effects = self.terminals.update(event);
                 effects.extend(self.first_shell());
@@ -2905,6 +2925,7 @@ impl App {
             let known = self.catalog.repository(id);
             effects.extend(repository.update(repositories::Event::Refresh, known));
             effects.extend(self.loop_validation_refresh());
+            effects.extend(self.repository_browser_refresh());
             // Its MCP block (and `.mcp.json` scan) too: opened offline, it asked for nothing.
             effects.extend(self.settings.mcp_opened_for_repository(id));
             let online = self.online();
@@ -2928,6 +2949,9 @@ impl App {
         effects.extend(self.add.reconnected());
         effects.extend(self.actions.reconnect());
         if let Some(model) = self.loop_validation.as_mut() {
+            model.reconnect();
+        }
+        if let Some(model) = self.repository_browser.as_mut() {
             model.reconnect();
         }
         effects.extend(self.terminals.reconnect());
@@ -3393,6 +3417,7 @@ impl App {
             // A repository's loop commands and their approvals change with it.
             if let ot_client::domain::SettingsScope::Repository(id) = scope {
                 effects.extend(self.loop_validation_changed(id));
+                effects.extend(self.repository_browser_changed(id));
             }
             effects.push(Effect::Persist);
             return effects;
@@ -4159,6 +4184,16 @@ impl App {
                 }
                 Err(_) => Vec::new(),
             },
+            Intent::OpenBrowserSites { repository_id } => repository_id
+                .parse()
+                .map_or_else(|_| Vec::new(), |id| self.open_browser_sites(id)),
+            Intent::RepositoryBrowser {
+                repository_id,
+                input,
+            } => repository_id.parse().map_or_else(
+                |_| Vec::new(),
+                |id| self.repository_browser_input(id, input),
+            ),
             Intent::OpenProjectEditor { project_id, seed } => {
                 let id = match project_id.map(|text| text.parse::<ProjectId>()) {
                     Some(Ok(id)) => Some(id),
@@ -4226,6 +4261,7 @@ impl App {
                     let mut effects = self.load_catalog();
                     effects.extend(self.repository_intent(repositories::Event::Refresh));
                     effects.extend(self.loop_validation_refresh());
+                    effects.extend(self.repository_browser_refresh());
                     effects
                 }
                 Some(Route::Issues | Route::Issue { .. }) => self
@@ -6095,6 +6131,7 @@ impl App {
         view.refresh_meta();
         view.actions = self.actions_settings_view(id);
         view.loop_validation = self.loop_validation_view(id);
+        view.browser_sites = self.repository_browser_view(id);
         self.fill_skills(&mut view, id);
         view
     }
@@ -6555,7 +6592,9 @@ mod tests {
 
     use super::*;
     use crate::common::Tone;
+    use crate::repositories::RepositoryTab;
     use crate::testing::{plan, run, task};
+    use crate::toasts::{RetryTarget, Toast, ToastAction, ToastLink};
 
     fn app() -> App {
         let mut app = App::new(AppConfig::default(), None, 0);
@@ -9903,6 +9942,9 @@ mod tests {
                 Effect::LoadLoopCommands {
                     repository_id: repository
                 },
+                Effect::LoadRepositoryBrowser {
+                    repository_id: repository
+                },
             ]
         );
         assert_eq!(
@@ -10020,6 +10062,70 @@ mod tests {
         );
         intent(&mut app, Intent::LeaveSettings);
         assert_eq!(screen_name(&app), "search");
+    }
+
+    #[test]
+    fn a_start_refused_for_browser_sites_leads_to_the_repositorys_block() {
+        use ot_client::domain::{LoopRefusal, PlanId, RepositoryId};
+
+        let mut app = app();
+        let repository_id = RepositoryId::new_v7();
+        let failure = ClientFailure::conflict(ot_client::Conflict::Loop(
+            LoopRefusal::BrowserSitesRefused {
+                plan_id: PlanId::new_v7(),
+                repository_id,
+                reason: "the sites have not been approved".to_owned(),
+            },
+        ));
+        // What a refused start raises, with or without a Retry: the way to the block instead.
+        for effects in [
+            Toast::action_failed("Could not start the loop", &failure),
+            Toast::action_failed_retry(
+                "Could not start the run",
+                &failure,
+                Intent::StartRun,
+                RetryTarget::Plan(PlanId::new_v7()),
+            ),
+        ] {
+            let [Effect::Toast(toast)] = effects.as_slice() else {
+                panic!("one toast, got {effects:?}");
+            };
+            let actions = toast.clone().into_spec().actions;
+            assert_eq!(actions[0].label, "Review browser sites");
+            assert_eq!(
+                actions[0].action,
+                ToastAction::Navigate(ToastLink::BrowserSites(repository_id))
+            );
+            assert!(actions.iter().all(|a| a.label != "Retry"));
+        }
+
+        let effects = intent(&mut app, ToastLink::BrowserSites(repository_id).intent());
+        assert!(
+            effects.contains(&Effect::LoadRepositoryBrowser { repository_id }),
+            "{effects:?}"
+        );
+        let ScreenView::RepositoryDetail { view } = app.view().screen else {
+            panic!("the repository page, got {}", screen_name(&app));
+        };
+        assert_eq!(view.tab, RepositoryTab::AgentSetup);
+        assert_eq!(view.browser_sites.reveal, 1);
+
+        // Left and come back to: read again, and not scrolled to again.
+        intent(&mut app, Intent::OpenTab { tab: Tab::Usage });
+        let effects = intent(
+            &mut app,
+            Intent::OpenRepository {
+                repository_id: repository_id.to_string(),
+            },
+        );
+        assert!(
+            effects.contains(&Effect::LoadRepositoryBrowser { repository_id }),
+            "{effects:?}"
+        );
+        let ScreenView::RepositoryDetail { view } = app.view().screen else {
+            panic!("the repository page, got {}", screen_name(&app));
+        };
+        assert_eq!(view.browser_sites.reveal, 0);
     }
 
     #[test]

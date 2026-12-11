@@ -3,7 +3,7 @@
 //! the stalled task's notice. Pure functions, so the screen only gathers the inputs and both UIs
 //! draw the result.
 
-use ot_client::domain::{PlanRun, RunStatus, UnixMillis};
+use ot_client::domain::{PlanRun, RunMcpServer, RunStatus, UnixMillis};
 
 use crate::common::Tone;
 use crate::plan_layout::primary_label;
@@ -132,6 +132,25 @@ pub fn facts(
     out
 }
 
+/// Whether `run` had the signed-in browser, and for which sites, from the MCP servers it
+/// recorded.
+#[must_use]
+pub fn browser_fact(run: &PlanRun, servers: &[RunMcpServer]) -> FactView {
+    let browser = servers
+        .iter()
+        .find(|server| server.name == "browser" && server.included && !server.sites.is_empty());
+    match browser {
+        Some(browser) => {
+            let mut fact = FactView::new("Browser", browser.sites.join(", "));
+            fact.detail = Some("Signed in; subdomains included".to_owned());
+            fact
+        }
+        // A live run records its servers as it starts.
+        None if servers.is_empty() && !run.status.is_settled() => muted("Browser", "Not recorded"),
+        None => muted("Browser", "Not given to this run"),
+    }
+}
+
 fn muted(label: &str, value: &str) -> FactView {
     let mut fact = FactView::new(label, value);
     fact.muted = true;
@@ -255,10 +274,42 @@ pub fn stalled_notice(
 
 #[cfg(test)]
 mod tests {
-    use ot_client::domain::PlanId;
+    use ot_client::domain::{PlanId, RunId};
 
     use super::*;
     use crate::testing::run;
+
+    fn server(name: &str, sites: &[&str]) -> RunMcpServer {
+        RunMcpServer {
+            run_id: RunId::new_v7(),
+            name: name.to_owned(),
+            included: true,
+            skip_reason: None,
+            repository_transport: false,
+            sites: sites.iter().map(|s| (*s).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn the_browser_fact_names_the_sites_or_says_the_run_had_none() {
+        let mut run = run(PlanId::new_v7(), RunStatus::Completed);
+        let with = browser_fact(
+            &run,
+            &[
+                server("openthrottle", &[]),
+                server("browser", &["claude.ai", "example.com"]),
+            ],
+        );
+        assert_eq!(with.value, "claude.ai, example.com");
+        assert!(!with.muted);
+
+        let without = browser_fact(&run, &[server("openthrottle", &[])]);
+        assert_eq!(without.value, "Not given to this run");
+        assert!(without.muted);
+
+        run.status = RunStatus::InProgress;
+        assert_eq!(browser_fact(&run, &[]).value, "Not recorded");
+    }
 
     const NOW: i64 = 1_000_000;
 

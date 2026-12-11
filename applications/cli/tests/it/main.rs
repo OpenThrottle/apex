@@ -2,6 +2,7 @@
 
 #[path = "../../../../tests/support/bins.rs"]
 mod bins;
+mod browser;
 mod hook;
 mod loop_cmd;
 mod skill_usage;

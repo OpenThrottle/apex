@@ -1564,6 +1564,27 @@ pub trait AppClient: Send + Sync + 'static {
     ) -> impl Future<Output = Fallible<WorktreeCommands>> + Send;
 
     // ----- a repository's loop commands -----
+    /// The repository's browser sites and their approval (`browser.sites`).
+    fn browser_sites(
+        &self,
+        repository_id: RepositoryId,
+    ) -> impl Future<Output = Fallible<ot_client::domain::BrowserSites>> + Send;
+    /// Approve the site list that hashes to `hash` (`browser.approveSites`).
+    fn browser_approve_sites(
+        &self,
+        repository_id: RepositoryId,
+        hash: String,
+    ) -> impl Future<Output = Fallible<ot_client::domain::BrowserSites>> + Send;
+    /// Withdraw the approval of the site list (`browser.revokeSites`).
+    fn browser_revoke_sites(
+        &self,
+        repository_id: RepositoryId,
+    ) -> impl Future<Output = Fallible<ot_client::domain::BrowserSites>> + Send;
+    /// The MCP servers a run recorded (`run.mcpServers`).
+    fn run_mcp_servers(
+        &self,
+        run_id: RunId,
+    ) -> impl Future<Output = Fallible<Vec<ot_client::domain::RunMcpServer>>> + Send;
     /// The setting and the committed file's lists with their approval (`loopCommands.get`).
     fn loop_commands(
         &self,
@@ -3829,6 +3850,43 @@ impl AppClient for ot_client::Client {
         kind: WorktreeCommandKind,
     ) -> Fallible<WorktreeCommands> {
         OtApiClient::worktree_revoke_command(self, repository_id, kind)
+            .await
+            .map_err(failure)
+    }
+
+    async fn browser_sites(
+        &self,
+        repository_id: RepositoryId,
+    ) -> Fallible<ot_client::domain::BrowserSites> {
+        OtApiClient::browser_sites(self, repository_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn browser_approve_sites(
+        &self,
+        repository_id: RepositoryId,
+        hash: String,
+    ) -> Fallible<ot_client::domain::BrowserSites> {
+        OtApiClient::browser_approve_sites(self, repository_id, hash)
+            .await
+            .map_err(failure)
+    }
+
+    async fn browser_revoke_sites(
+        &self,
+        repository_id: RepositoryId,
+    ) -> Fallible<ot_client::domain::BrowserSites> {
+        OtApiClient::browser_revoke_sites(self, repository_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn run_mcp_servers(
+        &self,
+        run_id: RunId,
+    ) -> Fallible<Vec<ot_client::domain::RunMcpServer>> {
+        OtApiClient::run_mcp_servers(self, run_id)
             .await
             .map_err(failure)
     }

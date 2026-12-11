@@ -2,12 +2,15 @@
 //! the setting in `repository_loop_commands`, and the approvals of the committed file's lists,
 //! which live in `worktree_command_approvals` under the kinds `loopSetup`, `loopValidation` and
 //! `loopFinal` (one current row per (repository, list), keyed on the hash of the list's text).
+//! The approval of the repository's browser site list is a row of the same table, kind
+//! `browserSites`.
 //!
 //! The store only keeps what it is told. Whether a file's list matches an approval is decided by
 //! comparing hashes where the list would run.
 
 use ot_api::domain::{
-    LoopCommandList, LoopCommandsSetting, LoopListKind, RepositoryId, SettingsScope, UnixMillis,
+    BROWSER_SITES_APPROVAL_KIND, LoopCommandList, LoopCommandsSetting, LoopListKind, RepositoryId,
+    SettingsScope, UnixMillis,
 };
 
 use crate::events::{Change, record_change};
@@ -121,16 +124,8 @@ impl Store {
         repository: RepositoryId,
         kind: LoopListKind,
     ) -> Result<Option<String>, StoreError> {
-        let key = repository.to_string();
-        let kind = kind.approval_kind();
-        Ok(sqlx::query_scalar!(
-            r#"SELECT command_hash AS "hash!" FROM worktree_command_approvals
-               WHERE repository_id = ?1 AND kind = ?2"#,
-            key,
-            kind,
-        )
-        .fetch_optional(&self.pool)
-        .await?)
+        self.approved_list_hash(repository, kind.approval_kind())
+            .await
     }
 
     /// Approve exactly the list `text` (whose hash is `list_hash`) for `kind`, replacing any earlier
@@ -143,8 +138,70 @@ impl Store {
         list_hash: &str,
         text: &str,
     ) -> Result<(), StoreError> {
+        self.approve_list(repository, kind.approval_kind(), list_hash, text)
+            .await
+    }
+
+    /// Withdraw the approval of one list. Nothing to withdraw is fine. Records a change event.
+    pub async fn withdraw_loop_list(
+        &self,
+        repository: RepositoryId,
+        kind: LoopListKind,
+    ) -> Result<(), StoreError> {
+        self.withdraw_list(repository, kind.approval_kind()).await
+    }
+
+    /// The hash of the browser site list approved for the repository, if any.
+    pub async fn browser_sites_approved_hash(
+        &self,
+        repository: RepositoryId,
+    ) -> Result<Option<String>, StoreError> {
+        self.approved_list_hash(repository, BROWSER_SITES_APPROVAL_KIND)
+            .await
+    }
+
+    /// Approve exactly the site list `text` (whose hash is `list_hash`), as
+    /// [`approve_loop_list`](Self::approve_loop_list) does a command list.
+    pub async fn approve_browser_sites(
+        &self,
+        repository: RepositoryId,
+        list_hash: &str,
+        text: &str,
+    ) -> Result<(), StoreError> {
+        self.approve_list(repository, BROWSER_SITES_APPROVAL_KIND, list_hash, text)
+            .await
+    }
+
+    /// Withdraw the approval of the site list. Nothing to withdraw is fine. Records a change event.
+    pub async fn revoke_browser_sites(&self, repository: RepositoryId) -> Result<(), StoreError> {
+        self.withdraw_list(repository, BROWSER_SITES_APPROVAL_KIND)
+            .await
+    }
+
+    async fn approved_list_hash(
+        &self,
+        repository: RepositoryId,
+        kind: &str,
+    ) -> Result<Option<String>, StoreError> {
         let key = repository.to_string();
-        let kind_text = kind.approval_kind();
+        Ok(sqlx::query_scalar!(
+            r#"SELECT command_hash AS "hash!" FROM worktree_command_approvals
+               WHERE repository_id = ?1 AND kind = ?2"#,
+            key,
+            kind,
+        )
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    async fn approve_list(
+        &self,
+        repository: RepositoryId,
+        kind: &str,
+        list_hash: &str,
+        text: &str,
+    ) -> Result<(), StoreError> {
+        let key = repository.to_string();
         let now = UnixMillis::now();
         let mut tx = self.begin().await?;
         let found = sqlx::query_scalar!(
@@ -164,7 +221,7 @@ impl Store {
                  command_hash = excluded.command_hash, command = excluded.command,
                  approved_at = excluded.approved_at",
             key,
-            kind_text,
+            kind,
             list_hash,
             text,
             now.0,
@@ -182,20 +239,14 @@ impl Store {
         Ok(())
     }
 
-    /// Withdraw the approval of one list. Nothing to withdraw is fine. Records a change event.
-    pub async fn withdraw_loop_list(
-        &self,
-        repository: RepositoryId,
-        kind: LoopListKind,
-    ) -> Result<(), StoreError> {
+    async fn withdraw_list(&self, repository: RepositoryId, kind: &str) -> Result<(), StoreError> {
         let key = repository.to_string();
-        let kind_text = kind.approval_kind();
         let now = UnixMillis::now();
         let mut tx = self.begin().await?;
         sqlx::query!(
             "DELETE FROM worktree_command_approvals WHERE repository_id = ?1 AND kind = ?2",
             key,
-            kind_text,
+            kind,
         )
         .execute(&mut *tx)
         .await?;

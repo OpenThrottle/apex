@@ -8,6 +8,7 @@
 //! [`StubPlanRunner`] instead, which only moves task statuses.
 
 mod availability;
+mod browser_sites;
 mod commands;
 mod config;
 mod forge;
@@ -33,7 +34,8 @@ use ot_store::{NewRun, Store, StoreError};
 use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;
 
-pub use availability::{DriverCheck, RegistryCheck};
+pub use availability::{BrowserCheck, DriverCheck, RegistryCheck};
+pub use browser_sites::{BrowserSitesError, LoopBrowserSites, loop_browser_sites};
 pub use commands::{
     FILE_APPROVAL_PLACE, ListSource, ResolveError, ResolvedCommands, ResolvedList,
     resolve_loop_commands,

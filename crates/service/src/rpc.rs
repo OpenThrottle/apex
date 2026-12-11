@@ -6,7 +6,7 @@ use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::{SubscriptionResult, async_trait};
 use ot_api::domain::{
     Activity, AddedFolder, AgentClient, AgentClientId, AgentSessionEnd, AgentStatus, AgentTier,
-    ArtifactKind, Attachment, AttachmentId, ChainId, ChainSettings, Chat, ChatAccess,
+    ArtifactKind, Attachment, AttachmentId, BrowserSites, ChainId, ChainSettings, Chat, ChatAccess,
     ChatAgentEvent, ChatChild, ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatIssueLink,
     ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSettledBy, ChatSort, ChatState,
     ChatSubject, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, CloneEvent, CloneStart,
@@ -1118,8 +1118,12 @@ impl OtApiServer for Service {
         self.browser_clear_now().await
     }
 
-    async fn browser_ensure(&self) -> RpcResult<BrowserEndpoint> {
-        self.browser_ensure_now().await
+    async fn browser_ensure(&self, grant: Option<String>) -> RpcResult<BrowserEndpoint> {
+        self.browser_ensure_now(grant).await
+    }
+
+    async fn browser_check_grant(&self, grant: String) -> RpcResult<bool> {
+        Ok(self.browser_grants().sites(&grant).is_some())
     }
 
     async fn pairing_begin(&self) -> RpcResult<PairingInvite> {
@@ -4362,6 +4366,22 @@ impl OtApiServer for Service {
         kind: WorktreeCommandKind,
     ) -> RpcResult<WorktreeCommands> {
         self.worktree_revoke_command_impl(repository_id, kind).await
+    }
+
+    async fn browser_sites(&self, repository_id: RepositoryId) -> RpcResult<BrowserSites> {
+        self.browser_sites_impl(repository_id).await
+    }
+
+    async fn browser_approve_sites(
+        &self,
+        repository_id: RepositoryId,
+        hash: String,
+    ) -> RpcResult<BrowserSites> {
+        self.browser_approve_sites_impl(repository_id, hash).await
+    }
+
+    async fn browser_revoke_sites(&self, repository_id: RepositoryId) -> RpcResult<BrowserSites> {
+        self.browser_revoke_sites_impl(repository_id).await
     }
 
     async fn loop_commands_get(&self, repository_id: RepositoryId) -> RpcResult<LoopCommands> {

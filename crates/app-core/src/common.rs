@@ -342,7 +342,8 @@ fn loop_sentence(refusal: &ot_client::domain::LoopRefusal) -> String {
         LoopRefusal::IllegalTransition { .. }
         | LoopRefusal::TooDeep { .. }
         | LoopRefusal::TooManyChildren { .. }
-        | LoopRefusal::WorktreeRefused { .. } => refusal.to_string(),
+        | LoopRefusal::WorktreeRefused { .. }
+        | LoopRefusal::BrowserSitesRefused { .. } => refusal.to_string(),
     }
 }
 

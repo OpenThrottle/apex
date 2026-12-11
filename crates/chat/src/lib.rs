@@ -40,7 +40,4 @@ pub const CHAT_ID_ENV: &str = "OT_CHAT_ID";
 /// The variable every chat turn's agent process gets with the turn's id.
 pub const CHAT_TURN_ID_ENV: &str = "OT_CHAT_TURN_ID";
 pub use linked_issues::{IssueReader, linked_issue_block, with_linked_issues};
-pub use runner::{
-    BROWSER_SYSTEM_PROMPT, ChatConfig, ChatRunner, ChatTurnPayload, SUMMARY_PROMPT,
-    working_directories,
-};
+pub use runner::{ChatConfig, ChatRunner, ChatTurnPayload, SUMMARY_PROMPT, working_directories};

@@ -1,6 +1,7 @@
 //! One `ot-mcp --browser` process's view of the browser: its connection and the tabs it opened.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -32,6 +33,13 @@ const TEXT_SETTLE_STEP: Duration = Duration::from_millis(1000);
 const TEXT_SETTLE_STEP: Duration = Duration::from_millis(10);
 const TEXT_SETTLE_READS: u32 = 2;
 const TEXT_SETTLE_MAX: Duration = Duration::from_secs(10);
+/// How often a run with tabs open asks `otd` whether its grant is still live.
+#[cfg(not(test))]
+const GRANT_POLL: Duration = Duration::from_secs(2);
+#[cfg(test)]
+const GRANT_POLL: Duration = Duration::from_millis(10);
+/// What a run is told once its grant is over.
+const GRANT_ENDED: &str = "this run's access to the browser has ended";
 /// How many out-of-process frames deep an element is measured through.
 const MAX_FRAME_DEPTH: usize = 8;
 
@@ -52,7 +60,7 @@ struct Tab {
     watcher: AbortHandle,
     /// Hosts this tab's top-level navigations were refused for, not yet told to the agent.
     blocked: Arc<StdMutex<Vec<String>>>,
-    /// The task that answers the tab's paused navigations; only with allowed sites set.
+    /// The task that answers the tab's paused navigations; only with a site list to hold it to.
     guard: Option<AbortHandle>,
 }
 
@@ -128,6 +136,47 @@ pub(super) struct Shot {
     pub(super) data: String,
 }
 
+/// Whose browser this is.
+#[derive(Clone, Default)]
+enum Binding {
+    /// A thread's: the global list only, for as long as the process runs.
+    #[default]
+    Thread,
+    /// A run's, held to its grant (plan 01a2631d): `otd` knows the sites and whether it is live.
+    Run(String),
+    /// A run's whose grant a test ends by hand.
+    #[cfg(test)]
+    Test(Arc<AtomicBool>),
+}
+
+/// The sites an agent may open.
+#[derive(Clone, Default)]
+struct Rules {
+    /// The global list (`browser.allowedSites`). Empty allows any site.
+    global: Vec<String>,
+    /// A run's own list, which a host must match too. Empty allows none; `None` is a thread.
+    run: Option<Vec<String>>,
+}
+
+impl Rules {
+    fn restricts(&self) -> bool {
+        self.run.is_some() || !self.global.is_empty()
+    }
+
+    /// What the agent is told when `host` may not be opened; `None` when it may.
+    fn refusal(&self, host: &str) -> Option<String> {
+        if let Some(run) = &self.run
+            && (run.is_empty() || !ot_client::domain::site_allowed(run, host))
+        {
+            return Some(format!(
+                "{host} is not on the browser's allowed sites: it is not in the repository's \
+                 .openthrottle/browser.json"
+            ));
+        }
+        (!ot_client::domain::site_allowed(&self.global, host)).then(|| not_allowed(host))
+    }
+}
+
 /// The connection to the browser (made on first use) and this process's tabs.
 pub(crate) struct Session {
     /// A DevTools websocket URL to use instead of asking `otd` (tests).
@@ -135,9 +184,11 @@ pub(crate) struct Session {
     settle: StdMutex<Duration>,
     cdp: Mutex<Option<Arc<Cdp>>>,
     tabs: Mutex<Tabs>,
-    /// The sites an agent may open (`browser.allowedSites`), read from `otd` each time a connection
-    /// is made. Empty allows any site.
-    allowed: StdMutex<Vec<String>>,
+    /// Read from `otd` each time a connection is made.
+    rules: StdMutex<Rules>,
+    binding: StdMutex<Binding>,
+    /// The run's grant is over: no call is served again.
+    ended: AtomicBool,
 }
 
 impl std::fmt::Debug for Session {
@@ -153,18 +204,82 @@ impl Session {
             settle: StdMutex::new(SETTLE),
             cdp: Mutex::new(None),
             tabs: Mutex::new(Tabs::default()),
-            allowed: StdMutex::new(Vec::new()),
+            rules: StdMutex::new(Rules::default()),
+            binding: StdMutex::new(Binding::Thread),
+            ended: AtomicBool::new(false),
         }
+    }
+
+    /// Make this a run's browser, held to the grant `token`. It may open nothing until `otd` has
+    /// said what the grant allows.
+    pub(crate) fn hold_to_grant(&self, token: String) {
+        *lock(&self.binding) = Binding::Run(token);
+        lock(&self.rules).run = Some(Vec::new());
     }
 
     /// Allow only `sites` (and their subdomains), as `otd` would report them on connecting.
     #[cfg(test)]
     pub(super) fn restrict_to(&self, sites: &[&str]) {
-        *lock(&self.allowed) = sites.iter().map(|site| (*site).to_owned()).collect();
+        lock(&self.rules).global = sites.iter().map(|site| (*site).to_owned()).collect();
     }
 
-    fn allowed_sites(&self) -> Vec<String> {
-        lock(&self.allowed).clone()
+    /// Make this a run's browser with `sites` as its own list, as `otd` would report them, its
+    /// grant live while `live` is true.
+    #[cfg(test)]
+    pub(super) fn held_to(&self, sites: &[&str], live: Arc<AtomicBool>) {
+        *lock(&self.binding) = Binding::Test(live);
+        lock(&self.rules).run = Some(sites.iter().map(|site| (*site).to_owned()).collect());
+    }
+
+    fn rules(&self) -> Rules {
+        lock(&self.rules).clone()
+    }
+
+    /// What the agent is told about a `host` a navigation was refused for.
+    pub(super) fn refusal(&self, host: &str) -> String {
+        self.rules()
+            .refusal(host)
+            .unwrap_or_else(|| not_allowed(host))
+    }
+
+    /// Whether the run's grant is still live; a thread's browser always is.
+    async fn grant_live(&self, shared: &Shared) -> Result<bool, ToolError> {
+        let binding = lock(&self.binding).clone();
+        match binding {
+            Binding::Thread => Ok(true),
+            Binding::Run(token) => Ok(shared.client().await?.browser_check_grant(token).await?),
+            #[cfg(test)]
+            Binding::Test(live) => Ok(live.load(Ordering::SeqCst)),
+        }
+    }
+
+    /// Refuse a call once the run's grant is over, closing its tabs. Every tool starts here.
+    async fn admit(&self, shared: &Shared) -> Result<(), ToolError> {
+        if !self.ended.load(Ordering::SeqCst) && self.grant_live(shared).await? {
+            return Ok(());
+        }
+        self.end().await;
+        Err(ToolError::new(GRANT_ENDED))
+    }
+
+    /// Close the tabs and serve nothing more.
+    async fn end(&self) {
+        self.ended.store(true, Ordering::SeqCst);
+        self.shutdown().await;
+    }
+
+    /// End the session as soon as its grant does, without waiting for a call. Returns once it has.
+    pub(crate) async fn watch_grant(&self, shared: &Shared) {
+        while !self.ended.load(Ordering::SeqCst) {
+            tokio::time::sleep(GRANT_POLL).await;
+            if self.tabs.lock().await.open.is_empty() {
+                continue;
+            }
+            // An `otd` that does not answer has not said the grant is over: ask again.
+            if matches!(self.grant_live(shared).await, Ok(false)) {
+                self.end().await;
+            }
+        }
     }
 
     /// Use `ws_url` instead of asking `otd` for the browser, and a short settle.
@@ -188,8 +303,17 @@ impl Session {
         let ws_url = match fixed {
             Some(url) => url,
             None => {
-                let endpoint = shared.client().await?.browser_ensure().await?;
-                *lock(&self.allowed) = endpoint.allowed_sites;
+                let grant = match &*lock(&self.binding) {
+                    Binding::Run(token) => Some(token.clone()),
+                    _ => None,
+                };
+                let run = grant.is_some();
+                let endpoint = shared.client().await?.browser_ensure(grant).await?;
+                *lock(&self.rules) = Rules {
+                    global: endpoint.allowed_sites,
+                    // A run told of no list may open nothing, never what a thread may.
+                    run: run.then(|| endpoint.run_sites.unwrap_or_default()),
+                };
                 cdp::browser_ws_url(endpoint.port).await?
             }
         };
@@ -283,11 +407,11 @@ impl Session {
     /// Open `raw` (http or https only) in a new tab of this session and make it current.
     pub(super) async fn open(&self, shared: &Shared, raw: &str) -> Result<TabInfo, ToolError> {
         let url = http_url(raw)?;
+        self.admit(shared).await?;
         let cdp = self.cdp(shared).await?;
-        let sites = self.allowed_sites();
-        let host = url_host(&url);
-        if !ot_client::domain::site_allowed(&sites, &host) {
-            return Err(ToolError::new(not_allowed(&host)));
+        let rules = self.rules();
+        if let Some(why) = rules.refusal(&url_host(&url)) {
+            return Err(ToolError::new(why));
         }
         // A window of its own, opened behind the user's: a tab behind another tab is hidden, and
         // Chrome stops drawing it, so a canvas opened before the agent's next tab never finishes.
@@ -323,9 +447,17 @@ impl Session {
             blocked: Arc::default(),
             guard: None,
         };
-        match self.navigate(&cdp, &mut tab, &url, sites).await {
+        match self.navigate(&cdp, &mut tab, &url, rules).await {
             Ok((url, title)) => {
                 let mut tabs = self.tabs.lock().await;
+                // The grant ended while the page loaded: this tab missed the closing.
+                if self.ended.load(Ordering::SeqCst) {
+                    tab.stop();
+                    let _ = cdp
+                        .send(None, "Target.closeTarget", json!({ "targetId": target_id }))
+                        .await;
+                    return Err(ToolError::new(GRANT_ENDED));
+                }
                 tabs.open.push(tab);
                 tabs.current = Some(target_id.clone());
                 Ok(TabInfo {
@@ -343,7 +475,7 @@ impl Session {
                 // A redirect to a site that is not allowed fails the load: say why, not the
                 // browser's "blocked by client".
                 match lock(&tab.blocked).first() {
-                    Some(host) => Err(ToolError::new(not_allowed(host))),
+                    Some(host) => Err(ToolError::new(self.refusal(host))),
                     None => Err(err),
                 }
             }
@@ -355,7 +487,7 @@ impl Session {
         cdp: &Arc<Cdp>,
         tab: &mut Tab,
         url: &str,
-        sites: Vec<String>,
+        rules: Rules,
     ) -> Result<(String, String), ToolError> {
         let session = tab.session_id.clone();
         let session = session.as_str();
@@ -363,8 +495,8 @@ impl Session {
         cdp.send(Some(session), "Target.setAutoAttach", auto_attach())
             .await?;
         cdp.send(Some(session), "Page.enable", json!({})).await?;
-        if !sites.is_empty() {
-            tab.guard = Some(self.guard(cdp, tab, sites).await?);
+        if rules.restricts() {
+            tab.guard = Some(self.guard(cdp, tab, rules).await?);
         }
         let mut events = cdp.subscribe();
         let started = cdp
@@ -384,14 +516,14 @@ impl Session {
         Ok(info_of(&info))
     }
 
-    /// Hold the tab's top-level navigations to `sites`: each document request is paused, and one
-    /// for the top frame to a host outside the list is failed (and remembered in `tab.blocked`);
-    /// every other one, a subframe's or an allowed host's, goes on. Never used with an empty list.
+    /// Hold the tab's top-level navigations to `rules`: each document request is paused, and one
+    /// for the top frame to a host they refuse is failed (and remembered in `tab.blocked`);
+    /// every other one, a subframe's or an allowed host's, goes on. Never used without a list.
     async fn guard(
         &self,
         cdp: &Arc<Cdp>,
         tab: &Tab,
-        sites: Vec<String>,
+        rules: Rules,
     ) -> Result<AbortHandle, ToolError> {
         let session = tab.session_id.as_str();
         let tree = cdp
@@ -415,7 +547,7 @@ impl Session {
             events,
             session.to_owned(),
             top_frame,
-            sites,
+            rules,
             Arc::clone(&tab.blocked),
         ))
         .abort_handle())
@@ -445,6 +577,7 @@ impl Session {
         tab: Option<&str>,
         max_chars: usize,
     ) -> Result<PageText, ToolError> {
+        self.admit(shared).await?;
         let tab = self.tab(tab).await?;
         let cdp = self.cdp(shared).await?;
         // A script-drawn page (a design canvas in a frame) keeps filling in after its load event,
@@ -665,6 +798,7 @@ impl Session {
         selector: Option<&str>,
         full_page: bool,
     ) -> Result<Shot, ToolError> {
+        self.admit(shared).await?;
         let tab = self.tab(tab).await?;
         let cdp = self.cdp(shared).await?;
         let mut params = json!({ "format": "jpeg", "quality": SHOT_QUALITY });
@@ -746,6 +880,7 @@ impl Session {
         selector: Option<&str>,
         point: Option<(f64, f64)>,
     ) -> Result<String, ToolError> {
+        self.admit(shared).await?;
         let tab = self.tab(tab).await?;
         let cdp = self.cdp(shared).await?;
         let (session, x, y, what) = match (selector, point) {
@@ -792,6 +927,7 @@ impl Session {
         selector: Option<&str>,
         submit: bool,
     ) -> Result<(), ToolError> {
+        self.admit(shared).await?;
         let tab = self.tab(tab).await?;
         let cdp = self.cdp(shared).await?;
         let session = match selector {
@@ -818,6 +954,7 @@ impl Session {
 
     /// This session's tabs, with their current address and title.
     pub(super) async fn list_tabs(&self, shared: &Shared) -> Result<Vec<TabInfo>, ToolError> {
+        self.admit(shared).await?;
         let (open, current) = {
             let tabs = self.tabs.lock().await;
             (tabs.open.clone(), tabs.current.clone())
@@ -856,6 +993,7 @@ impl Session {
 
     /// Make `id` (one of this session's tabs) the current tab and bring it to the front.
     pub(super) async fn switch_tab(&self, shared: &Shared, id: &str) -> Result<TabInfo, ToolError> {
+        self.admit(shared).await?;
         let tab = self.tab(Some(id)).await?;
         let cdp = self.cdp(shared).await?;
         cdp.send(
@@ -877,6 +1015,7 @@ impl Session {
 
     /// Close one of this session's tabs.
     pub(super) async fn close_tab(&self, shared: &Shared, id: &str) -> Result<(), ToolError> {
+        self.admit(shared).await?;
         let tab = self.tab(Some(id)).await?;
         let cdp = self.cdp(shared).await?;
         // Already gone is as good as closed.
@@ -922,8 +1061,8 @@ fn drain_blocked<'a>(tabs: impl Iterator<Item = &'a Tab>) -> Vec<String> {
     hosts
 }
 
-/// What the agent is told when a host is not on the list.
-pub(super) fn not_allowed(host: &str) -> String {
+/// What the agent is told when a host is not on the global list.
+fn not_allowed(host: &str) -> String {
     format!("{host} is not on the browser's allowed sites (Settings › Browser)")
 }
 
@@ -943,7 +1082,7 @@ async fn guard_navigations(
     mut events: broadcast::Receiver<cdp::Event>,
     page: String,
     top_frame: String,
-    sites: Vec<String>,
+    rules: Rules,
     blocked: Arc<StdMutex<Vec<String>>>,
 ) {
     loop {
@@ -965,7 +1104,7 @@ async fn guard_navigations(
             .and_then(Value::as_str)
             .map(url_host)
             .unwrap_or_default();
-        if top && !host.is_empty() && !ot_client::domain::site_allowed(&sites, &host) {
+        if top && !host.is_empty() && rules.refusal(&host).is_some() {
             // Recorded first, so a tool that runs once the page has failed already knows why.
             lock(&blocked).push(host);
             let _ = cdp

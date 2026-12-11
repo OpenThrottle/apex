@@ -36,8 +36,9 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     ("ot-commander", &["ot-domain"]),
     // Schedule rules (plan 9be2c046): the next fire of a schedule spec and its validation. Pure.
     ("ot-schedule", &["ot-domain"]),
-    // Running git and creating worktrees: a leaf shared by ot-loop and ot-chat.
-    ("ot-git", &[]),
+    // Running git, creating worktrees and reading `.openthrottle/` files, shared by ot-loop and
+    // ot-chat. `ot-domain` for how a site entry is normalized (plan 01a2631d).
+    ("ot-git", &["ot-domain"]),
     // The OAuth client otd signs in to MCP servers with (plan c95247a4): HTTP, no internal deps.
     ("ot-oauth", &[]),
     // Waking the Mac for a scheduled run and keeping it awake mid-run (plan 9be2c046): a leaf; the

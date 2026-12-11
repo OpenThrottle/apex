@@ -2,6 +2,7 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures_util::{SinkExt as _, StreamExt as _};
@@ -65,50 +66,68 @@ async fn serve() -> std::io::Result<(SocketAddr, Log, Scripted)> {
     let seen = Arc::clone(&log);
     let scripted: Scripted = Arc::default();
     let on_click = Arc::clone(&scripted);
+    // One browser, any number of clients: their tab ids never collide.
+    let targets = Arc::new(AtomicUsize::new(0));
     tokio::spawn(async move {
-        let Ok((stream, _)) = listener.accept().await else {
-            return;
-        };
-        let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
-            return;
-        };
-        let mut targets = 0;
-        let mut urls: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-        // Sessions with `Fetch` enabled, and the navigation waiting on its paused request.
-        let mut fetching: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let mut waiting: Option<(Value, String, String)> = None;
-        let mut paused_ids = 0;
-        // Isolated worlds made for reading, by context id: the session and frame of each.
-        let mut worlds: Vec<(String, String)> = Vec::new();
-        // Targets brought to the front.
-        let mut activated: std::collections::HashSet<String> = std::collections::HashSet::new();
-        while let Some(Ok(Message::Text(text))) = ws.next().await {
-            let request: Value = serde_json::from_str(text.as_str()).unwrap_or_default();
-            let id = request["id"].clone();
-            let method = request["method"].as_str().unwrap_or_default().to_owned();
-            let params = request["params"].clone();
-            let session = request["sessionId"].as_str().map(str::to_owned);
-            seen.lock().expect("lock").push(Call {
-                session: session.clone(),
-                method: method.clone(),
-                params: params.clone(),
-            });
-            let mut events = Vec::new();
-            let mut error = None;
-            // Sent after the reply: the navigation a paused request was holding.
-            let mut after = Vec::new();
-            let mut defer = false;
-            let result = match method.as_str() {
-                "Target.createTarget" => {
-                    targets += 1;
-                    json!({ "targetId": format!("T{targets}") })
-                }
-                "Target.attachToTarget" => {
-                    json!({ "sessionId": format!("S-{}", params["targetId"].as_str().unwrap_or("")) })
-                }
-                "Target.setAutoAttach" => {
-                    if session.as_deref().is_some_and(|s| s.starts_with("S-")) {
-                        events.push(json!({
+        while let Ok((stream, _)) = listener.accept().await {
+            let client = connection(
+                stream,
+                Arc::clone(&seen),
+                Arc::clone(&on_click),
+                Arc::clone(&targets),
+            );
+            tokio::spawn(client);
+        }
+    });
+    Ok((addr, log, scripted))
+}
+
+/// One client's connection to the fake.
+async fn connection(
+    stream: tokio::net::TcpStream,
+    seen: Log,
+    on_click: Scripted,
+    targets: Arc<AtomicUsize>,
+) {
+    let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
+        return;
+    };
+    let mut urls: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    // Sessions with `Fetch` enabled, and the navigation waiting on its paused request.
+    let mut fetching: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut waiting: Option<(Value, String, String)> = None;
+    let mut paused_ids = 0;
+    // Isolated worlds made for reading, by context id: the session and frame of each.
+    let mut worlds: Vec<(String, String)> = Vec::new();
+    // Targets brought to the front.
+    let mut activated: std::collections::HashSet<String> = std::collections::HashSet::new();
+    while let Some(Ok(Message::Text(text))) = ws.next().await {
+        let request: Value = serde_json::from_str(text.as_str()).unwrap_or_default();
+        let id = request["id"].clone();
+        let method = request["method"].as_str().unwrap_or_default().to_owned();
+        let params = request["params"].clone();
+        let session = request["sessionId"].as_str().map(str::to_owned);
+        seen.lock().expect("lock").push(Call {
+            session: session.clone(),
+            method: method.clone(),
+            params: params.clone(),
+        });
+        let mut events = Vec::new();
+        let mut error = None;
+        // Sent after the reply: the navigation a paused request was holding.
+        let mut after = Vec::new();
+        let mut defer = false;
+        let result = match method.as_str() {
+            "Target.createTarget" => {
+                let target = targets.fetch_add(1, Ordering::SeqCst) + 1;
+                json!({ "targetId": format!("T{target}") })
+            }
+            "Target.attachToTarget" => {
+                json!({ "sessionId": format!("S-{}", params["targetId"].as_str().unwrap_or("")) })
+            }
+            "Target.setAutoAttach" => {
+                if session.as_deref().is_some_and(|s| s.starts_with("S-")) {
+                    events.push(json!({
                             "method": "Target.attachedToTarget",
                             "sessionId": session,
                             "params": {
@@ -117,206 +136,201 @@ async fn serve() -> std::io::Result<(SocketAddr, Log, Scripted)> {
                                 "waitingForDebugger": false
                             }
                         }));
-                    }
-                    json!({})
                 }
-                "Page.navigate" => {
-                    let url = params["url"].as_str().unwrap_or_default().to_owned();
-                    if let Some(s) = &session {
-                        urls.insert(s.clone(), url.clone());
-                    }
-                    if let Some(s) = session.as_ref().filter(|s| fetching.contains(*s)) {
-                        // The request is paused until the client answers it; so is the reply.
-                        paused_ids += 1;
-                        let request_id = format!("nav-{paused_ids}");
-                        let asked = if url.contains("redirects-to-evil") {
-                            "https://evil.test/"
-                        } else {
-                            url.as_str()
-                        };
-                        events.push(paused(s, &request_id, &format!("MAIN-{s}"), asked));
-                        waiting = Some((id.clone(), request_id, s.clone()));
-                        defer = true;
-                        json!({})
-                    } else if url.contains("bad.invalid") {
-                        json!({ "errorText": "net::ERR_NAME_NOT_RESOLVED" })
-                    } else {
-                        events.push(json!({
-                            "method": "Page.loadEventFired", "sessionId": session, "params": {}
-                        }));
-                        json!({ "frameId": "frame" })
-                    }
+                json!({})
+            }
+            "Page.navigate" => {
+                let url = params["url"].as_str().unwrap_or_default().to_owned();
+                if let Some(s) = &session {
+                    urls.insert(s.clone(), url.clone());
                 }
-                "Runtime.evaluate" => {
-                    let expression = params["expression"].as_str().unwrap_or_default();
-                    let on = session.clone().unwrap_or_default();
-                    let url = urls.get(&on).cloned().unwrap_or_default();
-                    let (title, body) = page_for(&url);
-                    let value = if expression.contains("(sel, mode)") {
-                        // ".artboard" is drawn inside the cross-origin frame; "#q" in the page.
-                        let wants_artboard = expression.contains(".artboard");
-                        let here = !expression.contains("nothing")
-                            && if on == "F1" {
-                                wants_artboard
-                            } else {
-                                !wants_artboard
-                            };
-                        if here {
-                            json!({ "found": true, "x": 100, "y": 200, "w": 300, "h": 150,
-                                    "scrollX": 0, "scrollY": 50 })
-                        } else {
-                            json!({ "found": false })
-                        }
-                    } else if let Some(context) = params["contextId"].as_u64() {
-                        let frame = usize::try_from(context)
-                            .ok()
-                            .and_then(|n| worlds.get(n))
-                            .map(|(_, frame)| frame.clone())
-                            .unwrap_or_default();
-                        match frame.as_str() {
-                            "FR1" => {
-                                json!({ "url": "https://x.claudeusercontent.com/", "title": "", "text": "Artboard 1" })
-                            }
-                            "SD1" => {
-                                json!({ "url": "about:srcdoc", "title": "", "text": "Artboard 2 nested" })
-                            }
-                            "SD2" => json!({ "url": "about:srcdoc", "title": "", "text": "   " }),
-                            _ => json!({ "url": url, "title": title, "text": body }),
-                        }
-                    } else if expression.contains("visibilityState") {
-                        // A page at a "background" address is hidden until its tab is activated.
-                        let target = on.strip_prefix("S-").unwrap_or_default();
-                        let hidden = url.contains("background") && !activated.contains(target);
-                        json!({ "url": url, "title": title, "hidden": hidden })
-                    } else if expression.contains("window.scrollX") {
-                        json!({ "x": 0, "y": 5 })
+                if let Some(s) = session.as_ref().filter(|s| fetching.contains(*s)) {
+                    // The request is paused until the client answers it; so is the reply.
+                    paused_ids += 1;
+                    let request_id = format!("nav-{paused_ids}");
+                    let asked = if url.contains("redirects-to-evil") {
+                        "https://evil.test/"
                     } else {
-                        json!({ "url": url, "title": title })
+                        url.as_str()
                     };
-                    json!({ "result": { "type": "object", "value": value } })
+                    events.push(paused(s, &request_id, &format!("MAIN-{s}"), asked));
+                    waiting = Some((id.clone(), request_id, s.clone()));
+                    defer = true;
+                    json!({})
+                } else if url.contains("bad.invalid") {
+                    json!({ "errorText": "net::ERR_NAME_NOT_RESOLVED" })
+                } else {
+                    events.push(json!({
+                        "method": "Page.loadEventFired", "sessionId": session, "params": {}
+                    }));
+                    json!({ "frameId": "frame" })
                 }
-                "Page.getLayoutMetrics" => {
-                    json!({ "cssContentSize": { "width": 1000, "height": 3000 } })
-                }
-                "Page.captureScreenshot" => {
-                    if session.as_deref() == Some("F1") {
-                        error =
-                            Some("Command can only be executed on top-level targets".to_owned());
+            }
+            "Runtime.evaluate" => {
+                let expression = params["expression"].as_str().unwrap_or_default();
+                let on = session.clone().unwrap_or_default();
+                let url = urls.get(&on).cloned().unwrap_or_default();
+                let (title, body) = page_for(&url);
+                let value = if expression.contains("(sel, mode)") {
+                    // ".artboard" is drawn inside the cross-origin frame; "#q" in the page.
+                    let wants_artboard = expression.contains(".artboard");
+                    let here = !expression.contains("nothing")
+                        && if on == "F1" {
+                            wants_artboard
+                        } else {
+                            !wants_artboard
+                        };
+                    if here {
+                        json!({ "found": true, "x": 100, "y": 200, "w": 300, "h": 150,
+                                    "scrollX": 0, "scrollY": 50 })
+                    } else {
+                        json!({ "found": false })
                     }
-                    json!({ "data": "SlBFRw==" })
+                } else if let Some(context) = params["contextId"].as_u64() {
+                    let frame = usize::try_from(context)
+                        .ok()
+                        .and_then(|n| worlds.get(n))
+                        .map(|(_, frame)| frame.clone())
+                        .unwrap_or_default();
+                    match frame.as_str() {
+                        "FR1" => {
+                            json!({ "url": "https://x.claudeusercontent.com/", "title": "", "text": "Artboard 1" })
+                        }
+                        "SD1" => {
+                            json!({ "url": "about:srcdoc", "title": "", "text": "Artboard 2 nested" })
+                        }
+                        "SD2" => json!({ "url": "about:srcdoc", "title": "", "text": "   " }),
+                        _ => json!({ "url": url, "title": title, "text": body }),
+                    }
+                } else if expression.contains("visibilityState") {
+                    // A page at a "background" address is hidden until its tab is activated.
+                    let target = on.strip_prefix("S-").unwrap_or_default();
+                    let hidden = url.contains("background") && !activated.contains(target);
+                    json!({ "url": url, "title": title, "hidden": hidden })
+                } else if expression.contains("window.scrollX") {
+                    json!({ "x": 0, "y": 5 })
+                } else {
+                    json!({ "url": url, "title": title })
+                };
+                json!({ "result": { "type": "object", "value": value } })
+            }
+            "Page.getLayoutMetrics" => {
+                json!({ "cssContentSize": { "width": 1000, "height": 3000 } })
+            }
+            "Page.captureScreenshot" => {
+                if session.as_deref() == Some("F1") {
+                    error = Some("Command can only be executed on top-level targets".to_owned());
                 }
-                // The cross-origin frame F1 is frame FR1, drawn by an iframe at (10, 20) in the page;
-                // a page's own top frame is `MAIN-<its session>`. FR1 holds two sandboxed srcdoc
-                // frames, SD1 and SD2, drawn in its own process.
-                "Page.getFrameTree" => match session.as_deref() {
-                    Some(s) if s.starts_with("S-") => json!({ "frameTree": {
+                json!({ "data": "SlBFRw==" })
+            }
+            // The cross-origin frame F1 is frame FR1, drawn by an iframe at (10, 20) in the page;
+            // a page's own top frame is `MAIN-<its session>`. FR1 holds two sandboxed srcdoc
+            // frames, SD1 and SD2, drawn in its own process.
+            "Page.getFrameTree" => match session.as_deref() {
+                Some(s) if s.starts_with("S-") => json!({ "frameTree": {
                         "frame": { "id": format!("MAIN-{s}") },
                         "childFrames": [{ "frame": { "id": "FR1" } }]
                     } }),
-                    _ => json!({ "frameTree": {
+                _ => json!({ "frameTree": {
                         "frame": { "id": "FR1" },
                         "childFrames": [{ "frame": { "id": "SD1" } }, { "frame": { "id": "SD2" } }]
                     } }),
-                },
-                // A world is made only where the frame is drawn: FR1 out of process, in F1.
-                "Page.createIsolatedWorld" => {
-                    let on = session.clone().unwrap_or_default();
-                    let frame = params["frameId"].as_str().unwrap_or_default().to_owned();
-                    if on.starts_with("S-") && frame == "FR1" {
-                        error = Some("No frame for given id found".to_owned());
-                        json!({})
-                    } else {
-                        worlds.push((on, frame));
-                        json!({ "executionContextId": worlds.len() - 1 })
-                    }
-                }
-                "Fetch.enable" => {
-                    fetching.extend(session.clone());
+            },
+            // A world is made only where the frame is drawn: FR1 out of process, in F1.
+            "Page.createIsolatedWorld" => {
+                let on = session.clone().unwrap_or_default();
+                let frame = params["frameId"].as_str().unwrap_or_default().to_owned();
+                if on.starts_with("S-") && frame == "FR1" {
+                    error = Some("No frame for given id found".to_owned());
                     json!({})
+                } else {
+                    worlds.push((on, frame));
+                    json!({ "executionContextId": worlds.len() - 1 })
                 }
-                "Fetch.continueRequest" | "Fetch.failRequest" => {
-                    if let Some((nav_id, request_id, nav_session)) = waiting.take() {
-                        if params["requestId"] == request_id.as_str() {
-                            if method == "Fetch.failRequest" {
-                                after.push(json!({ "id": nav_id, "result": {
+            }
+            "Fetch.enable" => {
+                fetching.extend(session.clone());
+                json!({})
+            }
+            "Fetch.continueRequest" | "Fetch.failRequest" => {
+                if let Some((nav_id, request_id, nav_session)) = waiting.take() {
+                    if params["requestId"] == request_id.as_str() {
+                        if method == "Fetch.failRequest" {
+                            after.push(json!({ "id": nav_id, "result": {
                                     "frameId": "frame", "errorText": "net::ERR_BLOCKED_BY_CLIENT"
                                 } }));
-                            } else {
-                                after.push(json!({
-                                    "method": "Page.loadEventFired",
-                                    "sessionId": nav_session, "params": {}
-                                }));
-                                after.push(
-                                    json!({ "id": nav_id, "result": { "frameId": "frame" } }),
-                                );
-                            }
                         } else {
-                            waiting = Some((nav_id, request_id, nav_session));
+                            after.push(json!({
+                                "method": "Page.loadEventFired",
+                                "sessionId": nav_session, "params": {}
+                            }));
+                            after.push(json!({ "id": nav_id, "result": { "frameId": "frame" } }));
                         }
+                    } else {
+                        waiting = Some((nav_id, request_id, nav_session));
                     }
+                }
+                json!({})
+            }
+            "DOM.getFrameOwner" => {
+                if session.as_deref().is_some_and(|s| s.starts_with("S-"))
+                    && params["frameId"] == "FR1"
+                {
+                    json!({ "backendNodeId": 7 })
+                } else {
+                    error = Some("Frame with the given id was not found.".to_owned());
                     json!({})
                 }
-                "DOM.getFrameOwner" => {
-                    if session.as_deref().is_some_and(|s| s.starts_with("S-"))
-                        && params["frameId"] == "FR1"
-                    {
-                        json!({ "backendNodeId": 7 })
-                    } else {
-                        error = Some("Frame with the given id was not found.".to_owned());
-                        json!({})
-                    }
-                }
-                "DOM.getBoxModel" => json!({ "model": {
+            }
+            "DOM.getBoxModel" => json!({ "model": {
                     "content": [10.0, 20.0, 610.0, 20.0, 610.0, 320.0, 10.0, 320.0]
                 } }),
-                "DOM.enable" => json!({}),
-                "Target.getTargetInfo" => {
-                    let target = params["targetId"].as_str().unwrap_or_default();
-                    let url = urls
-                        .get(&format!("S-{target}"))
-                        .cloned()
-                        .unwrap_or_default();
-                    json!({ "targetInfo": { "targetId": target, "url": url, "title": page_for(&url).0 } })
-                }
-                "Input.dispatchMouseEvent" => {
-                    if params["type"] == "mouseReleased" {
-                        events.append(&mut on_click.lock().expect("lock"));
-                    }
-                    json!({})
-                }
-                "Target.activateTarget" => {
-                    activated.extend(params["targetId"].as_str().map(str::to_owned));
-                    json!({})
-                }
-                "Page.enable"
-                | "Target.closeTarget"
-                | "Input.insertText"
-                | "Input.dispatchKeyEvent" => {
-                    json!({})
-                }
-                other => {
-                    error = Some(format!("unexpected method {other}"));
-                    json!({})
-                }
-            };
-            for event in events {
-                let _ = ws.send(Message::text(event.to_string())).await;
+            "DOM.enable" => json!({}),
+            "Target.getTargetInfo" => {
+                let target = params["targetId"].as_str().unwrap_or_default();
+                let url = urls
+                    .get(&format!("S-{target}"))
+                    .cloned()
+                    .unwrap_or_default();
+                json!({ "targetInfo": { "targetId": target, "url": url, "title": page_for(&url).0 } })
             }
-            let reply = match error {
-                Some(message) => {
-                    json!({ "id": id, "error": { "code": -32601, "message": message } })
+            "Input.dispatchMouseEvent" => {
+                if params["type"] == "mouseReleased" {
+                    events.append(&mut on_click.lock().expect("lock"));
                 }
-                None => json!({ "id": id, "result": result }),
-            };
-            if !defer {
-                let _ = ws.send(Message::text(reply.to_string())).await;
+                json!({})
             }
-            for message in after {
-                let _ = ws.send(Message::text(message.to_string())).await;
+            "Target.activateTarget" => {
+                activated.extend(params["targetId"].as_str().map(str::to_owned));
+                json!({})
             }
+            "Page.enable"
+            | "Target.closeTarget"
+            | "Input.insertText"
+            | "Input.dispatchKeyEvent" => {
+                json!({})
+            }
+            other => {
+                error = Some(format!("unexpected method {other}"));
+                json!({})
+            }
+        };
+        for event in events {
+            let _ = ws.send(Message::text(event.to_string())).await;
         }
-    });
-    Ok((addr, log, scripted))
+        let reply = match error {
+            Some(message) => {
+                json!({ "id": id, "error": { "code": -32601, "message": message } })
+            }
+            None => json!({ "id": id, "result": result }),
+        };
+        if !defer {
+            let _ = ws.send(Message::text(reply.to_string())).await;
+        }
+        for message in after {
+            let _ = ws.send(Message::text(message.to_string())).await;
+        }
+    }
 }
 
 struct Harness {
@@ -324,6 +338,7 @@ struct Harness {
     tools: Vec<ToolDef>,
     log: Log,
     scripted: Scripted,
+    addr: SocketAddr,
 }
 
 impl Harness {
@@ -344,7 +359,39 @@ impl Harness {
             tools: tools(),
             log,
             scripted,
+            addr,
         })
+    }
+
+    /// A run's session held to `sites`, with `global` as the global list; its grant lasts while
+    /// the flag is true.
+    async fn for_run(sites: &[&str], global: &[&str]) -> anyhow::Result<(Self, Arc<AtomicBool>)> {
+        let run = Self::with_sites(global).await?;
+        let live = Arc::new(AtomicBool::new(true));
+        run.shared.browser().held_to(sites, Arc::clone(&live));
+        Ok((run, live))
+    }
+
+    /// Another session (a thread's) on the same browser.
+    fn beside(&self) -> Self {
+        let shared = Shared::new(PathBuf::from("/nonexistent/otd.sock"), None);
+        shared
+            .browser()
+            .pointed_at(&format!("ws://{}/devtools/browser/fake", self.addr));
+        Self {
+            shared,
+            tools: tools(),
+            log: Arc::clone(&self.log),
+            scripted: Arc::clone(&self.scripted),
+            addr: self.addr,
+        }
+    }
+
+    fn closed(&self) -> Vec<Value> {
+        self.calls("Target.closeTarget")
+            .into_iter()
+            .map(|call| call.params["targetId"].clone())
+            .collect()
     }
 
     /// The next click will, as it lands, start a navigation to `url` in `frame` (`T1`'s top frame
@@ -913,5 +960,171 @@ async fn an_empty_list_allows_any_site_and_pauses_nothing() -> anyhow::Result<()
     assert!(h.calls("Fetch.failRequest").is_empty());
     assert!(h.calls("Fetch.continueRequest").is_empty());
     assert!(h.calls("Page.getFrameTree").is_empty());
+    Ok(())
+}
+
+const REPOSITORY: &str = "it is not in the repository's .openthrottle/browser.json";
+
+fn not_in_repository(host: &str) -> String {
+    format!("{host} is not on the browser's allowed sites: {REPOSITORY}")
+}
+
+#[tokio::test]
+async fn a_run_opens_only_its_own_sites_even_with_no_global_list() -> anyhow::Result<()> {
+    let (run, _live) = Harness::for_run(&["example.test"], &[]).await?;
+    for url in ["https://example.test/", "https://www.example.test/a"] {
+        let opened = run.call("open", json!({ "url": url })).await?;
+        assert!(!is_error(&opened), "{url}: {}", text_of(&opened));
+    }
+    for host in ["other.test", "notexample.test"] {
+        let url = format!("https://{host}/");
+        let refused = run.call("open", json!({ "url": url })).await?;
+        assert!(is_error(&refused));
+        assert_eq!(text_of(&refused), not_in_repository(host));
+    }
+    assert_eq!(run.calls("Target.createTarget").len(), 2);
+
+    // An empty list of its own is nothing, not everything.
+    let (none, _live) = Harness::for_run(&[], &[]).await?;
+    let refused = none
+        .call("open", json!({ "url": "https://example.test/" }))
+        .await?;
+    assert_eq!(text_of(&refused), not_in_repository("example.test"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_global_list_narrows_a_runs_sites() -> anyhow::Result<()> {
+    let (run, _live) = Harness::for_run(&["example.test", "other.test"], &["other.test"]).await?;
+    let refused = run
+        .call("open", json!({ "url": "https://example.test/" }))
+        .await?;
+    assert!(is_error(&refused));
+    assert_eq!(
+        text_of(&refused),
+        format!("example.test is not on the browser's allowed sites ({SETTINGS})")
+    );
+    let opened = run
+        .call("open", json!({ "url": "https://other.test/" }))
+        .await?;
+    assert!(!is_error(&opened), "{}", text_of(&opened));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_runs_redirects_and_clicked_links_are_held_to_its_sites() -> anyhow::Result<()> {
+    let (run, _live) = Harness::for_run(&["example.test"], &[]).await?;
+    let redirected = run
+        .call(
+            "open",
+            json!({ "url": "https://example.test/redirects-to-evil" }),
+        )
+        .await?;
+    assert!(is_error(&redirected));
+    assert_eq!(text_of(&redirected), not_in_repository("evil.test"));
+
+    let opened = run
+        .call("open", json!({ "url": "https://example.test/" }))
+        .await?;
+    assert!(!is_error(&opened), "{}", text_of(&opened));
+    run.scripted.lock().expect("lock").push(paused(
+        "S-T2",
+        "click-evil",
+        "MAIN-S-T2",
+        "https://evil.test/login",
+    ));
+    let clicked = run.call("click", json!({ "x": 1, "y": 2 })).await?;
+    assert_eq!(run.answered("click-evil").await?, "Fetch.failRequest");
+    // Told in this result or, if the event arrived after it, the next.
+    let mut told = text_of(&clicked);
+    if !told.contains("evil.test") {
+        told = text_of(&run.call("list_tabs", json!({})).await?);
+    }
+    assert!(told.contains(&not_in_repository("evil.test")), "{told}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_session_cannot_list_read_or_close_anothers_tabs() -> anyhow::Result<()> {
+    let (run, _live) = Harness::for_run(&["example.test"], &[]).await?;
+    let thread = run.beside();
+    run.call("open", json!({ "url": "https://example.test/run" }))
+        .await?;
+    thread
+        .call("open", json!({ "url": "https://elsewhere.test/thread" }))
+        .await?;
+    for (session, own, foreign) in [(&run, "T1", "T2"), (&thread, "T2", "T1")] {
+        let listed = session.call("list_tabs", json!({})).await?;
+        let tabs = &listed.structured_content.as_ref().expect("data")["tabs"];
+        assert_eq!(tabs.as_array().map(Vec::len), Some(1));
+        assert_eq!(tabs[0]["tab"], own);
+        for tool in ["read_text", "switch_tab", "close_tab"] {
+            let refused = session.call(tool, json!({ "tab": foreign })).await?;
+            assert!(is_error(&refused), "{tool} {foreign}");
+        }
+    }
+    assert!(run.closed().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_ended_grant_closes_the_tabs_and_refuses_every_call() -> anyhow::Result<()> {
+    let (run, live) = Harness::for_run(&["example.test"], &[]).await?;
+    let thread = run.beside();
+    run.call("open", json!({ "url": "https://example.test/" }))
+        .await?;
+    thread
+        .call("open", json!({ "url": "https://example.test/" }))
+        .await?;
+
+    live.store(false, Ordering::SeqCst);
+    for (tool, args) in [
+        ("open", json!({ "url": "https://example.test/" })),
+        ("read_text", json!({})),
+        ("screenshot", json!({})),
+        ("click", json!({ "x": 1, "y": 2 })),
+        ("type", json!({ "text": "a" })),
+        ("list_tabs", json!({})),
+        ("switch_tab", json!({ "tab": "T1" })),
+        ("close_tab", json!({ "tab": "T1" })),
+    ] {
+        let refused = run.call(tool, args).await?;
+        assert!(is_error(&refused), "{tool}");
+        assert_eq!(
+            text_of(&refused),
+            "this run's access to the browser has ended",
+            "{tool}"
+        );
+    }
+    assert_eq!(run.closed(), [json!("T1")], "only the run's own tab");
+    assert_eq!(run.calls("Target.createTarget").len(), 2);
+    let read = thread.call("read_text", json!({})).await?;
+    assert!(!is_error(&read), "{}", text_of(&read));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_tabs_close_when_the_grant_ends_without_another_call() -> anyhow::Result<()> {
+    let (run, live) = Harness::for_run(&["example.test"], &[]).await?;
+    run.call("open", json!({ "url": "https://example.test/" }))
+        .await?;
+    let shared = Arc::clone(&run.shared);
+    let watcher = tokio::spawn(async move { shared.browser().watch_grant(&shared).await });
+    live.store(false, Ordering::SeqCst);
+    tokio::time::timeout(std::time::Duration::from_secs(5), watcher).await??;
+    assert_eq!(run.closed(), [json!("T1")]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_that_cannot_check_its_grant_opens_nothing() -> anyhow::Result<()> {
+    let run = Harness::new().await?;
+    run.shared.browser().hold_to_grant("made-up".to_owned());
+    let refused = run
+        .call("open", json!({ "url": "https://example.test/" }))
+        .await?;
+    assert!(is_error(&refused));
+    assert!(text_of(&refused).contains("could not reach otd"));
+    assert!(run.calls("Target.createTarget").is_empty());
     Ok(())
 }

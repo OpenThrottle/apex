@@ -19,6 +19,7 @@ use ot_api::domain::{
     resolve_instance, rewrite_env_refs, secret_var,
 };
 
+use crate::browser_grant::{BrowserGrant, BrowserGrants, GrantSecrets};
 use crate::secrets::{SecretStore, SecretValue};
 
 /// What a run passes its agent: the servers, and the env vars their secrets travel in.
@@ -395,10 +396,24 @@ impl BuiltinMcp {
 /// The name of the browser MCP instance, so its tools read `mcp__browser__<tool>`.
 pub const BROWSER_MCP_NAME: &str = "browser";
 
+/// What an agent that has the browser is told, after any other system prompt: a chat turn as it
+/// is, a loop run through [`run_browser_system_prompt`].
+pub const BROWSER_SYSTEM_PROMPT: &str = "The user gave you their signed-in browser: the `browser` MCP server (tools named mcp__browser__*, such as open, read_text and screenshot). Use it to open and read web pages, above all ones behind a login, instead of any other browser or web fetch you have. A site that shows a sign-in page is one the user has not signed in to in it: tell them.";
+
+/// [`BROWSER_SYSTEM_PROMPT`] for a run whose browser is held to `sites`, naming them so the agent
+/// does not try others.
+#[must_use]
+pub fn run_browser_system_prompt(sites: &[String]) -> String {
+    format!(
+        "{BROWSER_SYSTEM_PROMPT} In this run the browser may open only these sites and their subdomains: {}. It refuses every other host, so do not try others in it.",
+        sites.join(", ")
+    )
+}
+
 /// How the browser MCP server runs: `ot-mcp --browser` over stdio (only the browser tools, no OT
 /// tools), reaching the browser through this daemon's socket. It is not a database row (the browser
-/// is off unless a thread asks for it): [`McpContext::browser_instance`] makes the instance at run
-/// time.
+/// is off unless a thread or a loop run asks for it): [`McpContext::browser_instance`] and
+/// [`McpContext::browser_instance_for`] make the instance at run time.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BrowserMcp {
     /// The `ot-mcp` binary: the one beside `otd`, or `otd --mcp-bin`.
@@ -442,6 +457,26 @@ impl BrowserMcp {
             updated_at: ot_api::domain::UnixMillis(0),
         }
     }
+
+    /// [`Self::instance`] held to `grant`'s sites: `ot-mcp --browser --run-grant`, with the
+    /// grant's token as a secret in its environment. With `--run-grant` and no token it refuses
+    /// every call, so a lost variable never leaves it with a thread's access.
+    #[must_use]
+    pub fn instance_for(&self, grant: &BrowserGrant) -> McpInstance {
+        let mut instance = self.instance();
+        instance.id = grant.instance_id();
+        if let McpTransport::Stdio { args, env, .. } = &mut instance.transport {
+            args.push("--run-grant".to_owned());
+            env.insert(
+                ot_api::BROWSER_GRANT_ENV.to_owned(),
+                McpValue::Secret {
+                    prefix: None,
+                    hint: Some("…".to_owned()),
+                },
+            );
+        }
+        instance
+    }
 }
 
 /// A boxed, sendable future, for [`McpAuthRefresher`].
@@ -469,6 +504,9 @@ pub struct McpContext {
     /// How the browser server runs, when this daemon can offer it. The runner adds
     /// [`Self::browser_instance`] to the set of a thread that has the browser on.
     pub browser: Option<BrowserMcp>,
+    /// The runs that have a site list of their own ([`Self::browser_instance_for`]). The daemon
+    /// answers `browser.ensure` from this table, so its clones must be the ones runners use.
+    pub browser_grants: BrowserGrants,
 }
 
 impl Default for McpContext {
@@ -478,6 +516,7 @@ impl Default for McpContext {
             builtin: None,
             oauth: None,
             browser: None,
+            browser_grants: BrowserGrants::default(),
         }
     }
 }
@@ -491,7 +530,11 @@ impl McpContext {
             None => instances.to_vec(),
         };
         let instances = self.with_builtin(&instances);
-        prepare(&instances, self.secrets.as_ref(), &has_program)
+        let secrets = GrantSecrets {
+            grants: &self.browser_grants,
+            inner: self.secrets.as_ref(),
+        };
+        prepare(&instances, &secrets, &has_program)
     }
 
     /// The browser server's instance (`ot-mcp --browser`), or `None` when this context has no
@@ -500,6 +543,23 @@ impl McpContext {
     #[must_use]
     pub fn browser_instance(&self) -> Option<McpInstance> {
         self.browser.as_ref().map(BrowserMcp::instance)
+    }
+
+    /// [`Self::browser_instance`] for a run that may open only `sites` (and their subdomains),
+    /// and of those only what a non-empty `browser.allowedSites` also allows. Keep the
+    /// [`BrowserGrant`] until the run settles: dropping it ends the instance's access. `None`
+    /// when this context has no [`BrowserMcp`], or the system has no randomness for a token.
+    #[must_use]
+    pub fn browser_instance_for(&self, sites: Vec<String>) -> Option<(McpInstance, BrowserGrant)> {
+        let browser = self.browser.as_ref()?;
+        let grant = match self.browser_grants.issue(sites) {
+            Ok(grant) => grant,
+            Err(err) => {
+                tracing::warn!(%err, "no browser grant: the system gave no randomness");
+                return None;
+            }
+        };
+        Some((browser.instance_for(&grant), grant))
     }
 
     /// `instances` with the built-in one's transport set to how it runs here.
@@ -758,6 +818,50 @@ mod tests {
         assert!(prepared.env.is_empty());
         // No browser configured: no instance.
         assert!(McpContext::default().browser_instance().is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_runs_browser_instance_carries_its_grant_only_in_the_environment()
+    -> anyhow::Result<()> {
+        let context = McpContext {
+            browser: Some(BrowserMcp {
+                command: PathBuf::from("/bin/sh"),
+                socket: PathBuf::from("/data/otd.sock"),
+            }),
+            ..McpContext::default()
+        };
+        let (instance, grant) = context
+            .browser_instance_for(vec!["claude.ai".to_owned()])
+            .expect("a browser instance");
+        let (_, other) = context
+            .browser_instance_for(vec!["other.test".to_owned()])
+            .expect("a browser instance");
+        assert_ne!(grant.token(), other.token());
+        let token = grant.token().to_owned();
+
+        let prepared = context.prepare(std::slice::from_ref(&instance)).await;
+        assert!(prepared.resolution.skipped.is_empty());
+        assert_eq!(prepared.env.len(), 1);
+        assert_eq!(prepared.env[0].1.expose(), token);
+        // Neither the arguments nor the config a driver writes holds the token.
+        assert!(!format!("{:?}", prepared.resolution).contains(&token));
+        let ot_api::domain::McpResolvedTransport::Stdio { args, .. } =
+            &prepared.resolution.included[0].transport
+        else {
+            anyhow::bail!("stdio");
+        };
+        assert_eq!(args, &["--browser", "--run-grant"]);
+
+        let grants = context.browser_grants.clone();
+        assert_eq!(grants.sites(&token), Some(vec!["claude.ai".to_owned()]));
+        assert_eq!(grants.sites("made-up"), None);
+        drop(grant);
+        assert_eq!(grants.sites(&token), None);
+        assert!(grants.sites(other.token()).is_some());
+        // An ended grant's instance has no token left to give.
+        let after = context.prepare(&[instance]).await;
+        assert!(after.resolution.included.is_empty());
         Ok(())
     }
 

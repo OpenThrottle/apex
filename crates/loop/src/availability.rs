@@ -30,3 +30,18 @@ impl DriverCheck for RegistryCheck {
         })
     }
 }
+
+/// Whether a browser is installed for a run that may have one, asked as the attempt starts.
+pub trait BrowserCheck: Send + Sync + std::fmt::Debug {
+    fn installed(&self) -> bool;
+}
+
+/// Takes the runner's [`McpContext`](ot_agents::mcp::McpContext) at its word: the default.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct AssumeBrowser;
+
+impl BrowserCheck for AssumeBrowser {
+    fn installed(&self) -> bool {
+        true
+    }
+}

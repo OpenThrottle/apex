@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use ot_agents::mcp::{McpContext, PreparedMcp};
+use ot_agents::mcp::{BROWSER_SYSTEM_PROMPT, McpContext, PreparedMcp};
 use ot_agents::process::{self, Input, RunError};
 use ot_agents::{
     AccountResolver, AgentDriver, AgentEvent, Drivers, Outcome, PermissionDecision, PermissionMode,
@@ -1414,9 +1414,6 @@ impl Handler for ChatRunner {
 
 /// The prompt a compaction turn sends to a driver that cannot compact natively.
 pub const SUMMARY_PROMPT: &str = "Summarise our conversation so far so that a fresh session can carry on from it: the goal, what was decided and done, the files involved, and what is left to do. Reply with the summary only.";
-
-/// What a turn with the browser on is told, after any other system prompt.
-pub const BROWSER_SYSTEM_PROMPT: &str = "The user turned on their signed-in browser for this thread: the `browser` MCP server (tools named mcp__browser__*, such as open, read_text and screenshot). Use it to open and read web pages, above all ones behind a login, instead of any other browser or web fetch you have. A site that shows a sign-in page is one the user has not signed in to in it: tell them.";
 
 /// What a turn about a plan (and maybe one of its tasks) is told before it starts. `task` is its
 /// 1-based position in run order, how many tasks the plan has, its id and its title.

@@ -323,3 +323,46 @@ async fn allowed_sites_default_empty_are_normalized_and_come_back_with_the_port(
     assert_eq!(ensured["allowedSites"], json!([]));
     Ok(())
 }
+
+#[tokio::test]
+async fn a_runs_grant_brings_its_sites_until_it_is_dropped() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let fake = Arc::new(Fake::default());
+    fake.port.store(9222, Ordering::SeqCst);
+    let config = Config {
+        model_dir: dir.path().join("no-model"),
+        browser: BrowserHost::new(
+            Arc::new(Found(Some(chrome()))),
+            Arc::new(Shared(Arc::clone(&fake))),
+        )
+        .with_settle(Duration::ZERO),
+        ..Config::default()
+    };
+    let service = Service::open(&dir.path().join("otd.db"), config).await?;
+    let grants = service.browser_grants();
+    let module = service.into_rpc();
+    set_location(&module, &dir.path().join("profile")).await?;
+
+    let grant = grants.issue(vec!["claude.ai".to_owned()])?;
+    let other = grants.issue(vec!["other.test".to_owned()])?;
+    let token = grant.token().to_owned();
+    let ensured = call(&module, "browser.ensure", json!({ "grant": token })).await?;
+    assert_eq!(ensured["runSites"], json!(["claude.ai"]));
+    assert_eq!(ensured["allowedSites"], json!([]));
+    let others = call(&module, "browser.ensure", json!({ "grant": other.token() })).await?;
+    assert_eq!(others["runSites"], json!(["other.test"]));
+    // A thread's answer has no list of its own.
+    let thread = call(&module, "browser.ensure", json!({})).await?;
+    assert!(thread.get("runSites").is_none(), "{thread}");
+
+    let live = |token: &str| call(&module, "browser.checkGrant", json!({ "grant": token }));
+    assert_eq!(live(&token).await?, json!(true));
+    assert_eq!(live("made-up").await?, json!(false));
+    drop(grant);
+    assert_eq!(live(&token).await?, json!(false));
+    let refused = call(&module, "browser.ensure", json!({ "grant": token })).await;
+    let why = refused.expect_err("an ended grant").to_string();
+    assert!(why.contains("has ended"), "{why}");
+    assert_eq!(live(other.token()).await?, json!(true));
+    Ok(())
+}

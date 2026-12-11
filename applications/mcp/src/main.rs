@@ -47,6 +47,10 @@ struct Args {
     /// for an agent. The browser is reached through `otd`'s socket; no OT tools are offered.
     #[arg(long)]
     browser: bool,
+    /// With `--browser`: this is a run held to a site list of its own (plan 01a2631d), named by
+    /// the grant `otd` put in `OT_BROWSER_GRANT`. Without a live one every call is refused.
+    #[arg(long, requires = "browser")]
+    run_grant: bool,
 }
 
 #[tokio::main]
@@ -67,11 +71,22 @@ async fn main() -> anyhow::Result<()> {
     };
     if args.browser {
         let shared = state::Shared::new(socket, token_of(args.token));
+        let grant = std::env::var(ot_client::BROWSER_GRANT_ENV).ok();
+        let run = args.run_grant || grant.is_some();
+        if run {
+            shared.browser().hold_to_grant(grant.unwrap_or_default());
+            let watched = Arc::clone(&shared);
+            tokio::spawn(async move { watched.browser().watch_grant(&watched).await });
+        }
         let running = server::BrowserServer::new(Arc::clone(&shared))
             .serve(rmcp::transport::stdio())
             .await
             .context("starting the browser MCP server")?;
-        let ended = running.waiting().await.context("serving MCP");
+        let ended = tokio::select! {
+            ended = running.waiting() => ended.map(drop).context("serving MCP"),
+            // A run that is stopped must not leave its tabs behind.
+            signal = stop_signal(), if run => signal.context("waiting for a signal"),
+        };
         // The tabs this session opened go with it.
         shared.browser().shutdown().await;
         ended?;
@@ -88,6 +103,23 @@ async fn main() -> anyhow::Result<()> {
         .context("starting the MCP server")?;
     running.waiting().await.context("serving MCP")?;
     Ok(())
+}
+
+/// Returns when this process is asked to stop.
+async fn stop_signal() -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut terminate = signal(SignalKind::terminate())?;
+        tokio::select! {
+            _ = terminate.recv() => Ok(()),
+            interrupted = tokio::signal::ctrl_c() => interrupted,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        tokio::signal::ctrl_c().await
+    }
 }
 
 /// A token that is not blank.

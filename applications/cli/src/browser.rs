@@ -6,17 +6,26 @@
 //! you. `otd` owns the one browser process on the profile and never reads its cookies.
 
 use clap::Subcommand;
+use ot_client::domain::{BrowserSites, site_allowed};
 use ot_client::{BrowserOpened, BrowserStatus, OtApiClient};
 
 use crate::daemon::{Where, connect};
+use crate::mcp::repository_id;
+
+/// The file that gives a repository's loop runs the browser.
+const SITES_FILE: &str = ".openthrottle/browser.json";
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Action {
     /// Show the installed browser, the profile folder, whether the browser runs and the allowed
-    /// sites.
+    /// sites. `--repo` adds the sites a repository's loop runs may open.
     Status {
         #[command(flatten)]
         at: Where,
+        /// A repository (its id or a path inside one) whose `.openthrottle/browser.json` sites
+        /// and their approval to show too.
+        #[arg(long, value_name = "PATH|ID")]
+        repo: Option<String>,
         /// One JSON object instead of text.
         #[arg(long)]
         json: bool,
@@ -34,16 +43,30 @@ pub(crate) fn run(action: Action) -> anyhow::Result<()> {
         .enable_all()
         .build()?;
     match action {
-        Action::Status { at, json } => {
+        Action::Status { at, repo, json } => {
             let socket = at.socket()?;
-            let status = runtime.block_on(async {
+            let (status, sites) = runtime.block_on(async {
                 let client = connect(&socket).await?;
-                anyhow::Ok(client.browser_status().await?)
+                let sites = match &repo {
+                    Some(repo) => {
+                        let id = repository_id(&client, repo).await?;
+                        Some(client.browser_sites(id).await?)
+                    }
+                    None => None,
+                };
+                anyhow::Ok((client.browser_status().await?, sites))
             })?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&status)?);
+                let mut object = serde_json::to_value(&status)?;
+                if let (Some(sites), Some(fields)) = (&sites, object.as_object_mut()) {
+                    fields.insert("repository".to_owned(), serde_json::to_value(sites)?);
+                }
+                println!("{}", serde_json::to_string_pretty(&object)?);
             } else {
                 print!("{}", report(&status));
+                if let Some(sites) = &sites {
+                    print!("{}", repository_report(sites, &status.allowed_sites));
+                }
             }
             Ok(())
         }
@@ -88,6 +111,34 @@ fn report(status: &BrowserStatus) -> String {
     )
 }
 
+/// A repository's sites and their approval, one per line, ending with a newline. `global` is the
+/// Allowed sites list, which narrows them when it is not empty.
+fn repository_report(repository: &BrowserSites, global: &[String]) -> String {
+    if let Some(why) = &repository.file_error {
+        return format!("Repository:     {why}\n");
+    }
+    let Some(list) = &repository.list else {
+        return format!(
+            "Repository:     no sites: its loop runs do not get the browser ({SITES_FILE} turns it on)\n"
+        );
+    };
+    let state = if list.approved {
+        "approved"
+    } else {
+        "not approved: approve them on the repository's page in the app"
+    };
+    let mut out = format!("Repository:     {state}\n");
+    for site in &list.sites {
+        let note = if global.is_empty() || site_allowed(global, site) {
+            ""
+        } else {
+            " (also needed in Settings › Browser › Allowed sites)"
+        };
+        out.push_str(&format!("  {site}{note}\n"));
+    }
+    out
+}
+
 fn opened_line(opened: &BrowserOpened) -> String {
     let how = if opened.new_window {
         "Opened a new window in the running browser"
@@ -102,6 +153,7 @@ fn opened_line(opened: &BrowserOpened) -> String {
 
 #[cfg(test)]
 mod tests {
+    use ot_client::domain::{BrowserSiteList, RepositoryId};
     use ot_client::{BrowserInstall, BrowserLocation};
 
     use super::*;
@@ -151,6 +203,27 @@ mod tests {
         );
         assert!(text.contains("Running:        no"), "{text}");
         assert!(text.contains("any (the list is empty)"), "{text}");
+    }
+
+    #[test]
+    fn a_repository_report_marks_a_site_the_global_list_leaves_out() {
+        let repository = BrowserSites {
+            repository_id: RepositoryId::new_v7(),
+            list: Some(BrowserSiteList {
+                sites: vec!["claude.ai".to_owned(), "example.com".to_owned()],
+                hash: "h".to_owned(),
+                approved: true,
+            }),
+            file_error: None,
+        };
+        let text = repository_report(&repository, &["claude.ai".to_owned()]);
+        assert!(text.contains("Repository:     approved\n"), "{text}");
+        assert!(text.contains("  claude.ai\n"), "{text}");
+        assert!(
+            text.contains("  example.com (also needed in Settings"),
+            "{text}"
+        );
+        assert!(!repository_report(&repository, &[]).contains("also needed"));
     }
 
     #[test]

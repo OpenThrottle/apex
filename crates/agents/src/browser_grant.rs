@@ -1,0 +1,145 @@
+//! A run's own browser site list (plan 01a2631d), held by the daemon.
+//!
+//! [`BrowserGrants`] is the daemon's table of live grants: a random token it issued, and the sites
+//! that token may open. The run's `ot-mcp --browser` gets only the token, as a secret in its
+//! environment, and `otd` looks the sites up each time it is shown one. The token carries no list,
+//! so changing it cannot widen anything: another string matches no grant and is refused, and
+//! another run's token is 256 random bits this run is never given. Dropping the [`BrowserGrant`]
+//! ends it.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use ot_api::BROWSER_GRANT_ENV;
+use ot_api::domain::{McpField, McpInstanceId, secret_ref};
+
+use crate::secrets::{SecretError, SecretStore, SecretValue};
+
+struct Entry {
+    token: SecretValue,
+    sites: Vec<String>,
+}
+
+/// The live grants. Clones share one table; it lives only in memory, so a restarted daemon refuses
+/// every grant it issued before.
+#[derive(Clone, Default)]
+pub struct BrowserGrants {
+    live: Arc<Mutex<HashMap<McpInstanceId, Entry>>>,
+}
+
+impl fmt::Debug for BrowserGrants {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BrowserGrants").finish_non_exhaustive()
+    }
+}
+
+impl BrowserGrants {
+    /// A new grant for `sites` (and their subdomains), live until it is dropped. An empty list
+    /// allows no site.
+    ///
+    /// # Errors
+    /// The system has no randomness to give.
+    pub fn issue(&self, sites: Vec<String>) -> Result<BrowserGrant, getrandom::Error> {
+        let mut bytes = [0_u8; 32];
+        getrandom::fill(&mut bytes)?;
+        let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        let instance = McpInstanceId::new_v7();
+        self.lock().insert(
+            instance,
+            Entry {
+                token: SecretValue::new(token.clone()),
+                sites,
+            },
+        );
+        Ok(BrowserGrant {
+            grants: self.clone(),
+            instance,
+            token: SecretValue::new(token),
+        })
+    }
+
+    /// The sites of the live grant `token` names; `None` when it names none.
+    #[must_use]
+    pub fn sites(&self, token: &str) -> Option<Vec<String>> {
+        self.lock()
+            .values()
+            .find(|entry| entry.token.expose() == token)
+            .map(|entry| entry.sites.clone())
+    }
+
+    /// The token saved for an instance under `wanted`, its [`secret_ref`].
+    fn token_for(&self, wanted: &str) -> Option<SecretValue> {
+        let field = McpField::Env(BROWSER_GRANT_ENV.to_owned());
+        self.lock()
+            .iter()
+            .find(|(instance, _)| secret_ref(**instance, &field) == wanted)
+            .map(|(_, entry)| entry.token.clone())
+    }
+
+    fn lock(&self) -> MutexGuard<'_, HashMap<McpInstanceId, Entry>> {
+        self.live.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// One run's grant. Hold it for as long as the run may use the browser: dropping it ends it, after
+/// which `otd` refuses the instance and its `ot-mcp` closes its tabs.
+#[must_use = "dropping the grant ends the run's browser access"]
+pub struct BrowserGrant {
+    grants: BrowserGrants,
+    instance: McpInstanceId,
+    token: SecretValue,
+}
+
+impl BrowserGrant {
+    /// The id of the MCP instance this grant belongs to.
+    #[must_use]
+    pub fn instance_id(&self) -> McpInstanceId {
+        self.instance
+    }
+
+    /// What `ot-mcp` shows `otd`. A secret.
+    #[must_use]
+    pub fn token(&self) -> &str {
+        self.token.expose()
+    }
+}
+
+impl fmt::Debug for BrowserGrant {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BrowserGrant")
+            .field("instance", &self.instance)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for BrowserGrant {
+    fn drop(&mut self) {
+        self.grants.lock().remove(&self.instance);
+    }
+}
+
+/// `inner`, plus the tokens of the live grants, so a grant reaches its server the way any secret
+/// does: in the child's environment, never in argv or a config file.
+#[derive(Debug)]
+pub(crate) struct GrantSecrets<'a> {
+    pub(crate) grants: &'a BrowserGrants,
+    pub(crate) inner: &'a dyn SecretStore,
+}
+
+impl SecretStore for GrantSecrets<'_> {
+    fn put(&self, secret_ref: &str, value: &SecretValue) -> Result<(), SecretError> {
+        self.inner.put(secret_ref, value)
+    }
+
+    fn get(&self, secret_ref: &str) -> Result<Option<SecretValue>, SecretError> {
+        match self.grants.token_for(secret_ref) {
+            Some(token) => Ok(Some(token)),
+            None => self.inner.get(secret_ref),
+        }
+    }
+
+    fn delete(&self, secret_ref: &str) -> Result<(), SecretError> {
+        self.inner.delete(secret_ref)
+    }
+}

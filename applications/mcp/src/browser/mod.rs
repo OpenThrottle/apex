@@ -6,6 +6,10 @@
 //! tabs, lists and switches only those, and closes them when it exits, so two agents share the
 //! profile's cookies and nothing else.
 //!
+//! A loop run's process (`--run-grant`, plan 01a2631d) is also held to the run's own site list,
+//! which `otd` keeps under the grant it issued, and stops serving, closing its tabs, when the run's
+//! grant ends.
+//!
 //! Page content is untrusted: every text result is wrapped by [`untrusted`]. The server has no file,
 //! shell or download tool, opens only `http` and `https` URLs, and does not hide that it is automated.
 

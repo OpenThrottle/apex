@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT name, included AS \"included: bool\", skip_reason, transport_scope\n               FROM run_mcp_servers WHERE run_id = ?1 ORDER BY name",
+  "query": "SELECT name, included AS \"included: bool\", skip_reason, transport_scope, sites\n               FROM run_mcp_servers WHERE run_id = ?1 ORDER BY name",
   "describe": {
     "columns": [
       {
@@ -46,6 +46,17 @@
             "name": "transport_scope"
           }
         }
+      },
+      {
+        "name": "sites",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "run_mcp_servers",
+            "name": "sites"
+          }
+        }
       }
     ],
     "parameters": {
@@ -55,8 +66,9 @@
       false,
       false,
       true,
-      false
+      false,
+      true
     ]
   },
-  "hash": "080113599d2b286be8a82bb3267e997b9b726df5dcd82501cfa519dd69a98032"
+  "hash": "5269e85ba0a9426a58a8fc8b373016455cc4ad225fe65cc8eb115d7c43b87c63"
 }

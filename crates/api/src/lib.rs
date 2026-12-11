@@ -43,32 +43,36 @@ mod wake;
 
 pub use agent_client::{AGENT_TOKEN_ENV, IssuedAgentClient, NewAgentClient};
 pub use attachment::{AttachmentData, MAX_RPC_MESSAGE_BYTES};
-pub use browser::{BrowserEndpoint, BrowserInstall, BrowserLocation, BrowserOpened, BrowserStatus};
+pub use browser::{
+    BROWSER_GRANT_ENV, BrowserEndpoint, BrowserInstall, BrowserLocation, BrowserOpened,
+    BrowserStatus,
+};
 use jsonrpsee::core::SubscriptionResult;
 use jsonrpsee::proc_macros::rpc;
 use jsonrpsee::types::ErrorObjectOwned;
 pub use ot_domain as domain;
 use ot_domain::{
     ActionSuggestion, Activity, AddedFolder, AgentClient, AgentClientId, AgentStatus, AgentTier,
-    ArtifactKind, Attachment, AttachmentId, ChainId, ChainSettings, Chat, ChatAccess, ChatChild,
-    ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem, ChatListView,
-    ChatRule, ChatRuleId, ChatSort, ChatState, ChatTurn, ChatTurnId, Checkout, CheckoutId,
-    CloneEvent, CloneStart, CloneStatus, CreatedRepository, Device, DeviceId, DiscoveryReport,
-    DriverCapabilities, ForgeKind, HideReason, Issue, IssueComment, IssueCounts, IssueFilter,
-    IssueLabel, IssueMilestone, IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind,
-    IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity, LinearTeam,
-    LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId, LoopListKind, McpField, McpScope,
-    McpTransport, MessageKind, MessageStatus, NewCheckout, NewIssue, NewNote, NewPlan, NewProject,
-    NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask, Note, NoteId,
-    NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft, PlanId, PlanIssueLink, PlanMessage,
-    PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch,
-    ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers,
-    RemoteOwner, RemoteRepository, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout,
-    ResolvedLoopCommands, ResolvedSetting, RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft,
-    ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec, SearchResults, SearchSource, SessionId,
-    SettingKey, SettingsScope, SkillCallEntry, SkillName, SkillScope, SkillVisibility, Task,
-    TaskDraft, TaskId, TaskPatch, TurnEdit, UnixMillis, UsageRange, WorkArtifact, WorkSession,
-    WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
+    ArtifactKind, Attachment, AttachmentId, BrowserSites, ChainId, ChainSettings, Chat, ChatAccess,
+    ChatChild, ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem,
+    ChatListView, ChatRule, ChatRuleId, ChatSort, ChatState, ChatTurn, ChatTurnId, Checkout,
+    CheckoutId, CloneEvent, CloneStart, CloneStatus, CreatedRepository, Device, DeviceId,
+    DiscoveryReport, DriverCapabilities, ForgeKind, HideReason, Issue, IssueComment, IssueCounts,
+    IssueFilter, IssueLabel, IssueMilestone, IssuePriority, IssueStateReason, IssueSummary,
+    IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity,
+    LinearTeam, LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId, LoopListKind,
+    McpField, McpScope, McpTransport, MessageKind, MessageStatus, NewCheckout, NewIssue, NewNote,
+    NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask,
+    Note, NoteId, NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft, PlanId, PlanIssueLink,
+    PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction, ProjectActionId,
+    ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch,
+    PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId,
+    RepositoryPatch, ResolvedCheckout, ResolvedLoopCommands, ResolvedSetting, RunId, RunMcpServer,
+    RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec,
+    SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, SkillCallEntry, SkillName,
+    SkillScope, SkillVisibility, Task, TaskDraft, TaskId, TaskPatch, TurnEdit, UnixMillis,
+    UsageRange, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind,
+    WorktreeCommands, WorktreeSettingsPatch,
 };
 
 pub use actions::{
@@ -286,11 +290,17 @@ pub trait OtApi {
     async fn browser_clear_profile(&self) -> RpcResult<BrowserStatus>;
 
     /// Start the browser on the profile if it is not running (headed) and return its DevTools port,
-    /// waiting briefly for a fresh launch to write it. The one browser method an agent may call:
-    /// `ot-mcp --browser` uses it to reach the browser. `INVALID` with the install hint when no
-    /// Chromium-family browser is installed.
+    /// waiting briefly for a fresh launch to write it. An agent may call this and
+    /// `browser.checkGrant`, no other browser method: `ot-mcp --browser` uses it to reach the
+    /// browser. With a run's `grant` it also returns that run's sites. `INVALID` with the install
+    /// hint when no Chromium-family browser is installed, or when `grant` is not live.
     #[method(name = "browser.ensure")]
-    async fn browser_ensure(&self) -> RpcResult<BrowserEndpoint>;
+    async fn browser_ensure(&self, grant: Option<String>) -> RpcResult<BrowserEndpoint>;
+
+    /// Whether a run's browser grant is still live. `ot-mcp` asks before each tool call and while
+    /// it has tabs open, and closes them once it is not. Never starts a browser.
+    #[method(name = "browser.checkGrant")]
+    async fn browser_check_grant(&self, grant: String) -> RpcResult<bool>;
 
     /// The embedding model: whether its files are on disk, its size, the pinned revision and
     /// source, and the fetch's progress when one is running.
@@ -2074,6 +2084,30 @@ pub trait OtApi {
         repository_id: RepositoryId,
         kind: WorktreeCommandKind,
     ) -> RpcResult<WorktreeCommands>;
+
+    /// The sites the repository's loop runs may open in the signed-in browser (plan 01a2631d):
+    /// the list read now from `.openthrottle/browser.json` in its primary checkout, with its hash
+    /// and whether the user has approved exactly that list. A file that cannot be used is
+    /// described in `fileError`. Local clients only (never an agent). A repository that does not
+    /// exist is `NOT_FOUND`.
+    #[method(name = "browser.sites", param_kind = map)]
+    async fn browser_sites(&self, repository_id: RepositoryId) -> RpcResult<BrowserSites>;
+
+    /// Approve the repository's site list. The file is read again and the approval is stored only
+    /// when the list now in it hashes to `hash` (`INVALID` otherwise: it changed, review it
+    /// again); a new approval replaces the earlier one. Local clients only (never an agent).
+    /// Returns what `browser.sites` would and records a change event.
+    #[method(name = "browser.approveSites", param_kind = map)]
+    async fn browser_approve_sites(
+        &self,
+        repository_id: RepositoryId,
+        hash: String,
+    ) -> RpcResult<BrowserSites>;
+
+    /// Withdraw the approval of the repository's site list. Local clients only (never an agent).
+    /// Returns what `browser.sites` would and records a change event.
+    #[method(name = "browser.revokeSites", param_kind = map)]
+    async fn browser_revoke_sites(&self, repository_id: RepositoryId) -> RpcResult<BrowserSites>;
 
     /// A repository's loop commands (decisions 3, 4 and 8 of the per-repository loop commands
     /// plan): the setting held in otd (`setup`, `validation`, `final`, each absent or a list of

@@ -2075,6 +2075,87 @@ async fn an_unapproved_file_list_refuses_the_run_and_leaves_the_plan_alone() -> 
 }
 
 #[tokio::test]
+async fn an_unapproved_browser_site_list_refuses_the_loop_and_leaves_the_plan_alone()
+-> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    std::fs::create_dir_all(scratch.repo.join(".openthrottle"))?;
+    std::fs::write(
+        scratch.repo.join(".openthrottle/browser.json"),
+        r#"{ "sites": ["claude.ai"] }"#,
+    )?;
+    git(&scratch.repo, &["add", ".openthrottle"])?;
+    git(
+        &scratch.repo,
+        &["commit", "-q", "-m", "chore: browser sites"],
+    )?;
+    // The run that holds the only slot waits to be cancelled.
+    let claude = scratch.fake_claude(r#"touch "$FAKE/holding"; sleep 120"#)?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    client
+        .settings_set(
+            SettingsScope::Global,
+            SettingKey::LoopsMaxConcurrent,
+            json!(1),
+        )
+        .await?;
+    let (plan, _) = loop_plan(&client, &repository, &["Never started"], None).await?;
+    let before = client.plan_get(plan.id).await?.map(|p| p.status);
+    let named = |text: &str| {
+        text.contains(".openthrottle/browser.json")
+            && text.contains("claude.ai")
+            && text.contains("the repository's page in the app")
+    };
+
+    // At `loop.start`: refused, with nothing queued.
+    let refused = client
+        .loop_start(plan.id, None, None, None, None, None)
+        .await;
+    assert!(
+        common::is_code(&refused, ot_client::codes::LOOP_REFUSED),
+        "{refused:?}"
+    );
+    assert!(named(&format!("{refused:?}")), "{refused:?}");
+    assert!(client.run_list(plan.id).await?.is_empty(), "no run");
+    assert!(
+        client.loop_list_by_plan(plan.id).await?.is_empty(),
+        "no loop"
+    );
+    assert_eq!(client.plan_get(plan.id).await?.map(|p| p.status), before);
+
+    // At the claim: queued while approved, behind a run that holds the slot, and the approval
+    // is withdrawn before it gets one.
+    let list = client.browser_sites(repository.id).await?.list;
+    let hash = list.context("no site list")?.hash;
+    client.browser_approve_sites(repository.id, hash).await?;
+    let (first, first_tasks) = loop_plan(&client, &repository, &["Hold"], None).await?;
+    let holder = start(&client, &first).await?;
+    let deadline = Instant::now() + common::PATIENCE;
+    while !scratch.fake.join("holding").is_file() {
+        ensure!(Instant::now() < deadline, "the first run never started");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let queued = start(&client, &plan).await?;
+    assert_eq!(queued.status, RunStatus::Queued, "{queued:?}");
+    client.browser_revoke_sites(repository.id).await?;
+    client.run_request_cancel(holder.id).await?;
+    let run = wait_until_settled(&client, queued.id).await?;
+    assert_eq!(run.status, RunStatus::Failed, "{run:?}");
+    let reason = run.settled_reason.clone().unwrap_or_default();
+    assert!(named(&reason), "{reason}");
+    assert_eq!(
+        scratch.calls()?,
+        [first_tasks[0].id.to_string()],
+        "the agent never ran for it"
+    );
+    assert_eq!(client.plan_get(plan.id).await?.map(|p| p.status), before);
+    let tasks = client.task_list_by_plan(plan.id).await?;
+    assert_eq!(tasks[0].status, WorkStatus::Pending);
+    Ok(())
+}
+
+#[tokio::test]
 async fn per_list_the_setting_beats_the_file_and_the_plan_beats_both() -> anyhow::Result<()> {
     let scratch = Scratch::new()?;
     let log = scratch.fake.join("order");

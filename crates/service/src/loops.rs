@@ -348,8 +348,8 @@ impl Service {
     ) -> Result<LoopStarted, ErrorObjectOwned> {
         let id = waiting.id;
         let settings = &waiting.settings;
-        // The read-only part of the claim's worktree check, so the user hears a refusal now and
-        // not after the run waited for a slot. The claim checks again.
+        // The read-only part of the claim's checks (browser sites, worktree), so the user hears
+        // a refusal now and not after the run waited for a slot. The claim checks again.
         let checker = PlanRunner::new(
             self.store.clone(),
             RunnerConfig {
@@ -360,11 +360,23 @@ impl Service {
             self.drivers.clone(),
             Arc::clone(&self.forges),
         );
-        if let Some(reason) = checker
-            .worktree_refusal(waiting.plan_id, branch.as_deref())
+        let plan_id = waiting.plan_id;
+        let refusal = match checker
+            .browser_refusal(plan_id, settings.driver.as_deref())
             .await
         {
-            let plan_id = waiting.plan_id;
+            Some((repository_id, reason)) => Some(LoopRefusal::BrowserSitesRefused {
+                plan_id,
+                repository_id,
+                reason,
+            }),
+            None => checker
+                .worktree_refusal(plan_id, branch.as_deref())
+                .await
+                .map(|reason| LoopRefusal::WorktreeRefused { plan_id, reason }),
+        };
+        if let Some(refusal) = refusal {
+            let reason = refusal.to_string();
             let stopped = self.store.stop_loop(id, Some(&reason)).await;
             match stopped {
                 Ok(_) if created => {
@@ -377,13 +389,7 @@ impl Service {
                     tracing::warn!(loop_id = %id, %stop, "could not stop a loop whose start was refused");
                 }
             }
-            return Err(
-                ApiError::Conflict(Conflict::Loop(LoopRefusal::WorktreeRefused {
-                    plan_id,
-                    reason,
-                }))
-                .into(),
-            );
+            return Err(ApiError::Conflict(Conflict::Loop(refusal)).into());
         }
         let options = StartOptions {
             model: settings.model.clone(),
