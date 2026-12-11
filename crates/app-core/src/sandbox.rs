@@ -24,7 +24,7 @@ use std::sync::OnceLock;
 
 use serde_json::Value;
 
-use crate::appearance::{AppearancePrefs, AppearanceView};
+use crate::appearance::{AppearancePrefs, AppearanceScheme, AppearanceView};
 
 /// The content's policy: nothing over the network, inline script and style only, and no frames,
 /// forms or base URL. The host page uses the same policy, because a `srcdoc` frame inherits its
@@ -142,6 +142,60 @@ referrerpolicy=\"no-referrer\" srcdoc=\"{srcdoc}\"></iframe>\
     )
 }
 
+/// The width a visual gets in a reply, in CSS pixels, when the tokens do not load: the reading
+/// column less its padding.
+const REPLY_WIDTH_FALLBACK: u32 = 780;
+
+/// A visual as a reply in the chat shows it, for a renderer outside the apps (ot-mcp's render
+/// check): [`host_page`] holding the visual in the default appearance forced light or dark, over
+/// the chat's own background, and the width the reply gives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Preview {
+    /// The whole page, for a web view of its own.
+    pub page: String,
+    /// The reply's width: the reading column less its padding, in CSS pixels.
+    pub width: u32,
+}
+
+/// `content` as [`Preview`] shows it, light or `dark`, at the default text size.
+#[must_use]
+pub fn preview(content: &str, dark: bool) -> Preview {
+    let scheme = if dark {
+        AppearanceScheme::Dark
+    } else {
+        AppearanceScheme::Light
+    };
+    let appearance = AppearancePrefs::default().with_scheme(scheme).view();
+    let tokens = ot_design_tokens::Tokens::load().ok();
+    let width = tokens
+        .as_ref()
+        .and_then(|tokens| {
+            let reading = tokens.layout.get("reading")?;
+            let padding = tokens.space.get("lg")?;
+            reading.checked_sub(2 * padding)
+        })
+        .unwrap_or(REPLY_WIDTH_FALLBACK);
+    let background = tokens
+        .as_ref()
+        .and_then(|tokens| {
+            let surface = tokens
+                .default_palette()
+                .colors
+                .get("surface")
+                .or_else(|| tokens.color.get("surface"))?;
+            Some(if dark { &surface.dark } else { &surface.light }.clone())
+        })
+        .unwrap_or_else(|| if dark { "#000000" } else { "#FFFFFF" }.to_owned());
+    // The host page is transparent, as the transcript under a frame is not: give it the chat's
+    // background so the render reads as the reply does.
+    let page = host_page(&themed_document(content, 1.0, &appearance)).replacen(
+        "</head>",
+        &format!("<style>html{{background:{background}}}</style></head>"),
+        1,
+    );
+    Preview { page, width }
+}
+
 /// The height a frame reported in `message` (a `ui/notifications/size-changed` notification, as
 /// JSON text), clamped to `0..=`[`MAX_HEIGHT`]. `None` for any other message.
 #[must_use]
@@ -152,6 +206,19 @@ pub fn reported_height(message: &str) -> Option<f64> {
     }
     let height = message.get("params")?.get("height")?.as_f64()?;
     height.is_finite().then(|| height.clamp(0.0, MAX_HEIGHT))
+}
+
+/// The notification the prelude posts when Escape is pressed in the frame and the content left it
+/// alone: the host closes full screen on it. Not an MCP Apps method; the bridge ignores it.
+pub const ESCAPE_METHOD: &str = "openthrottle/escape";
+
+/// Whether `message` (JSON text a frame posted) is the prelude's Escape ([`ESCAPE_METHOD`]).
+#[must_use]
+pub fn pressed_escape(message: &str) -> bool {
+    serde_json::from_str::<Value>(message)
+        .ok()
+        .and_then(|message| message.get("method")?.as_str().map(|m| m == ESCAPE_METHOD))
+        .unwrap_or(false)
 }
 
 /// `content` without a leading `<!DOCTYPE ...>`: the wrapper has its own.
@@ -401,6 +468,20 @@ mod tests {
     }
 
     #[test]
+    fn a_preview_is_the_host_page_at_the_reply_width_over_the_chat_background() {
+        let light = preview("<p>hi</p>", false);
+        let dark = preview("<p>hi</p>", true);
+        assert_eq!(light.width, 780);
+        assert_eq!(dark.width, 780);
+        assert!(light.page.contains("id=\"ot-frame\""));
+        assert!(light.page.contains("html{background:#FFFFFF}"));
+        assert!(dark.page.contains("html{background:#0B0D0F}"));
+        // The scheme is forced on the frame's root, whatever the system shows.
+        assert!(light.page.contains("data-scheme=&quot;light&quot;"));
+        assert!(dark.page.contains("data-scheme=&quot;dark&quot;"));
+    }
+
+    #[test]
     fn heights_are_read_from_size_notifications_only() {
         let size = |h: &str| {
             format!(
@@ -416,5 +497,15 @@ mod tests {
             None
         );
         assert_eq!(reported_height("not json"), None);
+    }
+
+    #[test]
+    fn the_prelude_passes_on_escape_and_the_host_recognises_it() {
+        assert!(PRELUDE.contains(ESCAPE_METHOD));
+        assert!(pressed_escape(
+            "{\"jsonrpc\":\"2.0\",\"method\":\"openthrottle/escape\"}"
+        ));
+        assert!(!pressed_escape("{\"method\":\"ui/open-link\"}"));
+        assert!(!pressed_escape("not json"));
     }
 }

@@ -192,4 +192,12 @@
   };
   new ResizeObserver(report).observe(document.documentElement);
   addEventListener('load', report);
+
+  // 5. Escape. A key pressed in the frame never reaches the host's page, where Escape closes full
+  //    screen: pass on an Escape the content did not handle itself.
+  addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !event.defaultPrevented) {
+      post({ jsonrpc: '2.0', method: 'openthrottle/escape' });
+    }
+  });
 })();

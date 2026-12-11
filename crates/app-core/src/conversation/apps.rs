@@ -11,6 +11,12 @@
 //! opening a link, sending a message as the user, and saving a file. A visual's links ask too. An
 //! answer is the app's reply: the result on allow, a refusal on deny. Reading the tool's own input
 //! and result, and calling read-only tools, need no answer.
+//!
+//! **Full screen.** An app may ask to be shown full screen (`ui/request-display-mode`), and the
+//! user may expand an app or a visual ([`Apps::enter_fullscreen`]). At most one surface is full
+//! screen at a time, so a second one takes it over and the first is told it is inline again. The
+//! UI draws the surface named by [`Apps::fullscreen`] over the chat, with a way to close it
+//! ([`Apps::leave_fullscreen`]), which tells an app too.
 
 use std::collections::HashMap;
 
@@ -186,6 +192,8 @@ pub(super) struct Apps {
     link: Option<OpenLinkView>,
     link_tokens: u64,
     asks: u64,
+    /// The tool call whose app is full screen, if one is.
+    fullscreen: Option<String>,
 }
 
 impl Apps {
@@ -270,6 +278,73 @@ impl Apps {
         (surface.decided.clone(), pending)
     }
 
+    /// The tool call whose app is shown full screen.
+    pub(super) fn fullscreen(&self) -> Option<&str> {
+        self.fullscreen.as_deref()
+    }
+
+    /// The host closed full screen (the user did): the app is inline again, and is told so.
+    pub(super) fn leave_fullscreen(&mut self) {
+        if let Some(call_id) = self.fullscreen.take()
+            && let Some(surface) = self.surfaces.get_mut(&call_id)
+        {
+            surface.outbox.push(bridge::display_mode_changed(false));
+        }
+    }
+
+    /// The user expanded surface `call_id` (an app or a visual): it is full screen now, and an
+    /// app is told so. The surface full screen before it goes back inline, and is told too.
+    pub(super) fn enter_fullscreen(&mut self, call_id: &str) {
+        if self.fullscreen.as_deref() == Some(call_id) {
+            return;
+        }
+        self.leave_fullscreen();
+        self.fullscreen = Some(call_id.to_owned());
+        if let Some(surface) = self.surfaces.get_mut(call_id)
+            && matches!(surface.load, Load::Ready(_))
+        {
+            surface.outbox.push(bridge::display_mode_changed(true));
+        }
+    }
+
+    /// App `call_id` asked, as its request `id`, to be shown in display `mode`: grant it when the
+    /// host offers that mode, answer with the mode it is in, and tell it (and an app it takes full
+    /// screen from) when that changed.
+    fn request_display_mode(&mut self, call_id: &str, id: &Value, mode: &str) {
+        let fullscreen = match mode {
+            bridge::FULLSCREEN => true,
+            bridge::INLINE => false,
+            _ => {
+                if let Some(surface) = self.surfaces.get_mut(call_id) {
+                    surface.outbox.push(bridge::error(
+                        id,
+                        bridge::INVALID_PARAMS,
+                        &format!("OpenThrottle does not offer display mode {mode}"),
+                    ));
+                }
+                return;
+            }
+        };
+        let was = self.fullscreen.as_deref() == Some(call_id);
+        if fullscreen && !was {
+            self.leave_fullscreen();
+            self.fullscreen = Some(call_id.to_owned());
+        } else if !fullscreen && was {
+            self.fullscreen = None;
+        }
+        if let Some(surface) = self.surfaces.get_mut(call_id) {
+            surface.outbox.push(bridge::result(
+                id,
+                json!({ "mode": bridge::display_mode(fullscreen) }),
+            ));
+            if was != fullscreen {
+                surface
+                    .outbox
+                    .push(bridge::display_mode_changed(fullscreen));
+            }
+        }
+    }
+
     pub(super) fn link(&self) -> Option<OpenLinkView> {
         self.link.clone()
     }
@@ -336,12 +411,17 @@ impl Apps {
             return Vec::new();
         };
         let read_only = |name: &str| app.read_only_tools.iter().any(|tool| tool == name);
+        let fullscreen = self.fullscreen.as_deref() == Some(call_id);
         match request {
             AppRequest::Initialize { id } => {
                 surface.outbox.push(bridge::result(
                     &id,
-                    bridge::initialize_result(dark, cfg!(target_os = "ios")),
+                    bridge::initialize_result(dark, cfg!(target_os = "ios"), fullscreen),
                 ));
+                Vec::new()
+            }
+            AppRequest::RequestDisplayMode { id, mode } => {
+                self.request_display_mode(call_id, &id, &mode);
                 Vec::new()
             }
             AppRequest::Initialized => {

@@ -1333,6 +1333,24 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .sandbox-frame { display: block; width: 100%; border: 0; background: transparent; }
 .app-surface { min-width: 0; }
 .app-bordered { border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-md); overflow: hidden; }
+/* A surface's header: what it is, and the button that shows it full screen (or closes that). */
+.surface-bar { display: flex; align-items: center; gap: var(--ot-space-sm); padding: var(--ot-space-xxs) 0; color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
+.app-bordered > .surface-bar { padding: var(--ot-space-xxs) var(--ot-space-sm); }
+.surface-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.surface-bar .icon-btn { border: 0; background: none; padding: var(--ot-space-xxs); border-radius: var(--ot-radius-sm); color: inherit; }
+.surface-bar .icon-btn:hover { color: var(--ot-color-text); }
+/* Full screen fills the chat (`.chat` holds it), the whole screen on a phone. */
+.chat { position: relative; }
+.app-fullscreen { position: absolute; inset: 0; z-index: 25; display: flex; flex-direction: column; background: var(--ot-color-surface); }
+.app-fullscreen > .surface-bar { padding: var(--ot-space-xs) var(--ot-space-md); border-bottom: 1px solid var(--ot-color-border); color: var(--ot-color-text); font-size: inherit; font-weight: 600; }
+/* The frame's height is the content's report inline; full screen gives it the rest of the chat. */
+.app-fullscreen .sandbox-frame { flex: 1; height: auto !important; min-height: 0; }
+/* What a full screen surface asks floats over it, where the user can see it. */
+.app-ask-over { position: absolute; z-index: 26; left: 50%; bottom: var(--ot-space-lg); transform: translateX(-50%); width: min(var(--ot-layout-reading), calc(100% - 2 * var(--ot-space-lg))); box-shadow: 0 6px 24px color-mix(in srgb, black calc(var(--ot-opacity-shadow) * 100%), transparent); border-radius: var(--ot-radius-md); background: var(--ot-color-surface); }
+@media (max-width: 700px), (max-width: 1023px) and (pointer: coarse) {
+  .app-fullscreen { position: fixed; padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
+  .app-ask-over { position: fixed; bottom: calc(var(--ot-space-lg) + env(safe-area-inset-bottom)); }
+}
 .app-note { display: flex; align-items: center; gap: var(--ot-space-sm); color: var(--ot-color-text-muted); }
 
 /* Settings › Source control (plan 9be2c046). */

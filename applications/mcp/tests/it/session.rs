@@ -43,6 +43,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "attach_session_subject",
     "auth_status",
     "begin_task_session",
+    "check_visual",
     "claim_plan_messages",
     "clone_repository",
     "close_issue",
@@ -539,6 +540,10 @@ async fn every_tool() -> anyhow::Result<()> {
     let huge = "x".repeat(ot_client::domain::VISUAL_HTML_MAX_BYTES + 1);
     let too_big = s.err("show_visual", json!({ "html": huge })).await?;
     assert!(too_big.contains("bytes"), "{too_big}");
+    // check_visual refuses what show_visual refuses, before it renders anything. The render itself
+    // (WebKit, macOS only) is covered by the tool's own tests with a fake renderer.
+    let unchecked = s.err("check_visual", json!({"html": "  "})).await?;
+    assert!(unchecked.contains("html is required"), "{unchecked}");
 
     // --- plans -------------------------------------------------------------------------------
     let created = s

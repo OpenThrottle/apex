@@ -126,7 +126,8 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     ("ot-app", &["ot-ui"]),
     ("ot-ffi", &["ot-app-core", "ot-client", "ot-design-tokens"]),
     // `ot-mcp --browser` drives the browser over DevTools (plan 01a25310): the `cdp` client of ot-browser.
-    ("ot-mcp", &["ot-client", "ot-browser"]),
+    // `check_visual` renders a visual in app-core's sandbox document, as the apps show it (plan 01a2344c).
+    ("ot-mcp", &["ot-client", "ot-browser", "ot-app-core"]),
     ("ot", &["ot-client", "ot-import"]),
     ("xtask", &["ot-design-tokens"]),
 ];

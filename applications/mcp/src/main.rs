@@ -9,6 +9,7 @@
 mod browser;
 mod feed;
 mod http;
+mod render;
 mod server;
 mod state;
 mod support;
@@ -51,11 +52,28 @@ struct Args {
     /// the grant `otd` put in `OT_BROWSER_GRANT`. Without a live one every call is refused.
     #[arg(long, requires = "browser")]
     run_grant: bool,
+    /// Internal: be `check_visual`'s renderer (macOS). Reads a render job on stdin and writes the
+    /// snapshots on stdout; `ot-mcp` starts itself this way, since AppKit needs the main thread.
+    #[arg(long, hide = true, conflicts_with_all = ["browser", "http"])]
+    render_visual: bool,
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
     let args = Args::parse();
+    if args.render_visual {
+        #[cfg(target_os = "macos")]
+        return render::webkit::main();
+        #[cfg(not(target_os = "macos"))]
+        anyhow::bail!("the render check has no renderer on this platform");
+    }
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("starting the runtime")?
+        .block_on(serve(args))
+}
+
+async fn serve(args: Args) -> anyhow::Result<()> {
     // stdout carries the protocol; every log line goes to stderr.
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)

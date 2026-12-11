@@ -82,6 +82,7 @@ git ← textgen                      (background titles, branch names, commit an
 toast ← app-core                   (the toast queue both UIs draw, a leaf: plan f0d67eeb)
 charts ← app-core                  (chart geometry both UIs draw, a leaf too: plan ed3dae8b)
 domain ← commander ← app-core      (the ⌘K palette's scoring and ranking, plan e563d222)
+app-core ← mcp                     (check_visual renders in the apps' sandbox document, plan 01a2344c)
 domain ← schedule ← store          (next fire and validation of scheduled runs, plan 9be2c046)
           schedule ← chat           (the `schedule/` worktree branch prefix, plan 9be2c046)
 ```
