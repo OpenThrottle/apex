@@ -1,0 +1,4 @@
+{"backend":"pi","cliVersion":"1.9.1","model":"not-a-real-model","recordedAt":"2026-12-11T09:51:56.509Z","scenario":"error","schemaVersion":1,"surface":"conversation","type":"header"}
+{"argv":["--mode","json","--no-approve","--session-id","00000000-0000-4000-8000-000000000001","--tools","read,grep,find,ls","--exclude-tools","codemode,tool_search","--model","not-a-real-model","--","Reply with exactly: pong"],"channel":"argv","type":"outbound"}
+{"channel":"stderr","data":"Warning: No project session found with id '00000000-0000-4000-8000-000000000001'; creating a new session with that id.\nError: Model \"not-a-real-model\" not found. Use --list-models to see available models.\n","type":"inbound"}
+{"code":1,"signal":null,"type":"exit"}

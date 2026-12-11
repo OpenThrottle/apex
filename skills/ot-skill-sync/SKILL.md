@@ -1,6 +1,6 @@
 ---
 name: ot-skill-sync
-description: Manage the agent-skills layout in a repo — install skills, fan them out to every AI tool, and validate the layout. USE WHEN installing or adding agent skills, syncing skills into agent folders, setting up skills in a new repo, checking skill layout drift, or when .agents/skills, .claude/skills or skills-lock.json are involved. Not for authoring or reviewing a skill (ot-skill-guide).
+description: Manage the agent-skills layout in a repo — install skills, fan them out to every AI tool, and validate the layout. USE WHEN installing or adding agent skills, syncing skills into agent folders, setting up skills in a new repo, checking skill layout drift, or when .agents/skills, .claude/skills, .cline/skills or skills-lock.json are involved. Not for authoring or reviewing a skill (ot-skill-guide).
 compatibility: Requires bash, git, a symlink-capable filesystem, and npx (the skills CLI) for installing external skills.
 metadata:
   author: openthrottle
@@ -10,9 +10,9 @@ metadata:
 
 # ot-skill-sync
 
-This skill manages the **OpenThrottle agent-skills architecture** in whatever repository you're in, so every AI tool — Claude Code, Cursor, Codex, Grok Build, OpenCode, VSCode/Copilot, Antigravity — sees the **same skills from the same starting point**, no matter which tool a teammate used to install them.
+This skill manages the **OpenThrottle agent-skills architecture** in whatever repository you're in, so every AI tool — Claude Code, Cline, Cursor, Codex, Grok Build, OpenCode, VSCode/Copilot, Antigravity — sees the **same skills from the same starting point**, no matter which tool a teammate used to install them.
 
-All of these CLIs read the [Agent Skills](https://agentskills.io/) `SKILL.md` standard; they differ only in which directories they scan. In short: Cursor, Grok Build and Antigravity (`agy`) read `.agents/skills/` natively; Claude Code reads only `.claude/skills/`, which is why the fan-out exists; codex has no in-repo skills dir at all. Read [references/cli-matrix.md](references/cli-matrix.md) before changing the `AGENT_SKILL_DIRS` defaults.
+All of these CLIs read the [Agent Skills](https://agentskills.io/) `SKILL.md` standard; they differ only in which directories they scan. In short: Cursor, Grok Build and Antigravity (`agy`) read `.agents/skills/` natively; Claude Code reads only `.claude/skills/`, which is why the fan-out exists (`.cline/skills`, Cline's own, gets it too); codex has no in-repo skills dir at all. Read [references/cli-matrix.md](references/cli-matrix.md) before changing the `AGENT_SKILL_DIRS` defaults.
 
 ## The architecture
 
@@ -22,7 +22,7 @@ Every repo has these skill locations with strict ownership:
 | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------- |
 | `skills/`                                        | Hand-authored skills, committed to git                                                                                                                                                                                                                                                                       | Humans (via PRs)            |
 | `.agents/skills/`                                | The merged SSOT view read in-repo by Cursor, Grok Build, and Antigravity (`agy`) — see the matrix above; Claude Code reaches it only via the fan-out. **Real directories** = external skills installed by `npx skills` (tracked in `skills-lock.json`). **Symlinks** = the repo's own `skills/*`, generated. | The skills CLI / this skill |
-| `<agent>/skills/` (`.claude/skills/`)            | Per-agent fan-out for the CLIs that do **not** read `.agents/skills/` in-repo — Claude Code (`.claude/skills`). All symlinks, all generated, all gitignored.                                                                                                                                                 | This skill                  |
+| `<agent>/skills/` (`.claude/skills/`, `.cline/skills/`)            | Per-agent fan-out: Claude Code (`.claude/skills`), which does **not** read `.agents/skills/` in-repo, and Cline (`.cline/skills`). All symlinks, all generated, all gitignored.                                                                                                                                                 | This skill                  |
 | `~/.openthrottle/skills/` (**outside the repo**) | The per-user **personal tier**: private, half-finished, experimental skills. Linked in by sync and reaching every place a committed skill does, while being structurally impossible to commit. Override with `OPENTHROTTLE_PERSONAL_SKILLS_DIR`.                                                             | You, and nobody else        |
 
 Sync is a three-stage pipeline: `skills/*` → `.agents/skills/` (stage 1), `<personal>/*` → `.agents/skills/` (stage 1b), then `.agents/skills/*` → each agent folder (stage 2). A name collision between `skills/` and `skills-lock.json` is an **error**, never a silent precedence.
@@ -83,10 +83,10 @@ The scripts only create symlinks and maintain a single static `.gitignore` block
 
 ## Configuration
 
-Fan-out targets default to **`.claude/skills`** (Claude Code's only in-repo skills dir). Override per repo with a space-separated env var:
+Fan-out targets default to **`.claude/skills`** (Claude Code's only in-repo skills dir) and **`.cline/skills`** (Cline). Override per repo with a space-separated env var:
 
 ```bash
-AGENT_SKILL_DIRS=".claude/skills .opencode/skill" bash <path>/scripts/sync.sh
+AGENT_SKILL_DIRS=".claude/skills .cline/skills .opencode/skill" bash <path>/scripts/sync.sh
 ```
 
 The personal root defaults to `~/.openthrottle/skills`; it must live **outside** the repo (sync refuses one inside it):

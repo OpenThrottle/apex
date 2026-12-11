@@ -32,7 +32,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
         tool::<Delegate, _, _>(
             "delegate_chat",
             "Delegate free-form work to a child OpenThrottle chat: a new agent on any driver (claude, codex, \
-         antigravity, cursor, opencode, copilot), model and effort, working in this chat's \
+         antigravity, cursor, opencode, copilot, pi, goose, cline, hermes), model and effort, working in this chat's \
          checkout (`target: \"same\"`, the default), a fresh git worktree of its repository \
          (`\"worktree\"`, optional `base` and `branch`) or a linked machine (`\"machine\"` with \
          `machine`). The child is an ordinary chat the user can open and type into; its access \

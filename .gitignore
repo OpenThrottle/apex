@@ -12,4 +12,5 @@
 .agents/skills/*
 !.agents/skills/*/
 .claude/skills/
+.cline/skills/
 # End 🔄 Managed by OpenThrottle ot-skill-sync

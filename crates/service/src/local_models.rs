@@ -172,6 +172,22 @@ impl Service {
         let _ = tokio::time::timeout(CAPABILITIES_WAIT, refresh).await;
     }
 
+    /// Have a driver that asks its CLI for its models ([`ot_agents::AgentDriver::models_command`])
+    /// do so now if it has not yet, waiting at most [`CAPABILITIES_WAIT`]: the models it lists are
+    /// what a chat's settings are checked against. From then on every status probe asks again.
+    pub(crate) async fn discover_models_briefly(&self, driver: &str) {
+        let Some(found) = self.drivers.get(driver) else {
+            return;
+        };
+        if found.models_command().is_empty() || found.capabilities().models.len() > 1 {
+            return;
+        }
+        let drivers = self.drivers.clone();
+        let id = driver.to_owned();
+        let probe = tokio::spawn(async move { drivers.status(&id).await });
+        let _ = tokio::time::timeout(CAPABILITIES_WAIT, probe).await;
+    }
+
     /// `localModels.test`: the models `config`'s endpoint serves, asked now with the saved key.
     /// With no `config` it is the saved endpoint, and the `local` driver gets the answer too.
     pub(crate) async fn local_models_try(

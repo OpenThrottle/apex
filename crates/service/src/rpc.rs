@@ -450,7 +450,8 @@ impl Service {
         statuses
     }
 
-    fn driver_caps(&self, driver: &str) -> RpcResult<DriverCapabilities> {
+    async fn driver_caps(&self, driver: &str) -> RpcResult<DriverCapabilities> {
+        self.discover_models_briefly(driver).await;
         self.drivers
             .capabilities()
             .into_iter()
@@ -461,7 +462,8 @@ impl Service {
     /// The capabilities of an existing chat's driver. A chat whose driver is not registered in this
     /// build (cursor, grok or opencode, imported from v1) is read-only: nothing is sent on it, and
     /// never on another driver in its place.
-    fn chat_driver_caps(&self, chat: &Chat) -> RpcResult<DriverCapabilities> {
+    async fn chat_driver_caps(&self, chat: &Chat) -> RpcResult<DriverCapabilities> {
+        self.discover_models_briefly(&chat.driver).await;
         self.drivers
             .capabilities()
             .into_iter()
@@ -2787,7 +2789,11 @@ impl OtApiServer for Service {
     }
 
     async fn chat_capabilities(&self) -> RpcResult<Vec<DriverCapabilities>> {
-        self.refresh_local_models_briefly().await;
+        tokio::join!(
+            self.refresh_local_models_briefly(),
+            self.discover_models_briefly(ot_agents::pi::ID),
+            self.discover_models_briefly(ot_agents::goose::ID)
+        );
         Ok(self.drivers.capabilities())
     }
 
@@ -2896,7 +2902,7 @@ impl OtApiServer for Service {
         targets: Option<Vec<CheckoutId>>,
     ) -> RpcResult<Chat> {
         let driver = driver.unwrap_or_else(|| DEFAULT_CHAT_DRIVER.to_owned());
-        let caps = self.driver_caps(&driver)?;
+        let caps = self.driver_caps(&driver).await?;
         let given = TurnSettings {
             model,
             effort,
@@ -3048,7 +3054,7 @@ impl OtApiServer for Service {
 
     async fn chat_fork(&self, chat_id: ChatId) -> RpcResult<Chat> {
         let source = self.require_chat(chat_id).await?;
-        let caps = self.driver_caps(&source.driver)?;
+        let caps = self.driver_caps(&source.driver).await?;
         if !caps.fork {
             return invalid(&format!("{} cannot fork a chat", caps.name));
         }
@@ -3076,7 +3082,7 @@ impl OtApiServer for Service {
         if chat.archived_at.is_some() {
             return Err(ApiError::Conflict(Conflict::ChatArchived { chat_id }).into());
         }
-        let caps = self.chat_driver_caps(&chat)?;
+        let caps = self.chat_driver_caps(&chat).await?;
         let prompt = if caps.native_compact {
             "/compact"
         } else {
@@ -3215,8 +3221,8 @@ impl OtApiServer for Service {
             self.refresh_local_models(false).await;
         }
         let caps = match &existing {
-            Some(chat) => self.chat_driver_caps(chat)?,
-            None => self.driver_caps(&driver)?,
+            Some(chat) => self.chat_driver_caps(chat).await?,
+            None => self.driver_caps(&driver).await?,
         };
         if !attachments.is_empty() && !caps.images {
             return invalid(&format!("{} cannot take images", caps.name));
@@ -3400,7 +3406,7 @@ impl OtApiServer for Service {
             return invalid("the parent chat is deleted; restore it first");
         }
         let driver = driver.unwrap_or_else(|| parent.driver.clone());
-        let caps = self.driver_caps(&driver)?;
+        let caps = self.driver_caps(&driver).await?;
         // The same driver carries the parent's model and effort; another starts from its own.
         let same_driver = driver == parent.driver;
         let target = target.unwrap_or_default();
@@ -3761,7 +3767,7 @@ impl OtApiServer for Service {
             return invalid("a prompt needs words");
         }
         let chat = self.require_chat(turn.chat_id).await?;
-        let caps = self.chat_driver_caps(&chat)?;
+        let caps = self.chat_driver_caps(&chat).await?;
         // Check the turn as it will be, so a partial edit cannot leave it invalid.
         let merged = ChatSettings {
             replaced_model: None,

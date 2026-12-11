@@ -695,6 +695,41 @@ async fn a_real_grok_chat_resumes_across_turns_and_a_restart() -> anyhow::Result
     real_chat_resumes("grok", "grok-4.7", Some("low")).await
 }
 
+/// The same check on the installed `pi`, on `$OT_PI_TEST_MODEL` (Pi's own default when unset).
+#[tokio::test]
+#[ignore = "runs the real pi CLI (may cost usage); run it by hand"]
+async fn a_real_pi_chat_resumes_across_turns_and_a_restart() -> anyhow::Result<()> {
+    let model = std::env::var("OT_PI_TEST_MODEL").unwrap_or_else(|_| "default".to_owned());
+    real_chat_resumes("pi", &model, None).await
+}
+
+/// The same check on the installed `goose`, on `$OT_GOOSE_TEST_MODEL` (Goose's own default when
+/// unset).
+#[tokio::test]
+#[ignore = "runs the real goose CLI (may cost usage); run it by hand"]
+async fn a_real_goose_chat_resumes_across_turns_and_a_restart() -> anyhow::Result<()> {
+    let model = std::env::var("OT_GOOSE_TEST_MODEL").unwrap_or_else(|_| "default".to_owned());
+    real_chat_resumes("goose", &model, None).await
+}
+
+/// The same check on the installed `cline`, on `$OT_CLINE_TEST_MODEL` (Cline's own default when
+/// unset).
+#[tokio::test]
+#[ignore = "runs the real cline CLI (may cost usage); run it by hand"]
+async fn a_real_cline_chat_resumes_across_turns_and_a_restart() -> anyhow::Result<()> {
+    let model = std::env::var("OT_CLINE_TEST_MODEL").unwrap_or_else(|_| "default".to_owned());
+    real_chat_resumes("cline", &model, None).await
+}
+
+/// The same check on the installed `hermes`, on `$OT_HERMES_TEST_MODEL` (Hermes' own default when
+/// unset).
+#[tokio::test]
+#[ignore = "runs the real hermes CLI (may cost usage); run it by hand"]
+async fn a_real_hermes_chat_resumes_across_turns_and_a_restart() -> anyhow::Result<()> {
+    let model = std::env::var("OT_HERMES_TEST_MODEL").unwrap_or_else(|_| "default".to_owned());
+    real_chat_resumes("hermes", &model, None).await
+}
+
 async fn real_chat_resumes(driver: &str, model: &str, effort: Option<&str>) -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let work = dir.path().join("work");
@@ -704,7 +739,9 @@ async fn real_chat_resumes(driver: &str, model: &str, effort: Option<&str>) -> a
             subject: None,
             model: Some(model.to_owned()),
             effort: effort.map(str::to_owned),
-            access: None,
+            // Goose, Cline and Hermes offer nothing less.
+            access: matches!(driver, "goose" | "cline" | "hermes")
+                .then_some(ChatAccess::FullAccess),
             targets: Some(vec![target]),
             worktree: None,
             plan_id: None,

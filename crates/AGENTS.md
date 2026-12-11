@@ -28,19 +28,28 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   search index. A primary checkout that is not a git work tree with the repository's origin is skipped, and a
   second valid primary for one repository becomes a worktree (one primary per repository). Retired at cutover.
 - `agents`: typed agent CLI drivers (ADR-20), specified by `fixtures/replays/`: `claude`, `codex`,
-  `antigravity` (`agy`), `cursor` (`cursor-agent`), `grok`, `opencode` and `copilot`, registered in `Drivers::standard()`
+  `antigravity` (`agy`), `cursor` (`cursor-agent`), `grok`, `opencode`, `copilot`, `pi`, `goose`, `cline` and `hermes`, registered in `Drivers::standard()`
   and picked by id; each CLI is found on `PATH` or by `OT_CLAUDE_BIN` / `OT_CODEX_BIN` / `OT_AGY_BIN` /
-  `OT_CURSOR_BIN` / `OT_GROK_BIN` / `OT_OPENCODE_BIN` / `OT_COPILOT_BIN`. A driver maps the three access modes to its CLI's
+  `OT_CURSOR_BIN` / `OT_GROK_BIN` / `OT_OPENCODE_BIN` / `OT_COPILOT_BIN` / `OT_PI_BIN` / `OT_GOOSE_BIN` / `OT_CLINE_BIN` / `OT_HERMES_BIN`. A driver maps the three access modes to its CLI's
   own flags (see its module docs) and decodes the CLI's stream into `AgentEvent`s, ending a run on a
   subscription usage limit as `Outcome::UsageLimited`. `account` probes which login a run would bill
   (`agents.list`, cached for a minute, never fails: `claude auth status`, codex's `auth.json`, agy's active
-  Google account, `cursor-agent status --format json`, the ids beside grok's tokens in `auth.json`, Copilot's `lastLoggedInUser` in `config.json`; OpenCode bills per provider and is unattributed; only non-secret fields, and an API key in the environment only flips the credential kind);
+  Google account, `cursor-agent status --format json`, the ids beside grok's tokens in `auth.json`, Copilot's `lastLoggedInUser` in `config.json`; OpenCode, Pi, Goose, Cline and Hermes bill per provider and are unattributed; only non-secret fields, and an API key in the environment only flips the credential kind);
   the daemon stores that account on every chat turn and task session. `record` is the recorder behind
-  `cargo run -p ot-agents --example record_agent -- <claude|codex|antigravity|cursor|grok|opencode|copilot> <scenario>|all`, with a
+  `cargo run -p ot-agents --example record_agent -- <claude|codex|antigravity|cursor|grok|opencode|copilot|pi|goose|cline|hermes> <scenario>|all`, with a
   sanitizer per driver (see `fixtures/replays/README.md`); never hand-edit a recording. The ignored live
-  tests `tests/it/live_codex.rs`, `tests/it/live_antigravity.rs`, `tests/it/live_cursor.rs`, `tests/it/live_grok.rs`, `tests/it/live_opencode.rs` and `tests/it/live_copilot.rs` run the real CLI and spend a little usage:
+  tests `tests/it/live_codex.rs`, `tests/it/live_antigravity.rs`, `tests/it/live_cursor.rs`, `tests/it/live_grok.rs`, `tests/it/live_opencode.rs`, `tests/it/live_copilot.rs`, `tests/it/live_pi.rs`, `tests/it/live_goose.rs`, `tests/it/live_cline.rs` and `tests/it/live_hermes.rs` run the real CLI and spend a little usage:
   `cargo nextest run -p ot-agents --run-ignored only -E 'test(/^live_codex::/)'`. A usage limit cannot be
   provoked safely, so each driver's decoder is tested with synthetic lines (`assert_usage_limited`).
+  A driver whose models depend on the CLI's logins (`pi`, `goose`) names the command that lists them
+  (`models_command`); each status probe runs it and hands the output back (`models_listed`).
+  A driver whose CLI leaves something the events need out of its stream (`goose`, `cline`, `hermes`: the session id) reads it from the
+  run's own arguments (`decoder_for`). `goose`, `cline` and `hermes` offer full access only. `cline` cannot resume a session
+  headlessly: each turn is a new session, and its prompt carries the thread so far, read back from the
+  sessions Cline saved in the thread's folder, `~/.openthrottle/cline/<id>`.
+  `hermes` (macOS, Hermes 1.0 only) rewrites skills, so `hermes::guard` starts it under `sandbox-exec` with every
+  skill folder read-only; its agent runs in a gateway, which `hermes/run.sh` keeps inside that sandbox and the
+  run's process group, with a Hermes home per thread, `~/.openthrottle/hermes/<id>`. Never start it another way.
   `process::run` gives the CLI its own process group; a run that is dropped (a cancel, a lost lease) is
   stopped with SIGTERM to the group and SIGKILL after `STOP_GRACE`, never SIGKILL alone.
 - `loop`: the OT Loop, orchestrating plan runs over `jobs` and `agents`.

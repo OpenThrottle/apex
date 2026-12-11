@@ -159,7 +159,7 @@ pub async fn run(
         String::from_utf8_lossy(&kept).into_owned()
     });
 
-    let mut decoder = driver.decoder();
+    let mut decoder = driver.decoder_for(&spec);
     let mut finished = false;
     let mut lines = BufReader::new(stdout).lines();
     while let Some(line) = lines.next_line().await? {

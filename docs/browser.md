@@ -15,6 +15,10 @@ says "This agent cannot use the browser".
 | Cursor | Yes | A plugin in a temp folder (`--plugin-dir`) | Merged (the ones you approved) |
 | OpenCode | Yes | The inline config, `OPENCODE_CONFIG_CONTENT` | Merged; a run's server of the same name wins |
 | Local models | Yes | As OpenCode, which runs them | As OpenCode |
+| Pi | Yes | An extension OpenThrottle loads for the run (`--extension`) | Full access: merged, and yours wins a shared name. Other modes: left out |
+| Goose | Yes | The `EXTENSIONS` variable. A resumed session keeps the servers it began with, less any turned off or changed since: one turned on later joins in a new thread | Left out: the run gets exactly its own |
+| Cline | Yes | A settings file for the run (`CLINE_MCP_SETTINGS_PATH`). A server that needs a secret in its URL or headers, or is limited to some of its tools, is left out | Left out: the run gets exactly its own |
+| Hermes | Yes | The config file of the thread's own Hermes home. A server with no tool allowed is left out | Left out: the run gets exactly its own |
 | Antigravity | No | A headless `agy` run reads servers only from your own config file | — |
 | Grok | No | Not supported yet | — |
 

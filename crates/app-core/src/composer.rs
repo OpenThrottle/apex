@@ -1072,7 +1072,7 @@ impl ComposerScreen {
             self.effort = caps.preselected_effort();
         }
         if !caps.access_modes.contains(&self.access) {
-            self.access = ChatAccess::Supervised;
+            self.access = caps.least_access();
         }
     }
 
@@ -4306,6 +4306,24 @@ mod tests {
             "never an empty effort the daemon would refuse"
         );
         assert!(screen.view(false).efforts.is_empty());
+    }
+
+    #[test]
+    fn a_driver_with_full_access_only_gets_it_and_no_other_driver_does() {
+        let mut screen = three_drivers(ChatPrefs::default());
+        let mut goose = other_caps("goose", "Goose", "default");
+        goose.access_modes = vec![ChatAccess::FullAccess];
+        screen.update(Event::SetupLoaded {
+            capabilities: vec![caps(), goose],
+            checkouts: vec![checkout("main", CheckoutKind::Primary)],
+            repositories: Vec::new(),
+        });
+        screen.update(Event::DriverSelected("goose".to_owned()));
+        assert_eq!(screen.access, ChatAccess::FullAccess);
+        let view = screen.view(false);
+        assert!(view.access_modes[0].selected && view.access_modes[0].elevated);
+        screen.update(Event::DriverSelected("claude".to_owned()));
+        assert_eq!(screen.access, ChatAccess::Supervised);
     }
 
     #[test]

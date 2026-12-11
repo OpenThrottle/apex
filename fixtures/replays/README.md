@@ -12,7 +12,7 @@ and the Claude recorder pins `permissions.defaultMode` to `default` there, so a 
 sorted, which v1's recordings did not do.
 
 Record with `cargo run -p ot-agents --example record_agent -- <driver> <scenario>|all`, where
-`<driver>` is `claude`, `codex`, `antigravity`, `cursor`, `grok`, `opencode`, `copilot` or `local`. Each scenario takes its argv from that driver's
+`<driver>` is `claude`, `codex`, `antigravity`, `cursor`, `grok`, `opencode`, `copilot`, `pi`, `goose`, `cline`, `hermes` or `local`. Each scenario takes its argv from that driver's
 `command()`, and the recorder pins each CLI's permission default and scrubs each CLI's own host
 values (below). Re-apply the sanitizer to a folder without a CLI run with `--resanitize <driver>`.
 
@@ -27,6 +27,10 @@ values (below). Re-apply the sanitizer to a folder without a CLI run with `--res
 | `grok/` | `grok --single=… --output-format streaming-json`, grok 1.0.92 | by apex, 2026-12-01 and 2026-12-08 | spec for the Grok driver; no `multi-dir` (a headless session works only in its cwd) |
 | `opencode/` | `opencode run --standalone --format json`, opencode 2.4.1, `opencode/big-pickle` | by apex, 2026-12-06 | spec for the OpenCode driver (the 1.19.6 recordings of 2026-12-01 are superseded: OpenCode 1 is not supported, plan 7f3bd392) |
 | `copilot/` | `copilot -p --output-format json`, copilot 1.0.118, `auto` (free plan) | by apex, 2026-12-01 | spec for the Copilot driver; no `fork` (Copilot forks only interactively) |
+| `pi/` | `pi --mode json`, pi 1.9.1, Ollama's `qwen3.5:latest` | by apex, 2026-12-11 | spec for the Pi driver; no `thinking` (below) |
+| `goose/` | `goose run --output-format stream-json`, goose 1.63.0, Ollama's `qwen3.5:latest` | by apex, 2026-12-11 | spec for the Goose driver; full access only (below) |
+| `cline/` | `cline --json --yolo`, cline 3.0.76, Ollama's `qwen3.5:latest` | by apex, 2026-12-11 | spec for the Cline driver; full access only (below) |
+| `hermes/` | `hermes chat --format stream-json`, hermes 1.0.2, Ollama's `qwen3.5:latest` | by apex, 2026-12-11 | spec for the Hermes driver; full access only (below) |
 | `local/` | `opencode run --standalone --format json`, opencode 2.4.1, Ollama's `qwen3.5:latest` | by apex, 2026-12-04 | spec for the local models driver (plan 22da6d99); five recordings, below |
 
 Every committed recording passes the recorder's leak check (`crates/agents/tests/it/fixtures_clean.rs`
@@ -136,6 +140,62 @@ session's `events.jsonl`), so the replays report none. An unknown model is a `se
 skill, agent and tool lists, `instruction.update` and `session.usage_checkpoint`. Scrubbed:
 `~/.copilot` as `<COPILOT_HOME>`, the opaque request and call ids.
 
+**Pi.** `pi --mode json --no-approve`, the session (`--session-id <uuid>` new, `--session <id>` on a
+resume, `--fork <from> --session-id <new>`), the access mode (`--tools read,grep,find,ls`, plus
+`edit,write` for accept-edits, both with `--exclude-tools codemode,tool_search`; nothing for full
+access), `--extension <OT_PI>/openthrottle.mjs` when the run needs the driver's extension (MCP
+servers, or accept-edits' folder guard), `--model`, `--thinking`, `--append-system-prompt`, and the
+prompt last, after `--`. The first line is `session` with the id and the last `agent_settled`; Pi
+exits 0 even when the model call failed, so the outcome is the last assistant message's
+`stopReason`. An unknown model is stderr and exit 1 with no event, and a SIGTERM is exit 143 with no
+last event. `permission-denied` has no write tool to refuse: the model just says so. Left out as host
+configuration: the system prompt (it lists the host's skills) and `agent_end` (it repeats the
+conversation). Scrubbed: the Pi home as `<PI_HOME>`. The recordings spend nothing: put Pi 1.9.1 on
+`OT_PI_BIN`, run Ollama, and point `PI_CODING_AGENT_DIR` at a folder whose `models.json` is
+`{"providers":{"ollama":{"baseUrl":"http://localhost:11434/v1","apiKey":"ollama","api":"openai-completions","models":[{"id":"qwen3.5:latest","reasoning":true,"contextWindow":32768}]}}}`.
+`thinking` is not kept: the model rambled to 1.6 MB, and every other recording carries thinking.
+
+**Goose.** `goose run --quiet --output-format stream-json`, `--resume` on a later turn, `--name=<uuid>`
+(the session's name, since the stream never carries its id), `--provider=` and `--model=`,
+`--system=<system prompt>`, and the prompt last, as `--text=<prompt>`. Free text is joined to its
+flag, so a prompt that starts with `-` is no flag. Not in the argv: `GOOSE_MODE=auto`,
+`GOOSE_THINKING_EFFORT`, and the run's extensions and MCP servers as `EXTENSIONS`. Goose has no mode
+that limits a headless run, so the neutral scenarios are recorded with full access and
+`accept-edits` and `permission-denied` are not; nor is `fork` (only Goose's interactive mode forks),
+nor `thinking` (as for Pi). Record the rest by name, not `all`. A streamed answer is many `message`
+lines of one `id`; a tool's result is a `user` message. `complete` ends the run, with the tokens of
+the whole session, so `resume.turn-2` holds turn 1's too, and `cost_usd` only for a model Goose
+knows a price for (not Ollama's). A failure is an `error` line and exit 1; a run that cannot start
+is plain text (`error: …`) on stdout; a SIGTERM leaves no last line. Scrubbed: the Goose home as
+`<GOOSE_HOME>`. The recordings spend nothing: put Goose 1.63.0 on `OT_GOOSE_BIN`, run Ollama, set
+`GOOSE_DISABLE_KEYRING=1`, and point `GOOSE_PATH_ROOT` at a folder whose `config/config.yaml` has
+`GOOSE_PROVIDER: ollama` and `GOOSE_MODEL: qwen3.5:latest`.
+
+**Cline.** `cline --json --yolo`, `--provider=` and `--model=`, then `--` and the prompt last. The
+system prompt, the extra directories and, on a later turn, the conversation so far go before the
+prompt in an `<openthrottle_context>` block: `--json` refuses `--id`, so a resumed turn is a session
+of its own. Not in the argv: the thread's folder (`CLINE_SESSION_DATA_DIR`) and its MCP settings
+(`CLINE_MCP_SETTINGS_PATH`). Cline has no mode that limits a headless run, so, as for Goose,
+`accept-edits`, `permission-denied` and `fork` are not recorded, nor `thinking`. Record the rest by
+name, not `all`. The stream is `agent_event`s (text and reasoning in pieces, each text piece with all
+of it so far in `accumulated`) and one `run_result`. A run ends when the model calls
+`submit_and_exit`; a model that stops without it is told to, so it may talk on after its answer. A
+SIGTERM ends with a `run_result` of `aborted`, and exit 0; a failure with exit 1 and the reason on
+stderr too, as a JSON line. Scrubbed: the Cline home as `<CLINE_HOME>`. The recordings spend
+nothing: put Cline 3.0.76 on `OT_CLINE_BIN`, run Ollama, point `CLINE_DATA_DIR` at a folder of its
+own, and set that up with `cline auth -p ollama -k ollama -m qwen3.5:latest --data-dir <folder>`.
+
+**Hermes.** The argv is `sandbox-exec`'s: the profile that guards the skills (`-f`), then the script
+of a turn (`crates/agents/src/hermes/run.sh`), the `hermes` it runs, the prompt and the flags. Not in
+the argv: the thread's Hermes home (`HERMES_HOME`). Hermes ends a headless run that has to ask, so,
+as for Goose, `accept-edits`, `permission-denied` and `fork` are not recorded, nor `thinking`. Record
+the rest by name, not `all`. The stream is `system`, then `text` in small pieces, `tool_use` and
+`tool_result` (cut at 5000 characters), and one `result`; reasoning and cost are not in it, and the
+session id only in the `result`. A stopped run's `result` has `exit_code` 130, if it gets to say one, and the process exits 143. The recordings
+spend nothing: put Hermes 1.0.2 on `OT_HERMES_BIN`, run Ollama, and point `HERMES_HOME` at a folder
+whose `config.yaml` has a `model` section with `provider: custom`, `base_url:
+http://localhost:11434/v1`, `default: qwen3.5:latest` and `context_length: 65536`.
+
 **MCP servers.** `claude/mcp-strict` (recorded 2026-12-02, Claude Code 2.1.332) is a run given an
 empty, strict MCP set (`--mcp-config '{"mcpServers":{}}' --strict-mcp-config`), the argv every OT Loop
 run and chat turn now carries (OT plan c95247a4): the CLI loads none of the host's own servers or the
@@ -151,7 +211,7 @@ full access; a cancel now sends SIGTERM to the CLI's process group first (`proce
 and `live_codex.rs`'s `a_full_access_resume_after_a_cancel_can_write` checks the resume writes. Every
 CLI here exits within a second of SIGTERM (measured 2026-12-01).
 
-**Live runs.** `crates/agents/tests/it/live_codex.rs`, `live_antigravity.rs`, `live_cursor.rs`, `live_grok.rs`, `live_opencode.rs` and `live_copilot.rs` (ignored; real login, a little
+**Live runs.** `crates/agents/tests/it/live_codex.rs`, `live_antigravity.rs`, `live_cursor.rs`, `live_grok.rs`, `live_opencode.rs`, `live_copilot.rs`, `live_pi.rs`, `live_goose.rs`, `live_cline.rs` and `live_hermes.rs` (ignored; real login, a little
 usage) run a turn and a resumed one through the real process path; the daemon's
 `a_real_claude_runs_a_two_task_plan_end_to_end` does the same for the loop. A recording is the spec; these
 tests are the check that the CLI has not drifted from it.

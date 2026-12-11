@@ -11,12 +11,16 @@ use crate::AgentDriver;
 use crate::account::{StatusCache, SystemHost};
 use crate::antigravity::AntigravityDriver;
 use crate::claude::ClaudeDriver;
+use crate::cline::ClineDriver;
 use crate::codex::CodexDriver;
 use crate::copilot::CopilotDriver;
 use crate::cursor::CursorDriver;
+use crate::goose::GooseDriver;
 use crate::grok::GrokDriver;
+use crate::hermes::HermesDriver;
 use crate::local::{self, LocalDriver, LocalModels};
 use crate::opencode::OpencodeDriver;
+use crate::pi::PiDriver;
 
 /// One registered driver and, once found, where its CLI is.
 struct Entry {
@@ -47,10 +51,10 @@ impl fmt::Debug for Drivers {
 }
 
 impl Drivers {
-    /// The real drivers: `claude`, `codex`, `antigravity`, `cursor`, `grok`, `opencode`, `copilot`
-    /// and `local` (each CLI on PATH, or `OT_CLAUDE_BIN` / `OT_CODEX_BIN` / `OT_AGY_BIN` /
-    /// `OT_CURSOR_BIN` / `OT_GROK_BIN` / `OT_OPENCODE_BIN` / `OT_COPILOT_BIN`; `local` runs
-    /// OpenCode's).
+    /// The real drivers: `claude`, `codex`, `antigravity`, `cursor`, `grok`, `opencode`, `copilot`,
+    /// `pi`, `goose`, `cline`, `hermes` and `local` (each CLI on PATH, or `OT_CLAUDE_BIN` / `OT_CODEX_BIN` / `OT_AGY_BIN` /
+    /// `OT_CURSOR_BIN` / `OT_GROK_BIN` / `OT_OPENCODE_BIN` / `OT_COPILOT_BIN` /
+    /// `OT_PI_BIN` / `OT_GOOSE_BIN` / `OT_CLINE_BIN` / `OT_HERMES_BIN`; `local` runs OpenCode's).
     #[must_use]
     pub fn standard() -> Self {
         let drivers = Self::default();
@@ -64,6 +68,10 @@ impl Drivers {
             .with("grok", Arc::new(GrokDriver::default()))
             .with("opencode", Arc::new(OpencodeDriver::default()))
             .with("copilot", Arc::new(CopilotDriver::default()))
+            .with("pi", Arc::new(PiDriver::default()))
+            .with("goose", Arc::new(GooseDriver::default()))
+            .with("cline", Arc::new(ClineDriver::default()))
+            .with("hermes", Arc::new(HermesDriver::default()))
     }
 
     /// Add (or replace) the driver named `id`.
@@ -259,12 +267,16 @@ mod tests {
             [
                 ("antigravity", false),
                 ("claude", true),
+                ("cline", true),
                 ("codex", true),
                 ("copilot", true),
                 ("cursor", true),
+                ("goose", true),
                 ("grok", false),
+                ("hermes", true),
                 ("local", true),
                 ("opencode", true),
+                ("pi", true),
             ]
             .map(|(id, mcp)| (id.to_owned(), mcp))
         );
@@ -278,7 +290,12 @@ mod tests {
             .filter(|caps| caps.no_tools)
             .map(|caps| caps.id)
             .collect();
-        assert_eq!(without, ["claude", "copilot", "grok", "local", "opencode"]);
+        assert_eq!(
+            without,
+            [
+                "claude", "copilot", "goose", "grok", "local", "opencode", "pi"
+            ]
+        );
     }
 
     #[test]

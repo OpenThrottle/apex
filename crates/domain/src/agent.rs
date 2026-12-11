@@ -37,7 +37,8 @@ pub const API_KEY_ACCOUNT_ID: &str = "api_key";
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentAccountIdentity {
-    /// The driver id (`claude`, `codex`, `antigravity`, `cursor`, `grok`, `opencode`, `copilot`).
+    /// The driver id (`claude`, `codex`, `antigravity`, `cursor`, `grok`, `opencode`, `copilot`, `pi`,
+    /// `goose`, `cline`, `hermes`).
     pub provider: String,
     /// Stable per account: `<orgId>:<email>` for Claude, the account id for Codex, the active
     /// email for Antigravity, [`API_KEY_ACCOUNT_ID`] for an API key.
@@ -110,6 +111,10 @@ fn provider_name(provider: &str) -> String {
         "grok" => "Grok".to_owned(),
         "opencode" => "OpenCode".to_owned(),
         "copilot" => "GitHub Copilot".to_owned(),
+        "pi" => "Pi".to_owned(),
+        "goose" => "Goose".to_owned(),
+        "cline" => "Cline".to_owned(),
+        "hermes" => "Hermes".to_owned(),
         other => capitalized(other),
     }
 }
@@ -249,6 +254,10 @@ impl AgentStatus {
                 "no provider: run `opencode auth login`, or use an `opencode/…` free model"
             }
             "copilot" => "not logged in: run `copilot login`",
+            "pi" => "not logged in: run `pi auth login <provider>`",
+            "goose" => "no provider: run `goose configure`",
+            "cline" => "not logged in: run `cline auth`",
+            "hermes" => "no provider: run `hermes setup`",
             _ => "not logged in: sign in with its CLI",
         }
     }

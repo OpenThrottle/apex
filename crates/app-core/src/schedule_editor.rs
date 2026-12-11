@@ -848,7 +848,7 @@ impl ScheduleEditorScreen {
                 self.effort = caps.preselected_effort();
             }
             if !caps.access_modes.contains(&self.access) {
-                self.access = ChatAccess::Supervised;
+                self.access = caps.least_access();
             }
         }
         // D4: full access only with a new worktree per run.

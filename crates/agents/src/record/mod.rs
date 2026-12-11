@@ -26,8 +26,10 @@ use self::profile::{Profile, profile};
 use self::sanitize::{Sanitizer, find_leaks, host_paths, host_paths_with};
 pub use self::scenario::{Answer, Scenario, Turn, scenarios};
 use crate::claude::ClaudeDriver;
-use crate::{AgentDriver, AgentEvent, CommandSpec, RunRequest, Session, SessionIds};
-use ot_api::domain::QUESTION_TOOL;
+use crate::{
+    AgentDriver, AgentEvent, CommandSpec, PermissionMode, RunRequest, Session, SessionIds,
+};
+use ot_api::domain::{ChatAccess, QUESTION_TOOL};
 
 /// How long after the streaming marker an interrupt scenario sends SIGTERM, unless the CLI's
 /// profile says otherwise.
@@ -64,7 +66,9 @@ struct Capture {
 /// The CLI's version, as `<program> --version` prints it.
 pub async fn cli_version(program: &std::ffi::OsStr) -> Result<String, RecordError> {
     let out = Command::new(program).arg("--version").output().await?;
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    let text = String::from_utf8_lossy(&out.stdout);
+    // Hermes says more on the lines after it.
+    Ok(text.lines().next().unwrap_or_default().trim().to_owned())
 }
 
 /// Record every turn of `scenario` with the real CLI behind `driver`, writing one
@@ -116,12 +120,19 @@ pub async fn record_scenario(
     let mut pending: Vec<(PathBuf, String)> = Vec::new();
     // A CLI that assigns its own conversation id (Codex, agy) is resumed by the one it reported.
     let mut assigned: Option<String> = None;
-    let efforts = driver.capabilities().efforts;
+    let capabilities = driver.capabilities();
+    let efforts = capabilities.efforts;
+    let supervised = capabilities.access_modes.contains(&ChatAccess::Supervised);
 
     for (index, turn) in scenario.turns.iter().enumerate() {
         let request = RunRequest {
             model: model.map(str::to_owned),
-            permission: turn.permission,
+            // A driver with no supervised mode (Goose) records the neutral turns with full access.
+            permission: if turn.permission == PermissionMode::Default && !supervised {
+                PermissionMode::Bypass
+            } else {
+                turn.permission
+            },
             // The scenarios' `max` is each CLI's top effort. A CLI with no effort setting (Cursor:
             // the model id names it) records the turn at its default.
             effort: turn
@@ -160,7 +171,12 @@ pub async fn record_scenario(
         let spec = driver
             .command(&request)
             .map_err(|e| fail(format!("building the command: {e}")))?;
-        let version = cli_version(&spec.program).await?;
+        // Hermes is started by the sandbox, which has no version to tell.
+        let program = match driver.binary() {
+            Some(binary) if spec.program == crate::hermes::guard::SANDBOX_EXEC => binary.program(),
+            _ => spec.program.clone(),
+        };
+        let version = cli_version(&program).await?;
         let stem = scenario.stem(index);
         let recorded_at = rfc3339_millis(std::time::SystemTime::now());
         let capture = capture(
@@ -188,7 +204,13 @@ pub async fn record_scenario(
                 capture.stderr.trim()
             )));
         }
-        if scenario.expect_failure && capture.code == Some(0) {
+        // Cline says that it was stopped, and exits 0.
+        let stopped = turn.interrupt
+            && capture
+                .stdout
+                .iter()
+                .any(|line| line.contains(r#""type":"run_aborted""#));
+        if scenario.expect_failure && capture.code == Some(0) && !stopped {
             return Err(fail(format!("{stem}: expected a failure but it exited 0")));
         }
         if index == 0 && driver.traits().session_ids == SessionIds::Assigned {

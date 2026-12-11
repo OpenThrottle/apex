@@ -95,7 +95,7 @@ impl Service {
             }
         }
 
-        let caps = self.schedule_driver(&draft.driver)?;
+        let caps = self.schedule_driver(&draft.driver).await?;
         if let Some(model) = &draft.model
             && !caps.models.iter().any(|option| &option.id == model)
         {
@@ -145,7 +145,8 @@ impl Service {
         Ok(())
     }
 
-    fn schedule_driver(&self, driver: &str) -> RpcResult<DriverCapabilities> {
+    async fn schedule_driver(&self, driver: &str) -> RpcResult<DriverCapabilities> {
+        self.discover_models_briefly(driver).await;
         self.drivers
             .capabilities()
             .into_iter()

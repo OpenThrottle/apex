@@ -472,6 +472,17 @@ pub trait AgentDriver: Send + Sync {
         None
     }
 
+    /// The arguments that make the CLI list the models its logins offer, for a driver that does
+    /// not know them up front; empty (the default) for one that does. Its stdout goes to
+    /// [`Self::models_listed`] whenever the driver's status is probed.
+    fn models_command(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// What [`Self::models_command`] printed: the driver's capabilities follow it. Output that
+    /// is no list changes nothing.
+    fn models_listed(&self, _stdout: &str) {}
+
     /// How the CLI is driven where CLIs differ; Claude's by default.
     fn traits(&self) -> DriverTraits {
         DriverTraits::default()
@@ -524,6 +535,12 @@ pub trait AgentDriver: Send + Sync {
     /// A decoder for one run's stdout. Per run because some meanings span lines (Claude reports a
     /// usage limit in one event and the failure it caused in a later one).
     fn decoder(&self) -> Box<dyn Decoder>;
+
+    /// [`Self::decoder`] for the run `spec` starts. A driver overrides it when its CLI leaves
+    /// something the events need out of its output, such as the session's id (Goose).
+    fn decoder_for(&self, _spec: &CommandSpec) -> Box<dyn Decoder> {
+        self.decoder()
+    }
 
     /// The outcome when the process ended without a terminal event (killed, crashed).
     fn exit_without_result(&self, code: Option<i32>, stderr: &str) -> Outcome {
