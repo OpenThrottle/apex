@@ -60,6 +60,7 @@ async fn job_run(
                 branch: None,
                 status: RunStatus::InProgress,
                 job_id: Some(job_id),
+                loop_id: None,
             },
         )
         .await?)

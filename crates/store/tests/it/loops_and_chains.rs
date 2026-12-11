@@ -5,12 +5,15 @@
 use ot_api::domain::{
     ChainEntryState, ChainId, ChainNode, ChainRefusal, ChainSettings, ChainState, ChatAccess,
     LoopId, LoopOrigin, LoopOverrides, LoopRefusal, LoopState, MAX_CHILDREN_PER_LOOP, NewPlan,
-    NewProject, NewRepository, PlanHolder, PlanId, ProjectId, RunId, ready_entries,
+    NewProject, NewRepository, OnFailure, PlanHolder, PlanId, ProjectId, RunId, RunStatus,
+    ready_entries,
 };
 use ot_api::{ChainDetail, ChainSettingsPatch, Change, LoopSettingsPatch};
 use ot_store::{
-    ChainEntryStart, INTERRUPTED_REASON, NewChain, NewLoop, Refusal, Store, StoreError,
+    ChainEntryBegin, ChainEntryStart, INTERRUPTED_REASON, NewChain, NewLoop, NewRun, Refusal,
+    Store, StoreError,
 };
+use sqlx::SqliteConnection;
 
 async fn store() -> anyhow::Result<(tempfile::TempDir, Store)> {
     let dir = tempfile::tempdir()?;
@@ -944,6 +947,71 @@ async fn a_repository_with_an_active_loop_cannot_be_unlinked() -> anyhow::Result
 }
 
 #[tokio::test]
+async fn a_new_chain_defaults_on_failure_by_stack_and_keeps_a_picked_one() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let create = |name: &str, settings: ChainSettings| {
+        store.create_chain(NewChain {
+            settings,
+            ..new_chain(name, Vec::new())
+        })
+    };
+    let stacked = create("stacked", ChainSettings::stacked(true)).await?;
+    assert_eq!(stacked.chain.settings.on_failure, OnFailure::Stop);
+    assert!(!stacked.chain.settings.on_failure_chosen);
+    let unstacked = create("unstacked", ChainSettings::stacked(false)).await?;
+    assert_eq!(unstacked.chain.settings.on_failure, OnFailure::Skip);
+    assert!(!unstacked.chain.settings.on_failure_chosen);
+
+    // An explicit policy is kept, even the one that is not the default for its stack.
+    let mut explicit = ChainSettings::stacked(false);
+    explicit.set_on_failure(OnFailure::Stop);
+    let explicit = create("explicit", explicit).await?;
+    assert_eq!(explicit.chain.settings.on_failure, OnFailure::Stop);
+    assert!(explicit.chain.settings.on_failure_chosen);
+
+    let set = |id: ChainId, patch: ChainSettingsPatch| store.update_chain_settings(id, patch);
+    let stack = |stack: bool| ChainSettingsPatch {
+        stack: Some(stack),
+        ..ChainSettingsPatch::default()
+    };
+    // The default follows `stack`, both ways.
+    let id = stacked.chain.id;
+    let detail = set(id, stack(false)).await?;
+    assert_eq!(detail.chain.settings.on_failure, OnFailure::Skip);
+    let detail = set(id, stack(true)).await?;
+    assert_eq!(detail.chain.settings.on_failure, OnFailure::Stop);
+    // Once picked, it stays whatever `stack` becomes.
+    let detail = set(
+        id,
+        ChainSettingsPatch {
+            on_failure: Some(OnFailure::Stop),
+            ..ChainSettingsPatch::default()
+        },
+    )
+    .await?;
+    assert!(detail.chain.settings.on_failure_chosen);
+    let detail = set(id, stack(false)).await?;
+    assert_eq!(detail.chain.settings.on_failure, OnFailure::Stop);
+    let detail = set(explicit.chain.id, stack(true)).await?;
+    assert_eq!(detail.chain.settings.on_failure, OnFailure::Stop);
+    let detail = set(explicit.chain.id, stack(false)).await?;
+    assert_eq!(detail.chain.settings.on_failure, OnFailure::Stop);
+    // Switching both at once applies the picked one.
+    let detail = set(
+        unstacked.chain.id,
+        ChainSettingsPatch {
+            stack: Some(true),
+            on_failure: Some(OnFailure::Skip),
+            ..ChainSettingsPatch::default()
+        },
+    )
+    .await?;
+    assert_eq!(detail.chain.settings.on_failure, OnFailure::Skip);
+    assert!(detail.chain.settings.on_failure_chosen);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_delegated_chain_needs_a_plan_and_a_name() -> anyhow::Result<()> {
     let (_dir, store) = store().await?;
     assert!(matches!(
@@ -1021,5 +1089,125 @@ async fn a_delegated_chains_loops_take_its_lineage_and_cap() -> anyhow::Result<(
             .map(|item| item.parent_loop_id),
         Some(None)
     );
+    Ok(())
+}
+
+/// A queued run of `plan_id` for loop `loop_id`, as `ot-loop` writes an attempt.
+fn attempt(plan_id: PlanId, loop_id: Option<LoopId>) -> NewRun {
+    NewRun {
+        id: RunId::new_v7(),
+        plan_id,
+        driver: "stub".to_owned(),
+        model: None,
+        branch: Some(format!("ot/{plan_id}")),
+        status: RunStatus::Queued,
+        job_id: None,
+        loop_id,
+    }
+}
+
+/// The `loop_id` on run `id`'s row, as any reader on `conn` sees it.
+async fn row_loop_id(conn: &mut SqliteConnection, id: RunId) -> anyhow::Result<Option<String>> {
+    Ok(
+        sqlx::query_scalar("SELECT loop_id FROM plan_runs WHERE id = ?1")
+            .bind(id.to_string())
+            .fetch_one(conn)
+            .await?,
+    )
+}
+
+#[tokio::test]
+async fn a_loops_attempt_carries_its_loop_from_the_moment_it_is_created() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let p = plan(&store).await?;
+    let looped = store.create_loop(user_loop(p)).await?;
+
+    // A run written without the loop is refused, and nothing it wrote stays.
+    let refused = store
+        .begin_loop_attempt_with(looped.id, async |conn: &mut SqliteConnection| {
+            store.create_run_in(conn, attempt(p, None)).await
+        })
+        .await;
+    assert!(matches!(refused, Err(StoreError::Invalid(_))));
+    assert!(store.list_runs(p).await?.is_empty());
+    assert_eq!(
+        store.get_loop(looped.id).await?.map(|it| it.state),
+        Some(LoopState::Waiting)
+    );
+
+    let (running, run) = store
+        .begin_loop_attempt_with(looped.id, async |conn: &mut SqliteConnection| {
+            let run = store
+                .create_run_in(conn, attempt(p, Some(looped.id)))
+                .await?;
+            // The row has its loop as it is inserted: there is no later link to wait for.
+            let linked = row_loop_id(conn, run.id)
+                .await
+                .map_err(|err| StoreError::Invalid(err.to_string()))?;
+            assert_eq!(linked, Some(looped.id.to_string()));
+            Ok::<_, StoreError>(run)
+        })
+        .await?;
+    assert_eq!(running.state, LoopState::Running);
+    assert_eq!(run.loop_id, Some(looped.id));
+    assert_eq!(run.status, RunStatus::Queued);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_chain_entrys_run_carries_its_loop_from_the_moment_it_is_created() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let p = plan(&store).await?;
+    let chain = store
+        .create_chain(NewChain {
+            start: true,
+            ..new_chain("c", vec![p])
+        })
+        .await?
+        .chain
+        .id;
+    let loop_id = LoopId::new_v7();
+    let begin = ChainEntryBegin {
+        loop_id,
+        base_branch: Some("main".to_owned()),
+        base_plan_id: None,
+    };
+
+    // A run written without the entry's loop is refused, and the entry stays queued.
+    let refused = store
+        .begin_chain_entry_with(
+            chain,
+            p,
+            begin.clone(),
+            async |conn: &mut SqliteConnection| store.create_run_in(conn, attempt(p, None)).await,
+        )
+        .await;
+    assert!(matches!(refused, Err(StoreError::Invalid(_))));
+    assert!(store.list_runs(p).await?.is_empty());
+    assert_eq!(
+        entry_state(&store.chain(chain).await?, p),
+        Some(ChainEntryState::Queued)
+    );
+
+    let (detail, run) = store
+        .begin_chain_entry_with(chain, p, begin, async |conn: &mut SqliteConnection| {
+            let run = store.create_run_in(conn, attempt(p, Some(loop_id))).await?;
+            let linked = row_loop_id(conn, run.id)
+                .await
+                .map_err(|err| StoreError::Invalid(err.to_string()))?;
+            assert_eq!(linked, Some(loop_id.to_string()));
+            Ok::<_, StoreError>(run)
+        })
+        .await?;
+    assert_eq!(run.loop_id, Some(loop_id));
+    assert_eq!(entry_state(&detail, p), Some(ChainEntryState::Running));
+    let entry = detail
+        .entries
+        .iter()
+        .find(|item| item.entry.plan_id == p)
+        .ok_or_else(|| anyhow::anyhow!("no entry"))?;
+    assert_eq!(entry.entry.loop_id, Some(loop_id));
+    assert_eq!(entry.entry.run_id, Some(run.id));
+    assert_eq!(entry.entry.branch, run.branch);
     Ok(())
 }

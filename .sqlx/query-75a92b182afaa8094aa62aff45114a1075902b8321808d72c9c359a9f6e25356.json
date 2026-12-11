@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chains\n             SET name = coalesce(?2, name),\n                 stack = ?3,\n                 on_failure = ?4,\n                 on_failure_chosen = ?12,\n                 driver = CASE WHEN ?5 THEN ?6 ELSE driver END,\n                 model = CASE WHEN ?7 THEN ?8 ELSE model END,\n                 effort = CASE WHEN ?9 THEN ?10 ELSE effort END,\n                 updated_at = ?11\n             WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 12
+    },
+    "nullable": []
+  },
+  "hash": "75a92b182afaa8094aa62aff45114a1075902b8321808d72c9c359a9f6e25356"
+}

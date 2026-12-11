@@ -52,6 +52,91 @@ fn is_name_char(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '%' | '+' | '@')
 }
 
+/// What a summary or a run's reason quotes of a failure `text`, in at most `max` chars. When
+/// `text` is nextest output, its `PASS`, `SLOW` and `START` lines go: they would fill the excerpt
+/// ahead of the failure, which nextest prints last. What still does not fit is cut from the
+/// middle: the first line (which says what failed) stays, then as much of the end as fits.
+pub(crate) fn excerpt(text: &str, max: usize) -> String {
+    let text = text.trim();
+    let kept: String = if is_nextest(text) {
+        text.lines()
+            .filter(|line| !is_progress(line))
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        text.to_owned()
+    };
+    if kept.chars().count() <= max {
+        return kept;
+    }
+    const GAP: &str = "\n…\n";
+    let head = kept.lines().next().unwrap_or_default();
+    let head_len = head.chars().count() + GAP.chars().count();
+    let (head, room) = if head_len < max / 2 {
+        (format!("{head}{GAP}"), max - head_len)
+    } else {
+        (String::new(), max)
+    };
+    let end = last_chars(&kept, room);
+    // Start the end at a line, unless that would drop all of it.
+    let end = match end.split_once('\n') {
+        Some((_, rest)) if !rest.trim().is_empty() => rest,
+        _ => end,
+    };
+    format!("{head}{end}")
+}
+
+/// The tests nextest reports failed or timed out in `text`, each named once, in order.
+pub(crate) fn failing_tests(text: &str) -> Vec<&str> {
+    let mut names = Vec::new();
+    for line in text.lines() {
+        let line = line.trim_start();
+        let Some(rest) = ["FAIL [", "TIMEOUT ["]
+            .iter()
+            .find_map(|status| line.strip_prefix(status))
+        else {
+            continue;
+        };
+        // `[ 0.1s] ( 1/9) crate::bin test` or `[ 0.1s] crate::bin test`
+        let Some((_, rest)) = rest.split_once(']') else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let rest = match rest.strip_prefix('(').and_then(|r| r.split_once(')')) {
+            Some((_, after)) => after.trim(),
+            None => rest.trim(),
+        };
+        if !rest.is_empty() && !names.contains(&rest) {
+            names.push(rest);
+        }
+    }
+    names
+}
+
+/// Whether `text` looks like nextest's output: it has one of its status lines.
+fn is_nextest(text: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.trim_start();
+        ["PASS [", "FAIL [", "TIMEOUT [", "SLOW [", "Summary ["]
+            .iter()
+            .any(|status| line.starts_with(status))
+    })
+}
+
+/// A nextest line about a test that is running or passed, which says nothing about a failure.
+fn is_progress(line: &str) -> bool {
+    let line = line.trim_start();
+    line.starts_with("PASS [") || line.starts_with("SLOW [") || line.starts_with("START ")
+}
+
+/// The last `n` chars of `text`.
+fn last_chars(text: &str, n: usize) -> &str {
+    let skip = text.chars().count().saturating_sub(n);
+    text.char_indices()
+        .nth(skip)
+        .map_or("", |(at, _)| &text[at..])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

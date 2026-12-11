@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT stop_reason FROM chains WHERE id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "stop_reason",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chains",
+            "name": "stop_reason"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "d7d9ee1f84e9fdd847f81ef6c6019dee25952bc477f9c795bca25066e417751a"
+}

@@ -281,6 +281,14 @@ pub enum OnFailure {
 impl OnFailure {
     pub const ALL: [Self; 2] = [Self::Stop, Self::Skip];
 
+    /// A chain's policy when nobody picked one: `Stop` for a stacked chain, whose later entries
+    /// build on the earlier ones' branches, and `Skip` for an unstacked one, whose plans are
+    /// independent, so one failure does not cancel the others.
+    #[must_use]
+    pub const fn default_for(stack: bool) -> Self {
+        if stack { Self::Stop } else { Self::Skip }
+    }
+
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -302,14 +310,21 @@ impl FromStr for OnFailure {
 }
 
 /// How a chain works its entries, and the defaults its loops start with.
+///
+/// On the wire `onFailure` may be left out: it is then [`OnFailure::default_for`] `stack`, and
+/// not chosen. `stack` left out is on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", from = "ChainSettingsWire")]
 pub struct ChainSettings {
     /// Each plan's branch starts from its parent's branch in this chain ([`stack_base`], and its
     /// draft pull request targets it); off, every plan starts from the default branch. On by
     /// default.
     pub stack: bool,
     pub on_failure: OnFailure,
+    /// Whether `on_failure` was picked (given when the chain was made, or set since). While it
+    /// is not, it is the default for `stack` and follows it ([`Self::set_stack`]); once picked it
+    /// is kept.
+    pub on_failure_chosen: bool,
     /// The agent driver each of its loops uses; `None` takes the plan's run config, then the
     /// default.
     pub driver: Option<String>,
@@ -323,12 +338,80 @@ pub struct ChainSettings {
 
 impl Default for ChainSettings {
     fn default() -> Self {
+        Self::stacked(true)
+    }
+}
+
+impl ChainSettings {
+    /// The defaults for a chain that stacks or not: its `on_failure` is the default for `stack`.
+    #[must_use]
+    pub const fn stacked(stack: bool) -> Self {
         Self {
-            stack: true,
-            on_failure: OnFailure::Stop,
+            stack,
+            on_failure: OnFailure::default_for(stack),
+            on_failure_chosen: false,
             driver: None,
             model: None,
             effort: None,
+        }
+    }
+
+    /// Whether `on_failure` is kept whatever `stack` becomes: it was picked, or it is not the
+    /// default for `stack` (settings built in code with a policy set but not marked chosen).
+    #[must_use]
+    pub fn on_failure_is_chosen(&self) -> bool {
+        self.on_failure_chosen || self.on_failure != OnFailure::default_for(self.stack)
+    }
+
+    /// Switch stacking; an `on_failure` nobody picked follows it.
+    pub fn set_stack(&mut self, stack: bool) {
+        let chosen = self.on_failure_is_chosen();
+        self.stack = stack;
+        self.on_failure_chosen = chosen;
+        if !chosen {
+            self.on_failure = OnFailure::default_for(stack);
+        }
+    }
+
+    /// Pick the failure policy: it is kept from now on, whatever `stack` becomes.
+    pub const fn set_on_failure(&mut self, on_failure: OnFailure) {
+        self.on_failure = on_failure;
+        self.on_failure_chosen = true;
+    }
+}
+
+/// [`ChainSettings`] as a client may send it, with `stack` and `onFailure` optional.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChainSettingsWire {
+    #[serde(default)]
+    stack: Option<bool>,
+    #[serde(default)]
+    on_failure: Option<OnFailure>,
+    #[serde(default)]
+    on_failure_chosen: Option<bool>,
+    #[serde(default)]
+    driver: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
+}
+
+impl From<ChainSettingsWire> for ChainSettings {
+    fn from(wire: ChainSettingsWire) -> Self {
+        let stack = wire.stack.unwrap_or(true);
+        let (on_failure, on_failure_chosen) = match wire.on_failure {
+            Some(on_failure) => (on_failure, wire.on_failure_chosen.unwrap_or(true)),
+            None => (OnFailure::default_for(stack), false),
+        };
+        Self {
+            stack,
+            on_failure,
+            on_failure_chosen,
+            driver: wire.driver,
+            model: wire.model,
+            effort: wire.effort,
         }
     }
 }
@@ -820,6 +903,64 @@ pub enum ChainRefusal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unstacked_chain_skips_on_failure_by_default_and_a_stacked_one_stops() {
+        assert_eq!(ChainSettings::default().on_failure, OnFailure::Stop);
+        assert_eq!(ChainSettings::stacked(true).on_failure, OnFailure::Stop);
+        assert_eq!(ChainSettings::stacked(false).on_failure, OnFailure::Skip);
+        assert!(!ChainSettings::stacked(false).on_failure_chosen);
+    }
+
+    #[test]
+    fn settings_without_on_failure_take_the_default_for_stack() -> serde_json::Result<()> {
+        let unstacked: ChainSettings = serde_json::from_str(r#"{"stack": false}"#)?;
+        assert_eq!(unstacked, ChainSettings::stacked(false));
+        let stacked: ChainSettings = serde_json::from_str(r#"{"stack": true, "model": "m"}"#)?;
+        assert_eq!(stacked.on_failure, OnFailure::Stop);
+        assert!(!stacked.on_failure_chosen);
+        let empty: ChainSettings = serde_json::from_str("{}")?;
+        assert_eq!(empty, ChainSettings::default());
+        Ok(())
+    }
+
+    #[test]
+    fn an_explicit_on_failure_is_kept_and_marked_chosen() -> serde_json::Result<()> {
+        let stop: ChainSettings = serde_json::from_str(r#"{"stack": false, "onFailure": "STOP"}"#)?;
+        assert_eq!(stop.on_failure, OnFailure::Stop);
+        assert!(stop.on_failure_chosen);
+        let skip: ChainSettings = serde_json::from_str(r#"{"stack": true, "onFailure": "SKIP"}"#)?;
+        assert_eq!(skip.on_failure, OnFailure::Skip);
+        assert!(skip.on_failure_chosen);
+        // A round trip keeps whether it was chosen.
+        let default = ChainSettings::stacked(false);
+        let back: ChainSettings = serde_json::from_str(&serde_json::to_string(&default)?)?;
+        assert_eq!(back, default);
+        Ok(())
+    }
+
+    #[test]
+    fn the_default_policy_follows_stack_until_one_is_picked() {
+        let mut settings = ChainSettings::default();
+        settings.set_stack(false);
+        assert_eq!(settings.on_failure, OnFailure::Skip);
+        settings.set_stack(true);
+        assert_eq!(settings.on_failure, OnFailure::Stop);
+
+        settings.set_on_failure(OnFailure::Stop);
+        settings.set_stack(false);
+        assert_eq!(settings.on_failure, OnFailure::Stop);
+        assert!(settings.on_failure_chosen);
+
+        // A policy set in code that differs from the default counts as picked.
+        let mut built = ChainSettings {
+            on_failure: OnFailure::Skip,
+            ..ChainSettings::default()
+        };
+        built.set_stack(false);
+        built.set_stack(true);
+        assert_eq!(built.on_failure, OnFailure::Skip);
+    }
 
     #[test]
     fn states_round_trip_and_match_serde() -> Result<(), Box<dyn std::error::Error>> {

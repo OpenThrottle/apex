@@ -291,6 +291,28 @@ fn summary_patch(status: WorkStatus, summary: &str) -> TaskPatch {
     patch
 }
 
+/// A blocked task's summary: what `reason` says of the failure, with its links made relative to
+/// the worktree `root`, then `note` (which names the worktree on purpose), within
+/// [`MAX_SUMMARY`]. The plan output keeps the whole failure; this keeps the part that names it.
+fn blocked_summary(reason: &str, root: &Path, note: &str) -> String {
+    let reason = summary::relativize(reason, root);
+    let room = MAX_SUMMARY.saturating_sub(note.chars().count());
+    format!("{}{note}", summary::excerpt(&reason, room))
+}
+
+/// The one line a blocked task or run gives as its reason: the first line of `reason`, then the
+/// tests nextest reports failed in it, so the reason names what broke.
+fn reason_line(reason: &str) -> String {
+    let first = reason.lines().next().unwrap_or(reason);
+    let failed = summary::failing_tests(reason);
+    match failed.as_slice() {
+        [] => first.to_owned(),
+        [one] => format!("{first} ({one})"),
+        [one, two] => format!("{first} ({one}, {two})"),
+        [one, two, rest @ ..] => format!("{first} ({one}, {two} and {} more)", rest.len()),
+    }
+}
+
 fn cut(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
 }
@@ -2141,15 +2163,16 @@ impl Inner {
         reason: &str,
     ) -> Result<TaskEnd, Stop> {
         let name = format!("ot-loop {}", task.id);
-        // Relative before the stash note goes on, which names the worktree on purpose.
-        let mut summary = summary::relativize(reason, &ctx.ws.path);
-        if ctx.ws.stash(&self.git, &name, ctx.cancel).await? {
-            summary.push_str(&format!(
+        let note = if ctx.ws.stash(&self.git, &name, ctx.cancel).await? {
+            format!(
                 "\n\nIts uncommitted changes were not kept in the branch: they are stashed as \
                  {name:?} in {}.",
                 ctx.ws.path.display()
-            ));
-        }
+            )
+        } else {
+            String::new()
+        };
+        let summary = blocked_summary(reason, &ctx.ws.path, &note);
         self.store.end_session(session).await?;
         self.store
             .update_task(task.id, summary_patch(WorkStatus::Blocked, &summary))
@@ -2160,7 +2183,7 @@ impl Inner {
         Ok(TaskEnd::Blocked(format!(
             "task {} blocked: {}",
             task.id,
-            reason.lines().next().unwrap_or(reason)
+            reason_line(reason)
         )))
     }
 
@@ -2916,7 +2939,7 @@ impl Inner {
     /// with. The task is created here, in the run, so it exists whether or not the pull request
     /// then opens.
     async fn block_on_final(&self, ctx: &Ctx<'_>, failure: &str) -> Result<String, Stop> {
-        let summary = summary::relativize(failure, &ctx.ws.path);
+        let summary = blocked_summary(failure, &ctx.ws.path, "");
         let mut task = NewTask::new(ctx.plan.id, FINAL_FAILED_TITLE);
         task.description = Some(
             "The final validation commands failed on the squashed head. The branch is kept as \
@@ -2941,10 +2964,7 @@ impl Inner {
         self.store
             .update_plan(ctx.plan.id, plan_status(WorkStatus::Blocked))
             .await?;
-        Ok(format!(
-            "final validation failed: {}",
-            failure.lines().next().unwrap_or(failure)
-        ))
+        Ok(format!("final validation failed: {}", reason_line(failure)))
     }
 
     /// Mark the plan `COMPLETED` when nothing in it is left open; otherwise leave it.
@@ -3095,6 +3115,113 @@ impl Handler for PlanRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// nextest output as validation recorded it: `passed` PASS lines, then `failure`, then the
+    /// run's summary, cut to the tail the runner keeps and headed as `validate` heads it.
+    fn recorded_failure(passed: usize, failure: &str, summary: &str) -> String {
+        let mut output = String::from("    Starting 4363 tests across 212 binaries\n");
+        for n in 0..passed {
+            output.push_str(&format!(
+                "        PASS [   0.011s] ({n:>4}/4363) ot::bin/ot triage::tests::\
+                 a_long_descriptive_test_name_that_fills_the_line_{n}\n"
+            ));
+        }
+        output.push_str(failure);
+        output.push_str("────────────\n");
+        output.push_str(summary);
+        format!(
+            "validation failed: `cargo xtask validate-task --base abc123` exited 100\n{}",
+            tail(&output, VALIDATION_TAIL)
+        )
+    }
+
+    #[test]
+    fn a_blocked_summary_quotes_the_failing_test_not_the_passing_ones() {
+        let timeout = recorded_failure(
+            60,
+            "     TIMEOUT [ 300.003s] ( 113/4363) ot-terminal::terminal \
+             an_interactive_shell_echoes_input_resizes_and_exits_cleanly\n\
+             ──── STDERR:             ot-terminal::terminal an_interactive_shell_echoes_input\n\
+             thread 'an_interactive_shell_echoes_input_resizes_and_exits_cleanly' panicked at \
+             crates/terminal/tests/terminal.rs:48:9:\n\
+             never saw \"33 101\" in: 24 80\n",
+            "     Summary [ 312.410s] 4363 tests run: 4362 passed, 1 timed out, 9 skipped\n\
+             \x20    TIMEOUT [ 300.003s] ( 113/4363) ot-terminal::terminal \
+             an_interactive_shell_echoes_input_resizes_and_exits_cleanly\n\
+             error: test run failed\n",
+        );
+        let fail = recorded_failure(
+            60,
+            "        FAIL [   0.412s] ( 114/4363) ot::bin/ot loop_cmd::a_wait_exits_by_how_the_run_settles\n\
+             ──── STDERR:             ot::bin/ot loop_cmd::a_wait_exits_by_how_the_run_settles\n\
+             Error: no loop\n",
+            "     Summary [  98.120s] 4363 tests run: 4362 passed, 1 failed, 9 skipped\n\
+             \x20       FAIL [   0.412s] ( 114/4363) ot::bin/ot \
+             loop_cmd::a_wait_exits_by_how_the_run_settles\n\
+             error: test run failed\n",
+        );
+        let root = Path::new("/w");
+        for (reason, test, cause) in [
+            (
+                &timeout,
+                "an_interactive_shell_echoes_input_resizes_and_exits_cleanly",
+                "panicked at crates/terminal/tests/terminal.rs:48:9",
+            ),
+            (
+                &fail,
+                "loop_cmd::a_wait_exits_by_how_the_run_settles",
+                "Error: no loop",
+            ),
+        ] {
+            assert!(
+                cut(reason, MAX_SUMMARY).contains("PASS ["),
+                "the old first-chars cut would have quoted the passing lines"
+            );
+            let note = "\n\nIts uncommitted changes were not kept in the branch.";
+            let summary = blocked_summary(reason, root, note);
+            assert!(summary.chars().count() <= MAX_SUMMARY, "{summary}");
+            assert!(
+                summary.starts_with("validation failed: `cargo xtask"),
+                "{summary}"
+            );
+            assert!(summary.ends_with(note), "{summary}");
+            assert!(!summary.contains("PASS ["), "{summary}");
+            assert!(summary.contains(test), "{summary}");
+            assert!(summary.contains(cause), "{summary}");
+            assert!(summary.contains("Summary ["), "{summary}");
+            let line = reason_line(reason);
+            assert!(
+                line.contains(test),
+                "the run's reason names the test: {line}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_long_failure_without_nextest_keeps_its_first_line_and_its_end() {
+        let mut reason = String::from("validation failed: `make check` exited 2\n");
+        for n in 0..500 {
+            reason.push_str(&format!("compiling unit {n}\n"));
+        }
+        reason.push_str("error: the build broke here\n");
+        let summary = blocked_summary(&reason, Path::new("/w"), "");
+        assert!(summary.chars().count() <= MAX_SUMMARY);
+        assert!(summary.starts_with("validation failed: `make check` exited 2\n…\n"));
+        assert!(
+            summary.ends_with("error: the build broke here"),
+            "{summary}"
+        );
+        assert!(summary.contains("compiling unit 499"));
+        assert!(!summary.contains("compiling unit 0\n"));
+        assert_eq!(
+            reason_line(&reason),
+            "validation failed: `make check` exited 2"
+        );
+        assert_eq!(
+            blocked_summary("short reason", Path::new("/w"), ""),
+            "short reason"
+        );
+    }
 
     #[test]
     fn the_task_start_sha_is_substituted_shell_escaped_in_per_task_commands_only() {

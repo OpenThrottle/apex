@@ -19,7 +19,9 @@
 //!   of both its worktree and its pull request. Unstacked, the attempt takes the repository's
 //!   default branch as a single loop does.
 //! - **Stop.** A stop found entries running: each one's attempt is cancelled the way Cancel run
-//!   does (`request_run_cancel`), and each entry settles `FAILED` when its attempt does.
+//!   does (`request_run_cancel`), and each entry settles when its attempt does: `FAILED` with
+//!   [`STOPPED_REASON`] for the user's stop, `SKIPPED` with a reason naming the failed entry when
+//!   the runner stopped the chain because that entry failed (it cut the others off).
 //! - **Boundaries.** With nothing running, `PAUSING` becomes `PAUSED` (pause waits for every
 //!   running entry); `RUNNING` with nothing queued becomes `IDLE`, and `RUNNING` with queued
 //!   entries a failure holds and nothing it may start becomes `PAUSED`. Retrying the failed entry
@@ -50,7 +52,7 @@ use ot_api::domain::{
 };
 use ot_api::{ChainDetail, ChainItem, Change};
 use ot_loop::{PullRequestState, RunConfig, StartOptions};
-use ot_store::{ChainEntryStart, INTERRUPTED_REASON, StoreError};
+use ot_store::{ChainEntryBegin, INTERRUPTED_REASON, StoreError};
 use tokio::sync::{broadcast, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -58,6 +60,13 @@ use crate::Service;
 
 /// The reason an entry the user's stop cancelled records.
 pub const STOPPED_REASON: &str = "stopped: the loop was stopped while it ran";
+
+/// The reason an entry records when the runner's stop cut it off: the chain stopped because the
+/// entry `title` (a plan) `what` ("failed", "went stale"). The entry ends `SKIPPED`, its loop
+/// `STOPPED`, both with this reason.
+fn cut_off_reason(title: &str, what: &str) -> String {
+    format!("skipped: the chain stopped after {title} {what}")
+}
 
 /// The most moves one step makes in one chain; each finishes an entry or begins the ready ones,
 /// so this only bounds a bug.
@@ -357,8 +366,10 @@ impl Service {
                     .await?;
             }
             Verdict::Stopped => {
+                // `SKIPPED` when the runner stopped the chain after another entry failed;
+                // `FAILED` with `STOPPED_REASON` when the user stopped it.
                 self.store
-                    .finish_chain_entry(id, plan_id, ChainEntryState::Failed, Some(STOPPED_REASON))
+                    .finish_stopped_chain_entry(id, plan_id, STOPPED_REASON)
                     .await?;
             }
             Verdict::Failed(reason) => {
@@ -371,7 +382,9 @@ impl Service {
                     && can_stop(after.chain.state)
                 {
                     tracing::info!(chain_id = %id, %plan_id, %reason, "a chain entry failed: stopping the chain");
-                    self.store.stop_chain(id).await?;
+                    self.store
+                        .stop_chain_after(id, &cut_off_reason(&item.title, "failed"))
+                        .await?;
                 }
             }
             Verdict::Stale(reason) => {
@@ -381,7 +394,9 @@ impl Service {
                     .await?;
                 if can_stop(after.chain.state) {
                     tracing::warn!(chain_id = %id, %plan_id, %reason, "a chain entry went stale: stopping the chain");
-                    self.store.stop_chain(id).await?;
+                    self.store
+                        .stop_chain_after(id, &cut_off_reason(&item.title, "went stale"))
+                        .await?;
                 }
             }
         }
@@ -446,13 +461,13 @@ impl Service {
             draft: true,
             // A user's chain takes a free slot before an agent's.
             origin: chain.chain.origin,
-            // The loop `begin_chain_entry` makes, named now so the attempt knows it from the
-            // start; a delegated chain's loops are capped at its parent's access.
+            // The loop `begin_chain_entry_with` makes, named now so the attempt carries it from
+            // the start; a delegated chain's loops are capped at its parent's access.
             loop_id: Some(loop_id),
             access_cap: chain.chain.access_cap,
         };
-        let run = match self.runs.start(plan_id, options).await {
-            Ok(run) => run,
+        let prepared = match self.runs.prepare(plan_id, options).await {
+            Ok(prepared) => prepared,
             Err(err) => {
                 let reason = format!("its run could not start: {err}");
                 tracing::warn!(chain_id = %id, %plan_id, %reason, "passing over a chain entry");
@@ -462,34 +477,42 @@ impl Service {
                     .await?;
                 if after.chain.settings.on_failure == OnFailure::Stop && can_stop(after.chain.state)
                 {
-                    self.store.stop_chain(id).await?;
+                    let title = chain
+                        .entries
+                        .iter()
+                        .find(|item| item.entry.plan_id == plan_id)
+                        .map_or_else(|| plan_id.to_string(), |item| item.title.clone());
+                    self.store
+                        .stop_chain_after(id, &cut_off_reason(&title, "could not start"))
+                        .await?;
                 }
                 return Ok(true);
             }
         };
-        let start = ChainEntryStart {
+        let begin = ChainEntryBegin {
             loop_id,
-            run_id: run.id,
-            branch: run.branch.clone(),
             base_branch: recorded_base,
             base_plan_id,
         };
-        if let Err(err) = self.store.begin_chain_entry(id, plan_id, start).await {
-            // The chain moved under us (a pause or stop between the read and now), or something
-            // outside it took the plan: the attempt must not go on without its entry.
-            tracing::info!(chain_id = %id, %plan_id, %err, "the chain changed before its run began");
-            self.store
-                .settle_run(
-                    run.id,
-                    RunStatus::Cancelled,
-                    None,
-                    None,
-                    None,
-                    Some("the chain changed before the run began"),
-                )
-                .await?;
-            return Ok(false);
-        }
+        // The run is written with its `loop_id`, in the transaction that makes its loop and
+        // starts the entry: the job runner cannot claim a run before its loop exists.
+        let runs = &self.runs;
+        let started = self
+            .store
+            .begin_chain_entry_with(id, plan_id, begin, async |conn| {
+                runs.create_in(conn, prepared).await
+            })
+            .await;
+        let run = match started {
+            Ok((_, run)) => run,
+            Err(err) => {
+                // The chain moved under us (a pause or stop between the read and now), or
+                // something outside it took the plan: nothing was written.
+                tracing::info!(chain_id = %id, %plan_id, %err, "the chain changed before its run began");
+                return Ok(false);
+            }
+        };
+        runs.wake();
         tracing::info!(chain_id = %id, %plan_id, run_id = %run.id, ?base_plan_id, "began a chain entry");
         Ok(true)
     }

@@ -881,10 +881,10 @@ impl MemoryDaemon {
             }
             let settings = &mut chain.settings;
             if let Some(stack) = patch.stack {
-                settings.stack = stack;
+                settings.set_stack(stack);
             }
             if let Some(on_failure) = patch.on_failure {
-                settings.on_failure = on_failure;
+                settings.set_on_failure(on_failure);
             }
             for (field, patch) in [
                 (&mut settings.driver, patch.driver),

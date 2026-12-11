@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO chains (id, name, state, stack, on_failure, on_failure_chosen, driver,\n                                 model, effort, origin, parent_loop_id, created_at, updated_at,\n                                 access_cap)\n             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 13
+    },
+    "nullable": []
+  },
+  "hash": "f9b697b48270d0e75a929fdcc95d2aebbe8cc351ec2f4ede5cf9c4ebfb51c49e"
+}

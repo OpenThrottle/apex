@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id, name, state, stack, on_failure, driver, model, effort, origin,\n                parent_loop_id, access_cap, stop_requested_at, created_at, updated_at\n         FROM chains WHERE id = ?1",
+  "query": "SELECT id, name, state, stack, on_failure, on_failure_chosen, driver, model, effort,\n                origin, parent_loop_id, access_cap, stop_requested_at, created_at, updated_at\n         FROM chains WHERE id = ?1",
   "describe": {
     "columns": [
       {
@@ -59,8 +59,19 @@
         }
       },
       {
-        "name": "driver",
+        "name": "on_failure_chosen",
         "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chains",
+            "name": "on_failure_chosen"
+          }
+        }
+      },
+      {
+        "name": "driver",
+        "ordinal": 6,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -71,7 +82,7 @@
       },
       {
         "name": "model",
-        "ordinal": 6,
+        "ordinal": 7,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -82,7 +93,7 @@
       },
       {
         "name": "effort",
-        "ordinal": 7,
+        "ordinal": 8,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -93,7 +104,7 @@
       },
       {
         "name": "origin",
-        "ordinal": 8,
+        "ordinal": 9,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -104,7 +115,7 @@
       },
       {
         "name": "parent_loop_id",
-        "ordinal": 9,
+        "ordinal": 10,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -115,7 +126,7 @@
       },
       {
         "name": "access_cap",
-        "ordinal": 10,
+        "ordinal": 11,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -126,7 +137,7 @@
       },
       {
         "name": "stop_requested_at",
-        "ordinal": 11,
+        "ordinal": 12,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -137,7 +148,7 @@
       },
       {
         "name": "created_at",
-        "ordinal": 12,
+        "ordinal": 13,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -148,7 +159,7 @@
       },
       {
         "name": "updated_at",
-        "ordinal": 13,
+        "ordinal": 14,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -167,6 +178,7 @@
       false,
       false,
       false,
+      false,
       true,
       true,
       true,
@@ -178,5 +190,5 @@
       false
     ]
   },
-  "hash": "fc2cb2f4f3179e42bf39486072d123311998f8526237f1da8483e0c3e0d7090b"
+  "hash": "28d32f605aa097465e7f89be54e7964d63e58567c6ae42be47a82c9a7982dcdd"
 }

@@ -726,13 +726,16 @@ async fn children_start_after_their_parent_completes_from_its_branch() -> anyhow
     Ok(())
 }
 
-/// Under `STOP` a failure stops the whole chain: the other branch's running entry is cancelled.
+/// Under `STOP` a failure stops the whole chain: the other entries running side by side are
+/// cancelled. They did not fail and the user stopped nothing, so they end `SKIPPED` with a
+/// reason naming the failed plan, and their loops `STOPPED` with the same reason.
 #[tokio::test]
-async fn a_failure_under_stop_cancels_every_other_running_entry() -> anyhow::Result<()> {
+async fn a_failure_under_stop_skips_every_other_running_entry() -> anyhow::Result<()> {
     let rig = Rig::new().await?;
     let x = rig.plan("X", "MODE_FAIL this one").await?;
     let y = rig.plan("Y", "MODE_HANG on this").await?;
-    let id = rig.chain(&[x, y], false, OnFailure::Stop).await?;
+    let z = rig.plan("Z", "MODE_HANG on this").await?;
+    let id = rig.chain(&[x, y, z], false, OnFailure::Stop).await?;
     rig.start_workers().await?;
     let store = rig.service.store();
     store.start_chain(id).await?;
@@ -743,11 +746,34 @@ async fn a_failure_under_stop_cancels_every_other_running_entry() -> anyhow::Res
                 && q.chain.stop_requested_at.is_none()
         })
         .await?;
-    assert_eq!(state(&queue, x), Some(ChainEntryState::Failed));
-    let other = entry(&queue, y)?;
-    assert_eq!(other.entry.state, ChainEntryState::Failed);
-    assert_eq!(other.entry.failure_reason.as_deref(), Some(STOPPED_REASON));
-    assert_eq!(other.run_status, Some(RunStatus::Cancelled));
+    let failed = entry(&queue, x)?;
+    assert_eq!(failed.entry.state, ChainEntryState::Failed);
+    let own = failed
+        .entry
+        .failure_reason
+        .as_deref()
+        .context("no reason")?;
+    assert!(!own.starts_with("skipped"), "{own}");
+    assert_ne!(own, STOPPED_REASON);
+    let failed_loop = store
+        .get_loop(failed.entry.loop_id.context("no loop")?)
+        .await?
+        .context("loop gone")?;
+    assert_eq!(failed_loop.state, LoopState::Failed);
+    assert_eq!(failed_loop.failure_reason.as_deref(), Some(own));
+    let cut_off = "skipped: the chain stopped after X failed";
+    for plan in [y, z] {
+        let item = entry(&queue, plan)?;
+        assert_eq!(item.entry.state, ChainEntryState::Skipped);
+        assert_eq!(item.entry.failure_reason.as_deref(), Some(cut_off));
+        assert_eq!(item.run_status, Some(RunStatus::Cancelled));
+        let looped = store
+            .get_loop(item.entry.loop_id.context("no loop")?)
+            .await?
+            .context("loop gone")?;
+        assert_eq!(looped.state, LoopState::Stopped);
+        assert_eq!(looped.failure_reason.as_deref(), Some(cut_off));
+    }
     rig.wait_holds(0).await?;
     Ok(())
 }

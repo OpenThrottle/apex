@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chains SET stop_requested_at = NULL, stop_reason = NULL, updated_at = ?2\n         WHERE id = ?1 AND stop_requested_at IS NOT NULL\n           AND NOT EXISTS (SELECT 1 FROM chain_entries\n                           WHERE chain_entries.chain_id = chains.id AND state = 'RUNNING')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "53a683409a4b0697dd6a6b1d6a74c7d324330fffc229073269ae5fe059fb68e7"
+}

@@ -17,7 +17,7 @@
 use jsonrpsee::types::ErrorObjectOwned;
 use ot_api::domain::{
     ChainSettings, ChainState, ChatAccess, Loop, LoopId, LoopOverrides, LoopRefusal, LoopState,
-    Patch, PlanId, RunStatus,
+    Patch, PlanId,
 };
 use ot_api::{
     ApiError, ChainDetail, ChainPlan, Conflict, LoopChildren, LoopDelegated, LoopSettingsPatch,
@@ -332,10 +332,10 @@ impl Service {
         }
     }
 
-    /// Queue the attempt of `waiting`, a loop that is `WAITING`, and mark it running with it.
-    /// When the attempt cannot be queued the loop stops with the reason (and a loop created for
-    /// this call is deleted, leaving nothing behind); when the loop moved meanwhile the attempt
-    /// is cancelled.
+    /// Queue the attempt of `waiting`, a loop that is `WAITING`, and mark it running with it, in
+    /// one transaction. When the attempt cannot be queued the loop stops with the reason (and a
+    /// loop created for this call is deleted, leaving nothing behind); when the loop moved
+    /// meanwhile no attempt is queued.
     async fn begin_attempt(
         &self,
         waiting: Loop,
@@ -391,8 +391,8 @@ impl Service {
             access_cap: waiting.access_cap,
             ..StartOptions::default()
         };
-        let run = match self.runs.start(waiting.plan_id, options).await {
-            Ok(run) => run,
+        let prepared = match self.runs.prepare(waiting.plan_id, options).await {
+            Ok(prepared) => prepared,
             Err(err) => {
                 let reason = format!("its attempt could not start: {err}");
                 if let Err(stop) = self.store.stop_loop(id, Some(&reason)).await {
@@ -403,33 +403,19 @@ impl Service {
                 return Err(loop_error(err));
             }
         };
-        match self.store.begin_loop_attempt(id, run.id).await {
-            Ok(looped) => {
-                tracing::info!(loop_id = %id, run_id = %run.id, plan_id = %looped.plan_id, "began a loop's attempt");
-                let run = self
-                    .store
-                    .get_run(run.id)
-                    .await
-                    .map_err(store_error)?
-                    .unwrap_or(run);
-                Ok(LoopStarted { looped, run })
-            }
-            Err(err) => {
-                // Stopped or paused between the start and now: the attempt must not run alone.
-                self.store
-                    .settle_run(
-                        run.id,
-                        RunStatus::Cancelled,
-                        None,
-                        None,
-                        None,
-                        Some("the loop changed before its attempt began"),
-                    )
-                    .await
-                    .map_err(store_error)?;
-                Err(store_error(err))
-            }
-        }
+        // The run is written with its `loop_id`, in the transaction that makes the loop run it:
+        // the job runner cannot claim an attempt its loop does not yet hold. When the loop moved
+        // meanwhile (stopped or paused), nothing is written. The reply is the run as created
+        // (`QUEUED`), not a re-read: the runner may have claimed it since.
+        let runs = &self.runs;
+        let (looped, run) = self
+            .store
+            .begin_loop_attempt_with(id, async |conn| runs.create_in(conn, prepared).await)
+            .await
+            .map_err(loop_error)?;
+        runs.wake();
+        tracing::info!(loop_id = %id, run_id = %run.id, plan_id = %looped.plan_id, "began a loop's attempt");
+        Ok(LoopStarted { looped, run })
     }
 }
 

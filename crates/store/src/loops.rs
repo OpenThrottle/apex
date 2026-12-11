@@ -13,7 +13,8 @@
 
 use ot_api::domain::{
     ChainEntryState, ChainId, ChatAccess, Loop, LoopId, LoopOrigin, LoopOverrides, LoopRefusal,
-    LoopSettings, LoopState, PlanHolder, PlanId, RunId, RunStatus, UnixMillis, check_delegation,
+    LoopSettings, LoopState, PlanHolder, PlanId, PlanRun, RunId, RunStatus, UnixMillis,
+    check_delegation,
 };
 use ot_api::{LoopItem, LoopSettingsPatch};
 use sqlx::SqliteConnection;
@@ -258,6 +259,21 @@ pub(crate) async fn link_attempt_in(
     .await?;
     if done.rows_affected() == 0 {
         return Err(StoreError::NotFound("run of the loop's plan"));
+    }
+    Ok(())
+}
+
+/// Refuse an attempt created for `loop_id` that is not a run of its plan carrying its id.
+pub(crate) fn check_attempt(
+    run: &PlanRun,
+    loop_id: LoopId,
+    plan_id: PlanId,
+) -> Result<(), StoreError> {
+    if run.plan_id != plan_id || run.loop_id != Some(loop_id) {
+        return Err(StoreError::Invalid(format!(
+            "run {} is not an attempt of loop {loop_id}, of plan {plan_id}",
+            run.id
+        )));
     }
     Ok(())
 }
@@ -613,7 +629,36 @@ impl Store {
         self.move_loop(id, LoopState::Stopped, reason).await
     }
 
-    /// A waiting loop got a slot: it runs, with `run_id` (of its plan) as its new attempt.
+    /// A waiting loop got a slot: it runs, with the run `create` inserts as its new attempt. The
+    /// run, and the loop's move to `RUNNING`, commit in one transaction, so no reader (the job
+    /// runner included) sees the attempt before its loop runs it. `create` must insert a run of
+    /// the loop's plan whose `loop_id` is `id` ([`crate::NewRun::loop_id`]).
+    pub async fn begin_loop_attempt_with<E, F>(
+        &self,
+        id: LoopId,
+        create: F,
+    ) -> Result<(Loop, PlanRun), E>
+    where
+        E: From<StoreError>,
+        F: AsyncFnOnce(&mut SqliteConnection) -> Result<PlanRun, E>,
+    {
+        let now = UnixMillis::now().0;
+        let mut tx = self.begin().await?;
+        let current = require_loop_in(&mut tx, id).await?;
+        current
+            .state
+            .check(id, LoopState::Running)
+            .map_err(StoreError::from)?;
+        set_loop_state_in(&mut tx, id, LoopState::Running, None, now).await?;
+        let run = create(&mut *tx).await?;
+        check_attempt(&run, id, current.plan_id)?;
+        self.commit_changes(tx, &[Change::LoopChanged(id)], now)
+            .await?;
+        Ok((self.require_loop(id).await?, run))
+    }
+
+    /// A waiting loop got a slot: it runs, with `run_id`, a run of its plan created apart, as
+    /// its new attempt. [`Self::begin_loop_attempt_with`] creates the run with the loop instead.
     pub async fn begin_loop_attempt(&self, id: LoopId, run_id: RunId) -> Result<Loop, StoreError> {
         let now = UnixMillis::now().0;
         let mut tx = self.begin().await?;

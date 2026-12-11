@@ -48,8 +48,9 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                  with `stack` (default true) its branch starts from that plan's. Or give `tree` \
                  for a tree: each plan with the `parentPlanId` it waits for and stacks on, which \
                  must come before it in the list; plans with no parent start from main at once, \
-                 side by side as slots allow. `onFailure` is stop (default: a failure stops the \
-                 chain) or skip (it holds only the plans stacked beneath it). Returns at once; \
+                 side by side as slots allow. `onFailure` is stop (a failure stops the chain; the \
+                 default with `stack`) or skip (it holds only the plans stacked beneath it; the \
+                 default without). Returns at once; \
                  you never wait for it. Its loops take this \
                  loop's driver, model and effort unless given here, and their access never \
                  exceeds this loop's. It runs at once unless this loop's auto-start children is \
@@ -87,11 +88,10 @@ struct DelegatePlan {
 }
 
 /// What a chain does when one of its plans fails.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 enum Failure {
     /// Stop the chain.
-    #[default]
     Stop,
     /// Go on with the next plan.
     Skip,
@@ -120,9 +120,9 @@ struct DelegateChain {
     /// Each plan's branch starts from the branch of the plan it waits for (default true).
     #[serde(default)]
     stack: Option<bool>,
-    /// stop (default) or skip.
+    /// stop or skip; defaults to stop for a stacked chain and skip for an unstacked one.
     #[serde(default)]
-    on_failure: Failure,
+    on_failure: Option<Failure>,
     /// The agent driver its loops use; defaults to the parent loop's.
     #[serde(default)]
     driver: Option<String>,
@@ -212,14 +212,14 @@ fn parent(arg: Option<&str>, env: Option<String>) -> Result<LoopId, ToolError> {
 
 /// The chain's settings from the call; a driver, model or effort left out is the parent's.
 fn chain_settings(args: &DelegateChain) -> ChainSettings {
-    let defaults = ChainSettings::default();
-    ChainSettings {
-        stack: args.stack.unwrap_or(defaults.stack),
-        on_failure: args.on_failure.into(),
-        driver: non_blank(args.driver.clone()),
-        model: non_blank(args.model.clone()),
-        effort: non_blank(args.effort.clone()),
+    let mut settings = ChainSettings::stacked(args.stack.unwrap_or(true));
+    if let Some(on_failure) = args.on_failure {
+        settings.set_on_failure(on_failure.into());
     }
+    settings.driver = non_blank(args.driver.clone());
+    settings.model = non_blank(args.model.clone());
+    settings.effort = non_blank(args.effort.clone());
+    settings
 }
 
 /// A serialized enum's wire name, for the text reply.
@@ -352,6 +352,26 @@ mod tests {
         assert_eq!(settings.on_failure, OnFailure::Skip);
         assert_eq!(settings.model.as_deref(), Some("opus"));
         assert_eq!(settings.driver, None);
+    }
+
+    #[test]
+    fn an_unstacked_chain_skips_on_failure_unless_told_to_stop() {
+        let settings = |args: serde_json::Value| {
+            let mut args = args;
+            args["name"] = json!("Ship");
+            args["planIds"] = json!(["01a25266-9c46-7d8e-8b63-3a266532109f"]);
+            let args: DelegateChain =
+                serde_json::from_value(args).unwrap_or_else(|err| panic!("{err}"));
+            chain_settings(&args)
+        };
+        let unstacked = settings(json!({ "stack": false }));
+        assert_eq!(unstacked.on_failure, OnFailure::Skip);
+        assert!(!unstacked.on_failure_chosen);
+        let stacked = settings(json!({ "stack": true }));
+        assert_eq!(stacked.on_failure, OnFailure::Stop);
+        let told = settings(json!({ "stack": false, "onFailure": "stop" }));
+        assert_eq!(told.on_failure, OnFailure::Stop);
+        assert!(told.on_failure_chosen);
     }
 
     #[test]

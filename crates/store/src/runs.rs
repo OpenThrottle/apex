@@ -2,7 +2,8 @@
 
 use ot_api::domain::normalize_path;
 use ot_api::domain::{
-    HiddenSkill, JobId, PlanId, PlanRun, RepositoryId, RunId, RunSkill, RunStatus, UnixMillis,
+    HiddenSkill, JobId, LoopId, PlanId, PlanRun, RepositoryId, RunId, RunSkill, RunStatus,
+    UnixMillis,
 };
 use sqlx::SqliteConnection;
 
@@ -104,6 +105,9 @@ pub struct NewRun {
     /// `Queued` for a run a worker will pick up, `InProgress` for one that is already under way.
     pub status: RunStatus,
     pub job_id: Option<JobId>,
+    /// The loop the run is an attempt of, written with the row so no reader ever sees an
+    /// attempt without its loop. The loop must exist.
+    pub loop_id: Option<LoopId>,
 }
 
 /// The models recorded by the task sessions of `plan_id` that began in `[from, until]` (`until`
@@ -205,14 +209,15 @@ impl Store {
         let plan_id = new.plan_id.to_string();
         let status = new.status.as_str();
         let job_id = new.job_id.map(|id| id.to_string());
+        let loop_id = new.loop_id.map(|id| id.to_string());
         let now = UnixMillis::now().0;
         // An interactive run starts alive; a queued one has not been seen by anyone yet.
         let heartbeat = (new.status == RunStatus::InProgress).then_some(now);
         let attempts = i64::from(new.status == RunStatus::InProgress);
         sqlx::query!(
             "INSERT INTO plan_runs (id, plan_id, driver, model, branch, status, attempts,
-                                    last_heartbeat_at, created_at, updated_at, job_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10)",
+                                    last_heartbeat_at, created_at, updated_at, job_id, loop_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11)",
             id,
             plan_id,
             new.driver,
@@ -223,6 +228,7 @@ impl Store {
             heartbeat,
             now,
             job_id,
+            loop_id,
         )
         .execute(&mut *conn)
         .await
@@ -252,6 +258,7 @@ impl Store {
                 branch: branch.into(),
                 status: RunStatus::InProgress,
                 job_id: None,
+                loop_id: None,
             },
         )
         .await

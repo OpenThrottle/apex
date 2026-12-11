@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO plan_runs (id, plan_id, driver, model, branch, status, attempts,\n                                    last_heartbeat_at, created_at, updated_at, job_id, loop_id)\n             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 11
+    },
+    "nullable": []
+  },
+  "hash": "399391ae2a749853f47d5a38048e2ba31911084326c86267ddb12555a8a98a83"
+}
