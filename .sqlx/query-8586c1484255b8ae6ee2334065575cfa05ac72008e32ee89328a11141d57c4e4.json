@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE project_context_items SET\n                 summary = coalesce(?3, summary),\n                 summarized_at = CASE WHEN ?3 IS NULL THEN summarized_at ELSE ?4 END,\n                 updated_at = CASE WHEN ?3 IS NULL THEN updated_at ELSE ?5 END,\n                 summary_error = ?6,\n                 summary_job_id = NULL\n             WHERE id = ?1 AND summary_job_id = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "8586c1484255b8ae6ee2334065575cfa05ac72008e32ee89328a11141d57c4e4"
+}

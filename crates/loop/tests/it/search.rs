@@ -9,8 +9,9 @@ use ot_loop::{SEARCH_INDEX, Search, SearchQueue};
 use ot_search::{DIMS, EmbedError, Encode, Index, LazyEmbedder, MODEL_FILES, TEXT_VERSION};
 use ot_store::Store;
 use ot_store::domain::{
-    ChatAccess, NewChat, NewChatTurn, NewNote, NewPlan, NewTask, PlanPatch, SearchMode,
-    SearchSource, TaskPatch, TurnStatus, WorkStatus,
+    ChatAccess, ContextItem, ContextItemPatch, ContextKind, NewChat, NewChatTurn, NewContextItem,
+    NewContextSource, NewNote, NewPlan, NewProject, NewRepository, NewTask, Patch, PlanPatch,
+    ProjectId, SearchMode, SearchSource, TaskPatch, TurnStatus, WorkStatus,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -409,6 +410,141 @@ async fn the_backfill_marks_existing_chats_and_drops_deleted_ones() -> anyhow::R
     drain(&fx).await?;
     assert_eq!(count(&fx, "kingfisher").await?, 0);
     assert_eq!(count(&fx, "kestrel").await?, 1);
+    Ok(())
+}
+
+async fn context_item(
+    fx: &Fixture,
+    project_id: ProjectId,
+    kind: ContextKind,
+    title: &str,
+    source: NewContextSource,
+) -> anyhow::Result<ContextItem> {
+    Ok(fx
+        .store
+        .create_context_item(NewContextItem {
+            project_id,
+            kind,
+            title: title.to_owned(),
+            source,
+            feeds_plans: true,
+        })
+        .await?)
+}
+
+#[tokio::test]
+async fn context_items_are_found_by_their_text_and_name_their_project() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    let project = fx
+        .store
+        .create_project(NewProject {
+            name: "Observatory".to_owned(),
+            ..NewProject::default()
+        })
+        .await?
+        .project
+        .id;
+    let repository = fx
+        .store
+        .register_repository(NewRepository {
+            name: "telescope".to_owned(),
+            ..NewRepository::default()
+        })
+        .await?
+        .id;
+    let chat = fx.store.create_chat(new_chat("Chat")).await?;
+
+    let spec = context_item(
+        &fx,
+        project,
+        ContextKind::Spec,
+        "Mirror",
+        NewContextSource::Authored {
+            body: "Polish the **parabola** to `nanometres`.".to_owned(),
+        },
+    )
+    .await?;
+    let url = context_item(
+        &fx,
+        project,
+        ContextKind::Design,
+        "Dome",
+        NewContextSource::Url {
+            url: "https://example.com/dome".to_owned(),
+        },
+    )
+    .await?;
+    let thread = context_item(
+        &fx,
+        project,
+        ContextKind::Thread,
+        "Budget",
+        NewContextSource::Thread { chat_id: chat.id },
+    )
+    .await?;
+    let file = context_item(
+        &fx,
+        project,
+        ContextKind::Spec,
+        "Mount",
+        NewContextSource::RepoFile {
+            repository_id: repository,
+            path: "docs/__azimuth__.md".to_owned(),
+        },
+    )
+    .await?;
+    drain(&fx).await?;
+
+    // What is fetched or summarized later is indexed when it arrives.
+    fx.store
+        .set_context_snapshot(url.id, "https://example.com/dome", "Geodesic shutters")
+        .await?;
+    fx.store
+        .update_context_item(
+            thread.id,
+            ContextItemPatch {
+                summary: Patch::Set("Settled on **sixpence**.".to_owned()),
+                ..ContextItemPatch::default()
+            },
+        )
+        .await?;
+    assert_eq!(drain(&fx).await?, 2);
+
+    let only = [SearchSource::Context];
+    for (word, item) in [
+        ("parabola", &spec),
+        ("geodesic", &url),
+        ("sixpence", &thread),
+        ("azimuth", &file),
+        ("mount", &file),
+    ] {
+        for sources in [&only[..], &[]] {
+            let hits = fx.search.query(word, 10, sources, false).await?.hits;
+            assert_eq!(hits.len(), 1, "{word}");
+            let hit = &hits[0];
+            assert_eq!(hit.source, SearchSource::Context);
+            assert_eq!(hit.id, item.id.to_string(), "{word}");
+            assert_eq!(hit.title, item.title);
+            assert_eq!(hit.project_id, Some(project));
+            assert_eq!((hit.plan_id, hit.task_id), (None, None));
+        }
+    }
+    let snippet = |hits: Vec<ot_store::domain::SearchHit>| hits[0].snippet.clone();
+    let hits = fx.search.query("parabola", 10, &only, false).await?.hits;
+    assert_eq!(snippet(hits), "Polish the parabola to nanometres.");
+    let hits = fx.search.query("azimuth", 10, &only, false).await?.hits;
+    assert_eq!(snippet(hits), "docs/__azimuth__.md");
+    assert_eq!(fx.search.backfill().await?, 0);
+
+    // A deleted item leaves the index, and a deleted project takes its items with it.
+    fx.store.delete_context_item(spec.id).await?;
+    assert_eq!(drain(&fx).await?, 1);
+    assert_eq!(count(&fx, "parabola").await?, 0);
+    fx.store.delete_project(project).await?;
+    drain(&fx).await?;
+    for word in ["geodesic", "sixpence", "azimuth"] {
+        assert_eq!(count(&fx, word).await?, 0, "{word}");
+    }
     Ok(())
 }
 

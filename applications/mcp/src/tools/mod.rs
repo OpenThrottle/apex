@@ -12,6 +12,7 @@ mod messages;
 mod notes;
 mod output;
 mod plans;
+mod project_context;
 mod project_folders;
 mod projects;
 mod repositories;
@@ -45,6 +46,7 @@ pub(crate) fn all(toolsets: Toolsets) -> Vec<ToolDef> {
         events::tools(),
         issues::tools(),
         plans::tools(),
+        project_context::tools(),
         project_folders::tools(),
         projects::tools(),
         repositories::tools(),

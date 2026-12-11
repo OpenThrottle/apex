@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO project_context_images (item_id, mime, bytes, updated_at)\n             VALUES (?1, ?2, ?3, ?4)\n             ON CONFLICT (item_id) DO UPDATE SET\n                 mime = excluded.mime, bytes = excluded.bytes, updated_at = excluded.updated_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "7527677f99e8e1d5fe525e1b5297cbb51f97390eb3c21d62d84e42f811c55bd4"
+}

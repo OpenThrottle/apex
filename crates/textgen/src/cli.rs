@@ -65,6 +65,13 @@ impl CliGenerator {
         }
     }
 
+    /// Generate on the driver's default model instead of its [`fast_model`].
+    #[must_use]
+    pub fn on_default_model(mut self) -> Self {
+        self.model = None;
+        self
+    }
+
     /// The first driver in [`PREFERENCE`] whose CLI is installed and not known to be logged out,
     /// as a generator; `None` when there is none.
     pub async fn automatic(drivers: &Drivers) -> Option<Self> {

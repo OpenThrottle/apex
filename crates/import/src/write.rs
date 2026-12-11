@@ -1798,6 +1798,7 @@ async fn embed(
             id.to_owned(),
             text.plan_id,
             text.task_id,
+            text.project_id,
             text.title,
             &text.body,
         );

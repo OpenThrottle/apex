@@ -16,7 +16,7 @@ pub fn SearchScreen(view: SearchView) -> Element {
                 input {
                     class: "field",
                     r#type: "search",
-                    placeholder: "Search plans, tasks, notes and chats",
+                    placeholder: "Search plans, tasks, notes, chats and project context",
                     // Uncontrolled: the view lags typing by a frame, and re-setting the value would move the caret.
                     initial_value: "{view.query}",
                     disabled: !view.can_search && view.offline_reason.is_some(),
@@ -53,6 +53,7 @@ pub fn SearchScreen(view: SearchView) -> Element {
                             {
                                 let plan_id = hit.plan_id.clone();
                                 let chat_id = hit.chat_id.clone();
+                                let project_id = hit.project_id.clone();
                                 let open = hit.can_open;
                                 let class = if open { "row" } else { "row static" };
                                 rsx! {
@@ -65,6 +66,8 @@ pub fn SearchScreen(view: SearchView) -> Element {
                                                     send(Intent::OpenPlan { plan_id });
                                                 } else if let Some(chat_id) = chat_id.clone() {
                                                     send(Intent::OpenChat { chat_id: Some(chat_id) });
+                                                } else if let Some(project_id) = project_id.clone() {
+                                                    send(Intent::OpenProject { project_id });
                                                 }
                                             },
                                             div { class: "row-main",

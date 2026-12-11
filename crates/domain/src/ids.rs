@@ -100,6 +100,10 @@ id_type!(
     ProjectActionId
 );
 id_type!(
+    /// A project context item's id: a row of `project_context_items`.
+    ContextItemId
+);
+id_type!(
     /// A project folder's id: a row of `project_folders`.
     ProjectFolderId
 );

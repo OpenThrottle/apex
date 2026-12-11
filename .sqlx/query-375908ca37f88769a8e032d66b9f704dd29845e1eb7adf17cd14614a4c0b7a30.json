@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE project_context_items SET sort_order = ?2 WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "375908ca37f88769a8e032d66b9f704dd29845e1eb7adf17cd14614a4c0b7a30"
+}

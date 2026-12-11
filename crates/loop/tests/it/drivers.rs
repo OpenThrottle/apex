@@ -20,9 +20,10 @@ use ot_loop::{
 
 use ot_store::Store;
 use ot_store::domain::{
-    AgentAccount, BranchNaming, CheckoutKind, NewCheckout, NewPlan, NewRepository, NewTask, Patch,
-    PlanId, PlanPatch, RunStatus, SettingKey, SettingsScope, TaskPatch, UnattributedReason,
-    WorkSession, WorkStatus, WorktreeSettingsPatch,
+    AgentAccount, BranchNaming, CheckoutKind, ContextKind, ContextOverrideMode, NewCheckout,
+    NewContextItem, NewContextSource, NewPlan, NewProject, NewRepository, NewTask, Patch, PlanId,
+    PlanPatch, RunStatus, SettingKey, SettingsScope, TaskPatch, UnattributedReason, WorkSession,
+    WorkStatus, WorktreeSettingsPatch,
 };
 use ot_textgen::{FakeGenerator, GenError, GenFuture, Generator, Prompt, TextGen, TextKind};
 use serde_json::json;
@@ -398,6 +399,91 @@ async fn a_routed_driver_records_its_tier_model_and_is_asked_for_it() -> anyhow:
         };
         assert_eq!(request.model.as_deref(), Some("gpt-6-luna"));
         assert_eq!(request.effort.as_deref(), effort, "{category}");
+    }
+    Ok(())
+}
+
+/// Every task gets the plan's effective context, read once: a file comes from the run's worktree,
+/// and the plan's overrides decide what is in it.
+#[tokio::test]
+async fn a_projects_context_is_in_every_task_prompt() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let repo = fx.root.join("repo");
+    std::fs::write(repo.join("spec.md"), "As committed.")?;
+    git(&repo, &["add", "."])?;
+    git(&repo, &["commit", "-q", "-m", "docs: spec"])?;
+    // Only in the primary checkout, so not in the run's worktree.
+    std::fs::write(repo.join("spec.md"), "Not committed.")?;
+    let repository = fx.store.list_repositories(false).await?;
+    let repository_id = repository.first().context("no repository")?.id;
+    let project = fx
+        .store
+        .create_project(NewProject {
+            id: None,
+            name: "Ctx".to_owned(),
+            description: None,
+            abbreviation: None,
+            color: None,
+        })
+        .await?;
+    fx.store
+        .link_repository(project.project.id, repository_id)
+        .await?;
+    let add = async |title: &str, feeds_plans, source| {
+        let new = NewContextItem {
+            project_id: project.project.id,
+            kind: ContextKind::Spec,
+            title: title.to_owned(),
+            source,
+            feeds_plans,
+        };
+        fx.store.create_context_item(new).await
+    };
+    let note = |body: &str| NewContextSource::Authored {
+        body: body.to_owned(),
+    };
+    let file = NewContextSource::RepoFile {
+        repository_id,
+        path: "spec.md".to_owned(),
+    };
+    add("File", true, file).await?;
+    let excluded = add("Excluded", true, note("Left out.")).await?;
+    let pinned = add("Pinned", false, note("Pinned text.")).await?;
+    add("Off", false, note("Off by default.")).await?;
+
+    let plan = fx.plan("chore", None).await?;
+    fx.store.create_task(NewTask::new(plan, "Second")).await?;
+    let patch = PlanPatch {
+        project_id: Patch::Set(project.project.id),
+        ..PlanPatch::default()
+    };
+    fx.store.update_plan(plan, patch).await?;
+    for (item, mode) in [
+        (excluded.id, ContextOverrideMode::Exclude),
+        (pinned.id, ContextOverrideMode::Include),
+    ] {
+        fx.store.set_plan_context_override(plan, item, mode).await?;
+    }
+
+    // Each turn rewrites the file, which the later task's prompt does not pick up.
+    let fake = Arc::new(Fake {
+        id: "codex",
+        reported_model: None,
+        mcp: false,
+        during: "echo changed >> spec.md",
+        requests: Mutex::new(Vec::new()),
+    });
+    let (run, result) = fx.run(plan, "codex", fake.clone(), None).await?;
+    result.map_err(|err| anyhow::anyhow!("{err:?}"))?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 2);
+    for request in requests {
+        let prompt = &request.prompt;
+        let expected = "\n## Spec: File\n\nAs committed.\n\n\
+                        ## Spec: Pinned\n\nPinned text.\n\n# Task\n";
+        assert!(prompt.contains(expected), "{prompt}");
+        assert!(!prompt.contains("Not included"), "{prompt}");
     }
     Ok(())
 }

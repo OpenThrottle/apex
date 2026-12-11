@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT m.mime AS \"mime?\", m.bytes AS \"bytes?\"\n               FROM project_context_items i\n               LEFT JOIN project_context_images m ON m.item_id = i.id\n               WHERE i.id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "mime?",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_context_images",
+            "name": "mime"
+          }
+        }
+      },
+      {
+        "name": "bytes?",
+        "ordinal": 1,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "project_context_images",
+            "name": "bytes"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "5b90f316ce4a201203036be0a525b62a7c34ed6f6890f7b715bba0846a9f9347"
+}

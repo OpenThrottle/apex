@@ -28,6 +28,9 @@ pub enum Change {
     ProjectDeleted(ProjectId),
     /// The avatar was set or cleared (the project's `avatarVersion` moved).
     ProjectAvatarChanged(ProjectId),
+    /// A project's context items (plan 3ec070a7) were added, edited, deleted or reordered, which
+    /// also changes the effective context of its plans.
+    ProjectContextChanged(ProjectId),
     /// Registered, edited, archived or unarchived, or its checkouts changed.
     RepositoryChanged(RepositoryId),
     RepositoryDeleted(RepositoryId),
@@ -51,6 +54,9 @@ pub enum Change {
     /// A run of this plan changed outside its own lifecycle (its pull request merged, OT plan
     /// 700f39eb); refetch the plan's runs.
     PlanRunsChanged(PlanId),
+    /// A plan's overrides of its project's context items were set or cleared; refetch its
+    /// effective context.
+    PlanContextChanged(PlanId),
     /// A loop was created, started, paused, stopped, settled or had its settings changed, or an
     /// attempt of it began; refetch the loop.
     LoopChanged(LoopId),

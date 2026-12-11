@@ -5,7 +5,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{PlanId, TaskId};
+use crate::{PlanId, ProjectId, TaskId};
 
 /// What kind of entity a search hit is. Stored and sent as the lower-case name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -15,11 +15,19 @@ pub enum SearchSource {
     Task,
     Note,
     Chat,
+    /// A project's context item.
+    Context,
 }
 
 impl SearchSource {
     /// Every source, in the order the index lists them.
-    pub const ALL: [Self; 4] = [Self::Chat, Self::Note, Self::Plan, Self::Task];
+    pub const ALL: [Self; 5] = [
+        Self::Chat,
+        Self::Context,
+        Self::Note,
+        Self::Plan,
+        Self::Task,
+    ];
 
     /// The stored and wire form.
     #[must_use]
@@ -29,6 +37,7 @@ impl SearchSource {
             Self::Task => "task",
             Self::Note => "note",
             Self::Chat => "chat",
+            Self::Context => "context",
         }
     }
 }
@@ -53,6 +62,7 @@ impl FromStr for SearchSource {
             "task" => Ok(Self::Task),
             "note" => Ok(Self::Note),
             "chat" => Ok(Self::Chat),
+            "context" => Ok(Self::Context),
             other => Err(SearchSourceParseError(other.to_owned())),
         }
     }
@@ -73,12 +83,15 @@ pub enum SearchMode {
 #[serde(rename_all = "camelCase")]
 pub struct SearchHit {
     pub source: SearchSource,
-    /// The entity's id: a plan, task, note or chat id by `source`.
+    /// The entity's id: a plan, task, note, chat or context item id by `source`.
     pub id: String,
-    /// The plan the entity belongs to: the plan itself, or a task's plan. None for a note or chat.
+    /// The plan the entity belongs to: the plan itself, or a task's plan. None for the others.
     pub plan_id: Option<PlanId>,
     /// The task itself, for a task hit.
     pub task_id: Option<TaskId>,
+    /// The project the entity belongs to, for a context item hit.
+    #[serde(default)]
+    pub project_id: Option<ProjectId>,
     pub title: String,
     /// The best-matching chunk of text, cut to a few hundred characters.
     pub snippet: String,

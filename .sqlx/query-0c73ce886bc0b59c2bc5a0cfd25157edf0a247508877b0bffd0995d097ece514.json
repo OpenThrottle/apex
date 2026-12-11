@@ -1,0 +1,86 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT project_id, title, body, snapshot, summary, path\n                 FROM project_context_items WHERE id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "project_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_context_items",
+            "name": "project_id"
+          }
+        }
+      },
+      {
+        "name": "title",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_context_items",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "body",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_context_items",
+            "name": "body"
+          }
+        }
+      },
+      {
+        "name": "snapshot",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_context_items",
+            "name": "snapshot"
+          }
+        }
+      },
+      {
+        "name": "summary",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_context_items",
+            "name": "summary"
+          }
+        }
+      },
+      {
+        "name": "path",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_context_items",
+            "name": "path"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "0c73ce886bc0b59c2bc5a0cfd25157edf0a247508877b0bffd0995d097ece514"
+}

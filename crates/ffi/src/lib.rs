@@ -174,6 +174,12 @@ use ot_app_core::{
     LinkChatChoiceView, LinkedIssueChipView, PasteAction,
 };
 use ot_app_core::{
+    ContextAttachInput, ContextAttachProjectView, ContextAttachView, ContextBadgeView,
+    ContextChatChoiceView, ContextDeleteConfirmView, ContextGroupView, ContextInput, ContextKind,
+    ContextRowView, ContextSheetView, ContextSourceChoiceView, ContextSourceKind,
+    ProjectContextView,
+};
+use ot_app_core::{
     DictationEngine as CoreDictationEngine, DictationSink as CoreDictationSink,
     ModelAvailability as CoreModelAvailability, ModelSink as CoreModelSink,
 };
@@ -205,6 +211,7 @@ use ot_app_core::{
     Notification as CoreNotification, NotificationsView, Notifier as CoreNotifier,
     Platform as CorePlatform,
 };
+use ot_app_core::{PlanContextInput, PlanContextRowView, PlanContextView};
 use ot_app_core::{
     PopoverGroupView, PopoverItem, PopoverList, PopoverListView, PopoverRowView, step_tab,
 };
@@ -577,6 +584,7 @@ pub enum SourceKind {
     Task,
     Note,
     Chat,
+    Context,
 }
 
 #[uniffi::remote(Enum)]
@@ -1153,6 +1161,15 @@ pub enum Intent {
     },
     ProjectFolders {
         input: FolderInput,
+    },
+    ProjectContext {
+        input: ContextInput,
+    },
+    PlanContext {
+        input: PlanContextInput,
+    },
+    ContextAttach {
+        input: ContextAttachInput,
     },
     Changes {
         input: ChangesInput,
@@ -2601,6 +2618,7 @@ pub enum RowAction {
     MarkRead,
     Rename,
     Fork,
+    AddToContext,
     Settle,
     Reactivate,
     AutoSettle,
@@ -4301,6 +4319,7 @@ pub struct PlanDetailView {
     pub run_banner: Option<RunBannerView>,
     pub latest_run: Option<RunRowView>,
     pub run_summary: String,
+    pub context: Option<PlanContextView>,
 }
 
 #[uniffi::remote(Enum)]
@@ -4695,6 +4714,7 @@ pub enum ProjectDetailInput {
 pub enum ProjectTab {
     Plans,
     Threads,
+    Context,
 }
 
 #[uniffi::remote(Record)]
@@ -4890,6 +4910,251 @@ pub struct ProjectRepositoryRowView {
     pub unlink_disabled_reason: Option<String>,
 }
 
+#[uniffi::remote(Enum)]
+pub enum ContextKind {
+    Spec,
+    Design,
+    Thread,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ContextSourceKind {
+    Authored,
+    RepoFile,
+    Url,
+    Thread,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ContextInput {
+    OpenAdd {
+        kind: ContextKind,
+    },
+    OpenEdit {
+        item_id: String,
+    },
+    CloseSheet,
+    SetTitle {
+        text: String,
+    },
+    SetSource {
+        source: ContextSourceKind,
+    },
+    SetBody {
+        text: String,
+    },
+    SetUrl {
+        text: String,
+    },
+    SetRepository {
+        repository_id: String,
+    },
+    SetPath {
+        text: String,
+    },
+    PickPath {
+        path: String,
+    },
+    SetChatFilter {
+        text: String,
+    },
+    PickChat {
+        chat_id: String,
+    },
+    SetFeedsPlans {
+        on: bool,
+    },
+    SetImage {
+        bytes: Vec<u8>,
+    },
+    RemoveImage,
+    Save,
+    SetItemFeedsPlans {
+        item_id: String,
+        on: bool,
+    },
+    Move {
+        item_id: String,
+        before: Option<String>,
+    },
+    MoveBy {
+        item_id: String,
+        direction: StepDirection,
+    },
+    Refresh {
+        item_id: String,
+    },
+    CancelRefresh {
+        item_id: String,
+    },
+    AskDelete {
+        item_id: String,
+    },
+    ConfirmDelete,
+    CancelDelete,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ContextAttachInput {
+    Pick { project_id: String },
+    Confirm,
+    Close,
+}
+
+#[uniffi::remote(Enum)]
+pub enum PlanContextInput {
+    Exclude { item_id: String },
+    Restore { item_id: String },
+    Pin { item_id: String },
+}
+
+#[uniffi::remote(Record)]
+pub struct PlanContextRowView {
+    pub id: String,
+    pub title: String,
+    pub detail: String,
+    pub badges: Vec<ContextBadgeView>,
+    pub action_label: String,
+    pub intent: Intent,
+}
+
+#[uniffi::remote(Record)]
+pub struct PlanContextView {
+    pub items: Vec<PlanContextRowView>,
+    pub excluded: Vec<PlanContextRowView>,
+    pub pinnable: Vec<PlanContextRowView>,
+    pub empty_label: Option<String>,
+    pub budget_label: Option<String>,
+    pub budget_used: f32,
+    pub budget_notes: Vec<String>,
+    pub over_budget: bool,
+    pub can_change: bool,
+    pub disabled_reason: Option<String>,
+    pub loading: bool,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ContextBadgeView {
+    pub label: String,
+    pub tone: Tone,
+}
+
+#[uniffi::remote(Record)]
+pub struct ContextRowView {
+    pub id: String,
+    pub title: String,
+    pub source_label: String,
+    pub detail: Option<String>,
+    pub badges: Vec<ContextBadgeView>,
+    pub problem: Option<String>,
+    pub feeds_plans: bool,
+    pub can_edit: bool,
+    pub disabled_reason: Option<String>,
+    pub can_move_up: bool,
+    pub can_move_down: bool,
+    pub refresh_label: Option<String>,
+    pub can_refresh: bool,
+    pub can_cancel_refresh: bool,
+    pub open: Option<ToolbarActionView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ContextGroupView {
+    pub kind: ContextKind,
+    pub label: String,
+    pub count: u32,
+    pub add_label: String,
+    pub empty_label: String,
+    pub rows: Vec<ContextRowView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ContextSourceChoiceView {
+    pub source: ContextSourceKind,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct ContextChatChoiceView {
+    pub id: String,
+    pub title: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct ContextSheetView {
+    pub seq: u64,
+    pub heading: String,
+    pub kind: ContextKind,
+    pub loading: bool,
+    pub sources: Vec<ContextSourceChoiceView>,
+    pub source: ContextSourceKind,
+    pub name: String,
+    pub name_placeholder: String,
+    pub body: String,
+    pub url: String,
+    pub url_status: Option<String>,
+    pub repositories: Vec<RepositoryChoiceView>,
+    pub repository_id: Option<String>,
+    pub path: String,
+    pub path_epoch: u64,
+    pub path_matches: Vec<String>,
+    pub chats: Vec<ContextChatChoiceView>,
+    pub chats_label: Option<String>,
+    pub shows_summary: bool,
+    pub takes_image: bool,
+    pub image_label: Option<String>,
+    pub image_pending: bool,
+    pub can_remove_image: bool,
+    pub feeds_plans: bool,
+    pub saving: bool,
+    pub save_label: String,
+    pub can_save: bool,
+    pub save_disabled_reason: Option<String>,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ContextDeleteConfirmView {
+    pub title: String,
+    pub message: String,
+    pub confirm_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct ProjectContextView {
+    pub groups: Vec<ContextGroupView>,
+    pub count: Option<u32>,
+    pub loading: bool,
+    pub can_add: bool,
+    pub add_disabled_reason: Option<String>,
+    pub error: Option<String>,
+    pub sheet: Option<ContextSheetView>,
+    pub delete_confirm: Option<ContextDeleteConfirmView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ContextAttachProjectView {
+    pub id: String,
+    pub name: String,
+    pub badge: ProjectBadge,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct ContextAttachView {
+    pub heading: String,
+    pub message: String,
+    pub projects: Vec<ContextAttachProjectView>,
+    pub empty_message: Option<String>,
+    pub confirm_label: String,
+    pub can_confirm: bool,
+    pub confirm_disabled_reason: Option<String>,
+    pub error: Option<String>,
+}
+
 #[uniffi::remote(Record)]
 pub struct ProjectDetailView {
     pub folders: ProjectFoldersView,
@@ -4913,6 +5178,7 @@ pub struct ProjectDetailView {
     pub tabs: Vec<UnderlineTabView>,
     pub tab: ProjectTab,
     pub threads: Option<ScopedChatsView>,
+    pub context: Option<ProjectContextView>,
     pub toolbar: RouteToolbarView,
     pub delete_confirm: Option<ProjectDeleteConfirmView>,
     pub can_new_plan: bool,
@@ -6866,6 +7132,7 @@ pub struct SearchHitView {
     pub plan_id: Option<String>,
     pub task_id: Option<String>,
     pub chat_id: Option<String>,
+    pub project_id: Option<String>,
     pub can_open: bool,
 }
 
@@ -9152,6 +9419,7 @@ pub enum CommanderRowKind {
     Task,
     Note,
     Chat,
+    Context,
     SearchFallback,
 }
 
@@ -9219,6 +9487,7 @@ pub struct AppView {
     pub toasts: Vec<ToastView>,
     pub toast_overflow: u32,
     pub toolbar: Option<RouteToolbarView>,
+    pub context_attach: Option<ContextAttachView>,
 }
 
 /// What a toast is about: see `ot_app_core::ToastTone`.

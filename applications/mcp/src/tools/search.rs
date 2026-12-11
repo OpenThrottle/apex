@@ -14,11 +14,12 @@ use crate::support::{Outcome, ToolDef, ToolError, ToolResult, pretty, to_json, t
 pub(crate) fn tools() -> Vec<ToolDef> {
     vec![tool::<Search, _, _>(
         "semantic_search",
-        "Search plans, tasks, notes and chats by meaning and exact terms (hybrid). If the embedding \
+        "Search plans, tasks, notes, chats and project context items by meaning and exact terms (hybrid). If the embedding \
          model is not available it falls back to full-text: see mode and reason. Give it a small \
          limit (3-5): each chunk carries its snippet. Optional sources limits the kinds searched \
-         (plan, task, note, chat). Each chunk has source, id, planId, taskId, title, content (the \
-         best-matching snippet) and score; a chat hit's id is the chat id (read it with get_chat). Changes become searchable a moment after they are \
+         (plan, task, note, chat, context). Each chunk has source, id, planId, taskId, projectId, title, content (the \
+         best-matching snippet) and score; a chat hit's id is the chat id (read it with get_chat), a context \
+         hit's projectId is its project. Changes become searchable a moment after they are \
          written.",
         semantic_search,
     )]
@@ -30,7 +31,7 @@ struct Search {
     query: String,
     #[serde(default)]
     limit: Option<u32>,
-    /// plan, task, note and/or chat.
+    /// plan, task, note, chat and/or context.
     #[serde(default)]
     sources: Option<Vec<String>>,
 }

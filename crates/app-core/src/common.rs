@@ -336,6 +336,12 @@ pub fn conflict_message(conflict: &ot_client::Conflict) -> String {
         Conflict::ActionCapReached { .. }
         | Conflict::ActionNameTaken { .. }
         | Conflict::ActionShortcutTaken { .. } => conflict.to_string(),
+        Conflict::ContextRefreshUnsupported { .. } => {
+            "There is nothing to refresh for this kind of item.".to_owned()
+        }
+        Conflict::ContextRefreshFailed { message, .. } => {
+            format!("It could not be refreshed: {message}.")
+        }
         Conflict::Loop(refusal) => loop_sentence(refusal),
         Conflict::Chain(refusal) => chain_sentence(refusal),
     }
@@ -394,6 +400,19 @@ fn chain_sentence(refusal: &ot_client::domain::ChainRefusal) -> String {
             "A plan can't stack on itself or on a plan beneath it.".to_owned()
         }
     }
+}
+
+/// "1,000" for 1000: digits in groups of three.
+pub(crate) fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 #[cfg(test)]

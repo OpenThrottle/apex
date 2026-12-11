@@ -123,6 +123,7 @@ pub mod new_thread;
 pub mod notifications;
 pub mod pairing;
 pub mod picker;
+pub mod plan_context;
 pub mod plan_layout;
 pub mod plan_rail;
 pub mod plan_state;
@@ -130,6 +131,7 @@ pub mod plans;
 pub mod popover_list;
 mod probe;
 pub mod problem;
+pub mod project_context;
 pub mod project_editor;
 pub mod project_folders;
 pub mod project_picker;
@@ -334,9 +336,11 @@ pub use new_thread::{
 pub use notifications::{LogNotifier, Notification, Notifier, NotifyPrefs, NotifyScope};
 pub use ot_charts as charts;
 pub use ot_client::domain;
+pub use ot_client::domain::{ContextKind, ContextSourceKind};
 pub use ot_markdown as markdown;
 pub use pairing::{Credentials, PairScreen, PairView};
 pub use picker::{ChipColorView, Picker, PickerItem, PickerRowView, PickerView};
+pub use plan_context::{PlanContextInput, PlanContextRowView, PlanContextView};
 pub use plan_layout::{
     PlanTab, RunBannerView, SegmentView, ToolbarInput, plan_toolbar, primary_label, progress_label,
     resume_position, run_banner, run_summary, segment, tab_views,
@@ -356,6 +360,11 @@ pub use popover_list::{
 };
 pub use probe::mark_first_frame;
 pub use problem::ScreenProblem;
+pub use project_context::{
+    ContextAttachInput, ContextAttachProjectView, ContextAttachView, ContextBadgeView,
+    ContextChatChoiceView, ContextDeleteConfirmView, ContextGroupView, ContextInput,
+    ContextRowView, ContextSheetView, ContextSourceChoiceView, ProjectContextView,
+};
 pub use project_editor::{AvatarState, ProjectEditorView, SwatchView};
 pub use project_folders::{
     FolderInput, FolderRefusalView, FolderRemoveConfirmView, FolderResultView, FolderRowView,

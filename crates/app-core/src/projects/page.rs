@@ -21,7 +21,7 @@ pub enum ProjectDetailInput {
     AskDelete,
     /// Close the confirmation without deleting (confirming is `Intent::DeleteProject`).
     CancelDelete,
-    /// Show the Plans or the Threads tab.
+    /// Show the Plans, the Threads or the Context tab.
     SetTab { tab: ProjectTab },
     /// The Threads tab's "Show more": the next page of threads.
     ShowMoreThreads,
@@ -35,17 +35,20 @@ pub enum ProjectTab {
     Plans,
     /// The project's active threads (`ProjectDetailView::threads`).
     Threads,
+    /// The Specs, Designs and Threads fed into its plans (`ProjectDetailView::context`).
+    Context,
 }
 
 impl ProjectTab {
     /// The tabs in the order they are drawn.
-    pub const ALL: [Self; 2] = [Self::Plans, Self::Threads];
+    pub const ALL: [Self; 3] = [Self::Plans, Self::Threads, Self::Context];
 
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Plans => "Plans",
             Self::Threads => "Threads",
+            Self::Context => "Context",
         }
     }
 }

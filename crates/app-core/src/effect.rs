@@ -5,12 +5,13 @@ use std::time::Duration;
 
 use ot_client::domain::{
     AttachmentId, AttachmentMime, ChatGroupId, ChatId, ChatRuleId, ChatTurnId, CheckoutId,
-    DeviceId, ForgeKind, IssueFilter, IssueTrackerKind, JobId, LoopCommandsSetting, LoopListKind,
-    McpField, McpInstanceId, McpScope, McpTransport, NewIssue, NewPlan, NewProjectRemote,
-    NewTaskReviewComment, PermissionChoice, PlanId, PlanSort, ProjectActionId, ProjectFolderId,
-    ProjectId, QuestionAnswers, RepositoryId, RunId, RunStatus, ScheduleId, ScheduleRunId,
-    ScheduleSpec, SettingKey, SettingsScope, SkillName, SkillScope, TaskId, TaskReviewCommentId,
-    UsageRange, WorkStatus, WorktreeCommandKind, WorktreeSettingsPatch,
+    ContextItemId, ContextOverrideMode, DeviceId, ForgeKind, IssueFilter, IssueTrackerKind, JobId,
+    LoopCommandsSetting, LoopListKind, McpField, McpInstanceId, McpScope, McpTransport,
+    NewContextItem, NewIssue, NewPlan, NewProjectRemote, NewTaskReviewComment, PermissionChoice,
+    PlanId, PlanSort, ProjectActionId, ProjectFolderId, ProjectId, QuestionAnswers, RepositoryId,
+    RunId, RunStatus, ScheduleId, ScheduleRunId, ScheduleSpec, SettingKey, SettingsScope,
+    SkillName, SkillScope, TaskId, TaskReviewCommentId, UsageRange, WorkStatus,
+    WorktreeCommandKind, WorktreeSettingsPatch,
 };
 use ot_client::{
     ChangesBase, Cursor, ForgeCredentialUpdate, IssueCredentialUpdate, McpImportPick,
@@ -28,6 +29,7 @@ use crate::forge_picker::ForgeFlow;
 use crate::mcp_settings::SecretText;
 use crate::notifications::NotifyPrefs;
 use crate::plans::PlanFilter;
+use crate::project_context::{ContextImageChange, ContextSave, ContextWrite};
 use crate::project_editor::{AvatarChange, ProjectSave};
 use crate::projects::ProjectWrite;
 use crate::repositories::RepositoryWrite;
@@ -1311,6 +1313,60 @@ pub enum Effect {
     WriteTerminalSetting {
         key: SettingKey,
         value: Option<serde_json::Value>,
+    },
+    // ----- project context (plan 3ec070a7) -----
+    /// `project.context.list`; `generation` is echoed back, so an older answer is dropped.
+    LoadProjectContext {
+        project_id: ProjectId,
+        generation: u64,
+    },
+    /// `plan.context.effective`, then the project's items it chooses from; `generation` as above.
+    LoadPlanContext {
+        plan_id: PlanId,
+        project_id: ProjectId,
+        generation: u64,
+    },
+    /// Set or (`None`) clear a plan's override of an item.
+    SetPlanContext {
+        plan_id: PlanId,
+        item_id: ContextItemId,
+        mode: Option<ContextOverrideMode>,
+        seq: u64,
+    },
+    /// `project.context.get`, for the sheet `seq` that edits the item.
+    LoadContextItem {
+        project_id: ProjectId,
+        item_id: ContextItemId,
+        seq: u64,
+    },
+    /// `files.search` for the path being typed in the sheet.
+    SearchContextFiles {
+        project_id: ProjectId,
+        checkout_id: CheckoutId,
+        query: String,
+        generation: u64,
+    },
+    /// The threads whose title contains `title`, for the sheet's picker.
+    SearchContextChats {
+        project_id: ProjectId,
+        title: String,
+        generation: u64,
+    },
+    /// `project.context.create` or `.update`, then `.setImage` or `.clearImage`.
+    SaveContextItem {
+        project_id: ProjectId,
+        seq: u64,
+        save: Box<ContextSave>,
+        image: ContextImageChange,
+    },
+    /// A write made from a row.
+    WriteProjectContext {
+        project_id: ProjectId,
+        write: ContextWrite,
+    },
+    /// Add a thread to the project `item` names ("Add to project context…").
+    AttachContextThread {
+        item: Box<NewContextItem>,
     },
     // ----- project folders, per-repository changes, rewind (OT plan a2a61f62) -----
     /// A project's folders (`project.listFolders`) and the checkouts, which say what is missing.

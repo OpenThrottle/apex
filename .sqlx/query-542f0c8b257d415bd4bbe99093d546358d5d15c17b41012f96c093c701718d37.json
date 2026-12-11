@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT o.item_id AS \"item_id!\", o.mode AS \"mode!\"\n               FROM plan_context_overrides o\n               JOIN plans p ON p.id = o.plan_id\n               JOIN project_context_items i ON i.id = o.item_id AND i.project_id = p.project_id\n               WHERE o.plan_id = ?1\n               ORDER BY i.sort_order, i.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "item_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_context_overrides",
+            "name": "item_id"
+          }
+        }
+      },
+      {
+        "name": "mode!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_context_overrides",
+            "name": "mode"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "542f0c8b257d415bd4bbe99093d546358d5d15c17b41012f96c093c701718d37"
+}

@@ -2,8 +2,8 @@
 
 use jsonrpsee::types::{ErrorObject, ErrorObjectOwned};
 use ot_domain::{
-    ChainRefusal, ChatId, ChatTurnId, LoopRefusal, PlanId, ProjectId, PublishStep, Repository,
-    RepositoryId,
+    ChainRefusal, ChatId, ChatTurnId, ContextItemId, ContextSourceKind, LoopRefusal, PlanId,
+    ProjectId, PublishStep, Repository, RepositoryId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -62,6 +62,12 @@ pub mod codes {
     pub const ATTACHMENT_TOO_LARGE: i32 = -32032;
     /// An uploaded attachment's bytes are not a PNG, JPEG, GIF or WebP image.
     pub const ATTACHMENT_TYPE: i32 = -32033;
+    /// A context item's source has nothing to refresh: `data` is a
+    /// [`Conflict::ContextRefreshUnsupported`].
+    pub const CONTEXT_REFRESH_UNSUPPORTED: i32 = -32034;
+    /// A context item's source could not be read, so its stored copy is as it was: `data` is a
+    /// [`Conflict::ContextRefreshFailed`].
+    pub const CONTEXT_REFRESH_FAILED: i32 = -32035;
     pub const INVALID: i32 = -32602;
     pub const INTERNAL: i32 = -32603;
 }
@@ -202,6 +208,20 @@ pub enum Conflict {
     /// A chain's rules refused the request.
     #[error("{0}")]
     Chain(ChainRefusal),
+    /// `project.context.refresh` on an item whose source keeps no copy to bring up to date.
+    #[error("refresh is not supported for this source ({source_kind})")]
+    #[serde(rename_all = "camelCase")]
+    ContextRefreshUnsupported {
+        item_id: ContextItemId,
+        source_kind: ContextSourceKind,
+    },
+    /// `project.context.refresh` could not read the source; the copy made before is kept.
+    #[error("the context item could not be refreshed: {message}")]
+    #[serde(rename_all = "camelCase")]
+    ContextRefreshFailed {
+        item_id: ContextItemId,
+        message: String,
+    },
 }
 
 /// Why a primary checkout cannot be used.
@@ -293,6 +313,8 @@ impl Conflict {
             }
             Self::Loop(_) => codes::LOOP_REFUSED,
             Self::Chain(_) => codes::CHAIN_REFUSED,
+            Self::ContextRefreshUnsupported { .. } => codes::CONTEXT_REFRESH_UNSUPPORTED,
+            Self::ContextRefreshFailed { .. } => codes::CONTEXT_REFRESH_FAILED,
         }
     }
 

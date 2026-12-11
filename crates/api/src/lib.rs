@@ -30,6 +30,7 @@ mod pairing;
 mod path;
 mod phone;
 mod project;
+mod project_context;
 mod run;
 mod scheduled_worktrees;
 mod scheduling;
@@ -57,12 +58,13 @@ use ot_domain::{
     ArtifactKind, Attachment, AttachmentId, BrowserSites, ChainId, ChainSettings, Chat, ChatAccess,
     ChatChild, ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem,
     ChatListView, ChatRule, ChatRuleId, ChatSort, ChatState, ChatTurn, ChatTurnId, Checkout,
-    CheckoutId, CloneEvent, CloneStart, CloneStatus, CreatedRepository, Device, DeviceId,
-    DiscoveryReport, DriverCapabilities, ForgeKind, HideReason, Issue, IssueComment, IssueCounts,
-    IssueFilter, IssueLabel, IssueMilestone, IssuePriority, IssueStateReason, IssueSummary,
-    IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity,
-    LinearTeam, LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId, LoopListKind,
-    McpField, McpScope, McpTransport, MessageKind, MessageStatus, NewCheckout, NewIssue, NewNote,
+    CheckoutId, CloneEvent, CloneStart, CloneStatus, ContextItem, ContextItemId, ContextItemPatch,
+    ContextOverrideMode, CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities,
+    ForgeKind, HideReason, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel,
+    IssueMilestone, IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind,
+    IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity, LinearTeam,
+    LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId, LoopListKind, McpField, McpScope,
+    McpTransport, MessageKind, MessageStatus, NewCheckout, NewContextItem, NewIssue, NewNote,
     NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask,
     NewTaskReviewComment, Note, NoteId, NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft,
     PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction,
@@ -145,6 +147,7 @@ pub use project::{
     Base64Bytes, PlanActivity, ProjectAvatar, ProjectSummary, RepositoryActivity, RunTarget,
     RunTargetSource,
 };
+pub use project_context::{ContextImage, ContextItemSummary, ContextSourceSummary, PlanContext};
 pub use run::{NextTask, RunSettled};
 pub use scheduled_worktrees::{
     KeptWorktree, PrunedBranch, RemovedScheduledWorktree, ScheduledWorktree, ScheduledWorktreeSize,
@@ -437,6 +440,30 @@ pub trait OtApi {
     /// candidates, or `RUN_TARGET_NONE`).
     #[method(name = "plan.runTarget", param_kind = map)]
     async fn plan_run_target(&self, plan_id: PlanId) -> RpcResult<RunTarget>;
+
+    /// What a plan's prompts get from its project's context library (plan 3ec070a7): the items
+    /// that feed plans, minus those the plan excludes, plus those it includes.
+    #[method(name = "plan.context.effective", param_kind = map)]
+    async fn plan_context_effective(&self, plan_id: PlanId) -> RpcResult<PlanContext>;
+
+    /// Make a plan exclude or include one of its project's context items, whatever the item's
+    /// `feedsPlans`; returns the plan's context. An item of another project is `INVALID`.
+    #[method(name = "plan.context.setOverride", param_kind = map)]
+    async fn plan_context_set_override(
+        &self,
+        plan_id: PlanId,
+        item_id: ContextItemId,
+        mode: ContextOverrideMode,
+    ) -> RpcResult<PlanContext>;
+
+    /// Return a plan to its project's default for an item (no override changes nothing); returns
+    /// the plan's context.
+    #[method(name = "plan.context.clearOverride", param_kind = map)]
+    async fn plan_context_clear_override(
+        &self,
+        plan_id: PlanId,
+        item_id: ContextItemId,
+    ) -> RpcResult<PlanContext>;
 
     /// Link an issue to a plan; returns the plan's links, oldest first. `reference` is an issue key
     /// (`42`, `#42`, `ENG-42`) or an issue's URL on its tracker. The issue is read from the tracker
@@ -1253,6 +1280,80 @@ pub trait OtApi {
     #[method(name = "project.avatar", param_kind = map)]
     async fn project_avatar(&self, id: ProjectId) -> RpcResult<Option<ProjectAvatar>>;
 
+    /// A project's context items (plan 3ec070a7) in order, without their text.
+    #[method(name = "project.context.list", param_kind = map)]
+    async fn project_context_list(
+        &self,
+        project_id: ProjectId,
+    ) -> RpcResult<Vec<ContextItemSummary>>;
+
+    /// A context item with its text; null when there is none with this id.
+    #[method(name = "project.context.get", param_kind = map)]
+    async fn project_context_get(&self, id: ContextItemId) -> RpcResult<Option<ContextItem>>;
+
+    /// Add a spec, design or thread after the project's last item. A file's repository must be
+    /// linked to the project (`REPOSITORY_NOT_IN_PROJECT`) and a thread's chat must exist
+    /// (`NOT_FOUND`); a value over a limit is `INVALID`, with the field's name first in the
+    /// message. A URL is fetched and its text kept as the snapshot before this returns; one that
+    /// cannot be read is added without (`project.context.refresh` tries again and says why). A
+    /// thread that has messages is added with a job summarizing it (`summarizing`).
+    #[method(name = "project.context.create", param_kind = map)]
+    async fn project_context_create(&self, item: NewContextItem) -> RpcResult<ContextItem>;
+
+    /// Edit a context item. Its kind and source type stay, so a field of another source's is
+    /// `INVALID`. A new URL drops the old one's snapshot and is fetched as on create. A summary
+    /// written by hand cancels the job that is writing one.
+    #[method(name = "project.context.update", param_kind = map)]
+    async fn project_context_update(
+        &self,
+        id: ContextItemId,
+        patch: ContextItemPatch,
+    ) -> RpcResult<ContextItem>;
+
+    /// Delete a context item, with its image and the plans' overrides of it.
+    #[method(name = "project.context.delete", param_kind = map)]
+    async fn project_context_delete(&self, id: ContextItemId) -> RpcResult<()>;
+
+    /// Put a project's context items in the order given, which must name every one of them
+    /// exactly once, and return them in the new order.
+    #[method(name = "project.context.reorder", param_kind = map)]
+    async fn project_context_reorder(
+        &self,
+        project_id: ProjectId,
+        item_ids: Vec<ContextItemId>,
+    ) -> RpcResult<Vec<ContextItemSummary>>;
+
+    /// Set an authored design's image: `data` is the image as standard base64, a PNG, JPEG or
+    /// WebP (told from the bytes) of at most 2 MB decoded, or it is `INVALID`.
+    #[method(name = "project.context.setImage", param_kind = map)]
+    async fn project_context_set_image(
+        &self,
+        id: ContextItemId,
+        data: Base64Bytes,
+    ) -> RpcResult<ContextItem>;
+
+    /// Remove a design's image (none set changes nothing).
+    #[method(name = "project.context.clearImage", param_kind = map)]
+    async fn project_context_clear_image(&self, id: ContextItemId) -> RpcResult<ContextItem>;
+
+    /// A design's image; null when it has none.
+    #[method(name = "project.context.image", param_kind = map)]
+    async fn project_context_image(&self, id: ContextItemId) -> RpcResult<Option<ContextImage>>;
+
+    /// Bring an item's stored copy of its source up to date: fetch a URL again, or start a job
+    /// that summarizes a thread again (`summarizing` until it ends; asking again meanwhile changes
+    /// nothing). When that fails the copy stays as it was and the error is
+    /// `CONTEXT_REFRESH_FAILED`, also for a thread that was deleted or has no messages; a job that
+    /// fails later says why in `summaryError`. `CONTEXT_REFRESH_UNSUPPORTED` for a source that
+    /// keeps no copy.
+    #[method(name = "project.context.refresh", param_kind = map)]
+    async fn project_context_refresh(&self, id: ContextItemId) -> RpcResult<ContextItem>;
+
+    /// Stop the job summarizing a thread item, keeping the summary it has (no job changes
+    /// nothing).
+    #[method(name = "project.context.cancelRefresh", param_kind = map)]
+    async fn project_context_cancel_refresh(&self, id: ContextItemId) -> RpcResult<ContextItem>;
+
     /// Store an image for a chat message (plan b8f7f54e) and return its record. `data` is the
     /// image as standard base64: the bytes themselves, since a client may be on another machine.
     /// The type is sniffed from the bytes, whatever `file_name` says: PNG, JPEG, GIF or WebP
@@ -1333,7 +1434,7 @@ pub trait OtApi {
     #[method(name = "ledger.harvest", param_kind = map)]
     async fn ledger_harvest(&self, repository_id: RepositoryId) -> RpcResult<JobId>;
 
-    /// Search plans, tasks, notes and chats: vector and full-text rankings fused per entity (reciprocal
+    /// Search plans, tasks, notes, chats and project context items: vector and full-text rankings fused per entity (reciprocal
     /// rank fusion, k = 60), the full-text half ANDing the query's words after dropping stopwords.
     /// `sources` limits the kinds searched (default all); `limit` defaults to 10 (at most 100).
     /// When the embedding model is not available the search is full-text only: `mode` is

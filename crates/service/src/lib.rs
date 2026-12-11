@@ -17,6 +17,7 @@ mod chat_git;
 mod chat_repositories;
 mod chat_rewind;
 mod clone;
+mod context_summary;
 mod create;
 mod discovery;
 mod dispatch;
@@ -39,6 +40,7 @@ pub mod path_env;
 mod phone;
 mod power;
 mod pr_watch;
+mod project_context;
 mod publish;
 mod review_watch;
 mod rpc;
@@ -52,6 +54,7 @@ mod task_review;
 mod textgen;
 mod tls;
 mod usage;
+mod web_page;
 mod workspace_file;
 mod worktree_commands;
 
@@ -71,7 +74,7 @@ use ot_loop::{
     SEARCH_INDEX, Search, SearchError, SearchQueue, WORKTREE_REAP,
 };
 use ot_store::domain::UnixMillis;
-use ot_store::{EVENT_RETENTION_DAYS, Store, StoreError};
+use ot_store::{CONTEXT_SUMMARY_JOB, EVENT_RETENTION_DAYS, Store, StoreError};
 use ot_usage::{ClaudeReader, CodexReader, USAGE_SCAN, UsageQueue, UsageScanner};
 use tokio::sync::{Notify, broadcast, watch};
 use tokio_util::sync::CancellationToken;
@@ -858,7 +861,8 @@ impl Service {
         let service = self.clone();
         tokio::spawn(async move { service.discovery.rescan_all(&service.store).await });
         let forges = Arc::clone(&self.forges);
-        // Shutdown stops a usage scan between files, so quitting never waits out a long first one.
+        // Shutdown stops a usage scan between files, and a thread's summary, so quitting never waits
+        // out a long one.
         let usage_stop = CancellationToken::new();
         let mcp = self.mcp.clone();
         let runner_config = RunnerConfig {
@@ -926,6 +930,11 @@ impl Service {
                 search: self.search.clone(),
                 queue: self.search_queue.clone(),
             },
+            context_summaries: context_summary::ContextSummaries {
+                store: self.store.clone(),
+                drivers: self.drivers.clone(),
+                stop: usage_stop.clone(),
+            },
         });
         // Lanes over the one queue: a plan run can take hours, and nothing else must wait behind
         // it, so the general lane takes every kind but those with lanes of their own.
@@ -939,6 +948,7 @@ impl Service {
                 USAGE_SCAN.to_owned(),
                 REPOSITORY_CLONE.to_owned(),
                 MODEL_FETCH.to_owned(),
+                CONTEXT_SUMMARY_JOB.to_owned(),
             ]));
         // Plan runs get one lane per loop slot; `loops.maxConcurrent` decides how many claim, and
         // the claim order (the job's priority) puts a user's loop before an agent's.
@@ -967,6 +977,10 @@ impl Service {
         // So does the model download: it takes minutes and waits on the network.
         let model_worker = Worker::new(self.jobs.clone(), Arc::clone(&handler), self.config.worker)
             .with_kinds(KindFilter::Only(vec![MODEL_FETCH.to_owned()]));
+        // And a thread's summary, which waits on an agent.
+        let summary_worker =
+            Worker::new(self.jobs.clone(), Arc::clone(&handler), self.config.worker)
+                .with_kinds(KindFilter::Only(vec![CONTEXT_SUMMARY_JOB.to_owned()]));
         // Usage scans get a lane of their own too, so `usage.refresh` never waits behind a run.
         let usage_worker = Worker::new(self.jobs.clone(), Arc::clone(&handler), self.config.worker)
             .with_kinds(KindFilter::Only(vec![USAGE_SCAN.to_owned()]));
@@ -1016,6 +1030,7 @@ impl Service {
         let scheduler_service = self.clone();
         let clone_shutdown = shutdown.clone();
         let model_shutdown = shutdown.clone();
+        let summary_shutdown = shutdown.clone();
         let usage_shutdown = shutdown.clone();
         let usage_tick_shutdown = shutdown.clone();
         let usage_service = self.clone();
@@ -1040,6 +1055,7 @@ impl Service {
                 run_lanes(loop_workers, loop_shutdown),
                 run_lanes(clone_workers, clone_shutdown),
                 model_worker.run(model_shutdown),
+                summary_worker.run(summary_shutdown),
                 usage_worker.run(usage_shutdown),
                 usage_service.usage_scan_loop(usage_tick_shutdown),
                 pr_watch_service.pr_watch_loop(pr_watch_shutdown),

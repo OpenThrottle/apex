@@ -96,6 +96,7 @@ async fn query_latency_by_corpus_size() -> anyhow::Result<()> {
                 id: format!("doc-{n}"),
                 plan_id: None,
                 task_id: None,
+                project_id: None,
                 title: format!("{} {}", WORDS[n % WORDS.len()], n),
                 body: content.join(" "),
             };

@@ -27,24 +27,27 @@ use ot_client::domain::{
     ScheduleSpec, SearchResults, Task, TaskId, TaskPatch, TurnEdit, UnixMillis, UsageRange,
     WorkStatus,
 };
+use ot_client::domain::{
+    ContextItem, ContextItemId, ContextItemPatch, ContextOverrideMode, NewContextItem,
+};
 use ot_client::domain::{LoopCommands, LoopCommandsSetting, LoopListKind};
 use ot_client::{
     AgentSessionChange, AttachmentData, Base64Bytes, ChainDetail, ChainSettingsPatch, ChangesBase,
     ChatAppCall, ChatAppResolution, ChatChanges, ChatSent, ChatSession, ChatStreamEvent,
-    ChatTurnsPage, Conflict, Cursor, DirectoryListing, EntityChanged, FieldError, FileSearchParams,
-    FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, IssueCredentialStatus,
-    IssueCredentialUpdate, IssueList, IssuesStatus, LoopDelegated, LoopSettingsPatch, LoopStarted,
-    LoopsOverview, McpCatalogEntry, McpImportPick, McpImportScan, McpImported, McpInstancePatch,
-    McpInstanceRef, McpInstanceState, McpOAuthStarted, McpSecretSaved, ModelFetchEvent,
-    ModelFetchStart, ModelStatus, NewMcpInstance, OtApiClient, Page, PairingInvite, PathInfo,
-    PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
-    RepoActionResult, RepositoryOverrides, ResolvedItem, RewindConfirm, RewindPreview,
-    RewindResult, RunSettled, ScheduleListChanged, ScheduleListItem, SchedulePreview,
-    ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, SettingEntry, ShipMessages,
-    SkillEntry, SkillUsageSummary, SourceControlStatus, TaskStatusChanged, TerminalEvent,
-    TerminalForeground, TerminalId, TerminalOutput, TerminalSearchResult, TerminalSummary,
-    TurnSettings, UsageSummary, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry,
-    WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState, codes,
+    ChatTurnsPage, Conflict, ContextItemSummary, Cursor, DirectoryListing, EntityChanged,
+    FieldError, FileSearchParams, FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate,
+    IdMatch, IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuesStatus, LoopDelegated,
+    LoopSettingsPatch, LoopStarted, LoopsOverview, McpCatalogEntry, McpImportPick, McpImportScan,
+    McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
+    McpSecretSaved, ModelFetchEvent, ModelFetchStart, ModelStatus, NewMcpInstance, OtApiClient,
+    Page, PairingInvite, PathInfo, PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanContext,
+    PlanPage, ProjectAvatar, ProjectSummary, RepoActionResult, RepositoryOverrides, ResolvedItem,
+    RewindConfirm, RewindPreview, RewindResult, RunSettled, ScheduleListChanged, ScheduleListItem,
+    SchedulePreview, ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, SettingEntry,
+    ShipMessages, SkillEntry, SkillUsageSummary, SourceControlStatus, TaskStatusChanged,
+    TerminalEvent, TerminalForeground, TerminalId, TerminalOutput, TerminalSearchResult,
+    TerminalSummary, TurnSettings, UsageSummary, WakeSetting, WakeSettingUpdate,
+    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState, codes,
 };
 use ot_client::{TaskChanges, TaskReview};
 use tokio::sync::mpsc;
@@ -1470,6 +1473,64 @@ pub trait AppClient: Send + Sync + 'static {
         id: TerminalId,
         from: Option<u64>,
     ) -> impl Future<Output = Fallible<TerminalOutputStream>> + Send;
+
+    // ----- project context (plan 3ec070a7) -----
+    /// A project's context items in order, without their text (`project.context.list`).
+    fn project_context_list(
+        &self,
+        project_id: ProjectId,
+    ) -> impl Future<Output = Fallible<Vec<ContextItemSummary>>> + Send;
+    /// What a plan's prompts get (`plan.context.effective`).
+    fn plan_context(&self, plan_id: PlanId) -> impl Future<Output = Fallible<PlanContext>> + Send;
+    /// Make a plan depart from its project's default for an item, or (`None`) return it to it.
+    fn plan_context_override(
+        &self,
+        plan_id: PlanId,
+        item_id: ContextItemId,
+        mode: Option<ContextOverrideMode>,
+    ) -> impl Future<Output = Fallible<PlanContext>> + Send;
+    /// An item with its text (`project.context.get`).
+    fn project_context_get(
+        &self,
+        id: ContextItemId,
+    ) -> impl Future<Output = Fallible<Option<ContextItem>>> + Send;
+    fn project_context_create(
+        &self,
+        item: NewContextItem,
+    ) -> impl Future<Output = Fallible<ContextItem>> + Send;
+    fn project_context_update(
+        &self,
+        id: ContextItemId,
+        patch: ContextItemPatch,
+    ) -> impl Future<Output = Fallible<ContextItem>> + Send;
+    fn project_context_delete(
+        &self,
+        id: ContextItemId,
+    ) -> impl Future<Output = Fallible<()>> + Send;
+    /// `ids` names every item of the project once.
+    fn project_context_reorder(
+        &self,
+        project_id: ProjectId,
+        ids: Vec<ContextItemId>,
+    ) -> impl Future<Output = Fallible<Vec<ContextItemSummary>>> + Send;
+    fn project_context_set_image(
+        &self,
+        id: ContextItemId,
+        data: Vec<u8>,
+    ) -> impl Future<Output = Fallible<ContextItem>> + Send;
+    fn project_context_clear_image(
+        &self,
+        id: ContextItemId,
+    ) -> impl Future<Output = Fallible<ContextItem>> + Send;
+    /// Fetch a URL again, or start summarizing a thread again (`project.context.refresh`).
+    fn project_context_refresh(
+        &self,
+        id: ContextItemId,
+    ) -> impl Future<Output = Fallible<ContextItem>> + Send;
+    fn project_context_cancel_refresh(
+        &self,
+        id: ContextItemId,
+    ) -> impl Future<Output = Fallible<ContextItem>> + Send;
 
     // ----- project folders (OT plan a2a61f62) -----
     /// A project's folders, oldest first (`project.listFolders`).
@@ -3746,6 +3807,102 @@ impl AppClient for ot_client::Client {
             }
         });
         Ok(rx)
+    }
+
+    async fn project_context_list(
+        &self,
+        project_id: ProjectId,
+    ) -> Fallible<Vec<ContextItemSummary>> {
+        OtApiClient::project_context_list(self, project_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn plan_context(&self, plan_id: PlanId) -> Fallible<PlanContext> {
+        OtApiClient::plan_context_effective(self, plan_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn plan_context_override(
+        &self,
+        plan_id: PlanId,
+        item_id: ContextItemId,
+        mode: Option<ContextOverrideMode>,
+    ) -> Fallible<PlanContext> {
+        match mode {
+            Some(mode) => {
+                OtApiClient::plan_context_set_override(self, plan_id, item_id, mode).await
+            }
+            None => OtApiClient::plan_context_clear_override(self, plan_id, item_id).await,
+        }
+        .map_err(failure)
+    }
+
+    async fn project_context_get(&self, id: ContextItemId) -> Fallible<Option<ContextItem>> {
+        OtApiClient::project_context_get(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn project_context_create(&self, item: NewContextItem) -> Fallible<ContextItem> {
+        OtApiClient::project_context_create(self, item)
+            .await
+            .map_err(failure)
+    }
+
+    async fn project_context_update(
+        &self,
+        id: ContextItemId,
+        patch: ContextItemPatch,
+    ) -> Fallible<ContextItem> {
+        OtApiClient::project_context_update(self, id, patch)
+            .await
+            .map_err(failure)
+    }
+
+    async fn project_context_delete(&self, id: ContextItemId) -> Fallible<()> {
+        OtApiClient::project_context_delete(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn project_context_reorder(
+        &self,
+        project_id: ProjectId,
+        ids: Vec<ContextItemId>,
+    ) -> Fallible<Vec<ContextItemSummary>> {
+        OtApiClient::project_context_reorder(self, project_id, ids)
+            .await
+            .map_err(failure)
+    }
+
+    async fn project_context_set_image(
+        &self,
+        id: ContextItemId,
+        data: Vec<u8>,
+    ) -> Fallible<ContextItem> {
+        OtApiClient::project_context_set_image(self, id, Base64Bytes(data))
+            .await
+            .map_err(failure)
+    }
+
+    async fn project_context_clear_image(&self, id: ContextItemId) -> Fallible<ContextItem> {
+        OtApiClient::project_context_clear_image(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn project_context_refresh(&self, id: ContextItemId) -> Fallible<ContextItem> {
+        OtApiClient::project_context_refresh(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn project_context_cancel_refresh(&self, id: ContextItemId) -> Fallible<ContextItem> {
+        OtApiClient::project_context_cancel_refresh(self, id)
+            .await
+            .map_err(failure)
     }
 
     async fn project_list_folders(&self, project_id: ProjectId) -> Fallible<Vec<ProjectFolder>> {

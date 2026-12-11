@@ -88,6 +88,8 @@ pub enum EntityKind {
     Task,
     Note,
     Chat,
+    /// A project's context item.
+    Context,
 }
 
 impl EntityKind {
@@ -97,6 +99,7 @@ impl EntityKind {
             EntityKind::Task => "task",
             EntityKind::Note => "note",
             EntityKind::Chat => "chat",
+            EntityKind::Context => "context",
         }
     }
 }
@@ -123,6 +126,8 @@ pub struct SearchHit {
     pub kind: EntityKind,
     pub id: String,
     pub plan_id: Option<String>,
+    /// The context item's project, which opening it needs.
+    pub project_id: Option<String>,
     pub title: String,
     pub snippet: Option<String>,
 }
@@ -151,11 +156,12 @@ pub struct Recent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RowTarget {
     Command(CommandId),
-    /// `plan_id` is set for tasks when known.
+    /// `plan_id` is set for tasks when known, `project_id` for context items.
     Entity {
         kind: EntityKind,
         id: String,
         plan_id: Option<String>,
+        project_id: Option<String>,
     },
     SearchFallback {
         query: String,
@@ -341,6 +347,7 @@ fn id_row(hit: &IdHit) -> Row {
             kind: hit.kind,
             id: hit.id.clone(),
             plan_id: hit.plan_id.clone(),
+            project_id: None,
         },
         title: hit.title.clone(),
         subtitle: hit.subtitle.clone(),
@@ -364,6 +371,7 @@ fn recent_row(recent: &Recent) -> Option<Row> {
             kind,
             id: recent.key.clone(),
             plan_id: recent.plan_id.clone(),
+            project_id: None,
         },
         title: recent.title.clone(),
         subtitle: recent.subtitle.clone(),
@@ -473,6 +481,7 @@ pub fn rank(input: &Input<'_>) -> Vec<Group> {
                 kind: hit.kind,
                 id: hit.id.clone(),
                 plan_id: hit.plan_id.clone(),
+                project_id: hit.project_id.clone(),
             },
             title: hit.title.clone(),
             subtitle: hit.snippet.clone(),
@@ -575,6 +584,7 @@ mod tests {
             kind: EntityKind::Task,
             id: id.into(),
             plan_id: Some("p1".into()),
+            project_id: None,
             title: title.into(),
             snippet: Some("snip".into()),
         }
@@ -747,7 +757,8 @@ mod tests {
             RowTarget::Entity {
                 kind: EntityKind::Task,
                 id: "other".into(),
-                plan_id: Some("p1".into())
+                plan_id: Some("p1".into()),
+                project_id: None,
             }
         );
         assert_eq!(spanned("Other title", &g.rows[0].title_spans), "title");

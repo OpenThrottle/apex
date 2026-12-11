@@ -19,6 +19,7 @@ const DAY_MILLIS: i64 = 24 * 60 * 60 * 1000;
 const PROJECT_CHANGED: &str = "project.changed";
 const PROJECT_DELETED: &str = "project.deleted";
 const PROJECT_AVATAR_CHANGED: &str = "project.avatarChanged";
+const PROJECT_CONTEXT_CHANGED: &str = "project.contextChanged";
 const REPOSITORY_CHANGED: &str = "repository.changed";
 const REPOSITORY_DELETED: &str = "repository.deleted";
 const WORKTREE_SETTINGS_CHANGED: &str = "settings.worktreesChanged";
@@ -32,6 +33,7 @@ const MCP_SERVERS_CHANGED: &str = "mcp.serversChanged";
 const MCP_ENTITY: &str = "mcp";
 const PROJECT_ACTIONS_CHANGED: &str = "repository.actionsChanged";
 const PLAN_RUNS_CHANGED: &str = "plan.runsChanged";
+const PLAN_CONTEXT_CHANGED: &str = "plan.contextChanged";
 const SKILLS_CHANGED: &str = "skills.changed";
 const LOOP_CHANGED: &str = "loop.changed";
 const CHAIN_CHANGED: &str = "chain.changed";
@@ -44,6 +46,7 @@ fn change_parts(change: Change) -> (&'static str, String) {
         Change::ProjectChanged(id) => (PROJECT_CHANGED, id.to_string()),
         Change::ProjectDeleted(id) => (PROJECT_DELETED, id.to_string()),
         Change::ProjectAvatarChanged(id) => (PROJECT_AVATAR_CHANGED, id.to_string()),
+        Change::ProjectContextChanged(id) => (PROJECT_CONTEXT_CHANGED, id.to_string()),
         Change::RepositoryChanged(id) => (REPOSITORY_CHANGED, id.to_string()),
         Change::RepositoryDeleted(id) => (REPOSITORY_DELETED, id.to_string()),
         Change::WorktreeSettingsChanged(SettingsScope::Global) => {
@@ -59,6 +62,7 @@ fn change_parts(change: Change) -> (&'static str, String) {
         Change::SkillsChanged => (SKILLS_CHANGED, SKILLS_ENTITY.to_owned()),
         Change::ProjectActionsChanged(id) => (PROJECT_ACTIONS_CHANGED, id.to_string()),
         Change::PlanRunsChanged(id) => (PLAN_RUNS_CHANGED, id.to_string()),
+        Change::PlanContextChanged(id) => (PLAN_CONTEXT_CHANGED, id.to_string()),
         Change::LoopChanged(id) => (LOOP_CHANGED, id.to_string()),
         Change::ChainChanged(id) => (CHAIN_CHANGED, id.to_string()),
         Change::TaskReviewChanged(id) => (TASK_REVIEW_CHANGED, id.to_string()),
@@ -73,6 +77,7 @@ fn parse_change(kind: &str, id: &str) -> Result<Change, StoreError> {
         PROJECT_CHANGED => Change::ProjectChanged(project()?),
         PROJECT_DELETED => Change::ProjectDeleted(project()?),
         PROJECT_AVATAR_CHANGED => Change::ProjectAvatarChanged(project()?),
+        PROJECT_CONTEXT_CHANGED => Change::ProjectContextChanged(project()?),
         REPOSITORY_CHANGED => Change::RepositoryChanged(repository()?),
         REPOSITORY_DELETED => Change::RepositoryDeleted(repository()?),
         WORKTREE_SETTINGS_CHANGED if id == GLOBAL_SCOPE => {
@@ -89,6 +94,9 @@ fn parse_change(kind: &str, id: &str) -> Result<Change, StoreError> {
         PROJECT_ACTIONS_CHANGED => Change::ProjectActionsChanged(repository()?),
         PLAN_RUNS_CHANGED => {
             Change::PlanRunsChanged(id.parse::<PlanId>().map_err(StoreError::corrupt)?)
+        }
+        PLAN_CONTEXT_CHANGED => {
+            Change::PlanContextChanged(id.parse::<PlanId>().map_err(StoreError::corrupt)?)
         }
         LOOP_CHANGED => Change::LoopChanged(id.parse::<LoopId>().map_err(StoreError::corrupt)?),
         CHAIN_CHANGED => Change::ChainChanged(id.parse::<ChainId>().map_err(StoreError::corrupt)?),
@@ -251,8 +259,9 @@ impl Store {
         .collect()
     }
 
-    /// Up to `limit` project, repository, schedule, MCP server, skill, settings, plan-run, task-review
-    /// and loop-queue change events with an id above `after`, oldest first.
+    /// Up to `limit` project, repository, schedule, MCP server, skill, settings, plan-run,
+    /// project-context, task-review and loop-queue change events with an id above `after`, oldest
+    /// first.
     pub async fn changes_after(
         &self,
         after: i64,
@@ -261,7 +270,7 @@ impl Store {
         sqlx::query!(
             r#"SELECT id AS "id!", kind AS "kind!", entity_id, at AS "at!"
                FROM events
-               WHERE id > ?1 AND (kind LIKE 'project.%' OR kind LIKE 'repository.%' OR kind LIKE 'schedule.%' OR kind LIKE 'settings.%' OR kind LIKE 'mcp.%' OR kind = 'skills.changed' OR kind = 'plan.runsChanged' OR kind = 'loop.changed' OR kind = 'chain.changed' OR kind = 'task.reviewChanged')
+               WHERE id > ?1 AND (kind LIKE 'project.%' OR kind LIKE 'repository.%' OR kind LIKE 'schedule.%' OR kind LIKE 'settings.%' OR kind LIKE 'mcp.%' OR kind = 'skills.changed' OR kind = 'plan.runsChanged' OR kind = 'plan.contextChanged' OR kind = 'loop.changed' OR kind = 'chain.changed' OR kind = 'task.reviewChanged')
                ORDER BY id
                LIMIT ?2"#,
             after,

@@ -1,0 +1,270 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT i.id AS \"id!\", i.project_id AS \"project_id!\", i.kind AS \"kind!\",\n                      i.title AS \"title!\", i.source AS \"source!\", i.body, i.repository_id, i.path,\n                      i.url, i.snapshot, i.fetched_at, i.chat_id, i.summary, i.summarized_at,\n                      i.feeds_plans AS \"feeds_plans!: bool\", i.sort_order AS \"sort_order!\",\n                      i.created_at AS \"created_at!\", i.updated_at AS \"updated_at!\",\n                      EXISTS (SELECT 1 FROM project_context_images m WHERE m.item_id = i.id)\n                          AS \"has_image!: bool\",\n                      EXISTS (SELECT 1 FROM chat_turns t\n                              WHERE t.chat_id = i.chat_id\n                                AND max(t.created_at, coalesce(t.finished_at, 0))\n                                    > i.summarized_at)\n                          AS \"stale!: bool\",\n                      NOT EXISTS (SELECT 1 FROM chats c\n                                  WHERE c.id = i.chat_id AND c.deleted_at IS NULL)\n                          AS \"source_deleted!: bool\",\n                      EXISTS (SELECT 1 FROM jobs j\n                              WHERE j.id = i.summary_job_id\n                                AND j.status IN ('QUEUED', 'RUNNING'))\n                          AS \"summarizing!: bool\",\n                      i.summary_error\n               FROM project_context_items i WHERE i.project_id = ?1 ORDER BY i.sort_order, i.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_context_items",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "project_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_context_items",
+            "name": "project_id"
+          }
+        }
+      },
+      {
+        "name": "kind!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_context_items",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "title!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_context_items",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "source!",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_context_items",
+            "name": "source"
+          }
+        }
+      },
+      {
+        "name": "body",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_context_items",
+            "name": "body"
+          }
+        }
+      },
+      {
+        "name": "repository_id",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_context_items",
+            "name": "repository_id"
+          }
+        }
+      },
+      {
+        "name": "path",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_context_items",
+            "name": "path"
+          }
+        }
+      },
+      {
+        "name": "url",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_context_items",
+            "name": "url"
+          }
+        }
+      },
+      {
+        "name": "snapshot",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_context_items",
+            "name": "snapshot"
+          }
+        }
+      },
+      {
+        "name": "fetched_at",
+        "ordinal": 10,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "project_context_items",
+            "name": "fetched_at"
+          }
+        }
+      },
+      {
+        "name": "chat_id",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_context_items",
+            "name": "chat_id"
+          }
+        }
+      },
+      {
+        "name": "summary",
+        "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_context_items",
+            "name": "summary"
+          }
+        }
+      },
+      {
+        "name": "summarized_at",
+        "ordinal": 13,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "project_context_items",
+            "name": "summarized_at"
+          }
+        }
+      },
+      {
+        "name": "feeds_plans!: bool",
+        "ordinal": 14,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "project_context_items",
+            "name": "feeds_plans"
+          }
+        }
+      },
+      {
+        "name": "sort_order!",
+        "ordinal": 15,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "project_context_items",
+            "name": "sort_order"
+          }
+        }
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 16,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "project_context_items",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at!",
+        "ordinal": 17,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "project_context_items",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "name": "has_image!: bool",
+        "ordinal": 18,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "stale!: bool",
+        "ordinal": 19,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "source_deleted!: bool",
+        "ordinal": 20,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "summarizing!: bool",
+        "ordinal": 21,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "summary_error",
+        "ordinal": 22,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_context_items",
+            "name": "summary_error"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "695bbd4a5a5bd52a7b37e91e00e28c84eb1cc2704cdd41017bf3677ba4381a4b"
+}

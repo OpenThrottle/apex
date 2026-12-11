@@ -20,6 +20,7 @@ use crate::common::{
 };
 use crate::composer::ChoiceView;
 use crate::effect::Effect;
+use crate::plan_context::{self, PlanContextModel, PlanContextView};
 use crate::plan_layout::{self, PlanTab, RunBannerView, SegmentView};
 use crate::plan_rail::plan_task_rail;
 use crate::projects::RepositoryChoiceView;
@@ -124,6 +125,11 @@ pub enum Event {
     RunEffortPicked(Option<String>),
     /// Whether the run waits for a review of each task.
     RunReviewPicked(bool),
+    /// The project context the plan's prompts get.
+    Context {
+        plan_id: PlanId,
+        event: plan_context::Event,
+    },
     /// A tab of the detail was picked.
     TabPicked(PlanTab),
 }
@@ -376,6 +382,8 @@ pub struct PlanDetailView {
     pub latest_run: Option<RunRowView>,
     /// "Claude Code · Opus · medium": what the next run uses.
     pub run_summary: String,
+    /// The project context the plan's prompts get; none for a plan without a project.
+    pub context: Option<PlanContextView>,
 }
 
 #[derive(Debug)]
@@ -414,6 +422,7 @@ pub struct PlanDetailScreen {
     run_saving: bool,
     /// The tab on show. The screen outlives a task opened from it, so it is still there on Back.
     tab: PlanTab,
+    context: PlanContextModel,
 }
 
 impl PlanDetailScreen {
@@ -444,6 +453,7 @@ impl PlanDetailScreen {
             agents_loaded: false,
             run_saving: false,
             tab: PlanTab::default(),
+            context: PlanContextModel::new(plan_id),
         }
     }
 
@@ -521,6 +531,7 @@ impl PlanDetailScreen {
         }) {
             self.start_conflict = None;
         }
+        self.context.set_project(plan.project_id);
         self.plan_doc = description_doc(plan.description.as_deref());
         self.plan = Some(plan);
     }
@@ -619,6 +630,7 @@ impl PlanDetailScreen {
 
     pub(crate) fn set_online(&mut self, online: bool) {
         self.online = online;
+        self.context.set_online(online);
         if !online {
             self.loading = false;
             self.starting = false;
@@ -681,6 +693,7 @@ impl PlanDetailScreen {
                 self.runs = runs;
                 let mut effects = vec![Effect::Persist];
                 effects.extend(self.resolve_references());
+                effects.extend(self.context.load());
                 effects
             }
             Event::ItemsResolved { plan_id: id, items } if id == plan_id => {
@@ -822,7 +835,11 @@ impl PlanDetailScreen {
                 self.run_saving = false;
                 self.set_plan(plan);
                 // The plans list and the project's counts follow.
-                vec![Effect::Persist, Effect::ReloadPlans, Effect::LoadCatalog]
+                let mut effects = vec![Effect::Persist, Effect::ReloadPlans, Effect::LoadCatalog];
+                if !self.context.loaded() {
+                    effects.extend(self.context.load());
+                }
+                effects
             }
             Event::PlanUpdateFailed { failure } => {
                 self.run_saving = false;
@@ -901,6 +918,7 @@ impl PlanDetailScreen {
                 self.tab = tab;
                 Vec::new()
             }
+            Event::Context { plan_id: id, event } if id == plan_id => self.context.update(event),
             // Results for another plan: a stale reply.
             Event::PlanUpdated { .. }
             | Event::Loaded { .. }
@@ -910,7 +928,8 @@ impl PlanDetailScreen {
             | Event::IssueLinksLoaded { .. }
             | Event::TaskStatus { .. }
             | Event::RunStarted { .. }
-            | Event::CancelRequested { .. } => Vec::new(),
+            | Event::CancelRequested { .. }
+            | Event::Context { .. } => Vec::new(),
         }
     }
 
@@ -1441,6 +1460,7 @@ impl PlanDetailScreen {
             run_banner,
             latest_run,
             run_summary,
+            context: self.context.view(),
         }
     }
 }

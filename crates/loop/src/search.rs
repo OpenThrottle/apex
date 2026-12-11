@@ -1,4 +1,5 @@
-//! Search in the daemon: indexing plans, tasks, notes and chats as they change, and answering queries.
+//! Search in the daemon: indexing plans, tasks, notes, chats and project context items as they
+//! change, and answering queries.
 //!
 //! Writes mark entities in `search_dirty` (triggers, same transaction as the write). A
 //! `search_index` job drains the marks: for each entity it reads the current text, cuts it into
@@ -259,6 +260,7 @@ impl Search {
             text.id,
             text.plan_id,
             text.task_id,
+            text.project_id,
             text.title,
             &text.body,
         );
@@ -348,6 +350,7 @@ fn wire_hit(hit: Hit) -> SearchHit {
         id: hit.id,
         plan_id: hit.plan_id.and_then(|id| id.parse().ok()),
         task_id: hit.task_id.and_then(|id| id.parse().ok()),
+        project_id: hit.project_id.and_then(|id| id.parse().ok()),
         title: hit.title,
         snippet: hit.snippet,
         score: hit.fused,

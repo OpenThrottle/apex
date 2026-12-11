@@ -6,6 +6,7 @@
 mod browser;
 mod chain;
 mod cli_tools;
+mod context;
 mod daemon;
 mod doctor;
 mod loop_cmd;
@@ -100,10 +101,16 @@ enum Command {
         action: repo::Action,
     },
     /// A project's folders: list, add, remove, rescan, or import a `.code-workspace` file (OT plan
-    /// a2a61f62).
+    /// a2a61f62); and its context items: list, show, add, rm or refresh (OT plan 3ec070a7).
     Project {
         #[command(subcommand)]
         action: project::Action,
+    },
+    /// Show the project context a plan's prompts get, and exclude or include items for that plan
+    /// (OT plan 3ec070a7).
+    Plan {
+        #[command(subcommand)]
+        action: context::PlanAction,
     },
     /// Read a chain of plans as a tree and change its shape: list, show, add (on a plan or on
     /// `main`), move, reorder and remove (OT plan 01a25910).
@@ -269,6 +276,7 @@ fn main() -> anyhow::Result<()> {
         Command::Cli { action } => cli_tools::run(action),
         Command::Repo { action } => repo::run(action),
         Command::Project { action } => project::run(action),
+        Command::Plan { action } => context::run_plan(action),
         Command::Chain { action } => chain::run(action),
         Command::Loop { action } => match loop_cmd::run(action)? {
             0 => Ok(()),

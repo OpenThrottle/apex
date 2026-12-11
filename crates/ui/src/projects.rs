@@ -20,6 +20,7 @@ use crate::common::{
 use crate::issues::FilterBox;
 use crate::page::{ICON_BUILDING, ICON_CHEVRON, ListGroup, ListKeys, PageKey, PageKeys};
 use crate::popover_list::UnderlineTabs;
+use crate::project_context::{ContextDialogs, ProjectContext};
 use crate::project_folders::ProjectFolders;
 use crate::properties::Properties;
 use crate::repository_sheets::AddSheet;
@@ -297,6 +298,13 @@ pub fn ProjectDetailScreen(view: ProjectDetailView) -> Element {
                     }
                     if let Some(setup) = &view.setup {
                         SetupState { view: view.clone(), setup: setup.clone() }
+                        if let Some(context) = &view.context {
+                            ProjectContext { view: context.clone() }
+                        }
+                    } else if view.tab == ProjectTab::Context {
+                        if let Some(context) = &view.context {
+                            ProjectContext { view: context.clone() }
+                        }
                     } else if view.tab == ProjectTab::Threads {
                         if let Some(threads) = &view.threads {
                             ScopedChatList {
@@ -319,6 +327,9 @@ pub fn ProjectDetailScreen(view: ProjectDetailView) -> Element {
             KeyHints {
                 hints: view.key_hints.iter().map(|h| (h.keys.clone(), h.label.clone())).collect::<Vec<_>>(),
                 end: None,
+            }
+            if let Some(context) = &view.context {
+                ContextDialogs { view: context.clone() }
             }
             if let Some(confirm) = &view.delete_confirm {
                 Modal {
@@ -785,16 +796,14 @@ pub fn ProjectEditorScreen(view: ProjectEditorView) -> Element {
                                         return;
                                     };
                                     spawn(async move {
-                                        match pick(file).await {
-                                            Ok((mime, bytes)) => {
-                                                use base64::Engine as _;
-                                                let url = format!(
-                                                    "data:{mime};base64,{}",
-                                                    base64::engine::general_purpose::STANDARD.encode(&bytes)
-                                                );
-                                                preview.set(Some(url));
+                                        match avatar::pick(file, avatar::prepare).await {
+                                            Ok(picture) => {
+                                                preview.set(Some(picture.data_url()));
                                                 note.set(None);
-                                                send(Intent::SetProjectAvatar { mime: mime.to_owned(), bytes });
+                                                send(Intent::SetProjectAvatar {
+                                                    mime: picture.mime.to_owned(),
+                                                    bytes: picture.bytes,
+                                                });
                                             }
                                             Err(message) => note.set(Some(message)),
                                         }
@@ -835,20 +844,4 @@ pub fn ProjectEditorScreen(view: ProjectEditorView) -> Element {
             }
         }
     }
-}
-
-/// Reads the picked file and scales it, off the UI thread.
-async fn pick(file: dioxus::html::FileData) -> Result<(&'static str, Vec<u8>), String> {
-    if file.size() > avatar::MAX_INPUT_BYTES as u64 {
-        return Err("That file is too large to read. Pick a smaller image.".to_owned());
-    }
-    let bytes = file
-        .read_bytes()
-        .await
-        .map_err(|_| "That file could not be read.".to_owned())?;
-    let prepared = crate::runtime()
-        .spawn_blocking(move || avatar::prepare(&bytes))
-        .await
-        .map_err(|_| "That image could not be prepared.".to_owned())??;
-    Ok((prepared.mime, prepared.bytes))
 }

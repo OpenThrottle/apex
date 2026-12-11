@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM plan_context_overrides WHERE plan_id = ?1 AND item_id = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "70a3006c2901114eb9f2c0e200d045b8e87935cd505990054cc272db88ce898d"
+}

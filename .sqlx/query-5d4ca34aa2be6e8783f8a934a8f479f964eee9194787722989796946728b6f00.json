@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO plan_context_overrides (plan_id, item_id, mode) VALUES (?1, ?2, ?3)\n             ON CONFLICT (plan_id, item_id) DO UPDATE SET mode = excluded.mode",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "5d4ca34aa2be6e8783f8a934a8f479f964eee9194787722989796946728b6f00"
+}

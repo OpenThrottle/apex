@@ -39,6 +39,10 @@ pub(crate) const AGENT_READ: &[&str] = &[
     "project.get",
     "project.list",
     "project.listFolders",
+    // Project context (plan 3ec070a7).
+    "plan.context.effective",
+    "project.context.get",
+    "project.context.list",
     "checkout.list",
     "checkout.resolve",
     "search.query",
@@ -117,6 +121,8 @@ pub(crate) const AGENT_LAUNCH: &[&str] = &[
     "repository.create",
     "project.create",
     "project.update",
+    // Adding a spec, design or thread to a project's context (plan 3ec070a7).
+    "project.context.create",
     // Project folders (OT plan a2a61f62): adding, importing and rescanning. Removing a folder,
     // rewinding, committing, pushing and the worktree commands stay the user's.
     "project.addFolder",
@@ -331,9 +337,21 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "path.set",
     "phoneAccess.get",
     "phoneAccess.set",
+    // Project context (plan 3ec070a7): an agent reads it and adds to it; changing or deleting
+    // what is there, and a plan's overrides, stay the user's.
+    "plan.context.clearOverride",
+    "plan.context.setOverride",
     "plan.runTarget",
     "project.avatar",
     "project.clearAvatar",
+    "project.context.cancelRefresh",
+    "project.context.clearImage",
+    "project.context.delete",
+    "project.context.image",
+    "project.context.refresh",
+    "project.context.reorder",
+    "project.context.setImage",
+    "project.context.update",
     "project.delete",
     "project.linkRepository",
     "project.removeFolder",
@@ -537,6 +555,9 @@ mod tests {
             "scheduling.pruneBranches",
             "chat.rewind",
             "project.removeFolder",
+            "project.context.delete",
+            "project.context.update",
+            "plan.context.setOverride",
             "loopCommands.approve",
             "loopCommands.set",
             "loopCommands.withdraw",
@@ -570,7 +591,13 @@ mod tests {
 
     #[test]
     fn read_only_writes_nothing_and_launch_deletes_nothing() {
-        for write in ["plan.create", "task.update", "chat.send", "message.post"] {
+        for write in [
+            "plan.create",
+            "task.update",
+            "chat.send",
+            "message.post",
+            "project.context.create",
+        ] {
             assert!(!allows(AgentTier::ReadOnly, write), "{write} is read-only");
             assert!(allows(AgentTier::Launch, write), "{write} needs launch");
         }
