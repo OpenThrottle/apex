@@ -9,6 +9,7 @@ use ot_api::domain::{
 use serde_json::Value;
 use sqlx::SqliteConnection;
 
+use crate::events::{Change, EntityChanged, record_change};
 use crate::{Refusal, Store, StoreError};
 
 /// A `plans` row as SQLite returns it, before the domain types check it.
@@ -257,6 +258,31 @@ async fn plan_exists(conn: &mut SqliteConnection, id: &str) -> Result<bool, Stor
     .fetch_one(conn)
     .await?
         > 0)
+}
+
+/// A completed plan has work again: it is `PENDING`, as part of the caller's transaction, which
+/// publishes the returned change once it has committed. `None` when the plan was not completed
+/// (still open, or dropped by hand), which is left as it is.
+pub(crate) async fn reopen_plan_in(
+    conn: &mut SqliteConnection,
+    id: PlanId,
+    now: i64,
+) -> Result<Option<EntityChanged>, StoreError> {
+    let id_text = id.to_string();
+    let reopened = sqlx::query!(
+        "UPDATE plans SET status = 'PENDING', completed_at = NULL, updated_at = ?2
+         WHERE id = ?1 AND status = 'COMPLETED'",
+        id_text,
+        now,
+    )
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    if reopened == 0 {
+        return Ok(None);
+    }
+    let change = Change::PlanStatusChanged(id);
+    Ok(Some(record_change(conn, change, UnixMillis(now)).await?))
 }
 
 impl Store {

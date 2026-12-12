@@ -538,7 +538,8 @@ pub trait OtApi {
     #[method(name = "taskReview.get", param_kind = map)]
     async fn task_review_get(&self, task_id: TaskId) -> RpcResult<TaskReview>;
 
-    /// Write a draft comment on a line of one of the task's commits.
+    /// Write a draft comment on a line of one of the task's commits. Text over
+    /// [`domain::MAX_TASK_REVIEW_COMMENT_BYTES`] is `INVALID`; a longer quoted line is cut to it.
     #[method(name = "taskReview.addComment", param_kind = map)]
     async fn task_review_add_comment(
         &self,
@@ -546,7 +547,7 @@ pub trait OtApi {
         comment: NewTaskReviewComment,
     ) -> RpcResult<TaskReviewComment>;
 
-    /// Change a draft comment's text. One already sent is `INVALID`.
+    /// Change a draft comment's text. One already sent, or text over the bound, is `INVALID`.
     #[method(name = "taskReview.updateComment", param_kind = map)]
     async fn task_review_update_comment(
         &self,

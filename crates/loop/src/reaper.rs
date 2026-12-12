@@ -11,6 +11,9 @@
 //! and the guards are checked again after it. A list that is not approved, or that fails, is a
 //! refusal.
 //!
+//! A removed worktree takes with it the chat snapshot refs taken in it and the task refs that
+//! kept its plan runs' commits alive for review (`refs/openthrottle/tasks/<task>/<sha>`).
+//!
 //! Build output is the one thing freed without removing a worktree: see
 //! [`Reaper::free_build_output`], which runs in the same pass whatever the three policies say.
 //!
@@ -28,8 +31,8 @@ use std::time::{Duration, Instant};
 
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
-    Checkout, CheckoutId, CheckoutKind, Repository, RepositoryId, UnixMillis, WorktreeCommandKind,
-    WorktreeSettings, is_commit_sha,
+    Checkout, CheckoutId, CheckoutKind, Repository, RepositoryId, TaskId, UnixMillis,
+    WorktreeCommandKind, WorktreeSettings, is_commit_sha,
 };
 use ot_store::{
     CheckoutUsage, CleanupAction, CleanupPolicy, Store, StoreError, WorktreeCleanupEntry,
@@ -914,6 +917,8 @@ impl Reaper {
             tracing::warn!(path = %checkout.path, %why, "git worktree prune failed");
         }
         drop(locked);
+        // Deregistering unlinks the checkout's runs, so their commits are read first.
+        let task_commits = self.store.task_commits_of_checkout(checkout.id).await?;
         match self.store.deregister_checkout(&checkout.path).await {
             Ok(_) | Err(StoreError::NotFound(_)) => {}
             Err(StoreError::Invalid(why)) => {
@@ -928,6 +933,11 @@ impl Reaper {
         // their refs live in the primary checkout's repository. Best effort.
         self.discard_snapshots(checkout, primary.as_deref(), cancel)
             .await;
+        // So do the refs that kept its plans' task commits alive for review. Best effort.
+        if let Some(primary) = primary {
+            self.discard_task_refs(checkout, primary, &task_commits, cancel)
+                .await;
+        }
 
         Ok(Ok(match (&checkout.branch, branch_proof, primary) {
             (Some(branch), Some(proof), Some(primary))
@@ -965,6 +975,57 @@ impl Reaper {
             && let Err(err) = ot_git::delete_refs(&self.git, primary, &refs, cancel).await
         {
             tracing::warn!(%err, path = %checkout.path, "could not delete a worktree's snapshot refs");
+        }
+    }
+
+    /// Delete the task refs ([`worktree::task_ref`]) of the commits the removed worktree's runs
+    /// made, and any whose task is gone: a deleted plan takes its commit rows with it, so its
+    /// refs are found by their task instead.
+    async fn discard_task_refs(
+        &self,
+        checkout: &Checkout,
+        primary: &Path,
+        task_commits: &[(TaskId, String)],
+        cancel: &CancellationToken,
+    ) {
+        let mut refs: Vec<String> = task_commits
+            .iter()
+            .map(|(task_id, sha)| worktree::task_ref(*task_id, sha))
+            .collect();
+        match ot_git::list_refs(&self.git, primary, worktree::TASK_REFS, cancel).await {
+            Ok(found) => {
+                let mut gone: HashMap<String, bool> = HashMap::new();
+                for name in found {
+                    let Some(task) = name
+                        .strip_prefix(worktree::TASK_REFS)
+                        .and_then(|rest| rest.split('/').next())
+                    else {
+                        continue;
+                    };
+                    let is_gone = match gone.get(task) {
+                        Some(known) => *known,
+                        None => {
+                            let is_gone = match task.parse::<TaskId>() {
+                                Ok(id) => matches!(self.store.get_task(id).await, Ok(None)),
+                                Err(_) => false,
+                            };
+                            gone.insert(task.to_owned(), is_gone);
+                            is_gone
+                        }
+                    };
+                    if is_gone && !refs.contains(&name) {
+                        refs.push(name);
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::warn!(%err, path = %checkout.path, "could not list the task refs");
+            }
+        }
+        if !refs.is_empty()
+            && let Err(err) = ot_git::delete_refs(&self.git, primary, &refs, cancel).await
+        {
+            tracing::warn!(%err, path = %checkout.path, "could not delete a worktree's task refs");
         }
     }
 

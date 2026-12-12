@@ -267,7 +267,7 @@ async fn comments_sent_at_the_gate_are_the_tasks_next_turn() -> anyhow::Result<(
     assert_eq!(
         message.trim(),
         format!(
-            "fix: address review of Do it\n\nPlan-Id: {}\nTask-Id: {id}\nReview-Id: {}",
+            "chore: address review of Do it\n\nPlan-Id: {}\nTask-Id: {id}\nReview-Id: {}",
             rig.plan, round.id
         )
     );

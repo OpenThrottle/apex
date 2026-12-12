@@ -15,6 +15,15 @@ use ot_git::{Git, GitError, branch_of, is_ancestor, lock_repository, resolves, s
 const FIELD: char = '\u{1f}';
 const RECORD: char = '\u{1e}';
 
+/// The ref that keeps one of a task's commits alive past the squash: in the repository the
+/// worktree belongs to, until the worktree is removed (see the reaper).
+pub(crate) fn task_ref(task_id: TaskId, sha: &str) -> String {
+    format!("{TASK_REFS}{task_id}/{sha}")
+}
+
+/// Where [`task_ref`]s live.
+pub(crate) const TASK_REFS: &str = "refs/openthrottle/tasks/";
+
 /// A run's worktree.
 #[derive(Clone, Debug)]
 pub(crate) struct Workspace {
@@ -861,7 +870,7 @@ impl Workspace {
         sha: &str,
         cancel: &CancellationToken,
     ) -> Result<(), GitError> {
-        let name = format!("refs/openthrottle/tasks/{task_id}/{sha}");
+        let name = task_ref(task_id, sha);
         git.run(&self.path, &["update-ref", &name, sha], cancel)
             .await?;
         Ok(())

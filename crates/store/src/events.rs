@@ -34,6 +34,7 @@ const MCP_ENTITY: &str = "mcp";
 const PROJECT_ACTIONS_CHANGED: &str = "repository.actionsChanged";
 const PLAN_RUNS_CHANGED: &str = "plan.runsChanged";
 const PLAN_CONTEXT_CHANGED: &str = "plan.contextChanged";
+const PLAN_STATUS_CHANGED: &str = "plan.statusChanged";
 const SKILLS_CHANGED: &str = "skills.changed";
 const LOOP_CHANGED: &str = "loop.changed";
 const CHAIN_CHANGED: &str = "chain.changed";
@@ -63,6 +64,7 @@ fn change_parts(change: Change) -> (&'static str, String) {
         Change::ProjectActionsChanged(id) => (PROJECT_ACTIONS_CHANGED, id.to_string()),
         Change::PlanRunsChanged(id) => (PLAN_RUNS_CHANGED, id.to_string()),
         Change::PlanContextChanged(id) => (PLAN_CONTEXT_CHANGED, id.to_string()),
+        Change::PlanStatusChanged(id) => (PLAN_STATUS_CHANGED, id.to_string()),
         Change::LoopChanged(id) => (LOOP_CHANGED, id.to_string()),
         Change::ChainChanged(id) => (CHAIN_CHANGED, id.to_string()),
         Change::TaskReviewChanged(id) => (TASK_REVIEW_CHANGED, id.to_string()),
@@ -97,6 +99,9 @@ fn parse_change(kind: &str, id: &str) -> Result<Change, StoreError> {
         }
         PLAN_CONTEXT_CHANGED => {
             Change::PlanContextChanged(id.parse::<PlanId>().map_err(StoreError::corrupt)?)
+        }
+        PLAN_STATUS_CHANGED => {
+            Change::PlanStatusChanged(id.parse::<PlanId>().map_err(StoreError::corrupt)?)
         }
         LOOP_CHANGED => Change::LoopChanged(id.parse::<LoopId>().map_err(StoreError::corrupt)?),
         CHAIN_CHANGED => Change::ChainChanged(id.parse::<ChainId>().map_err(StoreError::corrupt)?),
@@ -260,7 +265,7 @@ impl Store {
     }
 
     /// Up to `limit` project, repository, schedule, MCP server, skill, settings, plan-run,
-    /// project-context, task-review and loop-queue change events with an id above `after`, oldest
+    /// project-context, plan-status, task-review and loop-queue change events with an id above `after`, oldest
     /// first.
     pub async fn changes_after(
         &self,
@@ -270,7 +275,7 @@ impl Store {
         sqlx::query!(
             r#"SELECT id AS "id!", kind AS "kind!", entity_id, at AS "at!"
                FROM events
-               WHERE id > ?1 AND (kind LIKE 'project.%' OR kind LIKE 'repository.%' OR kind LIKE 'schedule.%' OR kind LIKE 'settings.%' OR kind LIKE 'mcp.%' OR kind = 'skills.changed' OR kind = 'plan.runsChanged' OR kind = 'plan.contextChanged' OR kind = 'loop.changed' OR kind = 'chain.changed' OR kind = 'task.reviewChanged')
+               WHERE id > ?1 AND (kind LIKE 'project.%' OR kind LIKE 'repository.%' OR kind LIKE 'schedule.%' OR kind LIKE 'settings.%' OR kind LIKE 'mcp.%' OR kind = 'skills.changed' OR kind = 'plan.runsChanged' OR kind = 'plan.contextChanged' OR kind = 'plan.statusChanged' OR kind = 'loop.changed' OR kind = 'chain.changed' OR kind = 'task.reviewChanged')
                ORDER BY id
                LIMIT ?2"#,
             after,

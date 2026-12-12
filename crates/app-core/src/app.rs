@@ -3571,6 +3571,22 @@ impl App {
             effects.push(Effect::Persist);
             return effects;
         }
+        // Nor is a plan the daemon reopened (a task's review sent): every list of plans shows its
+        // status, and so does its open detail and run.
+        if let Change::PlanStatusChanged(id) = event.change {
+            let mut effects = vec![Effect::ReloadPlans];
+            effects.extend(self.live_plans.update(sidebar::Event::Refresh));
+            effects
+                .extend(self.repository_on_stack(repositories::Event::PlanChanged { plan_id: id }));
+            if let Some(detail) = self.detail.as_mut().filter(|d| d.plan_id() == id) {
+                effects.extend(detail.update(detail::Event::Refresh));
+            }
+            if let Some(run) = self.run.as_mut().filter(|r| r.plan_id() == id) {
+                effects.extend(run.update(run_screen::Event::Refresh));
+            }
+            effects.push(Effect::Persist);
+            return effects;
+        }
         if let Change::PlanContextChanged(id) = event.change {
             let mut effects = Vec::new();
             if self.detail.as_ref().is_some_and(|d| d.plan_id() == id) {
@@ -3617,6 +3633,7 @@ impl App {
             | Change::PlanRunsChanged(_)
             | Change::ProjectContextChanged(_)
             | Change::PlanContextChanged(_)
+            | Change::PlanStatusChanged(_)
             | Change::LoopChanged(_)
             | Change::ChainChanged(_)
             | Change::TaskReviewChanged(_) => (None, None),
