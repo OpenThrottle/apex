@@ -1398,6 +1398,11 @@ pub enum Event {
     },
     /// The host reports what it is doing about the daemon it manages.
     DaemonLifecycle(DaemonLifecycle),
+    /// The host replaced the daemon it manages because it was running (process `pid`) but not
+    /// answering; whatever it was running was stopped.
+    DaemonReplaced {
+        pid: u32,
+    },
     /// A toast timer ran out (`Effect::ToastTimer`); `generation` makes a stale one a no-op.
     ToastExpired {
         toast_id: u64,
@@ -2023,6 +2028,16 @@ pub struct App {
     /// What the daemon's events have shown so far, for the "pull request opened" and "run
     /// settled" toasts (see `app/watch.rs`).
     watch: watch::Watch,
+}
+
+/// The warning for `Event::DaemonReplaced`. Keyed, so a repeat replaces it instead of stacking.
+fn daemon_replaced_toast(pid: u32) -> crate::toasts::Toast {
+    crate::toasts::Toast::warning("OpenThrottle was restarted")
+        .with_body(format!(
+            "It stopped answering, so the app restarted it (process {pid}). Any run it was \
+             doing was stopped."
+        ))
+        .with_key("daemon-replaced")
 }
 
 /// The settings line for dictation usage: the summary, or "No sessions yet" when dictation is
@@ -2807,6 +2822,10 @@ impl App {
             ),
             Event::StartingDeadline { generation } => self.link.deadline(generation),
             Event::DaemonLifecycle(lifecycle) => self.link.host(lifecycle),
+            Event::DaemonReplaced { pid } => {
+                self.link.replaced();
+                vec![Effect::Toast(daemon_replaced_toast(pid))]
+            }
             Event::Connection(ConnectionEvent::Connected) => {
                 self.link.connected();
                 self.avatars_asked.clear();
@@ -8736,6 +8755,48 @@ mod tests {
         assert!(matches!(&view.screen, ScreenView::Plans { view } if view.stale));
         // A stream that ends while offline changes nothing.
         assert_eq!(app.update(Event::StatusStreamEnded), []);
+    }
+
+    #[test]
+    fn a_replaced_daemon_warns_once_and_says_why_it_restarts() {
+        let config = AppConfig {
+            same_host: true,
+            ..AppConfig::default()
+        };
+        let mut app = App::new(config, None, 0);
+        app.update(Event::Connection(ConnectionEvent::Lost {
+            reason: "Connection refused".into(),
+        }));
+        app.update(Event::DaemonReplaced { pid: 20035 });
+        app.update(Event::DaemonReplaced { pid: 20035 });
+        let view = app.view();
+        let [toast] = view.toasts.as_slice() else {
+            panic!("expected exactly one toast: {:?}", view.toasts);
+        };
+        assert_eq!(toast.tone, crate::toasts::ToastTone::Warning);
+        assert_eq!(toast.title, "OpenThrottle was restarted");
+        let body = toast.body.as_deref().unwrap_or_default();
+        assert!(body.contains("process 20035"), "{body}");
+        assert!(body.contains("Any run it was doing was stopped."), "{body}");
+        let why = "Restarting OpenThrottle, which stopped answering…";
+        assert!(
+            view.connection
+                .banner
+                .is_some_and(|b| b.text.starts_with(why))
+        );
+
+        // Once the new daemon answers, the next start reads as usual again.
+        app.update(Event::Connection(ConnectionEvent::Connected));
+        app.update(Event::Connection(ConnectionEvent::Lost {
+            reason: "Connection refused".into(),
+        }));
+        app.update(Event::DaemonLifecycle(DaemonLifecycle::Starting));
+        assert!(
+            app.view()
+                .connection
+                .banner
+                .is_some_and(|b| b.text.starts_with("Starting OpenThrottle…"))
+        );
     }
 
     #[test]

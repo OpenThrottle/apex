@@ -93,11 +93,12 @@ pub(crate) fn send_outside(intent: Intent) {
 }
 
 /// Send `event` from outside the component tree, from any thread. Dropped before the app starts.
-pub(crate) fn send_event_outside(event: Event) {
+pub(crate) fn send_event_outside(event: Event) -> bool {
     let controller = CONTROLLER.lock().ok().and_then(|slot| slot.clone());
-    if let Some(controller) = controller {
+    controller.is_some_and(|controller| {
         controller.send(event);
-    }
+        true
+    })
 }
 
 /// Catches Cmd/Ctrl+K anywhere in the page. Draws nothing.

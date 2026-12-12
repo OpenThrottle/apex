@@ -68,12 +68,30 @@ pub fn report_daemon_lifecycle(lifecycle: DaemonLifecycle) {
     crate::commander::send_event_outside(Event::DaemonLifecycle(lifecycle));
 }
 
-/// Hand a newly started app the last reported lifecycle. Call after registering its controller,
-/// so a report landing in between is sent at least once.
+/// A replacement reported before any app had started, handed to the first one that does.
+static REPLACED: Mutex<Option<u32>> = Mutex::new(None);
+
+/// Tell app-core the launcher replaced the daemon it manages because it was running (process
+/// `pid`, launchd's) but not answering (`Event::DaemonReplaced`), so the user learns that its
+/// runs were stopped. Callable from any thread, before or after [`crate::App`] starts.
+pub fn report_daemon_replaced(pid: u32) {
+    if !crate::commander::send_event_outside(Event::DaemonReplaced { pid })
+        && let Ok(mut pending) = REPLACED.lock()
+    {
+        *pending = Some(pid);
+    }
+}
+
+/// Hand a newly started app the last reported lifecycle, and a replacement no app has shown yet.
+/// Call after registering its controller, so a report landing in between is sent at least once.
 pub(crate) fn replay_daemon_lifecycle(controller: &Controller) {
     let last = LIFECYCLE.lock().ok().and_then(|last| last.clone());
     if let Some(lifecycle) = last {
         controller.send(Event::DaemonLifecycle(lifecycle));
+    }
+    let replaced = REPLACED.lock().ok().and_then(|mut pending| pending.take());
+    if let Some(pid) = replaced {
+        controller.send(Event::DaemonReplaced { pid });
     }
 }
 
