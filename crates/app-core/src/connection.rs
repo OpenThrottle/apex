@@ -93,6 +93,33 @@ pub enum ConnectionAction {
     CopyDiagnostics,
 }
 
+impl ConnectionAction {
+    /// The button's words, the same in every UI.
+    fn label(self) -> &'static str {
+        match self {
+            Self::TryAgain => "Try Again",
+            Self::OpenLoginItems => "Open Login Items…",
+            Self::CopyDiagnostics => "Copy Diagnostics",
+        }
+    }
+}
+
+/// A button on the banner: what it does and what it says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BannerAction {
+    pub action: ConnectionAction,
+    pub label: String,
+}
+
+impl From<ConnectionAction> for BannerAction {
+    fn from(action: ConnectionAction) -> Self {
+        Self {
+            action,
+            label: action.label().to_owned(),
+        }
+    }
+}
+
 /// The banner over a screen showing saved data.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConnectionBanner {
@@ -100,7 +127,22 @@ pub struct ConnectionBanner {
     pub tone: Tone,
     /// Something is still being tried: draw a spinner.
     pub busy: bool,
-    pub actions: Vec<ConnectionAction>,
+    /// Starting is news, not a problem: draw it without the warning colour (the tone is neither
+    /// warning nor danger).
+    pub quiet: bool,
+    pub actions: Vec<BannerAction>,
+}
+
+impl ConnectionBanner {
+    fn new(text: String, tone: Tone, busy: bool, actions: Vec<ConnectionAction>) -> Self {
+        Self {
+            text,
+            quiet: !matches!(tone, Tone::Warning | Tone::Danger),
+            tone,
+            busy,
+            actions: actions.into_iter().map(BannerAction::from).collect(),
+        }
+    }
 }
 
 /// The connection, ready to draw. Every screen's `stale` and disabled write intents follow it.
@@ -298,12 +340,12 @@ impl Connection {
                 "Starting…",
                 Tone::Active,
                 last.clone(),
-                Some(ConnectionBanner {
-                    text: self.starting_text(local),
-                    tone: Tone::Active,
-                    busy: true,
-                    actions: Vec::new(),
-                }),
+                Some(ConnectionBanner::new(
+                    self.starting_text(local),
+                    Tone::Active,
+                    true,
+                    Vec::new(),
+                )),
             ),
             Link::Online => (
                 ConnectionStatus::Online,
@@ -319,12 +361,7 @@ impl Connection {
                     "Offline: showing the last known state",
                     Tone::Warning,
                     detail,
-                    Some(ConnectionBanner {
-                        text,
-                        tone: Tone::Warning,
-                        busy,
-                        actions,
-                    }),
+                    Some(ConnectionBanner::new(text, Tone::Warning, busy, actions)),
                 )
             }
         };
@@ -457,6 +494,10 @@ mod tests {
         }
     }
 
+    fn actions(banner: &ConnectionBanner) -> Vec<ConnectionAction> {
+        banner.actions.iter().map(|a| a.action).collect()
+    }
+
     const FAST: Effect = Effect::RetryPace { fast: true };
     const SLOW: Effect = Effect::RetryPace { fast: false };
 
@@ -486,6 +527,7 @@ mod tests {
         );
         assert_eq!(banner.tone, Tone::Active, "not a warning");
         assert!(banner.busy);
+        assert!(banner.quiet, "starting is news, not a problem");
         assert_eq!(banner.actions, [], "nothing for the user to do");
 
         connection.connected();
@@ -511,11 +553,18 @@ mod tests {
         );
         assert_eq!(banner.tone, Tone::Warning);
         assert!(banner.busy, "still trying");
+        assert!(!banner.quiet);
         assert_eq!(
             banner.actions,
             [
-                ConnectionAction::TryAgain,
-                ConnectionAction::CopyDiagnostics
+                BannerAction {
+                    action: ConnectionAction::TryAgain,
+                    label: "Try Again".to_owned(),
+                },
+                BannerAction {
+                    action: ConnectionAction::CopyDiagnostics,
+                    label: "Copy Diagnostics".to_owned(),
+                },
             ]
         );
         assert_eq!(
@@ -583,9 +632,10 @@ mod tests {
         assert!(banner.text.contains("Login Items"));
         assert!(!banner.busy, "waiting for the user");
         assert_eq!(
-            banner.actions,
+            actions(&banner),
             [ConnectionAction::OpenLoginItems, ConnectionAction::TryAgain]
         );
+        assert_eq!(banner.actions[0].label, "Open Login Items…");
         assert!(view.diagnostics.contains("Daemon: needs approval"));
         // The retries that keep failing do not change what it says.
         assert_eq!(lost(&mut connection), []);
@@ -613,6 +663,44 @@ mod tests {
         assert_eq!(connection.view(true, "").status, ConnectionStatus::Starting);
         connection.connected();
         assert_eq!(connection.host(DaemonLifecycle::Running), []);
+    }
+
+    #[test]
+    fn open_login_items_is_offered_only_when_the_host_needs_approval() {
+        let offers = |connection: &Connection| {
+            connection
+                .view(true, "")
+                .banner
+                .is_some_and(|b| actions(&b).contains(&ConnectionAction::OpenLoginItems))
+        };
+        let lifecycles = [
+            DaemonLifecycle::Registering,
+            DaemonLifecycle::Updating,
+            DaemonLifecycle::Starting,
+            DaemonLifecycle::Running,
+            DaemonLifecycle::Failed {
+                reason: "It did not start.".to_owned(),
+            },
+        ];
+        for lifecycle in lifecycles {
+            let mut connection = Connection::new(GRACE, true);
+            connection.host(lifecycle.clone());
+            assert!(!offers(&connection), "{lifecycle:?}");
+            lost(&mut connection);
+            connection.deadline(1);
+            assert!(!offers(&connection), "{lifecycle:?}, then offline");
+        }
+        // No host at all: a slow start and a lost connection offer no Login Items either.
+        let mut connection = Connection::new(GRACE, true);
+        lost(&mut connection);
+        connection.deadline(1);
+        assert!(!offers(&connection));
+        connection.connected();
+        lost(&mut connection);
+        assert!(!offers(&connection));
+
+        connection.host(DaemonLifecycle::NeedsApproval);
+        assert!(offers(&connection));
     }
 
     #[test]

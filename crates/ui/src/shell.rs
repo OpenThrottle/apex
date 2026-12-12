@@ -2,9 +2,9 @@
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    AppView, ChangesInput, ConnectionAction, ConnectionView, Control, Intent, LivePlanView,
-    LiveThreadView, PrimaryActionView, RouteToolbarView, ScreenProblem, ScreenView, StepDirection,
-    Tab, TabEntry, Tone, ToolbarActionView, ToolbarMenuView, WidthClass,
+    AppView, BannerAction, ChangesInput, ConnectionAction, ConnectionView, Control, Intent,
+    LivePlanView, LiveThreadView, PrimaryActionView, RouteToolbarView, ScreenProblem, ScreenView,
+    StepDirection, Tab, TabEntry, ToolbarActionView, ToolbarMenuView, WidthClass,
 };
 
 use crate::chat::ChatScreen;
@@ -1352,8 +1352,7 @@ fn ConnectionRow(problem: Option<ScreenProblem>, connection: ConnectionView) -> 
         };
     };
     // Starting is news, not a problem: no warning colour until there is something to do.
-    let quiet = !matches!(banner.tone, Tone::Warning | Tone::Danger);
-    let class = if quiet {
+    let class = if banner.quiet {
         "conn-banner quiet".to_owned()
     } else {
         format!("conn-banner {}", crate::common::tone(banner.tone))
@@ -1366,7 +1365,7 @@ fn ConnectionRow(problem: Option<ScreenProblem>, connection: ConnectionView) -> 
                 span { class: "conn-spinner", aria_hidden: "true" }
             }
             span { class: "conn-banner-text", "{banner.text}" }
-            for action in banner.actions.iter().copied() {
+            for BannerAction { action, label } in banner.actions.iter().cloned() {
                 // Only a host that runs the daemon can open its Login Items: the packaged Mac app.
                 if action != ConnectionAction::OpenLoginItems || host.is_some() {
                     button {
@@ -1392,19 +1391,11 @@ fn ConnectionRow(problem: Option<ScreenProblem>, connection: ConnectionView) -> 
                                 }
                             }
                         },
-                        {action_label(action)}
+                        {label}
                     }
                 }
             }
         }
-    }
-}
-
-fn action_label(action: ConnectionAction) -> &'static str {
-    match action {
-        ConnectionAction::TryAgain => "Try Again",
-        ConnectionAction::OpenLoginItems => "Open Login Items…",
-        ConnectionAction::CopyDiagnostics => "Copy Diagnostics",
     }
 }
 

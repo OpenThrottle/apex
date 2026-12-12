@@ -6054,6 +6054,60 @@ public func FfiConverterTypeAvatarRef_lift(_ buf: RustBuffer) throws -> AvatarRe
 }
 
 
+public struct BannerAction: Equatable, Hashable {
+    public var action: ConnectionAction
+    public var label: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(action: ConnectionAction, label: String) {
+        self.action = action
+        self.label = label
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BannerAction: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBannerAction: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BannerAction {
+        return
+            try BannerAction(
+                action: FfiConverterTypeConnectionAction.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BannerAction, into buf: inout [UInt8]) {
+        FfiConverterTypeConnectionAction.write(value.action, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBannerAction_lift(_ buf: RustBuffer) throws -> BannerAction {
+    return try FfiConverterTypeBannerAction.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeBannerAction_lower(_ value: BannerAction) -> RustBuffer {
+    return FfiConverterTypeBannerAction.lower(value)
+}
+
+
 public struct BarSegment: Equatable, Hashable {
     public var key: String
     public var label: String
@@ -9660,14 +9714,16 @@ public struct ConnectionBanner: Equatable, Hashable {
     public var text: String
     public var tone: Tone
     public var busy: Bool
-    public var actions: [ConnectionAction]
+    public var quiet: Bool
+    public var actions: [BannerAction]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(text: String, tone: Tone, busy: Bool, actions: [ConnectionAction]) {
+    public init(text: String, tone: Tone, busy: Bool, quiet: Bool, actions: [BannerAction]) {
         self.text = text
         self.tone = tone
         self.busy = busy
+        self.quiet = quiet
         self.actions = actions
     }
 
@@ -9690,7 +9746,8 @@ public struct FfiConverterTypeConnectionBanner: FfiConverterRustBuffer {
                 text: FfiConverterString.read(from: &buf), 
                 tone: FfiConverterTypeTone.read(from: &buf), 
                 busy: FfiConverterBool.read(from: &buf), 
-                actions: FfiConverterSequenceTypeConnectionAction.read(from: &buf)
+                quiet: FfiConverterBool.read(from: &buf), 
+                actions: FfiConverterSequenceTypeBannerAction.read(from: &buf)
         )
     }
 
@@ -9698,7 +9755,8 @@ public struct FfiConverterTypeConnectionBanner: FfiConverterRustBuffer {
         FfiConverterString.write(value.text, into: &buf)
         FfiConverterTypeTone.write(value.tone, into: &buf)
         FfiConverterBool.write(value.busy, into: &buf)
-        FfiConverterSequenceTypeConnectionAction.write(value.actions, into: &buf)
+        FfiConverterBool.write(value.quiet, into: &buf)
+        FfiConverterSequenceTypeBannerAction.write(value.actions, into: &buf)
     }
 }
 
@@ -74046,6 +74104,31 @@ fileprivate struct FfiConverterSequenceTypeAllowedRuleView: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeBannerAction: FfiConverterRustBuffer {
+    typealias SwiftType = [BannerAction]
+
+    public static func write(_ value: [BannerAction], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeBannerAction.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [BannerAction] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [BannerAction]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeBannerAction.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeBarSegment: FfiConverterRustBuffer {
     typealias SwiftType = [BarSegment]
 
@@ -81013,31 +81096,6 @@ fileprivate struct FfiConverterSequenceTypeColumnAlignment: FfiConverterRustBuff
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeColumnAlignment.read(from: &buf))
-        }
-        return seq
-    }
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-fileprivate struct FfiConverterSequenceTypeConnectionAction: FfiConverterRustBuffer {
-    typealias SwiftType = [ConnectionAction]
-
-    public static func write(_ value: [ConnectionAction], into buf: inout [UInt8]) {
-        let len = Int32(value.count)
-        writeInt(&buf, len)
-        for item in value {
-            FfiConverterTypeConnectionAction.write(item, into: &buf)
-        }
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ConnectionAction] {
-        let len: Int32 = try readInt(&buf)
-        var seq = [ConnectionAction]()
-        seq.reserveCapacity(Int(len))
-        for _ in 0 ..< len {
-            seq.append(try FfiConverterTypeConnectionAction.read(from: &buf))
         }
         return seq
     }

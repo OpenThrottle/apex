@@ -36,13 +36,13 @@ use ot_app_core::{
     AgentClientRowView, AgentClientsInput, AgentClientsSettingsView, AgentInstallView,
     AgentPathNoteView, AgentRowView, AgentSetupView, AgentTestView, AlreadyClonedView, AppAskView,
     AppDecidedView, AppSurfaceView, AppView, ArchivedBarView, AttachmentImage, AttachmentState,
-    AvatarImage, AvatarRef, AvatarState, BreadcrumbView, BrowserConfirmView, BrowserInput,
-    BrowserSettingsView, BrowserSitesView, BrowserToggleView, ChainCardState, ChainCardView,
-    ChainInput, ChainPanelView, ChainPhase, ChainRowView, ChainSegmentView, ChainSettingsView,
-    ChatDropTarget, ChatGrouping, ChatGroupingOptionView, ChatInlineAction, ChatInlineActionView,
-    ChatListView, ChatPhase, ChatRowState, ChatRowView, ChatSectionKind, ChatSectionView,
-    ChatSortOptionView, ChatTab, ChatView, CheckoutRowView, ChildAgentRowView, ChoiceView,
-    CloneProgressView, CloneView, CloseOutView, CommanderGroupView, CommanderRowKind,
+    AvatarImage, AvatarRef, AvatarState, BannerAction, BreadcrumbView, BrowserConfirmView,
+    BrowserInput, BrowserSettingsView, BrowserSitesView, BrowserToggleView, ChainCardState,
+    ChainCardView, ChainInput, ChainPanelView, ChainPhase, ChainRowView, ChainSegmentView,
+    ChainSettingsView, ChatDropTarget, ChatGrouping, ChatGroupingOptionView, ChatInlineAction,
+    ChatInlineActionView, ChatListView, ChatPhase, ChatRowState, ChatRowView, ChatSectionKind,
+    ChatSectionView, ChatSortOptionView, ChatTab, ChatView, CheckoutRowView, ChildAgentRowView,
+    ChoiceView, CloneProgressView, CloneView, CloseOutView, CommanderGroupView, CommanderRowKind,
     CommanderRowView, CommanderView, ComposerAttachmentView, ComposerView, ConnectionAction,
     ConnectionBanner, ConnectionStatus, ConnectionView, ContextView, CostView, Credentials,
     CrumbView, DaemonLifecycle, DeviceRowView, DictationModelStatus, DictationModelView,
@@ -9579,7 +9579,14 @@ pub struct ConnectionBanner {
     pub text: String,
     pub tone: Tone,
     pub busy: bool,
-    pub actions: Vec<ConnectionAction>,
+    pub quiet: bool,
+    pub actions: Vec<BannerAction>,
+}
+
+#[uniffi::remote(Record)]
+pub struct BannerAction {
+    pub action: ConnectionAction,
+    pub label: String,
 }
 
 #[uniffi::remote(Record)]
