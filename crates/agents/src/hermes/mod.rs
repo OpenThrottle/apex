@@ -24,7 +24,11 @@
 //! A thread's home has the login and the provider settings of the user's own ([`config`]), and
 //! nothing else of it: no plugins, hooks or memory, and its MCP servers only in a run with no set
 //! ([`RunRequest::mcp`]). Its `.env` is copied without what could send the run elsewhere
-//! ([`dotenv`]).
+//! ([`dotenv`]). Hermes reads its keys from its home's `.env` alone, and the user's own must not
+//! reach a run whole, so the copy cannot be avoided: it is written as a turn starts and removed as
+//! it ends ([`AgentDriver::run_ended`]), stopped or not. The thread's whole home is removed with
+//! the thread or the plan run it belonged to ([`AgentDriver::forget_session`]); the links in it
+//! (the login, the packages) are removed, not what they point to.
 //!
 //! ## Sessions
 //!
@@ -481,14 +485,27 @@ impl AgentDriver for HermesDriver {
             .then(|| "Hermes has no model to run: set up a provider with `hermes setup`".into())
     }
 
+    fn version_gated(&self) -> bool {
+        true
+    }
+
+    /// Anything but the tested release line, a version with no number among them: the skills
+    /// guard depends on how 1.0 lays out its home.
     fn unsupported_version(&self, version: &str) -> Option<String> {
         let (major, minor) = VERSION;
-        (crate::pi::version_of(version)? != VERSION).then(|| {
+        (crate::pi::version_of(version) != Some(VERSION)).then(|| {
             format!(
                 "OpenThrottle runs Hermes {major}.{minor} only, where it can keep Hermes from rewriting your skills: this is {}",
                 version.trim()
             )
         })
+    }
+
+    fn unreadable_version(&self) -> Option<String> {
+        let (major, minor) = VERSION;
+        Some(format!(
+            "OpenThrottle runs Hermes {major}.{minor} only, where it can keep Hermes from rewriting your skills, and `hermes --version` did not say which version this is"
+        ))
     }
 
     fn traits(&self) -> DriverTraits {
@@ -546,6 +563,29 @@ impl AgentDriver for HermesDriver {
             cwd: request.cwd.clone(),
             env,
         })
+    }
+
+    /// The copy of the user's `.env` goes with the turn: the next one writes it again.
+    fn run_ended(&self, spec: &CommandSpec) {
+        let Some(folder) = spec
+            .env
+            .iter()
+            .find(|(name, _)| name == HOME_ENV)
+            .map(|(_, f)| f)
+        else {
+            return;
+        };
+        let keys = Path::new(folder).join(".env");
+        if let Err(err) = std::fs::remove_file(&keys)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(%err, path = %keys.display(), "could not remove a Hermes run's keys");
+        }
+    }
+
+    /// The thread's Hermes home, with its sessions, gateway and skills.
+    fn forget_session(&self, session_id: &str) -> std::io::Result<()> {
+        crate::driver::remove_session_folder(self.root.as_deref(), session_id)
     }
 
     /// Its settings are in the thread's home, and keys come only from the operator's passthrough.

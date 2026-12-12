@@ -72,6 +72,10 @@ if [ -d "$PERSONAL_ROOT" ]; then
 fi
 
 VIOLATIONS=0
+# Agent fan-out roots that do not exist yet (check mode only). On an existing
+# checkout this is what a new AGENT_SKILL_DIRS_DEFAULT entry looks like: every
+# skill under it is reported missing, so the summary names the one fix.
+MISSING_AGENT_DIRS=""
 violation() {
   VIOLATIONS=$((VIOLATIONS + 1))
   echo -e "${RED}✗ $1${NC}"
@@ -108,7 +112,10 @@ ensure_agent_skill_dir() {
   fi
 
   if [ ! -e "$target" ]; then
-    [ "$CHECK_MODE" = true ] && return 0
+    if [ "$CHECK_MODE" = true ]; then
+      MISSING_AGENT_DIRS="${MISSING_AGENT_DIRS:+$MISSING_AGENT_DIRS }$agent_dir"
+      return 0
+    fi
     if ! mkdir -p "$target"; then
       echo -e "- ${YELLOW} Skipping agent dir $agent_dir (could not create directory)${NC}"
       return 1
@@ -521,6 +528,15 @@ echo ""
 if [ "$CHECK_MODE" = true ]; then
   if [ "$VIOLATIONS" -gt 0 ]; then
     echo -e "${RED}✗ Skill layout drift: $VIOLATIONS violation(s)${NC}"
+    if [ -n "$MISSING_AGENT_DIRS" ]; then
+      # Name the command as the caller can run it from the repo root.
+      sync_cmd="$SCRIPT_DIR/sync.sh"
+      case "$sync_cmd" in
+        "$REPO_ROOT"/*) sync_cmd="${sync_cmd#"$REPO_ROOT"/}" ;;
+      esac
+      echo -e "${YELLOW}Agent skill folder(s) not created on this checkout yet: $MISSING_AGENT_DIRS${NC}"
+      echo -e "${YELLOW}A new default folder needs a re-sync on every existing checkout. Fix: bash $sync_cmd${NC}"
+    fi
     exit 1
   fi
   echo -e "${GREEN}✅ Skill layout is consistent${NC}"

@@ -38,8 +38,8 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   the daemon stores that account on every chat turn and task session. `record` is the recorder behind
   `cargo run -p ot-agents --example record_agent -- <claude|codex|antigravity|cursor|grok|opencode|copilot|pi|goose|cline|hermes> <scenario>|all`, with a
   sanitizer per driver (see `fixtures/replays/README.md`); never hand-edit a recording. The ignored live
-  tests `tests/it/live_codex.rs`, `tests/it/live_antigravity.rs`, `tests/it/live_cursor.rs`, `tests/it/live_grok.rs`, `tests/it/live_opencode.rs`, `tests/it/live_copilot.rs`, `tests/it/live_pi.rs`, `tests/it/live_goose.rs`, `tests/it/live_cline.rs` and `tests/it/live_hermes.rs` run the real CLI and spend a little usage:
-  `cargo nextest run -p ot-agents --run-ignored only -E 'test(/^live_codex::/)'`. A usage limit cannot be
+  tests `tests/it/live_<driver>.rs` run the real CLI and spend a little usage (see *Live driver tests*
+  below). A usage limit cannot be
   provoked safely, so each driver's decoder is tested with synthetic lines (`assert_usage_limited`).
   A driver whose models depend on the CLI's logins (`pi`, `goose`) names the command that lists them
   (`models_command`); each status probe runs it and hands the output back (`models_listed`).
@@ -161,6 +161,50 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
 
 A new crate needs a row in `LAYERS` (`xtask/src/boundaries.rs`), a `[workspace.dependencies]` entry,
 `[lints] workspace = true`, and the `ot-` package prefix.
+
+## Live driver tests
+
+Every driver's end-to-end test is `#[ignore]`: it runs the real CLI with your own login and may spend
+a little usage, so no gate runs it. Each `crates/agents/tests/it/live_<driver>.rs` runs a turn and a
+resumed one through the real process path. Run them by hand after a driver change or a CLI upgrade:
+
+```bash
+cargo nextest run --workspace --run-ignored only -E 'package(ot-agents) & test(/^live_pi::/)'
+cargo nextest run --workspace --run-ignored only -E 'package(ot-agents) & test(/^live_/)'   # every driver
+```
+
+The CLI must be on `PATH` (or named by its `OT_<NAME>_BIN`, see `agents` above) and signed in. A run on
+a version outside the driver's gate is refused before it starts, so the test fails with that message.
+Pi, Goose, Cline and Hermes take the model from `OT_PI_TEST_MODEL`, `OT_GOOSE_TEST_MODEL`,
+`OT_CLINE_TEST_MODEL` and `OT_HERMES_TEST_MODEL` (`provider/model`, such as `ollama/qwen3.5:latest`;
+the CLI's own default when unset). The versions below are the ones the recordings in
+`fixtures/replays/<driver>/` were made with (each recording's `header.cliVersion`); a live run on
+another version is the check that the CLI has not drifted from them:
+
+| Driver | Test | Recorded on | Gate |
+| --- | --- | --- | --- |
+| `codex` | `live_codex` | codex-cli 0.172.0 | |
+| `antigravity` | `live_antigravity` | agy 1.5.21 | |
+| `cursor` | `live_cursor` | cursor-agent 2026.12.01 | |
+| `grok` | `live_grok` | grok 1.0.92 | |
+| `opencode` | `live_opencode` | opencode 2.4.1 | |
+| `copilot` | `live_copilot` | Copilot CLI 1.0.118 | |
+| `pi` | `live_pi` | Pi 1.9.1 (accept-edits confinement checked on 1.10.0) | 1.1 or later |
+| `goose` | `live_goose` | Goose 1.63.0 | 1.53 or later |
+| `cline` | `live_cline` | Cline 3.0.76 | 3.0 or later |
+| `hermes` | `live_hermes` | Hermes Agent 1.0.2 | 1.0.x only |
+
+**Hermes is macOS-only.** `hermes::guard` starts it under `sandbox-exec`, which macOS has deprecated
+but still ships, with every skill folder read-only; there is no sandbox for it on Linux or Windows, so
+`live_hermes` fails there and is run on a Mac only.
+
+A loop run end to end is the daemon's `loop_runs::a_real_<driver>_runs_a_two_task_plan_end_to_end`
+(claude, cursor, opencode, copilot, grok, pi, goose, cline and hermes; the same `OT_*_TEST_MODEL`
+variables apply). Claude Code has no `live_claude`, so this is its only live check:
+
+```bash
+cargo nextest run --workspace --run-ignored only --no-capture -E 'package(otd) & test(/^loop_runs::a_real_claude_/)'
+```
 
 ## Consuming app-core
 

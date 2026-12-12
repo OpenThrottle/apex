@@ -426,6 +426,10 @@ impl AgentDriver for OpencodeDriver {
         Some(BINARY)
     }
 
+    fn version_gated(&self) -> bool {
+        true
+    }
+
     fn unsupported_version(&self, version: &str) -> Option<String> {
         unsupported_version(version)
     }

@@ -355,9 +355,58 @@ struct Ctx<'a> {
     /// The agent session of each task this attempt worked: the turn that answers the task's review
     /// resumes it.
     sessions: HashMap<TaskId, String>,
+    /// Every agent session this attempt's turns ran in, whose driver folders go with the attempt.
+    session_folders: SessionFolders,
     /// The share of cores last announced in the plan output (0: none), so a line is written only
     /// when it changes.
     announced_share: AtomicUsize,
+}
+
+/// The agent sessions of one attempt. Dropped with the attempt, it has the driver remove what it
+/// keeps for each ([`AgentDriver::forget_session`]: a Hermes home with its copy of the keys, a
+/// Cline thread's transcripts): no later attempt resumes them, as [`Ctx::sessions`] starts empty.
+struct SessionFolders {
+    driver: Arc<dyn AgentDriver>,
+    ids: std::sync::Mutex<Vec<String>>,
+}
+
+impl SessionFolders {
+    fn new(driver: Arc<dyn AgentDriver>) -> Self {
+        Self {
+            driver,
+            ids: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Note the session `session` runs in: the id OT gave a new one, or the one it resumes.
+    fn note(&self, session: &Session) {
+        let id = match session {
+            Session::New(id) | Session::Fork { new: id, .. } => id.to_string(),
+            Session::Resume(id) => id.clone(),
+        };
+        let mut ids = self
+            .ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+}
+
+impl Drop for SessionFolders {
+    fn drop(&mut self) {
+        let ids = std::mem::take(
+            self.ids
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for id in ids {
+            if let Err(err) = self.driver.forget_session(&id) {
+                tracing::warn!(driver = self.driver.id(), session = %id, %err, "could not remove a run's session folder");
+            }
+        }
+    }
 }
 
 /// An attempt's hold on the signed-in browser.
@@ -929,6 +978,7 @@ impl Inner {
         let hidden_skills = self
             .hidden_skills(&run, &plan, &driver.capabilities(), &out)
             .await?;
+        let session_folders = SessionFolders::new(Arc::clone(&driver));
         let mut ctx = Ctx {
             run,
             plan,
@@ -947,6 +997,7 @@ impl Inner {
             timings: Timings::start(),
             last_worked: None,
             sessions: HashMap::new(),
+            session_folders,
             announced_share: AtomicUsize::new(0),
         };
         // Once per attempt of the run, before the first task it works: a resumed attempt or a
@@ -2819,6 +2870,7 @@ impl Inner {
         prompt: String,
         ask: Ask<'_>,
     ) -> Result<Turn, Stop> {
+        ctx.session_folders.note(&session);
         let request = RunRequest {
             prompt,
             session,

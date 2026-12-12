@@ -26,6 +26,12 @@
 //! needs an answer, and its only tool that reads a file is `shell`, so a run held to the tools that
 //! cannot write could not read either. A request for less than full access is refused.
 //!
+//! There is no run without tools either ([`DriverCapabilities::no_tools`] is false), so Goose writes
+//! no background text. Checked against Goose 1.63.0 on 2026-12-11 with a scripted model:
+//! `--no-profile` with an empty `EXTENSIONS` still offers `load_skill`, from the always-on `summon`
+//! extension, and runs it. It reads only skill files (path traversal and symlinks out of a skill's
+//! folder are refused), but it is a tool, and no setting turns it off.
+//!
 //! ## Extensions and MCP servers
 //!
 //! A Goose extension is its built-in tools or an MCP server. A run with a server set
@@ -43,6 +49,12 @@
 //! An HTTP server's secrets stay `${VAR}` references, which Goose fills in from the run's
 //! environment. It fills in none of a stdio server's, so one that has any is started through
 //! `sh`, which does ([`shell_line`]).
+//!
+//! Goose passes its whole environment on, so `EXTENSIONS`, `PLUGINS` and the gates reach every
+//! command its `shell` runs and every stdio server (checked with Goose 1.63.0). They hold no
+//! secret, only `${VAR}` references to variables the children get anyway, and a `goose` started
+//! from the run gets the run's own extensions. A program that reads a variable of either generic
+//! name would see Goose's JSON; Goose reads none under another name, so there is no way around it.
 //!
 //! ## Project files
 //!
@@ -347,16 +359,12 @@ impl GooseDriver {
         let mut args: Vec<String> = ["run", "--quiet", "--output-format", "stream-json"]
             .map(str::to_owned)
             .to_vec();
-        if request.no_tools {
-            args.extend(["--no-session", "--no-profile"].map(str::to_owned));
-        } else {
-            match &request.session {
-                Session::New(id) | Session::Fork { new: id, .. } => {
-                    args.push(format!("{NAME_FLAG}{id}"));
-                }
-                Session::Resume(id) => {
-                    args.extend([RESUME_FLAG.to_owned(), format!("{NAME_FLAG}{id}")]);
-                }
+        match &request.session {
+            Session::New(id) | Session::Fork { new: id, .. } => {
+                args.push(format!("{NAME_FLAG}{id}"));
+            }
+            Session::Resume(id) => {
+                args.extend([RESUME_FLAG.to_owned(), format!("{NAME_FLAG}{id}")]);
             }
         }
         if let Some(model) = request.model.as_ref().filter(|m| *m != DEFAULT_MODEL) {
@@ -482,7 +490,7 @@ impl GooseDriver {
         if let Some(effort) = &request.effort {
             env.push(("GOOSE_THINKING_EFFORT".into(), effort.into()));
         }
-        if let Some(mcp) = request.mcp.as_ref().filter(|_| !request.no_tools) {
+        if let Some(mcp) = &request.mcp {
             env.push((
                 EXTENSIONS_ENV.into(),
                 Self::extensions(mcp).to_string().into(),
@@ -537,7 +545,8 @@ impl AgentDriver for GooseDriver {
             native_compact: false,
             allowed_commands: false,
             hide_skills: false,
-            no_tools: true,
+            // `load_skill` stays on whatever a run says (see the module docs).
+            no_tools: false,
             mcp: true,
             images: false,
         }
@@ -562,6 +571,10 @@ impl AgentDriver for GooseDriver {
         let none = lock(&self.models).as_ref().is_some_and(Vec::is_empty)
             && std::env::var_os("GOOSE_PROVIDER").is_none();
         none.then(|| "Goose has no model to run: set up a provider with `goose configure`".into())
+    }
+
+    fn version_gated(&self) -> bool {
+        true
     }
 
     fn unsupported_version(&self, version: &str) -> Option<String> {
@@ -591,7 +604,7 @@ impl AgentDriver for GooseDriver {
     }
 
     fn command(&self, request: &RunRequest) -> Result<CommandSpec, String> {
-        if request.permission != PermissionMode::Bypass && !request.no_tools {
+        if request.permission != PermissionMode::Bypass {
             return Err(
                 "Goose runs only with full access: it has no mode that limits a headless run"
                     .to_owned(),

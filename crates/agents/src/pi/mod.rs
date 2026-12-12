@@ -32,6 +32,11 @@
 //! accept-edits the driver's own extension ([`EXTENSION`]) refuses one outside the working directory
 //! and the extra directories, or inside a `.git`. Reading is not confined, in any mode.
 //!
+//! Checked against Pi 1.10.0 on 2026-12-11 with a scripted model: in accept-edits Pi refused
+//! `write` and `edit` to an absolute or `..` path outside, through a symlinked folder or a dangling
+//! symlink, into `.git` (by any case or through a symlink), and with `~`, `@` or `file:`; it had
+//! no `bash` or `codemode` to call; and it exited when the extension failed to load.
+//!
 //! ## MCP servers
 //!
 //! Pi reads servers only from `mcp.json` files, so the same extension registers the run's
@@ -455,6 +460,10 @@ impl AgentDriver for PiDriver {
                 "Pi has no model to run: sign in to a provider with `pi auth login <provider>`"
                     .to_owned()
             })
+    }
+
+    fn version_gated(&self) -> bool {
+        true
     }
 
     fn unsupported_version(&self, version: &str) -> Option<String> {

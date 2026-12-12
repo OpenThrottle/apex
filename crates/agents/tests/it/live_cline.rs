@@ -2,7 +2,8 @@
 //! when unset).
 //!
 //! May spend a little usage, so it is ignored by default:
-//! `cargo nextest run -p ot-agents --run-ignored only -E 'test(/^live_cline::/)'`.
+//! `cargo nextest run --workspace --run-ignored only -E 'package(ot-agents) & test(/^live_cline::/)'`
+//! (versions and setup: `crates/AGENTS.md`, *Live driver tests*).
 
 use ot_agents::cline::{ClineDriver, DEFAULT_MODEL};
 use ot_agents::{AgentDriver, AgentEvent, Outcome, PermissionMode, RunRequest, Session};

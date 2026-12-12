@@ -549,6 +549,24 @@ impl Service {
         }
     }
 
+    /// Remove what the drivers keep for a deleted chat's agent sessions: a Hermes home with its
+    /// copy of the provider keys, a Cline thread's transcripts. The chat's own id is one too (its
+    /// first turn opens a session under it before the CLI reports anything). Best effort: the chat
+    /// is deleted either way, and a restored one starts its agent afresh.
+    async fn forget_chat_sessions(&self, chat: ChatId) {
+        let mut ids = vec![chat.to_string()];
+        match self.store.agent_sessions(chat).await {
+            Ok(sessions) => ids.extend(sessions.into_iter().filter_map(|s| s.session_id)),
+            Err(err) => {
+                tracing::warn!(%chat, %err, "could not list a deleted chat's agent sessions");
+            }
+        }
+        let drivers = self.drivers.clone();
+        if let Err(err) = tokio::task::spawn_blocking(move || drivers.forget_sessions(&ids)).await {
+            tracing::warn!(%chat, %err, "removing a deleted chat's agent sessions failed");
+        }
+    }
+
     /// Refused `CHILDREN_RUNNING` while a chat below `chat` has a turn in flight (plan 01a2344c).
     async fn refuse_running_children(&self, chat: ChatId) -> RpcResult<()> {
         let running = self
@@ -2996,7 +3014,9 @@ impl OtApiServer for Service {
             return invalid("a chat with a turn in flight cannot be deleted; cancel it first");
         }
         self.refuse_running_children(id).await?;
-        self.store.delete_chat(id).await.map_err(store_error)
+        let chat = self.store.delete_chat(id).await.map_err(store_error)?;
+        self.forget_chat_sessions(id).await;
+        Ok(chat)
     }
 
     async fn chat_restore(&self, id: ChatId) -> RpcResult<Chat> {

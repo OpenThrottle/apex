@@ -1,7 +1,8 @@
 //! A real `grok` turn and a resumed one, with the machine's own Grok login (or `XAI_API_KEY`).
 //!
 //! Spends a little usage, so it is ignored by default:
-//! `cargo nextest run -p ot-agents --run-ignored only -E 'test(/^live_grok::/)'`.
+//! `cargo nextest run --workspace --run-ignored only -E 'package(ot-agents) & test(/^live_grok::/)'`
+//! (versions and setup: `crates/AGENTS.md`, *Live driver tests*).
 
 use ot_agents::grok::GrokDriver;
 use ot_agents::{AgentDriver, AgentEvent, Outcome, RunRequest, Session};

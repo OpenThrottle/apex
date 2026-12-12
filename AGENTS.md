@@ -238,3 +238,8 @@ its setup list):
 bash skills/ot-skill-sync/scripts/sync.sh           # create the links
 bash skills/ot-skill-sync/scripts/sync.sh --check   # verify the layout (CI runs both)
 ```
+
+A change to the default agent folders (`AGENT_SKILL_DIRS_DEFAULT` in
+`skills/ot-skill-sync/scripts/common.sh`) needs a re-sync on every existing checkout and worktree, or
+the layout check goes red there. `sync.sh --check` names the folders it found missing and the command
+to run; say so in the PR that changes the list.

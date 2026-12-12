@@ -218,6 +218,10 @@ impl AgentDriver for LocalDriver {
         self.models.unavailable()
     }
 
+    fn version_gated(&self) -> bool {
+        true
+    }
+
     fn unsupported_version(&self, version: &str) -> Option<String> {
         crate::opencode::unsupported_version(version)
     }
@@ -553,15 +557,18 @@ mod tests {
     fn an_opencode_older_than_2_is_the_reason_it_is_unavailable() {
         let local = driver(None);
         assert_eq!(local.unsupported_version("opencode v2.4.1"), None);
-        assert_eq!(crate::account::unavailable(&local, Some("2.4.1")), None);
-        let reason = crate::account::unavailable(&local, Some("1.19.6")).unwrap_or_default();
+        assert_eq!(
+            crate::account::unavailable(&local, true, Some("2.4.1")),
+            None
+        );
+        let reason = crate::account::unavailable(&local, true, Some("1.19.6")).unwrap_or_default();
         assert!(reason.contains("OpenCode 1.19.6 is too old"), "{reason}");
         // An endpoint that does not answer is said first: it is what to fix before the CLI.
         local
             .models
             .set_models(Vec::new(), Some("nothing is listening".to_owned()));
         assert_eq!(
-            crate::account::unavailable(&local, Some("1.19.6")).as_deref(),
+            crate::account::unavailable(&local, true, Some("1.19.6")).as_deref(),
             Some("nothing is listening")
         );
     }

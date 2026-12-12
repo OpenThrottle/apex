@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
 
 use ot_api::domain::{AgentAccount, AgentStatus, DriverCapabilities, UnattributedReason};
 
@@ -28,6 +29,23 @@ struct Entry {
     /// Kept only once found: a CLI installed while `otd` runs is picked up on the next ask.
     /// [`Drivers::forget`] clears it.
     binary: Mutex<Option<PathBuf>>,
+    /// The version its CLI printed last, for [`Drivers::version_refusal`]: reused while the CLI's
+    /// file is unchanged, so an update is seen on the next run.
+    version: Mutex<Option<SeenVersion>>,
+}
+
+/// A version line a CLI printed, and the file it came from as it was then.
+struct SeenVersion {
+    path: PathBuf,
+    modified: SystemTime,
+    line: String,
+}
+
+/// When the file at `path` (through its symlinks) last changed; `None` when that cannot be read.
+fn modified(path: &std::path::Path) -> Option<SystemTime> {
+    std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
 }
 
 /// The agent drivers a plan run or a chat can name, by id. Shared by `ot-loop` and `ot-chat`.
@@ -82,6 +100,7 @@ impl Drivers {
             Arc::new(Entry {
                 driver,
                 binary: Mutex::new(None),
+                version: Mutex::new(None),
             }),
         );
         self
@@ -167,13 +186,69 @@ impl Drivers {
         Some(found)
     }
 
+    /// Why a run on the driver named `id` must not start, by its CLI's version, for people: the
+    /// installed CLI is one the driver does not support ([`AgentDriver::unsupported_version`]),
+    /// or its version cannot be read and the driver refuses that
+    /// ([`AgentDriver::unreadable_version`]). Asked before every run and thread turn; only a
+    /// [`AgentDriver::version_gated`] driver spawns its CLI for it, once per change of the file.
+    /// `None` when the run may start, and for no such driver or a CLI that is not installed.
+    pub async fn version_refusal(&self, id: &str) -> Option<String> {
+        let entry = self.drivers.get(id)?;
+        let driver = entry.driver.as_ref();
+        if !driver.version_gated() {
+            return None;
+        }
+        crate::search_path::settled().await;
+        let path = self.resolve_binary(id)?;
+        let stamp = modified(&path);
+        let cached = {
+            let seen = entry.version.lock().unwrap_or_else(PoisonError::into_inner);
+            seen.as_ref()
+                .filter(|seen| seen.path == path && Some(seen.modified) == stamp)
+                .map(|seen| seen.line.clone())
+        };
+        let line = match cached {
+            Some(line) => Some(line),
+            None => {
+                let line = crate::account::version(&SystemHost, driver, &path).await;
+                // A version that could not be read is asked again next time.
+                if let (Some(line), Some(modified)) = (&line, stamp) {
+                    *entry.version.lock().unwrap_or_else(PoisonError::into_inner) =
+                        Some(SeenVersion {
+                            path: path.clone(),
+                            modified,
+                            line: line.clone(),
+                        });
+                }
+                line
+            }
+        };
+        crate::account::version_refusal(driver, line.as_deref())
+    }
+
     /// Forget every CLI found and every cached status, so the next ask looks again: after the
     /// PATH changed ([`crate::search_path::adopt`]) or on an explicit refresh.
     pub fn forget(&self) {
         for entry in self.drivers.values() {
             *entry.binary.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            *entry.version.lock().unwrap_or_else(PoisonError::into_inner) = None;
         }
         self.statuses.clear();
+    }
+
+    /// Have every driver remove what it keeps for the sessions `session_ids`
+    /// ([`AgentDriver::forget_session`]): their thread or run is gone. A driver that keeps nothing
+    /// for an id ignores it, so the ids need not say whose they are. A failure is logged, never
+    /// returned: it must not undo the removal that called this.
+    pub fn forget_sessions<S: AsRef<str>>(&self, session_ids: &[S]) {
+        for entry in self.drivers.values() {
+            for id in session_ids {
+                let id = id.as_ref();
+                if let Err(err) = entry.driver.forget_session(id) {
+                    tracing::warn!(driver = entry.driver.id(), session = id, %err, "could not remove a session's folder");
+                }
+            }
+        }
     }
 
     /// Whether the driver named `id` can run: it exists and its CLI, if it needs one, is installed.
@@ -292,9 +367,7 @@ mod tests {
             .collect();
         assert_eq!(
             without,
-            [
-                "claude", "copilot", "goose", "grok", "local", "opencode", "pi"
-            ]
+            ["claude", "copilot", "grok", "local", "opencode", "pi"]
         );
     }
 

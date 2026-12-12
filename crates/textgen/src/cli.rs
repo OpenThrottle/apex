@@ -235,9 +235,9 @@ mod tests {
         // Every driver that says it can run without tools is told to, by its own means.
         for capabilities in drivers.capabilities() {
             let id = capabilities.id.as_str();
-            // `local` has no endpoint to run on here, and is `opencode` underneath; `cline` and
-            // `hermes` run only with full access, so they write no text.
-            if ["local", "cline", "hermes"].contains(&id) {
+            // `local` has no endpoint to run on here, and is `opencode` underneath; `cline`,
+            // `goose` and `hermes` run only with full access, so they write no text.
+            if ["local", "cline", "goose", "hermes"].contains(&id) {
                 continue;
             }
             let generator = CliGenerator::new(drivers.clone(), id, None);
@@ -258,7 +258,6 @@ mod tests {
                     "--disallowed-tools",
                     "todo_write,search_tool,use_tool",
                 ]),
-                "goose" => passes(&["--no-session", "--no-profile"]),
                 "pi" => passes(&["--no-tools", "--no-mcp", "--no-skills"]),
                 "opencode" => spec.env.iter().any(|(name, value)| {
                     name == "OPENCODE_CONFIG_CONTENT"

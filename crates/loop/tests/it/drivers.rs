@@ -10,7 +10,7 @@ use anyhow::{Context, ensure};
 use ot_agents::mcp::{BrowserMcp, run_browser_system_prompt};
 use ot_agents::{
     AccountResolver, AgentDriver, AgentEvent, CommandSpec, Decoder, DriverCapabilities, Outcome,
-    RunRequest,
+    RunRequest, Session,
 };
 use ot_jobs::{Handler, Jobs};
 use ot_loop::{
@@ -39,6 +39,8 @@ pub(crate) struct Fake {
     /// Shell run in the worktree during each turn, before it reports.
     during: &'static str,
     requests: Mutex<Vec<RunRequest>>,
+    /// The sessions it was told to forget, in order.
+    forgotten: Mutex<Vec<String>>,
 }
 
 impl Fake {
@@ -49,6 +51,7 @@ impl Fake {
             mcp: false,
             during: "",
             requests: Mutex::new(Vec::new()),
+            forgotten: Mutex::new(Vec::new()),
         })
     }
 
@@ -60,11 +63,16 @@ impl Fake {
             mcp: true,
             during,
             requests: Mutex::new(Vec::new()),
+            forgotten: Mutex::new(Vec::new()),
         })
     }
 
     pub(crate) fn requests(&self) -> Vec<RunRequest> {
         self.requests.lock().map(|r| r.clone()).unwrap_or_default()
+    }
+
+    pub(crate) fn forgotten(&self) -> Vec<String> {
+        self.forgotten.lock().map(|f| f.clone()).unwrap_or_default()
     }
 }
 
@@ -110,6 +118,13 @@ impl AgentDriver for Fake {
             cwd: request.cwd.clone(),
             env: Vec::new(),
         })
+    }
+
+    fn forget_session(&self, session_id: &str) -> std::io::Result<()> {
+        if let Ok(mut forgotten) = self.forgotten.lock() {
+            forgotten.push(session_id.to_owned());
+        }
+        Ok(())
     }
 
     fn decoder(&self) -> Box<dyn Decoder> {
@@ -472,6 +487,7 @@ async fn a_projects_context_is_in_every_task_prompt() -> anyhow::Result<()> {
         mcp: false,
         during: "echo changed >> spec.md",
         requests: Mutex::new(Vec::new()),
+        forgotten: Mutex::new(Vec::new()),
     });
     let (run, result) = fx.run(plan, "codex", fake.clone(), None).await?;
     result.map_err(|err| anyhow::anyhow!("{err:?}"))?;
@@ -547,6 +563,30 @@ async fn a_runs_agent_session_leads_back_to_the_run() -> anyhow::Result<()> {
     assert_eq!((link.id, link.plan_id), (run.id, plan));
     assert_eq!(link.plan_title, "Route");
     assert_eq!(other.run, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_runs_sessions_are_forgotten_when_it_ends() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let plan = fx.plan("spike", None).await?;
+    let fake = Fake::new("codex", None);
+    let (_, result) = fx.run(plan, "codex", Arc::clone(&fake) as _, None).await?;
+    result.map_err(|err| anyhow::anyhow!("{err:?}"))?;
+    // Each session a turn ran in, by the id OT gave it, once: what a driver keeps for it (a
+    // Hermes home with a copy of the keys, a Cline thread's transcripts) goes with the run.
+    let mut asked: Vec<String> = Vec::new();
+    for request in fake.requests() {
+        let id = match request.session {
+            Session::New(id) | Session::Fork { new: id, .. } => id.to_string(),
+            Session::Resume(id) => id,
+        };
+        if !asked.contains(&id) {
+            asked.push(id);
+        }
+    }
+    assert!(!asked.is_empty());
+    assert_eq!(fake.forgotten(), asked);
     Ok(())
 }
 

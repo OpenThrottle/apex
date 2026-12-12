@@ -207,13 +207,50 @@ fn version_line(output: &CommandOutput) -> Option<String> {
         .map(|line| line.chars().take(VERSION_MAX).collect())
 }
 
-/// Why `driver` cannot run now: what [`AgentDriver::unavailable`] says, else what its installed
-/// CLI's `version` rules out ([`AgentDriver::unsupported_version`]).
+/// Why `driver` cannot run now: what [`AgentDriver::unavailable`] says, else, when its CLI was
+/// `found`, what its `version` rules out ([`version_refusal`]).
 #[must_use]
-pub fn unavailable(driver: &dyn AgentDriver, version: Option<&str>) -> Option<String> {
+pub fn unavailable(driver: &dyn AgentDriver, found: bool, version: Option<&str>) -> Option<String> {
     driver
         .unavailable()
-        .or_else(|| version.and_then(|version| driver.unsupported_version(version)))
+        .or_else(|| found.then(|| version_refusal(driver, version)).flatten())
+}
+
+/// Why `driver`'s installed CLI, whose `--version` printed `version` (`None` when it could not be
+/// read), must not run: [`AgentDriver::unsupported_version`], else
+/// [`AgentDriver::unreadable_version`]. `None` lets the run start.
+#[must_use]
+pub fn version_refusal(driver: &dyn AgentDriver, version: Option<&str>) -> Option<String> {
+    match version {
+        Some(version) => driver.unsupported_version(version),
+        None => driver.unreadable_version(),
+    }
+}
+
+/// What the CLI at `path` prints for its version (its first line), run with the environment a run
+/// would get; `None` for a driver that runs no CLI, or when it cannot be read.
+pub async fn version<H: Host>(host: &H, driver: &dyn AgentDriver, path: &Path) -> Option<String> {
+    let binary = driver.binary()?;
+    let env = run_env(host, driver);
+    host.run(path, binary.version_args, &env, VERSION_TIMEOUT)
+        .await
+        .and_then(|output| version_line(&output))
+}
+
+/// Why a run on `driver`, whose CLI is at `path`, must not start, by that CLI's version
+/// ([`version_refusal`]); `None` when it may, when the driver is not
+/// [`AgentDriver::version_gated`] (nothing is spawned), or when the CLI is not installed (the run
+/// fails to start on its own).
+pub async fn refused_version<H: Host>(
+    host: &H,
+    driver: &dyn AgentDriver,
+    path: Option<&Path>,
+) -> Option<String> {
+    if !driver.version_gated() {
+        return None;
+    }
+    let version = version(host, driver, path?).await;
+    version_refusal(driver, version.as_deref())
 }
 
 /// Where Codex keeps `auth.json`: `$CODEX_HOME`, else `~/.codex`, as the child would see them.
@@ -240,12 +277,9 @@ pub async fn inspect<H: Host>(
     let installed = path.is_some() || binary.is_none();
     let env = run_env(host, driver);
 
-    let version = match (&path, &binary) {
-        (Some(path), Some(binary)) => host
-            .run(path, binary.version_args, &env, VERSION_TIMEOUT)
-            .await
-            .and_then(|output| version_line(&output)),
-        _ => None,
+    let version = match &path {
+        Some(path) => version(host, driver, path).await,
+        None => None,
     };
     if let Some(path) = &path
         && !driver.models_command().is_empty()
@@ -260,6 +294,7 @@ pub async fn inspect<H: Host>(
     } else {
         AgentAccount::unattributed(UnattributedReason::ProbeFailed)
     };
+    let path_found = path.is_some() && binary.is_some();
     AgentStatus {
         id: capabilities.id,
         name: capabilities.name,
@@ -279,7 +314,7 @@ pub async fn inspect<H: Host>(
                     .map(|c| (*c).to_owned())
                     .collect(),
             }),
-        unavailable: unavailable(driver, version.as_deref()),
+        unavailable: unavailable(driver, path_found, version.as_deref()),
         version,
     }
 }
@@ -489,7 +524,11 @@ impl StatusCache {
         let (at, status) = entries.get(key)?;
         // What is in the way of a run changes without the CLI or the account changing.
         (at.elapsed() < TTL).then(|| AgentStatus {
-            unavailable: unavailable(driver, status.version.as_deref()),
+            unavailable: unavailable(
+                driver,
+                status.path.is_some() && driver.binary().is_some(),
+                status.version.as_deref(),
+            ),
             ..status.clone()
         })
     }

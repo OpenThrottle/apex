@@ -1,7 +1,8 @@
 //! A real `cursor-agent` turn and a resumed one, with the machine's own Cursor login (or `CURSOR_API_KEY`).
 //!
 //! Spends a little usage, so it is ignored by default:
-//! `cargo nextest run -p ot-agents --run-ignored only -E 'test(/^live_cursor::/)'`.
+//! `cargo nextest run --workspace --run-ignored only -E 'package(ot-agents) & test(/^live_cursor::/)'`
+//! (versions and setup: `crates/AGENTS.md`, *Live driver tests*).
 
 use ot_agents::cursor::CursorDriver;
 use ot_agents::{AgentDriver, AgentEvent, Outcome, RunRequest, Session};
