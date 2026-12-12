@@ -242,10 +242,11 @@ fn drive(
             .env("OT_APP_OPEN_TASK", task)
             .env("OT_APP_TASK_TAB", "changes");
     }
+    crate::process_group::own_group(&mut launch);
     let mut child = launch.spawn().context("launching the app")?;
+    crate::process_group::register(&child);
     let result = watch(&mut child, &log_path, helper, &markers, out);
-    let _ = child.kill();
-    let _ = child.wait();
+    crate::process_group::kill_group(&mut child);
     result
 }
 

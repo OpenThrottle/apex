@@ -55,8 +55,7 @@ pub(crate) struct Sandbox {
 impl Sandbox {
     /// Stop the daemon. The sandbox's files stay.
     pub(crate) fn stop(mut self) {
-        let _ = self.daemon.kill();
-        let _ = self.daemon.wait();
+        crate::process_group::kill_group(&mut self.daemon);
     }
 }
 
@@ -111,6 +110,7 @@ pub(crate) fn start(binaries: &Binaries, fresh: bool) -> anyhow::Result<Sandbox>
         &log,
         "fake",
         &["--scripted-driver", "--model-dir", &model_dir],
+        true,
     )?;
     match seed(&binaries.ot, &socket, &repo) {
         Ok(seeded) => Ok(Sandbox {
@@ -120,8 +120,7 @@ pub(crate) fn start(binaries: &Binaries, fresh: bool) -> anyhow::Result<Sandbox>
             daemon,
         }),
         Err(err) => {
-            let _ = daemon.kill();
-            let _ = daemon.wait();
+            crate::process_group::kill_group(&mut daemon);
             Err(err.context(format!("seeding the sandbox; see {}", log.display())))
         }
     }
