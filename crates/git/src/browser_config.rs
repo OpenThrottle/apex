@@ -137,12 +137,11 @@ mod tests {
         Ok(())
     }
 
+    /// Which sites it names is up to whoever edits it: only that every entry is usable is checked.
     #[test]
-    fn this_repositorys_own_file_names_claude_ai() {
-        assert_eq!(
-            parse(include_str!("../../../.openthrottle/browser.json")),
-            Ok(strings(&["claude.ai"]))
-        );
+    fn this_repositorys_own_file_is_valid() {
+        let sites = parse(include_str!("../../../.openthrottle/browser.json"));
+        assert!(sites.as_ref().is_ok_and(|s| !s.is_empty()), "{sites:?}");
     }
 
     #[test]
