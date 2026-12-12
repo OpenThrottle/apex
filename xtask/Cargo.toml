@@ -19,6 +19,7 @@ ot-design-tokens.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
+nix.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
 toml.workspace = true

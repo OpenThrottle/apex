@@ -13,6 +13,7 @@ mod local_signing;
 mod package;
 mod package_dioxus;
 mod port_palettes;
+mod process_group;
 mod profile_app;
 mod spacing;
 mod sqlx_prepare;

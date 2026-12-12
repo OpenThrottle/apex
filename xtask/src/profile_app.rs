@@ -363,7 +363,15 @@ pub(crate) fn run(root: &Path, options: &Options) -> anyhow::Result<()> {
 
     let socket = sandbox.join("data/otd.sock");
     let daemon_log = sandbox.join("otd.log");
-    let mut daemon = start_daemon(&otd, &sandbox, &socket, &daemon_log, &options.forge, &[])?;
+    let mut daemon = start_daemon(
+        &otd,
+        &sandbox,
+        &socket,
+        &daemon_log,
+        &options.forge,
+        &[],
+        false,
+    )?;
     if let Err(err) = settle_index(&db, options.no_settle).and_then(|()| {
         if reuse || options.no_settle {
             return Ok(());
@@ -549,9 +557,14 @@ pub(crate) fn start_daemon(
     log: &Path,
     forge: &str,
     extra: &[&str],
+    own_group: bool,
 ) -> anyhow::Result<Child> {
     let output = fs::File::create(log).context("creating the daemon's log")?;
-    let child = Command::new(otd)
+    let mut command = Command::new(otd);
+    if own_group {
+        crate::process_group::own_group(&mut command);
+    }
+    let mut child = command
         .arg("--db")
         .arg(sandbox.join("data/otd.db"))
         .arg("--socket")
@@ -572,9 +585,15 @@ pub(crate) fn start_daemon(
         .stderr(output)
         .spawn()
         .with_context(|| format!("starting {}", otd.display()))?;
+    if own_group {
+        crate::process_group::register(&child);
+    }
     let started = Instant::now();
     while UnixStream::connect(socket).is_err() {
         if started.elapsed() > Duration::from_secs(60) {
+            if own_group {
+                crate::process_group::kill_group(&mut child);
+            }
             bail!(
                 "otd did not open {} within 60 s; see {}",
                 socket.display(),

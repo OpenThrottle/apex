@@ -9313,6 +9313,7 @@ dependencies = [
  "anyhow",
  "cargo_metadata",
  "clap",
+ "nix 0.31.4",
  "ot-design-tokens",
  "rustc-demangle",
  "serde",
