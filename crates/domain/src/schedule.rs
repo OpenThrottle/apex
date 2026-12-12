@@ -185,6 +185,10 @@ pub enum Workspace {
     NewWorktree {
         repository_id: RepositoryId,
         base_branch: Option<String>,
+        /// More repositories that get a worktree on the same branch each run (OT plan a2a61f62,
+        /// decision 7). Absent in a schedule stored before, which reads as none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        additional_repositories: Vec<WorktreeRepository>,
     },
 }
 

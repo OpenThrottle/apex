@@ -164,6 +164,7 @@ async fn create_refuses_what_cannot_work() -> anyhow::Result<()> {
     chat_in_worktree.workspace = Workspace::NewWorktree {
         repository_id: world.repository,
         base_branch: None,
+        additional_repositories: Vec::new(),
     };
     let err = store
         .create_schedule(new(chat_in_worktree), NOW)
@@ -176,6 +177,7 @@ async fn create_refuses_what_cannot_work() -> anyhow::Result<()> {
     unknown_repo.workspace = Workspace::NewWorktree {
         repository_id: ghost,
         base_branch: None,
+        additional_repositories: Vec::new(),
     };
     let err = store
         .create_schedule(new(unknown_repo), NOW)
@@ -657,6 +659,10 @@ async fn a_continuing_chat_is_reused_and_queues_behind_a_running_turn() -> anyho
 async fn a_new_worktree_run_carries_its_request() -> anyhow::Result<()> {
     let (_dir, store) = store().await?;
     let world = world(&store).await?;
+    let more = vec![ot_api::domain::WorktreeRepository {
+        repository_id: ot_api::domain::RepositoryId::new_v7(),
+        base: Some("main".to_owned()),
+    }];
     let schedule = make(
         &store,
         ScheduleDraft {
@@ -664,11 +670,18 @@ async fn a_new_worktree_run_carries_its_request() -> anyhow::Result<()> {
             workspace: Workspace::NewWorktree {
                 repository_id: world.repository,
                 base_branch: Some("develop".to_owned()),
+                additional_repositories: more.clone(),
             },
             ..every_30_minutes(&world)
         },
     )
     .await?;
+    let reread = store.get_schedule(schedule.id).await?;
+    assert_eq!(
+        reread.map(|s| s.draft.workspace),
+        Some(schedule.draft.workspace.clone()),
+        "the extra repositories persist"
+    );
     let fired = store
         .fire_schedule(schedule.id, ScheduleRunTrigger::Schedule, NOW, NOW)
         .await?;
@@ -682,6 +695,7 @@ async fn a_new_worktree_run_carries_its_request() -> anyhow::Result<()> {
     assert_eq!(request.repository_id, world.repository);
     assert_eq!(request.base.as_deref(), Some("develop"));
     assert_eq!(request.branch, "schedule/triage/20261201-1200");
+    assert_eq!(request.additional_repositories, more);
 
     // The runner records the worktree once it exists.
     let run = store
@@ -1126,6 +1140,7 @@ async fn an_agent_may_not_use_full_access_and_is_capped() -> anyhow::Result<()> 
         workspace: Workspace::NewWorktree {
             repository_id: world.repository,
             base_branch: None,
+            additional_repositories: Vec::new(),
         },
         ..draft(&world)
     };

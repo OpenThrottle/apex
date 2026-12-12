@@ -127,7 +127,7 @@ pub(crate) const AGENT_LAUNCH: &[&str] = &[
     // Adding a spec, design or thread to a project's context (plan 3ec070a7).
     "project.context.create",
     // Project folders (OT plan a2a61f62): adding, importing and rescanning. Removing a folder,
-    // rewinding, committing, pushing and the worktree commands stay the user's.
+    // committing, pushing and the worktree commands stay the user's.
     "project.addFolder",
     "project.importWorkspace",
     "project.rescanFolders",
@@ -159,6 +159,9 @@ pub(crate) const AGENT_FULL: &[&str] = &[
     "scheduling.update",
     "scheduling.delete",
     "scheduling.runNow",
+    // Rewinding a chat discards the work since a turn (OT plan a2a61f62); `ot-mcp` asks for the
+    // token of a fresh preview first.
+    "chat.rewind",
 ];
 
 /// Whether an agent of `tier` may call `method`.
@@ -252,7 +255,6 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "chat.rename",
     "chat.restart",
     "chat.restore",
-    "chat.rewind",
     // "Always allow in this thread" is the user's own grant, and revoking it theirs.
     "chat.rules.list",
     "chat.rules.revoke",
@@ -562,7 +564,6 @@ mod tests {
             "scheduling.approve",
             "scheduling.removeWorktrees",
             "scheduling.pruneBranches",
-            "chat.rewind",
             "project.removeFolder",
             "project.context.delete",
             "project.context.update",

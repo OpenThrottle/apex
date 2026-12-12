@@ -116,6 +116,9 @@ pub struct RepositoryChoiceView {
     pub id: String,
     pub name: String,
     pub remote_url: Option<String>,
+    /// Every checkout of it is gone from disk (only the schedule editor can show one, as the
+    /// schedule's current selection).
+    pub missing: bool,
 }
 
 impl RepositoryChoiceView {
@@ -124,6 +127,7 @@ impl RepositoryChoiceView {
             id: repository.id.to_string(),
             name: repository.name.clone(),
             remote_url: repository.remote_url.clone(),
+            missing: false,
         }
     }
 }

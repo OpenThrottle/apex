@@ -494,7 +494,11 @@ fn Workspace(view: ScheduleEditorView) -> Element {
         .map(|r| {
             (
                 r.id.clone(),
-                r.name.clone(),
+                if r.missing {
+                    format!("{} (missing)", r.name)
+                } else {
+                    r.name.clone()
+                },
                 view.selected_repository_id.as_deref() == Some(r.id.as_str()),
                 true,
             )
@@ -559,6 +563,39 @@ fn Workspace(view: ScheduleEditorView) -> Element {
                         send(Intent::SetScheduleRepository { repository_id: value });
                     }
                 },
+            }
+        }
+        if !view.additional_repositories.is_empty() {
+            Prop {
+                label: "Also in the worktree",
+                note: "Each run also gets a worktree of these repositories, on the same branch.".to_owned(),
+                div { class: "target-groups",
+                    for option in view.additional_repositories.iter().cloned() {
+                        {
+                            let toggle_id = option.id.clone();
+                            rsx! {
+                                div { key: "{option.id}", class: "target-row",
+                                    label { class: "target-label",
+                                        input {
+                                            r#type: "checkbox",
+                                            checked: option.selected,
+                                            aria_label: "{option.name}",
+                                            onchange: move |_| send(Intent::ToggleScheduleAdditionalRepository {
+                                                repository_id: toggle_id.clone(),
+                                            }),
+                                        }
+                                        span { class: "target-text",
+                                            span { class: "target-display", "{option.name}" }
+                                        }
+                                    }
+                                    if option.missing {
+                                        span { class: "tag", "Missing" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
         if !view.workspaces.is_empty() {

@@ -2104,6 +2104,7 @@ mod tests {
         one.schedule.draft.workspace = Workspace::NewWorktree {
             repository_id,
             base_branch: None,
+            additional_repositories: Vec::new(),
         };
         one.schedule.draft.keep_worktrees = 5;
         one.schedule.draft.keep_days = Some(30);
@@ -2128,6 +2129,7 @@ mod tests {
         one.schedule.draft.workspace = Workspace::NewWorktree {
             repository_id,
             base_branch: Some("release".to_owned()),
+            additional_repositories: Vec::new(),
         };
         let v = view_with(&screen(Some(one)), &catalog, None);
         assert_eq!(
@@ -2345,6 +2347,7 @@ mod tests {
         one.schedule.draft.workspace = Workspace::NewWorktree {
             repository_id: RepositoryId::new_v7(),
             base_branch: None,
+            additional_repositories: Vec::new(),
         };
         one.schedule.draft.keep_worktrees = 3;
         one.schedule.draft.keep_days = Some(10);

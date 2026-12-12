@@ -134,6 +134,7 @@ impl World {
                         workspace: Workspace::NewWorktree {
                             repository_id: self.repository,
                             base_branch: base_branch.map(str::to_owned),
+                            additional_repositories: Vec::new(),
                         },
                         spec: ScheduleSpec::AtTime {
                             time: "09:00".to_owned(),

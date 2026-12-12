@@ -365,6 +365,12 @@ impl App {
                 Ok(id) => self.schedule_editor_intent(E::RepositorySelected(id)),
                 Err(_) => Vec::new(),
             },
+            Intent::ToggleScheduleAdditionalRepository { repository_id } => {
+                match repository_id.parse() {
+                    Ok(id) => self.schedule_editor_intent(E::AdditionalRepositoryToggled(id)),
+                    Err(_) => Vec::new(),
+                }
+            }
             Intent::SetScheduleWorkspace { checkout_id } => {
                 match checkout_id.map(|text| text.parse()) {
                     Some(Ok(id)) => self.schedule_editor_intent(E::WorkspaceSelected(Some(id))),

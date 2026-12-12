@@ -844,3 +844,66 @@ async fn end_snapshot_refs_go_wherever_the_start_snapshot_refs_do() -> anyhow::R
     assert!(store.chat_snapshots(chat.id).await?.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn deleting_a_chat_removes_its_snapshot_refs_and_rows() -> anyhow::Result<()> {
+    let w = World::new().await?;
+    let (repos, chat, _turn1, _turn2) = three_checkouts_over_two_turns(&w, true).await?;
+    for repo in &repos {
+        assert!(!snapshot_refs(&repo.primary)?.is_empty());
+    }
+    w.service.chat_delete(chat.id).await?;
+    for repo in &repos {
+        assert!(snapshot_refs(&repo.primary)?.is_empty());
+    }
+    assert!(w.service.store().chat_snapshots(chat.id).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_sweep_cleans_the_snapshots_of_chats_deleted_before() -> anyhow::Result<()> {
+    let w = World::new().await?;
+    let (repos, chat, _turn1, _turn2) = three_checkouts_over_two_turns(&w, true).await?;
+    // Deleted straight in the store, as before deletion pruned snapshots.
+    w.service.store().delete_chat(chat.id).await?;
+    for repo in &repos {
+        assert!(!snapshot_refs(&repo.primary)?.is_empty());
+    }
+    assert_eq!(w.service.sweep_deleted_chat_snapshots().await, 1);
+    for repo in &repos {
+        assert!(snapshot_refs(&repo.primary)?.is_empty());
+    }
+    assert!(w.service.store().chat_snapshots(chat.id).await?.is_empty());
+    assert_eq!(w.service.sweep_deleted_chat_snapshots().await, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn after_a_rewind_the_restored_tree_is_the_baseline_for_outside_changes() -> anyhow::Result<()>
+{
+    let w = World::new().await?;
+    let (repos, chat, _turn1, turn2) = three_checkouts_over_two_turns(&w, true).await?;
+    let before = w.preview(&chat, &turn2).await?;
+    assert!(before.repos.iter().all(|r| r.outside_changes.is_empty()));
+
+    let result = w.rewind(&chat, &turn2, false, true).await?;
+    assert!(result.applied, "{result:?}");
+    assert_eq!(
+        read(&repos[0].primary, "agent.txt").as_deref(),
+        Some("one\n")
+    );
+
+    // The restored tree differs from the rewound turn's end, yet nothing is outside.
+    let after = w.preview(&chat, &turn2).await?;
+    for repo in &after.repos {
+        assert_eq!(repo.problem, None, "{repo:?}");
+        assert!(repo.outside_changes.is_empty(), "{repo:?}");
+    }
+
+    // A hand edit after the rewind still shows.
+    write(&repos[1].primary, "a.txt", "by hand")?;
+    let after = w.preview(&chat, &turn2).await?;
+    assert_eq!(after.repos[1].outside_changes, vec!["a.txt".to_owned()]);
+    assert!(after.repos[0].outside_changes.is_empty());
+    Ok(())
+}

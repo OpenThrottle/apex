@@ -111,6 +111,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "reopen_issue",
     "reorder_plan_tasks",
     "rescan_project_folders",
+    "rewind_chat",
     "rewind_chat_preview",
     "semantic_search",
     "set_issue_assignees",
@@ -522,10 +523,9 @@ async fn every_tool() -> anyhow::Result<()> {
         );
     }
 
-    // Nothing here commits, pushes, rewinds, approves or runs a worktree command: an agent
-    // reads changes and previews a rewind, and the user does the rest.
+    // Nothing here commits, pushes, approves or runs a worktree command: an agent reads changes
+    // and may rewind (behind a preview's token), and the user does the rest.
     for banned in [
-        "rewind_chat",
         "remove_project_folder",
         "add_chat_repositories",
         "commit_chat",
@@ -2340,6 +2340,23 @@ async fn every_tool() -> anyhow::Result<()> {
         .await?;
     assert_eq!(str_at(&preview, "/turnId")?, sent_turn);
     assert!(preview["repos"].is_array(), "{preview}");
+    let token = str_at(&preview, "/rewindToken")?;
+    // A rewind needs the token of a preview of this very turn.
+    let refused = s
+        .err(
+            "rewind_chat",
+            json!({ "chatId": chat.id.to_string(), "turnId": sent_turn, "rewindToken": "0000" }),
+        )
+        .await?;
+    assert!(refused.contains("rewindToken"), "{refused}");
+    if !preview["blocked"].is_null() {
+        // With the right token the daemon's own refusal comes through, and nothing is rewound.
+        s.err(
+            "rewind_chat",
+            json!({ "chatId": chat.id.to_string(), "turnId": sent_turn, "rewindToken": token }),
+        )
+        .await?;
+    }
     s.err(
         "rewind_chat_preview",
         json!({ "chatId": chat.id.to_string(), "turnId": "00000000-0000-4000-8000-000000000000" }),

@@ -554,12 +554,13 @@ impl Store {
             Workspace::NewWorktree {
                 repository_id,
                 base_branch,
+                additional_repositories,
             } => {
                 let request = WorktreeRequest {
                     repository_id: *repository_id,
                     base: base_branch.clone(),
                     branch: worktree_branch(&draft.name, &draft.timezone, now)?,
-                    additional_repositories: Vec::new(),
+                    additional_repositories: additional_repositories.clone(),
                 };
                 let json = serde_json::to_string(&request).map_err(StoreError::corrupt)?;
                 (Vec::new(), None, Some(json))

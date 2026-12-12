@@ -82,28 +82,29 @@ use ot_app_core::{
     RepositoryOpenWorkView, RepositoryProjectChoiceView, RepositoryPropertiesView,
     RepositoryRowView, RepositorySkillDetailView, RepositorySkillsInput, RepositorySkillsView,
     RepositoryTab, RepositoryTabView, RouteToolbarView, RowAction, RowActionView, RunBannerView,
-    RunConfigView, RunRowView, RunView, ScheduleAccessChoiceView, ScheduleDeleteConfirmView,
-    ScheduleDestinationChoiceView, ScheduleDetailInput, ScheduleDetailTab, ScheduleDetailView,
-    ScheduleEditorView, ScheduleExample, ScheduleExampleView, ScheduleGroupView,
-    ScheduleHistoryCellView, ScheduleInspectorSectionView, ScheduleKind, ScheduleKindChoiceView,
-    ScheduleMentionedFileView, ScheduleNoteView, SchedulePromptView, ScheduleRowView,
-    ScheduleRunRowView, ScheduleRunsEmptyView, ScheduleRunsWarningView,
-    ScheduleWorkspaceChoiceView, ScheduleWorktreeConfirmView, ScheduleWorktreeRowView,
-    ScheduleWorktreesTabView, ScheduledEmptyKind, ScheduledEmptyView, ScheduledFilterChoiceView,
-    ScheduledFilterKind, ScheduledFilterView, ScheduledGroup, ScheduledGroupBy,
-    ScheduledGroupChoiceView, ScheduledInput, ScheduledSort, ScheduledSortChoiceView, ScheduledTab,
-    ScheduledView, ScheduledWorktreeGroupView, ScheduledWorktreeInput, ScheduledWorktreeRowView,
-    ScheduledWorktreesView, ScopedChatsView, ScreenProblem, ScreenView, SearchGroupView,
-    SearchHitView, SearchView, SegmentView, SessionActionView, SessionCommand, SessionDividerKind,
-    SessionDividerView, SessionView, SettingsGroup, SettingsGroupEntry, SettingsPage,
-    SettingsPageEntry, SettingsReveal, SettingsView, SetupCell, SetupCellView, SkillActivityView,
-    SkillAgentBadgeView, SkillAgentCountView, SkillAgentUsageView, SkillAttentionView,
-    SkillCallRowView, SkillCallsTabView, SkillCallsView, SkillChartView, SkillChip,
-    SkillChipChoiceView, SkillChipView, SkillChoiceBlockView, SkillCompareView,
-    SkillComparedFileView, SkillContentKind, SkillContentView, SkillCopyDifferenceView,
-    SkillCountView, SkillDayBarView, SkillDaySegmentView, SkillFieldView, SkillFileRowView,
-    SkillFileView, SkillFlagView, SkillGroupKind, SkillGroupView, SkillLegendView,
-    SkillLibraryGroupBy, SkillLibraryGroupChoiceView, SkillLibraryGroupView, SkillLibraryInput,
+    RunConfigView, RunRowView, RunView, ScheduleAccessChoiceView, ScheduleAdditionalRepositoryView,
+    ScheduleDeleteConfirmView, ScheduleDestinationChoiceView, ScheduleDetailInput,
+    ScheduleDetailTab, ScheduleDetailView, ScheduleEditorView, ScheduleExample,
+    ScheduleExampleView, ScheduleGroupView, ScheduleHistoryCellView, ScheduleInspectorSectionView,
+    ScheduleKind, ScheduleKindChoiceView, ScheduleMentionedFileView, ScheduleNoteView,
+    SchedulePromptView, ScheduleRowView, ScheduleRunRowView, ScheduleRunsEmptyView,
+    ScheduleRunsWarningView, ScheduleWorkspaceChoiceView, ScheduleWorktreeConfirmView,
+    ScheduleWorktreeRowView, ScheduleWorktreesTabView, ScheduledEmptyKind, ScheduledEmptyView,
+    ScheduledFilterChoiceView, ScheduledFilterKind, ScheduledFilterView, ScheduledGroup,
+    ScheduledGroupBy, ScheduledGroupChoiceView, ScheduledInput, ScheduledSort,
+    ScheduledSortChoiceView, ScheduledTab, ScheduledView, ScheduledWorktreeGroupView,
+    ScheduledWorktreeInput, ScheduledWorktreeRowView, ScheduledWorktreesView, ScopedChatsView,
+    ScreenProblem, ScreenView, SearchGroupView, SearchHitView, SearchView, SegmentView,
+    SessionActionView, SessionCommand, SessionDividerKind, SessionDividerView, SessionView,
+    SettingsGroup, SettingsGroupEntry, SettingsPage, SettingsPageEntry, SettingsReveal,
+    SettingsView, SetupCell, SetupCellView, SkillActivityView, SkillAgentBadgeView,
+    SkillAgentCountView, SkillAgentUsageView, SkillAttentionView, SkillCallRowView,
+    SkillCallsTabView, SkillCallsView, SkillChartView, SkillChip, SkillChipChoiceView,
+    SkillChipView, SkillChoiceBlockView, SkillCompareView, SkillComparedFileView, SkillContentKind,
+    SkillContentView, SkillCopyDifferenceView, SkillCountView, SkillDayBarView,
+    SkillDaySegmentView, SkillFieldView, SkillFileRowView, SkillFileView, SkillFlagView,
+    SkillGroupKind, SkillGroupView, SkillLegendView, SkillLibraryGroupBy,
+    SkillLibraryGroupChoiceView, SkillLibraryGroupView, SkillLibraryInput,
     SkillLibraryInspectorView, SkillLibraryRowView, SkillLibrarySort, SkillLibrarySortChoiceView,
     SkillLibraryTab, SkillLibraryTabView, SkillLibraryView, SkillLocationView, SkillModeChoiceView,
     SkillOutcomeRowView, SkillPageInspectorView, SkillPageMetaView, SkillPageTab, SkillPageTabView,
@@ -1899,6 +1900,9 @@ pub enum Intent {
     SetScheduleRepository {
         repository_id: String,
     },
+    ToggleScheduleAdditionalRepository {
+        repository_id: String,
+    },
     SetScheduleWorkspace {
         checkout_id: Option<String>,
     },
@@ -2431,6 +2435,14 @@ pub struct MisfireChoiceView {
 }
 
 #[uniffi::remote(Record)]
+pub struct ScheduleAdditionalRepositoryView {
+    pub id: String,
+    pub name: String,
+    pub selected: bool,
+    pub missing: bool,
+}
+
+#[uniffi::remote(Record)]
 pub struct ScheduleWorkspaceChoiceView {
     pub checkout_id: Option<String>,
     pub label: String,
@@ -2470,6 +2482,7 @@ pub struct ScheduleEditorView {
     pub no_project_selected: bool,
     pub repositories: Vec<RepositoryChoiceView>,
     pub selected_repository_id: Option<String>,
+    pub additional_repositories: Vec<ScheduleAdditionalRepositoryView>,
     pub workspaces: Vec<ScheduleWorkspaceChoiceView>,
     pub workspace_error: Option<String>,
     pub show_base_branch: bool,
@@ -4672,6 +4685,7 @@ pub struct RepositoryChoiceView {
     pub id: String,
     pub name: String,
     pub remote_url: Option<String>,
+    pub missing: bool,
 }
 
 #[uniffi::remote(Record)]

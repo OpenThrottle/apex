@@ -278,6 +278,7 @@ impl MemoryDaemon {
                     Workspace::NewWorktree {
                         repository_id: apex,
                         base_branch: None,
+                        additional_repositories: Vec::new(),
                     },
                     Destination::NewChat,
                     ChatAccess::FullAccess,
@@ -298,6 +299,7 @@ impl MemoryDaemon {
                         Workspace::NewWorktree {
                             repository_id: apex,
                             base_branch: None,
+                            additional_repositories: Vec::new(),
                         },
                         |checkout_id| Workspace::Checkout {
                             repository_id: apex,
@@ -322,6 +324,7 @@ impl MemoryDaemon {
                     Workspace::NewWorktree {
                         repository_id: apex,
                         base_branch: Some("main".to_owned()),
+                        additional_repositories: Vec::new(),
                     },
                     Destination::NewChat,
                     ChatAccess::Supervised,
@@ -340,6 +343,7 @@ impl MemoryDaemon {
                     Workspace::NewWorktree {
                         repository_id: apex,
                         base_branch: None,
+                        additional_repositories: Vec::new(),
                     },
                     Destination::NewChat,
                     ChatAccess::Supervised,
@@ -361,6 +365,7 @@ impl MemoryDaemon {
                         Workspace::NewWorktree {
                             repository_id: apex,
                             base_branch: None,
+                            additional_repositories: Vec::new(),
                         },
                         |checkout_id| Workspace::Checkout {
                             repository_id: apex,
