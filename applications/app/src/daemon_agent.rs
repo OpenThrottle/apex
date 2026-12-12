@@ -314,6 +314,8 @@ impl Agent {
     fn until_answered(&self, mut registered: bool) {
         let began = Instant::now();
         let mut round = 0;
+        // Whether a kickstart or a re-register ran, so the answer names the process that answered.
+        let mut recovered = false;
         loop {
             for step in plan::steps(round, registered) {
                 if self.replaced() {
@@ -327,8 +329,15 @@ impl Agent {
                 match step {
                     plan::Step::Wait(seconds) => {
                         if self.answers_within(Duration::from_secs_f64(seconds)) {
+                            let pid = if recovered {
+                                launchd_pid(&self.label)
+                                    .map(|pid| format!(", pid {pid}"))
+                                    .unwrap_or_default()
+                            } else {
+                                String::new()
+                            };
                             eprintln!(
-                                "ot-app: the daemon answered after {:?}, round {round}",
+                                "ot-app: the daemon answered after {:?}, round {round}{pid}",
                                 began.elapsed()
                             );
                             self.refresh();
@@ -336,11 +345,23 @@ impl Agent {
                             return;
                         }
                     }
-                    plan::Step::Kickstart => kickstart(&self.label),
+                    plan::Step::Kickstart => {
+                        let pid = launchd_pid(&self.label);
+                        eprintln!("{}", plan::recovery_line(step, round, began.elapsed(), pid));
+                        kickstart(&self.label);
+                        recovered = true;
+                    }
                     plan::Step::Reregister => {
+                        let pid = launchd_pid(&self.label);
+                        eprintln!("{}", plan::recovery_line(step, round, began.elapsed(), pid));
                         self.unregister();
+                        // A process launchd still ran was stopped, and its runs with it.
+                        if let Some(pid) = pid {
+                            ot_ui::report_daemon_replaced(pid);
+                        }
                         self.register();
                         registered = true;
+                        recovered = true;
                     }
                 }
             }
@@ -450,27 +471,99 @@ fn kickstart(label: &str) {
     // SAFETY: getuid has no preconditions.
     let uid = unsafe { libc::getuid() };
     let target = format!("gui/{uid}/{label}");
-    let Ok(mut child) = Command::new("/bin/launchctl")
+    let mut child = match Command::new("/bin/launchctl")
         .args(["kickstart", &target])
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
-    else {
-        return;
+    {
+        Ok(child) => child,
+        Err(err) => {
+            eprintln!("ot-app: launchctl kickstart could not start: {err}");
+            return;
+        }
+    };
+    // Read on a thread so a launchctl that never exits cannot hold this one past the deadline.
+    let (sent, said) = mpsc::channel();
+    if let Some(mut stderr) = child.stderr.take() {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = std::io::Read::read_to_string(&mut stderr, &mut text);
+            let _ = sent.send(text);
+        });
+    }
+    let stderr = || {
+        said.recv_timeout(Duration::from_millis(200))
+            .map(|text| text.trim().to_owned())
+            .unwrap_or_default()
     };
     let deadline = Instant::now() + Duration::from_secs_f64(plan::KICKSTART_LIMIT);
     while Instant::now() < deadline {
-        if matches!(child.try_wait(), Ok(Some(_))) {
-            return;
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => {
+                eprintln!("ot-app: launchctl kickstart exited with {status}");
+                return;
+            }
+            Ok(Some(status)) => {
+                eprintln!(
+                    "ot-app: launchctl kickstart exited with {status}: {}",
+                    stderr()
+                );
+                return;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(err) => {
+                eprintln!("ot-app: launchctl kickstart: {err}");
+                break;
+            }
         }
-        std::thread::sleep(Duration::from_millis(50));
     }
     let _ = child.kill();
     let _ = child.wait();
+    eprintln!(
+        "ot-app: launchctl kickstart cut short after {}s: {}",
+        plan::KICKSTART_LIMIT,
+        stderr()
+    );
+}
+
+/// The pid launchd runs the job `label` as, from `launchctl print`; `None` when the job is not
+/// running, launchd does not have it, or launchctl fails or overruns [`plan::KICKSTART_LIMIT`].
+fn launchd_pid(label: &str) -> Option<u32> {
+    // SAFETY: getuid has no preconditions.
+    let uid = unsafe { libc::getuid() };
+    let target = format!("gui/{uid}/{label}");
+    let mut child = Command::new("/bin/launchctl")
+        .args(["print", &target])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    // Read on a thread so a launchctl that never exits cannot hold this one past the deadline.
+    let mut stdout = child.stdout.take()?;
+    let (sent, output) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = std::io::Read::read_to_string(&mut stdout, &mut text);
+        let _ = sent.send(text);
+    });
+    let print = output
+        .recv_timeout(Duration::from_secs_f64(plan::KICKSTART_LIMIT))
+        .ok();
+    if print.is_none() {
+        let _ = child.kill();
+    }
+    let status = child.wait().ok()?;
+    if !status.success() {
+        return None;
+    }
+    plan::launchd_pid(&print?)
 }
 
 /// What to try next while the daemon does not answer; pure, so it is tested here.
 mod plan {
+    use std::time::Duration;
+
     /// One step of a round.
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub(super) enum Step {
@@ -520,9 +613,141 @@ mod plan {
         plist.strip_suffix(".plist").unwrap_or(plist)
     }
 
+    /// The pid in `launchctl print gui/<uid>/<label>` output: its top-level `pid = N` line, which
+    /// launchd prints only while the job runs. Nested blocks (endpoints, coalitions) are skipped.
+    pub(super) fn launchd_pid(print: &str) -> Option<u32> {
+        print.lines().find_map(|line| {
+            let field = line.strip_prefix('\t')?;
+            if field.starts_with(char::is_whitespace) {
+                return None;
+            }
+            field.strip_prefix("pid = ")?.trim().parse().ok()
+        })
+    }
+
+    /// The line supervision logs before it kickstarts or re-registers the daemon because its
+    /// socket did not answer, naming the process launchd still ran, if any.
+    pub(super) fn recovery_line(
+        step: Step,
+        round: usize,
+        elapsed: Duration,
+        pid: Option<u32>,
+    ) -> String {
+        let doing = match step {
+            Step::Wait(_) => "waiting",
+            Step::Kickstart => "kickstarting it",
+            Step::Reregister => "re-registering",
+        };
+        let process = match (pid, step) {
+            (Some(pid), Step::Reregister) => {
+                format!("launchd still runs pid {pid}, which this stops")
+            }
+            (Some(pid), _) => format!("launchd still runs pid {pid}"),
+            (None, _) => "launchd had no running process".to_owned(),
+        };
+        format!(
+            "ot-app: the daemon did not answer on its socket after {:.1}s (round {round}): {doing}; {process}",
+            elapsed.as_secs_f64()
+        )
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// `launchctl print gui/501/ai.openthrottle.otd` while otd runs, trimmed.
+        const RUNNING: &str = "gui/501/ai.openthrottle.otd = {
+\tactive count = 1
+\tpath = (submitted by smd.371)
+\ttype = Submitted
+\tmanaged_by = com.apple.xpc.ServiceManagement
+\tstate = running
+
+\tdomain = gui/501 [100020]
+\tminimum runtime = 1
+\texit timeout = 5
+\truns = 1
+\tpid = 20035
+\timmediate reason = speculative
+\tlast exit code = (never exited)
+
+\tresource coalition = {
+\t\tID = 18116
+\t\ttype = resource
+\t\tstate = active
+\t}
+
+\tjob state = running
+}
+";
+
+        /// `launchctl print` of a job launchd holds but does not run, trimmed.
+        const NOT_RUNNING: &str = "gui/501/com.apple.quicklook = {
+\tactive count = 0
+\tpath = /System/Library/LaunchAgents/com.apple.quicklook.plist
+\ttype = LaunchAgent
+\tstate = not running
+
+\texit timeout = 5
+\tlast exit code = 0
+
+\tendpoints = {
+\t\t\"com.apple.quicklookd.xpc\" = {
+\t\t\tport = 0x0
+\t\t\tactive = 0
+\t\t}
+\t}
+}
+";
+
+        #[test]
+        fn a_running_job_prints_its_pid() {
+            assert_eq!(launchd_pid(RUNNING), Some(20035));
+        }
+
+        #[test]
+        fn a_job_that_is_not_running_has_no_pid() {
+            assert_eq!(launchd_pid(NOT_RUNNING), None);
+            assert_eq!(launchd_pid("\t\tpid = 7\n"), None);
+        }
+
+        #[test]
+        fn empty_or_garbage_output_has_no_pid() {
+            assert_eq!(launchd_pid(""), None);
+            assert_eq!(
+                launchd_pid(
+                    "Bad request.\nCould not find service \"nope\" in domain for user gui: 501\n"
+                ),
+                None
+            );
+            assert_eq!(launchd_pid("\tpid = soon\n"), None);
+        }
+
+        #[test]
+        fn the_recovery_line_names_the_step_and_the_process() {
+            let at = Duration::from_millis(1500);
+            assert_eq!(
+                recovery_line(Step::Kickstart, 0, at, Some(20035)),
+                "ot-app: the daemon did not answer on its socket after 1.5s (round 0): \
+                 kickstarting it; launchd still runs pid 20035"
+            );
+            assert_eq!(
+                recovery_line(Step::Kickstart, 0, at, None),
+                "ot-app: the daemon did not answer on its socket after 1.5s (round 0): \
+                 kickstarting it; launchd had no running process"
+            );
+            let at = Duration::from_millis(4500);
+            assert_eq!(
+                recovery_line(Step::Reregister, 0, at, Some(20035)),
+                "ot-app: the daemon did not answer on its socket after 4.5s (round 0): \
+                 re-registering; launchd still runs pid 20035, which this stops"
+            );
+            assert_eq!(
+                recovery_line(Step::Reregister, 2, at, None),
+                "ot-app: the daemon did not answer on its socket after 4.5s (round 2): \
+                 re-registering; launchd had no running process"
+            );
+        }
 
         #[test]
         fn waits_grow_then_repeat_the_last() {

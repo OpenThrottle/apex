@@ -155,6 +155,9 @@ pub(crate) struct Connection {
     /// There is saved data on screen (a cache was restored, or the daemon has answered before):
     /// the banner says so. A first launch has none, and must not claim it.
     saved: bool,
+    /// The host replaced a daemon that stopped answering, and the new one has not answered yet:
+    /// the starting banner says why.
+    replaced: bool,
 }
 
 impl Connection {
@@ -165,6 +168,7 @@ impl Connection {
             generation: 0,
             grace,
             saved,
+            replaced: false,
         }
     }
 
@@ -175,6 +179,12 @@ impl Connection {
     pub(crate) fn connected(&mut self) {
         self.link = Link::Online;
         self.saved = true;
+        self.replaced = false;
+    }
+
+    /// The host replaced a daemon that was running but not answering (`Event::DaemonReplaced`).
+    pub(crate) fn replaced(&mut self) {
+        self.replaced = true;
     }
 
     /// A connect failed, or the connection dropped.
@@ -332,6 +342,7 @@ impl Connection {
     fn starting_text(&self, local: bool) -> String {
         let doing = match (&self.host, local) {
             (Some(DaemonLifecycle::Updating), _) => "Finishing the update…",
+            (_, true) if self.replaced => "Restarting OpenThrottle, which stopped answering…",
             (_, true) => "Starting OpenThrottle…",
             (_, false) => "Connecting to OpenThrottle on your computer…",
         };

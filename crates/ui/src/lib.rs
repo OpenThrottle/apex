@@ -82,8 +82,8 @@ use std::sync::{Arc, OnceLock};
 pub use appearance::{AppearancePrefs, use_appearance};
 pub use commander::{check_dictation_model, toggle_commander};
 pub use connection_state::{
-    ConnectionState, DaemonHost, report_daemon_lifecycle, send_intent, set_daemon_host,
-    use_connection_state,
+    ConnectionState, DaemonHost, report_daemon_lifecycle, report_daemon_replaced, send_intent,
+    set_daemon_host, use_connection_state,
 };
 use dioxus::prelude::*;
 pub use history::{HistoryState, history_back, history_forward, use_history_state};
