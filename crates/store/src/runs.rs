@@ -534,7 +534,8 @@ impl Store {
     }
 
     /// End an open run as `status`, optionally with the commit and pull request it produced and
-    /// why, and say whether that changed anything.
+    /// why, and say whether that changed anything. A `COMPLETED` settle, or a `FAILED` one with
+    /// a pull request, records the run's commit and pull request on the work ledger.
     ///
     /// A settled run stays as it is, with one exception: a `FAILED` run settled `COMPLETED` with
     /// both `head_sha` and `pr_number` is recovered (its work was shipped by hand). It records the
@@ -596,9 +597,12 @@ impl Store {
             .ok_or(StoreError::NotFound("run"))?;
         record_run_settled_in(&mut tx, &run).await?;
         // What a run shipped goes on the work ledger in the same transaction, so a crash cannot
-        // settle it without: a completed run, or a failed one that opened a pull request (its
-        // agent reported a block after earlier tasks had committed). Only the settle that won writes; recording is
-        // idempotent anyway. A ledger failure must not keep a run from settling.
+        // settle it without: a completed run, or a failed one that opened a pull request,
+        // whatever it failed on. In the OT Loop that is only a reported block shipping the
+        // earlier tasks' commits; a run settled `FAILED` by hand with its PR shipped it too, and
+        // the harvest attributes the PR's squash to the run through it (`pull_request_run`).
+        // A failed run with no pull request shipped nothing. Only the settle that won writes;
+        // recording is idempotent anyway. A ledger failure must not keep a run from settling.
         let shipped = completed || (status == RunStatus::Failed && pr_number.is_some());
         if shipped && let Err(err) = record_run_artifacts_in(&mut tx, &run).await {
             tracing::error!(run_id = %run.id, %err, "could not record a settled run's artifacts");

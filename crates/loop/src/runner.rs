@@ -236,12 +236,24 @@ struct ReportedBlock {
     reason: String,
 }
 
+/// The block an earlier attempt of a run stopped on before it settled (see
+/// [`ReportedBlock::interrupted`]).
+enum Interrupted {
+    /// The agent reported it: this attempt ships what is committed, as that one was doing.
+    Reported(ReportedBlock),
+    /// The runner decided it (a failed turn, a red check its fix turns did not mend): this
+    /// attempt settles `FAILED` with this reason, as that one was about to, and ships nothing.
+    Decided(String),
+}
+
 impl ReportedBlock {
-    /// The block an earlier attempt of `run` stopped on and was interrupted while shipping, if
+    /// The block an earlier attempt of `run` stopped on and was interrupted before settling, if
     /// any: without it this attempt would work the tasks after it. The plan is still `BLOCKED`
     /// (a run that works a task marks it `IN_PROGRESS`), as is a task that changed since the run
-    /// was created; one blocked by an earlier run did not.
-    fn interrupted(run: &PlanRun, plan: &Plan, tasks: &[Task]) -> Option<Self> {
+    /// was created; one blocked by an earlier run did not. The task's summary says who blocked
+    /// it: an agent's keeps its `BLOCKED:` marker
+    /// ([`crate::blocked::BlockedReply::marked_summary`]), the runner's never has one.
+    fn interrupted(run: &PlanRun, plan: &Plan, tasks: &[Task]) -> Option<Interrupted> {
         if run.attempts <= 1 || plan.status != WorkStatus::Blocked {
             return None;
         }
@@ -251,11 +263,32 @@ impl ReportedBlock {
                 && t.title != FINAL_FAILED_TITLE
         })?;
         let summary = task.summary.as_deref().unwrap_or_default();
-        Some(Self {
+        Some(match blocked_reply(summary) {
+            Some(_) => Interrupted::Reported(Self::of(task)),
+            None => Interrupted::Decided(format!(
+                "task {} blocked: {}",
+                task.id,
+                reason_line(summary)
+            )),
+        })
+    }
+
+    /// The plan's first `BLOCKED` task, whenever it was blocked: a plan that still has one is not
+    /// done, however little a run left to ship.
+    fn first(tasks: &[Task]) -> Option<Self> {
+        tasks
+            .iter()
+            .find(|t| t.status == WorkStatus::Blocked)
+            .map(Self::of)
+    }
+
+    fn of(task: &Task) -> Self {
+        let summary = task.summary.as_deref().unwrap_or_default();
+        Self {
             task_id: task.id,
             title: task.title.clone(),
             reason: blocked_reply(summary).map_or_else(|| reason_line(summary), |b| b.reason),
-        })
+        }
     }
 
     /// The reason the run settles with; `also` is what else went wrong while shipping.
@@ -1013,8 +1046,17 @@ impl Inner {
         .filter_map(|(stage, list)| Some((stage, list?)))
         .collect();
         let tasks = self.store.list_tasks(ctx.plan.id).await?;
-        if let Some(block) = ReportedBlock::interrupted(&ctx.run, &ctx.plan, &tasks) {
-            return self.finish_blocked(&ctx, &block).await;
+        match ReportedBlock::interrupted(&ctx.run, &ctx.plan, &tasks) {
+            Some(Interrupted::Reported(block)) => return self.finish_blocked(&ctx, &block).await,
+            Some(Interrupted::Decided(reason)) => {
+                self.settle(&ctx, RunStatus::Failed, None, None, &reason)
+                    .await?;
+                return Ok(());
+            }
+            None => {}
+        }
+        if ctx.run.attempts <= 1 {
+            self.reopen_blocked(&ctx, &tasks).await?;
         }
         loop {
             if self.at_boundary(&ctx).await? {
@@ -1072,6 +1114,32 @@ impl Inner {
             }
         }
         self.finish(&ctx, None).await
+    }
+
+    /// A new run of a plan offers each task an earlier run left `BLOCKED` again: it goes back to
+    /// `PENDING`, so `next_task` offers it before the tasks after it, and a task blocked again
+    /// stops the run there (plan 01a26736, `## Decisions`). Without this the run skipped it,
+    /// worked the later tasks and could settle `COMPLETED`. A "Final validation failed" task
+    /// stays: the final gate decides that one, and the agent has no turn for it.
+    async fn reopen_blocked(&self, ctx: &Ctx<'_>, tasks: &[Task]) -> Result<(), Stop> {
+        for task in tasks
+            .iter()
+            .filter(|t| t.status == WorkStatus::Blocked && t.title != FINAL_FAILED_TITLE)
+        {
+            self.store
+                .update_task(task.id, TaskPatch::status(WorkStatus::Pending))
+                .await?;
+            ctx.out
+                .line(
+                    Some(task.id),
+                    &format!(
+                        "[loop] \"{}\" was blocked: offering it again",
+                        task.title.trim()
+                    ),
+                )
+                .await;
+        }
+        Ok(())
     }
 
     /// What `repository`'s `.openthrottle/browser.json` lets a run open now. A list the user has
@@ -2306,7 +2374,8 @@ impl Inner {
                         ),
                     )
                     .await;
-                self.block(ctx, task, session.id, &blocked.summary).await?;
+                self.block(ctx, task, session.id, &blocked.marked_summary())
+                    .await?;
                 return Ok(TaskEnd::ReportedBlocked(ReportedBlock {
                     task_id: task.id,
                     title: task.title.clone(),
@@ -3252,10 +3321,23 @@ impl Inner {
         Ok(None)
     }
 
-    /// Settle a run whose branch has no commits: `COMPLETED`, along with its plan, unless an
-    /// earlier run of the plan left commits that never shipped, or that cannot be checked. Then
-    /// the run is `FAILED` and the plan stays open.
+    /// Settle a run whose branch has no commits: `COMPLETED`, along with its plan, unless a task
+    /// of the plan is `BLOCKED` (then the run is `FAILED` and the plan `BLOCKED`, so a chain does
+    /// not read it as done), or an earlier run of the plan left commits that never shipped, or
+    /// that cannot be checked (then the run is `FAILED` and the plan stays open).
     async fn finish_empty(&self, ctx: &Ctx<'_>, ws: &Workspace) -> Result<(), Stop> {
+        // `next_task` never returns a `BLOCKED` task, so a plan whose only open tasks are blocked
+        // reaches here as if it were done.
+        let tasks = self.store.list_tasks(ctx.plan.id).await?;
+        if let Some(block) = ReportedBlock::first(&tasks) {
+            self.store
+                .update_plan(ctx.plan.id, plan_status(WorkStatus::Blocked))
+                .await?;
+            let reason = block.run_reason(None);
+            self.settle(ctx, RunStatus::Failed, None, None, &reason)
+                .await?;
+            return Ok(());
+        }
         let found = self
             .unshipped_branch(
                 &ctx.plan,
