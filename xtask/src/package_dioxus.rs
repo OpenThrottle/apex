@@ -105,8 +105,8 @@ fn finish_macos(
             "--target builds another architecture, but otd, ot and ot-mcp are built for this one"
         );
     }
-    package::add_daemon(root, &signer, &app)?;
     let bundle_id = plist_get(&plist, "CFBundleIdentifier")?;
+    package::add_daemon(root, &signer, &app, &bundle_id)?;
     let dmg = out.join(format!(
         "{NAME}-{}-macos-{}.dmg",
         release.version,
