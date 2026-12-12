@@ -1,11 +1,16 @@
-//! Per-repository chat tools (OT plan a2a61f62): get_chat_changes and rewind_chat_preview. Rewinding
-//! itself is not offered: it discards work, and `otd` keeps `chat.rewind` for the user.
+//! Per-repository chat tools (OT plan a2a61f62): get_chat_changes, rewind_chat_preview and
+//! rewind_chat. A rewind discards work, so `rewind_chat` runs only with the token of a preview
+//! taken just before: the token is a digest of what the preview showed, checked against a fresh
+//! preview, so an agent can only rewind to a point it has seen and that has not changed since.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
 
 use ot_client::domain::ChatTurnId;
-use ot_client::{ChangesBase, ChatChanges, DiffLineKind, FileChangeKind, OtApiClient};
+use ot_client::{
+    ChangesBase, ChatChanges, DiffLineKind, FileChangeKind, OtApiClient, RewindConfirm,
+    RewindPreview,
+};
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -38,10 +43,21 @@ pub(crate) fn tools() -> Vec<ToolDef> {
              the turn captured, the files that would change, the commits that would be dropped, \
              whether its remote branch holds them (remoteHasDroppedCommits), whether it is a \
              primary checkout and what changed there outside the chat. blocked says why a rewind \
-             cannot run now. The rewind itself is done by the user, from the app or `ot thread \
-             rewind`. chat is the chat's id or link; turnId is a turn id from get_chat or the chat \
-             in the app.",
+             cannot run now. Returns a rewindToken for rewind_chat. chat is the chat's id or \
+             link; turnId is a turn id from get_chat or the chat in the app.",
             rewind_chat_preview,
+        ),
+        tool::<Rewind, _, _>(
+            "rewind_chat",
+            "Rewind a chat's repositories to the state before a turn, all or none; this discards \
+             the work done since, so use it only when the user asked for it. Call \
+             rewind_chat_preview first and pass its rewindToken: the rewind runs only when a \
+             fresh preview still matches it, otherwise preview again. Set dropPushedCommits when \
+             a remote branch holds commits the rewind drops locally (the remote is never \
+             changed) and primaryCheckouts when a primary checkout is rewound with the changes \
+             made there outside the chat; both are listed in the preview. The result carries \
+             markerTurnId: rewinding to that turn undoes the rewind.",
+            rewind_chat,
         ),
     ]
 }
@@ -69,6 +85,43 @@ struct Preview {
     chat_id: String,
     /// The turn to go back to: the repositories return to the state before it ran.
     turn_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Rewind {
+    /// The chat's id or its openthrottle://chat/<uuid> link.
+    chat_id: String,
+    /// The turn to go back to: the one `rewindToken` was issued for.
+    turn_id: String,
+    /// The `rewindToken` of `rewind_chat_preview` for this chat and turn.
+    rewind_token: String,
+    /// Agree to drop commits a remote branch holds (the remote is not changed).
+    #[serde(default)]
+    drop_pushed_commits: bool,
+    /// Agree to rewind primary checkouts, with the changes made there outside the chat.
+    #[serde(default)]
+    primary_checkouts: bool,
+}
+
+/// A digest (FNV-1a, 64 bits, hex) of what a preview shows: the turn and, per repository, its
+/// path, counts, outside changes and problem. The same state gives the same token.
+fn rewind_token(chat: impl std::fmt::Display, preview: &RewindPreview) -> String {
+    let shown = json!({
+        "chat": chat.to_string(),
+        "turn": preview.turn_id,
+        "blocked": preview.blocked,
+        "repos": preview.repos.iter().map(|repo| json!([
+            repo.path, repo.files_changed, repo.commits_dropped, repo.outside_changes,
+            repo.problem, repo.has_snapshot,
+        ])).collect::<Vec<_>>(),
+    });
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in shown.to_string().bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
 }
 
 fn base(value: Option<&str>) -> Result<Option<ChangesBase>, ToolError> {
@@ -254,7 +307,64 @@ async fn rewind_chat_preview(shared: Arc<Shared>, args: Preview) -> ToolResult {
     if let Some(blocked) = &preview.blocked {
         let _ = writeln!(text, "BLOCKED: {blocked}");
     }
-    Ok(Outcome::new(text, to_json(&preview)?))
+    let token = rewind_token(chat, &preview);
+    let _ = writeln!(text, "rewindToken: {token}");
+    let mut data = to_json(&preview)?;
+    data["rewindToken"] = Value::String(token);
+    Ok(Outcome::new(text, data))
+}
+
+async fn rewind_chat(shared: Arc<Shared>, args: Rewind) -> ToolResult {
+    let chat = chat_id(&args.chat_id)?;
+    let turn: ChatTurnId = id("turnId", &args.turn_id)?;
+    let client = shared.client().await?;
+    let preview = client.chat_rewind_preview(chat, turn).await?;
+    if rewind_token(chat, &preview) != args.rewind_token.trim() {
+        return Err(ToolError::new(
+            "rewindToken does not match: call rewind_chat_preview for this chat and turn again \
+             (what a rewind would change has moved since the preview) and pass its token"
+                .to_owned(),
+        ));
+    }
+    let confirm = RewindConfirm {
+        drop_pushed_commits: args.drop_pushed_commits,
+        primary_checkouts: args.primary_checkouts,
+    };
+    let result = client.chat_rewind(chat, turn, confirm).await?;
+    let mut text = String::new();
+    for repo in &result.repos {
+        let _ = writeln!(
+            text,
+            "- {} {}{}",
+            if repo.restored {
+                "restored"
+            } else {
+                "NOT restored"
+            },
+            repo.path,
+            repo.error
+                .as_deref()
+                .map(|e| format!(": {e}"))
+                .unwrap_or_default(),
+        );
+    }
+    if result.applied {
+        text.push_str("Rewound.");
+        if let Some(marker) = result.marker_turn_id {
+            let _ = write!(text, " To undo, rewind to turn {marker}.");
+        }
+        text.push('\n');
+    } else {
+        text.push_str("NOT applied.");
+        if let Some(message) = &result.message {
+            let _ = write!(text, " {message}");
+        }
+        text.push('\n');
+    }
+    if result.undo_failed {
+        text.push_str("UNDO FAILED: some repositories are rewound and some are not.\n");
+    }
+    Ok(Outcome::new(text, to_json(&result)?))
 }
 
 #[cfg(test)]

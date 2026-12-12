@@ -3039,6 +3039,7 @@ impl OtApiServer for Service {
         }
         self.refuse_running_children(id).await?;
         let chat = self.store.delete_chat(id).await.map_err(store_error)?;
+        self.discard_chat_snapshots(id).await;
         self.forget_chat_sessions(id).await;
         Ok(chat)
     }
@@ -3363,8 +3364,13 @@ impl OtApiServer for Service {
         let turn = match sent {
             Ok(turn) => turn,
             Err(err) => {
-                if created && let Err(err) = self.store.delete_chat(chat.id).await {
-                    tracing::warn!(%err, "could not drop the chat of a failed send");
+                if created {
+                    match self.store.delete_chat(chat.id).await {
+                        Ok(_) => self.discard_chat_snapshots(chat.id).await,
+                        Err(err) => {
+                            tracing::warn!(%err, "could not drop the chat of a failed send");
+                        }
+                    }
                 }
                 return Err(store_error(err));
             }
@@ -3550,8 +3556,11 @@ impl OtApiServer for Service {
                 Ok::<_, StoreError>(())
             };
             if let Err(err) = bound.await {
-                if let Err(err) = self.store.delete_chat(child.id).await {
-                    tracing::warn!(%err, "could not drop the child of a failed delegation");
+                match self.store.delete_chat(child.id).await {
+                    Ok(_) => self.discard_chat_snapshots(child.id).await,
+                    Err(err) => {
+                        tracing::warn!(%err, "could not drop the child of a failed delegation");
+                    }
                 }
                 return Err(store_error(err));
             }
@@ -3579,8 +3588,11 @@ impl OtApiServer for Service {
         let turn = match sent {
             Ok(turn) => turn,
             Err(err) => {
-                if let Err(err) = self.store.delete_chat(child.id).await {
-                    tracing::warn!(%err, "could not drop the child of a failed delegation");
+                match self.store.delete_chat(child.id).await {
+                    Ok(_) => self.discard_chat_snapshots(child.id).await,
+                    Err(err) => {
+                        tracing::warn!(%err, "could not drop the child of a failed delegation");
+                    }
                 }
                 return Err(store_error(err));
             }

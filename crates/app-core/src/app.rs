@@ -1306,6 +1306,10 @@ pub enum Intent {
     SetScheduleRepository {
         repository_id: String,
     },
+    /// Add a repository to the new worktree each run makes, or take it out again.
+    ToggleScheduleAdditionalRepository {
+        repository_id: String,
+    },
     /// An existing checkout, or `None` for a new worktree each run.
     SetScheduleWorkspace {
         checkout_id: Option<String>,

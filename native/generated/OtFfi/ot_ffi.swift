@@ -28707,13 +28707,15 @@ public struct RepositoryChoiceView: Equatable, Hashable {
     public var id: String
     public var name: String
     public var remoteUrl: String?
+    public var missing: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, name: String, remoteUrl: String?) {
+    public init(id: String, name: String, remoteUrl: String?, missing: Bool) {
         self.id = id
         self.name = name
         self.remoteUrl = remoteUrl
+        self.missing = missing
     }
 
     
@@ -28734,7 +28736,8 @@ public struct FfiConverterTypeRepositoryChoiceView: FfiConverterRustBuffer {
             try RepositoryChoiceView(
                 id: FfiConverterString.read(from: &buf), 
                 name: FfiConverterString.read(from: &buf), 
-                remoteUrl: FfiConverterOptionString.read(from: &buf)
+                remoteUrl: FfiConverterOptionString.read(from: &buf), 
+                missing: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -28742,6 +28745,7 @@ public struct FfiConverterTypeRepositoryChoiceView: FfiConverterRustBuffer {
         FfiConverterString.write(value.id, into: &buf)
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterOptionString.write(value.remoteUrl, into: &buf)
+        FfiConverterBool.write(value.missing, into: &buf)
     }
 }
 
@@ -31920,6 +31924,68 @@ public func FfiConverterTypeScheduleAccessChoiceView_lift(_ buf: RustBuffer) thr
 }
 
 
+public struct ScheduleAdditionalRepositoryView: Equatable, Hashable {
+    public var id: String
+    public var name: String
+    public var selected: Bool
+    public var missing: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, name: String, selected: Bool, missing: Bool) {
+        self.id = id
+        self.name = name
+        self.selected = selected
+        self.missing = missing
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ScheduleAdditionalRepositoryView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeScheduleAdditionalRepositoryView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ScheduleAdditionalRepositoryView {
+        return
+            try ScheduleAdditionalRepositoryView(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                selected: FfiConverterBool.read(from: &buf), 
+                missing: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ScheduleAdditionalRepositoryView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterBool.write(value.selected, into: &buf)
+        FfiConverterBool.write(value.missing, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeScheduleAdditionalRepositoryView_lift(_ buf: RustBuffer) throws -> ScheduleAdditionalRepositoryView {
+    return try FfiConverterTypeScheduleAdditionalRepositoryView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeScheduleAdditionalRepositoryView_lower(_ value: ScheduleAdditionalRepositoryView) -> RustBuffer {
+    return FfiConverterTypeScheduleAdditionalRepositoryView.lower(value)
+}
+
+
 public struct ScheduleDeleteConfirmView: Equatable, Hashable {
     public var scheduleId: String
     public var title: String
@@ -32359,6 +32425,7 @@ public struct ScheduleEditorView: Equatable, Hashable {
     public var noProjectSelected: Bool
     public var repositories: [RepositoryChoiceView]
     public var selectedRepositoryId: String?
+    public var additionalRepositories: [ScheduleAdditionalRepositoryView]
     public var workspaces: [ScheduleWorkspaceChoiceView]
     public var workspaceError: String?
     public var showBaseBranch: Bool
@@ -32419,7 +32486,7 @@ public struct ScheduleEditorView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(scheduleId: String?, isNew: Bool, name: String, nameError: String?, prompt: String, promptError: String?, destinationChoices: [ScheduleDestinationChoiceView], destinationError: String?, projects: [ProjectChoiceView], noProjectSelected: Bool, repositories: [RepositoryChoiceView], selectedRepositoryId: String?, workspaces: [ScheduleWorkspaceChoiceView], workspaceError: String?, showBaseBranch: Bool, baseBranch: String, baseBranchPlaceholder: String, baseBranchError: String?, drivers: [ChoiceView], driverError: String?, models: [ChoiceView], modelError: String?, efforts: [ChoiceView], effortError: String?, accessModes: [ScheduleAccessChoiceView], accessError: String?, accessWarning: String?, kinds: [ScheduleKindChoiceView], kind: ScheduleKind, time: String, weekdays: [WeekdayChipView], onceDate: String, onceTime: String, every: String, unitChoices: [IntervalUnitChoiceView], cron: String, cronHint: String, specError: String?, timezone: String, timezoneError: String?, preview: [PreviewFireView], previewDescription: String?, previewLoading: Bool, misfireChoices: [MisfireChoiceView], timeout: String, timeoutError: String?, notifyOnSuccess: Bool, notifyOnSuccessDescription: String, keepWorktrees: String, keepWorktreesError: String?, keepDays: String, keepDaysError: String?, keepApplies: Bool, keepDescription: String, keepDaysDescription: String, allowedCommands: String, allowedCommandsSupported: Bool, allowedCommandsDescription: String, allowedCommandsError: String?, enabled: Bool, enabledLockedReason: String?, runsOn: String, ready: Bool, canSave: Bool, saveDisabledReason: String?, saving: Bool, stale: Bool, banner: String?, bannerTone: Tone) {
+    public init(scheduleId: String?, isNew: Bool, name: String, nameError: String?, prompt: String, promptError: String?, destinationChoices: [ScheduleDestinationChoiceView], destinationError: String?, projects: [ProjectChoiceView], noProjectSelected: Bool, repositories: [RepositoryChoiceView], selectedRepositoryId: String?, additionalRepositories: [ScheduleAdditionalRepositoryView], workspaces: [ScheduleWorkspaceChoiceView], workspaceError: String?, showBaseBranch: Bool, baseBranch: String, baseBranchPlaceholder: String, baseBranchError: String?, drivers: [ChoiceView], driverError: String?, models: [ChoiceView], modelError: String?, efforts: [ChoiceView], effortError: String?, accessModes: [ScheduleAccessChoiceView], accessError: String?, accessWarning: String?, kinds: [ScheduleKindChoiceView], kind: ScheduleKind, time: String, weekdays: [WeekdayChipView], onceDate: String, onceTime: String, every: String, unitChoices: [IntervalUnitChoiceView], cron: String, cronHint: String, specError: String?, timezone: String, timezoneError: String?, preview: [PreviewFireView], previewDescription: String?, previewLoading: Bool, misfireChoices: [MisfireChoiceView], timeout: String, timeoutError: String?, notifyOnSuccess: Bool, notifyOnSuccessDescription: String, keepWorktrees: String, keepWorktreesError: String?, keepDays: String, keepDaysError: String?, keepApplies: Bool, keepDescription: String, keepDaysDescription: String, allowedCommands: String, allowedCommandsSupported: Bool, allowedCommandsDescription: String, allowedCommandsError: String?, enabled: Bool, enabledLockedReason: String?, runsOn: String, ready: Bool, canSave: Bool, saveDisabledReason: String?, saving: Bool, stale: Bool, banner: String?, bannerTone: Tone) {
         self.scheduleId = scheduleId
         self.isNew = isNew
         self.name = name
@@ -32432,6 +32499,7 @@ public struct ScheduleEditorView: Equatable, Hashable {
         self.noProjectSelected = noProjectSelected
         self.repositories = repositories
         self.selectedRepositoryId = selectedRepositoryId
+        self.additionalRepositories = additionalRepositories
         self.workspaces = workspaces
         self.workspaceError = workspaceError
         self.showBaseBranch = showBaseBranch
@@ -32519,6 +32587,7 @@ public struct FfiConverterTypeScheduleEditorView: FfiConverterRustBuffer {
                 noProjectSelected: FfiConverterBool.read(from: &buf), 
                 repositories: FfiConverterSequenceTypeRepositoryChoiceView.read(from: &buf), 
                 selectedRepositoryId: FfiConverterOptionString.read(from: &buf), 
+                additionalRepositories: FfiConverterSequenceTypeScheduleAdditionalRepositoryView.read(from: &buf), 
                 workspaces: FfiConverterSequenceTypeScheduleWorkspaceChoiceView.read(from: &buf), 
                 workspaceError: FfiConverterOptionString.read(from: &buf), 
                 showBaseBranch: FfiConverterBool.read(from: &buf), 
@@ -32592,6 +32661,7 @@ public struct FfiConverterTypeScheduleEditorView: FfiConverterRustBuffer {
         FfiConverterBool.write(value.noProjectSelected, into: &buf)
         FfiConverterSequenceTypeRepositoryChoiceView.write(value.repositories, into: &buf)
         FfiConverterOptionString.write(value.selectedRepositoryId, into: &buf)
+        FfiConverterSequenceTypeScheduleAdditionalRepositoryView.write(value.additionalRepositories, into: &buf)
         FfiConverterSequenceTypeScheduleWorkspaceChoiceView.write(value.workspaces, into: &buf)
         FfiConverterOptionString.write(value.workspaceError, into: &buf)
         FfiConverterBool.write(value.showBaseBranch, into: &buf)
@@ -53866,6 +53936,8 @@ public enum Intent: Equatable, Hashable {
     )
     case setScheduleRepository(repositoryId: String
     )
+    case toggleScheduleAdditionalRepository(repositoryId: String
+    )
     case setScheduleWorkspace(checkoutId: String?
     )
     case setScheduleBaseBranch(branch: String
@@ -54713,73 +54785,76 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
         case 287: return .setScheduleRepository(repositoryId: try FfiConverterString.read(from: &buf)
         )
         
-        case 288: return .setScheduleWorkspace(checkoutId: try FfiConverterOptionString.read(from: &buf)
+        case 288: return .toggleScheduleAdditionalRepository(repositoryId: try FfiConverterString.read(from: &buf)
         )
         
-        case 289: return .setScheduleBaseBranch(branch: try FfiConverterString.read(from: &buf)
+        case 289: return .setScheduleWorkspace(checkoutId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 290: return .setScheduleDriver(driver: try FfiConverterString.read(from: &buf)
+        case 290: return .setScheduleBaseBranch(branch: try FfiConverterString.read(from: &buf)
         )
         
-        case 291: return .setScheduleModel(model: try FfiConverterString.read(from: &buf)
+        case 291: return .setScheduleDriver(driver: try FfiConverterString.read(from: &buf)
         )
         
-        case 292: return .setScheduleEffort(effort: try FfiConverterString.read(from: &buf)
+        case 292: return .setScheduleModel(model: try FfiConverterString.read(from: &buf)
         )
         
-        case 293: return .setScheduleAccess(access: try FfiConverterTypeChatAccess.read(from: &buf)
+        case 293: return .setScheduleEffort(effort: try FfiConverterString.read(from: &buf)
         )
         
-        case 294: return .setScheduleKind(kind: try FfiConverterTypeScheduleKind.read(from: &buf)
+        case 294: return .setScheduleAccess(access: try FfiConverterTypeChatAccess.read(from: &buf)
         )
         
-        case 295: return .setScheduleTime(time: try FfiConverterString.read(from: &buf)
+        case 295: return .setScheduleKind(kind: try FfiConverterTypeScheduleKind.read(from: &buf)
         )
         
-        case 296: return .toggleScheduleWeekday(weekday: try FfiConverterTypeWeekday.read(from: &buf)
+        case 296: return .setScheduleTime(time: try FfiConverterString.read(from: &buf)
         )
         
-        case 297: return .setScheduleOnceDate(date: try FfiConverterString.read(from: &buf)
+        case 297: return .toggleScheduleWeekday(weekday: try FfiConverterTypeWeekday.read(from: &buf)
         )
         
-        case 298: return .setScheduleOnceTime(time: try FfiConverterString.read(from: &buf)
+        case 298: return .setScheduleOnceDate(date: try FfiConverterString.read(from: &buf)
         )
         
-        case 299: return .setScheduleInterval(every: try FfiConverterString.read(from: &buf)
+        case 299: return .setScheduleOnceTime(time: try FfiConverterString.read(from: &buf)
         )
         
-        case 300: return .setScheduleIntervalUnit(unit: try FfiConverterTypeIntervalUnit.read(from: &buf)
+        case 300: return .setScheduleInterval(every: try FfiConverterString.read(from: &buf)
         )
         
-        case 301: return .setScheduleCron(expression: try FfiConverterString.read(from: &buf)
+        case 301: return .setScheduleIntervalUnit(unit: try FfiConverterTypeIntervalUnit.read(from: &buf)
         )
         
-        case 302: return .setScheduleTimezone(timezone: try FfiConverterString.read(from: &buf)
+        case 302: return .setScheduleCron(expression: try FfiConverterString.read(from: &buf)
         )
         
-        case 303: return .setScheduleMisfire(policy: try FfiConverterTypeMisfirePolicy.read(from: &buf)
+        case 303: return .setScheduleTimezone(timezone: try FfiConverterString.read(from: &buf)
         )
         
-        case 304: return .setScheduleTimeout(minutes: try FfiConverterString.read(from: &buf)
+        case 304: return .setScheduleMisfire(policy: try FfiConverterTypeMisfirePolicy.read(from: &buf)
         )
         
-        case 305: return .setScheduleNotifyOnSuccess(enabled: try FfiConverterBool.read(from: &buf)
+        case 305: return .setScheduleTimeout(minutes: try FfiConverterString.read(from: &buf)
         )
         
-        case 306: return .setScheduleAllowedCommands(text: try FfiConverterString.read(from: &buf)
+        case 306: return .setScheduleNotifyOnSuccess(enabled: try FfiConverterBool.read(from: &buf)
         )
         
-        case 307: return .setScheduleKeepWorktrees(text: try FfiConverterString.read(from: &buf)
+        case 307: return .setScheduleAllowedCommands(text: try FfiConverterString.read(from: &buf)
         )
         
-        case 308: return .setScheduleKeepDays(text: try FfiConverterString.read(from: &buf)
+        case 308: return .setScheduleKeepWorktrees(text: try FfiConverterString.read(from: &buf)
         )
         
-        case 309: return .setScheduleDraftEnabled(enabled: try FfiConverterBool.read(from: &buf)
+        case 309: return .setScheduleKeepDays(text: try FfiConverterString.read(from: &buf)
         )
         
-        case 310: return .saveSchedule
+        case 310: return .setScheduleDraftEnabled(enabled: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 311: return .saveSchedule
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -56188,118 +56263,123 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
             FfiConverterString.write(repositoryId, into: &buf)
             
         
-        case let .setScheduleWorkspace(checkoutId):
+        case let .toggleScheduleAdditionalRepository(repositoryId):
             writeInt(&buf, Int32(288))
+            FfiConverterString.write(repositoryId, into: &buf)
+            
+        
+        case let .setScheduleWorkspace(checkoutId):
+            writeInt(&buf, Int32(289))
             FfiConverterOptionString.write(checkoutId, into: &buf)
             
         
         case let .setScheduleBaseBranch(branch):
-            writeInt(&buf, Int32(289))
+            writeInt(&buf, Int32(290))
             FfiConverterString.write(branch, into: &buf)
             
         
         case let .setScheduleDriver(driver):
-            writeInt(&buf, Int32(290))
+            writeInt(&buf, Int32(291))
             FfiConverterString.write(driver, into: &buf)
             
         
         case let .setScheduleModel(model):
-            writeInt(&buf, Int32(291))
+            writeInt(&buf, Int32(292))
             FfiConverterString.write(model, into: &buf)
             
         
         case let .setScheduleEffort(effort):
-            writeInt(&buf, Int32(292))
+            writeInt(&buf, Int32(293))
             FfiConverterString.write(effort, into: &buf)
             
         
         case let .setScheduleAccess(access):
-            writeInt(&buf, Int32(293))
+            writeInt(&buf, Int32(294))
             FfiConverterTypeChatAccess.write(access, into: &buf)
             
         
         case let .setScheduleKind(kind):
-            writeInt(&buf, Int32(294))
+            writeInt(&buf, Int32(295))
             FfiConverterTypeScheduleKind.write(kind, into: &buf)
             
         
         case let .setScheduleTime(time):
-            writeInt(&buf, Int32(295))
+            writeInt(&buf, Int32(296))
             FfiConverterString.write(time, into: &buf)
             
         
         case let .toggleScheduleWeekday(weekday):
-            writeInt(&buf, Int32(296))
+            writeInt(&buf, Int32(297))
             FfiConverterTypeWeekday.write(weekday, into: &buf)
             
         
         case let .setScheduleOnceDate(date):
-            writeInt(&buf, Int32(297))
+            writeInt(&buf, Int32(298))
             FfiConverterString.write(date, into: &buf)
             
         
         case let .setScheduleOnceTime(time):
-            writeInt(&buf, Int32(298))
+            writeInt(&buf, Int32(299))
             FfiConverterString.write(time, into: &buf)
             
         
         case let .setScheduleInterval(every):
-            writeInt(&buf, Int32(299))
+            writeInt(&buf, Int32(300))
             FfiConverterString.write(every, into: &buf)
             
         
         case let .setScheduleIntervalUnit(unit):
-            writeInt(&buf, Int32(300))
+            writeInt(&buf, Int32(301))
             FfiConverterTypeIntervalUnit.write(unit, into: &buf)
             
         
         case let .setScheduleCron(expression):
-            writeInt(&buf, Int32(301))
+            writeInt(&buf, Int32(302))
             FfiConverterString.write(expression, into: &buf)
             
         
         case let .setScheduleTimezone(timezone):
-            writeInt(&buf, Int32(302))
+            writeInt(&buf, Int32(303))
             FfiConverterString.write(timezone, into: &buf)
             
         
         case let .setScheduleMisfire(policy):
-            writeInt(&buf, Int32(303))
+            writeInt(&buf, Int32(304))
             FfiConverterTypeMisfirePolicy.write(policy, into: &buf)
             
         
         case let .setScheduleTimeout(minutes):
-            writeInt(&buf, Int32(304))
+            writeInt(&buf, Int32(305))
             FfiConverterString.write(minutes, into: &buf)
             
         
         case let .setScheduleNotifyOnSuccess(enabled):
-            writeInt(&buf, Int32(305))
+            writeInt(&buf, Int32(306))
             FfiConverterBool.write(enabled, into: &buf)
             
         
         case let .setScheduleAllowedCommands(text):
-            writeInt(&buf, Int32(306))
-            FfiConverterString.write(text, into: &buf)
-            
-        
-        case let .setScheduleKeepWorktrees(text):
             writeInt(&buf, Int32(307))
             FfiConverterString.write(text, into: &buf)
             
         
-        case let .setScheduleKeepDays(text):
+        case let .setScheduleKeepWorktrees(text):
             writeInt(&buf, Int32(308))
             FfiConverterString.write(text, into: &buf)
             
         
-        case let .setScheduleDraftEnabled(enabled):
+        case let .setScheduleKeepDays(text):
             writeInt(&buf, Int32(309))
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .setScheduleDraftEnabled(enabled):
+            writeInt(&buf, Int32(310))
             FfiConverterBool.write(enabled, into: &buf)
             
         
         case .saveSchedule:
-            writeInt(&buf, Int32(310))
+            writeInt(&buf, Int32(311))
         
         }
     }
@@ -77943,6 +78023,31 @@ fileprivate struct FfiConverterSequenceTypeScheduleAccessChoiceView: FfiConverte
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeScheduleAccessChoiceView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeScheduleAdditionalRepositoryView: FfiConverterRustBuffer {
+    typealias SwiftType = [ScheduleAdditionalRepositoryView]
+
+    public static func write(_ value: [ScheduleAdditionalRepositoryView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeScheduleAdditionalRepositoryView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ScheduleAdditionalRepositoryView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ScheduleAdditionalRepositoryView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeScheduleAdditionalRepositoryView.read(from: &buf))
         }
         return seq
     }

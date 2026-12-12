@@ -565,12 +565,50 @@ impl Reaper {
             .await?
             .ok_or(StoreError::NotFound("repository"))?;
         let settings = self.settings(repository.id).await?;
-        let Pick {
-            policy,
-            reason,
-            proof,
-        } = pick;
-        let members = self.members(&checkout).await?;
+        let policy = pick.policy;
+        let everyone = self.members(&checkout).await?;
+        // Each member goes only when its own repository's policy picks it: the picked worktree
+        // does by definition, the others are asked. A thread's other worktrees stay until their
+        // own policies agree.
+        let mut members = Vec::with_capacity(everyone.len());
+        let mut picks = Vec::with_capacity(everyone.len());
+        let mut kept_back = Vec::new();
+        let mut own = Some(pick);
+        for (member, member_repository) in everyone {
+            if member.id == checkout.id {
+                if let Some(pick) = own.take() {
+                    members.push((member, member_repository));
+                    picks.push(pick);
+                }
+                continue;
+            }
+            match self
+                .pick_member(&member_repository, &member, now, cancel)
+                .await?
+            {
+                Some(pick) => {
+                    members.push((member, member_repository));
+                    picks.push(pick);
+                }
+                None => kept_back.push(member_repository.name.clone()),
+            }
+        }
+        let reason = {
+            let reason = picks
+                .iter()
+                .zip(&members)
+                .find(|(_, (member, _))| member.id == checkout.id)
+                .map(|(pick, _)| pick.reason.clone())
+                .unwrap_or_default();
+            if kept_back.is_empty() {
+                reason
+            } else {
+                format!(
+                    "{reason}; kept in {}: its own policy does not pick it",
+                    kept_back.join(", ")
+                )
+            }
+        };
         let entry = |action, reason: String| WorktreeCleanupEntry {
             checkout_id: checkout.id,
             path: checkout.path.clone(),
@@ -586,14 +624,7 @@ impl Reaper {
             },
         };
         let outcome = self
-            .decide(
-                &settings,
-                &members,
-                (&checkout, policy, proof),
-                mode,
-                now,
-                cancel,
-            )
+            .decide(&settings, &members, &picks, mode, now, cancel)
             .await?;
         let result = match outcome {
             Outcome::Refused(why) => {
@@ -614,6 +645,34 @@ impl Reaper {
             "worktree cleanup decision"
         );
         Ok(result)
+    }
+
+    /// Whether `member`'s own repository's policies pick it, as they would in a pass of its own.
+    async fn pick_member(
+        &self,
+        repository: &Repository,
+        member: &Checkout,
+        now: UnixMillis,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Pick>, ReapError> {
+        let settings = self.settings(repository.id).await?;
+        if !(settings.delete_with_deleted
+            || settings.delete_merged
+            || settings.inactive_days.is_some())
+        {
+            return Ok(None);
+        }
+        let usage = match self
+            .store
+            .checkout_usage(member.id, now.plus_millis(-CHAT_UNDO_MILLIS))
+            .await
+        {
+            Ok(usage) => usage,
+            Err(StoreError::NotFound(_)) => return Ok(None),
+            Err(err) => return Err(err.into()),
+        };
+        self.pick(repository, &settings, member, &usage, now, cancel)
+            .await
     }
 
     /// The worktrees a decision about `checkout` covers, each with its repository: the checkout
@@ -682,18 +741,17 @@ impl Reaper {
         }))
     }
 
-    /// `members` is what the decision covers (see [`Self::members`]); `picked` is the worktree a
-    /// policy picked, with that policy and the merge proof it already has.
+    /// `members` is what the decision covers: each worktree its own repository's policy picked,
+    /// and `picks` is that pick, in the same order. `settings` is the first member's.
     async fn decide(
         &self,
         settings: &WorktreeSettings,
         members: &[(Checkout, Repository)],
-        picked: (&Checkout, CleanupPolicy, Option<MergeProof>),
+        picks: &[Pick],
         mode: ReapMode,
         now: UnixMillis,
         cancel: &CancellationToken,
     ) -> Result<Outcome, ReapError> {
-        let (checkout, policy, proof) = picked;
         let several = members.len() > 1;
         let named = |why: String, repository: &Repository| {
             if several {
@@ -702,15 +760,20 @@ impl Reaper {
                 why
             }
         };
+        let policies: Vec<CleanupPolicy> = picks.iter().map(|pick| pick.policy).collect();
         // Guards for every worktree before any is touched: one refusal keeps the whole thread.
         let mut guarded = match self
-            .guard_members(members, policy, Some(checkout.id), now, cancel)
+            .guard_members(members, &policies, true, now, cancel)
             .await?
         {
             Ok(guarded) => guarded,
             Err(why) => return Ok(Outcome::Refused(why)),
         };
-        if mode == ReapMode::Preview || settings.dry_run {
+        let mut dry = settings.dry_run;
+        for (_, member_repository) in members {
+            dry |= self.settings(member_repository.id).await?.dry_run;
+        }
+        if mode == ReapMode::Preview || dry {
             return Ok(Outcome::WouldRemove);
         }
 
@@ -727,7 +790,7 @@ impl Reaper {
         // trust no merge proof from before.
         if torn_down {
             guarded = match self
-                .guard_members(members, policy, None, now, cancel)
+                .guard_members(members, &policies, false, now, cancel)
                 .await?
             {
                 Ok(guarded) => guarded,
@@ -735,18 +798,16 @@ impl Reaper {
             };
         }
 
+        // Read before the worktrees go: removing one drops it from its thread.
+        let thread_folder = self
+            .store
+            .thread_of_checkout(members[0].0.id)
+            .await?
+            .map(|thread| thread.folder);
         let mut notes = Vec::with_capacity(members.len());
-        for ((member, member_repository), found) in members.iter().zip(guarded) {
-            let member_settings = if member.id == checkout.id {
-                settings.clone()
-            } else {
-                self.settings(member_repository.id).await?
-            };
-            let member_proof = if member.id == checkout.id && !torn_down {
-                proof
-            } else {
-                None
-            };
+        for (((member, member_repository), found), pick) in members.iter().zip(guarded).zip(picks) {
+            let member_settings = self.settings(member_repository.id).await?;
+            let member_proof = if torn_down { None } else { pick.proof };
             match self
                 .remove_member(
                     member_repository,
@@ -768,20 +829,20 @@ impl Reaper {
             }
         }
         // Its worktrees are gone; the thread folder goes too when nothing else is in it.
-        if several && let Some(thread) = self.store.thread_of_checkout(checkout.id).await? {
-            let _ = std::fs::remove_dir(&thread.folder);
+        if let Some(folder) = thread_folder {
+            let _ = std::fs::remove_dir(folder);
         }
         Ok(Outcome::Removed(notes.join("; ")))
     }
 
-    /// [`Self::guard`] for every one of `members` and, for the merged policy, that each branch
-    /// but `proven`'s is merged (a thread is merged when every one of its branches is).
+    /// [`Self::guard`] for every one of `members` and, for a member the merged policy picked,
+    /// that its branch is merged, unless the picks `proven` it a moment ago.
     /// `Ok(Err(why))` is a refusal, naming the repository when there are several.
     async fn guard_members(
         &self,
         members: &[(Checkout, Repository)],
-        policy: CleanupPolicy,
-        proven: Option<CheckoutId>,
+        policies: &[CleanupPolicy],
+        proven: bool,
         now: UnixMillis,
         cancel: &CancellationToken,
     ) -> Result<Result<Vec<Guarded>, String>, ReapError> {
@@ -793,13 +854,13 @@ impl Reaper {
             }
         };
         let mut guarded = Vec::with_capacity(members.len());
-        for (member, member_repository) in members {
+        for ((member, member_repository), policy) in members.iter().zip(policies) {
             match self.guard(member, now, cancel).await? {
                 Ok(found) => guarded.push(found),
                 Err(why) => return Ok(Err(named(why, member_repository))),
             }
-            if policy == CleanupPolicy::Merged
-                && proven != Some(member.id)
+            if *policy == CleanupPolicy::Merged
+                && !proven
                 && let Some(branch) = member.branch.as_deref()
                 && self
                     .merge_proof(member_repository, member, branch, cancel)

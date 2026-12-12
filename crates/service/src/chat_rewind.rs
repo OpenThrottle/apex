@@ -19,8 +19,8 @@ use ot_api::{
     RpcResult,
 };
 use ot_chat::snapshots::{
-    SNAPSHOT_TIMEOUT, SNAPSHOT_TURNS_KEPT, delete_snapshot_refs_of, prune_chat_snapshots,
-    snapshot_ref,
+    SNAPSHOT_TIMEOUT, SNAPSHOT_TURNS_KEPT, delete_snapshot_refs_of, end_snapshot_ref,
+    prune_chat_snapshots, snapshot_ref,
 };
 use ot_git::{Git, GitError, Snapshot};
 use ot_store::TurnSnapshot;
@@ -539,7 +539,28 @@ impl Service {
             ))
             .into());
         }
-        let rows = rows_of_safety(&safety);
+        let mut rows = rows_of_safety(&safety);
+        // The restored tree is the new baseline for outside changes: the marker's end snapshot,
+        // which the preview measures against as the chat's newest turn. Best effort: without
+        // it the preview falls back to the safety snapshot.
+        let end_ref = end_snapshot_ref(chat_id, marker_id);
+        for row in &mut rows {
+            match timed(
+                SNAPSHOT_TIMEOUT,
+                "the post-rewind snapshot",
+                ot_git::snapshot(&git, Path::new(&row.path), &end_ref, &cancel),
+            )
+            .await
+            {
+                Ok(snap) => {
+                    row.end_ref_name = Some(end_ref.clone());
+                    row.end_commit_sha = Some(snap.commit);
+                }
+                Err(why) => {
+                    tracing::warn!(%why, path = %row.path, "could not snapshot a rewound tree");
+                }
+            }
+        }
         if let Err(err) = self.store.record_turn_snapshots(&rows).await {
             tracing::warn!(%err, chat = %chat_id, "could not record a rewind's safety snapshots");
         }
@@ -555,5 +576,40 @@ impl Service {
             undo_failed: false,
             message: None,
         })
+    }
+}
+
+impl Service {
+    /// A chat was deleted: take its snapshot rows out of the store and delete their refs in every
+    /// member repository. Best effort, logged: it never fails the delete.
+    pub(crate) async fn discard_chat_snapshots(&self, chat_id: ChatId) {
+        let rows = match self.store.take_chat_snapshots(chat_id).await {
+            Ok(rows) => rows,
+            Err(err) => {
+                tracing::warn!(%err, chat = %chat_id, "could not remove a deleted chat's snapshot rows");
+                return;
+            }
+        };
+        if rows.is_empty() {
+            return;
+        }
+        let git = Git::new("git");
+        ot_chat::snapshots::delete_snapshot_refs_of(&git, &rows, &CancellationToken::new()).await;
+    }
+
+    /// Discard the snapshots of chats deleted before deletion did so itself. Returns how many
+    /// chats it cleaned.
+    pub async fn sweep_deleted_chat_snapshots(&self) -> usize {
+        let chats = match self.store.deleted_chats_with_snapshots().await {
+            Ok(chats) => chats,
+            Err(err) => {
+                tracing::warn!(%err, "could not list deleted chats with snapshots");
+                return 0;
+            }
+        };
+        for chat in &chats {
+            self.discard_chat_snapshots(*chat).await;
+        }
+        chats.len()
     }
 }

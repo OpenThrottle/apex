@@ -232,6 +232,43 @@ impl Store {
         rows(stale)
     }
 
+    /// Delete every snapshot row of a chat and return them, so their refs can be deleted.
+    pub async fn take_chat_snapshots(&self, chat: ChatId) -> Result<Vec<TurnSnapshot>, StoreError> {
+        let chat = chat.to_string();
+        let mut tx = self.begin().await?;
+        let found = sqlx::query_as!(
+            Row,
+            r#"SELECT turn_id AS "turn_id!", chat_id AS "chat_id!", checkout_id,
+                      repository_id AS "repository_id!", path AS "path!", ref_name AS "ref_name!",
+                      commit_sha AS "commit_sha!", head_sha, branch, created_at AS "created_at!",
+                      end_ref_name, end_commit_sha
+               FROM chat_turn_snapshots WHERE chat_id = ?1 ORDER BY rowid"#,
+            chat,
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        sqlx::query!("DELETE FROM chat_turn_snapshots WHERE chat_id = ?1", chat)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        rows(found)
+    }
+
+    /// The soft-deleted chats that still have snapshot rows.
+    pub async fn deleted_chats_with_snapshots(&self) -> Result<Vec<ChatId>, StoreError> {
+        let found = sqlx::query_scalar!(
+            r#"SELECT DISTINCT s.chat_id AS "chat_id!"
+               FROM chat_turn_snapshots s JOIN chats c ON c.id = s.chat_id
+               WHERE c.deleted_at IS NOT NULL"#
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        found
+            .into_iter()
+            .map(|id| id.parse().map_err(StoreError::corrupt))
+            .collect()
+    }
+
     /// Delete the rows whose working tree is `path` or inside it (a removed worktree and its
     /// submodules) and return them, so their refs can be deleted.
     pub async fn take_snapshots_under(&self, path: &str) -> Result<Vec<TurnSnapshot>, StoreError> {

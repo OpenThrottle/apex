@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use ot_client::domain::{
     ApprovalState, ChatAccess, CheckoutId, CheckoutKind, CronFields, Destination,
     DriverCapabilities, IntervalUnit, MisfirePolicy, NewSchedule, ProjectId, RepositoryId,
-    ScheduleDraft, ScheduleId, ScheduleSpec, Weekday, Workspace,
+    ScheduleDraft, ScheduleId, ScheduleSpec, Weekday, Workspace, WorktreeRepository,
 };
 use ot_client::{ScheduleField, ScheduleListItem, SchedulePreview};
 
@@ -181,6 +181,8 @@ pub enum Event {
     /// `None`: no project, every repository is offered.
     ProjectSelected(Option<ProjectId>),
     RepositorySelected(RepositoryId),
+    /// Add a repository to the new worktree each run makes, or take it out again.
+    AdditionalRepositoryToggled(RepositoryId),
     /// An existing checkout, or `None` for a new worktree each run.
     WorkspaceSelected(Option<CheckoutId>),
     BaseBranchChanged(String),
@@ -276,6 +278,16 @@ pub struct MisfireChoiceView {
     pub selected: bool,
 }
 
+/// A repository the new worktree each run makes can cover besides the first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduleAdditionalRepositoryView {
+    pub id: String,
+    pub name: String,
+    pub selected: bool,
+    /// Every checkout is gone: kept only because the schedule has it selected.
+    pub missing: bool,
+}
+
 /// One place a run can work: a new worktree each run, or an existing checkout.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScheduleWorkspaceChoiceView {
@@ -329,6 +341,9 @@ pub struct ScheduleEditorView {
     /// The selected project's active repositories; with no project, every active repository.
     pub repositories: Vec<RepositoryChoiceView>,
     pub selected_repository_id: Option<String>,
+    /// Empty unless each run makes a new worktree: the other repositories it can cover, by name,
+    /// the first repository left out.
+    pub additional_repositories: Vec<ScheduleAdditionalRepositoryView>,
     /// New worktree first, then the repository's checkouts. Empty until a repository is chosen.
     pub workspaces: Vec<ScheduleWorkspaceChoiceView>,
     pub workspace_error: Option<String>,
@@ -440,6 +455,8 @@ pub struct ScheduleEditorScreen {
     destination: Destination,
     project: Option<ProjectId>,
     repository: Option<RepositoryId>,
+    /// More repositories of a new worktree, in the order picked, each with its own base.
+    additional: Vec<WorktreeRepository>,
     workspace: WorkspaceDraft,
     base_branch: String,
     kind: ScheduleKind,
@@ -561,6 +578,7 @@ impl ScheduleEditorScreen {
             destination: Destination::NewChat,
             project: None,
             repository: None,
+            additional: Vec::new(),
             workspace: WorkspaceDraft::Unset,
             base_branch: String::new(),
             kind: ScheduleKind::AtTime,
@@ -642,13 +660,19 @@ impl ScheduleEditorScreen {
             .first()
             .map(|p| p.id);
         match &draft.workspace {
-            Workspace::NewWorktree { base_branch, .. } => {
+            Workspace::NewWorktree {
+                base_branch,
+                additional_repositories,
+                ..
+            } => {
                 self.workspace = WorkspaceDraft::NewWorktree;
                 self.base_branch = base_branch.clone().unwrap_or_default();
+                self.additional.clone_from(additional_repositories);
             }
             Workspace::Checkout { checkout_id, .. } => {
                 self.workspace = WorkspaceDraft::Checkout(*checkout_id);
                 self.base_branch.clear();
+                self.additional.clear();
             }
         }
         self.set_spec(&draft.spec);
@@ -766,8 +790,29 @@ impl ScheduleEditorScreen {
             .or_else(|| setup.capabilities.first())
     }
 
+    /// Every checkout of `repository` is gone from disk. Unknown checkouts (not loaded, or none
+    /// registered) are not a reason to hide it.
+    fn is_missing(&self, repository: RepositoryId) -> bool {
+        let Some(setup) = &self.setup else {
+            return false;
+        };
+        let mut mine = setup
+            .checkouts
+            .iter()
+            .filter(|c| c.repository_id == repository)
+            .peekable();
+        mine.peek().is_some() && mine.all(|c| c.missing_since.is_some())
+    }
+
+    /// Offered repositories: not archived, and not missing unless the schedule has it selected
+    /// (as the repository or an additional one), so it can be seen and changed.
     fn repositories(&self) -> Vec<&ot_client::domain::Repository> {
-        let active = |r: &&ot_client::domain::Repository| r.archived_at.is_none();
+        let active = |r: &&ot_client::domain::Repository| {
+            r.archived_at.is_none()
+                && (!self.is_missing(r.id)
+                    || self.repository == Some(r.id)
+                    || self.additional.iter().any(|a| a.repository_id == r.id))
+        };
         match self.project {
             Some(id) => self
                 .catalog
@@ -804,6 +849,13 @@ impl ScheduleEditorScreen {
         if catalog_loaded && !self.repository.is_some_and(|r| offered.contains(&r)) {
             self.repository = (offered.len() == 1).then(|| offered[0]);
         }
+        // The additional repositories are never the first one, and are offered ones.
+        let primary = self.repository;
+        let loaded_catalog = catalog_loaded;
+        self.additional.retain(|a| {
+            Some(a.repository_id) != primary
+                && (!loaded_catalog || offered.contains(&a.repository_id))
+        });
         // The workspace follows the repository and the destination.
         let checkouts: Vec<CheckoutId> = self.checkouts().iter().map(|c| c.id).collect();
         let loaded = self.setup.is_some();
@@ -958,6 +1010,23 @@ impl ScheduleEditorScreen {
                     self.repository = Some(repository);
                 }
                 self.clear(&[ScheduleField::Workspace, ScheduleField::BaseBranch]);
+            }
+            Event::AdditionalRepositoryToggled(repository) => {
+                if let Some(at) = self
+                    .additional
+                    .iter()
+                    .position(|a| a.repository_id == repository)
+                {
+                    self.additional.remove(at);
+                } else if self.repository != Some(repository)
+                    && self.repositories().iter().any(|r| r.id == repository)
+                {
+                    self.additional.push(WorktreeRepository {
+                        repository_id: repository,
+                        base: None,
+                    });
+                }
+                self.clear(&[ScheduleField::Workspace]);
             }
             Event::WorkspaceSelected(checkout) => {
                 match checkout {
@@ -1143,6 +1212,12 @@ impl ScheduleEditorScreen {
             WorkspaceDraft::NewWorktree => Some(Workspace::NewWorktree {
                 repository_id,
                 base_branch: Some(self.base_branch.trim().to_owned()).filter(|b| !b.is_empty()),
+                additional_repositories: self
+                    .additional
+                    .iter()
+                    .filter(|a| a.repository_id != repository_id)
+                    .cloned()
+                    .collect(),
             }),
             WorkspaceDraft::Checkout(checkout_id) => Some(Workspace::Checkout {
                 repository_id,
@@ -1290,6 +1365,22 @@ impl ScheduleEditorScreen {
         self.field_errors.get(&field).cloned()
     }
 
+    fn additional_choices(&self) -> Vec<ScheduleAdditionalRepositoryView> {
+        let mut out: Vec<ScheduleAdditionalRepositoryView> = self
+            .repositories()
+            .into_iter()
+            .filter(|r| Some(r.id) != self.repository)
+            .map(|r| ScheduleAdditionalRepositoryView {
+                id: r.id.to_string(),
+                name: r.name.clone(),
+                selected: self.additional.iter().any(|a| a.repository_id == r.id),
+                missing: self.is_missing(r.id),
+            })
+            .collect();
+        out.sort_by_key(|r| r.name.to_lowercase());
+        out
+    }
+
     fn workspace_choices(&self) -> Vec<ScheduleWorkspaceChoiceView> {
         if self
             .repository
@@ -1419,9 +1510,17 @@ impl ScheduleEditorScreen {
             repositories: self
                 .repositories()
                 .into_iter()
-                .map(RepositoryChoiceView::of)
+                .map(|r| RepositoryChoiceView {
+                    missing: self.is_missing(r.id),
+                    ..RepositoryChoiceView::of(r)
+                })
                 .collect(),
             selected_repository_id: selected_repository,
+            additional_repositories: if is_new_worktree {
+                self.additional_choices()
+            } else {
+                Vec::new()
+            },
             workspaces: self.workspace_choices(),
             workspace_error: self.error_of(ScheduleField::Workspace),
             show_base_branch: is_new_worktree,
@@ -1980,7 +2079,8 @@ mod tests {
             new.draft.workspace,
             Workspace::NewWorktree {
                 repository_id: rig.apex.id,
-                base_branch: Some("release".to_owned())
+                base_branch: Some("release".to_owned()),
+                additional_repositories: Vec::new(),
             }
         );
         assert!(rig.screen.view().saving);
@@ -2246,5 +2346,165 @@ mod tests {
         assert_eq!(rig.screen.view().once_date, "2027-01-16");
         assert!(valid_date("2027-01-16") && !valid_date("27-01-16"));
         assert!(valid_clock("23:59") && !valid_clock("24:00") && !valid_clock("9:00"));
+    }
+
+    /// apex (primary), site, and gone (every checkout missing), in one project.
+    fn multi_rig() -> (ScheduleEditorScreen, Repository, Repository, Repository) {
+        let apex = repository("apex");
+        let site = repository("site");
+        let gone = repository("gone");
+        let mut gone_checkout = checkout(&gone, "/dev/gone", CheckoutKind::Primary);
+        gone_checkout.missing_since = Some(UnixMillis(5));
+        let checkouts = vec![
+            checkout(&apex, "/dev/apex", CheckoutKind::Primary),
+            checkout(&site, "/dev/site", CheckoutKind::Primary),
+            gone_checkout,
+        ];
+        let mut catalog = Catalog::default();
+        catalog.update(CatalogEvent::Loaded {
+            projects: Vec::new(),
+            repositories: vec![apex.clone(), site.clone(), gone.clone()],
+        });
+        let mut screen =
+            ScheduleEditorScreen::create(Clock::fixed(NOW), "Europe/London".to_owned());
+        screen.set_online(true);
+        screen.set_catalog(&catalog);
+        screen.set_setup(&ScheduleSetup {
+            capabilities: vec![capabilities()],
+            checkouts,
+        });
+        screen.update(Event::NameChanged("Digest".to_owned()));
+        screen.update(Event::PromptChanged("Summarize".to_owned()));
+        screen.update(Event::RepositorySelected(apex.id));
+        (screen, apex, site, gone)
+    }
+
+    #[test]
+    fn a_repository_whose_checkouts_are_all_missing_is_hidden() {
+        let (screen, apex, site, gone) = multi_rig();
+        let v = screen.view();
+        let offered: Vec<&str> = v.repositories.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(offered, ["apex", "site"], "{offered:?}");
+        assert!(v.repositories.iter().all(|r| !r.missing));
+        let extra: Vec<&str> = v
+            .additional_repositories
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect();
+        assert_eq!(extra, [site.id.to_string()], "the first one is left out");
+        let _ = (apex, gone);
+    }
+
+    #[test]
+    fn a_missing_repository_stays_visible_marked_when_the_schedule_selects_it() {
+        let (mut screen, apex, _site, gone) = multi_rig();
+        // As the repository: an edited schedule on a repository that has since gone missing.
+        screen.update(Event::AdditionalRepositoryToggled(gone.id));
+        assert!(
+            screen
+                .view()
+                .additional_repositories
+                .iter()
+                .all(|r| r.id != gone.id.to_string()),
+            "it cannot be newly added"
+        );
+        screen.repository = Some(gone.id);
+        screen.normalize();
+        let v = screen.view();
+        let row = v.repositories.iter().find(|r| r.id == gone.id.to_string());
+        assert!(row.is_some_and(|r| r.missing));
+
+        // As an additional repository.
+        screen.repository = Some(apex.id);
+        screen.additional = vec![WorktreeRepository {
+            repository_id: gone.id,
+            base: None,
+        }];
+        screen.normalize();
+        let v = screen.view();
+        let extra = v
+            .additional_repositories
+            .iter()
+            .find(|r| r.id == gone.id.to_string());
+        assert!(extra.is_some_and(|r| r.selected && r.missing), "{extra:?}");
+    }
+
+    #[test]
+    fn additional_repositories_toggle_save_and_never_include_the_first() {
+        let (mut screen, apex, site, _gone) = multi_rig();
+        screen.update(Event::AdditionalRepositoryToggled(site.id));
+        assert!(screen.view().additional_repositories[0].selected);
+        let effects = screen.update(Event::SaveTapped);
+        let [
+            Effect::SaveSchedule {
+                save: ScheduleSave::Create(new),
+            },
+        ] = effects.as_slice()
+        else {
+            panic!("a create: {effects:?}");
+        };
+        let Workspace::NewWorktree {
+            repository_id,
+            additional_repositories,
+            ..
+        } = &new.draft.workspace
+        else {
+            panic!("a new worktree");
+        };
+        assert_eq!(*repository_id, apex.id);
+        assert_eq!(
+            additional_repositories,
+            &[WorktreeRepository {
+                repository_id: site.id,
+                base: None
+            }]
+        );
+
+        // Making it the first repository drops it from the extras.
+        screen.update(Event::SaveFailed {
+            failure: ClientFailure::new(FailureKind::Other, "x"),
+        });
+        screen.update(Event::RepositorySelected(site.id));
+        let v = screen.view();
+        assert!(v.additional_repositories.iter().all(|r| !r.selected));
+        assert!(
+            v.additional_repositories
+                .iter()
+                .any(|r| r.id == apex.id.to_string())
+        );
+
+        // Toggling again removes; a checkout workspace offers none.
+        screen.update(Event::AdditionalRepositoryToggled(apex.id));
+        screen.update(Event::AdditionalRepositoryToggled(apex.id));
+        let checkout_id = screen.checkouts().first().map(|c| c.id);
+        screen.update(Event::DestinationSelected(Destination::Chat));
+        screen.update(Event::WorkspaceSelected(checkout_id));
+        assert!(screen.view().additional_repositories.is_empty());
+    }
+
+    #[test]
+    fn editing_loads_the_additional_repositories_of_the_schedule() {
+        let (mut screen, apex, site, _gone) = multi_rig();
+        let mut it = item("Digest", 1, true);
+        it.schedule.draft.workspace = Workspace::NewWorktree {
+            repository_id: apex.id,
+            base_branch: None,
+            additional_repositories: vec![WorktreeRepository {
+                repository_id: site.id,
+                base: Some("dev".to_owned()),
+            }],
+        };
+        screen.load(&it);
+        assert!(
+            screen
+                .view()
+                .additional_repositories
+                .iter()
+                .any(|r| r.selected)
+        );
+        assert_eq!(
+            screen.build().map(|d| d.workspace),
+            Ok(it.schedule.draft.workspace.clone())
+        );
     }
 }

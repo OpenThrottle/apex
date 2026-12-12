@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT DISTINCT s.chat_id AS \"chat_id!\"\n               FROM chat_turn_snapshots s JOIN chats c ON c.id = s.chat_id\n               WHERE c.deleted_at IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "chat_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turn_snapshots",
+            "name": "chat_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "19a189fbf707b022f1d21eb07b815c385abf03a41b789a3093d00834ef4810ba"
+}

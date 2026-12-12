@@ -473,6 +473,7 @@ mod tests {
         Workspace::NewWorktree {
             repository_id: RepositoryId::new_v7(),
             base_branch: None,
+            additional_repositories: Vec::new(),
         }
     }
 

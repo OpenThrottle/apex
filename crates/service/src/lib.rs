@@ -1018,6 +1018,14 @@ impl Service {
         if let Err(err) = self.sweep_stale_runs().await {
             tracing::warn!(%err, "the startup stale-run sweep failed");
         }
+        // Chats deleted before deletion pruned their snapshot refs: in the background, git is slow.
+        let service = self.clone();
+        tokio::spawn(async move {
+            let cleaned = service.sweep_deleted_chat_snapshots().await;
+            if cleaned > 0 {
+                tracing::info!(cleaned, "pruned the snapshots of deleted chats");
+            }
+        });
         tracing::info!(owner = worker.owner(), "job worker started");
         let service = self.clone();
         let sweep_shutdown = shutdown.clone();
@@ -1183,6 +1191,7 @@ impl Service {
                     if let Err(err) = self.sweep_stale_runs().await {
                         tracing::warn!(%err, "the stale-run sweep failed");
                     }
+                    self.sweep_deleted_chat_snapshots().await;
                     // A mark no wake-up announced (a missed one, a write from before a restart).
                     if let Err(err) = self.search_queue.enqueue_if_dirty().await {
                         tracing::warn!(%err, "could not queue search indexing");

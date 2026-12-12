@@ -9,7 +9,12 @@ use tokio_util::sync::CancellationToken;
 
 use crate::forge::ResolvedForge;
 use crate::hooks::{MANAGED_EXCLUDE, SETTINGS_FILE};
-use ot_git::{Git, GitError, branch_of, is_ancestor, lock_repository, resolves, slug};
+use ot_git::custom_worktree::{
+    CommandContext, CommandError, CommandRunner, clean_failed_create, verify_worktree,
+};
+use ot_git::{
+    Git, GitError, branch_of, delete_branch, is_ancestor, lock_repository, resolves, slug,
+};
 
 /// Separates a commit's fields in `git log` output, and its records.
 const FIELD: char = '\u{1f}';
@@ -349,6 +354,77 @@ pub(crate) async fn create(
     }
     init_submodules(git, path, submodules, cancel).await?;
     Ok((path.to_path_buf(), true))
+}
+
+/// Make the worktree with the repository's approved `create` command instead of `git worktree
+/// add`, as a chat thread does. Returns the path and `true`, or `None` when the placement's path
+/// already exists, which [`create`] handles (a kept slot on another branch, or a stray folder).
+/// A command that fails, times out, or leaves anything but a git working tree on the branch at the
+/// path fails with its output, after taking back what it left. The caller holds the repository's
+/// lock.
+pub(crate) async fn create_custom(
+    git: &Git,
+    runner: &CommandRunner,
+    command: &str,
+    placement: &Placement<'_>,
+    cancel: &CancellationToken,
+) -> Result<Option<(PathBuf, bool)>, GitError> {
+    let Placement {
+        primary,
+        path,
+        branch,
+        base,
+        submodules,
+        ..
+    } = *placement;
+    if path.exists() {
+        return Ok(None);
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| {
+            GitError::Failed(format!("could not create {}: {err}", parent.display()))
+        })?;
+    }
+    let branch_existed = resolves(git, primary, &format!("refs/heads/{branch}"), cancel).await;
+    let ctx = CommandContext {
+        repo: primary,
+        worktree: path,
+        branch,
+        base_ref: base,
+    };
+    let failure = match runner.run(command, ctx, cancel).await {
+        Err(CommandError::Cancelled) => Some(GitError::Cancelled),
+        Err(err) => Some(GitError::Failed(format!(
+            "the repository's create command failed: {err}"
+        ))),
+        Ok(output) => match verify_worktree(git, path, branch, cancel).await {
+            Ok(()) => None,
+            Err(why) => {
+                let output = output.trim();
+                let shown = if output.is_empty() {
+                    String::new()
+                } else {
+                    format!("\ncommand output:\n{output}")
+                };
+                Some(GitError::Failed(format!(
+                    "the repository's create command did not make a worktree on {branch}: {why}{shown}"
+                )))
+            }
+        },
+    };
+    if let Some(err) = failure {
+        clean_failed_create(git, primary, path).await;
+        let fresh = CancellationToken::new();
+        if !branch_existed
+            && resolves(git, primary, &format!("refs/heads/{branch}"), &fresh).await
+            && let Err(err) = delete_branch(git, primary, branch, true, &fresh).await
+        {
+            tracing::warn!(%err, branch, "could not delete a branch a failed create command made");
+        }
+        return Err(err);
+    }
+    init_submodules(git, path, submodules, cancel).await?;
+    Ok(Some((path.to_path_buf(), true)))
 }
 
 /// `<path>-2`, `<path>-3`, ...: the first that does not exist.
@@ -1170,6 +1246,74 @@ mod tests {
             &CancellationToken::new(),
         )
         .await?)
+    }
+
+    #[tokio::test]
+    async fn create_custom_runs_the_command_and_verifies_the_worktree() -> anyhow::Result<()> {
+        let f = fixture()?;
+        let path = f.root.join("custom-wt");
+        let runner = CommandRunner::new(vec![(
+            "PATH".into(),
+            std::env::var_os("PATH").unwrap_or_default(),
+        )]);
+        let placement = Placement {
+            primary: &f.repo,
+            path: &path,
+            existing: &[],
+            branch: "ot/custom",
+            base: "main",
+            submodules: Submodules::None,
+        };
+        let command = r#"git worktree add -b "$OT_BRANCH" "$OT_WORKTREE_PATH" "$OT_BASE_REF" && touch "$OT_WORKTREE_PATH/made-by-stub""#;
+        let made = create_custom(
+            &Git::new("git"),
+            &runner,
+            command,
+            &placement,
+            &CancellationToken::new(),
+        )
+        .await?;
+        assert_eq!(made, Some((path.clone(), true)));
+        assert!(path.join("made-by-stub").exists());
+
+        // A path that exists is left to the built-in create.
+        let again = create_custom(
+            &Git::new("git"),
+            &runner,
+            command,
+            &placement,
+            &CancellationToken::new(),
+        )
+        .await?;
+        assert_eq!(again, None);
+
+        // A command that makes nothing fails, and a branch it made is taken back.
+        let other = f.root.join("nothing");
+        let placement = Placement {
+            path: &other,
+            branch: "ot/nothing",
+            ..placement
+        };
+        let err = create_custom(
+            &Git::new("git"),
+            &runner,
+            "git branch \"$OT_BRANCH\" \"$OT_BASE_REF\"",
+            &placement,
+            &CancellationToken::new(),
+        )
+        .await
+        .expect_err("no worktree was made");
+        assert!(err.to_string().contains("did not make a worktree"), "{err}");
+        assert!(
+            !resolves(
+                &Git::new("git"),
+                &f.repo,
+                "refs/heads/ot/nothing",
+                &CancellationToken::new()
+            )
+            .await
+        );
+        Ok(())
     }
 
     #[tokio::test]

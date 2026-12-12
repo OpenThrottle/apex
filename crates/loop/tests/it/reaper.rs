@@ -1162,6 +1162,67 @@ async fn a_clean_thread_is_removed_together_with_its_folder() -> anyhow::Result<
     Ok(())
 }
 
+#[tokio::test]
+async fn a_thread_member_goes_only_when_its_own_repositorys_policy_picks_it() -> anyhow::Result<()>
+{
+    let fx = fixture().await?;
+    fx.settings(on(false, false, Some(1))).await?;
+    let t = thread(&fx).await?;
+    // The second repository never reaps by inactivity; the first one does.
+    fx.store
+        .set_worktree_settings(
+            SettingsScope::Repository(t.second.repository_id),
+            WorktreeSettingsPatch {
+                inactive_days: Patch::Set(InactiveDays::Off),
+                ..WorktreeSettingsPatch::default()
+            },
+        )
+        .await?;
+
+    let entries = fx
+        .reaper
+        .reap(
+            None,
+            ReapMode::Apply,
+            UnixMillis::now().plus_millis(2 * DAY),
+            &CancellationToken::new(),
+        )
+        .await?;
+    let entry = only(&entries)?;
+    assert_eq!(entry.action, CleanupAction::Removed, "{}", entry.reason);
+    assert_eq!(entry.checkout_id, t.first.id);
+    assert!(entry.reason.contains("kept in lib"), "{}", entry.reason);
+    assert!(!Path::new(&t.first.path).exists());
+    assert!(!fx.registered(&t.first).await?);
+    assert!(Path::new(&t.second.path).is_dir());
+    assert!(fx.registered(&t.second).await?);
+
+    // Once its own policy agrees, the other one goes too.
+    fx.store
+        .set_worktree_settings(
+            SettingsScope::Repository(t.second.repository_id),
+            WorktreeSettingsPatch {
+                inactive_days: Patch::Set(InactiveDays::Days(1)),
+                ..WorktreeSettingsPatch::default()
+            },
+        )
+        .await?;
+    let entries = fx
+        .reaper
+        .reap(
+            None,
+            ReapMode::Apply,
+            UnixMillis::now().plus_millis(2 * DAY),
+            &CancellationToken::new(),
+        )
+        .await?;
+    let entry = only(&entries)?;
+    assert_eq!(entry.action, CleanupAction::Removed, "{}", entry.reason);
+    assert!(!fx.registered(&t.second).await?);
+    assert!(!t.folder.exists());
+    Ok(())
+}
+
 /// A managed worktree whose run completed and opened a pull request: a loop slot's warm worktree.
 async fn kept(fx: &Fixture, name: &str, pr: Option<i64>) -> anyhow::Result<Checkout> {
     let wt = fx.worktree(name, true).await?;

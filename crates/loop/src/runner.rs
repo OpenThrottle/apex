@@ -1707,7 +1707,8 @@ impl Inner {
             {
                 Some((taken_path, taken)) => (taken_path, false, Some(taken)),
                 None => {
-                    let (path, created) = worktree::create(&self.git, placement, cancel).await?;
+                    let (path, created) =
+                        self.create_worktree(&repository, placement, cancel).await?;
                     (path, created, None)
                 }
             },
@@ -1760,6 +1761,47 @@ impl Inner {
             managed_ignored,
         };
         self.align_to_base(run, ws, cancel).await
+    }
+
+    /// Create the run's worktree: with the repository's approved `create` command when it has
+    /// one, else `git worktree add`, as a chat thread does. An unapproved command is noted in the
+    /// run's output and the built-in used. The caller holds the repository's lock.
+    async fn create_worktree(
+        &self,
+        repository: &Repository,
+        placement: worktree::Placement<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<(PathBuf, bool), GitError> {
+        let config = custom_worktree::read_config(placement.primary);
+        let approved = self
+            .store
+            .worktree_command_approved_hash(repository.id, WorktreeCommandKind::Create)
+            .await
+            .map_err(|err| GitError::Failed(err.to_string()))?;
+        match custom_worktree::decide(
+            &config,
+            custom_worktree::CommandKind::Create,
+            approved.as_deref(),
+        ) {
+            custom_worktree::Decision::Approved { command } => {
+                let runner =
+                    custom_worktree::CommandRunner::new(ot_agents::search_path::host_env());
+                if let Some(made) =
+                    worktree::create_custom(&self.git, &runner, &command, &placement, cancel)
+                        .await?
+                {
+                    return Ok(made);
+                }
+            }
+            custom_worktree::Decision::Unapproved { .. } => {
+                tracing::warn!(
+                    repository = %repository.name,
+                    "the create command in .openthrottle/worktree.json is not approved; used git worktree"
+                );
+            }
+            custom_worktree::Decision::Absent => {}
+        }
+        worktree::create(&self.git, placement, cancel).await
     }
 
     /// The branch an earlier run of `plan` left unshipped ([`newest_unshipped`]), if any. Never

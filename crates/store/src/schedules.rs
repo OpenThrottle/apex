@@ -30,6 +30,7 @@ struct ScheduleRow {
     checkout_id: Option<String>,
     new_worktree: bool,
     base_branch: Option<String>,
+    additional_repositories: String,
     spec: String,
     timezone: String,
     anchor_at: i64,
@@ -59,6 +60,8 @@ impl TryFrom<ScheduleRow> for Schedule {
             (true, _) => Workspace::NewWorktree {
                 repository_id,
                 base_branch: row.base_branch,
+                additional_repositories: serde_json::from_str(&row.additional_repositories)
+                    .map_err(StoreError::corrupt)?,
             },
             (false, Some(checkout_id)) => Workspace::Checkout {
                 repository_id,
@@ -123,7 +126,8 @@ async fn schedules_in(
         r#"SELECT id AS "id!", name AS "name!", prompt AS "prompt!", driver AS "driver!", model,
                   effort, access AS "access!", destination AS "destination!", chat_id,
                   repository_id AS "repository_id!", checkout_id,
-                  new_worktree AS "new_worktree!: bool", base_branch, spec AS "spec!",
+                  new_worktree AS "new_worktree!: bool", base_branch,
+                  additional_repositories AS "additional_repositories!", spec AS "spec!",
                   timezone AS "timezone!", anchor_at AS "anchor_at!", misfire AS "misfire!",
                   timeout_minutes AS "timeout_minutes!",
                   notify_on_success AS "notify_on_success!: bool",
@@ -164,9 +168,12 @@ pub(crate) async fn live_schedule_in(
         .ok_or(StoreError::NotFound("schedule"))
 }
 
-/// A workspace as the columns store it: `(repository_id, checkout_id, new_worktree, base_branch)`.
-fn workspace_columns(workspace: &Workspace) -> (String, Option<String>, bool, Option<&str>) {
-    match workspace {
+/// A workspace as the columns store it: `(repository_id, checkout_id, new_worktree, base_branch,
+/// additional_repositories)`; the last is a JSON array.
+type WorkspaceColumns<'a> = (String, Option<String>, bool, Option<&'a str>, String);
+
+fn workspace_columns(workspace: &Workspace) -> Result<WorkspaceColumns<'_>, StoreError> {
+    Ok(match workspace {
         Workspace::Checkout {
             repository_id,
             checkout_id,
@@ -175,17 +182,20 @@ fn workspace_columns(workspace: &Workspace) -> (String, Option<String>, bool, Op
             Some(checkout_id.to_string()),
             false,
             None,
+            "[]".to_owned(),
         ),
         Workspace::NewWorktree {
             repository_id,
             base_branch,
+            additional_repositories,
         } => (
             repository_id.to_string(),
             None,
             true,
             base_branch.as_deref(),
+            serde_json::to_string(additional_repositories).map_err(StoreError::corrupt)?,
         ),
-    }
+    })
 }
 
 /// The repository and checkout a workspace names must be registered, and the checkout must be one
@@ -338,8 +348,8 @@ impl Store {
         } else {
             None
         };
-        let (repository_id, checkout_id, new_worktree, base_branch) =
-            workspace_columns(&draft.workspace);
+        let (repository_id, checkout_id, new_worktree, base_branch, additional_repositories) =
+            workspace_columns(&draft.workspace)?;
         let access = draft.access.as_str();
         let destination = draft.destination.as_str();
         let misfire = draft.misfire.as_str();
@@ -381,9 +391,10 @@ impl Store {
                                     timezone, anchor_at, misfire, timeout_minutes, enabled,
                                     next_fire_at, imported_cron, created_via, approval_state,
                                     idempotency_key, notify_on_success, allowed_commands,
-                                    keep_worktrees, keep_days, created_at, updated_at)
+                                    keep_worktrees, keep_days, additional_repositories,
+                                    created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                     ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?15, ?15)",
+                     ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?15, ?15)",
             id,
             draft.name,
             draft.prompt,
@@ -411,6 +422,7 @@ impl Store {
             allowed_commands,
             draft.keep_worktrees,
             draft.keep_days,
+            additional_repositories,
         )
         .execute(&mut *tx)
         .await?;
@@ -456,8 +468,8 @@ impl Store {
     ) -> Result<Schedule, StoreError> {
         validate_draft(&draft, now)?;
         let id = id.to_string();
-        let (repository_id, checkout_id, new_worktree, base_branch) =
-            workspace_columns(&draft.workspace);
+        let (repository_id, checkout_id, new_worktree, base_branch, additional_repositories) =
+            workspace_columns(&draft.workspace)?;
         let access = draft.access.as_str();
         let destination = draft.destination.as_str();
         let misfire = draft.misfire.as_str();
@@ -490,7 +502,8 @@ impl Store {
                  base_branch = ?12, spec = ?13, timezone = ?14, misfire = ?15,
                  timeout_minutes = ?16, anchor_at = ?17, next_fire_at = ?18, updated_at = ?17,
                  enabled = ?19, approval_state = ?20, notify_on_success = ?21,
-                 allowed_commands = ?22, keep_worktrees = ?23, keep_days = ?24
+                 allowed_commands = ?22, keep_worktrees = ?23, keep_days = ?24,
+                 additional_repositories = ?25
              WHERE id = ?1",
             id,
             draft.name,
@@ -516,6 +529,7 @@ impl Store {
             allowed_commands,
             draft.keep_worktrees,
             draft.keep_days,
+            additional_repositories,
         )
         .execute(&mut *tx)
         .await?;
@@ -586,11 +600,12 @@ impl Store {
                                     repository_id, checkout_id, new_worktree, base_branch, spec,
                                     timezone, anchor_at, misfire, timeout_minutes, enabled,
                                     imported_cron, notify_on_success, allowed_commands,
-                                    keep_worktrees, keep_days, created_at, updated_at)
+                                    keep_worktrees, keep_days, additional_repositories,
+                                    created_at, updated_at)
              SELECT ?2, name || ' (copy)', prompt, driver, model, effort, access, destination,
                     repository_id, checkout_id, new_worktree, base_branch, spec, timezone, ?3,
                     misfire, timeout_minutes, 0, imported_cron, notify_on_success, allowed_commands,
-                    keep_worktrees, keep_days, ?3, ?3
+                    keep_worktrees, keep_days, additional_repositories, ?3, ?3
              FROM schedules WHERE id = ?1",
             source,
             new_id,

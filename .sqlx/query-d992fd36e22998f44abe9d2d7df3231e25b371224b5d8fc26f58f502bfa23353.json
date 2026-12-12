@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id!\", name AS \"name!\", prompt AS \"prompt!\", driver AS \"driver!\", model,\n                  effort, access AS \"access!\", destination AS \"destination!\", chat_id,\n                  repository_id AS \"repository_id!\", checkout_id,\n                  new_worktree AS \"new_worktree!: bool\", base_branch, spec AS \"spec!\",\n                  timezone AS \"timezone!\", anchor_at AS \"anchor_at!\", misfire AS \"misfire!\",\n                  timeout_minutes AS \"timeout_minutes!\",\n                  notify_on_success AS \"notify_on_success!: bool\",\n                  allowed_commands AS \"allowed_commands!\",\n                  keep_worktrees AS \"keep_worktrees!\", keep_days, enabled AS \"enabled!: bool\",\n                  next_fire_at, last_fired_at, imported_cron, deleted_at,\n                  created_via AS \"created_via!\", approval_state AS \"approval_state!\",\n                  created_at AS \"created_at!\", updated_at AS \"updated_at!\"\n           FROM schedules\n           WHERE ((?1 IS NULL AND deleted_at IS NULL) OR id = ?1)\n             AND (?2 IS NULL OR (enabled = 1 AND next_fire_at <= ?2))\n           ORDER BY created_at DESC, id DESC",
+  "query": "SELECT id AS \"id!\", name AS \"name!\", prompt AS \"prompt!\", driver AS \"driver!\", model,\n                  effort, access AS \"access!\", destination AS \"destination!\", chat_id,\n                  repository_id AS \"repository_id!\", checkout_id,\n                  new_worktree AS \"new_worktree!: bool\", base_branch,\n                  additional_repositories AS \"additional_repositories!\", spec AS \"spec!\",\n                  timezone AS \"timezone!\", anchor_at AS \"anchor_at!\", misfire AS \"misfire!\",\n                  timeout_minutes AS \"timeout_minutes!\",\n                  notify_on_success AS \"notify_on_success!: bool\",\n                  allowed_commands AS \"allowed_commands!\",\n                  keep_worktrees AS \"keep_worktrees!\", keep_days, enabled AS \"enabled!: bool\",\n                  next_fire_at, last_fired_at, imported_cron, deleted_at,\n                  created_via AS \"created_via!\", approval_state AS \"approval_state!\",\n                  created_at AS \"created_at!\", updated_at AS \"updated_at!\"\n           FROM schedules\n           WHERE ((?1 IS NULL AND deleted_at IS NULL) OR id = ?1)\n             AND (?2 IS NULL OR (enabled = 1 AND next_fire_at <= ?2))\n           ORDER BY created_at DESC, id DESC",
   "describe": {
     "columns": [
       {
@@ -147,8 +147,19 @@
         }
       },
       {
-        "name": "spec!",
+        "name": "additional_repositories!",
         "ordinal": 13,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "additional_repositories"
+          }
+        }
+      },
+      {
+        "name": "spec!",
+        "ordinal": 14,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -159,7 +170,7 @@
       },
       {
         "name": "timezone!",
-        "ordinal": 14,
+        "ordinal": 15,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -170,7 +181,7 @@
       },
       {
         "name": "anchor_at!",
-        "ordinal": 15,
+        "ordinal": 16,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -181,7 +192,7 @@
       },
       {
         "name": "misfire!",
-        "ordinal": 16,
+        "ordinal": 17,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -192,7 +203,7 @@
       },
       {
         "name": "timeout_minutes!",
-        "ordinal": 17,
+        "ordinal": 18,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -203,7 +214,7 @@
       },
       {
         "name": "notify_on_success!: bool",
-        "ordinal": 18,
+        "ordinal": 19,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -214,7 +225,7 @@
       },
       {
         "name": "allowed_commands!",
-        "ordinal": 19,
+        "ordinal": 20,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -225,7 +236,7 @@
       },
       {
         "name": "keep_worktrees!",
-        "ordinal": 20,
+        "ordinal": 21,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -236,7 +247,7 @@
       },
       {
         "name": "keep_days",
-        "ordinal": 21,
+        "ordinal": 22,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -247,7 +258,7 @@
       },
       {
         "name": "enabled!: bool",
-        "ordinal": 22,
+        "ordinal": 23,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -258,7 +269,7 @@
       },
       {
         "name": "next_fire_at",
-        "ordinal": 23,
+        "ordinal": 24,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -269,7 +280,7 @@
       },
       {
         "name": "last_fired_at",
-        "ordinal": 24,
+        "ordinal": 25,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -280,7 +291,7 @@
       },
       {
         "name": "imported_cron",
-        "ordinal": 25,
+        "ordinal": 26,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -291,7 +302,7 @@
       },
       {
         "name": "deleted_at",
-        "ordinal": 26,
+        "ordinal": 27,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -302,7 +313,7 @@
       },
       {
         "name": "created_via!",
-        "ordinal": 27,
+        "ordinal": 28,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -313,7 +324,7 @@
       },
       {
         "name": "approval_state!",
-        "ordinal": 28,
+        "ordinal": 29,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -324,7 +335,7 @@
       },
       {
         "name": "created_at!",
-        "ordinal": 29,
+        "ordinal": 30,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -335,7 +346,7 @@
       },
       {
         "name": "updated_at!",
-        "ordinal": 30,
+        "ordinal": 31,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -370,6 +381,7 @@
       false,
       false,
       false,
+      false,
       true,
       false,
       true,
@@ -382,5 +394,5 @@
       false
     ]
   },
-  "hash": "216ab4c7b932e2da063411d3f5945e6c7c1d39df46a3d0a5653e7c1c50249e85"
+  "hash": "d992fd36e22998f44abe9d2d7df3231e25b371224b5d8fc26f58f502bfa23353"
 }
