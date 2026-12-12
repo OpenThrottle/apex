@@ -1331,6 +1331,9 @@ pub enum Intent {
     ArchiveRepository,
     UnarchiveRepository,
     DeleteRepository,
+    MakeCheckoutPrimary {
+        checkout_id: String,
+    },
     LinkRepository {
         repository_id: String,
     },
@@ -6253,6 +6256,10 @@ pub struct CheckoutRowView {
     pub branch_label: Option<String>,
     pub rail_detail: String,
     pub busy: bool,
+    pub can_make_primary: bool,
+    pub make_primary_shown: bool,
+    pub make_primary_disabled_reason: Option<String>,
+    pub make_primary_label: String,
 }
 
 #[uniffi::remote(Record)]

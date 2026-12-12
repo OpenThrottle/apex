@@ -408,6 +408,12 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         repository_id: Option<RepositoryId>,
     ) -> impl Future<Output = Fallible<Vec<Checkout>>> + Send;
+    /// Make the clone `id` its repository's primary checkout; the old primary becomes a clone
+    /// (`checkout.makePrimary`).
+    fn checkout_make_primary(
+        &self,
+        id: CheckoutId,
+    ) -> impl Future<Output = Fallible<Checkout>> + Send;
     fn run_list(&self, plan_id: PlanId) -> impl Future<Output = Fallible<Vec<PlanRun>>> + Send;
     fn run_get(&self, id: RunId) -> impl Future<Output = Fallible<Option<PlanRun>>> + Send;
     /// Queue a run of the plan on `driver` (the daemon's default when none) and `model`.
@@ -2111,6 +2117,12 @@ impl AppClient for ot_client::Client {
 
     async fn checkout_list(&self, repository_id: Option<RepositoryId>) -> Fallible<Vec<Checkout>> {
         OtApiClient::checkout_list(self, repository_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn checkout_make_primary(&self, id: CheckoutId) -> Fallible<Checkout> {
+        OtApiClient::checkout_make_primary(self, id)
             .await
             .map_err(failure)
     }

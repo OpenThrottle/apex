@@ -2178,14 +2178,29 @@ async fn every_tool() -> anyhow::Result<()> {
     assert_eq!(str_at(&cloned, "/outcome")?, "cloned");
     assert!(target.join("a").is_file());
     assert!(str_at(&cloned, "/checkout/path")?.ends_with("/cloned"));
-    let again = s
+    // The same remote again with no destination, or the primary's own folder, clones nothing.
+    let again = s.ok("clone_repository", json!({ "url": remote })).await?;
+    assert_eq!(str_at(&again, "/outcome")?, "already");
+    let own = s
+        .ok(
+            "clone_repository",
+            json!({ "url": remote, "destination": target.to_string_lossy() }),
+        )
+        .await?;
+    assert_eq!(str_at(&own, "/outcome")?, "already");
+    // Another folder makes a second clone of the same repository.
+    let second = s
         .ok(
             "clone_repository",
             json!({ "url": remote, "destination": tree.join("again").to_string_lossy() }),
         )
         .await?;
-    assert_eq!(str_at(&again, "/outcome")?, "already");
-    assert!(!tree.join("again").exists());
+    assert_eq!(str_at(&second, "/outcome")?, "cloned");
+    assert!(tree.join("again").join("a").is_file());
+    assert_eq!(
+        str_at(&second, "/repository/id")?,
+        str_at(&cloned, "/repository/id")?
+    );
     let bad = s
         .err(
             "clone_repository",

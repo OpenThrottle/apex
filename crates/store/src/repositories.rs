@@ -133,6 +133,30 @@ pub(crate) async fn list_checkouts_in(
     .collect()
 }
 
+/// A checkout by id, with its derived `busy` as in [`list_checkouts_in`].
+async fn get_checkout_in(
+    conn: &mut SqliteConnection,
+    id: &str,
+) -> Result<Option<Checkout>, StoreError> {
+    sqlx::query_as!(
+        CheckoutRow,
+        r#"SELECT c.id, c.repository_id, c.kind, c.path, c.branch, c.display_name,
+                      c.foreign_skill_injection_enabled AS "foreign_skill_injection_enabled!: bool",
+                  c.managed AS "managed!: bool",
+                      EXISTS (SELECT 1 FROM plan_runs r
+                              WHERE r.settled_at IS NULL
+                                AND (r.checkout_id = c.id OR r.checkout = c.path)) AS "busy!: bool",
+                      c.missing_since, c.created_at, c.updated_at
+               FROM repository_checkouts c
+               WHERE c.id = ?1"#,
+        id,
+    )
+    .fetch_optional(conn)
+    .await?
+    .map(Checkout::try_from)
+    .transpose()
+}
+
 /// The checkout whose path is `path` or a folder above it; the longest such path wins, so a
 /// worktree nested inside its primary checkout resolves to the worktree.
 pub(crate) async fn resolve_checkout_in(
@@ -292,22 +316,22 @@ pub struct RemoteSet {
     pub repository: Repository,
     /// The repository that was folded into it and archived, when another already had the remote.
     pub merged_from: Option<Repository>,
-    /// The primary checkout taken out of the registry by the merge (its folder untouched), when
-    /// both repositories had one: a repository keeps exactly one primary.
-    pub dropped_checkout: Option<Checkout>,
+    /// The primary checkout the merge demoted to [`CheckoutKind::Clone`] (still registered, its
+    /// folder untouched), when both repositories had one: a repository keeps exactly one primary.
+    pub demoted_checkout: Option<Checkout>,
 }
 
 /// Before `merged`'s checkouts move to `survivor`, when both repositories have a primary
-/// checkout, deregister one of them so the survivor keeps exactly one. The survivor's own wins,
-/// unless its folder is gone from disk and the merged one's is not. The loser's row is deleted and
-/// its folder left untouched, as [`Store::deregister_checkout`] does; runs that settled there keep
-/// their path and lose the link (`ON DELETE SET NULL`). A loser an unsettled run is working in is
-/// refused, naming both folders, so a live run never loses its checkout.
-async fn drop_extra_primary_in(
+/// checkout, demote one of them to [`CheckoutKind::Clone`] so the survivor keeps exactly one.
+/// The survivor's own wins, unless its folder is gone from disk and the merged one's is not. The
+/// loser stays registered with its id, so runs (even an unsettled one) keep their checkout and
+/// the one-primary index holds once the rows move. Returns the loser's id.
+async fn demote_extra_primary_in(
     tx: &mut SqliteConnection,
     survivor: &str,
     merged: &str,
-) -> Result<Option<Checkout>, StoreError> {
+    now: i64,
+) -> Result<Option<String>, StoreError> {
     let primary = |checkouts: Vec<Checkout>| {
         checkouts
             .into_iter()
@@ -319,23 +343,22 @@ async fn drop_extra_primary_in(
         return Ok(None);
     };
     let on_disk = |checkout: &Checkout| Path::new(&checkout.path).exists();
-    let (kept, dropped) = if !on_disk(&survivors) && on_disk(&moved) {
-        (moved, survivors)
+    let demoted = if !on_disk(&survivors) && on_disk(&moved) {
+        survivors
     } else {
-        (survivors, moved)
+        moved
     };
-    if dropped.busy {
-        return Err(StoreError::Invalid(format!(
-            "SKIPPED_ACTIVE_RUN: a run that has not settled is working in {}, which would stop \
-             being a checkout so that {} stays the one primary checkout",
-            dropped.path, kept.path
-        )));
-    }
-    let id = dropped.id.to_string();
-    sqlx::query!("DELETE FROM repository_checkouts WHERE id = ?1", id)
-        .execute(&mut *tx)
-        .await?;
-    Ok(Some(dropped))
+    let id = demoted.id.to_string();
+    let kind = CheckoutKind::Clone.as_str();
+    sqlx::query!(
+        "UPDATE repository_checkouts SET kind = ?2, updated_at = ?3 WHERE id = ?1",
+        id,
+        kind,
+        now,
+    )
+    .execute(&mut *tx)
+    .await?;
+    Ok(Some(id))
 }
 
 impl Store {
@@ -654,24 +677,8 @@ impl Store {
 
     /// A checkout by id.
     pub async fn get_checkout(&self, id: CheckoutId) -> Result<Option<Checkout>, StoreError> {
-        let id = id.to_string();
-        sqlx::query_as!(
-            CheckoutRow,
-            r#"SELECT c.id, c.repository_id, c.kind, c.path, c.branch, c.display_name,
-                      c.foreign_skill_injection_enabled AS "foreign_skill_injection_enabled!: bool",
-                  c.managed AS "managed!: bool",
-                      EXISTS (SELECT 1 FROM plan_runs r
-                              WHERE r.settled_at IS NULL
-                                AND (r.checkout_id = c.id OR r.checkout = c.path)) AS "busy!: bool",
-                      c.missing_since, c.created_at, c.updated_at
-               FROM repository_checkouts c
-               WHERE c.id = ?1"#,
-            id,
-        )
-        .fetch_optional(&self.pool)
-        .await?
-        .map(Checkout::try_from)
-        .transpose()
+        let mut conn = self.pool.acquire().await?;
+        get_checkout_in(&mut conn, &id.to_string()).await
     }
 
     /// The checkout (and its repository) a path is inside: the registered checkout whose path is
@@ -692,6 +699,75 @@ impl Store {
             checkout,
             repository,
         }))
+    }
+
+    /// Make the clone `id` its repository's primary checkout, in one transaction: the old primary
+    /// becomes a [`CheckoutKind::Clone`] and `id` becomes [`CheckoutKind::Primary`]. Only a clone
+    /// can be promoted (a worktree belongs to a primary, and the primary already is one). Refused
+    /// with `SKIPPED_ACTIVE_RUN` while an unsettled run works in either checkout. The old primary
+    /// is demoted before the clone is promoted, so the one-primary index (migrations 0046 and
+    /// 0061) never sees two. A repository with no primary just gets `id`. Returns the new primary.
+    pub async fn make_primary_checkout(&self, id: CheckoutId) -> Result<Checkout, StoreError> {
+        let now_at = UnixMillis::now();
+        let now = now_at.0;
+        let key = id.to_string();
+        let mut tx = self.begin().await?;
+        let clone = get_checkout_in(&mut tx, &key)
+            .await?
+            .ok_or(StoreError::NotFound("checkout"))?;
+        if clone.kind != CheckoutKind::Clone {
+            return Err(StoreError::Invalid(format!(
+                "{} is a {} checkout: only a clone can become the primary checkout",
+                clone.path,
+                clone.kind.as_str()
+            )));
+        }
+        let repository_id = clone.repository_id.to_string();
+        let primary = list_checkouts_in(&mut tx, Some(&repository_id), None)
+            .await?
+            .into_iter()
+            .find(|checkout| checkout.kind == CheckoutKind::Primary);
+        for checkout in std::iter::once(&clone).chain(primary.as_ref()) {
+            if checkout.busy {
+                return Err(StoreError::Invalid(format!(
+                    "SKIPPED_ACTIVE_RUN: a run that has not settled is working in {}",
+                    checkout.path
+                )));
+            }
+        }
+        let primary_kind = CheckoutKind::Primary.as_str();
+        let clone_kind = CheckoutKind::Clone.as_str();
+        if let Some(primary) = &primary {
+            let old = primary.id.to_string();
+            sqlx::query!(
+                "UPDATE repository_checkouts SET kind = ?2, updated_at = ?3 WHERE id = ?1",
+                old,
+                clone_kind,
+                now,
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
+        sqlx::query!(
+            "UPDATE repository_checkouts SET kind = ?2, updated_at = ?3 WHERE id = ?1",
+            key,
+            primary_kind,
+            now,
+        )
+        .execute(&mut *tx)
+        .await?;
+        let promoted = get_checkout_in(&mut tx, &key)
+            .await?
+            .ok_or(StoreError::NotFound("checkout"))?;
+        let event = record_change(
+            &mut tx,
+            Change::RepositoryChanged(clone.repository_id),
+            now_at,
+        )
+        .await?;
+        tx.commit().await?;
+        self.publish_changes([event]);
+        Ok(promoted)
     }
 
     /// Point a checkout at another folder, keeping its id (so its repository, runs and settings
@@ -759,8 +835,8 @@ impl Store {
     /// remote was registered another way, say a clone of it), that repository is the one remote
     /// the unique index and the register upsert allow: it survives, `id`'s checkouts move to it
     /// (keeping their kinds and ids, so runs and settings stay attached), and `id` is archived,
-    /// keeping its plans, ledger and links. When both had a primary checkout one is deregistered
-    /// first (`dropped_checkout` on the answer; see `drop_extra_primary_in`). The survivor is unarchived and keeps its own default
+    /// keeping its plans, ledger and links. When both had a primary checkout one is demoted to a
+    /// clone first (`demoted_checkout` on the answer; see `demote_extra_primary_in`). The survivor is unarchived and keeps its own default
     /// branch, taking `default_branch` only when it has none. A repository that already has
     /// exactly `remote` is returned unchanged apart from a missing default branch (a retry); one
     /// with a different remote is refused.
@@ -794,8 +870,8 @@ impl Store {
         .fetch_optional(&mut *tx)
         .await?;
         let mut events = Vec::new();
-        let (survivor, merged_from, dropped_checkout) = if let Some(other) = other {
-            let dropped = drop_extra_primary_in(&mut tx, &other, &id_text).await?;
+        let (survivor, merged_from, demoted_checkout) = if let Some(other) = other {
+            let demoted = demote_extra_primary_in(&mut tx, &other, &id_text, now).await?;
             sqlx::query!(
                 "UPDATE repository_checkouts SET repository_id = ?1, updated_at = ?3
                  WHERE repository_id = ?2",
@@ -805,6 +881,14 @@ impl Store {
             )
             .execute(&mut *tx)
             .await?;
+            let demoted = match demoted {
+                Some(id) => Some(
+                    get_checkout_in(&mut tx, &id)
+                        .await?
+                        .ok_or(StoreError::NotFound("checkout"))?,
+                ),
+                None => None,
+            };
             sqlx::query!(
                 "UPDATE repositories SET archived_at = coalesce(archived_at, ?2), updated_at = ?2
                  WHERE id = ?1",
@@ -833,7 +917,7 @@ impl Store {
                 .ok_or(StoreError::NotFound("repository"))?;
             events
                 .push(record_change(&mut tx, Change::RepositoryChanged(merged.id), now_at).await?);
-            (survivor, Some(merged), dropped)
+            (survivor, Some(merged), demoted)
         } else {
             sqlx::query!(
                 "UPDATE repositories SET
@@ -859,7 +943,7 @@ impl Store {
         Ok(RemoteSet {
             repository: survivor,
             merged_from,
-            dropped_checkout,
+            demoted_checkout,
         })
     }
 

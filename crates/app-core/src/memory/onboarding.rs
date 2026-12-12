@@ -382,7 +382,40 @@ impl MemoryDaemon {
         };
         let name = clone_owner_and_name(&url).map_or_else(|| base_name(&destination), |(_, n)| n);
         let remote = normalize_remote_url(&url);
-        let result = register(&mut state, &destination, &name, remote);
+        // A second clone of a registered remote joins its repository as a clone, as otd does.
+        let joined = remote.as_deref().and_then(|remote| {
+            state
+                .repositories
+                .iter()
+                .find(|r| r.remote_url.as_deref() == Some(remote))
+                .cloned()
+        });
+        let result = match joined {
+            Some(repository) => {
+                let now = UnixMillis::now();
+                let checkout = Checkout {
+                    id: CheckoutId::new_v7(),
+                    repository_id: repository.id,
+                    kind: CheckoutKind::Clone,
+                    path: destination.clone(),
+                    branch: Some("main".to_owned()),
+                    display_name: base_name(&destination),
+                    foreign_skill_injection_enabled: false,
+                    managed: false,
+                    busy: false,
+                    missing_since: None,
+                    created_at: now,
+                    updated_at: now,
+                };
+                state.checkouts.push(checkout.clone());
+                MemoryDaemon::publish(&mut state, Change::RepositoryChanged(repository.id));
+                AddedFolder {
+                    repository,
+                    checkout,
+                }
+            }
+            None => register(&mut state, &destination, &name, remote),
+        };
         let job = &mut state.onboarding.jobs[at];
         job.status.state = CloneState::Completed;
         job.status.percent = Some(100);
@@ -518,6 +551,10 @@ impl MemoryDaemon {
                             checkout: c.clone(),
                         })
                 })
+            && destination
+                .as_deref()
+                .map(str::trim)
+                .is_none_or(|wanted| wanted.is_empty() || wanted == found.checkout.path)
         {
             let path = found.checkout.path.clone();
             return Ok(CloneStart::Already {
@@ -525,6 +562,7 @@ impl MemoryDaemon {
                 path,
             });
         }
+        let destination = destination.filter(|wanted| !wanted.trim().is_empty());
         let destination = destination.unwrap_or_else(|| {
             format!(
                 "{}/{}/{name}",
@@ -804,7 +842,7 @@ fn publish(
             PublishStep::Register,
         ],
         merged_from: None,
-        dropped_checkout: None,
+        demoted_checkout: None,
     })
 }
 

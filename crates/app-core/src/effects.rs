@@ -2203,6 +2203,18 @@ pub(crate) async fn perform<C: AppClient>(
                 RepositoryWrite::Delete => {
                     client.repository_delete(repository_id).await.map(|()| None)
                 }
+                RepositoryWrite::MakePrimary { checkout_id } => {
+                    // The repository itself is unchanged: the screen reads its checkouts again.
+                    let event = match client.checkout_make_primary(checkout_id).await {
+                        Ok(_) => repositories::Event::Written,
+                        Err(failure) => {
+                            out.failed(&failure);
+                            repositories::Event::WriteFailed { failure }
+                        }
+                    };
+                    out.send(Event::Repository(event));
+                    return;
+                }
             };
             if let Err(failure) = &outcome {
                 out.failed(failure);

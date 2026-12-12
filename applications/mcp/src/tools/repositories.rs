@@ -56,8 +56,10 @@ pub(crate) fn tools() -> Vec<ToolDef> {
              azureDevOps) + owner + name (+ host for a self-hosted forge), which clones over SSH \
              through that forge's signed-in CLI. destination is an absolute folder that does not \
              exist or is empty; it defaults to <repositories folder>/<owner lowercased>/<name>. \
-             A repository that is registered with its folder on disk is not cloned again: the \
-             result says outcome \"already\" with its path. An SSH clone refused for want of \
+             A repository that is registered with its folder on disk is not cloned again unless \
+             destination names another folder: the result says outcome \"already\" with its \
+             path. Another destination makes a second clone, registered as a clone checkout of \
+             the same repository. An SSH clone refused for want of \
              access is retried once over HTTPS and the output says so. Waits up to \
              timeoutSeconds (default 300, at most 3600); a clone still running then keeps going \
              in otd and the result says outcome \"running\" with its jobId. Returns outcome \

@@ -1042,9 +1042,12 @@ pub trait OtApi {
     /// `repositories.location` setting) and may be any absolute folder (`~` allowed); one that
     /// exists and is not empty is `INVALID`.
     ///
-    /// A remote that is registered already, with a primary checkout still on disk, clones nothing:
-    /// the answer is `already` with that repository and the folder. When that folder is gone the
-    /// clone goes ahead and the same repository's primary checkout is pointed at the new folder.
+    /// A remote that is registered already, with a primary checkout still on disk, clones nothing
+    /// when `destination` is absent, blank or that checkout's own folder: the answer is `already`
+    /// with that repository and the folder. Any other `destination` makes a second clone of it,
+    /// registered with the same repository as a `clone` checkout (the primary stays primary).
+    /// When the primary's folder is gone the clone goes ahead and that checkout is pointed at the
+    /// new folder.
     /// Otherwise the answer is `started` with the job id: follow it with `repository.subscribeClone`
     /// or poll `repository.cloneStatus`. An SSH clone that fails for want of access (no key, host
     /// key) is retried once over HTTPS with the forge CLI's credentials, and the job output says
@@ -1422,6 +1425,14 @@ pub trait OtApi {
     /// settled works in it.
     #[method(name = "checkout.deregister", param_kind = map)]
     async fn checkout_deregister(&self, path: String) -> RpcResult<Checkout>;
+
+    /// Make the clone `id` its repository's primary checkout, in one transaction: the old primary
+    /// becomes a `clone` and `id` becomes `primary`, and the new primary is returned. Only a
+    /// clone can be promoted (`INVALID` for a worktree or the primary itself); refused, with
+    /// `SKIPPED_ACTIVE_RUN` in the message, while a run that has not settled works in either
+    /// checkout. `NOT_FOUND` for an unknown id.
+    #[method(name = "checkout.makePrimary", param_kind = map)]
+    async fn checkout_make_primary(&self, id: CheckoutId) -> RpcResult<Checkout>;
 
     /// Every file in a registered checkout, for `@` file mentions: tracked files plus untracked
     /// files git does not ignore (`git ls-files -co --exclude-standard`), as paths relative to the

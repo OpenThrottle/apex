@@ -1492,6 +1492,90 @@ async fn the_repositories_tab_hides_archived_ones_and_explains_a_refused_delete(
 }
 
 #[tokio::test]
+async fn make_primary_swaps_a_clone_and_the_primary_and_waits_for_a_run() -> anyhow::Result<()> {
+    use ot_app_core::domain::CheckoutKind;
+    let daemon = MemoryDaemon::new(quick_demo());
+    let (controller, frames) = start(&daemon, options(None));
+    let repository = daemon.add_repository("swap", None);
+    daemon.add_checkout_of_kind(repository, CheckoutKind::Primary, "/code/swap", false);
+    let clone = daemon.add_checkout_of_kind(repository, CheckoutKind::Clone, "/code/swap-2", false);
+    let busy_clone =
+        daemon.add_checkout_of_kind(repository, CheckoutKind::Clone, "/code/swap-3", true);
+    controller.intent(Intent::OpenTab {
+        tab: Tab::Repositories,
+    });
+    controller.intent(Intent::OpenRepository {
+        repository_id: repository.to_string(),
+    });
+    let view = frames
+        .until("the checkouts", |v| {
+            common::repository(v).is_some_and(|r| r.checkouts.len() == 3)
+        })
+        .await?;
+    let detail = common::repository(&view).ok_or_else(|| anyhow::anyhow!("detail"))?;
+    let row = |path: &str| {
+        detail
+            .checkouts
+            .iter()
+            .find(|c| c.path == path)
+            .ok_or_else(|| anyhow::anyhow!("{path}"))
+    };
+    let (primary, idle, busy) = (
+        row("/code/swap")?,
+        row("/code/swap-2")?,
+        row("/code/swap-3")?,
+    );
+    assert!(!primary.make_primary_shown && !primary.can_make_primary);
+    assert!(idle.make_primary_shown && idle.can_make_primary);
+    assert_eq!(idle.make_primary_label, "Make primary");
+    assert!(busy.make_primary_shown && !busy.can_make_primary);
+    assert_eq!(
+        busy.make_primary_disabled_reason.as_deref(),
+        Some("In use by a run")
+    );
+
+    // A busy clone's action does nothing: the screen refuses it before the daemon would.
+    controller.intent(Intent::MakeCheckoutPrimary {
+        checkout_id: busy_clone.to_string(),
+    });
+    controller.intent(Intent::MakeCheckoutPrimary {
+        checkout_id: clone.to_string(),
+    });
+    let view = frames
+        .until("swapped", |v| {
+            common::repository(v).is_some_and(|r| {
+                r.checkouts
+                    .iter()
+                    .any(|c| c.path == "/code/swap-2" && c.kind_label == "Primary")
+            })
+        })
+        .await?;
+    let detail = common::repository(&view).ok_or_else(|| anyhow::anyhow!("detail"))?;
+    assert_eq!(
+        detail
+            .checkouts
+            .iter()
+            .map(|c| (c.path.as_str(), c.kind_label.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("/code/swap-2", "Primary"),
+            ("/code/swap", "Clone"),
+            ("/code/swap-3", "Clone"),
+        ]
+    );
+    assert!(view.toasts.is_empty());
+    // The daemon refuses a worktree or the primary itself, and a busy clone.
+    let refused = daemon.checkout_make_primary(clone).await;
+    assert!(refused.is_err(), "already the primary");
+    let refused = daemon.checkout_make_primary(busy_clone).await;
+    assert!(
+        refused.is_err_and(|f| f.to_string().contains("SKIPPED_ACTIVE_RUN")),
+        "a run works in it"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_repository_detail_shows_checkouts_busy_state_projects_and_renames() -> anyhow::Result<()>
 {
     let daemon = MemoryDaemon::new(quick_demo());

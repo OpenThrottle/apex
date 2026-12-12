@@ -2,7 +2,8 @@
 //! the deregister refusals, which live in SQL.
 
 use ot_api::domain::{
-    Checkout, CheckoutKind, NewCheckout, NewPlan, NewRepository, PlanId, Repository, RunStatus,
+    Checkout, CheckoutId, CheckoutKind, NewCheckout, NewPlan, NewRepository, PlanId, Repository,
+    RunId, RunStatus,
 };
 use ot_store::{Store, StoreError};
 
@@ -334,7 +335,7 @@ async fn run_skills_are_recorded_once_per_slug_and_need_a_run() -> anyhow::Resul
         pairs,
         [("a", "plan"), ("b", "repository"), ("c", "repository")]
     );
-    let ghost = ot_api::domain::RunId::new_v7();
+    let ghost = RunId::new_v7();
     assert!(matches!(
         store.run_skills(ghost).await,
         Err(StoreError::NotFound("run"))
@@ -386,7 +387,7 @@ async fn a_merge_with_one_primary_keeps_every_checkout() -> anyhow::Result<()> {
 
     let set = store.set_repository_remote(local.id, REMOTE, None).await?;
     assert_eq!(set.repository.id, survivor.id);
-    assert_eq!(set.dropped_checkout, None);
+    assert_eq!(set.demoted_checkout, None);
     assert_eq!(primaries(&store, &survivor).await?, [local_path]);
     assert_eq!(store.list_checkouts(Some(survivor.id)).await?.len(), 2);
     Ok(())
@@ -403,7 +404,7 @@ async fn a_merge_keeps_the_survivors_primary_when_both_are_on_disk() -> anyhow::
     let moved = checkout(&store, &local, CheckoutKind::Primary, &local_path).await?;
     let local_wt = folder(&dir, "local-wt", true)?;
     checkout(&store, &local, CheckoutKind::Worktree, &local_wt).await?;
-    // A run that settled in the dropped folder keeps its path and loses the link.
+    // A run that settled in the demoted folder keeps its checkout.
     let plan = plan(&store).await?;
     let run = store
         .register_run(plan, "claude".to_owned(), "opus".to_owned(), "x".to_owned())
@@ -414,12 +415,18 @@ async fn a_merge_keeps_the_survivors_primary_when_both_are_on_disk() -> anyhow::
         .await?;
 
     let set = store.set_repository_remote(local.id, REMOTE, None).await?;
-    assert_eq!(set.dropped_checkout.map(|c| c.id), Some(moved.id));
+    let demoted = set
+        .demoted_checkout
+        .ok_or_else(|| anyhow::anyhow!("nothing demoted"))?;
+    assert_eq!(
+        (demoted.id, demoted.kind, demoted.repository_id),
+        (moved.id, CheckoutKind::Clone, survivor.id)
+    );
     assert_eq!(primaries(&store, &survivor).await?, [clone]);
     assert_eq!(
         store.list_checkouts(Some(survivor.id)).await?.len(),
-        2,
-        "the worktree moved over"
+        3,
+        "the demoted clone and the worktree moved over"
     );
     assert!(
         std::path::Path::new(&local_path).is_dir(),
@@ -431,7 +438,7 @@ async fn a_merge_keeps_the_survivors_primary_when_both_are_on_disk() -> anyhow::
         .ok_or_else(|| anyhow::anyhow!("run gone"))?;
     assert_eq!(
         (kept.checkout_id, kept.checkout.as_deref()),
-        (None, Some(local_path.as_str()))
+        (Some(moved.id), Some(local_path.as_str()))
     );
     Ok(())
 }
@@ -447,38 +454,47 @@ async fn a_merge_keeps_the_moved_primary_when_the_survivors_folder_is_gone() -> 
     checkout(&store, &local, CheckoutKind::Primary, &local_path).await?;
 
     let set = store.set_repository_remote(local.id, REMOTE, None).await?;
-    assert_eq!(set.dropped_checkout.map(|c| c.id), Some(stale.id));
+    assert_eq!(
+        set.demoted_checkout.map(|c| (c.id, c.kind)),
+        Some((stale.id, CheckoutKind::Clone))
+    );
     assert_eq!(primaries(&store, &survivor).await?, [local_path]);
     Ok(())
 }
 
 #[tokio::test]
-async fn a_merge_that_would_drop_a_busy_primary_is_refused() -> anyhow::Result<()> {
+async fn a_merge_demotes_a_busy_primary_without_refusing() -> anyhow::Result<()> {
     let (dir, store) = store().await?;
     let survivor = repository(&store, "app", Some(REMOTE)).await?;
     let clone = folder(&dir, "clone", true)?;
     checkout(&store, &survivor, CheckoutKind::Primary, &clone).await?;
     let local = repository(&store, "app", None).await?;
     let local_path = folder(&dir, "local", true)?;
-    checkout(&store, &local, CheckoutKind::Primary, &local_path).await?;
+    let moved = checkout(&store, &local, CheckoutKind::Primary, &local_path).await?;
     let plan = plan(&store).await?;
     let run = store
         .register_run(plan, "claude".to_owned(), "opus".to_owned(), "x".to_owned())
         .await?;
     store.set_run_checkout(run.id, &local_path).await?;
 
-    let refused = store.set_repository_remote(local.id, REMOTE, None).await;
-    assert!(is_invalid(&refused, "SKIPPED_ACTIVE_RUN"), "{refused:?}");
-    assert!(
-        is_invalid(&refused, &clone),
-        "names the kept folder: {refused:?}"
-    );
+    let set = store.set_repository_remote(local.id, REMOTE, None).await?;
+    let demoted = set
+        .demoted_checkout
+        .ok_or_else(|| anyhow::anyhow!("nothing demoted"))?;
     assert_eq!(
-        primaries(&store, &local).await?,
-        [local_path],
-        "nothing moved"
+        (demoted.id, demoted.kind, demoted.busy),
+        (moved.id, CheckoutKind::Clone, true)
     );
     assert_eq!(primaries(&store, &survivor).await?, [clone]);
+    let live = store
+        .get_run(run.id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("run gone"))?;
+    assert_eq!(
+        live.checkout_id,
+        Some(moved.id),
+        "the live run keeps its checkout"
+    );
     Ok(())
 }
 
@@ -581,5 +597,147 @@ async fn a_second_clone_of_a_registered_remote_joins_as_a_clone() -> anyhow::Res
         clone.id
     );
     assert_eq!(primaries(&store, &repo).await?, ["/w/b-app"]);
+    Ok(())
+}
+
+/// Every checkout of `repository` as `(path, kind)`, by path.
+async fn kinds(
+    store: &Store,
+    repository: &Repository,
+) -> anyhow::Result<Vec<(String, CheckoutKind)>> {
+    Ok(store
+        .list_checkouts(Some(repository.id))
+        .await?
+        .into_iter()
+        .map(|c| (c.path, c.kind))
+        .collect())
+}
+
+/// An unsettled run working in `path`.
+async fn run_in(store: &Store, path: &str) -> anyhow::Result<RunId> {
+    let plan = plan(store).await?;
+    let run = store
+        .register_run(plan, "claude".to_owned(), "opus".to_owned(), "x".to_owned())
+        .await?;
+    store.set_run_checkout(run.id, path).await?;
+    Ok(run.id)
+}
+
+#[tokio::test]
+async fn making_a_clone_the_primary_swaps_the_two() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let repo = repository(&store, "app", None).await?;
+    let old = checkout(&store, &repo, CheckoutKind::Primary, "/w/app").await?;
+    let clone = checkout(&store, &repo, CheckoutKind::Clone, "/w/app-2").await?;
+    checkout(&store, &repo, CheckoutKind::Worktree, "/w/app/.wt/feat").await?;
+
+    let promoted = store.make_primary_checkout(clone.id).await?;
+    assert_eq!(
+        (promoted.id, promoted.kind),
+        (clone.id, CheckoutKind::Primary)
+    );
+    assert_eq!(
+        kinds(&store, &repo).await?,
+        [
+            ("/w/app".to_owned(), CheckoutKind::Clone),
+            ("/w/app-2".to_owned(), CheckoutKind::Primary),
+            ("/w/app/.wt/feat".to_owned(), CheckoutKind::Worktree),
+        ]
+    );
+    // And back again: the old primary is a clone now, so it can be promoted in turn.
+    store.make_primary_checkout(old.id).await?;
+    assert_eq!(primaries(&store, &repo).await?, ["/w/app"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn making_a_busy_clone_the_primary_is_refused() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let repo = repository(&store, "app", None).await?;
+    checkout(&store, &repo, CheckoutKind::Primary, "/w/app").await?;
+    let clone = checkout(&store, &repo, CheckoutKind::Clone, "/w/app-2").await?;
+    let run = run_in(&store, "/w/app-2/src").await?;
+
+    let refused = store.make_primary_checkout(clone.id).await;
+    assert!(
+        is_invalid(
+            &refused,
+            "SKIPPED_ACTIVE_RUN: a run that has not settled is working in /w/app-2"
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(primaries(&store, &repo).await?, ["/w/app"]);
+    store
+        .settle_run(run, RunStatus::Completed, None, None, None, None)
+        .await?;
+    store.make_primary_checkout(clone.id).await?;
+    assert_eq!(primaries(&store, &repo).await?, ["/w/app-2"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn making_a_clone_the_primary_while_the_primary_is_busy_is_refused() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let repo = repository(&store, "app", None).await?;
+    checkout(&store, &repo, CheckoutKind::Primary, "/w/app").await?;
+    let clone = checkout(&store, &repo, CheckoutKind::Clone, "/w/app-2").await?;
+    run_in(&store, "/w/app").await?;
+
+    let refused = store.make_primary_checkout(clone.id).await;
+    assert!(
+        is_invalid(
+            &refused,
+            "SKIPPED_ACTIVE_RUN: a run that has not settled is working in /w/app"
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        kinds(&store, &repo).await?,
+        [
+            ("/w/app".to_owned(), CheckoutKind::Primary),
+            ("/w/app-2".to_owned(), CheckoutKind::Clone),
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_a_clone_can_be_made_the_primary() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let repo = repository(&store, "app", None).await?;
+    let primary = checkout(&store, &repo, CheckoutKind::Primary, "/w/app").await?;
+    let wt = checkout(&store, &repo, CheckoutKind::Worktree, "/w/app/.wt/feat").await?;
+
+    let worktree = store.make_primary_checkout(wt.id).await;
+    assert!(
+        is_invalid(&worktree, "is a worktree checkout"),
+        "{worktree:?}"
+    );
+    let already = store.make_primary_checkout(primary.id).await;
+    assert!(is_invalid(&already, "is a primary checkout"), "{already:?}");
+    let ghost = store.make_primary_checkout(CheckoutId::new_v7()).await;
+    assert!(
+        matches!(ghost, Err(StoreError::NotFound("checkout"))),
+        "{ghost:?}"
+    );
+    assert_eq!(primaries(&store, &repo).await?, ["/w/app"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_clone_of_a_repository_without_a_primary_is_just_promoted() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let repo = repository(&store, "app", None).await?;
+    let clone = checkout(&store, &repo, CheckoutKind::Clone, "/w/app-2").await?;
+    checkout(&store, &repo, CheckoutKind::Clone, "/w/app-3").await?;
+
+    store.make_primary_checkout(clone.id).await?;
+    assert_eq!(
+        kinds(&store, &repo).await?,
+        [
+            ("/w/app-2".to_owned(), CheckoutKind::Primary),
+            ("/w/app-3".to_owned(), CheckoutKind::Clone),
+        ]
+    );
     Ok(())
 }

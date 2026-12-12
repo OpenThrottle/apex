@@ -275,6 +275,8 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "checkout.deregister",
     // The composer's `@` mention list (plan b8f7f54e).
     "checkout.listFiles",
+    // Which clone is the primary is the user's to choose.
+    "checkout.makePrimary",
     "checkout.register",
     "device.list",
     "device.revoke",
