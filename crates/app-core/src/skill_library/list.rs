@@ -4,7 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ot_charts::{ProportionBar, Segment, percent};
-use ot_client::domain::{SkillCallPath, SkillOutcomeCounts, SkillPathCounts, SkillUsageStats};
+use ot_client::domain::{
+    RepositoryId, SkillCallPath, SkillOutcomeCounts, SkillPathCounts, SkillUsageStats,
+};
 use ot_client::{CatalogSkill, SkillCopy, SkillSource, SkillUsageSummary};
 
 use super::attention::Attention;
@@ -287,7 +289,8 @@ pub struct SkillLibraryInspectorView {
     pub calls: Option<String>,
     /// "85% succeeded"; `None` when no call reported an outcome.
     pub succeeded: Option<String>,
-    /// "61 sessions · 11 of 14 skills called".
+    /// "61 sessions · 11 of 14 skills called", or "61 sessions, 590 calls across every skill · 11
+    /// of 14 skills called" when calls of skills the list leaves out are in the sessions.
     pub detail: Option<String>,
     /// "Reading usage…", "Usage could not be read", "No calls in the last 30 days".
     pub message: Option<String>,
@@ -673,7 +676,18 @@ fn usage_state(screen: &SkillLibraryScreen) -> UsageState<'_> {
     }
 }
 
-/// The catalog's skills that the Repository chip keeps, each with its calls.
+/// Whether runs in repository `id` can load `skill`: a copy is in its own skill folders, in the
+/// user's home, or comes from a plugin installed for the user or for it. The Repository chip's
+/// rule (plan 01a26736, `## Decisions`).
+pub(super) fn loads_in(skill: &CatalogSkill, id: RepositoryId) -> bool {
+    skill
+        .copies
+        .iter()
+        .any(|copy| copy.repository_id.is_none_or(|own| own == id))
+}
+
+/// The catalog's skills that the Repository chip keeps, each with its calls: those its runs can
+/// load, and any called there in the range whatever its copies are now.
 fn entries<'a>(
     screen: &'a SkillLibraryScreen,
     usage: &UsageState<'a>,
@@ -681,7 +695,7 @@ fn entries<'a>(
 ) -> Vec<Entry<'a>> {
     let mut entries = all_entries(screen, usage, catalog);
     if let Some(id) = screen.choices.narrowed.repository {
-        entries.retain(|e| e.skill.repository_ids.contains(&id));
+        entries.retain(|e| loads_in(e.skill, id) || e.calls() > 0);
     }
     entries
 }
@@ -750,16 +764,28 @@ fn grouped<'a>(
     .collect()
 }
 
-/// How many skills are worth a look, whatever the tab, the filter and the chips.
-pub(super) fn worth_a_look(screen: &SkillLibraryScreen) -> usize {
-    let Some(usage) = screen.whole_usage() else {
-        return 0;
-    };
+/// How many skills `tab` holds under the chips, whatever the text filter; `None` until it is known.
+fn tab_count(
+    screen: &SkillLibraryScreen,
+    usage: &UsageState<'_>,
+    entries: &[Entry<'_>],
+    tab: SkillLibraryTab,
+) -> Option<usize> {
+    (screen.catalog.value.is_some() && (usage.known() || !tab.needs_usage())).then(|| {
+        let narrowed = &screen.choices.narrowed;
+        entries
+            .iter()
+            .filter(|e| e.in_tab(tab, narrowed, usage.known()))
+            .count()
+    })
+}
+
+/// The "Worth a look" tab's count under the chips, as the list shows it; `None` until known.
+pub(super) fn worth_a_look(screen: &SkillLibraryScreen) -> Option<usize> {
+    let usage = usage_state(screen);
     let none = Catalog::default();
-    all_entries(screen, &known_usage(usage), &none)
-        .iter()
-        .filter(|e| e.attention().is_some_and(Attention::counts))
-        .count()
+    let entries = entries(screen, &usage, &none);
+    tab_count(screen, &usage, &entries, SkillLibraryTab::WorthALook)
 }
 
 fn attention_rows(entries: &[Entry<'_>], catalog: &Catalog) -> Vec<SkillAttentionView> {
@@ -834,12 +860,19 @@ fn inspector(
             let noun = if total == 1 { "skill" } else { "skills" };
             let called = format!("{called} of {total} {noun} called");
             // The daemon's sessions are of every call, also of skills that are not listed: when
-            // only such calls exist, a session count beside no calls would not make sense.
-            match screen.usage.good().map(|usage| usage.sessions) {
-                Some(sessions) if (sessions > 0) == (calls > 0) => format!(
-                    "{} \u{b7} {called}",
-                    count_of(clamp(sessions), "session", "sessions")
-                ),
+            // only such calls exist, a session count beside no calls would not make sense. When
+            // some exist beside the listed ones, the line names the calls its sessions are of, so
+            // it never reads as the sessions of the calls above it.
+            match screen.usage.good() {
+                Some(usage) if (usage.sessions > 0) == (calls > 0) => {
+                    let sessions = count_of(clamp(usage.sessions), "session", "sessions");
+                    if usage.calls == calls {
+                        format!("{sessions} \u{b7} {called}")
+                    } else {
+                        let all = count_of(clamp(usage.calls), "call", "calls");
+                        format!("{sessions}, {all} across every skill \u{b7} {called}")
+                    }
+                }
                 _ => called,
             }
         }),
@@ -911,18 +944,18 @@ impl SkillLibraryScreen {
             }
         };
         let skills = self.catalog.value.as_ref().map(|c| c.skills.as_slice());
-        let carries = |id| {
+        let loads = |id| {
             skills
                 .unwrap_or_default()
                 .iter()
-                .any(|skill| skill.repository_ids.contains(&id))
+                .any(|skill| loads_in(skill, id))
         };
         // The picked one stays in the menu whatever became of it.
         let repositories = catalog
             .repositories()
             .iter()
             .filter(|r| {
-                narrowed.repository == Some(r.id) || (r.archived_at.is_none() && carries(r.id))
+                narrowed.repository == Some(r.id) || (r.archived_at.is_none() && loads(r.id))
             })
             .map(|r| (r.id.to_string(), r.name.clone()))
             .collect();
@@ -1000,11 +1033,7 @@ impl SkillLibraryScreen {
             .map(|tab| SkillLibraryTabView {
                 tab,
                 label: tab.label().to_owned(),
-                count: (self.catalog.value.is_some() && (usage.known() || !tab.needs_usage()))
-                    .then(|| {
-                        let held = |e: &&Entry<'_>| e.in_tab(tab, &choices.narrowed, usage.known());
-                        len(all.iter().filter(held).count())
-                    }),
+                count: tab_count(self, &usage, &all, tab).map(len),
                 tone: tab.tone(),
                 selected: tab == choices.tab,
             })

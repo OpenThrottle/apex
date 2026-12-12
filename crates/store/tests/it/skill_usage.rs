@@ -327,13 +327,66 @@ async fn a_call_its_run_ended_on_says_why() -> anyhow::Result<()> {
         })
         .collect();
     notes.sort_unstable();
-    // Only the last call of a run that did not finish, and only with something to say.
+    // Every call of a run that did not finish, whatever its own outcome, and only with something
+    // to say.
+    let failed = "In a run that failed: validation failed";
+    let stopped = "In a run that was stopped";
     assert_eq!(
         notes,
         [
-            ("failed", 20, "Run failed: validation failed"),
-            ("stopped", 20, "Run stopped"),
+            ("failed", 10, failed),
+            ("failed", 20, failed),
+            ("stopped", 10, stopped),
+            ("stopped", 20, stopped),
+            ("succeeded", 10, stopped),
+            ("succeeded", 20, stopped),
         ]
     );
+    Ok(())
+}
+
+/// Plan 01a26736: a failed run's note describes the run, so no one call is singled out by its
+/// position as the cause: the early call and the last one carry the same note.
+#[tokio::test]
+async fn a_runs_failure_is_told_of_the_run_on_each_of_its_calls() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let plan = store
+        .create_plan(NewPlan {
+            title: "p".to_owned(),
+            author: "someone".to_owned(),
+            category: "spike".to_owned(),
+            ..NewPlan::default()
+        })
+        .await?;
+    let run = store
+        .register_run(plan.id, "claude".to_owned(), None, None)
+        .await?;
+    store.record_run_agent_session(run.id, "s").await?;
+    // Skills called early and late: the run's gate failed after both.
+    record(
+        &store,
+        vec![call("s", "ot-plans", 10), call("s", "ot-plans", 20)],
+    )
+    .await?;
+    store
+        .settle_run(
+            run.id,
+            RunStatus::Failed,
+            None,
+            None,
+            None,
+            Some("cargo fmt failed"),
+        )
+        .await?;
+    let page = store
+        .page_skill_calls("ot-plans", &window(0, 100, None), None, 50)
+        .await?;
+    let notes: Vec<_> = page
+        .items
+        .iter()
+        .map(|entry| (entry.called_at.0, entry.note.as_deref()))
+        .collect();
+    let note = Some("In a run that failed: cargo fmt failed");
+    assert_eq!(notes, [(20, note), (10, note)]);
     Ok(())
 }

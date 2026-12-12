@@ -162,7 +162,7 @@ pub struct SkillCallRowView {
     pub outcome_tone: Tone,
     /// The plan's or the thread's title, or "Session 4f1c2a90".
     pub title: String,
-    /// Why it did not end well, when known: "Run stopped".
+    /// How its plan run ended, when the run was stopped or failed: "In a run that was stopped".
     pub note: Option<String>,
     /// What the row opens: the plan's run or the thread; `None` for a session apex did not start.
     pub open: Option<Intent>,

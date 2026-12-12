@@ -484,9 +484,10 @@ fn the_inspector_totals_the_skills_on_this_mac() {
     let inspector = view(&loaded()).inspector;
     assert_eq!(inspector.calls_heading, "Calls, last 30 days");
     assert_eq!(inspector.calls.as_deref(), Some("262"), "not elsewhere's 3");
+    // The sessions take in elsewhere's calls too, so the line says which calls they are of.
     assert_eq!(
         inspector.detail.as_deref(),
-        Some("9 sessions \u{b7} 3 of 5 skills called")
+        Some("9 sessions, 265 calls across every skill \u{b7} 3 of 5 skills called")
     );
     assert_eq!(inspector.succeeded.as_deref(), Some("87% succeeded"));
     let outcomes: Vec<_> = inspector
@@ -670,7 +671,7 @@ fn a_page_draws_the_tiles_the_days_and_the_recent_calls() {
         branch: None,
         chat: None,
         run: None,
-        note: (id == 2).then(|| "Run stopped".to_owned()),
+        note: (id == 2).then(|| "In a run that was stopped".to_owned()),
     };
     screen.update(
         Event::Calls {
@@ -725,7 +726,10 @@ fn a_page_draws_the_tiles_the_days_and_the_recent_calls() {
     );
     assert_eq!(view.activity.calls[0].title, "Session 01234567");
     assert_eq!(view.activity.calls[0].called, "22 m");
-    assert_eq!(view.activity.calls[0].note.as_deref(), Some("Run stopped"));
+    assert_eq!(
+        view.activity.calls[0].note.as_deref(),
+        Some("In a run that was stopped")
+    );
     assert_eq!(view.activity.calls[1].note, None);
     let meta: Vec<_> = view.meta.iter().map(|m| m.text.as_str()).collect();
     assert_eq!(
@@ -843,6 +847,7 @@ fn narrowed_to(screen: &mut SkillLibraryScreen, names: &[&str]) {
     narrowed
         .skills
         .retain(|s| names.contains(&s.skill.as_str()));
+    narrowed.calls = narrowed.skills.iter().map(|s| s.calls).sum();
     narrowed.sessions = 2;
     let generation = screen.usage.generation;
     screen.update(
@@ -955,11 +960,18 @@ fn the_repository_chip_keeps_what_it_carries_and_chips_combine() {
     let apex = repository_id(1).to_string();
     let monorepo = repository_id(2).to_string();
     chip(&mut screen, SkillChip::Repository, Some(&monorepo));
-    assert_eq!(names(&screen), ["ot-plans"], "before any answer");
+    assert_eq!(
+        sorted(names(&screen)),
+        ["dataviz", "docs:docx", "flaky", "ot-plans"],
+        "before any answer"
+    );
     chip(&mut screen, SkillChip::Repository, Some(&apex));
     narrowed_to(&mut screen, &["ot-plans", "flaky"]);
-    assert_eq!(names(&screen), ["ot-plans", "release"]);
-    assert_eq!(view(&screen).inspector.calls.as_deref(), Some("212"));
+    assert_eq!(
+        sorted(names(&screen)),
+        ["dataviz", "docs:docx", "flaky", "ot-plans", "release"]
+    );
+    assert_eq!(view(&screen).inspector.calls.as_deref(), Some("250"));
 
     let effects = chip(&mut screen, SkillChip::Agent, Some("claude"));
     let combined = SkillFilter {
@@ -972,8 +984,8 @@ fn the_repository_chip_keeps_what_it_carries_and_chips_combine() {
         "{effects:?}"
     );
     narrowed_to(&mut screen, &["ot-plans", "flaky"]);
-    assert_eq!(names(&screen), ["ot-plans"]);
-    narrowed_to(&mut screen, &["flaky"]);
+    assert_eq!(names(&screen), ["ot-plans", "flaky"]);
+    narrowed_to(&mut screen, &["elsewhere"]);
     assert_eq!(
         view(&screen).empty_message.as_deref(),
         Some("No skill matches the filters.")
@@ -981,12 +993,12 @@ fn the_repository_chip_keeps_what_it_carries_and_chips_combine() {
     // Only calls of skills that are not listed: no sessions beside no calls.
     assert_eq!(
         view(&screen).inspector.detail.as_deref(),
-        Some("0 of 2 skills called")
+        Some("0 of 5 skills called")
     );
 }
 
 #[test]
-fn a_chips_stale_answer_is_dropped_and_the_badge_still_counts_every_call() {
+fn a_chips_stale_answer_is_dropped_and_the_badge_follows_the_chip() {
     let mut screen = loaded();
     chip(&mut screen, SkillChip::Agent, Some("claude"));
     let stale = screen.usage.generation;
@@ -999,13 +1011,16 @@ fn a_chips_stale_answer_is_dropped_and_the_badge_still_counts_every_call() {
         &repositories(),
     );
     assert_eq!(row(&screen, "ot-plans").calls, SkillCallsView::Loading);
+    assert_eq!(screen.badge().as_deref(), Some("1 to check"), "reading");
     narrowed_to(&mut screen, &["ot-plans"]);
-    assert_eq!(screen.badge().as_deref(), Some("1 to check"));
-    // A page counts every call too: the narrowed ones do not stand in for them.
+    assert_eq!(screen.badge(), None, "codex called no skill worth a look");
+    // A page counts every call: the narrowed ones do not stand in for them.
     screen.open_page("ot-plans", &repositories());
     assert_eq!(page(&screen).activity.tiles[0].value, "\u{2014}");
     chip(&mut screen, SkillChip::Agent, None);
-    assert_eq!(screen.badge().as_deref(), Some("1 to check"), "reading");
+    assert_eq!(screen.badge(), None, "reading");
+    narrowed_to(&mut screen, &["ot-plans", "flaky"]);
+    assert_eq!(screen.badge().as_deref(), Some("1 to check"));
 }
 
 #[test]
@@ -1823,4 +1838,140 @@ fn hiding_for_one_repository_writes_its_override_and_updates_the_row() {
         Some("Offline: this may be out of date")
     );
     assert!(view.rows[0].toggle_disabled_reason.is_some());
+}
+
+// Plan 01a26736 reproduces what the review of PR 190 read in the diff. Each test below pins the
+// misleading figure as it is today; the task that fixes one flips its assertions.
+
+#[test]
+fn the_session_count_says_when_it_covers_calls_the_list_leaves_out() {
+    let summary = |skills: Vec<SkillUsageStats>, sessions| SkillUsageSummary {
+        sessions,
+        calls: skills.iter().map(|s| s.calls).sum(),
+        skills,
+        ..usage()
+    };
+    let mut plans = stats("ot-plans", ends(10, 0, 0, 0), MIN);
+    plans.sessions = 1;
+    let mut elsewhere = stats("elsewhere", ends(50, 0, 0, 0), MIN);
+    elsewhere.sessions = 5;
+
+    // The listed skill's 10 calls beside the sessions of all 60: the line names the 60.
+    let mut screen = opened();
+    answer(&mut screen, Ok(summary(vec![plans.clone(), elsewhere], 6)));
+    let inspector = view(&screen).inspector;
+    assert_eq!(inspector.calls.as_deref(), Some("10"));
+    assert_eq!(
+        inspector.detail.as_deref(),
+        Some("6 sessions, 60 calls across every skill \u{b7} 1 of 5 skills called")
+    );
+
+    // Every call is a listed one: the sessions are of the calls above them.
+    let mut screen = opened();
+    answer(&mut screen, Ok(summary(vec![plans], 1)));
+    let inspector = view(&screen).inspector;
+    assert_eq!(inspector.calls.as_deref(), Some("10"));
+    assert_eq!(
+        inspector.detail.as_deref(),
+        Some("1 session \u{b7} 1 of 5 skills called")
+    );
+}
+
+fn sorted(mut names: Vec<String>) -> Vec<String> {
+    names.sort();
+    names
+}
+
+fn worth_tab(screen: &SkillLibraryScreen) -> Option<u32> {
+    view(screen)
+        .tabs
+        .into_iter()
+        .find(|t| t.tab == SkillLibraryTab::WorthALook)
+        .and_then(|t| t.count)
+}
+
+#[test]
+fn the_repository_chip_keeps_the_skills_of_this_mac_and_of_plugins() {
+    let mut screen = loaded();
+    let mut catalog = skills();
+    // Only monorepo loads these: its own skill, and a plugin installed for it alone.
+    catalog.skills.extend([
+        skill(
+            "mono-only",
+            vec![copy(SkillSource::Repository, Some(2), None)],
+        ),
+        skill(
+            "mono-plugin",
+            vec![copy(SkillSource::Plugin, Some(2), Some("mono"))],
+        ),
+    ]);
+    answer_catalog(&mut screen, catalog);
+    let apex = repository_id(1).to_string();
+    chip(&mut screen, SkillChip::Repository, Some(&apex));
+    let loads = ["dataviz", "docs:docx", "flaky", "ot-plans", "release"];
+    assert_eq!(sorted(names(&screen)), loads, "before any answer");
+    narrowed_to(&mut screen, &["ot-plans", "flaky"]);
+    assert_eq!(sorted(names(&screen)), loads);
+    assert_eq!(view(&screen).inspector.calls.as_deref(), Some("250"));
+    // A skill called in apex stays, whatever its copies are now.
+    let mut called = usage();
+    called.skills = vec![stats("mono-only", ends(4, 0, 0, 0), MIN)];
+    called.calls = 4;
+    let generation = screen.usage.generation;
+    screen.update(
+        Event::Usage {
+            generation,
+            outcome: Ok(called),
+        },
+        &repositories(),
+    );
+    assert!(names(&screen).contains(&"mono-only".to_owned()));
+    assert!(!names(&screen).contains(&"mono-plugin".to_owned()));
+}
+
+#[test]
+fn the_badge_is_the_worth_a_look_count_under_the_chips() {
+    // A chip set before the first answer: the badge appears with the list's count.
+    let mut screen = opened();
+    chip(&mut screen, SkillChip::Agent, Some("claude"));
+    let generation = screen.catalog.generation;
+    screen.update(
+        Event::Catalog {
+            generation,
+            outcome: Ok(skills()),
+        },
+        &repositories(),
+    );
+    narrowed_to(&mut screen, &["ot-plans", "flaky", "dataviz"]);
+    assert_eq!(worth_tab(&screen), Some(1), "flaky is worth a look");
+    assert_eq!(screen.badge().as_deref(), Some("1 to check"));
+
+    // A repository whose calls of flaky are fine: neither counts it.
+    let mut screen = loaded();
+    let apex = repository_id(1).to_string();
+    chip(&mut screen, SkillChip::Repository, Some(&apex));
+    assert_eq!(
+        screen.badge().as_deref(),
+        Some("1 to check"),
+        "the last count, while reading"
+    );
+    narrowed_to(&mut screen, &["ot-plans"]);
+    assert_eq!(worth_tab(&screen), Some(0));
+    assert_eq!(screen.badge(), None);
+}
+
+#[test]
+fn the_badge_follows_the_range() {
+    let mut screen = loaded();
+    chip(&mut screen, SkillChip::Agent, Some("claude"));
+    narrowed_to(&mut screen, &["ot-plans", "flaky"]);
+    assert_eq!(screen.badge().as_deref(), Some("1 to check"));
+    let range = SkillRange::ALL[SkillRange::ALL.len() - 1];
+    assert_ne!(range, SkillRange::ALL[0]);
+    send(&mut screen, SkillLibraryInput::SetRange { range });
+    assert_eq!(screen.badge().as_deref(), Some("1 to check"), "reading");
+    // In the new range, flaky's calls went fine.
+    narrowed_to(&mut screen, &["ot-plans"]);
+    assert_eq!(worth_tab(&screen), Some(0));
+    assert_eq!(screen.badge(), None);
 }
