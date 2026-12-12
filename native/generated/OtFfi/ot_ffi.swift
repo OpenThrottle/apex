@@ -10151,6 +10151,7 @@ public struct ContextRowView: Equatable, Hashable {
     public var detail: String?
     public var badges: [ContextBadgeView]
     public var problem: String?
+    public var addedBy: String?
     public var feedsPlans: Bool
     public var canEdit: Bool
     public var disabledReason: String?
@@ -10163,13 +10164,14 @@ public struct ContextRowView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, title: String, sourceLabel: String, detail: String?, badges: [ContextBadgeView], problem: String?, feedsPlans: Bool, canEdit: Bool, disabledReason: String?, canMoveUp: Bool, canMoveDown: Bool, refreshLabel: String?, canRefresh: Bool, canCancelRefresh: Bool, `open`: ToolbarActionView?) {
+    public init(id: String, title: String, sourceLabel: String, detail: String?, badges: [ContextBadgeView], problem: String?, addedBy: String?, feedsPlans: Bool, canEdit: Bool, disabledReason: String?, canMoveUp: Bool, canMoveDown: Bool, refreshLabel: String?, canRefresh: Bool, canCancelRefresh: Bool, `open`: ToolbarActionView?) {
         self.id = id
         self.title = title
         self.sourceLabel = sourceLabel
         self.detail = detail
         self.badges = badges
         self.problem = problem
+        self.addedBy = addedBy
         self.feedsPlans = feedsPlans
         self.canEdit = canEdit
         self.disabledReason = disabledReason
@@ -10203,6 +10205,7 @@ public struct FfiConverterTypeContextRowView: FfiConverterRustBuffer {
                 detail: FfiConverterOptionString.read(from: &buf), 
                 badges: FfiConverterSequenceTypeContextBadgeView.read(from: &buf), 
                 problem: FfiConverterOptionString.read(from: &buf), 
+                addedBy: FfiConverterOptionString.read(from: &buf), 
                 feedsPlans: FfiConverterBool.read(from: &buf), 
                 canEdit: FfiConverterBool.read(from: &buf), 
                 disabledReason: FfiConverterOptionString.read(from: &buf), 
@@ -10222,6 +10225,7 @@ public struct FfiConverterTypeContextRowView: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.detail, into: &buf)
         FfiConverterSequenceTypeContextBadgeView.write(value.badges, into: &buf)
         FfiConverterOptionString.write(value.problem, into: &buf)
+        FfiConverterOptionString.write(value.addedBy, into: &buf)
         FfiConverterBool.write(value.feedsPlans, into: &buf)
         FfiConverterBool.write(value.canEdit, into: &buf)
         FfiConverterOptionString.write(value.disabledReason, into: &buf)

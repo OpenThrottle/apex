@@ -1,5 +1,5 @@
 use ot_client::ProjectSummary;
-use ot_client::domain::{Project, Repository, UnixMillis, project_color_for};
+use ot_client::domain::{ContextCreator, Project, Repository, UnixMillis, project_color_for};
 
 use super::*;
 use crate::client::FailureKind;
@@ -83,6 +83,7 @@ impl World {
             title: title.to_owned(),
             source,
             feeds_plans: true,
+            created_by: ContextCreator::User,
             sort_order: 0,
             created_at: UnixMillis(1),
             updated_at: UnixMillis(1),
@@ -161,6 +162,7 @@ fn url(snapshot: Option<&str>) -> ContextSource {
         url: "https://example.com/guide/".to_owned(),
         snapshot: snapshot.map(str::to_owned),
         fetched_at: snapshot.map(|_| UnixMillis(NOW - 2 * 3_600_000)),
+        fetch_error: None,
     }
 }
 
@@ -285,6 +287,35 @@ fn a_row_says_where_it_comes_from_and_what_state_it_is_in() {
     assert_eq!(row.refresh_label.as_deref(), Some("Refresh snapshot"));
     let row = w.row(&w.item("U", ContextKind::Spec, url(None)));
     assert_eq!(labels(&row), ["Not fetched"]);
+    assert_eq!(row.problem, None);
+}
+
+#[test]
+fn a_failed_fetch_shows_on_the_row_with_why() {
+    let w = world();
+    for snapshot in [None, Some("text")] {
+        let mut source = url(snapshot);
+        if let ContextSource::Url { fetch_error, .. } = &mut source {
+            *fetch_error = Some("HTTP 503 Service Unavailable".to_owned());
+        }
+        let row = w.row(&w.item("U", ContextKind::Spec, source));
+        assert_eq!(labels(&row), ["Fetch failed"]);
+        assert_eq!(row.problem.as_deref(), Some("HTTP 503 Service Unavailable"));
+        assert!(row.can_refresh);
+    }
+}
+
+#[test]
+fn an_agents_item_is_marked_and_the_users_is_not() {
+    let w = world();
+    let mine = w.spec("Mine");
+    assert_eq!(w.row(&mine).added_by, None);
+    let mut theirs = w.spec("Theirs");
+    theirs.created_by = ContextCreator::Agent {
+        plan_id: None,
+        chat_id: Some(ChatId::new_v7()),
+    };
+    assert_eq!(w.row(&theirs).added_by.as_deref(), Some("Added by agent"));
 }
 
 #[test]

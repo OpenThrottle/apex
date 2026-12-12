@@ -227,8 +227,10 @@ pub struct ContextRowView {
     pub detail: Option<String>,
     /// Image, Stale, Missing, Source deleted, Summarizing…
     pub badges: Vec<ContextBadgeView>,
-    /// Why the last summary failed.
+    /// Why the last summary, or the last fetch of a link, failed.
     pub problem: Option<String>,
+    /// "Added by agent" when an agent made the item, not the user (plan 01a26736).
+    pub added_by: Option<String>,
     pub feeds_plans: bool,
     pub can_edit: bool,
     pub disabled_reason: Option<String>,
@@ -1374,9 +1376,13 @@ impl ProjectContext {
                 url,
                 snapshot_bytes,
                 fetched_at,
+                fetch_error,
             } => {
                 if fetching {
                     badge("Fetching…", Tone::Active);
+                } else if fetch_error.is_some() {
+                    badge("Fetch failed", Tone::Danger);
+                    problem.clone_from(fetch_error);
                 } else if snapshot_bytes.is_none() {
                     badge("Not fetched", Tone::Warning);
                 }
@@ -1437,6 +1443,10 @@ impl ProjectContext {
             detail,
             badges,
             problem,
+            added_by: item
+                .created_by
+                .is_agent()
+                .then(|| "Added by agent".to_owned()),
             feeds_plans: item.feeds_plans,
             can_edit: self.online,
             disabled_reason: (!self.online).then(|| OFFLINE_REASON.to_owned()),

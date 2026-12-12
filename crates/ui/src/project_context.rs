@@ -151,7 +151,8 @@ fn Group(
     }
 }
 
-/// One item: its title over where it comes from, its badges, "Feed into plans" and the menu.
+/// One item: its title over where it comes from, its badges ("Added by agent" first),
+/// "Feed into plans" and the menu.
 #[component]
 fn Row(
     row: ContextRowView,
@@ -219,6 +220,9 @@ fn Row(
                 }
             }
             span { class: "ctx-row-badges",
+                if let Some(added_by) = &row.added_by {
+                    Pill { label: added_by.clone(), tone: Tone::Neutral }
+                }
                 for badge in row.badges.iter() {
                     Pill { key: "{badge.label}", label: badge.label.clone(), tone: badge.tone }
                 }

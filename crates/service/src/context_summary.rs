@@ -1,5 +1,7 @@
-//! The `context_summary` job (plan 3ec070a7): an agent writes the digest of a thread that a
-//! project feeds into its plans.
+//! The `context_summary` job (plan 3ec070a7): the text-generation setting's generator (plan
+//! 01a23a7f) writes the digest of a thread that a project feeds into its plans. When the setting
+//! is Off or its generator cannot run, the item stays unsummarized and says why: a thread is never
+//! sent to a generator the user did not choose (plan 01a26736).
 //!
 //! The item names the job it waits for (`summary_job_id`). Cancelling, editing the summary or
 //! deleting the item clears that, which the job polls for, as a chat turn polls for its cancel.
@@ -8,13 +10,12 @@ use std::time::Duration;
 
 use ot_api::domain::{CONTEXT_SUMMARY_MAX_BYTES, ContextItemId, ContextSource, JobId, UnixMillis};
 use ot_jobs::{HandlerError, Job};
-use ot_loop::{DEFAULT_DRIVER, Drivers};
 use ot_store::{Store, StoreError, TranscriptTurn};
-use ot_textgen::{CliGenerator, Generator as _, Prompt, TextKind, clean};
+use ot_textgen::{Prompt, TextKind, clean};
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
-/// How long the agent may take.
+/// How long the generator may take: longer than a title, for a whole transcript.
 const TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 /// How often a running job checks whether it is still wanted.
@@ -50,7 +51,8 @@ impl From<StoreError> for Stop {
 #[derive(Debug)]
 pub(crate) struct ContextSummaries {
     pub(crate) store: Store,
-    pub(crate) drivers: Drivers,
+    /// Whose text-generation setting picks the generator.
+    pub(crate) service: crate::Service,
     /// Cancelled when `otd` shuts down: the job goes back on the queue for the next start.
     pub(crate) stop: CancellationToken,
 }
@@ -119,23 +121,25 @@ impl ContextSummaries {
         if turns.is_empty() {
             return Err(failed(NOTHING_SAID));
         }
-        // A project names no driver, so it is the loop's default, else the one the thread runs on.
-        ot_agents::search_path::settled().await;
-        let driver = if self.drivers.available(DEFAULT_DRIVER) {
-            DEFAULT_DRIVER
-        } else {
-            chat.driver.as_str()
-        };
+        let generator = self
+            .service
+            .saved_generator()
+            .await
+            .map_err(|why| Stop::Failed(format!("not summarized: {why}")))?;
         let kind = TextKind::ThreadSummary;
         let prompt = Prompt {
             kind,
             system: kind.instructions().to_owned(),
             user: request(&chat.title, &turns),
         };
-        let generator = CliGenerator::new(self.drivers.clone(), driver, None).on_default_model();
         let answer = tokio::time::timeout(TIMEOUT, generator.complete(&prompt))
             .await
-            .map_err(|_| Stop::Failed(format!("{driver} took longer than {TIMEOUT:?}")))?
+            .map_err(|_| {
+                Stop::Failed(format!(
+                    "{} took longer than {TIMEOUT:?}",
+                    generator.label()
+                ))
+            })?
             .map_err(|err| Stop::Failed(err.to_string()))?;
         let summary = clean(kind, &answer).ok_or_else(|| failed("the agent's answer was empty"))?;
         Ok((

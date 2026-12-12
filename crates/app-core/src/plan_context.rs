@@ -415,7 +415,8 @@ impl PlanContextModel {
 fn fit(item: &ContextItemSummary, room: usize) -> ContextFit {
     let heading = context_heading(&context_name(item.kind, &item.title), stale(item));
     let text = usize::try_from(item.text_chars.unwrap_or(0)).unwrap_or(usize::MAX);
-    fit_context(heading.chars().count(), text, room)
+    // The text is not here, so the fence is estimated at its shortest.
+    fit_context(heading.chars().count(), 3, text, room)
 }
 
 /// A thread went on after the summary a prompt gets.
@@ -477,7 +478,7 @@ fn row(
 
 #[cfg(test)]
 mod tests {
-    use ot_client::domain::{ContextItemId, PlanContextOverride, UnixMillis};
+    use ot_client::domain::{ContextCreator, ContextItemId, PlanContextOverride, UnixMillis};
 
     use super::*;
 
@@ -493,6 +494,7 @@ mod tests {
             },
             text_chars: Some(chars),
             feeds_plans,
+            created_by: ContextCreator::User,
             sort_order: 0,
             created_at: UnixMillis(0),
             updated_at: UnixMillis(0),
@@ -711,7 +713,7 @@ mod tests {
 
     #[test]
     fn the_budget_counts_headings_and_text() {
-        // "\n## Spec: A\n", a blank line, the text and a line end.
+        // "\n## Spec: A\n", then the text fenced: "\n```\n", the text, "\n```\n".
         let library = [
             item(ContextKind::Spec, "A", 1000, true),
             item(ContextKind::Spec, "Off", 1000, false),
@@ -719,9 +721,9 @@ mod tests {
         let view = view(&model(&library, &[0]));
         assert_eq!(
             view.budget_label.as_deref(),
-            Some("About 1,014 of 32,000 characters")
+            Some("About 1,022 of 32,000 characters")
         );
-        assert!((view.budget_used - 1014.0 / 32_000.0).abs() < 1e-6);
+        assert!((view.budget_used - 1022.0 / 32_000.0).abs() < 1e-6);
         assert!(!view.over_budget && view.budget_notes.is_empty());
     }
 

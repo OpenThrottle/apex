@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE project_context_items SET\n                 title = coalesce(?2, title),\n                 feeds_plans = coalesce(?3, feeds_plans),\n                 body = coalesce(?4, body),\n                 repository_id = coalesce(?5, repository_id),\n                 path = coalesce(?6, path),\n                 snapshot = CASE WHEN coalesce(?7, url) IS url THEN snapshot END,\n                 fetched_at = CASE WHEN coalesce(?7, url) IS url THEN fetched_at END,\n                 fetch_error = CASE WHEN coalesce(?7, url) IS url THEN fetch_error END,\n                 url = coalesce(?7, url),\n                 summary = CASE WHEN ?8 THEN ?9 ELSE summary END,\n                 summarized_at = CASE WHEN NOT ?8 THEN summarized_at\n                                      WHEN ?9 IS NOT NULL THEN coalesce(summarized_at, ?10) END,\n                 summary_job_id = CASE WHEN NOT ?8 THEN summary_job_id END,\n                 summary_error = CASE WHEN NOT ?8 THEN summary_error END,\n                 updated_at = ?10\n             WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 10
+    },
+    "nullable": []
+  },
+  "hash": "d0140aa8f9ee1b9a1d5376731be712eee7bac7c1032356e4cc9c5a04e25090fa"
+}

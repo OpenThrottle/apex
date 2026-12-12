@@ -26,6 +26,9 @@ use crate::settings_file::{load_json, save_json};
 /// The file's name, in the data folder.
 pub(crate) const FILE: &str = "textgen.json";
 
+/// Why nothing is generated while the setting is Off.
+pub(crate) const TEXTGEN_OFF: &str = "text generation is off";
+
 /// The prompt `textgen.test` names.
 const TEST_PROMPT: &str = "Why does the daemon refuse to start after I moved the data folder?";
 
@@ -240,19 +243,31 @@ impl Service {
         Ok(self.textgen_state().await)
     }
 
-    /// `textgen.draftIssue`: an issue about `summary`, from `report`, with the saved generator.
-    pub(crate) async fn textgen_draft_issue(&self, summary: &str, report: &str) -> TextGenTest {
+    /// The saved choice's generator, or why there is none: off, or it could not be set up. An
+    /// automatic choice that found nothing is resolved again first.
+    pub(crate) async fn saved_generator(&self) -> Result<Arc<dyn Generator>, String> {
         let textgen = self.textgen();
         if textgen.generator().is_none() && self.textgen_settings.config().mode != TextGenMode::Off
         {
             self.apply_textgen().await;
         }
-        let Some(generator) = textgen.generator() else {
+        textgen.generator().ok_or_else(|| {
             let error = self.textgen_settings.inner().error.clone();
-            return TextGenTest {
-                error: Some(error.unwrap_or_else(|| "text generation is off".to_owned())),
-                ..TextGenTest::default()
-            };
+            error.unwrap_or_else(|| TEXTGEN_OFF.to_owned())
+        })
+    }
+
+    /// `textgen.draftIssue`: an issue about `summary`, from `report`, with the saved generator.
+    pub(crate) async fn textgen_draft_issue(&self, summary: &str, report: &str) -> TextGenTest {
+        let textgen = self.textgen();
+        let generator = match self.saved_generator().await {
+            Ok(generator) => generator,
+            Err(error) => {
+                return TextGenTest {
+                    error: Some(error),
+                    ..TextGenTest::default()
+                };
+            }
         };
         let summary = summary.trim();
         let subject = if summary.is_empty() {
@@ -284,7 +299,7 @@ impl Service {
             Ok(Some(generator)) => generator,
             Ok(None) => {
                 return TextGenTest {
-                    error: Some("text generation is off".to_owned()),
+                    error: Some(TEXTGEN_OFF.to_owned()),
                     ..TextGenTest::default()
                 };
             }

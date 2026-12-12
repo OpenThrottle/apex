@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE project_context_items\n             SET snapshot = ?3, fetched_at = ?4, fetch_error = NULL, updated_at = ?4\n             WHERE id = ?1 AND url = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "b49e882d189f4be9eee7f1af97a6bb4e8704455db3ae4d79eae1c404c85512a7"
+}

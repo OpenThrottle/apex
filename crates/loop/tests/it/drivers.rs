@@ -496,8 +496,8 @@ async fn a_projects_context_is_in_every_task_prompt() -> anyhow::Result<()> {
     assert_eq!(requests.len(), 2);
     for request in requests {
         let prompt = &request.prompt;
-        let expected = "\n## Spec: File\n\nAs committed.\n\n\
-                        ## Spec: Pinned\n\nPinned text.\n\n# Task\n";
+        let expected = "\n## Spec: File\n\n```\nAs committed.\n```\n\n\
+                        ## Spec: Pinned\n\n```\nPinned text.\n```\n\n# Task\n";
         assert!(prompt.contains(expected), "{prompt}");
         assert!(!prompt.contains("Not included"), "{prompt}");
     }

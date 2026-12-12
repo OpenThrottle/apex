@@ -149,7 +149,9 @@ pub use project::{
     Base64Bytes, PlanActivity, ProjectAvatar, ProjectSummary, RepositoryActivity, RunTarget,
     RunTargetSource,
 };
-pub use project_context::{ContextImage, ContextItemSummary, ContextSourceSummary, PlanContext};
+pub use project_context::{
+    AgentWork, ContextImage, ContextItemSummary, ContextSourceSummary, PlanContext,
+};
 pub use run::{NextTask, RunSettled};
 pub use scheduled_worktrees::{
     KeptWorktree, PrunedBranch, RemovedScheduledWorktree, ScheduledWorktree, ScheduledWorktreeSize,
@@ -1302,8 +1304,18 @@ pub trait OtApi {
     /// message. A URL is fetched and its text kept as the snapshot before this returns; one that
     /// cannot be read is added without (`project.context.refresh` tries again and says why). A
     /// thread that has messages is added with a job summarizing it (`summarizing`).
+    ///
+    /// The item's `createdBy` is the caller: an agent's tool server makes it the agent's, anyone
+    /// else the user's. `agentWork` is what the tool server knows of the agent's plan or chat; it
+    /// is kept only on an agent's item, and only an id that names a plan or chat that exists.
+    /// An agent's item always starts with `feedsPlans` off, whatever it sent: only the user
+    /// turns that on.
     #[method(name = "project.context.create", param_kind = map)]
-    async fn project_context_create(&self, item: NewContextItem) -> RpcResult<ContextItem>;
+    async fn project_context_create(
+        &self,
+        item: NewContextItem,
+        agent_work: Option<AgentWork>,
+    ) -> RpcResult<ContextItem>;
 
     /// Edit a context item. Its kind and source type stay, so a field of another source's is
     /// `INVALID`. A new URL drops the old one's snapshot and is fetched as on create. A summary

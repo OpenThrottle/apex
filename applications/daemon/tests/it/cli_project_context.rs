@@ -190,13 +190,17 @@ async fn items_are_added_listed_shown_and_removed() -> anyhow::Result<()> {
     assert!(added.status.success(), "{added:?}");
     let page = String::from_utf8(added.stdout)?;
     let (page, line) = page.split_once("  ").context("no id")?;
-    assert_eq!(line, format!("spec    feeds  Page  ({url}, not fetched)\n"));
-    assert_eq!(
-        String::from_utf8(added.stderr)?,
-        format!(
-            "warning: the page could not be read; `ot project context refresh {page}` tries again \
-             and says why\n"
-        )
+    // The line and the warning both say why the page could not be read.
+    let why = "the request failed: Connection refused";
+    let expected = format!("spec    feeds  Page  ({url}, not fetched, fetch failed: {why}");
+    assert!(line.starts_with(&expected), "{line}");
+    let warning = String::from_utf8(added.stderr)?;
+    assert!(
+        warning.starts_with(&format!("warning: the page could not be read ({why}"))
+            && warning.ends_with(&format!(
+                "; `ot project context refresh {page}` tries again\n"
+            )),
+        "{warning}"
     );
 
     let checkout = s
@@ -228,7 +232,7 @@ async fn items_are_added_listed_shown_and_removed() -> anyhow::Result<()> {
             "{goals}  spec    feeds  Goals  (markdown, 22 bytes)\n\
              {look}  design  off    Look  (file docs/look.md)\n\
              {second}  design  off    Look  (file docs/look.md)\n\
-             {page}  spec    feeds  Page  ({url}, not fetched)\n\
+             {page}  {line}\
              {talk}  thread  feeds  Talk  (chat {chat}, no summary)\n"
         )
     );
@@ -308,10 +312,14 @@ async fn refresh_fetches_again_or_says_why_not() -> anyhow::Result<()> {
     let failed = s.err(&refresh).await?;
     assert!(failed.contains("500"), "{failed}");
     served.await??;
+    let failed_line = format!(
+        "{web}  spec    feeds  Web  ({url}, 4 bytes, fetch failed: the server answered 500 \
+         Internal Server Error)\n"
+    );
     assert_eq!(
         s.out(&["project", "context", "show", &web]).await?,
-        format!("{line}\npage\n"),
-        "the copy made before is kept"
+        format!("{failed_line}\npage\n"),
+        "the copy made before is kept, and the item says why the last fetch failed"
     );
     Ok(())
 }

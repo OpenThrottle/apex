@@ -10,7 +10,7 @@ use ot_api::domain::{
     ChatAgentEvent, ChatChild, ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatIssueLink,
     ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSettledBy, ChatSort, ChatState,
     ChatSubject, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, CloneEvent, CloneStart,
-    CloneStatus, ContextItem, ContextItemId, ContextItemPatch, ContextOverrideMode,
+    CloneStatus, ContextCreator, ContextItem, ContextItemId, ContextItemPatch, ContextOverrideMode,
     CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities, ForgeKind,
     HideReason, IdQuery, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel, IssueMilestone,
     IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType,
@@ -33,31 +33,31 @@ use ot_api::domain::{
     activity_window, derive_title, describe_in_zone,
 };
 use ot_api::{
-    AgentSessionChange, ApiError, AttachmentData, Base64Bytes, BrowserEndpoint, BrowserOpened,
-    BrowserStatus, CHILD_STARTED_EVENT, ChainDetail, ChainPlan, ChainSettingsPatch, Change,
-    ChatAppCall, ChatAppResolution, ChatAppResource, ChatSent, ChatSession, ChatStreamEvent,
-    ChatTurnEvents, ChatTurnsPage, CheckoutFiles, ChildStarted, Conflict, ContextImage,
-    ContextItemSummary, Cursor, DaemonInfo, DelegateTarget, DirectoryListing, FeedKind, FeedPage,
-    FileSearchParams, FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch,
-    IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuedAgentClient, IssuesStatus,
-    LocalEndpointConfig, LocalEndpointState, LocalEndpointUpdate, LocalModelsTest, LoopChildren,
-    LoopDelegated, LoopSettingsPatch, LoopStarted, LoopsOverview, McpCatalogEntry, McpImportPick,
-    McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
-    McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo, ModelFetchEvent, ModelFetchStart,
-    ModelStatus, NewAgentClient, NewMcpInstance, NewWorktree, NextTask, OtApiServer, Page,
-    PairedDevice, PairedDevices, PairingInvite, PathInfo, PathUpdate, PhoneAccess,
-    PhoneAccessUpdate, PlanContext, PlanPage, ProjectAvatar, ProjectSummary, PrunedBranch,
-    RecordedVisual, RepositoryActivity, RepositoryOverrides, RepositorySkills, ResolvedItem,
-    RpcResult, RunSettled, RunTarget, SKILL_USAGE_MAX_DAYS, ScheduleListChanged, ScheduleListItem,
-    SchedulePreview, ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, SessionActivity,
-    SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry,
-    SkillCatalog, SkillFileComparison, SkillFolder, SkillUsageDetail, SkillUsageSummary,
-    SourceControlStatus, TerminalForeground, TerminalId, TerminalScreenText, TerminalSearchResult,
-    TerminalSummary, TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings,
-    UsageSummary, Uuid, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent,
-    WorktreeRemoval, WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit,
-    feed_page_limit, id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
-    skill_calls_limit,
+    AgentSessionChange, AgentWork, ApiError, AttachmentData, Base64Bytes, BrowserEndpoint,
+    BrowserOpened, BrowserStatus, CHILD_STARTED_EVENT, ChainDetail, ChainPlan, ChainSettingsPatch,
+    Change, ChatAppCall, ChatAppResolution, ChatAppResource, ChatSent, ChatSession,
+    ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, CheckoutFiles, ChildStarted, Conflict,
+    ContextImage, ContextItemSummary, Cursor, DaemonInfo, DelegateTarget, DirectoryListing,
+    FeedKind, FeedPage, FileSearchParams, FileSearchResult, ForgeCredentialStatus,
+    ForgeCredentialUpdate, IdMatch, IssueCredentialStatus, IssueCredentialUpdate, IssueList,
+    IssuedAgentClient, IssuesStatus, LocalEndpointConfig, LocalEndpointState, LocalEndpointUpdate,
+    LocalModelsTest, LoopChildren, LoopDelegated, LoopSettingsPatch, LoopStarted, LoopsOverview,
+    McpCatalogEntry, McpImportPick, McpImportScan, McpImported, McpInstancePatch, McpInstanceRef,
+    McpInstanceState, McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo,
+    ModelFetchEvent, ModelFetchStart, ModelStatus, NewAgentClient, NewMcpInstance, NewWorktree,
+    NextTask, OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PathInfo, PathUpdate,
+    PhoneAccess, PhoneAccessUpdate, PlanContext, PlanPage, ProjectAvatar, ProjectSummary,
+    PrunedBranch, RecordedVisual, RepositoryActivity, RepositoryOverrides, RepositorySkills,
+    ResolvedItem, RpcResult, RunSettled, RunTarget, SKILL_USAGE_MAX_DAYS, ScheduleListChanged,
+    ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
+    ScheduledWorktreeSize, SessionActivity, SessionContext, SessionCost, SessionSettings,
+    SessionTarget, SessionToolCall, SettingEntry, SkillCatalog, SkillFileComparison, SkillFolder,
+    SkillUsageDetail, SkillUsageSummary, SourceControlStatus, TerminalForeground, TerminalId,
+    TerminalScreenText, TerminalSearchResult, TerminalSummary, TextGenConfig, TextGenState,
+    TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate,
+    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState,
+    chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit, id_resolve_limit,
+    item_resolve_ids, plan_page_limit, schedule_runs_limit, skill_calls_limit,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
@@ -2466,8 +2466,18 @@ impl OtApiServer for Service {
         self.store.get_context_item(id).await.map_err(store_error)
     }
 
-    async fn project_context_create(&self, item: NewContextItem) -> RpcResult<ContextItem> {
-        self.create_context(item).await
+    async fn project_context_create(
+        &self,
+        item: NewContextItem,
+        agent_work: Option<AgentWork>,
+    ) -> RpcResult<ContextItem> {
+        // Who made it comes from the connection, never from an argument (plan 01a26736).
+        let creator = if self.caller.is_agent() {
+            self.agent_creator(agent_work.unwrap_or_default()).await?
+        } else {
+            ContextCreator::User
+        };
+        self.create_context(item, creator).await
     }
 
     async fn project_context_update(

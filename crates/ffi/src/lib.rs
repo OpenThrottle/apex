@@ -5056,6 +5056,7 @@ pub struct ContextRowView {
     pub detail: Option<String>,
     pub badges: Vec<ContextBadgeView>,
     pub problem: Option<String>,
+    pub added_by: Option<String>,
     pub feeds_plans: bool,
     pub can_edit: bool,
     pub disabled_reason: Option<String>,

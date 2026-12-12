@@ -3,14 +3,14 @@
 
 use crate::common::{Daemon, Timing, is_code};
 use ot_client::domain::{
-    AvatarMime, CONTEXT_IMAGE_MAX_BYTES, CONTEXT_TEXT_MAX_BYTES, ChatId, CheckoutKind, ContextItem,
-    ContextItemId, ContextItemPatch, ContextKind, ContextOverrideMode, ContextSource,
-    ContextSourceKind, NewCheckout, NewContextItem, NewContextSource, NewPlan, NewProject,
-    NewRepository, Patch, PlanContextOverride, PlanId, ProjectId, RepositoryId,
+    AvatarMime, CONTEXT_IMAGE_MAX_BYTES, CONTEXT_TEXT_MAX_BYTES, ChatId, CheckoutKind,
+    ContextCreator, ContextItem, ContextItemId, ContextItemPatch, ContextKind, ContextOverrideMode,
+    ContextSource, ContextSourceKind, NewCheckout, NewContextItem, NewContextSource, NewPlan,
+    NewProject, NewRepository, Patch, PlanContextOverride, PlanId, ProjectId, RepositoryId,
 };
 use ot_client::{
-    Base64Bytes, Client, ClientError, Conflict, ContextItemSummary, ContextSourceSummary,
-    OtApiClient, PlanContext, codes,
+    AgentWork, Base64Bytes, Client, ClientError, Conflict, ContextItemSummary,
+    ContextSourceSummary, OtApiClient, PlanContext, codes,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
@@ -72,7 +72,7 @@ fn authored(body: &str) -> NewContextSource {
 
 async fn spec(client: &Client, project_id: ProjectId, title: &str) -> anyhow::Result<ContextItem> {
     let item = new_item(project_id, ContextKind::Spec, title, authored("# Body"));
-    Ok(client.project_context_create(item).await?)
+    Ok(client.project_context_create(item, None).await?)
 }
 
 /// The conflict an error response carries.
@@ -97,6 +97,65 @@ fn titles(items: &[ContextItemSummary]) -> Vec<&str> {
     items.iter().map(|item| item.title.as_str()).collect()
 }
 
+/// Who made an item comes from the connection (plan 01a26736): an agent's tool server makes it
+/// the agent's, with the plan it names when that plan exists, and the user's client makes it the
+/// user's whatever it sends.
+#[tokio::test]
+async fn the_creator_is_the_caller_not_an_argument() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.unix().await?;
+    let agent = ot_client::connect_unix_as_agent(&otd.socket, None).await?;
+    let p = project(&client, "Apex").await?;
+    let plan_id = plan(&client, Some(p)).await?;
+    let item = |title: &str| new_item(p, ContextKind::Spec, title, authored("b"));
+
+    let work = AgentWork {
+        plan_id: Some(plan_id),
+        chat_id: Some(ChatId::new_v7()),
+    };
+    let mine = client
+        .project_context_create(item("Mine"), Some(work))
+        .await?;
+    assert_eq!(mine.created_by, ContextCreator::User);
+
+    let theirs = agent
+        .project_context_create(item("Theirs"), Some(work))
+        .await?;
+    let expected = ContextCreator::Agent {
+        plan_id: Some(plan_id),
+        // No such chat, so it is not recorded.
+        chat_id: None,
+    };
+    assert_eq!(theirs.created_by, expected);
+    let unknown = agent.project_context_create(item("Unknown"), None).await?;
+    assert_eq!(
+        unknown.created_by,
+        ContextCreator::Agent {
+            plan_id: None,
+            chat_id: None
+        }
+    );
+
+    // It is kept, and the list carries it.
+    let got = client.project_context_get(theirs.id).await?;
+    assert_eq!(got.map(|i| i.created_by), Some(expected));
+    let listed = client.project_context_list(p).await?;
+    let by: Vec<_> = listed
+        .iter()
+        .map(|i| (i.title.as_str(), i.created_by))
+        .collect();
+    assert_eq!(
+        by,
+        [
+            ("Mine", ContextCreator::User),
+            ("Theirs", expected),
+            ("Unknown", unknown.created_by)
+        ]
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn items_are_created_read_edited_reordered_and_deleted() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -107,15 +166,18 @@ async fn items_are_created_read_edited_reordered_and_deleted() -> anyhow::Result
 
     let first = spec(&client, p, "First").await?;
     let web = client
-        .project_context_create(new_item(
-            p,
-            ContextKind::Design,
-            "Web",
-            NewContextSource::Url {
-                // Nothing answers there, so it is added without a snapshot.
-                url: "http://127.0.0.1:1/a".to_owned(),
-            },
-        ))
+        .project_context_create(
+            new_item(
+                p,
+                ContextKind::Design,
+                "Web",
+                NewContextSource::Url {
+                    // Nothing answers there, so it is added without a snapshot.
+                    url: "http://127.0.0.1:1/a".to_owned(),
+                },
+            ),
+            None,
+        )
         .await?;
     let checkout = client
         .checkout_register(NewCheckout {
@@ -132,12 +194,15 @@ async fn items_are_created_read_edited_reordered_and_deleted() -> anyhow::Result
         .chat_create(None, None, None, None, None, Some(vec![checkout.id]))
         .await?;
     let thread = client
-        .project_context_create(new_item(
-            p,
-            ContextKind::Thread,
-            "Talk",
-            NewContextSource::Thread { chat_id: chat.id },
-        ))
+        .project_context_create(
+            new_item(
+                p,
+                ContextKind::Thread,
+                "Talk",
+                NewContextSource::Thread { chat_id: chat.id },
+            ),
+            None,
+        )
         .await?;
 
     // Reading one gives its text; the list gives only its size.
@@ -207,7 +272,7 @@ async fn a_list_of_the_largest_items_fits_in_a_message() -> anyhow::Result<()> {
     let body = "\u{1}".repeat(CONTEXT_TEXT_MAX_BYTES);
     for n in 0..12 {
         let item = new_item(p, ContextKind::Spec, &format!("s{n}"), authored(&body));
-        client.project_context_create(item).await?;
+        client.project_context_create(item, None).await?;
     }
     assert_eq!(client.project_context_list(p).await?.len(), 12);
     let plan_id = plan(&client, Some(p)).await?;
@@ -244,12 +309,12 @@ async fn a_repo_file_needs_a_repository_of_the_project() -> anyhow::Result<()> {
         repository_id: other,
     };
     assert_eq!(
-        conflict(client.project_context_create(file(other)).await)?,
+        conflict(client.project_context_create(file(other), None).await)?,
         wrong
     );
     assert_eq!(client.project_context_list(p).await?, []);
 
-    let item = client.project_context_create(file(linked)).await?;
+    let item = client.project_context_create(file(linked), None).await?;
     let to_other = ContextItemPatch {
         repository_id: Some(other),
         ..ContextItemPatch::default()
@@ -307,7 +372,7 @@ async fn an_error_names_what_is_wrong() -> anyhow::Result<()> {
         ),
     ] {
         let result = client
-            .project_context_create(new_item(p, kind, title, source))
+            .project_context_create(new_item(p, kind, title, source), None)
             .await;
         assert!(refused(result, codes::INVALID, field), "{field}");
     }
@@ -330,7 +395,7 @@ async fn an_error_names_what_is_wrong() -> anyhow::Result<()> {
         },
     );
     assert!(refused(
-        client.project_context_create(no_chat).await,
+        client.project_context_create(no_chat, None).await,
         codes::NOT_FOUND,
         "chat"
     ));
@@ -342,7 +407,10 @@ async fn an_error_names_what_is_wrong() -> anyhow::Result<()> {
     ));
     assert!(refused(
         client
-            .project_context_create(new_item(nowhere, ContextKind::Spec, "t", authored("")))
+            .project_context_create(
+                new_item(nowhere, ContextKind::Spec, "t", authored("")),
+                None
+            )
             .await,
         codes::NOT_FOUND,
         "project"
@@ -392,7 +460,7 @@ async fn a_design_has_an_image() -> anyhow::Result<()> {
     let client = otd.unix().await?;
     let p = project(&client, "Apex").await?;
     let design = client
-        .project_context_create(new_item(p, ContextKind::Design, "Look", authored("")))
+        .project_context_create(new_item(p, ContextKind::Design, "Look", authored("")), None)
         .await?;
     assert_eq!(client.project_context_image(design.id).await?, None);
 
@@ -497,7 +565,7 @@ async fn a_url_is_snapshotted_and_a_failed_refresh_keeps_it() -> anyhow::Result<
 
     let source = NewContextSource::Url { url: url.clone() };
     let item = client
-        .project_context_create(new_item(p, ContextKind::Spec, "Web", source))
+        .project_context_create(new_item(p, ContextKind::Spec, "Web", source), None)
         .await?;
     let first = snapshot(&item);
     assert_eq!(first.map(|(text, _)| text), Some("One"));
@@ -514,8 +582,14 @@ async fn a_url_is_snapshotted_and_a_failed_refresh_keeps_it() -> anyhow::Result<
         };
         assert_eq!(item_id, item.id);
         assert!(message.contains(why), "{message}");
-        let kept = client.project_context_get(item.id).await?;
-        assert_eq!(kept.as_ref(), Some(&refreshed));
+        // The snapshot stays, and the item says why the last fetch failed.
+        let kept = client
+            .project_context_get(item.id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("gone"))?;
+        assert_eq!(snapshot(&kept), second);
+        assert_eq!(fetch_error(&kept), Some(message.as_str()));
+        assert_eq!(kept.updated_at, refreshed.updated_at);
     }
 
     // Another address is another page, so it is fetched as on create.
@@ -525,16 +599,65 @@ async fn a_url_is_snapshotted_and_a_failed_refresh_keeps_it() -> anyhow::Result<
     };
     let moved = client.project_context_update(item.id, patch).await?;
     assert_eq!(snapshot(&moved).map(|(text, _)| text), Some("Three"));
+    assert_eq!(fetch_error(&moved), None);
     served.await??;
 
     // Nothing answers any more: the item is added all the same, and a refresh says why not.
     let source = NewContextSource::Url { url };
     let offline = client
-        .project_context_create(new_item(p, ContextKind::Spec, "Offline", source))
+        .project_context_create(new_item(p, ContextKind::Spec, "Offline", source), None)
         .await?;
     assert_eq!(snapshot(&offline), None);
+    assert!(fetch_error(&offline).is_some(), "{offline:?}");
     let result = client.project_context_refresh(offline.id).await;
     assert!(is_code(&result, codes::CONTEXT_REFRESH_FAILED));
+    Ok(())
+}
+
+/// Why a URL item's last fetch failed.
+fn fetch_error(item: &ContextItem) -> Option<&str> {
+    match &item.source {
+        ContextSource::Url { fetch_error, .. } => fetch_error.as_deref(),
+        _ => None,
+    }
+}
+
+#[tokio::test]
+async fn a_failed_first_fetch_shows_on_the_item_until_one_succeeds() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.unix().await?;
+    let p = project(&client, "Apex").await?;
+    let (url, served) = serve(vec![
+        (503, "text/plain", "down".to_owned()),
+        (200, "text/plain", "Up".to_owned()),
+    ])
+    .await?;
+
+    // The item is saved all the same, and says why it has no snapshot, in the list too.
+    let source = NewContextSource::Url { url };
+    let item = client
+        .project_context_create(new_item(p, ContextKind::Spec, "Web", source), None)
+        .await?;
+    assert_eq!(snapshot(&item), None);
+    let why = fetch_error(&item).unwrap_or_default();
+    assert!(why.contains("503"), "{item:?}");
+    let listed = client.project_context_list(p).await?;
+    let summary = listed.iter().find(|i| i.id == item.id).map(|i| &i.source);
+    let Some(ContextSourceSummary::Url {
+        fetch_error: listed_why,
+        ..
+    }) = summary
+    else {
+        anyhow::bail!("{summary:?}");
+    };
+    assert_eq!(listed_why.as_deref(), Some(why));
+
+    // A fetch that works clears it.
+    let refreshed = client.project_context_refresh(item.id).await?;
+    assert_eq!(snapshot(&refreshed).map(|(text, _)| text), Some("Up"));
+    assert_eq!(fetch_error(&refreshed), None);
+    served.await??;
     Ok(())
 }
 
@@ -565,10 +688,13 @@ async fn a_plan_overrides_its_projects_context() -> anyhow::Result<()> {
     let p = project(&client, "Apex").await?;
     let on = spec(&client, p, "On").await?;
     let off = client
-        .project_context_create(NewContextItem {
-            feeds_plans: false,
-            ..new_item(p, ContextKind::Spec, "Off", authored(""))
-        })
+        .project_context_create(
+            NewContextItem {
+                feeds_plans: false,
+                ..new_item(p, ContextKind::Spec, "Off", authored(""))
+            },
+            None,
+        )
         .await?;
     let plan_id = plan(&client, Some(p)).await?;
 

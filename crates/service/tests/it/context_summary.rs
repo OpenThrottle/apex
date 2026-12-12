@@ -1,6 +1,7 @@
 //! Thread summaries (plan 3ec070a7): the `context_summary` job end to end. The agent replays
 //! recordings from `fixtures/replays/claude` through `sh`, so the job queue, `process::run` and
-//! the Claude decoder are real; only the CLI is not.
+//! the Claude decoder are real; only the CLI is not. The summary is written by the generator the
+//! text-generation setting picks, and by no other (plan 01a26736).
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -42,6 +43,7 @@ enum Script {
 /// nothing but `sh` can run.
 #[derive(Debug)]
 struct ReplayDriver {
+    id: &'static str,
     pid_file: PathBuf,
     scripts: Mutex<VecDeque<Script>>,
     requests: Mutex<Vec<RunRequest>>,
@@ -49,12 +51,12 @@ struct ReplayDriver {
 
 impl AgentDriver for ReplayDriver {
     fn id(&self) -> &'static str {
-        "claude"
+        self.id
     }
 
     fn capabilities(&self) -> DriverCapabilities {
         DriverCapabilities {
-            id: "claude".to_owned(),
+            id: self.id.to_owned(),
             name: "Replay".to_owned(),
             models: Vec::new(),
             efforts: Vec::new(),
@@ -148,23 +150,42 @@ struct Rig {
     service: Service,
     module: RpcModule<Service>,
     driver: Arc<ReplayDriver>,
+    /// A second driver, which the setting may pick instead.
+    other: Arc<ReplayDriver>,
     project: ProjectId,
     chat: ChatId,
     _shutdown: watch::Sender<bool>,
 }
 
 impl Rig {
-    /// A running service with a project and a chat in which nothing was said yet.
+    /// A running service with a project and a chat in which nothing was said yet, whose text
+    /// generation runs the `claude` driver.
     async fn start(scripts: &[Script]) -> anyhow::Result<Self> {
+        let rig = Self::start_with(scripts, &[]).await?;
+        rig.generate_with(json!({"mode": "agent", "driver": "claude"}))
+            .await?;
+        Ok(rig)
+    }
+
+    /// As [`Self::start`], with text generation Off, and `other_scripts` for the `codex` driver.
+    async fn start_with(scripts: &[Script], other_scripts: &[Script]) -> anyhow::Result<Self> {
         let dir = tempfile::tempdir()?;
-        let driver = Arc::new(ReplayDriver {
-            pid_file: dir.path().join("agent.pid"),
-            scripts: Mutex::new(scripts.iter().copied().collect()),
-            requests: Mutex::default(),
-        });
+        let replay = |id, scripts: &[Script]| {
+            Arc::new(ReplayDriver {
+                id,
+                pid_file: dir.path().join(format!("{id}.pid")),
+                scripts: Mutex::new(scripts.iter().copied().collect()),
+                requests: Mutex::default(),
+            })
+        };
+        let driver = replay("claude", scripts);
+        let other = replay("codex", other_scripts);
+        let drivers = Drivers::default()
+            .with("claude", Arc::clone(&driver) as _)
+            .with("codex", Arc::clone(&other) as _);
         let config = Config {
             model_dir: dir.path().join("no-model"),
-            drivers: Some(Drivers::default().with("claude", Arc::clone(&driver) as _)),
+            drivers: Some(drivers),
             run_scheduler: false,
             ..Config::default()
         };
@@ -192,6 +213,7 @@ impl Rig {
             module: service.clone().into_rpc(),
             service,
             driver,
+            other,
             project,
             chat,
             _shutdown: shutdown,
@@ -208,6 +230,14 @@ impl Rig {
             object.insert(name, value)?;
         }
         Ok(self.module.call(method, object).await?)
+    }
+
+    /// Save `config` as the text-generation setting.
+    async fn generate_with(&self, config: Value) -> anyhow::Result<()> {
+        let _: Value = self
+            .call("textgen.set", json!({"update": {"config": config}}))
+            .await?;
+        Ok(())
     }
 
     /// A finished turn of the chat, in which the agent also used a tool.
@@ -338,7 +368,8 @@ async fn a_thread_is_summarized_when_attached_and_again_when_refreshed() -> anyh
     );
     assert!(request.no_tools);
     assert_eq!(request.permission, PermissionMode::Default);
-    assert_eq!(request.model, None);
+    // On the setting's model: the driver's fast one, as none is named.
+    assert_eq!(request.model.as_deref(), Some("haiku"));
 
     // A new turn makes it stale, in lists too, and a refresh brings it up to date.
     rig.say("And the cache?", "None.").await?;
@@ -478,5 +509,51 @@ async fn a_job_that_fails_says_why_and_keeps_the_summary() -> anyhow::Result<()>
     let failed = rig.settled(id).await?;
     assert_eq!(failed.summary.as_deref(), Some("pong"));
     assert!(failed.error.is_some_and(|why| !why.is_empty()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_summary_goes_to_the_generator_the_setting_picks() -> anyhow::Result<()> {
+    let rig = Rig::start_with(&[], &[Script::Replay("simple-turn")]).await?;
+    rig.generate_with(json!({"mode": "agent", "driver": "codex", "model": "big"}))
+        .await?;
+    rig.say("Which database?", "SQLite.").await?;
+    let id = rig.attach().await?.id;
+    assert_eq!(rig.settled(id).await?, summarized("pong"));
+    // Never to Claude, which a chat would run by default.
+    assert!(rig.driver.requests.lock().expect("requests").is_empty());
+    let requests = rig.other.requests.lock().expect("requests").clone();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].prompt.contains("Which database?"));
+    assert_eq!(requests[0].model.as_deref(), Some("big"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn with_text_generation_off_the_item_says_why() -> anyhow::Result<()> {
+    let rig = Rig::start_with(
+        &[Script::Replay("simple-turn")],
+        &[Script::Replay("simple-turn")],
+    )
+    .await?;
+    rig.say("Which database?", "SQLite.").await?;
+    let id = rig.attach().await?.id;
+    let off = rig.settled(id).await?;
+    assert_eq!(off.summary, None);
+    assert!(
+        off.error
+            .as_deref()
+            .is_some_and(|why| why.contains("text generation is off")),
+        "{off:?}"
+    );
+    // No generator ran, on any driver.
+    assert!(rig.driver.requests.lock().expect("requests").is_empty());
+    assert!(rig.other.requests.lock().expect("requests").is_empty());
+
+    // Switched on, a refresh writes it.
+    rig.generate_with(json!({"mode": "agent", "driver": "claude"}))
+        .await?;
+    rig.refresh(id).await?;
+    assert_eq!(rig.settled(id).await?, summarized("pong"));
     Ok(())
 }

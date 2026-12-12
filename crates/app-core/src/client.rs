@@ -3878,7 +3878,7 @@ impl AppClient for ot_client::Client {
     }
 
     async fn project_context_create(&self, item: NewContextItem) -> Fallible<ContextItem> {
-        OtApiClient::project_context_create(self, item)
+        OtApiClient::project_context_create(self, item, None)
             .await
             .map_err(failure)
     }
