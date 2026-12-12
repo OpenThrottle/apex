@@ -442,11 +442,7 @@ pub(crate) async fn take_over(
     }) {
         return Ok(Err("an unfinished task's work is stashed in it".to_owned()));
     }
-    let tip = git
-        .run(path, &["rev-parse", "HEAD"], cancel)
-        .await?
-        .trim()
-        .to_owned();
+    let tip = ot_git::head(git, path, cancel).await?;
     if candidate.pr_head != Some(tip.as_str()) {
         if !*fetched {
             *fetched = true;
@@ -582,11 +578,7 @@ impl Workspace {
         git: &Git,
         cancel: &CancellationToken,
     ) -> Result<String, GitError> {
-        Ok(git
-            .run(&self.path, &["rev-parse", "HEAD"], cancel)
-            .await?
-            .trim()
-            .to_owned())
+        ot_git::head(git, &self.path, cancel).await
     }
 
     /// Whether anything (tracked or not, outside the runner's own files) is uncommitted.

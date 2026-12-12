@@ -638,7 +638,15 @@ impl Service {
             }
         };
         let config = self.push_config(&git, group, remote, kind).await;
-        match ot_git::push_with_upstream(&git, &group.path, remote, &branch, &config, &cancel).await
+        match ot_git::push_upstream_detecting_rejection(
+            &git,
+            &group.path,
+            remote,
+            &branch,
+            &config,
+            &cancel,
+        )
+        .await
         {
             Ok(outcome) => result.pushed = result.pushed || !outcome.up_to_date,
             Err(GitError::PushRejected(_)) => {
@@ -721,8 +729,8 @@ impl Service {
             Some(base) => base,
             None => default_branch_of(&git, group, &cancel).await,
         };
-        let head_sha = match git.run(&group.path, &["rev-parse", "HEAD"], &cancel).await {
-            Ok(sha) => sha.trim().to_owned(),
+        let head_sha = match ot_git::head(&git, &group.path, &cancel).await {
+            Ok(sha) => sha,
             Err(err) => {
                 result.error = Some(failure(GitActionStep::PullRequest, err.to_string()));
                 return None;

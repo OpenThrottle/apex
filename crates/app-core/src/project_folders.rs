@@ -28,7 +28,7 @@ use ot_client::domain::{
 
 use crate::catalog::Catalog;
 use crate::client::ClientFailure;
-use crate::common::{OFFLINE_REASON, count_of};
+use crate::common::{OFFLINE_REASON, count_of, folder_cap_sentence, repository_cap_sentence};
 use crate::effect::Effect;
 use crate::toasts::Toast;
 
@@ -616,11 +616,9 @@ impl ProjectFolders {
             })
             .collect();
         let at_cap = folders.len() >= PROJECT_FOLDER_CAP;
-        let add_block = block.clone().or_else(|| {
-            at_cap.then(|| {
-                format!("This project has the most folders it can hold ({PROJECT_FOLDER_CAP})")
-            })
-        });
+        let add_block = block
+            .clone()
+            .or_else(|| at_cap.then(|| folder_cap_sentence(PROJECT_FOLDER_CAP)));
         let rescan_block = block.clone().or_else(|| {
             (!self.has_root())
                 .then(|| "No folder to scan: only root folders are scanned".to_owned())
@@ -703,13 +701,10 @@ fn refusal_reason(refused: &RefusedFolder) -> String {
         RefusedFolderReason::CoveredByRoot => {
             "A root folder of the project already covers it".to_owned()
         }
-        RefusedFolderReason::FolderCap => {
-            format!("The project has the most folders it can hold ({PROJECT_FOLDER_CAP})")
+        RefusedFolderReason::FolderCap => folder_cap_sentence(PROJECT_FOLDER_CAP),
+        RefusedFolderReason::RepositoryCap => {
+            repository_cap_sentence(ot_client::domain::PROJECT_REPOSITORY_CAP)
         }
-        RefusedFolderReason::RepositoryCap => format!(
-            "The project has the most repositories it can hold ({})",
-            ot_client::domain::PROJECT_REPOSITORY_CAP
-        ),
         RefusedFolderReason::Unsupported => fallback("Only folders on this Mac can be added"),
         RefusedFolderReason::Failed => fallback("It could not be added"),
     }

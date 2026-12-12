@@ -786,14 +786,12 @@ async fn prune_repository(
         .into_iter()
         .filter_map(|c| c.branch)
         .collect();
-    let listing = git
-        .run(primary, &["worktree", "list", "--porcelain"], cancel)
-        .await?;
-    for line in listing.lines() {
-        if let Some(branch) = line.strip_prefix("branch refs/heads/") {
-            in_use.insert(branch.to_owned());
-        }
-    }
+    in_use.extend(
+        ot_git::list_worktrees(git, primary, cancel)
+            .await?
+            .into_iter()
+            .filter_map(|entry| entry.branch),
+    );
     let pattern = format!("refs/heads/{WORKTREE_BRANCH_PREFIX}");
     let branches = git
         .run(

@@ -233,25 +233,7 @@ mod tests {
         assert_eq!(failure_text(stderr), "Cloning into 'x'...\nfatal: boom");
     }
 
-    fn sh(dir: &Path, args: &[&str]) {
-        let out = std::process::Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
-            .args(args)
-            .output()
-            .expect("git runs");
-        assert!(out.status.success(), "git {args:?}: {out:?}");
-    }
-
-    fn source() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().expect("tempdir");
-        sh(dir.path(), &["init", "-q", "-b", "main"]);
-        std::fs::write(dir.path().join("a"), "a").expect("write");
-        sh(dir.path(), &["add", "a"]);
-        sh(dir.path(), &["commit", "-q", "-m", "a"]);
-        dir
-    }
+    use crate::testing::repo as source;
 
     #[tokio::test]
     async fn a_local_repository_clones_and_reports_progress() {

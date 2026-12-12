@@ -83,7 +83,7 @@ struct ControlsView {
     draft: bool,
     can_ship_all: bool,
     ship_tip: String,
-    shipping: bool,
+    ship_label: String,
 }
 
 fn controls(view: &ChangesView, base_picker: bool) -> ControlsView {
@@ -105,7 +105,7 @@ fn controls(view: &ChangesView, base_picker: bool) -> ControlsView {
         } else {
             view.ship_all_disabled_reason.clone().unwrap_or_default()
         },
-        shipping: view.shipping,
+        ship_label: view.ship_all_label.clone(),
     }
 }
 
@@ -118,7 +118,7 @@ fn Controls(controls: ControlsView) -> Element {
         draft,
         can_ship_all,
         ship_tip,
-        shipping,
+        ship_label,
     } = controls;
     rsx! {
         div { class: "changes-controls",
@@ -156,7 +156,7 @@ fn Controls(controls: ControlsView) -> Element {
                 disabled: !can_ship_all,
                 title: "{ship_tip}",
                 onclick: move |_| changes(ChangesInput::ShipAll),
-                if shipping { "Shipping…" } else { "Ship all" }
+                "{ship_label}"
             }
         }
     }
@@ -235,8 +235,8 @@ fn GroupTail(group: ChangeGroupView) -> Element {
     );
     let has_actions = group.checkout_id.is_some();
     rsx! {
-                    if group.truncated {
-                        div { class: "caption warn", "Some of the diff is left out for size." }
+                    if let Some(label) = &group.truncated_label {
+                        div { class: "caption warn", "{label}" }
                     }
                     if has_actions {
                         div { class: "change-actions",
@@ -251,6 +251,15 @@ fn GroupTail(group: ChangeGroupView) -> Element {
                                 oninput: {
                                     let key = key.clone();
                                     move |e| changes(ChangesInput::SetCommitMessage { key: key.clone(), text: e.value() })
+                                },
+                                onkeydown: {
+                                    let can_commit = group.can_commit && !busy;
+                                    let enter_key = key.clone();
+                                    move |event| {
+                                        if event.key() == Key::Enter && can_commit {
+                                            changes(ChangesInput::Commit { key: enter_key.clone() });
+                                        }
+                                    }
                                 },
                             }
                             div { class: "actions",

@@ -6,9 +6,10 @@
 //! both treat as a draft. The host always comes from the repository's remote, never from a CLI's
 //! default login.
 //!
-//! `fj` has no machine-readable listing, so finding an existing pull request, reading one by
-//! number and asking about a branch go through `tea` (JSON output) when it is installed; without
-//! it those say so, which callers treat as no proof either way.
+//! `fj` has no machine-readable listing, so finding an existing pull request and asking about a
+//! branch go through `tea` (JSON output) when it is installed; without it those say so, which
+//! callers treat as no proof either way. With only `fj`, a pull request is read with `fj pr view`
+//! (state from its text, URL built from the remote) and its body is edited with `fj pr edit`.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -96,6 +97,58 @@ fn pr_number_from_url(text: &str) -> Option<i64> {
         let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
         digits.parse::<i64>().ok().filter(|number| *number > 0)
     })
+}
+
+/// The pull request number in `fj pr create` output: its URL, else a `#12` token (`fj` may print
+/// only "Created pull request #12").
+fn pr_number_from_output(text: &str) -> Option<i64> {
+    pr_number_from_url(text).or_else(|| {
+        text.lines().rev().find_map(|line| {
+            line.split_whitespace().find_map(|word| {
+                let digits = word
+                    .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '#')
+                    .strip_prefix('#')?;
+                digits.parse::<i64>().ok().filter(|number| *number > 0)
+            })
+        })
+    })
+}
+
+/// The state in `fj pr view` text: a `State:` or `Status:` line, else the first line naming one.
+fn state_from_fj(text: &str) -> Option<PullRequestState> {
+    let named = |line: &str| {
+        let line = line.to_ascii_lowercase();
+        let word = |w: &str| {
+            line.split(|c: char| !c.is_ascii_alphabetic())
+                .any(|part| part == w)
+        };
+        if word("merged") {
+            Some(PullRequestState::Merged)
+        } else if word("closed") {
+            Some(PullRequestState::Closed)
+        } else if word("open") || word("opened") {
+            Some(PullRequestState::Open)
+        } else {
+            None
+        }
+    };
+    let labelled = text.lines().find_map(|line| {
+        let (label, rest) = line.split_once(':')?;
+        matches!(
+            label.trim().to_ascii_lowercase().as_str(),
+            "state" | "status"
+        )
+        .then(|| named(rest))
+        .flatten()
+    });
+    labelled.or_else(|| text.lines().find_map(named))
+}
+
+/// The first pull request URL printed in `text`.
+fn text_url(text: &str) -> Option<String> {
+    text.split_whitespace()
+        .find(|word| word.starts_with("http") && pr_number_from_url(word).is_some())
+        .map(|word| word.trim_end_matches(['.', ',', ')']).to_owned())
 }
 
 /// A string field, or a number or boolean written as one (`tea` prints every JSON value quoted).
@@ -360,11 +413,22 @@ impl ForgejoForge {
         request: &PullRequestRequest,
         cancel: &CancellationToken,
     ) -> Result<String, ForgeError> {
+        self.slug_of(&request.worktree, &request.remote, cancel)
+            .await
+    }
+
+    /// `owner/repo` of `remote` in `dir`.
+    async fn slug_of(
+        &self,
+        dir: &Path,
+        remote: &str,
+        cancel: &CancellationToken,
+    ) -> Result<String, ForgeError> {
         let url = run(
             &self.git,
             &self.path,
-            &request.worktree,
-            &["remote", "get-url", "--", &request.remote],
+            &dir.to_path_buf(),
+            &["remote", "get-url", "--", remote],
             cancel,
         )
         .await?;
@@ -506,7 +570,7 @@ impl ForgejoForge {
                 run(&tea, &self.path, &request.worktree, &args, cancel).await?
             }
         };
-        pr_number_from_url(&out).ok_or_else(|| {
+        pr_number_from_output(&out).ok_or_else(|| {
             failed(format!(
                 "the pull request create printed no pull request URL: {out}"
             ))
@@ -529,6 +593,47 @@ impl ForgejoForge {
             &run(&tea, &self.path, &dir, &args, cancel).await?,
             "pr view",
         )
+    }
+
+    /// `fj`'s executable, when it is installed.
+    fn fj(&self) -> Option<OsString> {
+        find_on_path("fj", &self.path).map(PathBuf::into_os_string)
+    }
+
+    /// `https://<host>/<owner>/<repo>/pulls/<n>`, from the `origin` remote.
+    async fn built_url(
+        &self,
+        dir: &Path,
+        number: i64,
+        cancel: &CancellationToken,
+    ) -> Result<String, ForgeError> {
+        let slug = self.slug_of(dir, "origin", cancel).await?;
+        Ok(format!("https://{}/{slug}/pulls/{number}", self.host))
+    }
+
+    /// A pull request read with `fj pr view` alone (no `tea`): its state from the text, its URL
+    /// built from the remote. `fj` prints no merge commit, so `merge_sha` stays empty.
+    async fn pull_request_with_fj(
+        &self,
+        fj: &OsString,
+        dir: &Path,
+        number: i64,
+        cancel: &CancellationToken,
+    ) -> Result<PullRequest, ForgeError> {
+        let number_arg = number.to_string();
+        let args = ["--host", &self.host, "pr", "view", &number_arg];
+        let out = run(fj, &self.path, &dir.to_path_buf(), &args, cancel).await?;
+        let state = state_from_fj(&out)
+            .ok_or_else(|| failed(format!("fj pr view printed no pull request state: {out}")))?;
+        let url = match text_url(&out) {
+            Some(url) => url,
+            None => self.built_url(dir, number, cancel).await?,
+        };
+        Ok(PullRequest {
+            state,
+            merge_sha: None,
+            url,
+        })
     }
 
     async fn status(
@@ -601,6 +706,11 @@ impl Forge for ForgejoForge {
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<PullRequest, ForgeError>> {
         Box::pin(async move {
+            if self.tea().is_none()
+                && let Some(fj) = self.fj()
+            {
+                return self.pull_request_with_fj(&fj, dir, number, cancel).await;
+            }
             let view = self.view(dir, number, cancel).await?;
             let state = state_of(&view)?;
             let merge_sha = (state == PullRequestState::Merged)
@@ -625,6 +735,16 @@ impl Forge for ForgejoForge {
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<(), ForgeError>> {
         Box::pin(async move {
+            if self.tea().is_none()
+                && let Some(fj) = self.fj()
+            {
+                // `fj pr edit` finds the repository from the worktree's remote.
+                let number = number.to_string();
+                let args = ["--host", &self.host, "pr", "edit", &number, "body", body];
+                return run(&fj, &self.path, &dir.to_path_buf(), &args, cancel)
+                    .await
+                    .map(|_| ());
+            }
             // The owner and repository come from the pull request's own address
             // (`https://host/owner/repo/pulls/N`), so no remote is read.
             let view = self.view(dir, number, cancel).await?;
@@ -971,9 +1091,8 @@ mod tests {
                 bin.log()
             );
         }
-        // Without tea there is nothing to ask.
+        // Without either CLI there is nothing to ask.
         let bin = Bin::new()?;
-        fj_create(&bin)?;
         assert!(
             bin.forge("git.example.com")
                 .pull_request(&dir, 3, &cancel)
@@ -981,6 +1100,68 @@ mod tests {
                 .is_err()
         );
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn fj_alone_creates_reads_and_edits_a_pull_request() -> anyhow::Result<()> {
+        let cancel = CancellationToken::new();
+        let dir = std::env::temp_dir();
+        // The create output has no URL, only the number.
+        let bin = Bin::new()?;
+        bin.stub(
+            "fj",
+            &format!(
+                "{FJ_VERSION}\ncase \"$4\" in create) echo 'Created pull request #17';; view) printf 'Title\\nState: Merged\\n';; edit) ;; esac"
+            ),
+        )?;
+        let forge = bin.forge("git.example.com");
+        assert_eq!(forge.open_pull_request(&request(false), &cancel).await?, 17);
+        let found = forge.pull_request(&dir, 17, &cancel).await?;
+        assert_eq!(found.state, PullRequestState::Merged);
+        assert_eq!(found.url, "https://git.example.com/acme/app/pulls/17");
+        forge
+            .update_pull_request_body(&dir, 17, "new body", &cancel)
+            .await?;
+        let log = bin.log();
+        assert!(
+            log.contains("fj --host git.example.com pr view 17"),
+            "{log}"
+        );
+        assert!(
+            log.contains("fj --host git.example.com pr edit 17 body new body"),
+            "{log}"
+        );
+        assert!(!log.contains("tea"), "{log}");
+
+        // A URL in the view text wins over the built one.
+        let bin = Bin::new()?;
+        bin.stub(
+            "fj",
+            &format!(
+                "{FJ_VERSION}\necho 'https://git.example.com/other/thing/pulls/4'; echo 'Status: open'"
+            ),
+        )?;
+        let found = bin
+            .forge("git.example.com")
+            .pull_request(&dir, 4, &cancel)
+            .await?;
+        assert_eq!(found.state, PullRequestState::Open);
+        assert_eq!(found.url, "https://git.example.com/other/thing/pulls/4");
+        Ok(())
+    }
+
+    #[test]
+    fn fj_output_gives_a_number_and_a_state() {
+        assert_eq!(
+            pr_number_from_output("Created pull request #17\n"),
+            Some(17)
+        );
+        assert_eq!(pr_number_from_output("done"), None);
+        assert_eq!(
+            state_from_fj("title\nstate: Closed\n"),
+            Some(PullRequestState::Closed)
+        );
+        assert_eq!(state_from_fj("nothing"), None);
     }
 
     #[tokio::test]

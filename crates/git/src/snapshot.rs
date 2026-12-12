@@ -468,34 +468,10 @@ pub async fn ref_exists(git: &Git, dir: &Path, name: &str, cancel: &Cancellation
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use std::process::Command;
 
-    use super::*;
-
-    fn sh(dir: &Path, args: &[&str]) -> String {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
-            .args(["-c", "commit.gpgsign=false"])
-            .args(args)
-            .output()
-            .expect("git runs");
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8_lossy(&out.stdout).into_owned()
-    }
-
-    fn write(dir: &Path, file: &str, text: &str) {
-        let path = dir.join(file);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).expect("mkdir");
-        }
-        std::fs::write(path, text).expect("write");
-    }
+    use crate::testing::{sh, write};
 
     fn read(dir: &Path, file: &str) -> Option<String> {
         std::fs::read_to_string(dir.join(file)).ok()

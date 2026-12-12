@@ -17,6 +17,8 @@ mod push;
 mod repository_lock;
 mod snapshot;
 mod status;
+#[cfg(test)]
+mod testing;
 mod worktree;
 
 pub use clone::{CloneError, CloneProgress, clone, is_ssh_access_failure, parse_progress};
@@ -32,7 +34,7 @@ pub use inspect::{
     remote_tracking_copies, submodule_paths, toplevel,
 };
 pub use log::{LoggedCommit, commits, commits_naming};
-pub use push::{PushError, PushOutcome, push_upstream, push_with_upstream};
+pub use push::{PushError, PushOutcome, push_upstream, push_upstream_detecting_rejection};
 pub use repository_lock::{RepositoryGuard, lock_repository};
 pub use snapshot::{
     DroppedCommits, MARKER as SNAPSHOT_MARKER, Snapshot, capture_tree, delete_refs,
@@ -41,6 +43,7 @@ pub use snapshot::{
 };
 pub use status::{ChangeKind, Status, StatusEntry, status};
 pub use worktree::{
-    Placement, base_ref, branch_of, delete_branch, prepare, remote_default_branch, remove_worktree,
-    resolves, slug, valid_branch,
+    ListedWorktree, Placement, base_ref, branch_of, delete_branch, head, list_worktrees,
+    parse_worktree_list, prepare, remote_default_branch, remove_worktree, resolves, slug,
+    valid_branch,
 };
