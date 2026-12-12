@@ -53,5 +53,6 @@ mod skill_usage;
 mod skills;
 mod stale_runs;
 mod task_reviews;
+mod task_time;
 mod usage;
 mod worktree_settings;

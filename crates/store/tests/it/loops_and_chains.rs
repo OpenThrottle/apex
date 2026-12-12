@@ -1012,6 +1012,41 @@ async fn a_new_chain_defaults_on_failure_by_stack_and_keeps_a_picked_one() -> an
 }
 
 #[tokio::test]
+async fn keep_order_round_trips_through_the_store() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let plain = store.create_chain(new_chain("plain", Vec::new())).await?;
+    assert!(!plain.chain.settings.keep_order);
+    let kept = store
+        .create_chain(NewChain {
+            settings: ChainSettings {
+                keep_order: true,
+                ..ChainSettings::default()
+            },
+            ..new_chain("kept", Vec::new())
+        })
+        .await?;
+    assert!(kept.chain.settings.keep_order);
+    let set = |keep_order: Option<bool>| ChainSettingsPatch {
+        keep_order,
+        ..ChainSettingsPatch::default()
+    };
+    // An absent field leaves it alone; a present one switches it, both ways.
+    let detail = store
+        .update_chain_settings(kept.chain.id, set(None))
+        .await?;
+    assert!(detail.chain.settings.keep_order);
+    let detail = store
+        .update_chain_settings(kept.chain.id, set(Some(false)))
+        .await?;
+    assert!(!detail.chain.settings.keep_order);
+    let detail = store
+        .update_chain_settings(plain.chain.id, set(Some(true)))
+        .await?;
+    assert!(detail.chain.settings.keep_order);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_delegated_chain_needs_a_plan_and_a_name() -> anyhow::Result<()> {
     let (_dir, store) = store().await?;
     assert!(matches!(

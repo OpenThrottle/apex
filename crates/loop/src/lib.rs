@@ -37,7 +37,9 @@ mod unshipped;
 mod worktree;
 
 use ot_jobs::{Jobs, JobsError};
-use ot_store::domain::{ChatAccess, JobId, LoopId, LoopOrigin, PlanId, PlanRun, RunId, RunStatus};
+use ot_store::domain::{
+    ChatAccess, JobId, LoopId, LoopOrigin, PlanId, PlanRun, RunId, RunStatus, slot_priority,
+};
 use ot_store::{NewRun, Store, StoreError};
 use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;
@@ -171,6 +173,10 @@ pub struct StartOptions {
     /// The most the run's agents may do: a delegated loop's access cap (OT plan 01a25266). `None`
     /// leaves the plan's run config `permissionMode` as it is.
     pub access_cap: Option<ChatAccess>,
+    /// The critical path of the entry this run starts, in ms: the job's priority becomes
+    /// [`slot_priority`]`(origin, path)`, so a longer path is claimed first within an origin (OT
+    /// plan 01a2678b). `None` ranks by origin alone, as a chain with `keepOrder` does.
+    pub critical_path_ms: Option<u64>,
 }
 
 /// A run checked by [`PlanRuns::prepare`], ready for [`PlanRuns::create_in`].
@@ -264,7 +270,7 @@ impl PlanRuns {
                 loop_id: options.loop_id,
             },
             payload,
-            rank: options.origin.slot_rank(),
+            rank: slot_priority(options.origin, options.critical_path_ms),
         })
     }
 

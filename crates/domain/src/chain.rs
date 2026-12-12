@@ -334,6 +334,9 @@ pub struct ChainSettings {
     /// The effort each of its loops' turns use, in the driver's vocabulary, unless the plan's run
     /// config pins one; `None` takes the plan's, else the routed one, else the driver's default.
     pub effort: Option<String>,
+    /// Rank its entries by origin alone and enqueue them in tree order, instead of longest
+    /// critical path first (OT plan 01a2678b, decision 4). Off by default.
+    pub keep_order: bool,
 }
 
 impl Default for ChainSettings {
@@ -353,6 +356,7 @@ impl ChainSettings {
             driver: None,
             model: None,
             effort: None,
+            keep_order: false,
         }
     }
 
@@ -396,6 +400,8 @@ struct ChainSettingsWire {
     model: Option<String>,
     #[serde(default)]
     effort: Option<String>,
+    #[serde(default)]
+    keep_order: bool,
 }
 
 impl From<ChainSettingsWire> for ChainSettings {
@@ -412,6 +418,7 @@ impl From<ChainSettingsWire> for ChainSettings {
             driver: wire.driver,
             model: wire.model,
             effort: wire.effort,
+            keep_order: wire.keep_order,
         }
     }
 }
@@ -652,6 +659,88 @@ pub fn ready_entries(nodes: &[ChainNode]) -> Vec<PlanId> {
                     .is_none_or(|parent| parent.state == ChainEntryState::Done)
         })
         .collect()
+}
+
+/// A plan's estimated wall time in milliseconds: its unresolved tasks times the repository's
+/// median time per completed task (OT plan 01a2678b, decision 1). Saturates.
+#[must_use]
+pub const fn plan_estimate(unresolved_tasks: u64, per_task_ms: u64) -> u64 {
+    unresolved_tasks.saturating_mul(per_task_ms)
+}
+
+/// The estimate of the longest path from `plan_id` down through its *queued* descendants: its own
+/// `estimate` plus the largest path among its queued children (OT plan 01a2678b, decision 2).
+/// Children follow [`effective_parent`], so a skipped parent is passed over. A descendant that is
+/// not queued (done, running, failed or skipped) counts zero and so does everything beneath it.
+/// A cycle or a missing parent ends the walk.
+#[must_use]
+pub fn critical_path(
+    nodes: &[ChainNode],
+    estimate: impl Fn(PlanId) -> u64,
+    plan_id: PlanId,
+) -> u64 {
+    fn walk(
+        nodes: &[ChainNode],
+        estimate: &impl Fn(PlanId) -> u64,
+        plan_id: PlanId,
+        seen: &mut Vec<PlanId>,
+    ) -> u64 {
+        seen.push(plan_id);
+        let below = nodes
+            .iter()
+            .filter(|n| {
+                n.state == ChainEntryState::Queued
+                    && !seen.contains(&n.plan_id)
+                    && effective_parent(nodes, n.plan_id).is_some_and(|p| p.plan_id == plan_id)
+            })
+            .map(|n| n.plan_id)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|child| walk(nodes, estimate, child, seen))
+            .max()
+            .unwrap_or(0);
+        seen.pop();
+        estimate(plan_id).saturating_add(below)
+    }
+    walk(nodes, &estimate, plan_id, &mut Vec::new())
+}
+
+/// How far apart two origins' priority bands are in [`slot_priority`].
+const SLOT_BAND: i64 = 1 << 40;
+/// The longest critical path [`slot_priority`] tells apart (ms); longer ones count as this.
+/// Half a band, so a path never carries a priority into another origin's band.
+const SLOT_PATH_CAP_MS: u64 = 1 << 39;
+
+/// The `plan_run` job priority of an entry; lower is claimed first (OT plan 01a2678b,
+/// decision 3). The origin's [`LoopOrigin::slot_rank`] dominates: every user priority sorts before
+/// every agent priority. Within an origin a longer critical path sorts earlier. `None` (a chain
+/// that keeps its order, decision 4) is the origin's rank alone, as before. The path is clamped
+/// to [`SLOT_PATH_CAP_MS`], so no input overflows or crosses into another origin's band.
+#[must_use]
+pub fn slot_priority(origin: LoopOrigin, critical_path_ms: Option<u64>) -> i64 {
+    let rank = origin.slot_rank();
+    let Some(path) = critical_path_ms else {
+        return rank;
+    };
+    let capped = i64::try_from(path.min(SLOT_PATH_CAP_MS)).unwrap_or(0);
+    rank.saturating_mul(SLOT_BAND).saturating_sub(capped)
+}
+
+/// [`ready_entries`] with the longest critical path first (`paths` gives each entry's, in ms; an
+/// entry it does not list counts zero); [`tree_order`] breaks ties (OT plan 01a2678b, decisions
+/// 3 and 4).
+#[must_use]
+pub fn ranked_ready_entries(nodes: &[ChainNode], paths: &[(PlanId, u64)]) -> Vec<PlanId> {
+    let path_of = |id: PlanId| {
+        paths
+            .iter()
+            .find(|(p, _)| *p == id)
+            .map_or(0, |(_, ms)| *ms)
+    };
+    let mut ready = ready_entries(nodes);
+    // Stable sort: equal paths keep tree order.
+    ready.sort_by_key(|&id| std::cmp::Reverse(path_of(id)));
+    ready
 }
 
 /// The queued entries a failure holds, in [`tree_order`]: those with a failed ancestor. Only the
@@ -904,6 +993,130 @@ pub enum ChainRefusal {
 mod tests {
     use super::*;
 
+    mod ordering {
+        use super::*;
+
+        fn n(
+            id: PlanId,
+            parent: Option<PlanId>,
+            position: i64,
+            state: ChainEntryState,
+        ) -> ChainNode {
+            ChainNode {
+                plan_id: id,
+                parent_plan_id: parent,
+                position,
+                state,
+                repository_id: None,
+            }
+        }
+
+        fn ids<const N: usize>() -> [PlanId; N] {
+            std::array::from_fn(|_| PlanId::new_v7())
+        }
+
+        const Q: ChainEntryState = ChainEntryState::Queued;
+
+        #[test]
+        fn a_short_root_with_a_long_stack_outranks_a_medium_root() {
+            let [short, long, medium] = ids();
+            let nodes = [
+                n(medium, None, 0, Q),
+                n(short, None, 1, Q),
+                n(long, Some(short), 0, Q),
+            ];
+            let est = |id: PlanId| {
+                if id == short {
+                    10
+                } else if id == long {
+                    100
+                } else {
+                    60
+                }
+            };
+            let paths: Vec<_> = [medium, short]
+                .iter()
+                .map(|&id| (id, critical_path(&nodes, est, id)))
+                .collect();
+            assert_eq!(paths, [(medium, 60), (short, 110)]);
+            assert_eq!(ranked_ready_entries(&nodes, &paths), [short, medium]);
+        }
+
+        #[test]
+        fn done_or_failed_subtrees_add_nothing() {
+            let [root, done, failed, held, live] = ids();
+            let nodes = [
+                n(root, None, 0, Q),
+                n(done, Some(root), 0, ChainEntryState::Done),
+                n(failed, Some(root), 1, ChainEntryState::Failed),
+                n(held, Some(failed), 0, Q),
+                n(live, Some(root), 2, Q),
+            ];
+            assert_eq!(critical_path(&nodes, |_| 10, root), 20);
+        }
+
+        #[test]
+        fn a_skipped_parent_is_passed_over() {
+            let [root, skipped, child] = ids();
+            let nodes = [
+                n(root, None, 0, Q),
+                n(skipped, Some(root), 0, ChainEntryState::Skipped),
+                n(child, Some(skipped), 0, Q),
+            ];
+            assert_eq!(critical_path(&nodes, |_| 5, root), 10);
+        }
+
+        #[test]
+        fn a_cycle_or_missing_parent_ends_the_walk() {
+            let [a, b, lost] = ids();
+            let nodes = [
+                n(a, Some(b), 0, Q),
+                n(b, Some(a), 1, Q),
+                n(lost, Some(PlanId::new_v7()), 2, Q),
+            ];
+            assert_eq!(critical_path(&nodes, |_| 3, a), 6);
+            assert_eq!(critical_path(&nodes, |_| 3, lost), 3);
+        }
+
+        #[test]
+        fn ties_keep_tree_order() {
+            let [a, b, c] = ids();
+            let nodes = [n(c, None, 2, Q), n(b, None, 1, Q), n(a, None, 0, Q)];
+            let paths = [(a, 7), (b, 7), (c, 7)];
+            assert_eq!(ranked_ready_entries(&nodes, &paths), [a, b, c]);
+        }
+
+        #[test]
+        fn user_priorities_sort_before_agent_ones() {
+            let samples = [None, Some(0), Some(1), Some(1 << 39), Some(u64::MAX)];
+            for user in samples {
+                for agent in samples {
+                    assert!(
+                        slot_priority(LoopOrigin::User, user)
+                            < slot_priority(LoopOrigin::Agent, agent),
+                        "{user:?} vs {agent:?}"
+                    );
+                }
+            }
+            assert!(
+                slot_priority(LoopOrigin::User, Some(9)) < slot_priority(LoopOrigin::User, Some(2))
+            );
+            assert!(
+                slot_priority(LoopOrigin::Agent, Some(9))
+                    < slot_priority(LoopOrigin::Agent, Some(2))
+            );
+        }
+
+        #[test]
+        fn none_is_todays_slot_rank_and_the_estimate_saturates() {
+            for origin in [LoopOrigin::User, LoopOrigin::Agent] {
+                assert_eq!(slot_priority(origin, None), origin.slot_rank());
+            }
+            assert_eq!(plan_estimate(u64::MAX, 2), u64::MAX);
+            assert_eq!(plan_estimate(3, 1000), 3000);
+        }
+    }
+
     #[test]
     fn an_unstacked_chain_skips_on_failure_by_default_and_a_stacked_one_stops() {
         assert_eq!(ChainSettings::default().on_failure, OnFailure::Stop);
@@ -936,6 +1149,17 @@ mod tests {
         let default = ChainSettings::stacked(false);
         let back: ChainSettings = serde_json::from_str(&serde_json::to_string(&default)?)?;
         assert_eq!(back, default);
+        Ok(())
+    }
+
+    #[test]
+    fn keep_order_is_off_when_the_wire_leaves_it_out() -> Result<(), serde_json::Error> {
+        let settings: ChainSettings = serde_json::from_str(r#"{"stack":true}"#)?;
+        assert!(!settings.keep_order);
+        let settings: ChainSettings = serde_json::from_str(r#"{"keepOrder":true}"#)?;
+        assert!(settings.keep_order);
+        let back: ChainSettings = serde_json::from_str(&serde_json::to_string(&settings)?)?;
+        assert!(back.keep_order);
         Ok(())
     }
 

@@ -2172,3 +2172,142 @@ async fn three_loops_run_at_once_a_fourth_waits_and_a_delegated_chain_follows() 
     rig.wait_holds(0).await?;
     Ok(())
 }
+
+// Ranking by critical path (OT plan 01a2678b). No worker runs: `chain_step` queues each ready
+// entry's `plan_run` job, and claiming one job at a time is what a single open slot would do.
+
+impl Rig {
+    /// Add `extra` more tasks to `plan`, so it has `extra + 1` unresolved tasks.
+    async fn add_tasks(&self, plan: PlanId, extra: usize) -> anyhow::Result<()> {
+        for n in 0..extra {
+            let mut new = NewTask::new(plan, format!("Extra {n}"));
+            new.category = Some("feature".to_owned());
+            self.service.store().create_task(new).await?;
+        }
+        Ok(())
+    }
+
+    /// A started chain of `plans` side by side; `keep_order` pins tree order, `agent` makes it an
+    /// agent's.
+    async fn ranked_chain(
+        &self,
+        plans: &[PlanId],
+        keep_order: bool,
+        agent: bool,
+    ) -> anyhow::Result<ChainId> {
+        let chain = self
+            .service
+            .store()
+            .create_chain(NewChain {
+                name: "Ranked".to_owned(),
+                settings: ChainSettings {
+                    stack: false,
+                    keep_order,
+                    ..ChainSettings::default()
+                },
+                plan_ids: plans.to_vec(),
+                tree: Vec::new(),
+                parent_loop_id: None,
+                access_cap: None,
+                start: false,
+            })
+            .await?;
+        if agent {
+            sqlx::query("UPDATE chains SET origin = 'AGENT' WHERE id = ?")
+                .bind(chain.chain.id.to_string())
+                .execute(self.service.store().pool())
+                .await?;
+        }
+        Ok(chain.chain.id)
+    }
+
+    /// The plans of the queued `plan_run` jobs, in the order a single slot would claim them.
+    async fn claim_order(&self) -> anyhow::Result<Vec<PlanId>> {
+        let jobs = ot_jobs::Jobs::new(self.service.store().pool().clone(), Duration::from_secs(60));
+        let mut order = Vec::new();
+        while let Some(lease) = jobs.claim("test").await? {
+            let plan = lease.job.payload["planId"]
+                .as_str()
+                .context("no plan id in the job")?
+                .parse()?;
+            order.push(plan);
+        }
+        Ok(order)
+    }
+}
+
+#[tokio::test]
+async fn the_longest_root_is_claimed_first() -> anyhow::Result<()> {
+    let rig = Rig::new().await?;
+    let short = rig.plan("Short", "Write short").await?;
+    let long = rig.plan("Long", "Write long").await?;
+    rig.add_tasks(long, 4).await?;
+    let id = rig.ranked_chain(&[short, long], false, false).await?;
+    rig.service.store().start_chain(id).await?;
+    rig.service.chain_step().await?;
+    assert_eq!(rig.claim_order().await?, vec![long, short]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn keep_order_claims_in_tree_order() -> anyhow::Result<()> {
+    let rig = Rig::new().await?;
+    let short = rig.plan("Short", "Write short").await?;
+    let long = rig.plan("Long", "Write long").await?;
+    rig.add_tasks(long, 4).await?;
+    let id = rig.ranked_chain(&[short, long], true, false).await?;
+    rig.service.store().start_chain(id).await?;
+    rig.service.chain_step().await?;
+    assert_eq!(rig.claim_order().await?, vec![short, long]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_longer_of_two_chains_is_claimed_first_whatever_the_creation_order()
+-> anyhow::Result<()> {
+    let rig = Rig::new().await?;
+    let short = rig.plan("Short", "Write short").await?;
+    let long = rig.plan("Long", "Write long").await?;
+    rig.add_tasks(long, 4).await?;
+    let first = rig.ranked_chain(&[short], false, false).await?;
+    let second = rig.ranked_chain(&[long], false, false).await?;
+    rig.service.store().start_chain(first).await?;
+    rig.service.store().start_chain(second).await?;
+    rig.service.chain_step().await?;
+    assert_eq!(rig.claim_order().await?, vec![long, short]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_users_short_entry_still_beats_an_agents_long_one() -> anyhow::Result<()> {
+    let rig = Rig::new().await?;
+    let short = rig.plan("Short", "Write short").await?;
+    let long = rig.plan("Long", "Write long").await?;
+    rig.add_tasks(long, 4).await?;
+    let agents = rig.ranked_chain(&[long], false, true).await?;
+    let users = rig.ranked_chain(&[short], false, false).await?;
+    rig.service.store().start_chain(agents).await?;
+    rig.service.store().start_chain(users).await?;
+    rig.service.chain_step().await?;
+    assert_eq!(rig.claim_order().await?, vec![short, long]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_parent_with_a_long_stack_outranks_a_medium_single_root() -> anyhow::Result<()> {
+    let rig = Rig::new().await?;
+    let medium = rig.plan("Medium", "Write medium").await?;
+    rig.add_tasks(medium, 2).await?;
+    let parent = rig.plan("Parent", "Write parent").await?;
+    let child = rig.plan("Child", "Write child").await?;
+    rig.add_tasks(child, 4).await?;
+    // `medium` is first in tree order; the parent's stack (1 + 5 tasks) outweighs it (3 tasks).
+    let id = rig
+        .ranked_chain(&[medium, parent, child], false, false)
+        .await?;
+    rig.restack(id, child, Some(parent)).await?;
+    rig.service.store().start_chain(id).await?;
+    rig.service.chain_step().await?;
+    assert_eq!(rig.claim_order().await?, vec![parent, medium]);
+    Ok(())
+}

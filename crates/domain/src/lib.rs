@@ -76,8 +76,9 @@ pub use browser_sites::{BROWSER_SITES_APPROVAL_KIND, BrowserSiteList, BrowserSit
 pub use chain::{
     Chain, ChainCommand, ChainEntry, ChainEntryState, ChainNode, ChainRefusal, ChainSettings,
     ChainState, DelegatedNode, DelegatedProgress, MIGRATED_QUEUE_CHAIN_NAME, OnFailure, StackSlot,
-    TreeProgress, chain_progress, check_parent, check_tree, held_entries, line_stack_base,
-    ready_entries, stack_base, tree_needs_you, tree_order, tree_progress,
+    TreeProgress, chain_progress, check_parent, check_tree, critical_path, held_entries,
+    line_stack_base, plan_estimate, ranked_ready_entries, ready_entries, slot_priority, stack_base,
+    tree_needs_you, tree_order, tree_progress,
 };
 pub use chat::{
     AgentSession, AgentSessionEnd, CHAT_GROUP_NAME_MAX, CHILD_REQUEST_EVENT, Chat, ChatAccess,
