@@ -3,8 +3,9 @@
 use anyhow::Context;
 use ot_api::domain::LoopOverrides;
 use ot_store::domain::{
-    MessageKind, NewPlan, NewRepository, NewTask, NewTaskReviewComment, RepositoryId, ReviewSide,
-    RunStatus, Task, TaskId, TaskPatch, TaskReviewCommentId, TaskReviewState, WorkStatus,
+    MAX_TASK_REVIEW_COMMENT_BYTES, MessageKind, NewPlan, NewRepository, NewTask,
+    NewTaskReviewComment, PlanPatch, RepositoryId, ReviewSide, RunStatus, Task, TaskId, TaskPatch,
+    TaskReviewCommentId, TaskReviewState, WorkStatus,
 };
 use ot_store::{Change, NewLoop, PlanPageQuery, Store, StoreError};
 
@@ -165,6 +166,49 @@ async fn a_comment_that_makes_no_sense_is_refused() -> anyhow::Result<()> {
         f.store.update_task_review_comment(gone, "x").await,
         Err(StoreError::NotFound("comment"))
     ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_comment_is_bounded_and_its_quoted_line_is_cut() -> anyhow::Result<()> {
+    let f = fixture().await?;
+    let longest = "x".repeat(MAX_TASK_REVIEW_COMMENT_BYTES);
+    let kept = f
+        .store
+        .add_task_review_comment(f.task.id, &draft(&format!("  {longest}  ")))
+        .await?;
+    assert_eq!(kept.body.len(), MAX_TASK_REVIEW_COMMENT_BYTES);
+
+    let too_long = format!("{longest}y");
+    let refused = f
+        .store
+        .add_task_review_comment(f.task.id, &draft(&too_long))
+        .await;
+    let Err(StoreError::Invalid(why)) = refused else {
+        anyhow::bail!("a comment over the bound was not refused: {refused:?}");
+    };
+    assert!(why.contains("at most 16 KiB"), "{why}");
+    let refused = f.store.update_task_review_comment(kept.id, &too_long).await;
+    assert!(
+        matches!(refused, Err(StoreError::Invalid(_))),
+        "{refused:?}"
+    );
+    assert_eq!(f.store.task_review_comments(f.task.id).await?, vec![kept]);
+
+    // A minified line is quoted cut, never mid-character, and the comment is still written.
+    let wide = "é".repeat(MAX_TASK_REVIEW_COMMENT_BYTES);
+    let quoted = f
+        .store
+        .add_task_review_comment(
+            f.task.id,
+            &NewTaskReviewComment {
+                line_text: wide.clone(),
+                ..draft("Too long a line")
+            },
+        )
+        .await?;
+    assert_eq!(quoted.line_text.len(), MAX_TASK_REVIEW_COMMENT_BYTES);
+    assert!(wide.starts_with(&quoted.line_text));
     Ok(())
 }
 
@@ -384,5 +428,130 @@ async fn a_loop_at_the_gate_lets_the_mac_sleep() -> anyhow::Result<()> {
         .await?;
     f.store.send_task_review(f.task.id, &[]).await?;
     assert!(f.store.loops_working().await?, "the fix is work");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_fix_turn_that_completes_its_own_task_goes_back_to_review() -> anyhow::Result<()> {
+    let f = fixture().await?;
+    let id = f.task.id;
+    let run = f
+        .store
+        .register_run(f.task.plan_id, "claude".to_owned(), None, None)
+        .await?;
+    f.store
+        .finish_task_turn(id, run.id, "Did it.", true)
+        .await?;
+    f.store.add_task_review_comment(id, &draft("Why?")).await?;
+    let round = f.store.send_task_review(id, &[]).await?;
+    // The agent marks its own task done during the fix turn.
+    f.store
+        .update_task(id, TaskPatch::status(WorkStatus::Completed))
+        .await?;
+    let left = f
+        .store
+        .answer_task_review(id, round.id, run.id, "Fixed.", true)
+        .await?;
+    assert_eq!(left.map(|r| r.state), Some(TaskReviewState::Awaiting));
+    let task = f.store.get_task(id).await?.context("no task")?;
+    assert_eq!(task.status, WorkStatus::InProgress);
+    assert!(task.in_review());
+    let rounds = f.store.task_review_rounds(id).await?;
+    let answered = rounds
+        .iter()
+        .find(|r| r.id == round.id)
+        .context("no round")?;
+    assert_eq!(answered.state, TaskReviewState::Addressed);
+    assert_eq!(answered.reply.as_deref(), Some("Fixed."));
+    assert!(f.store.approve_task_review(id).await.is_ok());
+    Ok(())
+}
+
+#[tokio::test]
+async fn send_reopens_a_completed_task_and_its_plan_and_announces_both() -> anyhow::Result<()> {
+    let f = fixture().await?;
+    let (plan, id) = (f.task.plan_id, f.task.id);
+    f.store
+        .update_task(id, TaskPatch::status(WorkStatus::Completed))
+        .await?;
+    let patch = PlanPatch {
+        status: Some(WorkStatus::Completed),
+        ..PlanPatch::default()
+    };
+    f.store.update_plan(plan, patch).await?;
+    f.store.add_task_review_comment(id, &draft("Why?")).await?;
+    let mut changes = f.store.subscribe_changes();
+    let mut statuses = f.store.subscribe();
+    f.store.send_task_review(id, &[]).await?;
+
+    let reopened = f.store.get_plan(plan).await?.context("no plan")?;
+    assert_eq!(reopened.status, WorkStatus::Pending);
+    assert_eq!(reopened.completed_at, None);
+    let task = f.store.get_task(id).await?.context("no task")?;
+    assert_eq!(task.status, WorkStatus::Pending);
+    assert_eq!(statuses.recv().await?.status, WorkStatus::Pending);
+    let heard = [changes.recv().await?.change, changes.recv().await?.change];
+    assert!(
+        heard.contains(&Change::PlanStatusChanged(plan)),
+        "{heard:?}"
+    );
+    assert!(heard.contains(&Change::TaskReviewChanged(id)), "{heard:?}");
+    let replayed = f.store.changes_after(0, 100).await?;
+    assert!(
+        replayed
+            .iter()
+            .any(|e| e.change == Change::PlanStatusChanged(plan)),
+        "a client that was away hears of the reopen"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn send_leaves_a_plan_that_was_not_completed_unannounced() -> anyhow::Result<()> {
+    let f = fixture().await?;
+    let (plan, id) = (f.task.plan_id, f.task.id);
+    f.store
+        .update_task(id, TaskPatch::status(WorkStatus::Completed))
+        .await?;
+    f.store.add_task_review_comment(id, &draft("Why?")).await?;
+    f.store.send_task_review(id, &[]).await?;
+    let replayed = f.store.changes_after(0, 100).await?;
+    assert!(
+        !replayed
+            .iter()
+            .any(|e| e.change == Change::PlanStatusChanged(plan)),
+        "{replayed:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn send_does_not_reopen_a_task_that_was_dropped() -> anyhow::Result<()> {
+    for dropped in [
+        WorkStatus::Canceled,
+        WorkStatus::Skipped,
+        WorkStatus::Promoted,
+    ] {
+        let f = fixture().await?;
+        let (plan, id) = (f.task.plan_id, f.task.id);
+        f.store.update_task(id, TaskPatch::status(dropped)).await?;
+        let patch = PlanPatch {
+            status: Some(WorkStatus::Completed),
+            ..PlanPatch::default()
+        };
+        f.store.update_plan(plan, patch).await?;
+        f.store.add_task_review_comment(id, &draft("Why?")).await?;
+        let refusal = f.store.task_review_send_refusal(id).await?;
+        assert!(refusal.is_some(), "{dropped:?}");
+        let sent = f.store.send_task_review(id, &[]).await;
+        assert!(matches!(sent, Err(StoreError::Invalid(_))), "{sent:?}");
+        let task = f.store.get_task(id).await?.context("no task")?;
+        assert_eq!(task.status, dropped);
+        assert_eq!(task.review, None);
+        let plan = f.store.get_plan(plan).await?.context("no plan")?;
+        assert_eq!(plan.status, WorkStatus::Completed, "{dropped:?}");
+        let drafts = f.store.task_review_comments(id).await?;
+        assert!(drafts.iter().all(|c| c.round_id.is_none()), "still drafts");
+    }
     Ok(())
 }

@@ -555,12 +555,15 @@ fn task_message(plan: &Plan, task: &Task) -> String {
     )
 }
 
-/// The message of a commit that answers round `round` of a task's review.
+/// The message of a commit that answers round `round` of a task's review. Its type is the one the
+/// task's first commit took (the task's category, else the plan's), so a review never turns a
+/// `docs` or `chore` plan's squash into a `fix:`.
 fn review_message(plan: &Plan, task: &Task, round: TaskReviewId) -> String {
+    let category = task.category.as_deref().unwrap_or(&plan.category);
     format!(
         "{}\n\nPlan-Id: {}\nTask-Id: {}\nReview-Id: {round}\n",
         header(
-            "fix",
+            commit_type(Some(category)),
             &format!("address review of {}", task.title.trim_start())
         ),
         plan.id,
@@ -4229,6 +4232,74 @@ mod tests {
             repository_id: None,
             project_id: None,
         }
+    }
+
+    #[test]
+    fn a_review_fix_commit_takes_its_type_from_the_category() {
+        let mut plan = squash_plan();
+        plan.category = "documentation".to_owned();
+        let mut task = Task {
+            id: ot_store::domain::TaskId::new_v7(),
+            plan_id: plan.id,
+            title: "Describe the review gate".to_owned(),
+            description: None,
+            category: None,
+            status: ot_store::domain::WorkStatus::InProgress,
+            summary: None,
+            sort_order: 0,
+            created_at: ot_store::domain::UnixMillis(0),
+            updated_at: ot_store::domain::UnixMillis(0),
+            completed_at: None,
+            assignee: None,
+            requirements: Vec::new(),
+            wave: None,
+            parent_task_id: None,
+            skill_slug: None,
+            review: None,
+        };
+        let round = TaskReviewId::new_v7();
+        let subject = |plan: &Plan, task: &Task| {
+            review_message(plan, task, round)
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        };
+        assert_eq!(
+            subject(&plan, &task),
+            "docs: address review of Describe the review gate",
+            "a task with no category takes the plan's"
+        );
+        task.category = Some("refactor".to_owned());
+        assert_eq!(
+            subject(&plan, &task),
+            "refactor: address review of Describe the review gate",
+            "a task's own category wins, as in its first commit"
+        );
+        plan.category = "c".to_owned();
+        task.category = None;
+        assert!(subject(&plan, &task).starts_with("chore: "));
+        let first = worktree::Commit {
+            sha: String::new(),
+            subject: task_message(&plan, &task)
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_owned(),
+            message: task_message(&plan, &task),
+        };
+        let fix = worktree::Commit {
+            sha: String::new(),
+            subject: subject(&plan, &task),
+            message: review_message(&plan, &task, round),
+        };
+        assert_eq!(
+            squash_message(&plan, std::slice::from_ref(&first))
+                .lines()
+                .next(),
+            squash_message(&plan, &[first, fix]).lines().next(),
+            "a review does not change the squash's type"
+        );
     }
 
     #[test]

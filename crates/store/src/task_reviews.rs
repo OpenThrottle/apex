@@ -3,14 +3,16 @@
 
 use ot_api::TaskStatusChanged;
 use ot_api::domain::{
-    MessageKind, NewTaskReviewComment, OpenTaskReview, PlanId, RepositoryId, RunId, RunStatus,
-    Task, TaskCommitId, TaskId, TaskReviewComment, TaskReviewCommentId, TaskReviewId,
-    TaskReviewRound, TaskReviewState, UnixMillis, WorkStatus, is_commit_sha, review_message,
+    CheckoutId, MAX_TASK_REVIEW_COMMENT_BYTES, MessageKind, NewTaskReviewComment, OpenTaskReview,
+    PlanId, RepositoryId, RunId, RunStatus, Task, TaskCommitId, TaskId, TaskReviewComment,
+    TaskReviewCommentId, TaskReviewId, TaskReviewRound, TaskReviewState, UnixMillis, WorkStatus,
+    is_commit_sha, review_message,
 };
 use sqlx::SqliteConnection;
 
 use crate::events::{Change, EntityChanged, record_change};
 use crate::messages::post_task_message_in;
+use crate::plans::reopen_plan_in;
 use crate::tasks::{ensure_task_in_plan, move_task_in, task_in};
 use crate::{Store, StoreError};
 
@@ -195,6 +197,12 @@ async fn send_refusal_in(
             "The agent has not answered the last comments yet. Send these once it has.",
         ));
     }
+    if task.status.is_resolved() && task.status != WorkStatus::Completed {
+        // Only finished work comes back for a fix: a dropped task stays dropped.
+        return Ok(Some(
+            "The task was dropped, so no agent will work these. Reopen it first to send them.",
+        ));
+    }
     let plan = task.plan_id.to_string();
     let run = sqlx::query!(
         r#"SELECT status AS "status!", finishing_at, pr_number, pr_url FROM plan_runs
@@ -259,7 +267,27 @@ fn check_body(body: &str) -> Result<&str, StoreError> {
     if body.is_empty() {
         return Err(StoreError::Invalid("the comment is empty".to_owned()));
     }
+    if body.len() > MAX_TASK_REVIEW_COMMENT_BYTES {
+        return Err(StoreError::Invalid(format!(
+            "the comment is {} KiB; a comment holds at most {} KiB",
+            body.len().div_ceil(1024),
+            MAX_TASK_REVIEW_COMMENT_BYTES / 1024
+        )));
+    }
     Ok(body)
+}
+
+/// The commented line as quoted: a line longer than a comment may be (minified code) is cut, at a
+/// character boundary.
+fn quoted_line(text: &str) -> &str {
+    if text.len() <= MAX_TASK_REVIEW_COMMENT_BYTES {
+        return text;
+    }
+    let mut end = MAX_TASK_REVIEW_COMMENT_BYTES;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 impl Store {
@@ -324,6 +352,26 @@ impl Store {
         .collect()
     }
 
+    /// The commits recorded by the plan runs that worked in `checkout_id`, each with its task.
+    /// Read it before the checkout is deregistered: that unlinks its runs.
+    pub async fn task_commits_of_checkout(
+        &self,
+        checkout_id: CheckoutId,
+    ) -> Result<Vec<(TaskId, String)>, StoreError> {
+        let checkout = checkout_id.to_string();
+        sqlx::query!(
+            r#"SELECT c.task_id AS "task_id!", c.sha AS "sha!"
+               FROM task_commits c JOIN plan_runs r ON r.id = c.run_id
+               WHERE r.checkout_id = ?1 ORDER BY c.created_at, c.rowid"#,
+            checkout,
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(|row| Ok((row.task_id.parse().map_err(StoreError::corrupt)?, row.sha)))
+        .collect()
+    }
+
     /// A task's review comments, drafts and sent ones, oldest first.
     pub async fn task_review_comments(
         &self,
@@ -374,7 +422,8 @@ impl Store {
 
     /// Send every draft of the task to its agent, as one `STEER` for that task, in one
     /// transaction: the round at the gate (or a new one) takes the drafts and becomes
-    /// `CHANGES_REQUESTED`, and a task that was over is `PENDING` again, with its plan. `order`
+    /// `CHANGES_REQUESTED`, and a completed task is `PENDING` again, with its plan if that was
+    /// completed too. Refused for a task that was dropped (cancelled, skipped or promoted). `order`
     /// is the files of the task's commits as the diffs list them, (commit sha, path): the order
     /// the comments are written in, line by line within a file.
     pub async fn send_task_review(
@@ -443,21 +492,14 @@ impl Store {
         )
         .execute(&mut *tx)
         .await?;
-        let event = if task.status.is_resolved() {
-            // A plan that was closed by hand has work again.
-            sqlx::query!(
-                "UPDATE plans SET status = 'PENDING', completed_at = NULL, updated_at = ?2
-                 WHERE id = ?1 AND status = 'COMPLETED'",
-                plan,
-                now,
-            )
-            .execute(&mut *tx)
-            .await?;
-            move_task_in(&mut tx, &id, WorkStatus::Pending, None, now)
-                .await?
-                .1
+        // A completed task has work again, and so has its plan if that was completed too.
+        // (`send_refusal_in` turned away a task that was dropped.)
+        let (event, reopened) = if task.status == WorkStatus::Completed {
+            let reopened = reopen_plan_in(&mut tx, task.plan_id, now).await?;
+            let (_, event) = move_task_in(&mut tx, &id, WorkStatus::Pending, None, now).await?;
+            (event, reopened)
         } else {
-            None
+            (None, None)
         };
         let sent = rounds_in(&mut tx, &id)
             .await?
@@ -470,7 +512,7 @@ impl Store {
         if let Some(event) = event {
             self.publish(event);
         }
-        self.publish_changes([change]);
+        self.publish_changes(reopened.into_iter().chain([change]));
         Ok(sent)
     }
 
@@ -519,9 +561,11 @@ impl Store {
     }
 
     /// The agent answered the comments of round `round` of the task, with `reply`: the round is
-    /// `ADDRESSED`, and the task complete or, with `gate`, at the gate again. A round that was
-    /// closed meanwhile (the user ended the task by hand) is left as it is. Returns the round the
-    /// task is left with.
+    /// `ADDRESSED`, and the task complete or, with `gate`, at the gate again. A task set
+    /// `COMPLETED` during the turn (by its agent, most likely) has had its fix reviewed by no one,
+    /// so it is answered the same way: setting its status does not take a task out of review. A
+    /// round closed meanwhile any other way (the user cancelled or skipped the task) is left as it
+    /// is. Returns the round the task is left with.
     pub async fn answer_task_review(
         &self,
         task_id: TaskId,
@@ -535,7 +579,11 @@ impl Store {
         let now = UnixMillis::now().0;
         let answered = sqlx::query!(
             "UPDATE task_reviews SET state = 'ADDRESSED', reply = ?2, resolved_at = ?3
-             WHERE id = ?1 AND state = 'CHANGES_REQUESTED'",
+             WHERE id = ?1 AND reply IS NULL
+               AND (state = 'CHANGES_REQUESTED'
+                    OR (state = 'ADDRESSED'
+                        AND (SELECT status FROM tasks WHERE id = task_reviews.task_id)
+                            = 'COMPLETED'))",
             round,
             reply,
             now,
@@ -613,6 +661,7 @@ impl Store {
                 "a comment needs a file and a line, counted from 1".to_owned(),
             ));
         }
+        let line_text = quoted_line(&new.line_text);
         let id = TaskReviewCommentId::new_v7().to_string();
         let task = task_id.to_string();
         let side = new.side.as_str();
@@ -629,7 +678,7 @@ impl Store {
             new.path,
             side,
             new.line,
-            new.line_text,
+            line_text,
             body,
             now.0,
         )

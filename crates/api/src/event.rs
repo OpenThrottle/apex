@@ -57,6 +57,9 @@ pub enum Change {
     /// A plan's overrides of its project's context items were set or cleared; refetch its
     /// effective context.
     PlanContextChanged(PlanId),
+    /// The daemon moved a plan's status itself, not through `plan.update` (sending a task's
+    /// review reopened a completed plan); refetch the plan.
+    PlanStatusChanged(PlanId),
     /// A loop was created, started, paused, stopped, settled or had its settings changed, or an
     /// attempt of it began; refetch the loop.
     LoopChanged(LoopId),

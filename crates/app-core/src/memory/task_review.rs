@@ -122,7 +122,7 @@ impl MemoryDaemon {
         if state
             .tasks
             .iter()
-            .any(|t| t.id == id && t.status.is_resolved())
+            .any(|t| t.id == id && t.status == WorkStatus::Completed)
         {
             Self::move_task(&mut state, id, WorkStatus::Pending);
         }

@@ -211,8 +211,8 @@ pub use skill_usage::{
 pub use status::{StatusParseError, WorkStatus};
 pub use task::{NewTask, Requirement, Task, TaskDraft, TaskPatch, requirement_text};
 pub use task_review::{
-    NewTaskReviewComment, OpenTaskReview, ReviewSide, TaskReviewComment, TaskReviewRound,
-    TaskReviewState, comment_block, review_message,
+    MAX_TASK_REVIEW_COMMENT_BYTES, NewTaskReviewComment, OpenTaskReview, ReviewSide,
+    TaskReviewComment, TaskReviewRound, TaskReviewState, comment_block, review_message,
 };
 pub use time::UnixMillis;
 pub use usage::{

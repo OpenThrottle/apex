@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT c.task_id AS \"task_id!\", c.sha AS \"sha!\"\n               FROM task_commits c JOIN plan_runs r ON r.id = c.run_id\n               WHERE r.checkout_id = ?1 ORDER BY c.created_at, c.rowid",
+  "describe": {
+    "columns": [
+      {
+        "name": "task_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_commits",
+            "name": "task_id"
+          }
+        }
+      },
+      {
+        "name": "sha!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_commits",
+            "name": "sha"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "5e10e5ee40b409db6325165c1172c23079edf0ad0f43a809d7b21390e398d76d"
+}

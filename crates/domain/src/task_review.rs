@@ -119,6 +119,10 @@ impl fmt::Display for ReviewSide {
     }
 }
 
+/// The most a review comment's text may hold, in bytes once trimmed. A longer one is refused, and
+/// the quoted line is cut to it.
+pub const MAX_TASK_REVIEW_COMMENT_BYTES: usize = 16 * 1024;
+
 /// A comment to write on one line of one of a task's commits.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

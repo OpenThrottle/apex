@@ -10,7 +10,7 @@ use ot_git::loop_config::list_hash;
 use ot_loop::{FakeForge, ForgeRegistry, Pick, PullRequestState, ReapMode, Reaper, ReaperConfig};
 use ot_store::domain::{
     ChatAccess, Checkout, CheckoutKind, InactiveDays, NewChat, NewChatTurn, NewCheckout, NewPlan,
-    NewRepository, Patch, PlanId, Repository, RunId, RunStatus, SettingKey, SettingsScope,
+    NewRepository, NewTask, Patch, PlanId, Repository, RunId, RunStatus, SettingKey, SettingsScope,
     UnixMillis, WorktreeCommandKind, WorktreeSettingsPatch,
 };
 use ot_store::{CleanupAction, CleanupPolicy, Store, WorktreeCleanupEntry};
@@ -782,6 +782,54 @@ async fn a_folder_that_is_already_gone_is_just_deregistered_and_pruned() -> anyh
     assert!(!fx.registered(&wt).await?);
     assert!(!git(&fx.primary, &["worktree", "list", "--porcelain"])?.contains("vanished"));
     assert!(branch_exists(&fx.primary, "ot/vanished"));
+    Ok(())
+}
+
+/// A settled run of a new plan in `checkout` with one task and one commit, kept by its task ref
+/// as the runner keeps it: the ref's name.
+async fn task_commit_in(fx: &Fixture, checkout: &Checkout) -> anyhow::Result<(PlanId, String)> {
+    let (plan_id, run_id) = fx.run_in(checkout).await?;
+    let task = fx.store.create_task(NewTask::new(plan_id, "Do it")).await?;
+    let sha = commit(Path::new(&checkout.path), "feat: the task's work")?;
+    let name = format!("refs/openthrottle/tasks/{}/{sha}", task.id);
+    git(Path::new(&checkout.path), &["update-ref", &name, &sha])?;
+    fx.store
+        .record_task_commit(plan_id, task.id, Some(run_id), fx.repository.id, &sha)
+        .await?;
+    fx.store
+        .settle_run(run_id, RunStatus::Completed, None, None, None, None)
+        .await?;
+    Ok((plan_id, name))
+}
+
+fn ref_exists(primary: &Path, name: &str) -> bool {
+    git(primary, &["rev-parse", "--verify", "--quiet", name]).is_ok()
+}
+
+#[tokio::test]
+async fn a_removed_worktree_takes_its_task_refs_and_a_deleted_plans_with_it() -> anyhow::Result<()>
+{
+    let fx = fixture().await?;
+    let removed = fx.worktree("reviewed", true).await?;
+    let (_, its_ref) = task_commit_in(&fx, &removed).await?;
+    let other = fx.worktree("still-reviewing", true).await?;
+    let (_, others_ref) = task_commit_in(&fx, &other).await?;
+    let deleted = fx.worktree("deleted", true).await?;
+    let (deleted_plan, deleted_ref) = task_commit_in(&fx, &deleted).await?;
+    fx.store.delete_plan(deleted_plan).await?;
+    for name in [&its_ref, &others_ref, &deleted_ref] {
+        assert!(ref_exists(&fx.primary, name), "{name}");
+    }
+
+    assert_eq!(
+        force_remove(&fx, removed.id).await?.action,
+        CleanupAction::Removed
+    );
+    assert!(!ref_exists(&fx.primary, &its_ref));
+    // A deleted plan has no commit rows left to name its refs: they go by their missing task.
+    assert!(!ref_exists(&fx.primary, &deleted_ref));
+    // Another worktree's live task keeps its commit for review.
+    assert!(ref_exists(&fx.primary, &others_ref));
     Ok(())
 }
 
