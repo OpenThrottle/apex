@@ -410,7 +410,12 @@ fn wait_or_fail(running: &Running, deadline: Instant, now: Instant) -> Next {
             STEP_TIMEOUT.as_secs(),
             running.why
         ))
-    } else if running.stall_noted || matches!(running.step, Step::Go(_)) {
+    } else if running.stall_noted
+        || matches!(running.step, Step::Go(_))
+        || now >= running.started + STALL_NOTE
+    {
+        // Past the stall note, whether or not it is logged yet: the runner asks for the next
+        // wake before it takes the note, and a wake already passed would never come.
         Next::Wait { until: deadline }
     } else {
         // Also wake when the step has waited long enough to log what for.
@@ -1142,6 +1147,31 @@ mod tests {
         assert_eq!(script.take_stall(start + STALL_NOTE), None);
         match script.next(None, start + STEP_TIMEOUT) {
             Next::Failed(why) => assert!(why.contains("step 1 `sleep:5`"), "{why}"),
+            other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_stalled_step_still_wakes_for_its_timeout() {
+        // The runner's order: `next` for when to wake, then `take_stall` for the log line.
+        let mut script = Script::parse("sleep:5,sched").unwrap_or_else(|err| panic!("{err}"));
+        let start = Instant::now();
+        assert_eq!(
+            script.next(None, start),
+            Next::Wait {
+                until: start + STALL_NOTE
+            }
+        );
+        let woke = start + STALL_NOTE;
+        assert_eq!(
+            script.next(None, woke),
+            Next::Wait {
+                until: start + STEP_TIMEOUT
+            }
+        );
+        assert!(script.take_stall(woke).is_some());
+        match script.next(None, start + STEP_TIMEOUT) {
+            Next::Failed(why) => assert!(why.contains("gave up after"), "{why}"),
             other => panic!("expected a failure, got {other:?}"),
         }
     }
