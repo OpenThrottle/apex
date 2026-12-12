@@ -807,12 +807,10 @@ pub(crate) async fn branch_taken(
     {
         return Ok(true);
     }
-    let listing = git
-        .run(primary, &["worktree", "list", "--porcelain"], cancel)
-        .await?;
-    Ok(listing
-        .lines()
-        .any(|line| line.strip_prefix("branch ") == Some(local.as_str())))
+    Ok(ot_git::list_worktrees(git, primary, cancel)
+        .await?
+        .iter()
+        .any(|entry| entry.branch.as_deref() == Some(branch)))
 }
 
 /// A folder name for a repository: its name with anything but letters, digits, `.`, `_` and `-`

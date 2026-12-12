@@ -54,11 +54,7 @@ pub async fn commit(
     }
     git.run(dir, &["commit", "-m", &request.message], cancel)
         .await?;
-    let sha = git
-        .run(dir, &["rev-parse", "HEAD"], cancel)
-        .await?
-        .trim()
-        .to_owned();
+    let sha = crate::worktree::head(git, dir, cancel).await?;
     let subject = git
         .run(dir, &["log", "-1", "--format=%s"], cancel)
         .await?
@@ -70,7 +66,7 @@ pub async fn commit(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::status::testing::{repo, sh, write};
+    use crate::testing::{repo, sh, write};
 
     fn request(message: &str, all: bool) -> CommitRequest {
         CommitRequest {

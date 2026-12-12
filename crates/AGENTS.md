@@ -21,7 +21,8 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   removed in place: `WatchedIndex` keeps one current with a `notify` watcher (create, remove and rename applied in
   place; an ignore-file change rescans its folder; an overflow rebuilds). `IndexRegistry` holds one per canonical
   root, built lazily (concurrent first queries share one scan, a query waits about 150 ms and then answers from the
-  partial index with `indexing: true`) and evicted after 15 idle minutes. Sync and blocking; `service` owns one
+  partial index with `indexing: true`) and evicted after 15 idle minutes. `DirWatcher` is the same watcher without an index: it watches one folder one level deep
+  and calls back once per debounced burst of entries appearing, going away or being renamed. Sync and blocking; `service` owns one
   registry and serves `files.search` from it inside `spawn_blocking`.
 - `import`: the re-runnable v1 Postgres to SQLite importer behind `ot import v1` (ADR-18): upserts by v1
   id, v1 wins for imported rows, v2-created rows are never touched; copies v1's embeddings into the

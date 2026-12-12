@@ -618,7 +618,7 @@ fn read_untracked(path: &Path, cap: usize) -> Option<(Vec<u8>, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::status::testing::{repo, sh, write};
+    use crate::testing::{repo, sh, write};
 
     async fn run(dir: &Path, base: &DiffBase) -> Diff {
         diff(&Git::new("git"), dir, base, &CancellationToken::new())

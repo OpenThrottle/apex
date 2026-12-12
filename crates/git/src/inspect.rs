@@ -202,33 +202,13 @@ pub async fn default_branch(
 
 #[cfg(test)]
 mod tests {
-    use std::process::Command;
-
     use super::*;
-
-    fn sh(dir: &Path, args: &[&str]) {
-        let status = Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
-            .args(args)
-            .status()
-            .expect("git runs");
-        assert!(status.success(), "git {args:?}");
-    }
+    use crate::testing::{repo, sh};
 
     fn commit(dir: &Path, file: &str) {
         std::fs::write(dir.join(file), file).expect("write");
         sh(dir, &["add", "--", file]);
         sh(dir, &["commit", "-q", "-m", file]);
-    }
-
-    /// A repository with one commit on `main`.
-    fn repo() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().expect("tempdir");
-        sh(dir.path(), &["init", "-q", "-b", "main"]);
-        commit(dir.path(), "a");
-        dir
     }
 
     #[tokio::test]

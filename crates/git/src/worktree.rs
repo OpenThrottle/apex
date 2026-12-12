@@ -24,6 +24,71 @@ pub fn slug(text: &str, max: usize) -> String {
     slug.trim_matches('-').to_owned()
 }
 
+/// One entry of `git worktree list --porcelain`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedWorktree {
+    pub path: PathBuf,
+    /// The checked-out branch, without `refs/heads/`; `None` when detached or bare.
+    pub branch: Option<String>,
+    /// The checked-out commit; `None` for a bare entry.
+    pub head: Option<String>,
+}
+
+/// Parse the output of `git worktree list --porcelain`: blank-line separated blocks of
+/// `worktree <path>`, `HEAD <sha>` and `branch refs/heads/<name>` lines.
+#[must_use]
+pub fn parse_worktree_list(porcelain: &str) -> Vec<ListedWorktree> {
+    let mut out: Vec<ListedWorktree> = Vec::new();
+    for line in porcelain.lines() {
+        if let Some(path) = line.strip_prefix("worktree ") {
+            out.push(ListedWorktree {
+                path: PathBuf::from(path),
+                branch: None,
+                head: None,
+            });
+        } else if let Some(current) = out.last_mut() {
+            if let Some(sha) = line.strip_prefix("HEAD ") {
+                current.head = Some(sha.to_owned());
+            } else if let Some(branch) = line.strip_prefix("branch ") {
+                current.branch = Some(
+                    branch
+                        .strip_prefix("refs/heads/")
+                        .unwrap_or(branch)
+                        .to_owned(),
+                );
+            }
+        }
+    }
+    out
+}
+
+/// The worktrees of the repository at `dir` (its primary checkout first).
+///
+/// # Errors
+/// [`GitError`] when `git worktree list` fails.
+pub async fn list_worktrees(
+    git: &Git,
+    dir: &Path,
+    cancel: &CancellationToken,
+) -> Result<Vec<ListedWorktree>, GitError> {
+    let listing = git
+        .run(dir, &["worktree", "list", "--porcelain"], cancel)
+        .await?;
+    Ok(parse_worktree_list(&listing))
+}
+
+/// The commit `HEAD` is at in `dir` (`git rev-parse HEAD`).
+///
+/// # Errors
+/// [`GitError`] when git fails, as in a repository without commits.
+pub async fn head(git: &Git, dir: &Path, cancel: &CancellationToken) -> Result<String, GitError> {
+    Ok(git
+        .run(dir, &["rev-parse", "HEAD"], cancel)
+        .await?
+        .trim()
+        .to_owned())
+}
+
 /// Whether `name` is a branch name git accepts (and cannot be read as an option).
 pub async fn valid_branch(
     git: &Git,
@@ -302,6 +367,20 @@ pub async fn delete_branch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{repo, sh};
+
+    #[test]
+    fn the_worktree_list_gives_path_branch_and_head() {
+        let listed = parse_worktree_list(
+            "worktree /r\nHEAD aaa\nbranch refs/heads/main\n\nworktree /w\nHEAD bbb\ndetached\n",
+        );
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].path, PathBuf::from("/r"));
+        assert_eq!(listed[0].branch.as_deref(), Some("main"));
+        assert_eq!(listed[0].head.as_deref(), Some("aaa"));
+        assert_eq!(listed[1].branch, None);
+        assert_eq!(listed[1].head.as_deref(), Some("bbb"));
+    }
 
     #[test]
     fn slugs_are_folder_safe() {
@@ -311,26 +390,6 @@ mod tests {
         );
         assert_eq!(slug("--x--", 60), "x");
         assert_eq!(slug("abcdefghij", 4), "abcd");
-    }
-
-    fn sh(dir: &Path, args: &[&str]) {
-        let status = std::process::Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
-            .args(args)
-            .status()
-            .expect("git runs");
-        assert!(status.success(), "git {args:?}");
-    }
-
-    fn repo() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().expect("tempdir");
-        sh(dir.path(), &["init", "-q", "-b", "main"]);
-        std::fs::write(dir.path().join("a"), "a").expect("write");
-        sh(dir.path(), &["add", "--", "a"]);
-        sh(dir.path(), &["commit", "-q", "-m", "a"]);
-        dir
     }
 
     #[tokio::test]

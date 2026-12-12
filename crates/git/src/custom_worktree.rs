@@ -21,7 +21,7 @@
 
 use std::ffi::OsString;
 use std::io::Read as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -533,20 +533,13 @@ pub async fn is_registered_worktree(
     path: &Path,
     cancel: &CancellationToken,
 ) -> bool {
-    let Ok(listing) = git
-        .run(primary, &["worktree", "list", "--porcelain"], cancel)
-        .await
-    else {
+    let Ok(listed) = crate::worktree::list_worktrees(git, primary, cancel).await else {
         return false;
     };
     let wanted = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    listing
-        .lines()
-        .filter_map(|line| line.strip_prefix("worktree "))
-        .any(|listed| {
-            let listed = PathBuf::from(listed);
-            std::fs::canonicalize(&listed).unwrap_or(listed) == wanted
-        })
+    listed
+        .into_iter()
+        .any(|entry| std::fs::canonicalize(&entry.path).unwrap_or(entry.path) == wanted)
 }
 
 /// Take back whatever a failed custom create left at `path`: only a registered worktree of the
@@ -733,6 +726,7 @@ pub async fn remove_with_custom(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn config_in(dir: &Path, text: &str) {
         std::fs::create_dir_all(dir.join(".openthrottle")).expect("dir");

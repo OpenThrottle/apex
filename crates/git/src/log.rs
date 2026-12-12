@@ -139,7 +139,7 @@ async fn log(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::status::testing::{repo, sh, write};
+    use crate::testing::{repo, sh, write};
 
     fn head(dir: &Path) -> String {
         let out = std::process::Command::new("git")

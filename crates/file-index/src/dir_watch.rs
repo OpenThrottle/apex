@@ -62,6 +62,11 @@ fn is_entry_change(dir: &Path, result: &notify::Result<Event>) -> bool {
     ) && (event.paths.is_empty() || event.paths.iter().any(|path| path.parent() == Some(dir)))
 }
 
+/// The debounce loop of `WatchedIndex::run` (`watch.rs`), kept as a copy on purpose: that one closes
+/// its window a fixed `debounce` after the first event and hands over the events, while this one
+/// restarts the window on every event (a clone writing its folder is one call) and only keeps
+/// whether any event was an entry change. A shared loop would need a mode flag for that, which is
+/// longer than the loop.
 fn run(
     dir: &Path,
     rx: &mpsc::Receiver<notify::Result<Event>>,

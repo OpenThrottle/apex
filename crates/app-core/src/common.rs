@@ -326,12 +326,8 @@ pub fn conflict_message(conflict: &ot_client::Conflict) -> String {
         } => checkout_sentence(repository_name, path.as_deref(), problem),
         // The sentence names every step that finished and the one that failed.
         Conflict::PublishIncomplete { .. } => conflict.to_string(),
-        Conflict::ProjectFolderCapReached { max } => format!(
-            "This project already has the most folders it can hold ({max}). Remove one first."
-        ),
-        Conflict::ProjectRepositoryCapReached { max } => format!(
-            "This project already has the most repositories it can hold ({max}). Unlink one first."
-        ),
+        Conflict::ProjectFolderCapReached { max } => folder_cap_sentence(*max),
+        Conflict::ProjectRepositoryCapReached { max } => repository_cap_sentence(*max),
         // The sentence says which rule and what to change.
         Conflict::ActionCapReached { .. }
         | Conflict::ActionNameTaken { .. }
@@ -413,6 +409,17 @@ pub(crate) fn thousands(n: u64) -> String {
         out.push(digit);
     }
     out
+}
+
+/// The one wording of "the project holds as many folders as it can", for a refusal, a disabled
+/// button and a daemon conflict alike.
+pub(crate) fn folder_cap_sentence(max: impl std::fmt::Display) -> String {
+    format!("This project already has the most folders it can hold ({max}). Remove one first.")
+}
+
+/// The one wording of "the project has as many repositories as it can".
+pub(crate) fn repository_cap_sentence(max: impl std::fmt::Display) -> String {
+    format!("This project already has the most repositories it can hold ({max}). Unlink one first.")
 }
 
 #[cfg(test)]

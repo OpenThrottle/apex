@@ -54,7 +54,9 @@ async fn run_push(
     }
 }
 
-/// Run `git -C dir [-c k=v ...] push -u <remote> <branch>`. `config` is `key=value` pairs passed
+/// Run `git -C dir [-c k=v ...] push -u <remote> <branch>`. Unlike [`push_upstream_detecting_rejection`]
+/// it reports every refusal as [`PushError::Failed`] with git's stderr, without telling a
+/// non-fast-forward apart. `config` is `key=value` pairs passed
 /// as `-c`, so a credential helper applies to this one push. Prompts are off, and an SSH that
 /// would ask a question fails instead (unless `GIT_SSH_COMMAND` or `GIT_SSH` is set).
 ///
@@ -87,7 +89,7 @@ pub async fn push_upstream(
     })
 }
 
-/// What a successful [`push_with_upstream`] did.
+/// What a successful [`push_upstream_detecting_rejection`] did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PushOutcome {
     /// The remote pushed to.
@@ -113,7 +115,7 @@ fn is_rejection(text: &str) -> bool {
 /// [`GitError::PushRejected`] when the push would not be a fast-forward, [`GitError::Failed`]
 /// with git's output for any other refusal, [`GitError::Cancelled`] when `cancel` fired, and
 /// [`GitError::Spawn`] when git could not run.
-pub async fn push_with_upstream(
+pub async fn push_upstream_detecting_rejection(
     git: &Git,
     dir: &Path,
     remote: &str,
@@ -153,10 +155,10 @@ pub async fn push_with_upstream(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::status::testing::{bare, repo, sh, write};
+    use crate::testing::{bare, repo, sh, write};
 
     async fn push(dir: &Path) -> Result<PushOutcome, GitError> {
-        push_with_upstream(
+        push_upstream_detecting_rejection(
             &Git::new("git"),
             dir,
             "origin",

@@ -86,15 +86,7 @@ impl Git {
         args: &[&str],
         cancel: &CancellationToken,
     ) -> Result<String, GitError> {
-        let output = self.output(dir, args, cancel).await?;
-        if !output.success {
-            return Err(GitError::Failed(format!(
-                "git {} failed: {}",
-                args.first().copied().unwrap_or(""),
-                output.combined.trim()
-            )));
-        }
-        Ok(output.stdout)
+        self.run_env(dir, args, &[], cancel).await
     }
 
     /// Run `git -C dir <args>` and return what happened, success or not.

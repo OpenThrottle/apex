@@ -1698,7 +1698,7 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .changes { flex: none; display: flex; flex-direction: column; border-top: 1px solid var(--ot-color-border); background: var(--ot-color-surface); }
 .changes-bar { display: flex; align-items: center; gap: var(--ot-space-sm); border: 0; background: none; padding: var(--ot-space-sm) var(--ot-space-md); color: var(--ot-color-text); font: inherit; text-align: left; cursor: pointer; }
 .changes-bar .caption { margin: 0; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.changes-body { display: flex; flex-direction: column; gap: var(--ot-space-sm); padding: 0 var(--ot-space-md) var(--ot-space-md); max-height: 45vh; overflow-y: auto; }
+.changes-body { display: flex; flex-direction: column; gap: var(--ot-space-md); padding: 0 var(--ot-space-md) var(--ot-space-md); max-height: 60vh; overflow-y: auto; }
 .changes-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ot-space-sm); }
 .change-group { border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-md); background: var(--ot-color-surface-raised); }
 .change-group-head { display: flex; align-items: center; gap: var(--ot-space-sm); width: 100%; border: 0; background: none; padding: var(--ot-space-sm) var(--ot-space-md); color: var(--ot-color-text); font: inherit; text-align: left; cursor: pointer; }
@@ -1707,7 +1707,7 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .change-file-head { display: flex; align-items: center; gap: var(--ot-space-sm); width: 100%; border: 0; background: none; padding: var(--ot-space-xxs) 0; color: var(--ot-color-text); font: inherit; text-align: left; cursor: pointer; }
 .change-file-head:disabled { cursor: default; }
 .change-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.change-actions { display: flex; flex-direction: column; gap: var(--ot-space-xs); }
+.change-actions { display: flex; flex-direction: column; gap: var(--ot-space-sm); padding-top: var(--ot-space-xs); }
 .change-result { display: flex; flex-direction: column; align-items: flex-start; gap: var(--ot-space-xxs); }
 /* The changes review (wide window): the conversation narrowed to a column, the file list and the
    selected file's diff, side by side. */

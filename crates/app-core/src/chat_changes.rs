@@ -316,6 +316,8 @@ pub struct ChangeGroupView {
     pub files_label: String,
     /// Hunks or file contents were left out for size.
     pub truncated: bool,
+    /// "Some of the diff is left out for size." while `truncated`.
+    pub truncated_label: Option<String>,
     /// Why the asked-for base could not be used.
     pub note: Option<String>,
     /// Why git could not be asked about this repository.
@@ -367,6 +369,8 @@ pub struct ChangesView {
     pub ship_all_disabled_reason: Option<String>,
     /// Ship all is running.
     pub shipping: bool,
+    /// "Ship all", or "Shipping…" while it runs.
+    pub ship_all_label: String,
     /// The panel is open. It is the app's state, so the toolbar and a changed file can open it.
     pub open: bool,
     /// The wide layout's review: tabs, the file list by repository and directory, and the
@@ -1501,6 +1505,12 @@ impl ChatChangesModel {
             can_ship_all: ship_block.is_none(),
             ship_all_disabled_reason: ship_block,
             shipping: self.shipping,
+            ship_all_label: if self.shipping {
+                "Shipping…"
+            } else {
+                "Ship all"
+            }
+            .to_owned(),
             open: self.open,
             review,
             progress: self.progress(),
@@ -1652,6 +1662,10 @@ impl ChatChangesModel {
             additions,
             deletions,
             truncated: group.diff.truncated,
+            truncated_label: group
+                .diff
+                .truncated
+                .then(|| "Some of the diff is left out for size.".to_owned()),
             note: group.diff.note.clone(),
             error: group.error.clone(),
             commit_message: self.messages.get(&key).cloned().unwrap_or_default(),

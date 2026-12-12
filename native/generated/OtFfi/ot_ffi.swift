@@ -7127,6 +7127,7 @@ public struct ChangeGroupView: Equatable, Hashable {
     public var deletions: UInt32
     public var filesLabel: String
     public var truncated: Bool
+    public var truncatedLabel: String?
     public var note: String?
     public var error: String?
     public var commitMessage: String
@@ -7143,7 +7144,7 @@ public struct ChangeGroupView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(key: String, repositoryId: String, checkoutId: String?, name: String, path: String, isSubmodule: Bool, branch: String?, branchLabel: String, upstream: String?, ahead: UInt32, behind: UInt32, syncLabel: String?, expanded: Bool, files: [ChangedFileView], additions: UInt32, deletions: UInt32, filesLabel: String, truncated: Bool, note: String?, error: String?, commitMessage: String, commitPlaceholder: String, canCommit: Bool, commitDisabledReason: String?, canPush: Bool, pushDisabledReason: String?, canOpenPullRequest: Bool, pullRequestDisabledReason: String?, busy: String?, pullRequest: PullRequestLinkView?, result: GroupResultView?) {
+    public init(key: String, repositoryId: String, checkoutId: String?, name: String, path: String, isSubmodule: Bool, branch: String?, branchLabel: String, upstream: String?, ahead: UInt32, behind: UInt32, syncLabel: String?, expanded: Bool, files: [ChangedFileView], additions: UInt32, deletions: UInt32, filesLabel: String, truncated: Bool, truncatedLabel: String?, note: String?, error: String?, commitMessage: String, commitPlaceholder: String, canCommit: Bool, commitDisabledReason: String?, canPush: Bool, pushDisabledReason: String?, canOpenPullRequest: Bool, pullRequestDisabledReason: String?, busy: String?, pullRequest: PullRequestLinkView?, result: GroupResultView?) {
         self.key = key
         self.repositoryId = repositoryId
         self.checkoutId = checkoutId
@@ -7162,6 +7163,7 @@ public struct ChangeGroupView: Equatable, Hashable {
         self.deletions = deletions
         self.filesLabel = filesLabel
         self.truncated = truncated
+        self.truncatedLabel = truncatedLabel
         self.note = note
         self.error = error
         self.commitMessage = commitMessage
@@ -7211,6 +7213,7 @@ public struct FfiConverterTypeChangeGroupView: FfiConverterRustBuffer {
                 deletions: FfiConverterUInt32.read(from: &buf), 
                 filesLabel: FfiConverterString.read(from: &buf), 
                 truncated: FfiConverterBool.read(from: &buf), 
+                truncatedLabel: FfiConverterOptionString.read(from: &buf), 
                 note: FfiConverterOptionString.read(from: &buf), 
                 error: FfiConverterOptionString.read(from: &buf), 
                 commitMessage: FfiConverterString.read(from: &buf), 
@@ -7246,6 +7249,7 @@ public struct FfiConverterTypeChangeGroupView: FfiConverterRustBuffer {
         FfiConverterUInt32.write(value.deletions, into: &buf)
         FfiConverterString.write(value.filesLabel, into: &buf)
         FfiConverterBool.write(value.truncated, into: &buf)
+        FfiConverterOptionString.write(value.truncatedLabel, into: &buf)
         FfiConverterOptionString.write(value.note, into: &buf)
         FfiConverterOptionString.write(value.error, into: &buf)
         FfiConverterString.write(value.commitMessage, into: &buf)
@@ -7571,13 +7575,14 @@ public struct ChangesView: Equatable, Hashable {
     public var canShipAll: Bool
     public var shipAllDisabledReason: String?
     public var shipping: Bool
+    public var shipAllLabel: String
     public var `open`: Bool
     public var review: ChangesReviewView?
     public var progress: ReviewProgressView
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(visible: Bool, loading: Bool, stale: Bool, error: String?, base: ChangesBaseChoice, baseOptions: [ChangesBaseOptionView], groups: [ChangeGroupView], summary: String, filesChanged: UInt32, additions: UInt32, deletions: UInt32, emptyMessage: String?, draft: Bool, canShipAll: Bool, shipAllDisabledReason: String?, shipping: Bool, `open`: Bool, review: ChangesReviewView?, progress: ReviewProgressView) {
+    public init(visible: Bool, loading: Bool, stale: Bool, error: String?, base: ChangesBaseChoice, baseOptions: [ChangesBaseOptionView], groups: [ChangeGroupView], summary: String, filesChanged: UInt32, additions: UInt32, deletions: UInt32, emptyMessage: String?, draft: Bool, canShipAll: Bool, shipAllDisabledReason: String?, shipping: Bool, shipAllLabel: String, `open`: Bool, review: ChangesReviewView?, progress: ReviewProgressView) {
         self.visible = visible
         self.loading = loading
         self.stale = stale
@@ -7594,6 +7599,7 @@ public struct ChangesView: Equatable, Hashable {
         self.canShipAll = canShipAll
         self.shipAllDisabledReason = shipAllDisabledReason
         self.shipping = shipping
+        self.shipAllLabel = shipAllLabel
         self.`open` = `open`
         self.review = review
         self.progress = progress
@@ -7631,6 +7637,7 @@ public struct FfiConverterTypeChangesView: FfiConverterRustBuffer {
                 canShipAll: FfiConverterBool.read(from: &buf), 
                 shipAllDisabledReason: FfiConverterOptionString.read(from: &buf), 
                 shipping: FfiConverterBool.read(from: &buf), 
+                shipAllLabel: FfiConverterString.read(from: &buf), 
                 open: FfiConverterBool.read(from: &buf), 
                 review: FfiConverterOptionTypeChangesReviewView.read(from: &buf), 
                 progress: FfiConverterTypeReviewProgressView.read(from: &buf)
@@ -7654,6 +7661,7 @@ public struct FfiConverterTypeChangesView: FfiConverterRustBuffer {
         FfiConverterBool.write(value.canShipAll, into: &buf)
         FfiConverterOptionString.write(value.shipAllDisabledReason, into: &buf)
         FfiConverterBool.write(value.shipping, into: &buf)
+        FfiConverterString.write(value.shipAllLabel, into: &buf)
         FfiConverterBool.write(value.`open`, into: &buf)
         FfiConverterOptionTypeChangesReviewView.write(value.review, into: &buf)
         FfiConverterTypeReviewProgressView.write(value.progress, into: &buf)
