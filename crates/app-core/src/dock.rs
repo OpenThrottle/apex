@@ -176,6 +176,18 @@ impl Dock {
         }
     }
 
+    /// `chat_id`, a live chat of this plan, came back (an undone delete) or changed: when the dock
+    /// knows no chat for the plan, it is the plan's chat (the newest live one, as `chat.forPlan`
+    /// answers), so the next send goes to it rather than making another. True when adopted.
+    pub(crate) fn adopt(&mut self, chat_id: ChatId) -> bool {
+        if matches!(self.lookup, Lookup::Known(Some(_))) {
+            return false;
+        }
+        self.lookup = Lookup::Known(Some(chat_id));
+        self.error = None;
+        true
+    }
+
     /// What the next turn is about, given the subject on screen: none once the user cleared it.
     pub(crate) fn subject(&self, on_screen: ChatSubject) -> Option<ChatSubject> {
         (self.cleared != Some(on_screen)).then_some(on_screen)

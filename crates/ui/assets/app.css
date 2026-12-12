@@ -841,7 +841,7 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .model-notice-line { display: flex; align-items: center; gap: var(--ot-space-sm); }
 .cmd-footer { padding: var(--ot-space-sm) var(--ot-space-lg); border-top: 1px solid var(--ot-color-border); font-size: var(--ot-font-size-caption); color: var(--ot-color-text-muted); }
 /* Session drawer (OT plan 180bae08) */
-.chats.wide > .drawer, .detail-layout.wide > .drawer { flex: none; width: calc(300px * var(--ot-text-scale)); border-left: 1px solid var(--ot-color-border); }
+.chats.wide > .drawer, .detail-layout.wide > .drawer:not(.sheet) { flex: none; width: calc(300px * var(--ot-text-scale)); border-left: 1px solid var(--ot-color-border); }
 .drawer { display: flex; flex-direction: column; min-height: 0; background: var(--ot-color-surface); }
 .drawer-body { flex: 1; min-height: 0; overflow-y: auto; padding: var(--ot-space-sm) var(--ot-space-lg) var(--ot-space-lg); display: flex; flex-direction: column; }
 .drawer-head { display: flex; align-items: center; justify-content: space-between; padding: var(--ot-space-sm) 0; }
@@ -2128,7 +2128,7 @@ button.issue-act:hover .issue-act-text, .issue-pr:hover .issue-act-text { text-d
 .md-fold > summary::before { content: "\25B8"; color: var(--ot-color-text-muted); }
 .md-fold[open] > summary::before { content: "\25BE"; }
 .md-fold-body { display: flex; flex-direction: column; gap: var(--ot-space-sm); padding: var(--ot-space-md); border-top: 1px solid var(--ot-color-border); }
-.issues .detail-layout.wide > .drawer.inspector { width: calc(240px * var(--ot-text-scale)); }
+.issues .detail-layout.wide > .drawer.inspector:not(.sheet) { width: calc(240px * var(--ot-text-scale)); }
 .issues .detail-layout.wide > .drawer.rail-pane { width: clamp(calc(180px * var(--ot-text-scale)), 19vw, calc(300px * var(--ot-text-scale))); }
 /* A narrow issue title bar gives the breadcrumb's room to its actions: the rail and the stepper say where the issue is. */
 @container header (max-width: 800px) {
@@ -2736,8 +2736,8 @@ button.loop-row-title:hover:not(:disabled) { color: var(--ot-color-tone-active);
 .oc-legend li { display: flex; align-items: center; gap: var(--ot-space-xs); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .skl-strip { flex: none; padding: var(--ot-space-sm) var(--ot-space-lg); border-bottom: 1px solid var(--ot-color-border); }
 /* The inspectors. */
-.skl .detail-layout.wide > .drawer.inspector.drawer { width: calc(300px * var(--ot-text-scale)); }
-.skl.issues .detail-layout.wide > .drawer.inspector { width: calc(280px * var(--ot-text-scale)); }
+.skl .detail-layout.wide > .drawer.inspector.drawer:not(.sheet) { width: calc(300px * var(--ot-text-scale)); }
+.skl.issues .detail-layout.wide > .drawer.inspector:not(.sheet) { width: calc(280px * var(--ot-text-scale)); }
 .skl-insp { display: flex; flex-direction: column; gap: var(--ot-space-lg); padding-top: var(--ot-space-sm); }
 .skl-insp .props + .props { margin-top: 0; }
 .skl-insp .props .seg { align-self: flex-start; margin-bottom: var(--ot-space-xs); padding: 0; }

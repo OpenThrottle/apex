@@ -1772,6 +1772,9 @@ pub enum Intent {
     SetInspectorOpen {
         open: bool,
     },
+    SetInspectorFolded {
+        folded: bool,
+    },
     ToggleChatDock,
     SetChatDockExpanded {
         expanded: bool,

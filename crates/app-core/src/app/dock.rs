@@ -177,6 +177,24 @@ impl App {
         effects
     }
 
+    /// The list's stream or an undo's answer says `chat` is live: a chat of the dock's plan that
+    /// came back after a delete is the plan's chat again, and the dock on screen shows it.
+    pub(super) fn dock_chat_live(&mut self, chat: &Chat) -> Vec<Effect> {
+        if chat.deleted_at.is_some() {
+            return Vec::new();
+        }
+        let adopted = self
+            .dock
+            .as_mut()
+            .filter(|d| Some(d.plan_id()) == chat.plan_id)
+            .is_some_and(|dock| dock.adopt(chat.id));
+        if adopted {
+            self.show_dock_thread(None)
+        } else {
+            Vec::new()
+        }
+    }
+
     /// The dock chat's open turns, when the app's conversation is that chat.
     pub(super) fn dock_open_turns(&self) -> Vec<ChatTurnId> {
         let dock_chat = self.dock.as_ref().and_then(|dock| dock.chat().id());
@@ -793,6 +811,92 @@ mod tests {
         // Even before the lookup answers, a send goes to a new chat.
         let (_, chat_id, plan_id, _) = sent(&send(&mut app, "start over"));
         assert_eq!((chat_id, plan_id), (None, Some(p.id)), "a new plan chat");
+    }
+
+    /// The chat list's stream says `chat` is live again (restored).
+    fn restored_elsewhere(app: &mut App, chat: &Chat) -> Vec<Effect> {
+        app.update(Event::ChatList(chat_list::Event::Changed {
+            generation: 0,
+            item: ChatListItem {
+                detail: Default::default(),
+                chat: chat.clone(),
+                running: false,
+                attention: ChatAttention::Idle,
+            },
+        }))
+    }
+
+    #[test]
+    fn undoing_the_delete_of_the_plan_chat_brings_the_dock_back_to_it() {
+        let mut app = online(ChatPrefs::default());
+        let p = plan("Spikes", WorkStatus::InProgress, 1);
+        let mut plan_chat = chat("Iterate", 2, false);
+        plan_chat.plan_id = Some(p.id);
+        open_plan(&mut app, &p, &[]);
+        found(&mut app, p.id, Some(&plan_chat));
+        app.chat_list.upsert_chat(plan_chat.clone(), false);
+
+        // Deleted (the list's stream reports it first), and the lookup that follows finds none.
+        let effects = intent(
+            &mut app,
+            Intent::DeleteChat {
+                chat_id: plan_chat.id.to_string(),
+            },
+        );
+        assert!(effects.contains(&Effect::DeleteChat {
+            chat_id: plan_chat.id
+        }));
+        deleted_elsewhere(&mut app, &plan_chat);
+        let mut deleted = plan_chat.clone();
+        deleted.deleted_at = Some(UnixMillis(3));
+        app.update(Event::ChatList(chat_list::Event::Deleted { chat: deleted }));
+        found(&mut app, p.id, None);
+        assert!(dock(&app).thread.is_some_and(|t| t.is_new));
+
+        // Undo: the restored chat is the plan's chat again.
+        let effects = intent(&mut app, Intent::UndoDeleteChat);
+        assert!(effects.contains(&Effect::RestoreChat {
+            chat_id: plan_chat.id
+        }));
+        let effects = app.update(Event::ChatList(chat_list::Event::Restored {
+            chat: plan_chat.clone(),
+        }));
+        assert!(loads(&effects, plan_chat.id), "{effects:?}");
+        restored_elsewhere(&mut app, &plan_chat);
+        let view = dock(&app);
+        assert_eq!(view.chat_id, Some(plan_chat.id.to_string()));
+        assert_eq!(
+            view.thread.and_then(|t| t.chat_id),
+            Some(plan_chat.id.to_string())
+        );
+        let (_, chat_id, plan_id, _) = sent(&send(&mut app, "carry on"));
+        assert_eq!(
+            (chat_id, plan_id),
+            (Some(plan_chat.id), None),
+            "no second plan chat"
+        );
+    }
+
+    #[test]
+    fn a_plan_chat_restored_by_another_client_is_the_docks_chat_again() {
+        let mut app = online(ChatPrefs::default());
+        let p = plan("Spikes", WorkStatus::InProgress, 1);
+        let mut plan_chat = chat("Iterate", 2, false);
+        plan_chat.plan_id = Some(p.id);
+        open_plan(&mut app, &p, &[]);
+        found(&mut app, p.id, Some(&plan_chat));
+        deleted_elsewhere(&mut app, &plan_chat);
+        found(&mut app, p.id, None);
+
+        // Another plan's chat coming back is nothing to the dock.
+        restored_elsewhere(&mut app, &chat("Elsewhere", 1, false));
+        assert_eq!(dock(&app).chat_id, None);
+
+        let effects = restored_elsewhere(&mut app, &plan_chat);
+        assert!(loads(&effects, plan_chat.id), "{effects:?}");
+        assert_eq!(dock(&app).chat_id, Some(plan_chat.id.to_string()));
+        let (_, chat_id, plan_id, _) = sent(&send(&mut app, "carry on"));
+        assert_eq!((chat_id, plan_id), (Some(plan_chat.id), None));
     }
 
     #[test]

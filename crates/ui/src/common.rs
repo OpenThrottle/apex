@@ -485,6 +485,15 @@ pub(crate) struct Wide(pub Signal<bool>);
 #[derive(Clone, Copy)]
 pub(crate) struct Roomy(pub Signal<bool>);
 
+/// Whether a detail screen's inspector is folded into its sheet because the main column beside it
+/// would be too narrow (a wide window with the sidebar open, `inspector.rs`), and the inspector's
+/// last measured width as a column. The shell holds it so a screen opened next starts folded.
+#[derive(Clone, Copy)]
+pub(crate) struct InspectorFold {
+    pub folded: Signal<bool>,
+    pub width: Signal<f64>,
+}
+
 /// The current time, ms since the epoch.
 pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
